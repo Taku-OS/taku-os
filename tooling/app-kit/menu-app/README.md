@@ -61,7 +61,10 @@ The top-level JSON object contains `venue`, `currency` and `dishes`.
   `type` and `excerpt`. Verify the post, venue and dish before adding a
   recommendation. The builder checks the identifiers and the HTTPS path to the
   original post. The generated app shows only posts that its corresponding
-  Android social app can handle.
+  Android social app can handle. For a verified YouTube post without a local
+  thumbnail, the builder can package the cover from the video's YouTube ID.
+  Up to eight distinct covers share a two-second fetch budget. An unavailable
+  cover leaves the original post link in the app.
 
 Every build packages the same local HTML, CSS and JavaScript with the validated
 menu data and selected images. Each package gets its own local order and meal
