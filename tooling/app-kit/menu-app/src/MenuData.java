@@ -315,12 +315,25 @@ public final class MenuData {
         private record Thumbnail(String videoId, byte[] image) {}
 
         static void enrich(Path sidecar, JSONObject venue, JSONArray dishes) throws JSONException {
+            int verifiedInputs = 0;
+            for (int index = 0; index < dishes.length(); index++) {
+                verifiedInputs += dishes.getJSONObject(index).getJSONArray("recommendations").length();
+            }
+            System.err.println("Menu posts: " + verifiedInputs + " verified input recommendations");
+
             String place = venue.getString("placeId");
             String[] address = venue.getString("address").split(",", 3);
             Branch branch = new Branch(words(venue.getString("name")), addressWords(address[0]),
                     address.length > 1 ? words(address[1]) : "");
             if (place.isEmpty() || branch.name().isEmpty() || !STREET_NUMBER.matcher(branch.street()).find()
-                    || !branch.street().matches(".*\\p{L}.*") || !Files.isRegularFile(sidecar)) return;
+                    || !branch.street().matches(".*\\p{L}.*")) {
+                System.err.println("Menu post candidates: no verifiable branch address");
+                return;
+            }
+            if (!Files.isRegularFile(sidecar)) {
+                System.err.println("Menu post candidates: no indexed input");
+                return;
+            }
 
             List<Candidate> candidates;
             try {
@@ -329,7 +342,10 @@ public final class MenuData {
                 System.err.println("Menu post candidates: invalid optional input");
                 return;
             }
-            if (candidates.isEmpty()) return;
+            if (candidates.isEmpty()) {
+                System.err.println("Menu post candidates: no eligible indexed input");
+                return;
+            }
 
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(BATCH_SECONDS);
             List<Callable<Verified>> checks = new ArrayList<>();
@@ -361,13 +377,16 @@ public final class MenuData {
                 requests.add(() -> new Thumbnail(id, fetch(
                         "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg", THUMBNAIL_BYTES, deadline)));
             }
+            int saved = 0;
             for (Thumbnail thumbnail : fetchAll(requests, deadline)) {
                 String localPath = images.saveThumbnail(thumbnail.image());
                 if (localPath.isEmpty()) continue;
                 for (JSONObject post : byVideo.get(thumbnail.videoId())) {
                     post.put("thumbnail", localPath);
                 }
+                saved++;
             }
+            System.err.println("Menu post covers: packaged " + saved + " of " + requests.size() + " requested covers");
         }
 
         private static <T> List<T> fetchAll(List<Callable<T>> requests, long deadline) {
