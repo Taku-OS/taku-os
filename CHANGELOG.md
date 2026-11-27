@@ -4,6 +4,7 @@ Versioned, user-facing records. Source-project versions are distinct from ROM re
 
 ## Unreleased
 
+- Taku Memory 0.17.0 supports Chinese and English and searches across them. The on-device vector model is now multilingual bekko-embedding-v1-a8m (MIT), with its tokenizer ported to Java and checked token for token against the reference; on a phone-style test set the right record now comes first for 89% of questions (43% before), and a question in one language finds records in the other. The reminder check and agenda priorities read English dates, times, requests and priority words; questions in search use their content words. Languages are gated on privacy: text in a language the privacy rules cannot read is kept out of the user card, agenda lists and reminder context. `status.languages` and `status.vectorModel` report this. The APK grows to about 152 MB. Not yet run on a device. [Acceptance](docs/reviews/taku-memory-0.17.0-2026-11-27/README.md).
 - Keep model connection switches and composer send reservation in one synchronization boundary; after a lost switch response, reconcile the connection before accepting another send.
 
 - Restore a failed spoken menu request into the shared input draft, so Edit contains the transcription after a busy rejection or expired photo. Existing user drafts remain intact; a busy menu can still be retried with its photo after the current turn ends.
