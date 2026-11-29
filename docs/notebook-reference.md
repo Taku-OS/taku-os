@@ -18,9 +18,9 @@ content read --user "$U" --uri "$N/images/SAVED_ID" > original.png
 ```
 
 - `recall` accepts optional `query`, up to three `queryAliases` (each ≤160 chars), `category`,
-  `purpose` (`pose_reference`), and `limit` (1–50). Keywords and aliases match stored topics and
-  can include generic unedited saves from the exact same verified post without substituting another
-  image.
+  `purpose` (`pose_reference`), and `limit` (1–50). General recall can include generic unedited saves
+  from the same verified post. Pose recall uses direct matches and returns `INVALID_ARGUMENT`
+  if `queryAliases` is also present.
 - `reference` takes an exact `id`, verifies platform signature match for `org.agentos.agent`, grants
   a read-only URI permission to that single image (`FLAG_GRANT_READ_URI_PERMISSION`), and returns
   the entry metadata.
