@@ -18,12 +18,13 @@ public final class BackgroundPresentationTest {
         for (Object n : new Object[]{9, 1801, -1, 10.5, "600", true, JSONObject.NULL})
             rejects("INVALID_PRESENTATION_DURATION", () -> BackgroundPresentation.duration(new JSONObject().put("durationSeconds", n)));
 
-        String[] command = BackgroundPresentation.previewCommand(session(1), "screen", "generation");
+        String[] command = BackgroundPresentation.previewCommand(session(1), "screen", "generation", "allocation");
         check(List.of(command).contains("workspaces/preview"), "launches through the shared public method");
         JSONObject lease = new JSONObject(command[command.length - 1]);
-        check(lease.length() == 3 && lease.getString("threadId").equals(session(1))
+        check(lease.length() == 4 && lease.getString("threadId").equals(session(1))
                 && lease.getString("screenKey").equals("screen")
-                && lease.getString("generation").equals("generation"), "complete exact lease, no arbitrary display");
+                && lease.getString("generation").equals("generation")
+                && lease.getString("allocationId").equals("allocation"), "complete exact lease, no arbitrary display");
         BackgroundPresentation.requireOpened("Result: Bundle[{result={\"ok\":true,\"result\":{\"opened\":true,\"threadId\":\"" + session(1) + "\"}}}]", session(1));
         check(true, "parses the content provider shell envelope");
         badAck("");

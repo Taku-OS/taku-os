@@ -18,9 +18,9 @@ final class BackgroundPresentation {
         return number.intValue();
     }
 
-    static String[] previewCommand(String thread, String key, String generation) throws Exception {
+    static String[] previewCommand(String thread, String key, String generation, String allocationId) throws Exception {
         JSONObject lease = new JSONObject().put("threadId", thread).put("screenKey", key)
-                .put("generation", generation);
+                .put("generation", generation).put("allocationId", allocationId);
         return new String[]{"/system/bin/content", "call", "--uri",
                 "content://org.agentos.assistant.open-access", "--method", "workspaces/preview",
                 "--arg", lease.toString()};
@@ -46,11 +46,12 @@ final class BackgroundPresentation {
     static JSONObject show(DedicatedScreens registry, String thread,
             PhoneExecutionScreens.Screen screen, int seconds, Launch launch) throws Exception {
         JSONObject receipt = registry.present(thread, screen.screenKey, screen.generation, seconds);
+        String allocationId = receipt.getString("allocationId");
         try {
-            requireOpened(launch.run(previewCommand(thread, screen.screenKey, screen.generation)), thread);
+            requireOpened(launch.run(previewCommand(thread, screen.screenKey, screen.generation, allocationId)), thread);
             return receipt.put("viewerLaunched", true).put("requiresObservation", true);
         } catch (Exception failure) {
-            registry.cancelPresentation(thread, screen.screenKey, screen.generation);
+            registry.cancelPresentation(thread, screen.screenKey, screen.generation, allocationId);
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new IOException("BACKGROUND_VIEWER_LAUNCH_FAILED", failure);
         }
