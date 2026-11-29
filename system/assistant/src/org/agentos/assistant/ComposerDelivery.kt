@@ -66,7 +66,10 @@ internal object ComposerDelivery {
             val (request, created) = try {
                 ComposerState.reserveSubmission(prefs, input) { target, output ->
                     checkNotNull(options).apply(prefs, target, output)
-                    if (pollSendIntent.isEmpty()) AssistantInvocationCapture.reserve(context, id, output, allowAutoScreenshot)
+                    if (pollSendIntent.isEmpty()) {
+                        AssistantInvocationCapture.reserve(context, id, output, allowAutoScreenshot,
+                            input.optString("invocationId").ifEmpty { null })
+                    }
                 }
             } catch (failure: Exception) {
                 synchronized(ComposerPreferences::class.java) {

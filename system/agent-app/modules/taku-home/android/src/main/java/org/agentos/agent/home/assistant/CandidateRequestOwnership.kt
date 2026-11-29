@@ -8,6 +8,26 @@ internal val AssistantState.candidatePresentationIdentity: String?
     "$requestGeneration/$threadId/${it.sourceIdentity}"
   }
 
+internal fun AssistantState.withPublishedTurn(next: TurnView?): AssistantState {
+  val settled = next != null && !next.active
+  val nextOptions = next?.options
+  val changedOptions = next != null && nextOptions?.sourceIdentity != options?.sourceIdentity
+  val inputFinished = entry == EntryMode.None || (entry == EntryMode.Voice && voiceEntrySubmitted)
+  val reveal = settled && nextOptions != null && (changedOptions || turn?.active == true) &&
+    inputFinished && !voiceContinuous && !abandoned
+  return copy(
+    optionsItemId = if (changedOptions) nextOptions?.items?.firstOrNull()?.id else optionsItemId,
+    optionsDismissed = if (changedOptions) false else optionsDismissed,
+    optionShare = if (changedOptions) null else optionShare,
+    entry = if (reveal) EntryMode.None else entry,
+    voiceEntrySubmitted = voiceEntrySubmitted && !reveal,
+    island = if (reveal) IslandMode.Expanded else island,
+    turn = next ?: turn,
+    pending = if (next?.userText != null || settled) null else pending,
+    task = if (settled && (task == "queued" || task == "running")) "completed" else task,
+  )
+}
+
 /** Keep the Island available until the focused overlay actually renders this result. */
 internal fun candidateOwnsResultPresentation(state: AssistantState, overlayIdentity: String?): Boolean =
   overlayIdentity != null && overlayIdentity == state.candidatePresentationIdentity

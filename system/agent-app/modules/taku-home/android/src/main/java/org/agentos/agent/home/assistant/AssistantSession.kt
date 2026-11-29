@@ -88,6 +88,8 @@ data class AssistantState(
   val handoff: Handoff? = null,
   /** A handed-off result is waiting for SystemUI to draw its card (locked, shade, landscape). */
   val revealPending: Boolean = false,
+  /** The voice surface is following a submitted request and no longer owns a recording. */
+  internal val voiceEntrySubmitted: Boolean = false,
 ) {
   val working: Boolean get() = !abandoned && (sending || pending != null || turn?.active == true || task == "queued" || task == "running")
   val buildingApp: Boolean get() = appBuildTurnId != null && turn?.turnId == appBuildTurnId &&
@@ -151,9 +153,20 @@ class AssistantSession private constructor(private val context: Context, private
   private val candidateOverlay = MutableStateFlow<CandidateOverlay?>(null)
   internal val candidateOverlayIdentity = candidateOverlay.map { it?.identity }.distinctUntilChanged()
 
+  /**
+   * Cross-app overlay windows ([AssistantOverlayActivity]) presenting this session. While one does,
+   * Home leaves the entry to it: two windows each drawing the composer both asked for the keyboard,
+   * and the one that lost it read the keyboard leaving as a dismissal and closed the entry, taking
+   * the overlay down ~170 ms after a power-key invocation on Home (BUG-0047).
+   */
+  private val overlayHostCount = MutableStateFlow(0)
+  val overlayHosts: StateFlow<Int> = overlayHostCount.asStateFlow()
+  fun overlayHostStarted() = overlayHostCount.update { it + 1 }
+  fun overlayHostEnded() = overlayHostCount.update { (it - 1).coerceAtLeast(0) }
+
   /** Speech recognition: the shared Audio Engine, scoped to the desktop entry's saved settings. */
   var voice: VoiceInput = EngineVoiceInput(context, settingsScope = DESKTOP_SCOPE)
-    set(value) { field.cancel(); field = value; watchVoice() }
+    set(value) { field.cancel(); field.releasePrewarm(); field = value; watchVoice() }
 
   /** One recording's result may be delivered once; this machine keeps that ownership. */
   private val delivery = VoiceDeliveryMachine(MAX_TEXT)
@@ -388,7 +401,7 @@ class AssistantSession private constructor(private val context: Context, private
     if (live.snapshot?.open == true) throw AssistantException("VOICE_BUSY", "Live Talk is already active")
     if (voice.state.value.listening) throw AssistantException("VOICE_BUSY", "voice is already active")
     val changed = gesture.prepare(id, source, startedAt, android.os.SystemClock.uptimeMillis())
-    if (changed) publishGesture()
+    if (changed) flow.update { it.copy(holdZone = gesture.zone, voiceEntrySubmitted = false) }
     return changed
   }
 
@@ -400,6 +413,18 @@ class AssistantSession private constructor(private val context: Context, private
     flow.update { it.copy(expansionRequest = ++expansionSequence) }
     startVoice(VoiceTarget.Hold, VoiceDestination.AwaitGesture)
   }
+
+  /**
+   * A hold may follow (the home is in front, a finger is on the entry): connect to the Audio Engine
+   * now, so the press only waits for the microphone. Never opens a session or the microphone.
+   */
+  fun prewarmVoice() {
+    if (live.snapshot?.open == true || voiceDeviceUnavailable()) return
+    voice.prewarm()
+  }
+
+  /** The home left the foreground: stop keeping the Engine connection for a hold. */
+  fun releaseVoicePrewarm() = voice.releasePrewarm()
 
   fun beginDesktopHold() {
     if (gesture.held || gesture.phase == VoiceGesture.Phase.Listening || gesture.phase == VoiceGesture.Phase.Continuous) return
@@ -614,7 +639,7 @@ class AssistantSession private constructor(private val context: Context, private
     revokeVoice()
     flow.update { s ->
       val keep = s.working || s.turn != null || s.error != null || s.revealPending
-      s.copy(entry = EntryMode.None, island = if (keep) s.island else IslandMode.Hidden)
+      s.copy(entry = EntryMode.None, voiceEntrySubmitted = false, island = if (keep) s.island else IslandMode.Hidden)
     }
   }
 
@@ -892,6 +917,7 @@ class AssistantSession private constructor(private val context: Context, private
     flow.update {
       it.copy(
         entry = if (target == VoiceTarget.Hold) EntryMode.Voice else EntryMode.Text,
+        voiceEntrySubmitted = false,
         activityId = it.activityId ?: UUID.randomUUID().toString(),
         island = if (it.island == IslandMode.Hidden || it.island == IslandMode.Collapsed) IslandMode.Expanded else it.island,
         hintExpanded = false, voiceFailure = null, error = null, retainedVoice = null,
@@ -1195,6 +1221,7 @@ class AssistantSession private constructor(private val context: Context, private
     val steerTurn = now.turn?.takeIf { it.active && !now.abandoned }?.turnId
     flow.update { it.copy(requestGeneration = it.requestGeneration + 1, optionsDismissed = false, optionShare = null,
       pollPreparation = pollSendIntentId != null, pollSource = it.pollSource.takeIf { pollSendIntentId != null },
+      voiceEntrySubmitted = keepVoiceEntry && it.entry == EntryMode.Voice,
       expansionRequest = if (keepVoiceEntry || it.voiceContinuous) it.expansionRequest else ++expansionSequence, sending = true, pending = message, error = null, failedText = null, abandoned = false, entry = if (it.entry == EntryMode.Voice && !keepVoiceEntry) EntryMode.None else it.entry,
       // The visible voice card keeps its notification identity through capture → reply.
       activityId = if (steerTurn == null && !(keepVoiceEntry && it.entry == EntryMode.Voice)) UUID.randomUUID().toString() else it.activityId,
@@ -1230,7 +1257,7 @@ class AssistantSession private constructor(private val context: Context, private
           }
           if (editor !== current || flow.value.abandoned) return@withLock
           val request = HomeComposer.Request.new(saved, steerTurn,
-            pollSendIntentId = pollSendIntentId)
+            pollSendIntentId = pollSendIntentId, invocationId = SystemInvocation.forSubmit)
           composer.remember(request)
           if (editor !== current || flow.value.abandoned) {
             composer.forget(request)
@@ -1626,20 +1653,7 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun publish(turn: TurnView?) {
     val before = flow.value
-    flow.update { s ->
-      val settled = turn != null && !turn.active
-      val changedOptions = turn != null && turn.options?.sourceIdentity != s.options?.sourceIdentity
-      s.copy(
-        optionsItemId = if (changedOptions) turn?.options?.items?.firstOrNull()?.id else s.optionsItemId,
-        optionsDismissed = if (changedOptions) false else s.optionsDismissed,
-        optionShare = if (changedOptions) null else s.optionShare,
-        entry = if (turn?.options != null && settled && !s.abandoned && changedOptions) EntryMode.None else s.entry,
-        island = if (turn?.options != null && settled && !s.abandoned && changedOptions) IslandMode.Expanded else s.island,
-        turn = turn ?: s.turn,
-        pending = if (turn?.userText != null || settled) null else s.pending,
-        task = if (settled && (s.task == "queued" || s.task == "running")) "completed" else s.task,
-      )
-    }
+    flow.update { it.withPublishedTurn(turn) }
     if (turn?.failed == true && before.error != "TURN_FAILED" && !before.abandoned && !before.sending)
       recoverFailure(editor, "TURN_FAILED", turn.userText ?: before.pending)
   }
@@ -1694,6 +1708,7 @@ class AssistantSession private constructor(private val context: Context, private
       .put("target", v.target?.name?.lowercase() ?: JSONObject.NULL)
       .put("phase", v.phase.name)
       .put("ready", v.ready).put("listening", v.listening).put("final", v.final)
+      .put("enginePrewarmed", voice.prewarmed)
       .put("transcript", v.transcript).put("preview", v.preview)
       .put("levels", JSONArray(v.levels.takeLast(VoiceState.LEVEL_HISTORY).map { it.toDouble() }))
       .put("levelSource", VoiceState.LEVEL_SOURCE)
