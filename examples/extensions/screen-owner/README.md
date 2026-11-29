@@ -49,3 +49,7 @@ CLI → `spec/extensions.json` registry → `run(scopedClient, params)` → SDK/
 - Without a device, every call fails and the verdict is `unknown`.
 - A verdict is a snapshot. Check again right before each input.
 - Tested with fake responses only. See `tests/screen-owner.test.mjs`.
+
+## Author and license
+
+Kevin Rajan ([@kvnloo](https://github.com/kvnloo)). Apache-2.0, same as the repository.
