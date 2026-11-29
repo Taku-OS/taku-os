@@ -58,10 +58,6 @@ class AssistantOverlayActivity : AppCompatActivity() {
       val scene = rememberGraphicsLayer()
       val candidateIdentity = ui.candidatePresentationIdentity
       val presentingCandidates = ui.optionsVisible || ui.share != null
-      LaunchedEffect(presentingCandidates) {
-        if (presentingCandidates) window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-        else window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-      }
       LaunchedEffect(ui.overlayVisible) {
         // Release closes the recorder, not the result surface. An explicit dismissal or
         // collapse hands focus back to the underlying app while work may continue.
