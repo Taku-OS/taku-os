@@ -18,6 +18,7 @@ import {activityName, list, record, string, type Activity, type Json, type Messa
 import {humanizeToolNames} from '../model/phoneTools';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
+import {turnError} from '../model/turnError';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {ReplyLoading} from './ReplyLoading';
 import {ThinkingBlock} from '../chat/ThinkingBlock';
@@ -544,6 +545,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     return chatPresentation(nativeBlocks, props.optimisticSubmissions);
   }, [props.session?.blocks, props.optimisticSubmissions]);
   const error = props.error || props.session?.error;
+  // A runtime turn error is summarized; app errors (props.error) are already localized (BUG-0055).
+  const banner = useMemo(() => !error ? null : props.error ? {summary: props.error, detail: ''} : turnError(error, language === 'zh'),
+    [error, props.error, language]);
+  const [errorExpanded, setErrorExpanded] = useState(false);
+  const [errorHeight, setErrorHeight] = useState(0);
+  useEffect(() => { setErrorExpanded(false); }, [error]);
   const taskFailure = props.session?.taskFailure;
   // No thread is open: a fresh device, or TAKU started afresh. Its first message creates the thread.
   const newConversation = props.session?.knownEmpty || (!props.session && !props.loading && !error && !props.draftSessionId);
@@ -562,7 +569,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   };
   // Where the conversation starts: under the title row, and under the Task row when it shows.
   const contentTop = headerBottom + (stripShown ? chatMetrics.strip : 0);
-  const listTopPadding = contentTop + (error ? 56 : 0);
+  // The conversation starts under the banner at whatever height it has, never beneath it.
+  const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : 0);
   // Layout effects run before the passive effect that binds a sent message and before its rAF re-pin.
   useLayoutEffect(() => { pinGeometry.current = {blocks: visibleBlocks, topPadding: listTopPadding}; }, [visibleBlocks, listTopPadding]);
   const pinnedTurn = useMemo(() => findPinnedTurn(visibleBlocks, scrollState.anchor), [visibleBlocks, scrollState.anchor]);
@@ -989,7 +997,19 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </View>
     {stripShown && <TaskStrip language={language} top={headerBottom} onOpen={selectTaskThread}
       tasks={capsules.map(item => ({id: item.thread.id, title: item.thread.title || ct('task'), status: item.status}))}/>}
-    {!!error && <View style={[styles.error, styles.errorBar, {top: contentTop}]}><Label role="meta" style={styles.errorText}>{error}</Label><IconButton name="refresh" label={t('retry')} color={chatColors.icon} onPress={props.onRefresh}/></View>}
+    {!!banner && <View style={[styles.errorBar, {top: contentTop}]} onLayout={event => setErrorHeight(event.nativeEvent.layout.height)}>
+      <View style={styles.error}>
+        <Label role="meta" accessibilityLiveRegion="polite" numberOfLines={errorExpanded ? undefined : 2} style={styles.errorText}>{banner.summary}</Label>
+        {!!banner.detail && <Pressable accessibilityRole="button" accessibilityState={{expanded: errorExpanded}} accessibilityLabel={t(errorExpanded ? 'hideDetails' : 'showDetails')}
+          onPress={() => setErrorExpanded(!errorExpanded)} hitSlop={8} style={styles.errorToggle}>
+          <Icon name={errorExpanded ? 'chevron_down' : 'chevron_right'} size={18} color={colors.error}/>
+        </Pressable>}
+        <IconButton name="refresh" label={t('retry')} color={chatColors.icon} onPress={props.onRefresh}/>
+      </View>
+      {errorExpanded && !!banner.detail && <ScrollView style={styles.errorDetail} contentContainerStyle={styles.errorDetailContent} nestedScrollEnabled>
+        <Label selectable role="caption" style={styles.errorText}>{banner.detail}</Label>
+      </ScrollView>}
+    </View>}
     {voice ? <View style={[styles.livePanel, {bottom: composerBottom}]} onLayout={event => setComposerBox(event.nativeEvent.layout.height)}>
       <View style={styles.liveTranscript}>
         {/* Figma 297:433: speech and waveform only; connection state remains accessible. */}
@@ -1106,7 +1126,7 @@ const styles = themedStyles(() => StyleSheet.create({
   modalHeader: {minHeight: 56, paddingLeft: layout.gutter, paddingRight: 4, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border},
   headerTitle: {flex: 1, minWidth: 0, marginRight: 8}, messages: {paddingHorizontal: chatMetrics.side, gap: chatMetrics.itemGap}, stack: {gap: layout.gap},
   userText: {color: chatColors.userText},
-  replyText: {color: chatColors.textSecondary}, errorBar: {position: 'absolute', left: 0, right: 0},
+  replyText: {color: chatColors.textSecondary}, errorBar: {position: 'absolute', left: 0, right: 0, backgroundColor: colors.errorSurface},
   empty: {alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24, paddingVertical: 64, gap: 16}, emptyRefresh: {minHeight: 48, justifyContent: 'center', paddingHorizontal: 16},
   // Figma 2-1 bubble: 8 dp padding, 16 dp corners but the bottom-right, Content/100. A short message
   // shrinks to its text as in the frame; a long one uses the width up to a 48 dp left margin
@@ -1142,7 +1162,10 @@ const styles = themedStyles(() => StyleSheet.create({
   answerButton: {minHeight: 48, paddingHorizontal: 16, paddingVertical: 12, justifyContent: 'center', alignItems: 'center', borderRadius: 6, backgroundColor: colors.control, marginTop: 4},
   primaryButton: {backgroundColor: chatColors.inverse}, questionInput: {gap: 8, marginTop: 8}, option: {minHeight: 48, justifyContent: 'center', borderColor: colors.border, borderWidth: 1, borderRadius: 8, padding: 12, gap: 4},
   answerInput: {color: chatColors.textPrimary, minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 6},
-  error: {flexDirection: 'row', backgroundColor: colors.errorSurface, paddingLeft: 16, alignItems: 'center'}, errorText: {flex: 1, color: colors.error},
+  error: {flexDirection: 'row', minHeight: 56, paddingLeft: 16, alignItems: 'center'}, errorText: {flex: 1, color: colors.error},
+  errorToggle: {width: 32, height: 48, alignItems: 'center', justifyContent: 'center'},
+  // Details scroll inside a bounded box so a long diagnostic never covers the conversation.
+  errorDetail: {maxHeight: 160}, errorDetailContent: {paddingHorizontal: 16, paddingBottom: 12},
   // Figma 2-1 field: Surface/900 pill, 12 dp padding, 48 dp ambient shadow, 16 dp from the sides.
   hidden: {opacity: 0},
   composerStack: {position: 'absolute', left: chatMetrics.side, right: chatMetrics.side, gap: 8},
