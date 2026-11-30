@@ -70,6 +70,8 @@ export interface AgentChatScreenProps {
   workspaces: WorkspaceView[];
   loading: boolean;
   busy: boolean;
+  /** False until the conversation's saved draft is restored; draft actions wait for it (BUG-0058). */
+  draftReady?: boolean;
   error?: string;
   historyError?: string;
   workspaceError?: string;
@@ -176,17 +178,17 @@ function PendingSubmissionCard({text, language, onRetry, onContinue}: {text: str
  * [afresh] is offered on TAKU's own conversation only: when a request fails there, TAKU can carry
  * on in a new conversation instead of leaving the user with a main conversation that cannot answer.
  */
-function FailedTaskCard({failure, language, busy, onRestore, afresh}: {failure: {taskId: string; message: string; messageCode?: string; historyUnsynced?: boolean; prompt: string}; language: Language; busy: boolean; onRestore: (taskId: string) => void;
+function FailedTaskCard({failure, language, busy, draftReady, onRestore, afresh}: {failure: {taskId: string; message: string; messageCode?: string; historyUnsynced?: boolean; prompt: string}; language: Language; busy: boolean; draftReady: boolean; onRestore: (taskId: string) => void;
   afresh?: {label: string; hint: string; run: () => void}}) {
   const t = textFor(language);
   return <View testID="failed-task-card" style={styles.pendingSubmission}>
     <Label role="meta" style={{color: colors.error}}>{t('taskFailed')}</Label>
     {!!failure.message && <Label selectable role="meta">{taskMessage(language, failure.messageCode, failure.message, failure.historyUnsynced)}</Label>}
     {!!failure.prompt && <OriginalRequestPreview text={failure.prompt} language={language}/>}
-    <Label role="caption" style={styles.secondary}>{t('restoreDraftExplanation')}</Label>
+    <Label role="caption" style={styles.secondary}>{t(busy || draftReady ? 'restoreDraftExplanation' : 'restoreNeedsDraft')}</Label>
     <Pressable testID="restore-failed-task" accessibilityRole="button" accessibilityLabel={t('restoreFailedRequest')}
-      accessibilityState={{disabled: busy}} disabled={busy} onPress={() => onRestore(failure.taskId)}
-      style={[styles.pendingRetry, busy && styles.sendDisabled]}>
+      accessibilityState={{disabled: busy || !draftReady}} disabled={busy || !draftReady} onPress={() => onRestore(failure.taskId)}
+      style={[styles.pendingRetry, (busy || !draftReady) && styles.sendDisabled]}>
       <Icon name="arrow_left" size={16} color={chatColors.icon}/><Label role="meta">{t('restoreFailedRequest')}</Label>
     </Pressable>
     {afresh && <>
@@ -555,6 +557,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Refresh shares the controller's one action at a time: while one runs, it shows progress
   // instead of looking tappable and ignoring the tap.
   const refreshing = props.busy || props.loading;
+  const draftReady = props.draftReady ?? true;
   // A runtime turn error is summarized; app errors (props.error) are already localized (BUG-0055).
   const banner = useMemo(() => !error ? null : props.error ? {summary: props.error, detail: ''} : turnError(error, language === 'zh'),
     [error, props.error, language]);
@@ -852,7 +855,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       const last = props.plugins.at(-1);
       if (event.nativeEvent.key === 'Backspace' && last && range?.start === 0 && range.end === 0) props.onRemovePlugin(last.id);
     }}
-    editable={!props.loading && !props.busy} onFocus={() => { setInputFocused(true); void showKeyboard().catch(() => {}); }}
+    editable={!props.loading && !props.busy && draftReady} onFocus={() => { setInputFocused(true); void showKeyboard().catch(() => {}); }}
     onBlur={() => setInputFocused(false)}
     onContentSizeChange={event => setComposerHeight(Math.max(40, Math.min(144, Math.ceil(event.nativeEvent.contentSize.height))))}
     style={[chatType.bodyLg(language === 'zh' || containsChinese(props.draft)), styles.input, composerExpanded && styles.inputExpanded,
@@ -978,12 +981,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         onView={() => selectTaskThread(card.thread.id)}/>)}
       {props.session?.questions.map(question => <PendingCard key={question.key} question={question} language={language} busy={props.busy} onAnswer={props.onAnswer} onOpenRequest={() => openRequests(question.key)}/>)}
       {!!props.session?.nativeOnlyRequests && <View style={styles.question}><Label role="label">{t('needsYou')}</Label><Pressable accessibilityRole="button" onPress={() => openRequests()} style={styles.answerButton}><Label role="meta">{language === 'zh' ? '查看待处理请求' : 'Review pending requests'}</Label></Pressable></View>}
-      {taskFailure && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={props.busy || props.loading} onRestore={props.onRestoreFailedTask}
+      {taskFailure && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={props.busy || props.loading} draftReady={draftReady} onRestore={props.onRestoreFailedTask}
         afresh={isMainChat && sessionId && onStartMainAfresh ? {label: ct('continueAfresh'), hint: ct('continueAfreshHint'), run: () => onStartMainAfresh(taskFailure.prompt)} : undefined}/>}
       {props.recovery.map(entry => <View key={entry.id} style={styles.pendingSubmission}>
         {!!entry.text && <OriginalRequestPreview text={entry.text} language={language}/>}
         {entry.attachments.map(item => <Label key={item.id} role="caption">{item.name}</Label>)}
-        <Pressable testID="restore-saved-draft" accessibilityRole="button" disabled={props.busy || props.loading} style={styles.pendingRetry}
+        <Pressable testID="restore-saved-draft" accessibilityRole="button" accessibilityState={{disabled: props.busy || props.loading || !draftReady}}
+          disabled={props.busy || props.loading || !draftReady} style={[styles.pendingRetry, !draftReady && styles.sendDisabled]}
           onPress={() => props.onRestoreSavedDraft(entry.id)}><Label role="meta">{language === 'zh' ? '恢复已保存草稿' : 'Restore saved draft'}</Label></Pressable>
       </View>)}
       {panelTarget && !running && !props.session?.queued && !pendingSubmission && <PanelEditPrompt language={language} onSuggest={suggestEdit}/>}

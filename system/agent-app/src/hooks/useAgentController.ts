@@ -105,6 +105,9 @@ export function useAgentController() {
   const continuedLaunches = useRef(new Set<string>());
   const [continuedLaunch, setContinuedLaunch] = useState('');
   const draftReady = useRef(false);
+  // The screen's copy of draftReady, and whether the last restore failed rather than still running.
+  const [draftAvailable, setDraftAvailable] = useState(false);
+  const draftFailed = useRef(false);
   const optimisticRef = useRef<OptimisticSubmission[]>([]);
   sessionRef.current = session;
 
@@ -242,7 +245,7 @@ export function useAgentController() {
     if (panelTarget.current && panelTarget.current.originThreadId !== id) assignPanelTarget(null);
     const ticket = ++generation.current;
     const slot = composer(id);
-    draftReady.current = false; setRestoring(true); setPendingSubmission(null);
+    draftReady.current = false; draftFailed.current = false; setDraftAvailable(false); setRestoring(true); setPendingSubmission(null);
     selectedRef.current = id;
     if (!preserveConversationKey) setConversationKey(id || 'new');
     streamRef.current = {state: emptySessionStream(id), healthy: false, failed: false};
@@ -312,9 +315,13 @@ export function useAgentController() {
         setDraftSnapshot(slot.snapshot);
         if (restoredDraft.saveError) setDraftError(messageRef.current(restoredDraft.saveError));
         draftReady.current = true;
+        setDraftAvailable(true);
       },
       // A missing receipt read must never enable a new request ID. Release the spinner, keep Send guarded.
-      reject: () => setError(messageRef.current(new AgentGatewayError('Draft restore failed', 'DRAFT_RESTORE_UNAVAILABLE'))),
+      reject: () => {
+        draftFailed.current = true;
+        setError(messageRef.current(new AgentGatewayError('Draft restore failed', 'DRAFT_RESTORE_UNAVAILABLE')));
+      },
       settled: () => setRestoring(false),
     });
   }, [assignPanelTarget, composer, showDraft, syncNativeSelection, updateOptimistic]);
@@ -598,7 +605,18 @@ export function useAgentController() {
     }
   }, [message, select]);
 
-  const changeAttachments = useCallback((operation: (draft: ComposerSnapshot) => Promise<ComposerSnapshot | null>) => run(async () => {
+  /**
+   * Draft actions need the restored draft. Without it they stop before run(), which clears the
+   * error: a failed restore keeps its message instead of vanishing while nothing happens, which
+   * also uncovered the older error under it (BUG-0058).
+   */
+  const draftBlocked = useCallback(() => {
+    if (draftReady.current) return false;
+    if (draftFailed.current && mounted.current) setError(messageRef.current(new AgentGatewayError('Draft restore failed', 'DRAFT_RESTORE_UNAVAILABLE')));
+    return true;
+  }, []);
+
+  const changeAttachments = useCallback((operation: (draft: ComposerSnapshot) => Promise<ComposerSnapshot | null>) => draftBlocked() ? Promise.resolve() : run(async () => {
     if (!draftReady.current) return;
     const id = selectedRef.current, ticket = generation.current, slot = composer(id);
     try { await slot.mutate(operation); }
@@ -608,7 +626,7 @@ export function useAgentController() {
     } finally {
       if (mounted.current && generation.current === ticket) { setDraftSnapshot(slot.snapshot); showDraft(slot.text); }
     }
-  }), [composer, run, showDraft]);
+  }), [composer, draftBlocked, run, showDraft]);
 
   const pickAttachment = useCallback(async (kind: ComposerPickerKind) => {
     let refused = '';
@@ -818,9 +836,9 @@ export function useAgentController() {
     }
   }, [assignPanelTarget, composer, create, deliver, message, pendingSubmission, updateOptimistic]);
 
-  const send = useCallback(() => run(() => submit(draftRef.current.trim())), [run, submit]);
+  const send = useCallback(() => draftBlocked() ? Promise.resolve() : run(() => submit(draftRef.current.trim())), [draftBlocked, run, submit]);
 
-  const retrySubmission = useCallback(() => run(async () => {
+  const retrySubmission = useCallback(() => draftBlocked() ? Promise.resolve() : run(async () => {
     if (!draftReady.current) return;
     const id = selectedRef.current;
     const stored = await AsyncStorage.getItem(pendingKey(id));
@@ -835,9 +853,9 @@ export function useAgentController() {
         ? reconcileOptimisticSubmission({...request, state: 'failed', error: message(problem), errorKey: 'replyFailed'}, sessionRef.current) : request));
       throw problem;
     }
-  }), [deliver, message, pendingSubmission, run, updateOptimistic]);
+  }), [deliver, draftBlocked, message, pendingSubmission, run, updateOptimistic]);
 
-  const continueWithoutResending = useCallback(() => run(async () => {
+  const continueWithoutResending = useCallback(() => draftBlocked() ? Promise.resolve() : run(async () => {
     if (!draftReady.current) return;
     const id = selectedRef.current;
     const stored = await AsyncStorage.getItem(pendingKey(id));
@@ -867,7 +885,7 @@ export function useAgentController() {
     }
     updateOptimistic(requests => requests.filter(request => request.requestId !== pending.requestId));
     if (selectedRef.current === id) { setPendingSubmission(null); setError(''); }
-  }), [composer, pendingSubmission, run, showDraft, updateOptimistic]);
+  }), [composer, draftBlocked, pendingSubmission, run, showDraft, updateOptimistic]);
 
   const restoreFailedTask = useCallback((taskId: string) => changeAttachments(async ({threadId, revision}) => {
     if (sessionRef.current?.id !== threadId || sessionRef.current.taskFailure?.taskId !== taskId)
@@ -950,7 +968,7 @@ export function useAgentController() {
   }, [assignPanelTarget, persistPrimaryThread, run, saveDraft, select]);
 
   return {
-    session, threads, workspaces, loading: loading || restoring, busy, error: draftError || error || selectionError || readError, draft,
+    session, threads, workspaces, loading: loading || restoring, busy, draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
     historyError, workspaceError, visible,
     primaryThreadId, isMainChat: isMainConversation(selected, primaryThreadId),
     draftSessionId: selected, pendingSubmission, conversationKey, externalOpens,
