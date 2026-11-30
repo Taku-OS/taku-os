@@ -16,8 +16,11 @@ final class AudioConfigBridge {
  private static final String GEMINI_LIVE_PROFILE="gemini-live";
  private static final Set<String> LIVE_PROFILES=Set.of(DEFAULT_LIVE_PROFILE,GEMINI_LIVE_PROFILE);
  private static boolean started;
+ private static LocalServerSocket early;
+ /** Takes the socket name before the user unlocks, so an app can't hold it first (see TaskBroker). */
+ static synchronized void bindEarly()throws java.io.IOException { if(early==null&&!started)early=new LocalServerSocket("taku-audio-config"); }
  static synchronized void start()throws Exception {
-  if(started)return;LocalServerSocket server=new LocalServerSocket("taku-audio-config");started=true;
+  if(started)return;LocalServerSocket server=early!=null?early:new LocalServerSocket("taku-audio-config");early=null;started=true;
   Thread accept=new Thread(()->{while(true)try{LocalSocket socket=server.accept();Thread worker=new Thread(()->serve(socket),"audio-config-peer");worker.setDaemon(true);worker.start();}catch(Exception e){break;}},"audio-config-listener");accept.setDaemon(true);accept.start();
  }
  private static boolean trusted(int uid)throws Exception {
