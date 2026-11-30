@@ -46,15 +46,16 @@ test('terminal updates, canonical item aliases and reconnect preserve primary ca
   assert.equal(unchanged.blocks.at(-1), view.blocks.at(-1));
 });
 
-test('multi-item replies expose exactly one readable answer and keep commentary and native tool history', () => {
+test('multi-item replies expose exactly one readable answer, show commentary first and keep native tool history', () => {
   const reply = mainReply('thread', 'multi-source', 1, 'streaming');
   reply.provenance.sourceItemIds = ['answer', 'continuation'];
   const items = [user('user'), {id: 'comment', type: 'agentMessage', phase: 'commentary', text: 'Checking notes'},
     {id: 'tool', type: 'commandExecution', command: 'read notes', status: 'completed'}, ...replyItems(reply)];
   const view = projectSession({thread: {id: 'thread', turns: [{id: 'turn', status: 'inProgress', items, mainReplies: {[reply.id]: reply}}]}});
-  assert.equal(view.blocks.at(-1).parts.length, 1);
+  // BUG-0061: commentary is a progress part before the answer, not part of the readable answer.
+  assert.deepEqual(view.blocks.at(-1).parts.map(part => [part.id, part.progress === true]), [['turn/comment', true], [`turn/reply/${reply.id}`, false]]);
   assert.equal(view.blocks.at(-1).text, reply.readableText);
-  assert.deepEqual(view.blocks.at(-1).activity.map(item => item.id), ['turn/comment', 'turn/tool']);
+  assert.deepEqual(view.blocks.at(-1).activity.map(item => item.id), ['turn/tool']);
 });
 
 test('invalid or unsanitized atomic reply events retain the last accepted view and require resync', () => {

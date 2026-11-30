@@ -34,7 +34,7 @@ export function beginOptimisticSubmission(
 }
 
 /** Reasoning counts: a model that is thinking has answered the request, so it never times out as unanswered. */
-export const hasResponse = (block: MessageBlock | undefined) => Boolean(block && (block.text.trim() || block.parts?.some(part => part.card || part.replyState) || block.activity.length || block.attachments.length || block.thinking));
+export const hasResponse = (block: MessageBlock | undefined) => Boolean(block && (block.text.trim() || block.parts?.some(part => part.text || part.card || part.replyState) || block.activity.length || block.attachments.length || block.thinking));
 
 /** A rejected steer may have been published as a new, independently identified task. */
 export function acceptOptimisticReceipt(request: OptimisticSubmission, receipt: Record<string, unknown>): OptimisticSubmission {

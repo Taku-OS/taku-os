@@ -14,14 +14,14 @@ import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
-import {activityName, list, record, string, type Activity, type Json, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
-import {humanizeToolNames} from '../model/phoneTools';
+import {list, record, string, type Json, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
 import {turnError, turnErrorKey} from '../model/turnError';
 import {taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
-import {ReplyLoading} from './ReplyLoading';
+import {WorkingDots} from '../chat/WorkingDots';
+import {workStatusText, workStep} from '../chat/workStatus';
 import {ThinkingBlock} from '../chat/ThinkingBlock';
 import {gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
@@ -203,24 +203,9 @@ function FailedTaskCard({failure, language, busy, draftReady, onRestore, afresh}
 
 const statusKey: Record<string, TextKey> = {running: 'working', completed: 'completed', failed: 'failed', stopped: 'stopped', waiting: 'waiting', unknown: 'unknown'};
 
-function ActivityRow({item, language}: {item: Activity; language: Language}) {
-  const [open, setOpen] = useState(false), t = textFor(language);
-  const name = activityName(item, key => t(key as TextKey));
-  return <View style={styles.activityItem}>
-    <Pressable accessibilityRole="button" accessibilityLabel={`${name}. ${t(statusKey[item.status])}. ${t(open ? 'hideDetails' : 'showDetails')}`}
-      accessibilityState={{expanded: open}} onPress={() => setOpen(!open)} style={styles.activityRow}>
-      <View style={[styles.statusDot, {backgroundColor: item.status === 'failed' ? colors.error : item.status === 'running' ? colors.brand : colors.muted}]}/>
-      <Label role="meta" style={[styles.activityName, styles.secondary]}>{name}</Label>
-      <Label role="caption" style={[styles.activityStatus, {color: item.status === 'failed' ? colors.error : colors.secondary}]}>{t(statusKey[item.status])}</Label>
-      <View style={styles.activityChevron}>{!!item.text && <Icon name={open ? 'chevron_down' : 'chevron_right'} size={16} color={colors.secondary}/>}</View>
-    </Pressable>
-    {open && !!item.text && <Label selectable role="caption" style={styles.details}>{humanizeToolNames(item.text, key => t(key as TextKey))}</Label>}
-  </View>;
-}
-
 type ViewHandle = React.ComponentRef<typeof View>;
 
-const hasBody = (block: ChatMessageBlock) => !!block.text || !!block.parts?.some(part => part.card || part.replyState);
+const hasBody = (block: ChatMessageBlock) => !!block.text || !!block.parts?.some(part => part.text || part.card || part.replyState);
 
 
 function MessageBody({block, language, renderMarkdown, renderCard, demand}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand}) {
@@ -233,7 +218,16 @@ function MessageBody({block, language, renderMarkdown, renderCard, demand}: {blo
     </>}</React.Fragment>)}</View>;
 }
 
-function Message({block, language, renderMarkdown, renderCard, expanded, thinkingExpanded, demand, onToggleActivity, onToggleThinking, onLongPressReply}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; expanded: boolean; thinkingExpanded: boolean; demand: CardDemand; onToggleActivity: () => void; onToggleThinking: () => void; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void}) {
+/** What Taku is doing now: the nine-dot loader and one short line, updated step by step (BUG-0061). */
+function WorkStatus({text}: {text: string}) {
+  return <View testID="work-status" accessible accessibilityRole="progressbar" accessibilityLabel={text} accessibilityState={{busy: true}}
+    accessibilityLiveRegion="polite" style={styles.workStatus}>
+    <WorkingDots/>
+    <Label role="meta" numberOfLines={1} style={[styles.secondary, styles.workStatusText]}>{text}</Label>
+  </View>;
+}
+
+function Message({block, language, renderMarkdown, renderCard, thinkingExpanded, demand, onToggleThinking, onLongPressReply}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; thinkingExpanded: boolean; demand: CardDemand; onToggleThinking: () => void; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void}) {
   const t = textFor(language);
   const body = useRef<ViewHandle>(null);
   const {fontScale} = useWindowDimensions();
@@ -280,27 +274,18 @@ function Message({block, language, renderMarkdown, renderCard, expanded, thinkin
   const responseError = (block.responseError && taskMessage(language, block.responseErrorCode, block.responseError)) || (block.responseErrorKey ? t(block.responseErrorKey) : untrackedPending && untrackedTimeout ? t('replyTimeout') : '');
   const pending = !responseError && ((block.responsePending ?? untrackedPending) || waiting && !!block.thinking);
   const showState = !responseError && (block.status === 'failed' || block.status === 'stopped');
+  // While the turn runs, one line says what Taku is doing; finished tool calls are not listed.
+  const step = responseError ? null : workStep(block) ?? (pending && !hasBody(block) ? {kind: 'working' as const} : null);
   return <View style={styles.assistant}>
     {block.thinking && <ThinkingBlock thinking={block.thinking} language={language} expanded={thinkingExpanded} onToggle={onToggleThinking}/>}
-    {(hasBody(block) || pending || !!responseError) && <Pressable ref={body} testID={`reply-body-${block.id}`} style={{minHeight: 26 * fontScale}}
+    {(hasBody(block) || !!responseError) && <Pressable ref={body} testID={`reply-body-${block.id}`} style={{minHeight: 26 * fontScale}}
       disabled={!canCopy || !onLongPressReply} onLongPress={() => { if (body.current) onLongPressReply?.(block, body.current); }}
       accessibilityActions={canCopy ? [{name: 'longpress', label: t('copy')}] : undefined}
       onAccessibilityAction={() => { if (body.current) onLongPressReply?.(block, body.current); }}>
       {hasBody(block) && <MessageBody block={block} language={language} renderMarkdown={renderMarkdown} renderCard={renderCard} demand={demand}/>}
-      {pending && !hasBody(block) && <View style={{height: 26 * fontScale}}><ReplyLoading label={t('working')}/></View>}
       {!!responseError && <Label accessibilityLiveRegion="polite" role="meta" style={{color: colors.error}}>{responseError}</Label>}
     </Pressable>}
-    {block.activity.length > 0 && <View style={styles.activityGroup}>
-      <View style={styles.replyActions}>
-        {block.activity.length > 0 && <Pressable testID={`activity-${block.id}`} style={[styles.activityToggle, expanded && styles.activityToggleExpanded]} accessibilityRole="button" accessibilityState={{expanded}}
-          accessibilityLabel={t(expanded ? 'collapseActivity' : 'expandActivity')} onPress={onToggleActivity}>
-          <Icon name={block.status === 'completed' ? 'check' : 'history'} size={16} color={colors.secondary}/>
-          <Label role="meta" style={[styles.secondary, styles.activityHeading]}>{`${t('activity')}  ${block.activity.length}`}</Label>
-          <Icon name={expanded ? 'chevron_down' : 'chevron_right'} size={16} color={colors.secondary}/>
-        </Pressable>}
-      </View>
-      {expanded && <View style={styles.activityPanel}><View style={styles.activities}>{block.activity.map(item => <ActivityRow key={item.id} item={item} language={language}/>)}</View></View>}
-    </View>}
+    {step && <WorkStatus text={workStatusText(step, key => t(key as TextKey))}/>}
     {showState && <View style={styles.stateRow}><Label role="meta" style={{color: block.status === 'failed' ? colors.error : colors.secondary}}>{t(block.status === 'stopped' ? (hasText || block.activity.length ? 'responseStopped' : 'requestStopped') : statusKey[block.status])}</Label></View>}
   </View>;
 }
@@ -423,7 +408,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Taku Home lists panels; opening one hands off to the desktop.
   const [composerHeight, setComposerHeight] = useState(40);
   const [composerBox, setComposerBox] = useState(64);
-  const [expandedActivities, setExpandedActivities] = useState<Set<string>>(() => new Set());
   const [expandedThinking, setExpandedThinking] = useState<Set<string>>(() => new Set());
   // Android uses one complete native geometry snapshot, never KAV's asynchronously resized child.
   const space = sheetSpace(nativeIme ? imeGeometry : null, measuredHostHeight ?? dimensions.height, 0);
@@ -940,19 +924,14 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       renderItem={({item: block, index}) => {
         // Keyed by the reasoning itself: a reply keeps its opened thinking when its row id changes hands.
         const thinkingKey = `${sessionId}/${block.thinking?.id ?? ''}`;
-        const messageNode = <Message block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard} expanded={expandedActivities.has(`${sessionId}/${block.id}`)}
+        const messageNode = <Message block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
         thinkingExpanded={expandedThinking.has(thinkingKey)} demand={rowDemand(demandBand, index)}
         onToggleThinking={() => {
           // Opening it is reading, as with activity: the list stays where the reader is.
           if (!expandedThinking.has(thinkingKey)) dispatchScroll({type: 'scrolled', distance: Number.POSITIVE_INFINITY, byUser: true, spacerActive: pinnedSpacer > 0});
           setExpandedThinking(previous => {const next = new Set(previous); if (next.has(thinkingKey)) next.delete(thinkingKey); else next.add(thinkingKey); return next;});
         }}
-        onLongPressReply={openReplyMenu} onToggleActivity={() => {
-          const key = `${sessionId}/${block.id}`;
-          // Expanding is a reading action: keep the tapped reply in view instead of following the footer.
-          if (!expandedActivities.has(key)) dispatchScroll({type: 'scrolled', distance: Number.POSITIVE_INFINITY, byUser: true, spacerActive: pinnedSpacer > 0});
-          setExpandedActivities(previous => {const next = new Set(previous); if (next.has(key)) next.delete(key); else next.add(key); return next;});
-        }}/>;
+        onLongPressReply={openReplyMenu}/>;
         if (pinnedTurn && (block.id === pinnedTurn.userId || block.id === pinnedTurn.assistantId)) {
           const roleKey = block.id === pinnedTurn.userId ? 'user' : 'assistant';
           return <View onLayout={event => {
@@ -1157,17 +1136,10 @@ const styles = themedStyles(() => StyleSheet.create({
   reactionTint: {...StyleSheet.absoluteFill, borderRadius: 12, borderWidth: 2,
     borderColor: chatColors.reactionRing, backgroundColor: chatColors.reactionFill},
   reactionText: {...chatType.bodyLg(), color: '#FFFFFF'}, assistant: {gap: chatMetrics.replyGap}, messageParts: {gap: chatMetrics.replyGap},
-  replyActions: {flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', maxWidth: '100%', gap: 8},
-  activityToggle: {flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, flexShrink: 1, paddingRight: 4},
-  activityGroup: {gap: 8}, activityHeading: {lineHeight: 20},
-  // Leave 8dp outside the panel; its first 32dp row centers a 20dp label with 6dp of inner space.
-  activityToggleExpanded: {minHeight: 32, paddingTop: 12},
-  activityPanel: {backgroundColor: colors.subtle, borderRadius: 12, paddingHorizontal: 12},
-  activities: {gap: 0}, activityItem: {gap: 0},
-  activityRow: {minHeight: 32, paddingVertical: 2, flexDirection: 'row', alignItems: 'center', gap: 8},
-  activityName: {flex: 1, minWidth: 0, lineHeight: 20}, activityStatus: {flexShrink: 0, lineHeight: 20},
-  activityChevron: {width: 16, alignItems: 'center', justifyContent: 'center'},
-  statusDot: {width: 6, height: 6, borderRadius: 3, flexShrink: 0}, details: {color: colors.secondary, paddingLeft: 14, marginBottom: 4},
+  // Live work status (BUG-0061): the 16dp nine-dot loader, then one line of what Taku is doing.
+  workStatus: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 28, alignSelf: 'flex-start', maxWidth: '100%'},
+  workStatusText: {flexShrink: 1, lineHeight: 20},
+  statusDot: {width: 6, height: 6, borderRadius: 3, flexShrink: 0},
   stateRow: {flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28}, historyHint: {color: colors.muted},
   workspace: {backgroundColor: chatColors.surfaceRaised, borderRadius: 16, padding: 8, gap: 8}, workspaceHeading: {minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4},
   workspaceTitle: {color: colors.white, flex: 1}, preview: {width: '100%', aspectRatio: 1.6, maxHeight: 244, backgroundColor: '#252525', overflow: 'hidden', borderRadius: 12},

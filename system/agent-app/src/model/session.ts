@@ -23,6 +23,8 @@ export interface MessagePart {
   card?: CardPresentation;
   replyState?: MainReply['lifecycle'];
   superseded?: boolean;
+  /** A progress message written before the answer ("Checking now."): shown in order, not part of the answer text. */
+  progress?: boolean;
 }
 /**
  * The model's public reasoning summary for one reply: every reasoning record of the reply, in order.
@@ -272,12 +274,14 @@ export function projectSession(value: unknown): SessionView {
       const writing = tail && active && thoughtLast && thoughts[thoughts.length - 1]?._streamCompleted !== true;
       const thinking = thoughts.length ? thinkingOf(`${turnId}/thinking/${anchor}`, thoughts, writing) : undefined;
       if (!segment.length && !thinking && !finalState) return;
-      // A card is part of the answer, so text before it is not demoted to commentary.
+      // Progress messages ("Checking now.") show as replies in the order they were written, before the
+      // answer; tool calls only feed the live work status and are not shown once the turn ends (BUG-0061).
+      // A card is part of the answer, so text before it is not demoted to progress.
       const lastTool = segment.reduce((last, item, i) => toolTypes.has(string(item.type)) && !isStateCardItem(item) ? i : last, -1);
       const parts: MessagePart[] = [], activities: Activity[] = [];
       segment.forEach((item, i) => {
         const type = string(item.type);
-        const commentary = type === 'agentMessage' && (item.phase === 'commentary' || (!label(item.phase) && i < lastTool));
+        const progress = type === 'agentMessage' && (item.phase === 'commentary' || (!label(item.phase) && i < lastTool));
         const replyId = string(item.replyId) || Object.keys(replies).find(key => list(record(record(replies[key]).provenance).sourceItemIds).includes(item.id));
         if (replyId) {
           if (shownReplies.has(replyId)) return;
@@ -301,17 +305,18 @@ export function projectSession(value: unknown): SessionView {
         const card = isStateCardItem(item) && itemStatus(item) === 'completed' && item.success !== false ? presentationRequest(item, id) : null;
         if (card) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, text: '', active: false,
           card: {kind: 'matter', request: card, sourceId: `${turnId}/${label(item.id) || `part-${i}`}`}});
-        else if (toolTypes.has(type) || commentary) activities.push(activity(item, turnId, outputs, i));
+        else if (toolTypes.has(type)) activities.push(activity(item, turnId, outputs, i));
         else if (type === 'agentMessage' || type === 'plan') {
-          const itemActive = tail && active && item._streamCompleted !== true
+          // Only the newest item can still be streaming; a message followed by a tool is finished.
+          const itemActive = tail && active && i === segment.length - 1 && item._streamCompleted !== true
             && !['completed', 'failed', 'stopped'].includes(itemStatus(item));
           const text = trimPartialSurrogate(string(item.text), itemActive);
-          if (text) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, text, active: itemActive});
+          if (text) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, text, active: itemActive, ...(progress ? {progress: true} : {})});
         }
       });
       const primary = parts.find(part => part.card?.kind === 'primary')?.card;
       if (parts.length || activities.length || thinking || finalState) blocks.push({id: primary?.kind === 'primary' ? `${turnId}/reply-anchor/${primary.reply.provenance.anchorOrdinal}` : `${turnId}/after/${anchor}`,
-        turnId, role: 'assistant', text: parts.map(part => part.text).filter(Boolean).join('\n\n'), parts, attachments: [], activity: activities,
+        turnId, role: 'assistant', text: parts.filter(part => !part.progress).map(part => part.text).filter(Boolean).join('\n\n'), parts, attachments: [], activity: activities,
         ...(thinking ? {thinking} : {}), status, active: tail && active});
       segment = []; thoughts = []; thoughtLast = false;
     };
