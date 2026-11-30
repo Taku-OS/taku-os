@@ -46,7 +46,10 @@ export function handoffCandidate(selected: string, session: SessionView | null, 
     return {threadId: selected, turnId, taskId: sending.taskId || '',
       knownTurnIds: turnId ? null : newest(sending.baselineTurnIds)};
   }
-  if (current?.queued) return {threadId: selected, turnId: '', taskId: current.taskId, knownTurnIds: newest(turnsOf(current))};
+  if (current?.queued) {
+    if (current.taskTurnId) return {threadId: selected, turnId: current.taskTurnId, taskId: current.taskId, knownTurnIds: null};
+    return {threadId: selected, turnId: '', taskId: current.taskId, knownTurnIds: newest(turnsOf(current))};
+  }
   if (current?.running) {
     const active = [...current.blocks].reverse().find(block => block.active);
     return {threadId: selected, turnId: active?.turnId ?? '', taskId: '', knownTurnIds: null};

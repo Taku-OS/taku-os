@@ -13,9 +13,11 @@ import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Set;
+import java.util.UUID;
 
 /** Reads the existing reservation in the active task's broker-owned OpenTable screen. */
 final class DiningBookingRead {
+    private static final long MAX_AVAILABILITY_AGE_MS = 5 * 60_000;
     private static final Set<String> BINDING =
             Set.of(
                     "bookingKey",
@@ -27,6 +29,7 @@ final class DiningBookingRead {
                     "displayId",
                     "userId",
                     "taskId");
+    private static final Set<String> NUMERIC_BINDING = Set.of("displayId", "userId", "taskId");
 
     private DiningBookingRead() {}
 
@@ -35,6 +38,9 @@ final class DiningBookingRead {
                         "booking-inspect",
                         "booking-verify-date",
                         "booking-begin-submit",
+                        "booking-observe-unavailable",
+                        "booking-reconcile-unavailable",
+                        "booking-verify-slot-date",
                         "booking-reconcile",
                         "booking-reconcile-date",
                         "booking-safe-input")
@@ -129,9 +135,14 @@ final class DiningBookingRead {
             case "booking-verify-date", "booking-reconcile-date" ->
                     verifyDate(context, target, watch, state);
             case "booking-begin-submit" -> beginSubmit(context, target, watch, state);
+            case "booking-observe-unavailable" ->
+                    observeUnavailable(context, target, watch, state);
+            case "booking-reconcile-unavailable" ->
+                    reconcileUnavailable(context, target, watch, state);
+            case "booking-verify-slot-date" -> verifySlotDate(context, target, watch, state);
             case "booking-inspect", "booking-reconcile" ->
                     inspectReceipt(context, target, watch, state);
-            case "booking-safe-input" -> navigation(context, target, state);
+            case "booking-safe-input" -> navigation(context, target, watch, state);
             default -> throw new IOException("UNKNOWN_POLL_METHOD");
         };
     }
@@ -155,16 +166,31 @@ final class DiningBookingRead {
         return found;
     }
 
-    private static JSONObject navigation(Context context, JSONObject target, State state)
-            throws Exception {
+    private static JSONObject navigation(
+            Context context, JSONObject target, JSONObject watch, State state) throws Exception {
         if (state.phase() != Phase.WORKING && state.phase() != Phase.UNKNOWN) throw changed();
         int display = target.getInt("displayId");
+        JSONObject input = target.getJSONObject("input");
+        if ("open_profile".equals(input.opt("tool"))) {
+            if (input.length() != 1) throw changed();
+            if (!DiningBookingRetry.needsProfileCheck(watch, state))
+                return new JSONObject().put("bookingProfileCheck", "not_required")
+                        .put("inputApplied", false);
+            String profile = DiningPollUi.read(
+                    ui -> DiningBookingNavigation.openProfile(
+                            () -> DiningPollUi.root(ui, display, "com.opentable"),
+                            () -> check(context, target, state)));
+            return new JSONObject().put("bookingProfileCheck", profile)
+                    .put("inputApplied", "opened".equals(profile) || "opening".equals(profile));
+        }
         DiningPollUi.read(
                 ui -> {
                     DiningBookingNavigation.apply(
+                            ui,
+                            display,
                             () -> DiningPollUi.root(ui, display, "com.opentable"),
                             () -> check(context, target, state),
-                            target.getJSONObject("input"));
+                            input);
                     return null;
                 });
         return new JSONObject().put("inputApplied", true);
@@ -242,6 +268,122 @@ final class DiningBookingRead {
         for (String field : BINDING) value.put(field, target.get(field));
         return value.put("readOnlyBooking", target.optBoolean("readOnlyBooking"))
                 .put("readOnlyForeground", target.optBoolean("readOnlyForeground"));
+    }
+
+    private static boolean sameBinding(JSONObject proof, JSONObject target) {
+        for (String field : BINDING) {
+            Object saved = proof.opt(field), current = target.opt(field);
+            if (NUMERIC_BINDING.contains(field)) {
+                if (!(saved instanceof Integer || saved instanceof Long)
+                        || !(current instanceof Integer || current instanceof Long)
+                        || ((Number) saved).longValue() != ((Number) current).longValue())
+                    return false;
+            } else if (!(saved instanceof String value) || value.isBlank() || !value.equals(current)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static JSONObject verifySlotDate(
+            Context context, JSONObject target, JSONObject watch, State state) throws Exception {
+        requirePreSubmit(watch, state);
+        int display = target.getInt("displayId");
+        LocalDate date = DiningPollUi.read(ui -> DiningOpenTableView.selectedSlotDate(ui, display));
+        check(context, target, state);
+        if (!state.meal().when().toLocalDate().equals(date)) {
+            throw new IOException("OPENTABLE_SELECTED_DATE_UNVERIFIED");
+        }
+        JSONObject proof =
+                binding(target)
+                        .put("date", date.toString())
+                        .put("capturedAt", System.currentTimeMillis());
+        watch.put("openTableSlotDate", proof);
+        DiningPollBooking.save(context, watch);
+        return new JSONObject().put("dateVerified", true).put("proof", proof);
+    }
+
+    private static boolean recentSlotDate(
+            JSONObject proof, JSONObject target, State state, long now) {
+        if (proof == null || !sameBinding(proof, target)) return false;
+        long capturedAt = proof.optLong("capturedAt");
+        return state.meal().when().toLocalDate().toString().equals(proof.optString("date"))
+                && capturedAt >= state.booking().consentAt().toEpochMilli()
+                && capturedAt <= now
+                && now - capturedAt <= MAX_AVAILABILITY_AGE_MS;
+    }
+
+    private static JSONObject observeUnavailable(
+            Context context, JSONObject target, JSONObject watch, State state) throws Exception {
+        requirePreSubmit(watch, state);
+        if (watch.has("openTableFailure"))
+            throw new IOException("OPENTABLE_FALLBACK_ALREADY_RECONCILED");
+        int display = target.getInt("displayId");
+        var view = DiningPollUi.read(ui -> DiningOpenTableView.read(ui, display));
+        var reason =
+                DiningOpenTableAvailability.unavailable(
+                        view,
+                        bookingTarget(watch, state),
+                        recentSlotDate(
+                                watch.optJSONObject("openTableSlotDate"),
+                                target,
+                                state,
+                                System.currentTimeMillis()));
+        check(context, target, state);
+        JSONObject proof =
+                binding(target)
+                        .put("reason", reason.name())
+                        .put("evidenceId", UUID.randomUUID().toString())
+                        .put("observedAt", System.currentTimeMillis());
+        watch.put("openTableAvailability", proof);
+        DiningPollBooking.save(context, watch);
+        return new JSONObject().put("availabilityEvidence", proof);
+    }
+
+    private static JSONObject reconcileUnavailable(
+            Context context, JSONObject target, JSONObject watch, State state) throws Exception {
+        requirePreSubmit(watch, state);
+        JSONObject finished = watch.optJSONObject("openTableFailure");
+        if (finished != null) {
+            if (!sameBinding(finished, target))
+                throw new IOException("OPENTABLE_AVAILABILITY_TARGET_CHANGED");
+            return new JSONObject().put("watch", watch).put("openTableFailure", finished);
+        }
+        JSONObject proof = watch.optJSONObject("openTableAvailability");
+        long now = System.currentTimeMillis(),
+                observedAt = proof == null ? 0 : proof.optLong("observedAt");
+        if (proof == null
+                || !sameBinding(proof, target)
+                || observedAt < state.booking().consentAt().toEpochMilli()
+                || observedAt > now
+                || now - observedAt > MAX_AVAILABILITY_AGE_MS) {
+            throw new IOException("OPENTABLE_AVAILABILITY_PROOF_EXPIRED");
+        }
+        int display = target.getInt("displayId");
+        var view = DiningPollUi.read(ui -> DiningOpenTableView.read(ui, display));
+        DiningOpenTableAvailability.verifyNoReservation(view, bookingTarget(watch, state));
+        check(context, target, state);
+        JSONObject reconciled =
+                new JSONObject(proof.toString()).put("reconciledAt", System.currentTimeMillis());
+        watch.put("openTableFailure", reconciled);
+        DiningPollBooking.save(context, watch);
+        return new JSONObject().put("watch", watch).put("openTableFailure", reconciled);
+    }
+
+    private static void requirePreSubmit(JSONObject watch, State state) throws IOException {
+        if (state.phase() != Phase.WORKING || watch.has("openTableSubmission")) {
+            throw new IOException("OPENTABLE_SUBMISSION_STATUS_UNKNOWN");
+        }
+    }
+
+    private static DiningOpenTableAvailability.Target bookingTarget(JSONObject watch, State state)
+            throws Exception {
+        return new DiningOpenTableAvailability.Target(
+                state.booking().restaurant().name(),
+                watch.getString("bookingAddress"),
+                state.meal().when().toLocalDate(),
+                state.meal().when().toLocalTime(),
+                state.meal().people());
     }
 
     private static JSONObject verifyDate(

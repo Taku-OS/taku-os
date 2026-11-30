@@ -24,7 +24,11 @@ internal object NativeClient {
 
     @JvmStatic
     @Throws(Exception::class)
-    fun exchange(request: JSONObject): JSONObject = exchange(request, 45_000)
+    fun exchange(request: JSONObject): JSONObject {
+        val directPoll = request.optString("op") == "diningPollInput" &&
+            DiningPollSendState.directAction(request.optString("action"))
+        return exchange(request, if (directPoll) 100_000 else 45_000)
+    }
 
     @JvmStatic
     @Throws(Exception::class)

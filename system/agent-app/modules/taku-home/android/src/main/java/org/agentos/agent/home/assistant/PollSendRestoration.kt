@@ -8,17 +8,25 @@ import org.json.JSONObject
 /** Durable references only; native reply and immutable intent are revalidated before restoration. */
 internal object PollSendResumeStore {
   private const val MAX_CONFIRMED = 32
+  const val DIRECT_MODE = "direct-v1"
 
   fun record(thread: String, source: PollPreparationSource): JSONObject = JSONObject()
     .put("intentId", source.sendIntentId).put("executionThreadId", thread)
     .put("sourceRef", source.options.source().put("threadId", source.threadId))
+    .put("mode", DIRECT_MODE).put("contentHash", PollSendRestoration.hash(PollSendRestoration.binding(source)))
 
   @Synchronized
   fun save(context: Context, thread: String, source: PollPreparationSource) {
     val prefs = context.getSharedPreferences("poll-send-resume", 0)
     val entry = record(thread, source)
-    read(context, thread)?.takeIf { it.optString("intentId") == source.sendIntentId }
-      ?.optLong("confirmedAt")?.takeIf { it > 0 }?.let { entry.put("confirmedAt", it) }
+    read(context, thread)?.let { prior ->
+      if (prior.optString("intentId") != source.sendIntentId || prior.optString("executionThreadId") != thread ||
+        prior.optJSONObject("sourceRef")?.let(PollSendRestoration::hash) != PollSendRestoration.hash(entry.getJSONObject("sourceRef")) ||
+        (prior.has("mode") && (prior.optString("mode") != DIRECT_MODE || prior.optString("contentHash") != entry.getString("contentHash"))))
+        throw AssistantException("POLL_RESUME_SAVE_FAILED", "The original poll could not be verified.")
+      if (prior.optString("mode") == DIRECT_MODE) return
+      prior.optLong("confirmedAt").takeIf { it > 0 }?.let { entry.put("confirmedAt", it) }
+    }
     if (!prefs.edit().putString(thread, entry.toString()).commit())
       throw AssistantException("POLL_RESUME_SAVE_FAILED", "The original poll could not be saved. Try again shortly.")
   }
@@ -74,6 +82,7 @@ internal object PollSendRestoration {
     val id = record.getString("intentId"); val thread = record.getString("executionThreadId"); val ref = record.getJSONObject("sourceRef")
     val uuid = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
     if (!uuid.matches(id) || !uuid.matches(thread) || !uuid.matches(ref.getString("threadId"))) fail()
+    if (thread == ref.getString("threadId")) fail()
     val native = envelope.optJSONObject("result") ?: fail()
     if (envelope.opt("ok") != true || native.optString("intentId") != id || native.optString("sourceThreadId") != ref.optString("threadId")) fail()
     if (native.optString("executionThreadId").let { it.isNotBlank() && it != thread } ||
@@ -88,12 +97,14 @@ internal object PollSendRestoration {
       .put("groupName", target).put("question", question).put("options", native.getJSONArray("options"))
     val expected = native.getString("contentHash")
     if (hash(binding) != expected || execution.optJSONObject("thread")?.optString("id") != thread) fail()
-    // This is the gateway's actual current task request, not an Agent final reply.
-    val prompt = execution.optJSONObject("request")?.optString("prompt").orEmpty()
     val source = PollPreparationSource(ref.getString("threadId"), options, target, question, id)
-    val initial = prompt == pollSendRequest(source, false)
-    val inspection = native.optString("status") in setOf("unknown", "sent") && prompt == pollSendRequest(source, true)
-    if (!initial && !inspection) fail()
+    val prompt = execution.optJSONObject("request")?.optString("prompt").orEmpty()
+    val legacyRequest = matchesPollSendRequest(prompt, source, inspectOnly = false) ||
+      (native.optString("status") in setOf("unknown", "sent") && matchesPollSendRequest(prompt, source, inspectOnly = true))
+    if (record.has("mode")) {
+      if (record.optString("mode") != PollSendResumeStore.DIRECT_MODE || record.optString("contentHash") != expected ||
+        (prompt.isNotEmpty() && !legacyRequest)) fail()
+    } else if (!legacyRequest) fail()
     return source
   }
 

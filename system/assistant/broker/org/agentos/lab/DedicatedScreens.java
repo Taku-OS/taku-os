@@ -538,6 +538,11 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         return screen == null ? new JSONObject().put("bound", false) : item(screen);
     } }
 
+    boolean holds(String session, String pkg) throws Exception { try (CleanupWork.Held held = lock()) {
+        DedicatedScreen screen = own(session);
+        return screen != null && !screen.releasing && screen.apps.contains(pkg);
+    } }
+
     /** Policy writes and App grants share the ledger lock. Work that waits runs outside it. */
     List<RevokedScreen> configurePolicy(JSONObject patch) throws Exception { try (CleanupWork.Held held3 = lock()) {
         JSONObject policy = WorkspacePolicy.configure(patch);
@@ -1030,20 +1035,28 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      */
     JSONObject request(String session, Map<String, String> apps, String taskTitle)
             throws Exception {
-        return request(session, apps, taskTitle, false, "");
+        return request(session, apps, taskTitle, RequestMode.WAIT, "");
     }
 
     /** request_apps from a native turn: the allocation remembers that turn (see requestTurn). */
     JSONObject request(String session, Map<String, String> apps, String taskTitle, String turnId)
             throws Exception {
-        return request(session, apps, taskTitle, false, turnId);
+        return request(session, apps, taskTitle, RequestMode.WAIT, turnId);
     }
 
+    /** A direct user action reports a busy App instead of waiting behind another session. */
+    JSONObject requestNow(String session, Map<String, String> apps, String taskTitle)
+            throws Exception {
+        return request(session, apps, taskTitle, RequestMode.DIRECT, "");
+    }
+
+    private enum RequestMode { WAIT, DIRECT, USER_LAUNCH }
+
     private JSONObject request(String session, Map<String, String> apps, String taskTitle,
-            boolean immediate, String turnId) throws Exception {
+            RequestMode mode, String turnId) throws Exception {
         PhoneExecutionScreens.thread(session);
         try (CleanupWork.Held held = lock()) { cacheRequests.merge(session, 1, Integer::sum); }
-        try { return requestPinned(session, apps, taskTitle, immediate, turnId); }
+        try { return requestPinned(session, apps, taskTitle, mode, turnId); }
         finally {
             try (CleanupWork.Held held = lock()) {
                 cacheRequests.computeIfPresent(session, (key, count) -> count == 1 ? null : count - 1);
@@ -1055,7 +1068,8 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     JSONObject launch(String session, String pkg, String label, PhoneExecutionScreens.Action action)
             throws Exception {
         try {
-            JSONObject allocation = request(session, Map.of(pkg, label), label.substring(0, Math.min(80, label.length())), true, "");
+            JSONObject allocation = request(session, Map.of(pkg, label),
+                    label.substring(0, Math.min(80, label.length())), RequestMode.USER_LAUNCH, "");
             DedicatedScreen screen;
             try (CleanupWork.Held held = lock()) {
                 screen = exactScreen(session, allocation.getString("screenKey"), allocation.getString("generation"));
@@ -1095,7 +1109,8 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     }
 
     private JSONObject requestPinned(String session, Map<String, String> apps, String taskTitle,
-            boolean immediate, String turnId) throws Exception {
+            RequestMode mode, String turnId) throws Exception {
+        boolean immediate = mode == RequestMode.USER_LAUNCH;
         if (apps.isEmpty() || apps.size() > MAX_APPS_PER_REQUEST)
             throw new IOException("INVALID_SCREEN_PACKAGE");
         for (String pkg : apps.keySet()) PhoneExecutionScreens.packageName(pkg);
@@ -1129,6 +1144,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                     for (Ticket t : waiting) wanted.addAll(wants(t, ticket.screen.apps));
                     if (!wanted.isEmpty()) throw heldAppWanted(wanted);
                 }
+                if (mode == RequestMode.DIRECT && blocker(ticket) != null) throw new IOException("APP_BUSY");
                 refuseIfQueueFull(session, ticket.apps.keySet());
                 if (ticket.screen == null) {
                     ticket.allocationTurn = turnId;

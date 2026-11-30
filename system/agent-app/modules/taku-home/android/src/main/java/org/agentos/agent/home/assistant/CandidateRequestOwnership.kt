@@ -8,12 +8,12 @@ internal val AssistantState.candidatePresentationIdentity: String?
     "$requestGeneration/$threadId/${it.sourceIdentity}"
   }
 
-internal fun AssistantState.withPublishedTurn(next: TurnView?): AssistantState {
+internal fun AssistantState.withPublishedTurn(next: TurnView?, revealCandidates: Boolean = true): AssistantState {
   val settled = next != null && !next.active
   val nextOptions = next?.options
   val changedOptions = next != null && nextOptions?.sourceIdentity != options?.sourceIdentity
   val inputFinished = entry == EntryMode.None || (entry == EntryMode.Voice && voiceEntrySubmitted)
-  val reveal = settled && nextOptions != null && (changedOptions || turn?.active == true) &&
+  val reveal = revealCandidates && settled && nextOptions != null && (changedOptions || turn?.active == true) &&
     inputFinished && !voiceContinuous && !abandoned
   return copy(
     optionsItemId = if (changedOptions) nextOptions?.items?.firstOrNull()?.id else optionsItemId,

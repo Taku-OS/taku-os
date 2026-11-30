@@ -106,11 +106,13 @@ class AssistantOverlayActivity : AppCompatActivity() {
       "text" -> {
         if (!session.canOpenText) return false
         session.open(EntryMode.Text)
+        session.acceptBottomInvocation(intent.getStringExtra(SystemAssistantEntry.EXTRA_BOTTOM_INVOCATION))
       }
       "voice" -> {
         val id = intent.getStringExtra("gestureId").orEmpty()
         if (session.gesture.id == id && session.gesture.phase in setOf(VoiceGesture.Phase.Continuous, VoiceGesture.Phase.Listening)) return true
         if (session.gesture.id != id || !session.gesture.held) return false
+        session.acceptBottomInvocation(intent.getStringExtra(SystemAssistantEntry.EXTRA_BOTTOM_INVOCATION))
         session.activateHold(id)
       }
       else -> return false

@@ -23,6 +23,10 @@ final class DiningPollOperationLock implements AutoCloseable {
         this.lock = lock;
     }
 
+    static synchronized boolean idle() {
+        return ACTIVE.isEmpty();
+    }
+
     static synchronized DiningPollOperationLock acquire(Path path) throws IOException {
         // Keep only one process-local channel per inode path so another callback cannot release
         // an active process-level lock by closing a second channel on the same operation file.

@@ -38,7 +38,10 @@ final class DiningPollObservationInput {
             throw error("DINING_POLL_OBSERVATION_INVALID");
         String intent = checkedString(input, "intentId", UUID);
         String thread = checkedString(input, "executionThreadId", UUID);
-        JSONObject bound = input.optJSONObject("binding");
+        return decodeBinding(intent, thread, input.optJSONObject("binding"));
+    }
+
+    static Binding decodeBinding(String intent, String thread, JSONObject bound) throws Exception {
         requireFields(bound, Set.of("screenKey", "generation", "turnId", "taskId", "displayId", "userId"));
         return new Binding(intent, thread, checkedString(bound, "turnId", TURN),
                 checkedString(bound, "screenKey", SCREEN), checkedString(bound, "generation", UUID),

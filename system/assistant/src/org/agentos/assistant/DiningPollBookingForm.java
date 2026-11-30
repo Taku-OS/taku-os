@@ -55,7 +55,6 @@ final class DiningPollBookingForm {
     static DiningPollSchedule complete(DiningPollSchedule known, JSONObject values, Instant now)
             throws Exception {
         Set<Field> missing = missing(known);
-        if (missing.isEmpty()) throw new IOException("REQUEST_EXPIRED");
         if (values.length() != missing.size()) throw new IOException("INVALID_BOOKING_FIELDS");
         for (Field field : missing) {
             if (!values.has(field.key)) throw new IOException("INVALID_BOOKING_FIELDS");

@@ -8,6 +8,7 @@ import org.json.JSONObject;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.util.List;
+import java.util.Set;
 
 public final class DiningBookingClaimTest {
     private static final Instant NOW = Instant.parse("2026-11-20T17:00:00Z");
@@ -120,8 +121,131 @@ public final class DiningBookingClaimTest {
         check(
                 !DiningBookingNavigation.rejectsTap("search_edit", "search"),
                 "known navigation can continue to exact-node verification");
+        check(
+                DiningBookingNavigation.rejectsSubtree(
+                        "", "", Set.of(), Set.of("complete reservation")),
+                "nested final submit text inside a clickable container is still blocked");
+        check(
+                DiningBookingNavigation.rejectsSubtree(
+                        "", "", Set.of(), Set.of("cancel reservation")),
+                "nested cancel text inside a clickable container is still blocked");
+        check(
+                DiningBookingNavigation.rejectsSubtree(
+                        "", "", Set.of(), Set.of("$25 deposit required")),
+                "nested deposit/payment text inside a clickable container is still blocked");
+        check(
+                !DiningBookingNavigation.rejectsSubtree(
+                        "", "", Set.of(), Set.of("reservations")),
+                "ordinary Profile Reservations row with child text is allowed");
+        check(
+                !DiningBookingNavigation.rejectsSubtree(
+                        "",
+                        "",
+                        Set.of(),
+                        Set.of("trattoria trecolori", "italian · $31 to $50 · theater district")),
+                "restaurant search card showing a price range is allowed");
+        verifyProfileTabScope();
+        verifyProfileRetrySurfaces();
+        legacyBranchExtensionReceiptMustNotBlockUnrelatedBookings(attempt);
         feedResponseLossMustNotResurfaceRemovedCard(confirmed(first));
         System.out.println("Dining booking claim: " + checks + " checks passed");
+    }
+
+    private static void legacyBranchExtensionReceiptMustNotBlockUnrelatedBookings(
+            JSONObject attempt) throws Exception {
+        State olioWorking = working("poll-olio", "Olio e Più", MEAL, 3);
+        JSONObject legacyState = DiningPollBookingCodec.state(confirmed(olioWorking));
+        legacyState.getJSONObject("receipt")
+                .put("restaurantName", "Olio e Più – Greenwich Village");
+        JSONObject legacyOlio =
+                new JSONObject()
+                        .put("id", "meal:legacy-olio")
+                        .put("state", legacyState)
+                        .put("restaurantAddress", "3 Greenwich Ave, New York, NY 10014")
+                        .put("active", true);
+        State unrelated = working("poll-trattoria", "Trattoria Trecolori", MEAL.plusDays(2), 3);
+        JSONObject trattoria =
+                watch("watch:trattoria", unrelated, "254 West 47th St, New York, NY 10036", 0);
+        State dupOlio = working("poll-olio-dup", "Olio e Più - Greenwich Village", MEAL, 3);
+        JSONObject dupOlioWatch =
+                watch("watch:olio-dup", dupOlio, "3 Greenwich Ave, New York, NY 10014", 0);
+        JSONObject ledger =
+                new JSONObject()
+                        .put("meal:legacy-olio", legacyOlio)
+                        .put("watch:trattoria", trattoria)
+                        .put("watch:olio-dup", dupOlioWatch);
+        DiningBookingClaim.reserve(
+                ledger,
+                "watch:trattoria",
+                unrelated.booking(),
+                new JSONObject(attempt.toString()),
+                0);
+        check(
+                trattoria.has("openTableSubmission"),
+                "legacy branch-extended receipt must not block unrelated reservations");
+        rejects(
+                "BOOKING_RESERVATION_ALREADY_CONFIRMED",
+                () ->
+                        DiningBookingClaim.reserve(
+                                ledger,
+                                "watch:olio-dup",
+                                dupOlio.booking(),
+                                new JSONObject(attempt.toString()),
+                                0));
+    }
+
+    private static void verifyProfileTabScope() {
+        Set<String> profileScope =
+                Set.of("action_profile", "drawer_layout", "bottom_navigation", "action_bar_root");
+        check(
+                DiningBookingNavigation.hasNavigationScope(true, "action_profile", profileScope),
+                "Profile tab is a sibling of the verified search content");
+        check(
+                !DiningBookingNavigation.hasNavigationScope(false, "action_profile", profileScope),
+                "Profile scope still requires an allowed page");
+        check(
+                !DiningBookingNavigation.hasNavigationScope(
+                        true, "action_profile", Set.of("action_profile", "drawer_layout")),
+                "A Profile ID outside both its navigation bar and known content is denied");
+        check(
+                !DiningBookingNavigation.hasNavigationScope(
+                        true, "action_search", Set.of("bottom_navigation", "action_search")),
+                "Other bottom navigation controls still need known content scope");
+        check(
+                !DiningBookingNavigation.hasNavigationScope(
+                        true, "", Set.of("bottom_navigation", "navigation_bar_item_icon_view")),
+                "An unidentified bottom navigation child cannot stand in for Profile");
+        check(
+                DiningBookingNavigation.hasNavigationScope(
+                        true, "search_edit", Set.of("search_results_fragment", "search_edit")),
+                "Search retains its existing content-scope rule");
+    }
+
+    private static void verifyProfileRetrySurfaces() {
+        var search = Set.of("search_fragment_container", "bottom_navigation", "action_profile");
+        check(DiningBookingNavigation.profileSurface(search, Set.of(), false)
+                        == DiningBookingNavigation.ProfileSurface.ENTRY,
+                "fresh OpenTable search allows the exact Profile tab");
+        check(DiningBookingNavigation.profileSurface(Set.of("profile_fragment_container"), Set.of(), false)
+                        == DiningBookingNavigation.ProfileSurface.ACCOUNT,
+                "current Profile can be read without a click");
+        check(DiningBookingNavigation.profileSurface(Set.of("action_profile"), Set.of(), true)
+                        == DiningBookingNavigation.ProfileSurface.ACCOUNT,
+                "OpenTable versions without a Profile root ID expose the selected exact tab");
+        check(DiningBookingNavigation.profileSurface(Set.of("main_fragment"), Set.of(), false)
+                        == DiningBookingNavigation.ProfileSurface.UNAVAILABLE,
+                "loading OpenTable is eligible on a later observation");
+        for (String draft : Set.of("checkout_app_bar", "modify_detail_info", "date_picker",
+                "reservation_details_container", "rest_profile_root")) {
+            var ids = new java.util.HashSet<>(search);
+            ids.add(draft);
+            check(DiningBookingNavigation.profileSurface(ids, Set.of(), false)
+                            == DiningBookingNavigation.ProfileSurface.PRESERVE,
+                    "active checkout, receipt, or draft retains its page: " + draft);
+        }
+        check(DiningBookingNavigation.profileSurface(search, Set.of("confirm reservation"), true)
+                        == DiningBookingNavigation.ProfileSurface.PRESERVE,
+                "a final checkout label also prevents automatic navigation");
     }
 
     private static void feedResponseLossMustNotResurfaceRemovedCard(State confirmed)

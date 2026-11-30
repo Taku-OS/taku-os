@@ -27,6 +27,9 @@ test('a running turn is handed off with the turn Home must wait for', () => {
 test('a queued task is handed off with the turns that came before it', () => {
   assert.deepEqual(handoffCandidate('thread-a', session({queued: true, running: true, taskId: '17', blocks: [block('t1'), block('t2')]}), null),
     {threadId: 'thread-a', turnId: '', taskId: '17', knownTurnIds: ['t1', 't2']});
+  assert.deepEqual(handoffCandidate('thread-a', session({queued: true, running: true, taskId: '17', taskTurnId: 't2', blocks: [block('t1'), block('t2')]}), null),
+    {threadId: 'thread-a', turnId: 't2', taskId: '17', knownTurnIds: null},
+    'a known taskTurnId is handed off directly instead of being excluded in knownTurnIds');
 });
 
 test('the message row hands off from the tap, before the session reports anything', () => {

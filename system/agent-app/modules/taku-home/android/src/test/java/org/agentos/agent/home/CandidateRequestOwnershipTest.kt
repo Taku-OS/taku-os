@@ -57,6 +57,15 @@ class CandidateRequestOwnershipTest {
     assertNotNull(ready.candidatePresentationIdentity)
   }
 
+  @Test fun completedCandidatesStayHiddenWhileTheirChatIsVisible() {
+    val turn = restaurantTurn()
+    val waiting = AssistantState(threadId = "thread", island = IslandMode.Hidden, task = "running")
+    val completed = waiting.withPublishedTurn(turn, revealCandidates = false)
+    assertEquals(turn.options, completed.options)
+    assertEquals("completed", completed.task)
+    assertNull(completed.candidatePresentationIdentity)
+  }
+
   @Test fun aLateRetryOnlyClearsItsOwnBusyState() {
     val old = AssistantState(sending = true, pollRetryOperation = "old")
     val changed = old.copy(requestGeneration = 1, threadId = "different")

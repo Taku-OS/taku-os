@@ -9,14 +9,14 @@ internal data class PollSendContinuation(val generation: Long, val executionThre
   fun owns(state: AssistantState): Boolean = state.ownsRequest(generation, executionThreadId) &&
     state.pollPreparation && state.pollSource == source
 
-  fun request(envelope: JSONObject, session: JSONObject, inspectOnly: Boolean): String {
-    val native = envelope.optJSONObject("result")
+  fun validate(native: JSONObject, session: JSONObject, inspectOnly: Boolean) {
+    val envelope = JSONObject().put("ok", true).put("result", native)
     val receipt = PollSendReceipt.from(envelope, intentId, source.target)
       ?: throw AssistantException("POLL_STATUS_UNAVAILABLE", "Poll status is unavailable. Try again shortly.")
     if (receipt.sent) throw AssistantException("POLL_ALREADY_SENT", "This poll already has a delivery receipt and will not be sent again.")
     if (inspectOnly && receipt.status != "unknown") throw AssistantException("POLL_CHECK_NOT_NEEDED", "Poll status changed. Check the latest result.")
     if (!inspectOnly && !receipt.notSent) throw AssistantException("POLL_NOT_REPLAYABLE", "Delivery is not confirmed. Only the original result can be checked; the poll cannot be resent.")
-    if (native == null || native.optString("sourceThreadId") != source.threadId ||
+    if (native.optString("sourceThreadId") != source.threadId ||
       native.optString("question") != source.question || native.optJSONArray("options")?.toString() !=
       org.json.JSONArray(source.options.items.map { it.label }).toString() || !PollSendRestoration.matches(source, native))
       throw AssistantException("POLL_SOURCE_CHANGED", "The current poll does not match the original request. Sending was not resumed.")
@@ -30,7 +30,6 @@ internal data class PollSendContinuation(val generation: Long, val executionThre
     if (task in setOf("queued", "running", "needs_user") ||
       session.optJSONObject("native")?.optString("activeTurnId").orEmpty().isNotBlank())
       throw AssistantException("POLL_EXECUTION_BUSY", "The original task is still running. Wait for it to finish.")
-    return pollSendRequest(source, inspectOnly)
   }
 }
 
@@ -51,7 +50,8 @@ internal fun AssistantState.finishPollRetry(operation: String): AssistantState =
 
 internal fun pollSendFailureReason(state: AssistantState, receipt: PollSendReceipt?): String? =
   if (receipt?.notSent == true && !state.working)
-    receipt.failureReason() ?: "The last step did not finish. Continuing will check the original request and draft."
+    PollSendReceipt(receipt.status, state.error).failureReason() ?: receipt.failureReason()
+    ?: "The poll is saved for retry."
   else null
 
 internal fun pollSendActionAvailable(state: AssistantState, receipt: PollSendReceipt?, inspectOnly: Boolean): Boolean =

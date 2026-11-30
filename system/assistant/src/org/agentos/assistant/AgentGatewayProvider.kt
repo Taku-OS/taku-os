@@ -192,7 +192,11 @@ class AgentGatewayProvider : ContentProvider() {
     private fun execute(action: String, input: JSONObject, callerUid: Int): JSONObject {
         val thread = input.optString("threadId")
         when (action) {
-            "diningPoll" -> return DiningPollAccess.execute(context!!, "dining/poll/send-${input.getString("action")}", input.getJSONObject("args"))
+            "diningPoll" -> {
+                val operation = input.getString("action")
+                val method = if (DiningPollSendState.directAction(operation)) operation else "send-$operation"
+                return DiningPollAccess.execute(context!!, "dining/poll/$method", input.getJSONObject("args"))
+            }
             "nativeMatter" -> return matters.nativeAction(input)
             "panels" -> return matters.panels.call(input.getString("operation"), input.getJSONObject("args"))
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))

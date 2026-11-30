@@ -388,3 +388,19 @@ test('reasoning belongs to the request it follows, and a reply that only thought
   assert.equal(onlyThought.blocks[1].status, 'stopped');
   assert.deepEqual(onlyThought.blocks[1].thinking, {id: 'turn-1/thinking/u', text: 'Cut short', active: false});
 });
+
+test('a completed turn is not misclassified as queued while task state lags behind', () => {
+  const result = projectSession({
+    thread: {id: 'thread-1', turns: [{id: 'turn-1', status: 'completed', items: [
+      {id: 'u', type: 'userMessage', content: [{type: 'text', text: '帮我安排一下'}]},
+      {id: 'a', type: 'agentMessage', phase: 'final_answer', text: 'Done.'},
+    ]}]},
+    native: {ready: true},
+    task: {id: '1795887264460', state: 'running', published: true, turnStarted: true},
+    runtime: {threadId: 'thread-1', turnId: 'turn-1', turnStarted: true},
+    historyComplete: true,
+  });
+  assert.equal(result.queued, false);
+  assert.equal(result.running, false);
+  assert.equal(result.taskTurnId, 'turn-1');
+});

@@ -62,6 +62,43 @@ class ReplyOptionsTest {
     assertNull(ThreadProjection.latest(st, setOf("turn")))
   }
 
+  @Test fun registeredPollRestoresItsExactOwnerWithOrWithoutALegacyComposerPrompt() {
+    val copy = reply(count = 2)
+    val options = ReplyOptions.from(copy, thread, "turn")!!
+    val source = PollPreparationSource(thread, options, "Dinner", "Which restaurant?", "22222222-2222-4222-8222-222222222222")
+    val execution = "33333333-3333-4333-8333-333333333333"
+    val record = PollSendResumeStore.record(execution, source)
+    val binding = PollSendRestoration.binding(source)
+    val native = JSONObject(binding.toString()).put("status", "registered").put("sent", false)
+      .put("contentHash", PollSendRestoration.hash(binding))
+    val envelope = JSONObject().put("ok", true).put("result", native)
+    val canonical = JSONObject().put("ok", true).put("threadId", thread).put("turnId", "turn").put("reply", copy)
+    val status = JSONObject().put("thread", JSONObject().put("id", execution))
+    assertEquals(source, PollSendRestoration.restore(record, envelope, canonical, status))
+    val mismatched = JSONObject(record.toString()).put("contentHash", "different")
+    assertTrue(runCatching { PollSendRestoration.restore(mismatched, envelope, canonical, status) }.isFailure)
+
+    record.remove("mode")
+    record.remove("contentHash")
+    assertTrue(runCatching { PollSendRestoration.restore(record, envelope, canonical, status) }.isFailure)
+    status.put("request", JSONObject().put("prompt", pollSendRequest(source, inspectOnly = false)))
+    assertEquals(source, PollSendRestoration.restore(record, envelope, canonical, status))
+  }
+
+  @Test fun returnReadsTheExactCompletedCandidateEvenWhenAnotherTurnIsNewer() {
+    val r = reply(count = 2)
+    val turn = JSONObject().put("id", "turn").put("status", "completed").put("items", JSONArray())
+      .put("mainReplies", JSONObject().put(r.getString("id"), r))
+    val newer = JSONObject().put("id", "newer").put("status", "completed").put("items", JSONArray())
+    val snapshot = JSONObject().put("thread", JSONObject().put("id", thread)
+      .put("turns", JSONArray().put(turn).put(newer)))
+    assertEquals("reply-options", ThreadProjection.completedResult(snapshot, thread, "turn")?.options?.replyId)
+    assertNull(ThreadProjection.completedResult(snapshot, thread, "newer"))
+    assertNull(ThreadProjection.completedResult(snapshot, "other-thread", "turn"))
+    turn.put("status", "inProgress")
+    assertNull(ThreadProjection.completedResult(snapshot, thread, "turn"))
+  }
+
   @Test fun lateRawTextDoesNotReplaceTheCanonicalReply() {
     val st = start(); publish(st, reply())
     st.apply(event("item/agentMessage/delta", JSONObject().put("turnId", "turn").put("itemId", "answer").put("delta", "@taku.reply/1")))

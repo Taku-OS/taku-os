@@ -3,11 +3,13 @@ package org.agentos.assistant;
 import static org.agentos.assistant.DiningPollBookingFlow.*;
 import static org.agentos.assistant.DiningPollIslandTest.*;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Map;
@@ -125,6 +127,7 @@ public final class DiningPollBookingFlowTest {
         check(
                 !DiningPollSchedule.prefill(summary + "\n" + summary, NOW).complete(),
                 "ambiguous details stay unset");
+        checkBookingSchedule();
         rejects(
                 "MEAL_TIME_AMBIGUOUS",
                 () ->
@@ -158,6 +161,60 @@ public final class DiningPollBookingFlowTest {
         System.out.println("Dining booking flow: " + checks + " checks passed");
     }
 
+    private static void checkBookingSchedule() throws Exception {
+        JSONObject card = new JSONObject().put("summary", "曼哈顿中城 3 人晚餐；Yelp 返回 2 家，少于所需的 3 家。");
+        card.put("blocks", new JSONArray());
+        DiningPollSchedule legacy = DiningPollSchedule.fromCard(card, NOW)
+                .forAddress("254 West 47th St, New York, NY 10036");
+        check(legacy.people() == 3 && "America/New_York".equals(legacy.zone().getId())
+                        && legacy.date() == null && legacy.time() == null,
+                "Old verified Midtown summary recovers party and restaurant-local zone only");
+        check(DiningPollSchedule.fromCard(card.put("summary", "Dinner for about 3 people"), NOW).people() == null,
+                "Approximate legacy party stays unset");
+
+        JSONArray choices = new JSONArray()
+                .put(new JSONObject().put("id", "first").put("label", "First Restaurant"))
+                .put(new JSONObject().put("id", "second").put("label", "Second Restaurant"));
+        JSONArray firstFacts = new JSONArray()
+                .put(bookingRow("date", "text", "2026-11-29"))
+                .put(bookingRow("time", "text", "19:15"))
+                .put(bookingRow("people", "number", 3));
+        JSONArray blocks = new JSONArray()
+                .put(bookingCollection("second", new JSONArray().put(bookingRow("people", "number", 99))))
+                .put(bookingCollection("", choices))
+                .put(bookingCollection("first", firstFacts));
+        card.put("blocks", blocks);
+        DiningPollSchedule source = DiningPollSchedule.fromCard(card, NOW);
+        check(source.people() == 3 && source.zone() == null, "Read only the original first candidate's companion");
+        DiningPollSchedule complete = source.forAddress("254 West 47th St, New York, NY 10036");
+        check(DiningPollBookingForm.complete(complete, new JSONObject(), NOW).equals(complete),
+                "An explicit confirmation may submit zero fields for a complete schedule");
+        check(DiningPollBookingForm.missing(source).equals(java.util.Set.of(DiningPollBookingForm.Field.ZONE)),
+                "Missing zone preserves date, time and guest count");
+        check(source.forAddress("12 Example St, Honolulu, HI 96813").zone() == null,
+                "Unknown branch location requires an explicit zone");
+        firstFacts.put(bookingRow("people", "number", 5));
+        DiningPollSchedule ambiguous = DiningPollSchedule.fromCard(card, NOW);
+        check(ambiguous.date().equals(source.date()) && ambiguous.time().equals(source.time())
+                        && ambiguous.people() == null,
+                "Conflicting guest counts do not discard independently known fields");
+        DiningPollSchedule disjoint = new DiningPollSchedule(
+                source.date(), source.time(), ZoneId.of("Europe/London"), source.people())
+                .forAddress("254 West 47th St, New York, NY 10036");
+        check(disjoint.date() == null && disjoint.time() == null && disjoint.people() == 3,
+                "A conflicting time zone requires local date and time review");
+    }
+
+    private static JSONObject bookingCollection(String group, JSONArray rows) throws Exception {
+        return new JSONObject().put("kind", "collection").put("items", rows)
+                .put("config", new JSONObject().put("layout", "list").put("group", group));
+    }
+
+    private static JSONObject bookingRow(String field, String type, Object value) throws Exception {
+        return new JSONObject().put("id", "booking-" + field)
+                .put("value", new JSONObject().put("type", type).put("value", value));
+    }
+
     private static void checkoutMustMatchConfirmedTarget() throws Exception {
         var target =
                 new DiningBookingCheckout.Target(
@@ -188,8 +245,43 @@ public final class DiningPollBookingFlowTest {
                         "3 guests",
                         "Sun, Nov 29 at 7:15 PM");
         DiningBookingCheckout.verifySummary(partial, target, target.date());
+        DiningBookingCheckout.verifySummary(partial, target, null);
+        DiningBookingCheckout.verifySummary(
+                List.of(
+                        "Trattoria Trecolori",
+                        "254 W 47th St, New York, NY 10036",
+                        "3",
+                        "12月1日周二 at 下午7:00"),
+                new DiningBookingCheckout.Target(
+                        "Trattoria Trecolori",
+                        "254 West 47th St, New York, NY 10036",
+                        LocalDate.parse("2026-12-01"),
+                        LocalTime.parse("19:00"),
+                        3),
+                null);
         String code = "OPENTABLE_CHECKOUT_TARGET_UNVERIFIED";
-        rejects(code, () -> DiningBookingCheckout.verifySummary(partial, target, null));
+        rejects(
+                code,
+                () ->
+                        DiningBookingCheckout.verifySummary(
+                                List.of(
+                                        "Harbor Cafe",
+                                        "1 Main St, New York, NY",
+                                        "3 guests",
+                                        "Nov 29 at 7:15 PM"),
+                                target,
+                                null));
+        rejects(
+                code,
+                () ->
+                        DiningBookingCheckout.verifySummary(
+                                List.of(
+                                        "Harbor Cafe",
+                                        "1 Main St, New York, NY",
+                                        "3 guests",
+                                        "Mon, Nov 29 at 7:15 PM"),
+                                target,
+                                null));
         rejects(
                 code,
                 () ->

@@ -426,16 +426,24 @@ final class NativeBridge {
    if(!phoneTurnActive(params)){server.nativeReply(event.get("id"),PhoneNativeTools.failure("This execution turn has stopped; the late phone operation was not performed"));return;}
    if(phonePolicyChanges.containsKey(params.optString("threadId")+"\n"+params.optString("turnId"))){executePhone(server,event.get("id"),params);return;}
    String tool=params.optString("tool"), mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
-   boolean confirmation=matchesTool(tool,"confirm_action");
+   boolean diningPhone=matchesTool(tool,"confirm_dining_phone");
+   boolean confirmation=matchesTool(tool,"confirm_action")||diningPhone;
    if(matchesTool(tool,"ask_user") || confirmation) {
     PhoneGestures.releaseTurn(params.optString("threadId"),params.optString("turnId"));
     if(hasPhoneQuestion(params.optString("threadId"))) {
      server.nativeReply(event.get("id"),PhoneNativeTools.failure("Wait for the user to answer the current question before asking for another choice"));return;
     }
     JSONObject snapshot=new JSONObject(params.toString());
-    try { if(confirmation)snapshot.put("arguments",PhoneConfirmation.validate(params.getJSONObject("arguments")));else PhoneAskUser.validate(params.getJSONObject("arguments")); }
-    catch(Exception invalid) { server.nativeReply(event.get("id"),PhoneNativeTools.failure(confirmation?"A confirmation card requires a clear title, summary, 1 to 8 facts, and a confirmation button":"A question must be within 160 characters and contain 1 to 3 clear options"));return; }
-    JSONObject shown=params.getJSONObject("arguments");
+    try {
+     if(diningPhone){
+      JSONObject offer=DiningPhoneInput.takeOffer(params);
+      snapshot.put("arguments",offer.getJSONObject("card")).put("diningPhoneTarget",offer.getJSONObject("target"));
+     }else if(confirmation)snapshot.put("arguments",PhoneConfirmation.validate(params.getJSONObject("arguments")));
+     else PhoneAskUser.validate(params.getJSONObject("arguments"));
+    }
+    catch(Exception invalid) { server.nativeReply(event.get("id"),PhoneNativeTools.failure(diningPhone
+      ?publicError(invalid):confirmation?"A confirmation card requires a clear title, summary, 1 to 8 facts, and a confirmation button":"A question must be within 160 characters and contain 1 to 3 clear options"));return; }
+    JSONObject shown=diningPhone?snapshot.getJSONObject("arguments"):params.getJSONObject("arguments");
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
     String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",confirmation?"phone/confirmAction":"phone/askUser").put("params",snapshot));return;
    }
@@ -484,7 +492,7 @@ final class NativeBridge {
    try{
     if(Thread.currentThread().isInterrupted())return;
     JSONObject result;
-    if(changes.isEmpty())result=dispatch.run();
+    if(changes.isEmpty())result=params.has("diningPhoneTarget")?DiningPhoneInput.answer(params):dispatch.run();
     else {StringJoiner text=new StringJoiner("\n");for(CompletableFuture<String> change:changes)text.add(change.get());result=PhoneNativeTools.failure(text.toString());}
     if(!Thread.currentThread().isInterrupted()){
      server.nativeReply(id,result);
@@ -532,7 +540,11 @@ final class NativeBridge {
   }else if(method.equals("phone/confirmAction")) {
    JSONObject answer=PhoneConfirmation.answer(params.getJSONObject("arguments"),payload)
      .put("confirmationId",key).put("threadId",params.optString("threadId")).put("turnId",params.optString("turnId"));
-   reply=PhoneNativeTools.text(handedOver(params,answer).toString());
+   JSONObject delivery=handedOver(params,answer);
+   if(params.has("diningPhoneTarget")){
+    params.put("diningPhoneAccepted","confirm".equals(answer.getString("decision")));
+    executePhoneApproved=true;reply=null;
+   }else reply=PhoneNativeTools.text(delivery.toString());
   }else if(method.equals("phone/askUser")) {
    reply=PhoneNativeTools.text(handedOver(params,PhoneAskUser.answer(params.getJSONObject("arguments"),payload)).toString());
   }else reply=new JSONObject(payload.toString());

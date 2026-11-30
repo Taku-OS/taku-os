@@ -52,4 +52,16 @@ final class DiningPollSendJournal {
         if (!"sent".equals(latest.optString("status"))) save(prefs, latest.put("lastError", code));
         return latest;
     }
+
+    static synchronized JSONObject claimDirect(SharedPreferences prefs, String id, String thread,
+            boolean inspect) throws Exception {
+        JSONObject intent = require(prefs, id);
+        DiningPollSendState.verifyDirectOwner(intent, thread);
+        if (!inspect && "registered".equals(intent.optString("status"))
+                && !intent.has("executionThreadId")) {
+            intent.put("executionThreadId", thread);
+            save(prefs, intent);
+        }
+        return intent;
+    }
 }

@@ -162,7 +162,14 @@ class TakuAgentModule : Module() {
     // A send still on its way may not know its conversation yet; setHandoffCandidate finishes it.
     pendingLeaveUntil = HandoffDecision.pendingUntil(skip, candidate, handoffSending, android.os.SystemClock.uptimeMillis())
     if (skip != null) { Log.i(TAG, "island handoff skipped: $skip"); return }
-    candidate?.let { handOff(context, it) }
+    if (candidate != null) handOff(context, candidate)
+    else {
+      val threadId = latestThreadId?.takeIf { it.isNotBlank() }
+        ?: conversationActivity()?.intent?.getStringExtra(EXTRA_THREAD_ID)
+      threadId?.takeIf { it.isNotBlank() }?.let {
+        callHome(context, "assistant/return-candidates", JSONObject().put("threadId", it))
+      }
+    }
   }
 
   private fun handOff(context: Context, candidate: HandoffDecision.Candidate, attempt: Int = 1) {
@@ -767,9 +774,11 @@ class TakuAgentModule : Module() {
     // Collapse (2-1 → 1-1): the home island takes over this thread, then Home comes forward.
     AsyncFunction("collapseToIsland") { threadId: String ->
       val activity = conversationActivity() ?: throw IOException("Agent UI is not ready")
+      // The launch/selection is known before the JS session projection first arrives.
+      val selected = threadId.ifBlank { latestThreadId ?: activity.intent?.getStringExtra(EXTRA_THREAD_ID).orEmpty() }
       val response = activity.contentResolver.call(
         Uri.parse("content://org.agentos.agent.home-assistant"), "assistant/resume",
-        JSONObject().put("threadId", threadId).put("home", false).toString(), null,
+        JSONObject().put("threadId", selected).put("home", false).toString(), null,
       ) ?: throw IOException("Taku Home is unavailable")
       val result = JSONObject(response.getString("result") ?: "{}")
       if (!result.optBoolean("ok")) throw IOException(result.optString("code", "HOME_UNAVAILABLE"))

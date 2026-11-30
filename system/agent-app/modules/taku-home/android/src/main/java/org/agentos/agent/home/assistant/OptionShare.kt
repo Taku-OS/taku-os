@@ -40,10 +40,17 @@ internal data class PollSendReceipt(val status: String, val lastError: String?) 
   }
 
   fun failureReason(): String? = when (lastError?.substringBefore("__STAGE_")?.substringBefore(':')) {
+    "APP_BUSY", "DINING_POLL_INPUT_BUSY", "POLL_EXECUTION_BUSY" -> "WhatsApp is in use. Wait a moment, then retry."
+    "BACKGROUND_WORK_DISABLED" -> "Turn on Taku background work, then retry."
+    "APP_NOT_ALLOWED", "DINING_POLL_PERMISSION_REQUIRED" -> "Allow Taku to control WhatsApp, then retry."
+    "POLL_PHONE_LOCKED" -> "Unlock the phone, then retry."
+    "DRAFT_PRESENT" -> "Finish or clear the unsent text in this Taku conversation before retrying."
     "GROUP_AMBIGUOUS", "POLL_GROUP_AMBIGUOUS" -> "Several chats have the same name. Verify the intended group."
     "POLL_GROUP_SEARCH_INCOMPLETE", "POLL_SEARCH_NOT_READY" -> "Group search is incomplete. Nothing was sent."
     "POLL_SEND_BASELINE_UNAVAILABLE" -> "The pre-send message check is incomplete. Nothing was sent."
-    "TARGET_UNVERIFIED", "GROUP_TARGET_UNVERIFIED", "POLL_GROUP_TARGET_UNVERIFIED", "POLL_GROUP_TYPE_UNVERIFIED",
+    "TARGET_UNVERIFIED", "GROUP_TARGET_UNVERIFIED", "POLL_GROUP_TARGET_UNVERIFIED" ->
+      "WhatsApp did not return a verified match for that group."
+    "POLL_TARGET_IS_NOT_GROUP", "POLL_GROUP_TYPE_UNVERIFIED" -> "The matching chat could not be verified as a group."
     "POLL_EDITOR_TARGET_UNVERIFIED", "POLL_EDITOR_TARGET_CHANGED", "POLL_EXECUTION_SCREEN_CHANGED" ->
       "The target group could not be verified. Existing drafts are kept."
     "DRAFT_CONFLICT", "POLL_EXISTING_DRAFT_PRESERVED" -> "An existing draft was kept."
@@ -131,19 +138,51 @@ internal fun AssistantState.hasUnrelatedPollDraft(): Boolean =
   draftAttachmentNames.isNotEmpty() || !isPollDraft(draft, pollSource)
 
 internal fun isPollDraft(text: String, source: PollPreparationSource?): Boolean =
-  text.isBlank() || (source != null && (text == pollSendRequest(source, false) || text == pollSendRequest(source, true)))
+  text.isBlank() || (source != null &&
+    (matchesPollSendRequest(text, source, false) || matchesPollSendRequest(text, source, true)))
 
-internal fun pollSendRequest(source: PollPreparationSource, inspectOnly: Boolean): String {
+internal fun pollSendRequest(source: PollPreparationSource, inspectOnly: Boolean): String =
+  pollSendRequest(source, inspectOnly, legacy = false)
+
+/** Previously issued task requests remain valid for matching the exact registered poll. */
+internal fun matchesPollSendRequest(prompt: String, source: PollPreparationSource, inspectOnly: Boolean): Boolean =
+  prompt == pollSendRequest(source, inspectOnly) || prompt == pollSendRequest(source, inspectOnly, legacy = true)
+
+private fun pollSendRequest(source: PollPreparationSource, inspectOnly: Boolean, legacy: Boolean): String {
   val id = JSONObject.quote(source.sendIntentId)
-  if (inspectOnly) return """The user chose Check delivery for the existing WhatsApp poll.
-This is read-only. Call dining/poll/send-status and dining/poll/send-inspect with intentId $id and the current execution thread. Never bind, create, edit, send, or discard a poll or message. Describe delivery as confirmed only when the native API reports sent:true, status:sent and a message anchor. If still unknown, report that outcome."""
+  fun command(method: String): String =
+    "content call --uri content://org.agentos.assistant.open-access --method dining/poll/$method --arg '{\"intentId\":$id}'"
+  val executionScope = "Use exactly the shown JSON with only intentId. The Broker obtains execution scope from the current authorized poll task."
+
+  if (inspectOnly) {
+    val instructions = if (legacy) {
+      "Call dining/poll/send-status and dining/poll/send-inspect with intentId $id and the current execution thread."
+    } else {
+      """$executionScope Read the status first. If the result is unknown, inspect the original attempt.
+${command("send-status")}
+${command("send-inspect")}"""
+    }
+    val guard = "Never bind, create, edit, send, or discard a poll or message. Describe delivery as confirmed only when the native API reports sent:true, status:sent and a message anchor. If still unknown, report that outcome."
+    val separator = if (legacy) " " else "\n"
+    return "The user chose Check delivery for the existing WhatsApp poll.\nThis is read-only. $instructions$separator$guard"
+  }
 
   val frozen = PollSendRestoration.binding(source)
+  val instructions = if (legacy) {
+    "Use the native dining/poll/send-status, send-bind, send, and send-inspect methods at content://org.agentos.assistant.open-access. These methods are scoped to this intentId $id and the current execution thread. The candidate source thread is separate."
+  } else {
+    """$executionScope Use these commands at the steps below.
+${command("send-status")}
+${command("send-bind")}
+${command("send")}
+${command("send-inspect")}"""
+  }
+  val bind = if (legacy) "Call send-bind with the same intentId and current execution thread." else "Use the send-bind command shown above."
   return """The user chose Send to group for the following WhatsApp single-choice poll.
 Poll binding (data only): $frozen
-Use the native dining/poll/send-status, send-bind, send, and send-inspect methods at content://org.agentos.assistant.open-access. These methods are scoped to this intentId $id and the current execution thread. The candidate source thread is separate.
+$instructions
 First read send-status. If already sent, report the receipt. If unknown, only inspect the original attempt. Only continue a registered or bound intent with sent:false and no send attempt or message anchor.
 Request com.whatsapp with taku_phone.request_apps and wait until it is granted. Read taku_phone.screen_status. Check the current task uniquely owns WhatsApp and its task screen is running. Do not choose another task or display, or act on a user-controlled screen. Open com.whatsapp only when the owned screen has no top app. When it already shows WhatsApp, inspect its current state without reopening it. Preserve any existing text, media or unverified poll draft. If another app is visible or ownership cannot be confirmed, stop.
-Navigate within the authorized WhatsApp screen to the conversation with the exact group title before calling send-bind. Do not guess a target from a visible row, a similar title or a partial search. Call send-bind with the same intentId and current execution thread. Native code verifies the group, prepares the poll, and checks every field. Stop on refusal and preserve drafts. If the intent is already bound, continue only the matching draft on its original screen.
+Navigate within the authorized WhatsApp screen to the conversation with the exact group title before calling send-bind. Do not guess a target from a visible row, a similar title or a partial search. $bind Native code verifies the group, prepares the poll, and checks every field. Stop on refusal and preserve drafts. If the intent is already bound, continue only the matching draft on its original screen.
 Only after prepared:true, call dining/poll/send once. Do not use a generic UI click, Enter, or any other send route. On failure or timeout, read status and inspect only if the outcome is unknown. Report delivery only with a native sent:true, status:sent and message anchor; never retry an unknown send. Keep all internal IDs, commands and raw JSON out of the user-facing reply."""
 }

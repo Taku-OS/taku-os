@@ -846,6 +846,8 @@ Leaving the full chat (Home, Back, Recents) while its turn runs, is queued or is
 
 On failed send or turn (`THREAD_BUSY`, `THREAD_QUEUED`, `GATEWAY_UNAVAILABLE`, `TASK_FAILED`, `TURN_FAILED`), text is retained/restored without overwriting a newer draft. After 30 s offline the UI reports `NETWORK_UNAVAILABLE` and keeps the request even if the broker still works. Retry checks pending ID before resending; edit with open/draft. `failedText` clears on next send/reset. Other errors: `INVALID_TEXT` (max 16,000 characters), `BUSY`, `NOT_WORKING`, `NOTHING_TO_RETRY`, `SUGGESTION_NOT_FOUND`, `INVALID_ARGUMENT`, `TIMEOUT`, `UNKNOWN_METHOD`. There is no external transcript injection.
 
+When the user opens full chat from a bottom-handle invocation over WhatsApp, leaving that chat also checks for a completed restaurant candidate card. The GUI uses `taku_call "$A" assistant/return-candidates '{"threadId":"ID"}'`. It returns `{armed,reason}` with `FOLLOWING_RESULT`, `NO_MATCHING_INVOCATION`, or `CHAT_VISIBLE`. An invalid thread ID returns `INVALID_ARGUMENT`. The operation requires the device's system invocation and exact conversation, follows its own task, and opens the canonical card once when ready. Review `assistant/get.options.visible`, `assistant/get.options.turnId` and `assistant/get.islandHost`. The user opens the WhatsApp sharing flow separately from the candidate card.
+
 ### System gesture handle and temporary voice
 
 ```sh
@@ -1145,13 +1147,26 @@ With the group chat visible, use the existing bottom Assistant entry. Enable
 the Assistant's screenshot option and Android's assist screenshot access
 when the request relies on chat context that the user has not typed.
 
-When asked to find restaurants, verify the query and area in Yelp and return
-the observed restaurant names and branch addresses in the completed reply.
-Use the actual Yelp listing or observed facts as the source for each candidate.
-If the native form cannot settle, `taku_phone.open_yelp_search` accepts
-`{query,location}` after the task holds Yelp on its own execution display. The
-result carries `requiresObservation:true` and `resultVerified:false`. Inspect
-the resulting app screen and listing before reporting facts.
+For restaurant candidates, observe Yelp's results for the requested query and
+location. In the native search form, select the exact city suggestion and use
+the Search control. If the form cannot complete the query, hold Yelp on the
+execution display and call `taku_phone.open_yelp_search {query,location}`.
+Supply only the search terms and location. That operation returns
+`requiresObservation:true` and `resultVerified:false`. Inspect the settled
+results and listing before reporting facts. Report a failed search without
+inventing candidates.
+
+Use each verified full branch address and available Yelp URL in the candidate
+facts. Put verified rating and cuisine in separate companion
+detail rows for the compact card. Omit an unavailable rating or cuisine.
+Keep card IDs independent of Yelp IDs. Availability for booking requires a
+separate check.
+Use the first restaurant's list companion collection to carry known details
+for the group meal. Rows `booking-date`, `booking-time` and `booking-zone`
+take tagged text in `YYYY-MM-DD`, `HH:mm` restaurant-local time and IANA format.
+`booking-people` takes a tagged number from 1 to 99. Include each known field
+independently from the user's request or the attached WhatsApp context.
+Leave conflicting or unclear fields for review.
 
 On Home, read `options` and `share` with `taku_call "$A" assistant/get '{}'`.
 Pass the current `replyId` to `options/open`, `options/dismiss` and
@@ -1175,18 +1190,33 @@ and use the same send journal as the share UI.
 | --- | --- | --- |
 | `dining/poll/send-register` | `{intentId,sourceThreadId,sourceReply,groupName,question,options}` | Records the exact intent before execution. Use UUIDs for the intent and source thread, `{kind:"primary",replyId,turnId,revision,contractHash}` for the canonical completed reply, and two or more distinct option labels from that reply. |
 | `dining/poll/send-status` | `{intentId}` | Reads the durable state, including any native send receipt. This read has no WhatsApp effect. |
+| `dining/poll/direct-send` | `{intentId,executionThreadId}` | Runs the same fixed native flow as the share UI for a user-confirmed poll. Use the execution session UUID, separate from `sourceThreadId`. The first native send binds the saved intent to this execution session. Returns the durable poll state with any native `lastError`. |
+| `dining/poll/direct-inspect` | `{intentId,executionThreadId}` | Checks the original attempt for a receipt. Never prepares a replacement poll or clicks Send. |
 | `dining/poll/send-bind` | `{intentId,executionThreadId?}` | Verifies the exact group in the owning WhatsApp task, prepares a single-choice poll and returns `prepared:true` and the bound execution thread. |
 | `dining/poll/send` | `{intentId,executionThreadId?}` | Makes the one authorized send attempt in the prepared editor. |
 | `dining/poll/send-inspect` | `{intentId,executionThreadId?}` | Reconciles the original message in the owning task after an uncertain attempt. |
 
-On the owning execution task, acquire WhatsApp with `taku_phone.request_apps`,
-open it if needed and navigate to the confirmed group. Keep any existing
-unrelated draft and stop if the group or editor cannot be verified. Bind,
-send and inspection require the same `pollSendIntentId` on the current task
-and its `full` phone permission.
-The share UI submits that task through the native composer using
-`action:"sendMessage"`, `includeInvocationScreenshot:false` and
-`attachmentIds:[]`.
+After the user confirms the group and poll preview, the share card uses
+`direct-send` with the registered `intentId` and its execution session UUID.
+The broker uses that session's WhatsApp screen with full phone permission
+and no active model turn. It verifies the group and editor, fills and reads
+back the registered single-choice poll, and journals the attempt before
+clicking Send once. The UI action returns the saved receipt if it can be
+verified. For an `unknown` attempt, use `direct-inspect` on the same intent
+and execution session. An unavailable screen, ambiguous group, existing
+unrelated draft, or lost receipt remains visible as `lastError` on the saved
+state. The `registered` or unattempted `bound` state can be continued only
+after the user explicitly retries. An `unknown` state permits inspection only.
+
+```sh
+taku_call "$D" dining/poll/send-status '{"intentId":"INTENT_ID"}'
+taku_call "$D" dining/poll/direct-send '{"intentId":"INTENT_ID","executionThreadId":"EXECUTION_SESSION_ID"}'
+taku_call "$D" dining/poll/direct-inspect '{"intentId":"INTENT_ID","executionThreadId":"EXECUTION_SESSION_ID"}'
+```
+
+Previously submitted model tasks can still call `send-bind`, `send` and
+`send-inspect` with only the exact `intentId`. Those calls require the
+current task to own `pollSendIntentId` and have `full` phone permission.
 
 Check `send-status` before resuming a prior intent. Report success only when
 `status:"sent"`, `sent:true` and an observed message `anchor` are present. If
@@ -1194,7 +1224,7 @@ the send result is `unknown`, inspect that intent without retrying the send.
 An unavailable or ambiguous group, unmatched reply or different task returns
 an error and leaves the action unverified.
 
-If `send` or `send-inspect` returns a confirmed receipt with
+If a send or inspection returns a confirmed receipt with
 `cleanupConfirmed:false` and `cleanupCode:"DINING_POLL_CLEANUP_UNVERIFIED"`, the poll
 was sent. Assistant recovers its input connection, and the broker blocks further
 automation until it can confirm cleanup. Use `send-status` to read the saved receipt.
@@ -1205,11 +1235,16 @@ The native watcher reads votes for the original sent poll. It offers a
 booking only when the observed votes have one leader. OpenTable submission
 requires the user's decision for the current leader and the confirmed branch,
 date, restaurant-local time, IANA zone and party size.
+The confirmation card shows known values and asks only for missing fields.
+Where supported, the confirmed branch address supplies the missing time zone.
+Use the same offer and revision shown by the phone to read the card. Send
+`values:{}` when its `fields` array is empty and the user has confirmed.
 
 | Method on `content://org.agentos.assistant.open-access` | Arguments and result |
 | --- | --- |
 | `dining/poll/state` | `{}` reads the watches, current offer keys and booking state. |
 | `dining/poll/watch` | `{intentId}` opens or reuses the watcher for an already confirmed send. The native poll receipt supplies its group and options. |
+| `dining/poll/recover-unsubmitted` | `{id}` verifies that the watch's exact booking task ended before checkout and puts the original poll back into observation. The old attempt is retained for audit. A fresh verified observation and a new user confirmation are required for another booking attempt. Returns `BOOKING_RETRY_NOT_SAFE` when the evidence is insufficient and `POLL_OPERATION_BUSY` when a native callback is still running. |
 | `dining/poll/respond` | `{id,key,accepted}` records the user's decision after rechecking the current poll. |
 | `dining/poll/booking-form`, `dining/poll/submit-booking-form` | `{id,key,revision}` reads the active form. Add `values` to submit the exact missing fields shown by the form. Dates use `YYYY-MM-DD`, times use `HH:mm`, zones use IANA names and party size is an integer. |
 | `dining/poll/retry-confirmation`, `dining/poll/dismiss-confirmation` | `{id,key}` retries a known pre-submission failure after a user decision, or dismisses the current offer. |
@@ -1218,7 +1253,13 @@ date, restaurant-local time, IANA zone and party size.
 
 Keep the verified restaurant and exact request on that task's OpenTable
 screen. Generic phone input is limited to supported navigation and form fields
-in the booking task. Use `begin-submit` for final confirmation. Stop for changed
+in the booking task. When the user confirms again after recovery, use the current
+`observe_background` result to check Profile and the reservation list. An
+observation may open the verified Profile tab from the current search or home
+screen and return a fresh frame. `bookingProfileCheck:"opening"` means the tab
+was clicked and needs another observation. `opened` and `already_open` describe
+the account screen only. Verify any matching reservation on the current page.
+Use `begin-submit` for final confirmation. Stop for changed
 terms, a deposit, a payment prompt or an ambiguous target. `REQUEST_EXPIRED`
 means the offer or form revision has changed. An equivalent reservation for
 the same branch, time and party may already be confirmed or have an uncertain
@@ -1233,7 +1274,9 @@ The Calendar offer uses the verified reservation after that confirmation. Confir
 writable calendar and meal details. An existing matching event is reused.
 The resulting Feed card opens the exact saved Calendar event. The Uber
 offer waits until Taku verifies that exact event's details and observes the user
-leave them.
+leave them. Each verified Calendar visit can open one automatic offer. An open
+Taku input or candidate card takes priority. Saved ride forms and earlier
+attempts can be revisited explicitly with `dining/poll/ride-open`.
 
 | Method on `content://org.agentos.assistant.open-access` | Arguments and result |
 | --- | --- |

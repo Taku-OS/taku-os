@@ -121,13 +121,22 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     val args = request ?: return
     if (uiStarted || args.containsKey("jevTestToken")) return
     uiStarted = true
-    try { startAssistantActivity(SystemAssistantEntry.launch(ctx, args)) }
+    try { openAssistant(SystemAssistantEntry.launch(ctx, args), args, foreground) }
     catch (failure: RuntimeException) {
       uiStarted = false
       Log.w("TakuSystemAssistant", "Assistant UI unavailable", failure)
       android.widget.Toast.makeText(ctx, "Assistant could not open. Retry from Taku", android.widget.Toast.LENGTH_LONG).show()
       hide()
     }
+  }
+
+  private fun openAssistant(intent: Intent, args: Bundle, page: String?) {
+    val route = SystemAssistantEntry.routeFor(args.getString(SystemAssistantEntry.TRIGGER))
+    if (route.navGesture && !args.containsKey("jevTestToken") && page?.let(::isWhatsAppForeground) == true) {
+      intent.putExtra(SystemAssistantEntry.EXTRA_BOTTOM_INVOCATION,
+        AssistantSession.get(ctx).stageBottomInvocation())
+    }
+    startAssistantActivity(intent)
   }
 
   override fun onHandleAssist(state: AssistState) {
@@ -209,7 +218,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
         main.post {
           if (version == generation) {
             handoffInFlight = false
-            try { target?.let(::startAssistantActivity) }
+            try { target?.let { openAssistant(it, args, page) } }
             catch (failure: RuntimeException) {
               Log.w("TakuSystemAssistant", "Assistant UI unavailable", failure)
               android.widget.Toast.makeText(ctx, "Assistant could not open. Retry from Taku", android.widget.Toast.LENGTH_LONG).show()

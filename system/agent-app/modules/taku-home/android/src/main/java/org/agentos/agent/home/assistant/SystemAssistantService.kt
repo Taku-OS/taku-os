@@ -92,6 +92,7 @@ object SystemAssistantEntry {
   const val SERVICE = "org.agentos.agent.home.assistant.SystemAssistantService"
   const val TRIGGER = "org.agentos.assistant.extra.TRIGGER" // Existing gesture protocol stays compatible.
   const val GESTURE_ID = "org.agentos.assistant.extra.GESTURE_ID"
+  internal const val EXTRA_BOTTOM_INVOCATION = "org.agentos.agent.extra.BOTTOM_INVOCATION"
 
   fun home(context: Context): Intent = Intent(Intent.ACTION_MAIN)
     .addCategory(Intent.CATEGORY_HOME).setClassName(context.packageName, HOME)

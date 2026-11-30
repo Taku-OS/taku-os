@@ -5,6 +5,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.io.IOException;
 import java.time.DateTimeException;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.MonthDay;
@@ -56,10 +57,13 @@ final class DiningBookingCheckout {
 
     private static final Set<String> CONFIRM_LABELS =
             Set.of(
+                    "reserve",
                     "confirm reservation",
                     "complete reservation",
                     "confirm booking",
                     "complete booking",
+                    "预订",
+                    "立即预订",
                     "确认预订",
                     "完成预订");
     private static final Set<String> BLOCKED_IDS =
@@ -81,15 +85,17 @@ final class DiningBookingCheckout {
             throws IOException {
         List<AccessibilityNodeInfo> controls =
                 root.findAccessibilityNodeInfosByViewId(CONFIRM).stream()
-                        .filter(
-                                node ->
-                                        node.getWindowId() == root.getWindowId()
-                                                && node.isVisibleToUser()
-                                                && PACKAGE.contentEquals(node.getPackageName()))
+                        .filter(node -> confirmControl(node, root.getWindowId(), true))
                         .toList();
+        if (controls.isEmpty()) {
+            List<AccessibilityNodeInfo> fallback = new ArrayList<>();
+            findConfirmButtons(root, root.getWindowId(), 0, new int[1], fallback);
+            controls = fallback;
+        }
         if (controls.size() != 1) throw new IOException("OPENTABLE_CHECKOUT_NOT_VISIBLE");
         AccessibilityNodeInfo control = controls.get(0);
-        if (!confirmControl(control, root.getWindowId()))
+        boolean byId = CONFIRM.equals(control.getViewIdResourceName());
+        if (!confirmControl(control, root.getWindowId(), byId))
             throw new IOException("OPENTABLE_CHECKOUT_NOT_VISIBLE");
         var summaries = new ArrayList<AccessibilityNodeInfo>();
         inspect(root, root.getWindowId(), 0, new int[1], summaries);
@@ -103,39 +109,104 @@ final class DiningBookingCheckout {
                                                                 !other.equals(node)
                                                                         && under(other, node)))
                         .toList();
-        if (leaves.size() != 1) throw unavailable();
         List<String> fields = new ArrayList<>();
-        collectSummary(leaves.get(0), fields, 0);
+        if (leaves.size() == 1) {
+            collectSummary(leaves.get(0), fields, 0);
+        } else if (leaves.isEmpty()) {
+            collectFallbackSummary(root, fields, 0);
+        } else {
+            throw unavailable();
+        }
         verifySummary(fields, target, provenDate);
         Rect bounds = new Rect();
         control.getBoundsInScreen(bounds);
         if (bounds.isEmpty()) throw unavailable();
-        return new Control(root, control, bounds, label(control), List.copyOf(fields));
+        return new Control(root, control, bounds, buttonLabel(control), List.copyOf(fields));
     }
 
     static boolean click(Control expected) throws IOException {
         AccessibilityNodeInfo button = expected.button();
-        if (!confirmControl(button, expected.root().getWindowId()))
+        boolean byId = CONFIRM.equals(button.getViewIdResourceName());
+        if (!confirmControl(button, expected.root().getWindowId(), byId))
             throw new IOException("OPENTABLE_CHECKOUT_CONTROL_CHANGED");
         Rect bounds = new Rect();
         button.getBoundsInScreen(bounds);
-        if (!expected.label().equals(label(button)) || !expected.bounds().equals(bounds))
+        if (!expected.label().equals(buttonLabel(button)) || !expected.bounds().equals(bounds))
             throw new IOException("OPENTABLE_CHECKOUT_CONTROL_CHANGED");
         return button.performAction(AccessibilityNodeInfo.ACTION_CLICK);
     }
 
-    private static boolean confirmControl(AccessibilityNodeInfo button, int window) {
+    private static boolean confirmControl(
+            AccessibilityNodeInfo button, int window, boolean requireIdAndContainer) {
         return button.refresh()
                 && button.isVisibleToUser()
                 && button.getWindowId() == window
-                && CONFIRM.equals(button.getViewIdResourceName())
+                && (!requireIdAndContainer || CONFIRM.equals(button.getViewIdResourceName()))
                 && PACKAGE.contentEquals(button.getPackageName())
                 && button.isClickable()
                 && button.isEnabled()
-                && inCheckout(button)
+                && (!requireIdAndContainer || inCheckout(button))
                 && button.getActionList().stream()
                         .anyMatch(action -> action.getId() == AccessibilityNodeInfo.ACTION_CLICK)
-                && CONFIRM_LABELS.contains(label(button).toLowerCase(Locale.ROOT));
+                && CONFIRM_LABELS.contains(buttonLabel(button).toLowerCase(Locale.ROOT));
+    }
+
+    private static void findConfirmButtons(
+            AccessibilityNodeInfo node,
+            int window,
+            int depth,
+            int[] count,
+            List<AccessibilityNodeInfo> out) {
+        if (node == null || !node.isVisibleToUser() || depth > 40 || ++count[0] > 2_000) return;
+        if (confirmControl(node, window, false)) {
+            out.add(node);
+            return;
+        }
+        for (int i = 0; i < node.getChildCount(); i++)
+            findConfirmButtons(node.getChild(i), window, depth + 1, count, out);
+    }
+
+    private static String buttonLabel(AccessibilityNodeInfo node) {
+        String own = label(node);
+        if (!own.isEmpty()) return own;
+        StringBuilder found = new StringBuilder();
+        collectButtonText(node, found, 0);
+        return found.toString().strip();
+    }
+
+    private static void collectButtonText(AccessibilityNodeInfo node, StringBuilder out, int depth) {
+        if (node == null || !node.isVisibleToUser() || depth > 6) return;
+        String own = label(node);
+        if (!own.isEmpty()) {
+            if (out.length() > 0) out.append(' ');
+            out.append(own);
+            return;
+        }
+        for (int i = 0; i < node.getChildCount(); i++)
+            collectButtonText(node.getChild(i), out, depth + 1);
+    }
+
+    private static void collectFallbackSummary(
+            AccessibilityNodeInfo node, List<String> fields, int depth) throws IOException {
+        if (node == null || !node.isVisibleToUser() || depth > 25 || fields.size() >= 4) return;
+        if (Set.of("dining_mode_header_seating", "confirmation_continue_btn").contains(id(node)))
+            return;
+        String text =
+                DiningPollUi.value(node.getText()).replace('\u00a0', ' ').replace('\u202f', ' ');
+        if (!text.isEmpty()) {
+            if (node.isEditable() || text.length() > 350 || text.lines().count() != 1) return;
+            String lower = text.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("what to know")
+                    || lower.startsWith("important dining")
+                    || lower.startsWith("any special requests")
+                    || CONFIRM_LABELS.contains(lower)) return;
+            fields.add(text);
+            return;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            collectFallbackSummary(node.getChild(i), fields, depth + 1);
+            if (fields.size() >= 4) return;
+        }
     }
 
     private static boolean under(AccessibilityNodeInfo node, AccessibilityNodeInfo parent) {
@@ -208,9 +279,49 @@ final class DiningBookingCheckout {
             return;
         }
         MonthDay partial = monthDay(dateLabel);
-        if (partial == null
-                || !target.date().equals(proof)
-                || !partial.equals(MonthDay.from(proof))) throw unavailable();
+        if (partial == null) throw unavailable();
+        DayOfWeek day = weekday(dateLabel);
+        if (proof != null) {
+            if (!target.date().equals(proof)
+                    || !partial.equals(MonthDay.from(proof))
+                    || (day != null && day != proof.getDayOfWeek())) throw unavailable();
+            return;
+        }
+        // OpenTable's checkout header omits the year (e.g. "12月1日周二" or "Tue, Dec 1").
+        // When both month/day AND weekday match target.date(), the year is uniquely pinned across
+        // OpenTable's booking window; a date without a weekday still requires explicit dateProof.
+        if (day == null
+                || !partial.equals(MonthDay.from(target.date()))
+                || day != target.date().getDayOfWeek()) throw unavailable();
+    }
+
+    private static DayOfWeek weekday(String label) {
+        String trimmed = label.strip();
+        Matcher zh = Pattern.compile("(?:周|星期)([一二三四五六日天])$").matcher(trimmed);
+        if (zh.find()) {
+            return switch (zh.group(1)) {
+                case "一" -> DayOfWeek.MONDAY;
+                case "二" -> DayOfWeek.TUESDAY;
+                case "三" -> DayOfWeek.WEDNESDAY;
+                case "四" -> DayOfWeek.THURSDAY;
+                case "五" -> DayOfWeek.FRIDAY;
+                case "六" -> DayOfWeek.SATURDAY;
+                case "日", "天" -> DayOfWeek.SUNDAY;
+                default -> null;
+            };
+        }
+        Matcher en = WEEKDAY.matcher(trimmed);
+        if (en.find()) {
+            String prefix = en.group(0).strip().toLowerCase(Locale.ROOT);
+            if (prefix.startsWith("mon")) return DayOfWeek.MONDAY;
+            if (prefix.startsWith("tue")) return DayOfWeek.TUESDAY;
+            if (prefix.startsWith("wed")) return DayOfWeek.WEDNESDAY;
+            if (prefix.startsWith("thu")) return DayOfWeek.THURSDAY;
+            if (prefix.startsWith("fri")) return DayOfWeek.FRIDAY;
+            if (prefix.startsWith("sat")) return DayOfWeek.SATURDAY;
+            if (prefix.startsWith("sun")) return DayOfWeek.SUNDAY;
+        }
+        return null;
     }
 
     private static LocalDate fullDate(String label) {
@@ -293,17 +404,7 @@ final class DiningBookingCheckout {
         if (requiresReview(
                         id(node),
                         DiningPollUi.value(node.getText()),
-                        DiningPollUi.value(node.getContentDescription()))
-                || node.isScrollable()
-                        && node.getActionList().stream()
-                                .anyMatch(
-                                        action ->
-                                                action.getId()
-                                                                == AccessibilityNodeInfo
-                                                                        .ACTION_SCROLL_FORWARD
-                                                        || action.getId()
-                                                                == AccessibilityNodeInfo
-                                                                        .ACTION_SCROLL_BACKWARD))
+                        DiningPollUi.value(node.getContentDescription())))
             throw new IOException("OPENTABLE_TERMS_REQUIRE_USER_REVIEW");
         if (SUMMARY.contains(id(node))) summaries.add(node);
         for (int i = 0; i < node.getChildCount(); i++)

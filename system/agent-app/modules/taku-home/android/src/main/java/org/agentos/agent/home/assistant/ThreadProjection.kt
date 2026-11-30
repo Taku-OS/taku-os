@@ -182,6 +182,24 @@ object ThreadProjection {
     return view(turn, state.thread)
   }
 
+  /** Projects only the canonical completed result selected by the task receipt. */
+  internal fun completedResult(snapshot: JSONObject, threadId: String, turnId: String): TurnView? {
+    val thread = snapshot.optJSONObject("thread")?.takeIf { it.optString("id") == threadId } ?: return null
+    val turns = thread.optJSONArray("turns") ?: return null
+    for (i in (0 until turns.length()).reversed()) {
+      val raw = turns.optJSONObject(i)?.takeIf { it.optString("id") == turnId } ?: continue
+      if (raw.optString("status") != "completed") return null
+      val turn = SessionStreamState.Turn(turnId, raw)
+      val items = raw.optJSONArray("items") ?: return null
+      for (j in 0 until items.length()) {
+        val item = items.optJSONObject(j) ?: continue
+        item.optString("id").takeIf { it.isNotEmpty() }?.let { turn.items[it] = item }
+      }
+      return view(turn, thread).takeIf { it.options != null }
+    }
+    return null
+  }
+
   fun view(turn: SessionStreamState.Turn, thread: JSONObject): TurnView {
     val status = turn.data.optString("status")
     val active = status !in terminal

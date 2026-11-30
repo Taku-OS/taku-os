@@ -38,7 +38,7 @@ class IslandActionReceiver : BroadcastReceiver() {
         }
         if ((session.state.value.threadId ?: "entry") != thread || (session.state.value.activityId ?: "entry") != activity) return@launch
         val kind = intent.action
-        if (kind == "pollContinue" || kind == "pollCheck") {
+        if (kind == POLL_CONTINUE_ACTION || kind == POLL_CHECK_ACTION) {
           val owner = PollSendOwner.from(session.state.value) ?: return@launch
           if (intent.data?.toString() != owner.actionIdentity(kind)) return@launch
           val observation = withContext(Dispatchers.IO) {
@@ -47,7 +47,7 @@ class IslandActionReceiver : BroadcastReceiver() {
           }
           if (!owner.owns(session.state.value) ||
             pollSendPresentation(session.state.value, observation)?.actions?.none { it.first == kind } != false) return@launch
-          session.retryPollSend(kind == "pollCheck")
+          session.retryPollSend(kind == POLL_CHECK_ACTION)
           return@launch
         }
         when (intent.action) {

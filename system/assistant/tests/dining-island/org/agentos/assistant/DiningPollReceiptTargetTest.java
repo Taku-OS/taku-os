@@ -76,6 +76,15 @@ public final class DiningPollReceiptTargetTest {
         check(STREET.equals(frozen), "Candidate's exact original street address is frozen");
         DiningPollReceiptTarget.verifyAddress(frozen, "23 King St., New York, NY 10001-4023");
         checks++;
+        DiningPollReceiptTarget.verifyAddress(
+                "254 West 47th St, New York, NY 10036", "254 W 47th St, New York, NY 10036");
+        checks++;
+        rejects(
+                "RECEIPT_TARGET_CHANGED",
+                () ->
+                        DiningPollReceiptTarget.verifyAddress(
+                                "254 West 47th St, New York, NY 10036",
+                                "254 E 47th St, New York, NY 10036"));
         rejects(
                 "RECEIPT_TARGET_CHANGED",
                 () ->

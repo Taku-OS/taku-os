@@ -36,6 +36,11 @@ final class DiningPollAccess {
             case "dining/poll/send-bind" -> forward(context, "bind", args);
             case "dining/poll/send" -> forward(context, "send", args);
             case "dining/poll/send-inspect" -> forward(context, "inspect", args);
+            case "dining/poll/direct-send", "dining/poll/direct-inspect" -> {
+                PanelProtocol.exact(args, Set.of("intentId", "executionThreadId"));
+                if (args.length() != 2) throw new IOException("INVALID_ARGUMENT");
+                yield DiningPollSend.direct(context, method.substring("dining/poll/".length()), args);
+            }
             default -> DiningPollBooking.call(context, method, args);
         };
     }
@@ -48,6 +53,13 @@ final class DiningPollAccess {
 
     /** Keep the operation's cleanup receipt outside the result on both success and failure. */
     static JSONObject brokerCallback(Context context, JSONObject args) throws Exception {
+        if (DiningPhoneFallback.action(args)) {
+            return DiningPollBooking.serial(() -> brokerOperation(context, args));
+        }
+        return brokerOperation(context, args);
+    }
+
+    private static JSONObject brokerOperation(Context context, JSONObject args) throws Exception {
         Path directory = DiningPollSendState.cleanupTarget(args).getParentFile().toPath();
         var lease = DiningPollOperationLock.acquire(directory.resolve("input.lock"));
         DiningPollSendAutomation.beginOperation();
@@ -58,22 +70,27 @@ final class DiningPollAccess {
                 if (Files.exists(directory.resolve("cancel")))
                     throw new IOException("POLL_INPUT_CANCELLED");
                 JSONObject result =
-                        DiningBookingRead.action(args)
-                                ? DiningBookingRead.nativeCall(context, args)
-                                : DiningBookingRideUi.action(args)
-                                        ? DiningBookingRideUi.nativeRead(args)
-                                        : DiningPollSend.nativeCall(context, args);
+                        DiningPhoneFallback.action(args)
+                                ? DiningPhoneFallback.nativeCall(context, args)
+                                : DiningBookingRead.action(args)
+                                        ? DiningBookingRead.nativeCall(context, args)
+                                        : DiningBookingRideUi.action(args)
+                                                ? DiningBookingRideUi.nativeRead(args)
+                                                : DiningPollSend.nativeCall(context, args);
                 envelope.put("ok", true).put("result", result);
             } catch (Exception failure) {
                 String code = failureCode(failure);
                 JSONObject receipt = null;
-                if (!DiningBookingRead.action(args)
+                String action = args.optString("action");
+                boolean direct = DiningPollSendState.directAction(action);
+                if (direct) receipt = DiningPollSend.recordDirectFailure(context, args, code);
+                else if (!DiningPhoneFallback.action(args)
+                        && !DiningBookingRead.action(args)
                         && !DiningBookingRideUi.action(args)
-                        && !"observe".equals(args.opt("action")))
+                        && !"observe".equals(action))
                     receipt = DiningPollSend.recordFailure(context, args, code);
-                if (DiningPollSendAutomation.CLEANUP_UNCONFIRMED.equals(code)
-                        && receipt != null
-                        && Set.of("send", "inspect").contains(args.optString("action")))
+                if (receipt != null && (direct || DiningPollSendAutomation.CLEANUP_UNCONFIRMED.equals(code)
+                        && Set.of("send", "inspect").contains(action)))
                     envelope.put("ok", true).put("result", receipt);
                 else envelope.put("ok", false).put("code", code);
             }
