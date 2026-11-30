@@ -713,6 +713,9 @@ taku_call "$L" widgets/configure '{"appWidgetId":123}'
 taku_call "$L" widgets/remove '{"appWidgetId":123}'
 ```
 
+Third-party apps need `taku.control` for `org.taku.widgets.data` and
+`org.taku.weather.data` (otherwise `PERMISSION_DENIED`); the shell and Agent call them directly.
+
 ```sh
 taku_call "content://org.taku.widgets.data" get
 # Returns the same resolved action used by Clock's foreground Open alarms button.

@@ -61,8 +61,9 @@ When authorized under an active mode or grant, the following surfaces are expose
 | `org.agentos.assistant.open-access` / `account/login/start`, `account/login/cancel` | Starts or cancels ChatGPT sign-in and returns the official sign-in URL or device code the account page shows; `open:true` also opens the browser, as Home's ChatGPT chip does. May switch the assistant from Magpie to ChatGPT mode first. |
 | `org.agentos.assistant.open-access` / `jev/status`, `jev/enable`, `jev/connect` | Reads Jev's switch and decision model; `jev/enable` switches Jev on with a Jev model Magpie already serves; `jev/connect` adds a TypeSafe or OpenRouter key as a Magpie provider, binds its Jev model and switches Jev on — the same operations as the onboarding Jev chip. |
 | `org.agentos.assistant.open-access` / `account/status` | Reads whether ChatGPT is signed in, whether AI is available (ChatGPT or Magpie), the plan type and the account phase. The sign-in URL and one-time code are never included. |
-| `org.taku.widgets.data` and `WidgetActionActivity` | Reads media/alarm metadata, invokes media transport and launches the corresponding calendar/alarm/music UI. |
-| `org.taku.weather.data` | Reads cached city/weather, changes location and requests forecast/geocoding. The shared request limits bound ordinary repeated traffic, not malicious process restarts. |
+| `org.taku.widgets.data` | Reads media/alarm metadata, invokes media transport and launches the corresponding calendar/alarm/music UI. Third-party callers need `taku.control`. |
+| `WidgetActionActivity` (no grant needed) | Opens the clock, alarms, calendar or music app and sends play/pause, next or previous. Any app can already do this through public intents and `AudioManager.dispatchMediaKeyEvent`, and the Agent's `am start` path depends on it, so it stays exported. |
+| `org.taku.weather.data` | Reads cached city/weather, changes location and requests forecast/geocoding. Third-party callers need `taku.control`. The shared request limits bound ordinary repeated traffic, not malicious process restarts. |
 
 `Binder.clearCallingIdentity()` makes provider work run in its component's identity;
 it does not establish trust in the original caller. The audio broker's engine UID
