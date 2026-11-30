@@ -9,6 +9,7 @@
  <instrumentation android:name=".MediaRouteProbe" android:targetPackage="org.agentos.audio"/>
  <instrumentation android:name=".ReviewRegressionProbe" android:targetPackage="org.agentos.audio"/>
  <instrumentation android:name="org.agentos.assistant.AvailabilityProbe" android:targetPackage="org.agentos.assistant"/>
+ <instrumentation android:name=".CallAgentCapabilitiesProbe" android:targetPackage="org.agentos.assistant"/>
  <instrumentation android:name=".DictationSessionProbe" android:targetPackage="org.agentos.audio"/>
  <instrumentation android:name=".DictationTransportProbe" android:targetPackage="org.agentos.audio"/>
  <instrumentation android:name=".WhisperSilenceProbe" android:targetPackage="org.agentos.audio"/>

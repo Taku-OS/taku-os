@@ -137,6 +137,27 @@ The mediaPlayback foreground service and focus lifecycle follow the [Android aud
 
 ## Experimental call and continuous modes
 
+The group dining call continuation uses a distinct internal `CALL_AGENT` purpose.
+Before dialing, the system Assistant checks `audio.capabilities` with
+`{"purpose":"CALL_AGENT","language":"en-US"}`. The `callAgent` result reports
+the selected voice profile, local route, policy, lease and permission
+prerequisites. A configured fal Key in Taku Audio selects Grok Voice. If only
+a Gemini Live key is configured, the Engine uses Gemini Live. The selection is
+held for the session. After Telecom reports the exact attempt as the sole active PSTN
+call, the Assistant opens the session with `purpose`, `language`,
+`requestKey` (the attempt key), and bounded `instructions`. The Engine checks
+the same attempt with the Assistant before opening provider or Android audio
+and checks that it is still active during the session. Android routes the remote
+downlink and generated uplink through its privileged call-audio APIs.
+
+The Assistant receives final remote `Live.Input` transcripts and the
+`Live.Tool` event `report_call_outcome`. A tool event proposes a result. The
+Assistant validates it against the booking request and remote speech before
+saving a receipt. Configuration failure, call end, provider failure, cancellation
+and unsupported hardware release the session with an explicit terminal state.
+The Engine routes audio for the active call only. The Assistant owns dialing and
+call teardown.
+
 Taku AI → Call translation · Experimental opens the same native setup with independent incoming/outgoing models and voices. Establish the selected app's call first. `CALL_TRANSLATE` uses `language` for the remote language and `targetLanguage` for the local language; outgoing reverses them. Set `output: "SPEECH"` and `originalAudio: "REPLACE"`. Optional `outgoingProfileId`, `outgoingVoiceId`, and `outgoingSpeed` control that direction. Both directions share one audio lease; a fal direction requires device BYOK. The two-UID route and a short connect/cancel check passed; WeChat/LINE spoken quality has not been verified.
 
 Tap Continuous conversation beside the Agent microphone for the experimental half-duplex mode; the microphone long-press menu also retains this entry. Enable only with an empty draft and no active task. Speech endpoints automatically use the original Agent submission, filtered reply sentences are read locally, and the next listening turn begins after playback release. Tap Leave conversation or the microphone to exit. Synthetic speech has reached local ASR, the real Agent submission and local reply playback. One synthetic native roundtrip has now passed including automatic return to listening. Human/device acceptance remains pending. The preserved Codex realtime entry separately requires an OpenAI API Key and is outside this local ASR/text Agent/local TTS path.

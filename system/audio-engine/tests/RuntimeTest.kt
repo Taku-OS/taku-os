@@ -5,7 +5,9 @@ private class Driver : AudioDriver {
     lateinit var sink: AudioDriver.Sink
     var finishes=0; var closes=0
     val texts=mutableListOf<String>()
+    val liveCommands=mutableListOf<LiveAudioCommand>()
     override fun submit(index: Long,text: String){texts.add(text)}
+    override fun live(command: LiveAudioCommand) { liveCommands.add(command) }
     override fun start(sink: AudioDriver.Sink) { this.sink=sink }
     override fun finish() { finishes++ }
     override fun close() { closes++ }
@@ -107,6 +109,12 @@ fun main() {
     val captionSession=runtime.open("captions",captions,events::add);drivers.last().sink.ready()
     runtime.revokeProfiles(AudioProfiles.fal,"PROVIDER_REMOVED");drivers.last().sink.released()
     check(runtime.status("captions",captionSession).reason=="PROVIDER_REMOVED")
+    check(AudioProfiles.callAgentProfile(falConfigured = true, geminiConfigured = false) == AudioProfiles.LIVE_GROK)
+    check(AudioProfiles.callAgentProfile(falConfigured = false, geminiConfigured = true) == AudioProfiles.LIVE_GEMINI)
+    check(AudioProfiles.callAgentProfile(falConfigured = true, geminiConfigured = true) == AudioProfiles.LIVE_GROK)
+    check(AudioProfiles.callAgentProfile(falConfigured = false, geminiConfigured = false) == null)
+    callAgentLifecycle(AudioProfiles.LIVE_GROK)
+    callAgentLifecycle(AudioProfiles.LIVE_GEMINI)
     val segments=mutableListOf<FileSpeechSegments.Segment>();val segmenter=FileSpeechSegments(segments::add)
     val continuous=ShortArray(160000){(1000+it%997).toShort()}
     for(offset in continuous.indices step 320)segmenter.accept(continuous.copyOfRange(offset,minOf(continuous.size,offset+320)))
@@ -118,4 +126,41 @@ fun main() {
     val overlap=CaptionOverlap();check(overlap.fresh("Hello world",false)=="Hello world");check(overlap.fresh("world again",true)=="again");check(overlap.fresh("again",false)=="again")
     val chinese=CaptionOverlap();chinese.fresh("我想喝咖啡",false);check(chinese.fresh("喝咖啡然后散步",true)=="然后散步")
     println("PASS: audio lifecycle, ownership, resource exclusion, cancellation, scoped revocation, restoration failures, request/chunk deduplication and bounded speech chunks")
+}
+
+private fun callAgentLifecycle(profile: String) {
+    val drivers = mutableListOf<Driver>()
+    val runtime = AudioRuntime { Driver().also(drivers::add) }
+    val events = mutableListOf<AudioEvent>()
+    val callAgent = AudioRequest(purpose="CALL_AGENT",language="en-US",profileId=profile,
+        callInstructions="Request a table for 3.",callAttemptKey="call:attempt")
+    check(runCatching { runtime.open("assistant",callAgent.copy(callAttemptKey=""),events::add) }.exceptionOrNull() is AudioFailure)
+    val unsupported = runCatching {
+        runtime.open("assistant",callAgent.copy(profileId="fal-kotoba"),events::add)
+    }.exceptionOrNull()
+    check(unsupported is AudioFailure && unsupported.code == "UNSUPPORTED_PROFILE")
+    val agentSession = runtime.open("assistant",callAgent,events::add,callAgent.callAttemptKey)
+    val agentDriver = drivers.last()
+    check(runtime.request("assistant",agentSession).profileId == profile)
+    check(runtime.open("assistant",callAgent,events::add,callAgent.callAttemptKey) == agentSession)
+    val input = LiveAudioEvent.Input("in", "The reservation is confirmed.", true)
+    agentDriver.sink.live(input)
+    check(events.last().phase == AudioPhase.Preparing)
+    agentDriver.sink.ready()
+    agentDriver.sink.live(input)
+    check(events.last().live == input)
+    val tool = LiveAudioEvent.Tool("action","in","report_call_outcome","{}")
+    agentDriver.sink.live(tool)
+    check(events.last().live == tool)
+    check(runCatching { runtime.live("assistant",agentSession,LiveAudioCommand.Text("injected text")) }.exceptionOrNull() is AudioFailure)
+    check(runCatching { runtime.live("other",agentSession,LiveAudioCommand.ToolResult("action","{}")) }.exceptionOrNull() is AudioFailure)
+    val acknowledgment = LiveAudioCommand.ToolResult("action","{}")
+    runtime.live("assistant",agentSession,acknowledgment)
+    check(agentDriver.liveCommands == listOf(acknowledgment))
+    agentDriver.sink.failed("CALL_ENDED")
+    agentDriver.sink.live(tool)
+    agentDriver.sink.released()
+    check(events.last().reason == "CALL_ENDED" && events.last().completion == "incomplete")
+    check(events.count { it.sessionId == agentSession && it.live == tool } == 1)
+    check(!runtime.resources("assistant").busy)
 }

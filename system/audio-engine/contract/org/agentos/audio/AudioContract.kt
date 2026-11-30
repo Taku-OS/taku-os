@@ -4,10 +4,11 @@ package org.agentos.audio
 /** Device-independent session semantics. PCM and credentials stay behind the driver. */
 enum class AudioPhase { Preparing, Ready, Running, Draining, Stopping, Closed }
 data class AudioRequest @JvmOverloads constructor(val purpose: String = "DICTATION", val language: String = "zh-CN",
-    val profileId: String = if(purpose=="LIVE_TALK") AudioProfiles.LIVE_GROK else if(purpose=="LEGACY_REALTIME") "native-realtime" else if(purpose=="SPEAK") "kokoro" else if(purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")) "fal-kotoba" else "zipformer", val voiceId: String = "", val speed: Float = 1f,
+    val profileId: String = if(purpose=="LIVE_TALK" || purpose=="CALL_AGENT") AudioProfiles.LIVE_GROK else if(purpose=="LEGACY_REALTIME") "native-realtime" else if(purpose=="SPEAK") "kokoro" else if(purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")) "fal-kotoba" else "zipformer", val voiceId: String = "", val speed: Float = 1f,
     val targetLanguage: String = "zh-CN", val targetPackage: String = "", val output: String = "CAPTIONS", val originalAudio: String = "KEEP",
     val outgoingProfileId: String = profileId, val outgoingVoiceId: String = "", val outgoingSpeed: Float = 1f,
-    val interruptible: Boolean = false, val muted: Boolean = false, val history: List<LiveHistoryTurn> = emptyList())
+    val interruptible: Boolean = false, val muted: Boolean = false, val history: List<LiveHistoryTurn> = emptyList(),
+    val callInstructions: String = "", val callAttemptKey: String = "")
 data class AudioEvent(val sessionId: String, val sequence: Long, val phase: AudioPhase, val type: String,
     val text: String = "", val segment: Long = 0, val final: Boolean = false,
     val reason: String = "", val completion: String = "unknown", val restored: Boolean = false,
@@ -93,6 +94,12 @@ object AudioProfiles {
     val fal=linkedSetOf("fal-kotoba","fal-grok","fal-whisper")
     val media=linkedSetOf("fal-kotoba","fal-grok","local-hybrid","fal-whisper")
     val grokVoices=linkedMapOf("eve" to "Eve","ara" to "Ara","rex" to "Rex","sal" to "Sal","leo" to "Leo")
+    fun callAgentProfile(falConfigured: Boolean, geminiConfigured: Boolean): String? = when {
+        falConfigured -> LIVE_GROK
+        geminiConfigured -> LIVE_GEMINI
+        else -> null
+    }
+
     /**
      * The profile a media/call session uses when the caller names none: the fal model chosen in
      * BYOK (Whisper is captions-only, so calls fall back to Kotoba). Validation and session

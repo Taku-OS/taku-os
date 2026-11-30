@@ -10,7 +10,7 @@ object AudioParameters {
         val keys=when(method) {
             "audio.capabilities" -> setOf("purpose","language","settingsScope")
             "audio.legacy.acquire" -> emptySet()
-            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history")
+            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history","instructions")
             "audio.session.append" -> setOf("sessionId","index","text")
             "audio.session.finish","audio.session.close","audio.session.status" -> setOf("sessionId")
             "audio.live.mute" -> setOf("sessionId","muted")
@@ -24,12 +24,22 @@ object AudioParameters {
             if(string(params,"settingsScope","")!="assistant-entry" || string(params,"purpose","DICTATION")!="DICTATION" || params.has("language") || params.has("profileId"))invalid("Recognition settings scope applies only to dictation without an explicit language or model")
         }
         if(method=="audio.capabilities") {
-            if(params.has("purpose") && string(params,"purpose","") !in listOf("DICTATION","SPEAK","MEDIA_TRANSLATE","CALL_TRANSLATE","LIVE_TALK"))invalid("This purpose is not integrated yet")
+            if(params.has("purpose") && string(params,"purpose","") !in listOf("DICTATION","SPEAK","MEDIA_TRANSLATE","CALL_TRANSLATE","LIVE_TALK","CALL_AGENT"))invalid("This purpose is not integrated yet")
             if(params.has("language") && string(params,"language","") !in listOf("zh-CN","en-US","ja-JP","ko-KR"))invalid("Select an available language")
         }
         if(method=="audio.session.open") {
             val purpose=string(params,"purpose","DICTATION")
-            if(purpose !in listOf("DICTATION","SPEAK","MEDIA_TRANSLATE","CALL_TRANSLATE","LIVE_TALK"))invalid("This purpose is not integrated yet")
+            if(purpose !in listOf("DICTATION","SPEAK","MEDIA_TRANSLATE","CALL_TRANSLATE","LIVE_TALK","CALL_AGENT"))invalid("This purpose is not integrated yet")
+            if(purpose=="CALL_AGENT") {
+                val callFields=setOf("purpose","language","instructions","requestKey")
+                if(params.keys().asSequence().any{it !in callFields} ||
+                    string(params,"instructions","").let{it.isBlank() || it.length>3000} ||
+                    !string(params,"requestKey","").matches(Regex("[A-Za-z0-9._:-]{1,128}")) ||
+                    string(params,"language","en-US") !in listOf("zh-CN","en-US"))
+                    invalid("Call Agent requires bounded instructions and a valid attempt key")
+                return
+            }
+            if(params.has("instructions"))invalid("Instructions apply only to the Call Agent")
             if(params.has("muted") && (purpose!="LIVE_TALK" || params.opt("muted") !is Boolean))invalid("Initial mute applies only to Live Talk and must be boolean")
             if(params.has("history")) {
                 if(purpose!="LIVE_TALK")invalid("Conversation history applies only to Live Talk")
