@@ -18,7 +18,7 @@ import {activityName, list, record, string, type Activity, type Json, type Messa
 import {humanizeToolNames} from '../model/phoneTools';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
-import {turnError} from '../model/turnError';
+import {turnError, turnErrorKey} from '../model/turnError';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {ReplyLoading} from './ReplyLoading';
 import {ThinkingBlock} from '../chat/ThinkingBlock';
@@ -544,7 +544,16 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const nativeBlocks = props.session?.blocks || [];
     return chatPresentation(nativeBlocks, props.optimisticSubmissions);
   }, [props.session?.blocks, props.optimisticSubmissions]);
-  const error = props.error || props.session?.error;
+  // A runtime turn error stays in the conversation's state until the next turn starts, so a
+  // refresh reads it again; dismissing hides that error for that turn only. A later failure,
+  // even with the same text, is a new turn and shows again (BUG-0056).
+  const [dismissedError, setDismissedError] = useState('');
+  const sessionError = props.session?.error || '';
+  const errorKey = props.error ? '' : turnErrorKey(props.session?.id, props.session?.turnIds, sessionError);
+  const error = props.error || (errorKey && errorKey === dismissedError ? '' : sessionError);
+  // Refresh shares the controller's one action at a time: while one runs, it shows progress
+  // instead of looking tappable and ignoring the tap.
+  const refreshing = props.busy || props.loading;
   // A runtime turn error is summarized; app errors (props.error) are already localized (BUG-0055).
   const banner = useMemo(() => !error ? null : props.error ? {summary: props.error, detail: ''} : turnError(error, language === 'zh'),
     [error, props.error, language]);
@@ -1004,7 +1013,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           onPress={() => setErrorExpanded(!errorExpanded)} hitSlop={8} style={styles.errorToggle}>
           <Icon name={errorExpanded ? 'chevron_down' : 'chevron_right'} size={18} color={colors.error}/>
         </Pressable>}
-        <IconButton name="refresh" label={t('retry')} color={chatColors.icon} onPress={props.onRefresh}/>
+        {refreshing
+          ? <View style={styles.errorAction} accessible accessibilityRole="progressbar" accessibilityLabel={t('loading')}><ActivityIndicator size="small" color={chatColors.icon}/></View>
+          : <IconButton name="refresh" label={t('refresh')} color={chatColors.icon} onPress={props.onRefresh}/>}
+        {!!errorKey && <IconButton testID="dismiss-error" name="close" label={t('dismissError')} color={chatColors.icon} onPress={() => setDismissedError(errorKey)}/>}
       </View>
       {errorExpanded && !!banner.detail && <ScrollView style={styles.errorDetail} contentContainerStyle={styles.errorDetailContent} nestedScrollEnabled>
         <Label selectable role="caption" style={styles.errorText}>{banner.detail}</Label>
@@ -1164,6 +1176,7 @@ const styles = themedStyles(() => StyleSheet.create({
   answerInput: {color: chatColors.textPrimary, minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 6},
   error: {flexDirection: 'row', minHeight: 56, paddingLeft: 16, alignItems: 'center'}, errorText: {flex: 1, color: colors.error},
   errorToggle: {width: 32, height: 48, alignItems: 'center', justifyContent: 'center'},
+  errorAction: {width: 48, height: 48, alignItems: 'center', justifyContent: 'center'},
   // Details scroll inside a bounded box so a long diagnostic never covers the conversation.
   errorDetail: {maxHeight: 160}, errorDetailContent: {paddingHorizontal: 16, paddingBottom: 12},
   // Figma 2-1 field: Surface/900 pill, 12 dp padding, 48 dp ambient shadow, 16 dp from the sides.

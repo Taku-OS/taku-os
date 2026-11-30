@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {turnError, turnErrorKind} from './turnError.ts';
+import {turnError, turnErrorKey, turnErrorKind} from './turnError.ts';
 
 // The error from BUG-0053/0055, shortened: a 404 with a model catalog and a loopback URL.
 const magpie404 = 'unexpected status 404 Not Found: magpie knows no model "group/taku-assistant-sol-high"; did you mean '
@@ -48,4 +48,12 @@ test('a long or URL-bearing unknown error is summarized and kept as details', ()
   assert.equal(view.detail, withUrl);
   assert.ok(!view.summary.includes('http'));
   assert.equal(turnError('x'.repeat(200), false).detail, 'x'.repeat(200));
+});
+
+test('a dismissed error stays dismissed across refreshes until a new turn fails', () => {
+  const dismissed = turnErrorKey('thread-1', ['turn-1', 'turn-2'], magpie404);
+  assert.equal(turnErrorKey('thread-1', ['turn-1', 'turn-2'], magpie404), dismissed, 'a refresh reads the same error');
+  assert.notEqual(turnErrorKey('thread-1', ['turn-1', 'turn-2', 'turn-3'], magpie404), dismissed, 'a new failure shows again');
+  assert.notEqual(turnErrorKey('thread-2', ['turn-1', 'turn-2'], magpie404), dismissed, 'another conversation is separate');
+  assert.equal(turnErrorKey('thread-1', ['turn-1'], ''), '', 'no error, nothing to dismiss');
 });

@@ -49,3 +49,13 @@ export function turnError(raw: string, zh: boolean): TurnError {
   if (kind === 'other' && text.length <= SHORT_ERROR && !/https?:\/\/|\n/.test(text)) return {kind, summary: text, detail: ''};
   return {kind, summary: SUMMARIES[kind][zh ? 1 : 0], detail: text};
 }
+
+/**
+ * Identifies one runtime error for dismissal (BUG-0056): the conversation, its latest turn and
+ * the text. The runtime keeps a turn's error until the next turn starts, so a refresh reads the
+ * same key and stays dismissed, while a later failure, even with the same text, shows again.
+ */
+export function turnErrorKey(threadId: string | undefined, turnIds: readonly string[] | undefined, error: string): string {
+  if (!error) return '';
+  return [threadId ?? '', turnIds?.[turnIds.length - 1] ?? '', error].join('\n');
+}
