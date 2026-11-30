@@ -41,10 +41,13 @@ Permissions`):
   deterministic package checks and bounded model review cached per APK
   fingerprint; `memory.write` and `taku.root` remain manual-only.
 - **`yolo`**: grants `memory.read`, `memory.write`, and `taku.control` to
-  installed apps, while `taku.root` stays gated behind an independent opt-in
-  `allowRootInYolo` toggle. Global settings mutations (`Memory` `configure`,
-  `SystemAi` `configure`, `Audio` `fal` credential replacement) remain restricted
-  to the trusted system/Agent/GUI plane in every mode.
+  installed apps, while `taku.root` always needs a manual grant for the specific
+  app, bound to its signing certificate. The former "Root for all apps" switch
+  (`allowRootInYolo`) is retired: the snapshot always reports `false`, and
+  `setMode` with `allowRootInYolo:true` returns `ROOT_FOR_ALL_UNSUPPORTED`.
+  Global settings mutations (`Memory` `configure`, `SystemAi` `configure`, Fal
+  and Gemini Live key changes) remain restricted to the trusted system/Agent/GUI
+  plane in every mode.
 
 When authorized under an active mode or grant, the following surfaces are exposed:
 

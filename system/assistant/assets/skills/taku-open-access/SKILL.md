@@ -37,7 +37,9 @@ All `capture/*`, `jev/*`, `account/login/*` operations (including reads), `inter
 `readTaskDetail` also require root: capture can analyze screenshots and start tasks,
 and task control/detail must not be available through a control-only grant.
 `taku.control` alone returns `PERMISSION_DENIED` before argument parsing or execution,
-including in auto/yolo mode unless root access is separately enabled by policy.
+including in auto and yolo mode: `taku.root` always needs a manual grant for that app,
+bound to its signing certificate (a reinstalled, differently signed app loses it).
+`allowRootInYolo` is always `false`; setting it returns `ROOT_FOR_ALL_UNSUPPORTED`.
 
 The family read exceptions remain `taku.control`: `requests/list`, `requests/read`,
 `accounts/read`, `accounts/keys`, `composer/read`, `composer/receipt`,
