@@ -8,6 +8,9 @@ try:
     run_input_bytes=(results/'run-input.json').read_bytes()
     run_input=json.loads(run_input_bytes)
 except (OSError,ValueError) as error:raise SystemExit('Missing or invalid build run-input.json: '+str(error))
+device=run_input.get('device','tokay')
+if device not in ('tokay','caiman'):
+    raise SystemExit('Unsupported image device')
 build_number=run_input.get('buildNumber')
 if isinstance(build_number,bool) or not isinstance(build_number,(str,int)) or not str(build_number).strip():
     raise SystemExit('Missing or invalid run-input buildNumber')
@@ -39,9 +42,9 @@ with zipfile.ZipFile(packages[0]) as archive:
     vendor=properties('VENDOR/build.prop')
     # Lineage's reusable system partition identifies itself as generic. Device
     # identity is defined by the product/vendor partitions and OTA pre-device.
-    if (system.get('ro.product.system.device') not in ('generic','tokay')
-            or product_props.get('ro.product.product.device')!='tokay'
-            or vendor.get('ro.product.vendor.device')!='tokay'):
+    if (system.get('ro.product.system.device') not in ('generic',device)
+            or product_props.get('ro.product.product.device')!=device
+            or vendor.get('ro.product.vendor.device')!=device):
         raise SystemExit('Wrong target device')
     if system.get('ro.build.type')!='userdebug' or product_props.get('ro.product.build.type')!='userdebug':
         raise SystemExit('Wrong target build variant')
@@ -159,7 +162,7 @@ with zipfile.ZipFile(packages[0]) as archive:
         if branded:
             import product_branding as branding
             config,_,_=helper['load_contract']()
-            product_branding=branding.build_identity(config,build_number)
+            product_branding=branding.build_identity(config,build_number,device)
             try:
                 branding_boot_properties=branding.verify_boot_properties(archive,product_branding)
             except ValueError as error:
@@ -211,7 +214,7 @@ for p in ota:
     with zipfile.ZipFile(p) as archive:
         if archive.testzip():raise SystemExit('OTA archive failed CRC')
         metadata=dict(line.split('=',1) for line in archive.read('META-INF/com/android/metadata').decode().splitlines() if '=' in line)
-        if metadata.get('pre-device')!='tokay':raise SystemExit('Wrong OTA device')
+        if metadata.get('pre-device')!=device:raise SystemExit('Wrong OTA device')
         if metadata.get('post-sdk-level')!=EXPECTED_ANDROID_SDK:
             raise SystemExit('Wrong OTA Android platform: expected post-sdk-level='+EXPECTED_ANDROID_SDK+
                              ', got '+str(metadata.get('post-sdk-level')))
@@ -236,7 +239,7 @@ for p in dict.fromkeys(files):
     with p.open('rb') as f:
         for chunk in iter(lambda:f.read(8*1024*1024),b''):h.update(chunk)
     records.append({'path':str(p),'bytes':p.stat().st_size,'sha256':h.hexdigest()})
-state={'phase':'artifact-verified','updatedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'romBuilt':True,'target':'tokay','variant':'userdebug','artifacts':records,'firmwareEntries':firmware,'physicalDeviceVerified':False,'coldBootVerified':False,'safeToFlashWithoutDeviceFirmwareAssessment':False,'signing':'development build; certificate evidence in baseline receipt; OTA/payload/AVB signatures not verified','security':'upstream userdebug su domain is permissive; not a production enforcing agent domain'}
+state={'phase':'artifact-verified','updatedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'romBuilt':True,'target':device,'variant':'userdebug','artifacts':records,'firmwareEntries':firmware,'physicalDeviceVerified':False,'coldBootVerified':False,'safeToFlashWithoutDeviceFirmwareAssessment':False,'signing':'development build; certificate evidence in baseline receipt; OTA/payload/AVB signatures not verified','security':'upstream userdebug su domain is permissive; not a production enforcing agent domain'}
 state['identity']=identity
 state['agentAssetsSha256']=asset_hashes
 receipt={

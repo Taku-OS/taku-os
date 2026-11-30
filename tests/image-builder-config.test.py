@@ -54,6 +54,24 @@ class BuilderIsolation(unittest.TestCase):
         self.assertEqual(config.SOURCE_LOCK['androidVersion'], 17)
         self.assertEqual(config.SOURCE_LOCK['apiLevel'], 37)
 
+    def test_caiman_profile_has_its_own_writable_resources_and_pinned_manifest(self):
+        with mock.patch.dict(os.environ, {'TAKU_BUILD_DEVICE': 'caiman'}):
+            caiman = load_module('caiman_config', ROOT / 'scripts/image_build_config.py')
+        self.assertEqual(caiman.SOURCE_LOCK['target'], 'lineage_caiman')
+        self.assertNotEqual(caiman.OUT, config.OUT)
+        self.assertNotEqual(caiman.NAME, config.NAME)
+        self.assertNotEqual(caiman.VOLUME, config.VOLUME)
+        self.assertEqual(caiman.REFERENCE, config.REFERENCE)
+        self.assertEqual(caiman.SOURCE_LOCK['platformManifestSha256'], config.SOURCE_LOCK['platformManifestSha256'])
+        manifest = ROOT / 'image/manifests/caiman.xml'
+        self.assertEqual(hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                         caiman.SOURCE_LOCK['devicesManifestSha256'])
+
+    def test_unknown_device_is_rejected(self):
+        with mock.patch.dict(os.environ, {'TAKU_BUILD_DEVICE': 'komodo'}):
+            with self.assertRaisesRegex(ValueError, 'Unsupported image device'):
+                load_module('unknown_config', ROOT / 'scripts/image_build_config.py')
+
     def test_builder_override_requires_a_pinned_digest(self):
         expected = 'sha256:' + 'a' * 64
         with mock.patch.dict(os.environ, {'TAKU_BUILDER_IMAGE': expected}):

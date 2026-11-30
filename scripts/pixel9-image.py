@@ -3,7 +3,7 @@
 import argparse,datetime,fcntl,hashlib,json,os,pathlib,shutil,subprocess,sys,runpy
 import time
 import urllib.error,urllib.request
-from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE
+from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE,DEVICE,SOURCE_LOCK_NAME
 def run(*args,**kw):return subprocess.run(args,check=True,**kw)
 def digest(p):
     h=hashlib.sha256()
@@ -579,7 +579,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     run('docker','volume','inspect',REFERENCE,stdout=subprocess.DEVNULL)
     run('docker','volume','inspect',PREVIOUS,stdout=subprocess.DEVNULL)
     snap,key=snapshot_input if snapshot_input else snapshot();OUT.mkdir(exist_ok=True)
-    carrier=validate_carrier_candidate(snap)
+    carrier=validate_carrier_candidate(snap) if DEVICE == "tokay" else None
     import runpy
     google=None
     if (snap/'image/google-services.lock.json').is_file():
@@ -612,6 +612,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     if apps:
         inputs['googleApps']={k:v for k,v in apps.items() if k!='path'}
         inputs['distribution']='internal-test-only'
+    if DEVICE != 'tokay':inputs['device']=DEVICE
     inputs['previousSourceVolume']=PREVIOUS
     cache_mount=[]
     launch_image=IMAGE
@@ -640,6 +641,8 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
         '--mount',f'type=bind,source={snap},target=/taku,readonly',
         '--mount',f'type=bind,source={OUT},target=/results',
         *google_mount,*apps_mount,*cache_mount,*host_timing,launch_image,'bash','-c',('bash /taku/image/build.sh'+(' --incremental' if incremental else ' --verify-only' if verify else ' --resume' if resume else '')+' > /results/build.log 2>&1'))
+    if DEVICE != 'tokay':
+        return
     with (OUT/'publication.log').open('a') as publication:
         publisher=subprocess.Popen([sys.executable,str(ROOT/'scripts/publish-image-status.py'),'--watch'],stdout=publication,stderr=publication,start_new_session=True)
     ensure_report_server()
@@ -734,7 +737,7 @@ def _export():
             source=snapshot/'image/carrier-defaults'/name
             copy_verified(dest/'carrier-defaults'/name,digest(source),
                           lambda partial,source=source:shutil.copy2(source,partial),'carrier contract')
-    evidence += [snapshot/'input-manifest.json',snapshot/'image/source-lock.json',
+    evidence += [snapshot/'input-manifest.json',snapshot/'image'/SOURCE_LOCK_NAME,
                  snapshot/'image/kernel-source-lock.json']
     for source in evidence:
         target=dest/source.name
@@ -956,6 +959,8 @@ def main():
     parser.add_argument('--minimum-runtime-versions',type=json.loads,help='Reviewed JSON version floors for explicit source repair only')
     parser.add_argument('--kernel-cache-dir',type=pathlib.Path,help='Opt-in persistent host kernel prebuilt cache for start')
     args=parser.parse_args()
+    if DEVICE == 'caiman' and args.action not in ('start', 'status', 'logs', 'export'):
+        parser.error('caiman supports cold builds and artifact export only')
     if args.kernel_cache_dir is not None and args.action!='start':
         parser.error('--kernel-cache-dir requires start')
     runtime=(args.runtime_handoff,args.runtime_manifest_sha256,args.runtime_packet,args.runtime_packet_sha256)

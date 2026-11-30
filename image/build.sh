@@ -17,6 +17,20 @@ if (( ${#build_args[@]} )); then set -- "${build_args[@]}"; fi
 if [[ -n "${TAKU_KERNEL_CACHE_DIR:-}" && "$TAKU_KERNEL_CACHE_DIR" != /* ]]; then
     export TAKU_KERNEL_CACHE_DIR="$PWD/$TAKU_KERNEL_CACHE_DIR"
 fi
+device=$(python3 - <<'PYCODE'
+import json
+device = json.load(open('/results/run-input.json')).get('device', 'tokay')
+if device not in ('tokay', 'caiman'):
+    raise SystemExit('Unsupported image device')
+print(device)
+PYCODE
+)
+if [[ "$device" = caiman && $# -ne 0 ]]; then
+    echo 'caiman requires a cold build' >&2
+    exit 2
+fi
+export TAKU_BUILD_PRODUCT="lineage_$device"
+product_dir="out/target/product/$device"
 cd /src
 exec 9>.taku-builder.lock
 flock -n 9 || { echo 'Another builder owns this generated checkout' >&2; exit 1; }
@@ -63,7 +77,7 @@ integrate_home_policy() {
 
 integrate_taku() {
     phase integrate
-    if [ -f /taku/image/carrier-defaults/manifest.json ]; then
+    if [[ "$device" = tokay && -f /taku/image/carrier-defaults/manifest.json ]]; then
         python3 /taku/image/carrier_defaults.py apply --source-root /src --results /results
     fi
     if [ -f /taku/image/google-services.lock.json ]; then
@@ -79,9 +93,10 @@ integrate_taku() {
     mkdir -p vendor/taku
     # Snapshots may predate cached Ninja outputs. Refresh changed inputs only.
     rsync -a --checksum --no-times --delete /taku/ vendor/taku/
-    python3 - <<'PY'
+    python3 - "$TAKU_BUILD_PRODUCT" <<'PY'
+import sys
 from pathlib import Path
-p=Path('device/google/caimito/lineage_tokay.mk')
+p=Path('device/google/caimito') / (sys.argv[1] + '.mk')
 line='$(call inherit-product, vendor/taku/image/taku.mk)'
 s=p.read_text()
 if line not in s:s+='\n# Taku development runtime integration\n'+line+'\n'
@@ -136,15 +151,27 @@ elif [[ "${1:-}" = "--resume" || "${1:-}" = "--verify-only" ]]; then
         python3 /taku/image/apply-lockscreen-patches.py --source-root /src --results-dir /results --verify-only
     fi
 else
-manifest_commit=$(python3 - <<'PY'
-import hashlib,json,pathlib,re
+device_manifest=devices.xml
+source_lock=source-lock.json
+if [[ "$device" = caiman ]]; then
+    device_manifest=caiman.xml
+    source_lock=source-lock-caiman.json
+fi
+manifest_commit=$(python3 - "$source_lock" "$device_manifest" "$TAKU_BUILD_PRODUCT" <<'PY'
+import hashlib,json,pathlib,re,sys
+import xml.etree.ElementTree as ET
 root=pathlib.Path('/taku/image')
-lock=json.loads((root/'source-lock.json').read_text())
+lock=json.loads((root/sys.argv[1]).read_text())
+if lock['target'] != sys.argv[3]:raise SystemExit('Source lock target differs')
 if not re.fullmatch('[0-9a-f]{40}',lock['manifestCommit']):raise SystemExit('Manifest commit must be pinned')
 if hashlib.sha256((root/'manifests/platform.xml').read_bytes()).hexdigest()!=lock['platformManifestSha256']:
     raise SystemExit('Platform manifest does not match source lock')
-if hashlib.sha256((root/'manifests/devices.xml').read_bytes()).hexdigest()!=lock['devicesManifestSha256']:
+if hashlib.sha256((root/'manifests'/sys.argv[2]).read_bytes()).hexdigest()!=lock['devicesManifestSha256']:
     raise SystemExit('Device manifest does not match source lock')
+projects = {(p['name'], p['path'], p['revision']) for p in (node.attrib for node in ET.parse(root/'manifests'/sys.argv[2]).findall('project'))}
+locked = {(p['repo'], p['path'], p['revision']) for p in lock['repositories']}
+if projects != locked or any(not re.fullmatch('[0-9a-f]{40}', revision) for _, _, revision in projects):
+    raise SystemExit('Device projects must match exact locked revisions')
 print(lock['manifestCommit'])
 PY
 )
@@ -153,7 +180,7 @@ python3 /taku/image/init-source-manifest.py --source-root /src \
     --url https://github.com/LineageOS/android.git --commit "$manifest_commit" \
     --manifest /taku/image/manifests/platform.xml
 mkdir -p .repo/local_manifests
-cp /taku/image/manifests/devices.xml .repo/local_manifests/taku-devices.xml
+cp "/taku/image/manifests/$device_manifest" .repo/local_manifests/taku-devices.xml
 phase prepare-cache
 python3 /taku/image/prepare-reference-cache.py --source-root /src --reference-root /previous --empty-reference-parent /previous
 timing sync
@@ -181,25 +208,25 @@ export GODEBUG=asyncpreemptoff=1
 python3 /taku/image/apply-build-workarounds.py --source-root /src --results-dir /results
 
 verify_artifacts() {
-    if [ -f /taku/image/carrier-defaults/manifest.json ]; then
-        python3 /taku/image/carrier_defaults.py verify-apk --source-root /src --product out/target/product/tokay --results /results
+    if [[ "$device" = tokay && -f /taku/image/carrier-defaults/manifest.json ]]; then
+        python3 /taku/image/carrier_defaults.py verify-apk --source-root /src --product "$product_dir" --results /results
     fi
     phase verify-artifacts
     if [ -f /taku/image/island/manifest.json ]; then
-        python3 /taku/image/verify-island-artifacts.py --product out/target/product/tokay \
+        python3 /taku/image/verify-island-artifacts.py --product "$product_dir" \
             --aapt2 "$PWD/out/host/linux-x86/bin/aapt2" --output /results/island-artifacts.json
     fi
     if [ -f /taku/system/audio-engine/rom-input-lock.json ]; then
-        python3 /taku/system/audio-engine/verify-rom.py out/target/product/tokay \
+        python3 /taku/system/audio-engine/verify-rom.py "$product_dir" \
             --aapt2 "$PWD/out/host/linux-x86/bin/aapt2" --output /results/audio-rom.json
     fi
     # Restricted runtime snapshots bind this proof inside verify-artifacts.
     # Do not overwrite their run-bound report with the standalone source gate.
     if python3 -c "import json,sys; sys.exit(bool(json.load(open('/results/run-input.json')).get('runtimeIntegration')))"; then
-        python3 /taku/system/ai/verify-rom.py out/target/product/tokay \
+        python3 /taku/system/ai/verify-rom.py "$product_dir" \
             --aapt2 "$PWD/out/host/linux-x86/bin/aapt2" --output /results/system-ai-rom.json
     fi
-    python3 /taku/image/verify-artifacts.py out/target/product/tokay /results
+    python3 /taku/image/verify-artifacts.py "$product_dir" /results
 }
 if [[ "${1:-}" = "--verify-only" ]]; then
     verify_artifacts
@@ -227,7 +254,7 @@ timing aosp_build
 set +u
 source build/envsetup.sh
 source vendor/lineage/vars/aosp_target_release
-lunch "lineage_tokay-${aosp_target_release}-userdebug"
+lunch "$TAKU_BUILD_PRODUCT-${aosp_target_release}-userdebug"
 [ "$TARGET_BUILD_VARIANT" = userdebug ] || { echo 'Expected userdebug target' >&2; exit 1; }
 phase compile
 # Android envsetup functions intentionally use optional, unset shell variables.
@@ -238,20 +265,20 @@ fifo_guard=$!
 if [[ "${1:-}" = "--updater-only" ]]; then
     m -j"$jobs" Updater
     python3 "$updater_integrator" --source-root /src --results-dir /results \
-        --apk /src/out/target/product/tokay/system_ext/priv-app/Updater/Updater.apk
+        --apk /src/"$product_dir/system_ext/priv-app/Updater/Updater.apk"
     phase updater-apk-verified
     exit 0
 fi
 if [[ "${1:-}" = "--google-apps-only" ]]; then
     m -j"$jobs" $(python3 /taku/image/google_apps.py --modules)
-    python3 /taku/image/google_apps.py --preview-product out/target/product/tokay --results /results
+    python3 /taku/image/google_apps.py --preview-product "$product_dir" --results /results
     phase google-apps-preview-verified
     exit 0
 fi
 if [[ "${1:-}" = "--telephony-only" ]]; then
     m -j"$jobs" TeleService Updater
-    python3 /taku/image/apply-product-branding.py --source-root /src --results-dir /results --apk /src/out/target/product/tokay/system_ext/priv-app/Updater/Updater.apk
-    python3 /taku/image/carrier_defaults.py verify-apk --source-root /src --product out/target/product/tokay --results /results
+    python3 /taku/image/apply-product-branding.py --source-root /src --results-dir /results --apk /src/"$product_dir/system_ext/priv-app/Updater/Updater.apk"
+    python3 /taku/image/carrier_defaults.py verify-apk --source-root /src --product "$product_dir" --results /results
     phase telephony-preview-verified
     exit 0
 fi
@@ -259,6 +286,6 @@ m -j"$jobs" target-files-package bacon
 set -u
 
 if [ -f /taku/image/product-branding.json ]; then
-    python3 /taku/image/product_branding.py --stage-full-ota out/target/product/tokay --build-number "$BUILD_NUMBER"
+    python3 /taku/image/product_branding.py --stage-full-ota "$product_dir" --build-number "$BUILD_NUMBER" --device "$device"
 fi
 verify_artifacts
