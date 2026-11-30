@@ -278,7 +278,7 @@ Branch `vela/safe-review`. One commit per finding.
 | # | Commit | Status | Differences from the fix spec above |
 | --- | --- | --- | --- |
 | 1 | `461a507f` | Done | No Frida token (REA can't pass one). The fixed launcher ships in the ROM (`/system_ext/bin/taku-rea-mcp`), so no new REA pack release is needed. |
-| 2 | — | **Not started** | Needs private release keys and a signing step in the release pipeline: key generation, storage and the reflash notice are a release-engineering task for the maintainers. |
+| 2 | see below | Done (tooling) | `scripts/make-release-keys.py` creates the key set outside the repo. `image/sign-release.py` signs a build's target-files, forces TakuAgent onto the release platform key and verifies the result. The publisher and release workflow refuse test-key OTAs unless `--allow-test-keys` / `allow_test_keys` is set. Guide: `docs/release-signing.md`. Still for maintainers: create and store the keys, wire the step into the cloud builder, and announce the one-time reflash. |
 | 3 | `06ae286f` | Done | — |
 | 4 | `b3a2b8be` | Done | No `LIVE_KEY_REQUIRED` for `selectLiveProvider`: with key changes trusted-only, an app can only switch between the user's own providers. |
 | 5 | `4a8d9d63` | Done | `allowRootInYolo` stays in the snapshot (always `false`) so the GUI and CLI protocol keep their shape. |
@@ -295,6 +295,7 @@ Branch `vela/safe-review`. One commit per finding.
 - `NativeBridgeSocketTest`, `NativeBridgeRoutingTest` and `NativeBridgeFamilyRoutingTest` (with a stub `WorkspaceTextFiles`).
 - The proxy migration logic, run against a fake `pm`.
 - `javac` compile checks of every changed Java file against API 36.
+- `tests/publish-rom-release.test.py` and the new `tests/release-signing.test.py` (key coverage, key directory checks, keys generated with `openssl`). `sign-release.py` has not run against a real target-files package with AOSP host tools.
 
 **Not yet verified:**
 - Kotlin changes (Home providers, audio, assistant, Magpie console activity) have not been compiled: no Kotlin compiler on the review host.
