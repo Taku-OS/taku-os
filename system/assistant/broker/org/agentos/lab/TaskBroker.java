@@ -2,6 +2,7 @@ package org.agentos.lab;
 
 import android.os.Process;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.*;
@@ -55,17 +56,30 @@ public final class TaskBroker {
                 .put("updatedAt", System.currentTimeMillis());
         // Taku's own messages also carry a stable code, so the GUI shows them in the user's
         // language; `message` stays the English text the Agent and CLI read (BUG-0057).
-        boolean unsynced = m != null && m.endsWith(HISTORY_UNSYNCED);
-        String code = messageCode(unsynced ? m.substring(0, m.length() - HISTORY_UNSYNCED.length()) : m);
+        // Notes appended after the message (history not synced, Harness receipts) carry codes too.
+        String base = m;
+        LinkedList<String> notes = new LinkedList<>();
+        for (boolean found = base != null; found; ) {
+            found = false;
+            for (Map.Entry<String, String> note : NOTE_CODES.entrySet()) if (base.endsWith(note.getKey())) {
+                base = base.substring(0, base.length() - note.getKey().length());
+                notes.addFirst(note.getValue());
+                found = true;
+            }
+        }
+        String code = messageCode(base);
         if (code != null) {
             value.put("messageCode", code);
-            if (unsynced) value.put("historyUnsynced", true);
+            if (!notes.isEmpty()) value.put("messageNotes", new JSONArray(notes));
         }
         write(new File(dir, "state.json"), value.toString());
     }
 
     /** Appended to a finished chat turn's message when its history view could not refresh. */
     static final String HISTORY_UNSYNCED = " History has not fully synchronized. Reopen the conversation to refresh.";
+    /** Appended when some Harness receipts of the turn could not be saved. */
+    static final String HARNESS_INCOMPLETE = " Some Harness receipts have not been saved; native execution results are unchanged.";
+    private static final Map<String, String> NOTE_CODES = Map.of(HISTORY_UNSYNCED, "HISTORY_UNSYNCED", HARNESS_INCOMPLETE, "HARNESS_INCOMPLETE");
 
     private static final Map<String, String> MESSAGE_CODES = Map.ofEntries(
             Map.entry("This turn failed. Please retry.", "TURN_FAILED"),
@@ -81,7 +95,9 @@ public final class TaskBroker {
             Map.entry("Cancelled before execution.", "CANCELLED_BEFORE_START"),
             Map.entry("Taku is working. You can continue using your phone.", "WORKING"),
             Map.entry("Stopping. Completed actions will not be automatically undone.", "STOPPING"),
-            Map.entry("Preparing the independent execution screen…", "PREPARING_SCREEN"));
+            Map.entry("Preparing the independent execution screen…", "PREPARING_SCREEN"),
+            Map.entry("This device has no connected account. Connect an account to start a conversation; your message draft remains on the phone.", "NO_ACCOUNT"),
+            Map.entry("The local task record is damaged. It was preserved and this turn was stopped. Check the results before resubmitting.", "RECORD_DAMAGED"));
 
     /** The code of one of Taku's own task messages, or null for any other text (a model's own result). */
     static String messageCode(String message) {
@@ -159,6 +175,7 @@ public final class TaskBroker {
                         .put("state", "failed")
                         .put("prompt", "")
                         .put("message", message)
+                        .put("messageCode", messageCode(message))
                         .toString());
         write(new File(directory, "done"), "invalid-record");
     }

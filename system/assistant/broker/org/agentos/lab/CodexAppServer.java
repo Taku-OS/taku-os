@@ -935,7 +935,7 @@ public final class CodexAppServer implements AutoCloseable {
                     message += TaskBroker.HISTORY_UNSYNCED;
                 }
             }
-            if (HarnessContext.auditIncomplete) message += " Some Harness receipts have not been saved; native execution results are unchanged.";
+            if (HarnessContext.auditIncomplete) message += TaskBroker.HARNESS_INCOMPLETE;
             TaskBroker.state(directory, request, status, message);
             writePanelCompletion(directory, request, status);
             TaskBroker.write(new File(directory, "done"), status);

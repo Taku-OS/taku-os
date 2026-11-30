@@ -717,7 +717,7 @@ export function useAgentController() {
     if (lookupOnly && receipt.state === 'missing' && pending.attachmentIds) receipt = await submitOnce();
     if (isNotSentReceipt(pending, receipt)) {
       updateOptimistic(requests => requests.map(request => request.requestId === pending.requestId
-        ? {...request, state: 'failed', nonDeliverable: true, errorKey: 'replyFailed',
+        ? {...request, state: 'failed', nonDeliverable: true, errorKey: 'replyFailed', errorCode: undefined,
           error: messageRef.current(new AgentGatewayError('Request was not submitted', string(receipt.code)))} : request));
       if (pending.attachmentIds) {
         try { await callAgent('composer/settle', params); }
@@ -797,7 +797,7 @@ export function useAgentController() {
     updateOptimistic(requests => {
       const previous = requests.find(request => request.requestId === requestId);
       return previous ? requests.map(request => request === previous
-        ? {...request, state: 'sending', startedAt: Date.now(), error: undefined, errorKey: undefined} : request)
+        ? {...request, state: 'sending', startedAt: Date.now(), error: undefined, errorCode: undefined, errorKey: undefined} : request)
         : [...requests, beginOptimisticSubmission(asChatSubmission(pending), current)];
     });
     let deliveryAttempted = false;
@@ -831,7 +831,7 @@ export function useAgentController() {
     } catch (problem) {
       updateOptimistic(requests => requests.map(request => request.requestId === requestId
         ? reconcileOptimisticSubmission({...request, state: 'failed', nonDeliverable: request.nonDeliverable || !deliveryAttempted,
-          error: message(problem), errorKey: 'replyFailed'}, sessionRef.current) : request));
+          error: message(problem), errorCode: undefined, errorKey: 'replyFailed'}, sessionRef.current) : request));
       throw problem;
     }
   }, [assignPanelTarget, composer, create, deliver, message, pendingSubmission, updateOptimistic]);
@@ -846,11 +846,11 @@ export function useAgentController() {
     if (!pending) { setPendingSubmission(null); return; }
     if (pending.threadId !== id) throw new AgentGatewayError('Pending message differs', 'PENDING_DIFFERENT');
     updateOptimistic(requests => requests.map(request => request.requestId === pending.requestId
-      ? {...request, state: 'sending', startedAt: Date.now(), error: undefined, errorKey: undefined} : request));
+      ? {...request, state: 'sending', startedAt: Date.now(), error: undefined, errorCode: undefined, errorKey: undefined} : request));
     try { await deliver(pending, true); }
     catch (problem) {
       updateOptimistic(requests => requests.map(request => request.requestId === pending.requestId
-        ? reconcileOptimisticSubmission({...request, state: 'failed', error: message(problem), errorKey: 'replyFailed'}, sessionRef.current) : request));
+        ? reconcileOptimisticSubmission({...request, state: 'failed', error: message(problem), errorCode: undefined, errorKey: 'replyFailed'}, sessionRef.current) : request));
       throw problem;
     }
   }), [deliver, draftBlocked, message, pendingSubmission, run, updateOptimistic]);

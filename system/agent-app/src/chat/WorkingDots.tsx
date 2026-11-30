@@ -1,38 +1,38 @@
 import React, {useEffect, useState} from 'react';
-import {StyleSheet, View} from 'react-native';
+import {Animated, Easing, StyleSheet, View} from 'react-native';
 import {chatColors, themedStyles} from './chatTheme';
-import {restPose, thinkingPose} from './dotMatrix';
+import {CYCLE_MS, REST_OPACITY, thinkingPose} from './dotMatrix';
 import {useMotionAllowed} from './useMotionAllowed';
 
 const CENTRES = [2, 8, 14];
+// The designer pose sampled across one cycle; the native driver interpolates between samples,
+// so the loop runs off the JS thread instead of re-rendering React on every frame.
+const SAMPLES = 50;
+const INPUT = Array.from({length: SAMPLES + 1}, (_, i) => i / SAMPLES);
+const POSES = INPUT.map(at => thinkingPose(at * CYCLE_MS));
+const TRACKS = REST_OPACITY.map((_, dot) => ({opacity: POSES.map(pose => pose.opacity[dot]), scale: POSES.map(pose => pose.scale[dot])}));
 
 /** The 16 dp nine-dot loader from the app-building capsule, in the chat's text colour. */
 export function WorkingDots({size = 16}: {size?: number}) {
   const moving = useMotionAllowed();
-  // Unmount the animation when paused so resuming starts from the rest pose.
-  return moving ? <AnimatedDots size={size}/> : <Dots size={size} pose={restPose()}/>;
-}
-
-function AnimatedDots({size}: {size: number}) {
-  const [time, setTime] = useState<number | null>(null);
+  const [phase] = useState(() => new Animated.Value(0));
   useEffect(() => {
-    let frame = 0;
-    const start = Date.now();
-    const tick = () => { setTime(Date.now() - start); frame = requestAnimationFrame(tick); };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, []);
-  return <Dots size={size} pose={time === null ? restPose() : thinkingPose(time)}/>;
-}
-
-function Dots({size, pose}: {size: number; pose: ReturnType<typeof restPose>}) {
-  const unit = size / 16;
+    phase.setValue(0);
+    if (!moving) return;
+    const loop = Animated.loop(Animated.timing(phase, {toValue: 1, duration: CYCLE_MS, easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
+    loop.start();
+    return () => loop.stop();
+  }, [phase, moving]);
+  const unit = size / 16, radius = 2 * unit;
   return <View pointerEvents="none" style={{width: size, height: size}}>
     {CENTRES.flatMap((cy, row) => CENTRES.map((cx, col) => {
-      const index = row * 3 + col, radius = 2 * unit * pose.scale[index];
-      return <View key={index} style={[styles.dot, {
+      const index = row * 3 + col;
+      // Reduced motion shows the resting pattern.
+      const opacity = moving ? phase.interpolate({inputRange: INPUT, outputRange: TRACKS[index].opacity}) : REST_OPACITY[index];
+      const scale = moving ? phase.interpolate({inputRange: INPUT, outputRange: TRACKS[index].scale}) : 1;
+      return <Animated.View key={index} style={[styles.dot, {
         left: cx * unit - radius, top: cy * unit - radius, width: radius * 2, height: radius * 2, borderRadius: radius,
-        opacity: pose.opacity[index],
+        opacity, transform: [{scale}],
       }]}/>;
     }))}
   </View>;

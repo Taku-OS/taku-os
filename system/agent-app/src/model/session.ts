@@ -63,7 +63,8 @@ export interface TaskFailure {
   message: string;
   /** Stable code of Taku's own message, shown in the user's language (taskMessage). */
   messageCode: string;
-  historyUnsynced: boolean;
+  /** Codes of notes appended after the message (taskMessage), in order. */
+  messageNotes: string[];
   prompt: string;
   /** False means no positive start evidence; it never proves the request was not executed. */
   turnStarted: boolean;
@@ -356,7 +357,7 @@ export function projectSession(value: unknown): SessionView {
     && itemStatus(lastTurn) === 'completed';
   const taskFailure: TaskFailure | null = !running && !superseded && id && label(task.id) && ['failed', 'needs_user'].includes(string(task.state)) ? {
     taskId: string(task.id), message: string(task.message), messageCode: string(task.messageCode),
-    historyUnsynced: task.historyUnsynced === true, prompt: string(record(root.request).prompt),
+    messageNotes: list(task.messageNotes).filter((note): note is string => typeof note === 'string'), prompt: string(record(root.request).prompt),
     turnStarted: task.turnStarted === true || record(root.runtime).turnStarted === true,
   } : null;
   return {

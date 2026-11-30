@@ -257,7 +257,7 @@ test('a failed published task remains visible even before a native turn exists',
   const result = projectSession({thread: {id: 't', turns: []}, historyComplete: true, knownEmpty: true,
     task: {id: '1793200740276', state: 'failed', published: true, message: 'Check phone connectivity', turnStarted: false},
     request: {prompt: 'Describe the clock screen'}, native: {ready: true}});
-  assert.deepEqual(result.taskFailure, {taskId: '1793200740276', message: 'Check phone connectivity', messageCode: '', historyUnsynced: false, prompt: 'Describe the clock screen', turnStarted: false});
+  assert.deepEqual(result.taskFailure, {taskId: '1793200740276', message: 'Check phone connectivity', messageCode: '', messageNotes: [], prompt: 'Describe the clock screen', turnStarted: false});
   assert.equal(result.running, false);
   assert.equal(result.queued, false);
   assert.deepEqual(result.blocks, []); // Do not invent a native user message or turn.

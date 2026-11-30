@@ -100,15 +100,23 @@ internal object ComposerOptions {
     @Throws(Exception::class)
     fun prepareSubmission(context: Context): SubmissionOptions {
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
-        val route = assistantRoute(context, prefs)
-        if (route != null) followRoute(prefs, route)
+        // Under the connection lock, so a concurrent switch never receives the other mode's route.
+        val route = synchronized(connectionLock) { assistantRoute(context, prefs)?.also { followRoute(prefs, it) } }
         var catalog = loadCatalog()
-        if (route != null && !catalog.has(route)) {
-            // A group created moments ago is missing from the cached catalog; read it again.
-            cachedCatalog = null
-            catalog = try { loadCatalog() } catch (_: Exception) { catalog }
-        }
+        if (route != null && !catalog.has(route)) catalog = refreshedFor(catalog)
         return SubmissionOptions(catalog, route)
+    }
+
+    /**
+     * The catalog read again for a bound group the cached copy lacks (created moments ago). At most
+     * once every few seconds, so a binding that stays missing does not page `model/list` on every
+     * send; a failed read keeps the cached copy for the next one.
+     */
+    private fun refreshedFor(current: Catalog): Catalog {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = cachedCatalog
+        if (cached != null && now - cached.readAt < ROUTE_REFRESH_MS) return current
+        return try { fetchCatalog().also { cachedCatalog = CachedCatalog(it.models.toString(), now) } } catch (_: Exception) { current }
     }
 
     /** The assistant's Magpie routing group, or null outside Magpie mode or when none is bound. */
@@ -243,6 +251,7 @@ internal object ComposerOptions {
     @Volatile private var cachedCatalog: CachedCatalog? = null
     private const val CATALOG_FRESH_MS = 30_000L
     private const val CATALOG_USABLE_MS = 10 * 60_000L
+    private const val ROUTE_REFRESH_MS = 5_000L
 
     /**
      * The runtime's model catalog. Options are read, written and resolved on every send, so the

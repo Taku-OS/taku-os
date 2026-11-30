@@ -10,11 +10,18 @@ const runtime = read('system/assistant/broker/org/agentos/lab/CodexAppServer.jav
 const gui = read('system/agent-app/src/model/taskMessage.ts');
 
 const entries = [...broker.matchAll(/Map\.entry\("((?:[^"\\]|\\.)*)", "([A-Z_]+)"\)/g)].map(([, message, code]) => ({message, code}));
-const guiCodes = new Set([...gui.matchAll(/^\s+([A-Z_]+): \[/gm)].map(([, code]) => code));
+const block = name => gui.slice(gui.indexOf(`const ${name}`), gui.indexOf('};', gui.indexOf(`const ${name}`)));
+const codesIn = text => new Set([...text.matchAll(/^\s+([A-Z_]+): \[/gm)].map(([, code]) => code));
+const brokerNotes = new Set([...(/NOTE_CODES = Map\.of\(([^;]*)\);/.exec(broker)?.[1] ?? '').matchAll(/"([A-Z_]+)"/g)].map(([, code]) => code));
 
 test('every broker message code has a GUI translation and vice versa', () => {
   assert.ok(entries.length >= 10, 'MESSAGE_CODES was found');
-  assert.deepEqual(new Set(entries.map(entry => entry.code)), guiCodes);
+  assert.deepEqual(new Set(entries.map(entry => entry.code)), codesIn(block('MESSAGES')));
+});
+
+test('every note the broker appends has a GUI translation and vice versa', () => {
+  assert.ok(brokerNotes.size >= 2, 'NOTE_CODES was found');
+  assert.deepEqual(brokerNotes, codesIn(block('NOTES')));
 });
 
 test('every coded message is text the broker actually writes', () => {
