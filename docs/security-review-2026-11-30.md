@@ -271,6 +271,35 @@ It isn't reachable from off the device, so it isn't an open resolver in the inte
 
 ---
 
+## Implementation status
+
+Branch `vela/safe-review`. One commit per finding.
+
+| # | Commit | Status | Differences from the fix spec above |
+| --- | --- | --- | --- |
+| 1 | `461a507f` | Done | No Frida token (REA can't pass one). The fixed launcher ships in the ROM (`/system_ext/bin/taku-rea-mcp`), so no new REA pack release is needed. |
+| 2 | — | **Not started** | Needs private release keys and a signing step in the release pipeline: key generation, storage and the reflash notice are a release-engineering task for the maintainers. |
+| 3 | `06ae286f` | Done | — |
+| 4 | `b3a2b8be` | Done | No `LIVE_KEY_REQUIRED` for `selectLiveProvider`: with key changes trusted-only, an app can only switch between the user's own providers. |
+| 5 | `4a8d9d63` | Done | `allowRootInYolo` stays in the snapshot (always `false`) so the GUI and CLI protocol keep their shape. |
+| 6 | `7a6c2066` | Done | `WidgetActionActivity` stays exported: it only opens public launcher intents and sends media keys any app can already send through `AudioManager.dispatchMediaKeyEvent`, and the Agent's documented `am start` path needs it. |
+| 7 | `a77a30bc` | Done | Includes the God Mode part of finding 11 (bounded pools, 5 s denial cache). |
+| 8 | `d21059ef` | Done | Console in TakuAgent's non-exported WebView activity (D4). TakuAgent gets a network security config that allows cleartext only to `127.0.0.1`. |
+| 9 | `9d3728e8` | Done | See D6. |
+| 10 | `707ec356` | Done | The guard is best-effort: if iptables fails, the resolver still starts (logged). |
+| 11 | `f8719822` | Done | Root and system keep a thread per connection because session streams stay open; only shell and app connections use bounded pools. The audio app's own `taku-audio-engine` socket is not moved. |
+
+**Verified so far (host only):**
+- `system/plugins/tests/rea-provision-test.py`, extended for the boot autostart change.
+- `AppPermissionPolicyTest` (with a stub `SystemAi`).
+- `NativeBridgeSocketTest`, `NativeBridgeRoutingTest` and `NativeBridgeFamilyRoutingTest` (with a stub `WorkspaceTextFiles`).
+- The proxy migration logic, run against a fake `pm`.
+- `javac` compile checks of every changed Java file against API 36.
+
+**Not yet verified:**
+- Kotlin changes (Home providers, audio, assistant, Magpie console activity) have not been compiled: no Kotlin compiler on the review host.
+- Nothing has run on an emulator. Each finding still needs the emulator acceptance described under "Contract and verification requirements", in particular REA staying off after an upgrade, the iptables chains, the Magpie console in TakuAgent, broker startup before unlock, and the God Mode host loading plugins after binding.
+
 ## Decisions
 
 Agreed 2026-11-30. The options considered are kept below each decision for the record.
@@ -282,7 +311,7 @@ Agreed 2026-11-30. The options considered are kept below each decision for the r
 | D3 | **A**: `taku.control` callers get UI state only from `assistant/get`; conversation content needs `taku.root`. |
 | D4 | **A, adapted**: Android refuses WebView in system-UID processes, and `org.agentos.assistant` runs as `android.uid.system`. The console therefore opens in a non-exported WebView activity in `org.agentos.agent` (platform-signed, ordinary UID), reached by an explicit intent. Port 3430 is firewalled to UID 0, 1000 and `org.agentos.agent`, and `web.key` is regenerated every time Magpie starts. |
 | D5 | **A**: Permission Center `taku.control`. |
-| D6 | **B**: no automatic proxy detection; the proxy is used only when set explicitly. |
+| D6 | **A, adapted**: personal builds preinstall FlClash on purpose, so automatic setup stays, but only when `com.follow.clash` is a system package (no other signer can replace it). Automatic values are marked and removed when the system FlClash is gone; explicit settings are untouched. |
 | D7 | **B**: remove `allowRootInYolo`; `taku.root` always needs a grant for the specific app. |
 | D8 | **A** now (bind early, clients check the responder's UID); init-reserved sockets are a follow-up. |
 | D9 | **B**: fix in the next regular release; release notes, no separate advisory. |
