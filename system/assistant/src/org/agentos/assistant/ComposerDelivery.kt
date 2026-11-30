@@ -59,7 +59,7 @@ internal object ComposerDelivery {
         val thread = input.getString("threadId")
         if (method == AgentGatewayProtocol.COMPOSER_SUBMIT) {
             val existing = ComposerState.submission(prefs, id)
-            val options = if (existing == null) ComposerOptions.prepareSubmission() else null
+            val options = if (existing == null) ComposerOptions.prepareSubmission(context) else null
             val (request, created) = try {
                 ComposerState.reserveSubmission(prefs, input) { target, output ->
                     checkNotNull(options).apply(prefs, target, output)

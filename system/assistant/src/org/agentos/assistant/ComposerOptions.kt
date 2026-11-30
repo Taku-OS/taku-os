@@ -25,7 +25,7 @@ internal object ComposerOptions {
 
     private val fields = Field.entries.associateBy(Field::key)
 
-    private class Model(val json: JSONObject) {
+    internal class Model(val json: JSONObject) {
         val id = json.string("model") ?: throw IOException("MODEL_CATALOG_INVALID")
         val efforts = json.ids("supportedReasoningEfforts", "reasoningEffort")
         val defaultEffort = json.string("defaultReasoningEffort")?.takeIf(efforts::contains) ?: efforts.firstOrNull()
@@ -34,31 +34,51 @@ internal object ComposerOptions {
         fun supportsTier(value: String): Boolean = value == defaultTier || value in tiers
     }
 
-    private class Catalog(val models: JSONArray) {
+    internal class Catalog(val models: JSONArray) {
         private val byId = (0 until models.length()).associate { index ->
             val model = Model(models.optJSONObject(index) ?: throw IOException("MODEL_CATALOG_INVALID"))
             model.id to model
         }
         val default = byId.values.firstOrNull { it.json.optBoolean("isDefault") } ?: byId.values.firstOrNull()
         fun resolve(id: String?): Model? = if (id == null) default else byId[id]
+        fun has(id: String): Boolean = id in byId
+
+        /**
+         * The model a send uses for [id]. An id the catalog no longer lists (a routing group that
+         * was renamed or deleted, a removed model) is never sent: it falls back to the assistant's
+         * current Magpie binding ([route]), else to the catalog default (BUG-0053).
+         */
+        fun sendable(id: String?, route: String?): String? =
+            if (id == null || has(id)) id else route ?: default?.id
     }
 
-    class SubmissionOptions internal constructor(private val useCatalog: (JSONObject) -> Unit) {
+    class SubmissionOptions internal constructor(private val catalog: Catalog, private val route: String?) {
         @Throws(Exception::class)
         fun apply(prefs: SharedPreferences, thread: String, request: JSONObject) {
-            captureSubmission(prefs, thread, request)
+            synchronized(monitor) {
+                captureSubmission(prefs, thread, request)
+                // A stale per-conversation model is dropped, so the conversation follows the
+                // current selection again instead of failing on every send.
+                val override = prefs.getString(Field.MODEL.storageKey(thread), null)?.takeUnless(String::isEmpty)
+                if (override != null && catalog.sendable(override, route) != override) {
+                    val editor = prefs.edit()
+                    for (field in MODEL_FIELDS) editor.remove(field.storageKey(thread))
+                    if (editor.commit()) captureSubmission(prefs, thread, request)
+                }
+            }
             resolve(request)
         }
 
         @Throws(Exception::class)
-        fun resolve(request: JSONObject) = useCatalog(request)
-    }
-
-    @JvmStatic
-    @Throws(Exception::class)
-    fun prepareSubmission(): SubmissionOptions {
-        val catalog = loadCatalog()
-        return SubmissionOptions { request ->
+        fun resolve(request: JSONObject) {
+            val requested = request.string("model")
+            val modelId = catalog.sendable(requested, route)
+            if (modelId != requested) {
+                // Effort and tier were chosen for the stale model; use the replacement's defaults.
+                request.remove(Field.EFFORT.key)
+                request.remove(Field.SERVICE_TIER.key)
+                if (modelId == null) request.remove(Field.MODEL.key) else request.put(Field.MODEL.key, modelId)
+            }
             val model = catalog.resolve(request.string("model"))
             for (field in Field.entries) {
                 val value = effectiveValue(field, request.string(field.key), model)
@@ -67,6 +87,41 @@ internal object ComposerOptions {
                 else request.remove(field.key)
             }
         }
+    }
+
+    private val MODEL_FIELDS = listOf(Field.MODEL, Field.EFFORT, Field.SERVICE_TIER)
+
+    /**
+     * Options for a send. In Magpie mode the assistant's model is the `scenes.assistant` routing
+     * group, which Taku AI settings and the Magpie console change without going through this
+     * class, so every send first follows the current binding (BUG-0053).
+     */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun prepareSubmission(context: Context): SubmissionOptions {
+        val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
+        val route = assistantRoute(context, prefs)
+        if (route != null) followRoute(prefs, route)
+        var catalog = loadCatalog()
+        if (route != null && !catalog.has(route)) {
+            // A group created moments ago is missing from the cached catalog; read it again.
+            cachedCatalog = null
+            catalog = try { loadCatalog() } catch (_: Exception) { catalog }
+        }
+        return SubmissionOptions(catalog, route)
+    }
+
+    /** The assistant's Magpie routing group, or null outside Magpie mode or when none is bound. */
+    private fun assistantRoute(context: Context, prefs: SharedPreferences): String? {
+        if (prefs.getString("modelConnectionMode", "openai") != "magpie") return null
+        return try { SceneRoutes.get(context, "assistant").takeUnless(String::isEmpty) } catch (_: Exception) { null }
+    }
+
+    /** Points the global model at [route]; effort and tier belonged to the previous group. */
+    private fun followRoute(prefs: SharedPreferences, route: String) = synchronized(monitor) {
+        if (prefs.getString(Field.MODEL.key, null) == route) return@synchronized
+        if (!prefs.edit().putString(Field.MODEL.key, route).remove(Field.EFFORT.key).remove(Field.SERVICE_TIER.key).commit())
+            throw IOException("COMPOSER_OPTIONS_WRITE_FAILED")
     }
 
     /** The response style a send in [thread] uses: its own override, else the global setting. */
@@ -146,7 +201,10 @@ internal object ComposerOptions {
         val previous = prefs.getString("modelConnectionMode", "openai") ?: "openai"
         val changed = mode != previous
         if (changed) cachedCatalog = null
-        if (!changed && !resetModel) return@synchronized
+        // The assistant binding can change without a mode switch (a routing group renamed,
+        // deleted or rebound); the global model follows it.
+        val follow = mode == "magpie" && prefs.getString(Field.MODEL.key, null) != state.getString("model").takeUnless(String::isEmpty)
+        if (!changed && !resetModel && !follow) return@synchronized
         val editor = prefs.edit()
         if (changed) {
             val saved = JSONObject()
@@ -171,11 +229,13 @@ internal object ComposerOptions {
 
     private fun access(context: Context, thread: String?, options: JSONObject?): JSONObject = synchronized(connectionLock) {
         val patch = options?.let(::parsePatch)
-        val catalog = loadCatalog()
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
+        val route = assistantRoute(context, prefs)
+        if (route != null) followRoute(prefs, route)
+        val catalog = loadCatalog()
         synchronized(monitor) {
             if (patch != null) write(prefs, thread, patch, catalog)
-            snapshot(prefs, thread, catalog)
+            snapshot(prefs, thread, catalog, route)
         }
     }
 
@@ -265,15 +325,22 @@ internal object ComposerOptions {
         throw IOException("COMPOSER_OPTIONS_WRITE_FAILED")
     }
 
-    private fun snapshot(prefs: SharedPreferences, thread: String?, catalog: Catalog): JSONObject {
+    private fun snapshot(prefs: SharedPreferences, thread: String?, catalog: Catalog, route: String?): JSONObject {
         val overrides = JSONObject()
         val effective = JSONObject()
-        val modelId = resolved(prefs, thread, Field.MODEL)
+        val storedModel = resolved(prefs, thread, Field.MODEL)
+        // Report what a send would use, including the fallback for a stale model.
+        val modelId = catalog.sendable(storedModel, route)
+        val stale = modelId != storedModel
         val model = catalog.resolve(modelId)
         for (field in Field.entries) {
             val override = prefs.getString(field.storageKey(thread), null)?.takeUnless(String::isEmpty)
             overrides.put(field.key, override ?: JSONObject.NULL)
-            val value = override ?: inherited(prefs, thread, field)
+            val value = when {
+                field == Field.MODEL -> modelId
+                stale && field in MODEL_FIELDS -> null
+                else -> override ?: inherited(prefs, thread, field)
+            }
             effective.put(field.key, effectiveValue(field, value, model) ?: JSONObject.NULL)
         }
         return JSONObject().put("threadId", thread ?: JSONObject.NULL).put("options", overrides)
