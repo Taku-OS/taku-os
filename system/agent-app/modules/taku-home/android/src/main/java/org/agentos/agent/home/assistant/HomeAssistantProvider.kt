@@ -35,8 +35,10 @@ class HomeAssistantProvider : ContentProvider() {
         out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
         return out
       }
+      // No second check: trusted callers see everything, a third-party app only when it asked
+      // for content and passed the taku.root check above.
       showContent = scope == HomeAssistantAccess.ROOT ||
-        org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid, HomeAssistantAccess.ROOT)
+        org.agentos.agent.home.TakuCallerAccess.isTrusted(appCtx, callerUid)
     }
     val identity = Binder.clearCallingIdentity()
     try {

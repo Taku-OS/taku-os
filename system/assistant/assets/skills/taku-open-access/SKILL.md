@@ -51,9 +51,11 @@ secret-request restrictions still apply even to third-party root grants.
 Home follows the same boundary. On `$A`, `taku.control` covers only `assistant/get`,
 `system/open`, `assistant/hint`, `assistant/expand`, `assistant/collapse`,
 `assistant/dismiss`, `assistant/close-input`, `assistant/open-conversation` and
-`assistant/open` with `mode:"text"`. For a control-only caller, `assistant/get` and the
+`assistant/open` with `mode:"text"`. For a third-party app, `assistant/get` and the
 other control methods return UI state only (`contentRedacted:true`): no draft, prompt,
-reply, steps, suggestions, transcripts or task details. Every other `$A` method
+reply, steps, suggestions, transcripts or task details. An app with `taku.root` adds
+`"content":true` to the argument to get the full state; that call is checked as `taku.root`.
+Every other `$A` method
 (sending, retrying, replying, drafts, stop, `system/capture`, voice, Live Talk, chat voice,
 speech, gestures, handoff, reset and any future method) needs `taku.root`. On the Home
 feed, `feed/ask-taku` needs `taku.root`. On onboarding, `onboarding/cancel-sign-in` is

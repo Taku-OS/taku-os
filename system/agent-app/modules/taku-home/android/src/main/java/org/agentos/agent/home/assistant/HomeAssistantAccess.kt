@@ -18,8 +18,13 @@ internal object HomeAssistantAccess {
     "assistant/dismiss", "assistant/close-input", "assistant/open-conversation",
   )
 
-  /** Unparseable arguments fall back to the stricter scope. */
+  /**
+   * Unparseable arguments fall back to the stricter scope. A call with `"content":true` asks
+   * for the full session state and therefore needs `taku.root`; without it, a third-party
+   * caller gets [uiState]. One Permission Center check per call either way.
+   */
   fun requiredScope(method: String, params: JSONObject?): String = when {
+    params != null && params.optBoolean("content", false) -> ROOT
     method in CONTROL_METHODS -> CONTROL
     method == "assistant/open" && params != null && params.optString("mode", "text") == "text" -> CONTROL
     else -> ROOT
