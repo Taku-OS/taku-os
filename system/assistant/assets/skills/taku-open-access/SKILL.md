@@ -45,6 +45,17 @@ The family read exceptions remain `taku.control`: `requests/list`, `requests/rea
 `skills/community/detail`, `skills/community/check-update` and
 `skills/credentials/status`. `readSystemAi` also remains a control read. Existing
 secret-request restrictions still apply even to third-party root grants.
+
+Home follows the same boundary. On `$A`, `taku.control` covers only `assistant/get`,
+`system/open`, `assistant/hint`, `assistant/expand`, `assistant/collapse`,
+`assistant/dismiss`, `assistant/close-input`, `assistant/open-conversation` and
+`assistant/open` with `mode:"text"`. For a control-only caller, `assistant/get` and the
+other control methods return UI state only (`contentRedacted:true`): no draft, prompt,
+reply, steps, suggestions, transcripts or task details. Every other `$A` method
+(sending, retrying, replying, drafts, stop, `system/capture`, voice, Live Talk, chat voice,
+speech, gestures, handoff, reset and any future method) needs `taku.root`. On the Home
+feed, `feed/ask-taku` needs `taku.root`. On onboarding, `onboarding/cancel-sign-in` is
+for trusted callers only, like `onboarding/connect`.
 UID 0/1000/2000 retain direct access; the first-party GUI uses the signature-protected
 `AgentGatewayProvider` for these operations. Workspace calls remain local-agent-only.
 

@@ -26,14 +26,22 @@ class HomeAssistantProvider : ContentProvider() {
     val out = Bundle()
     val callerUid = Binder.getCallingUid()
     val appCtx = context
-    if (appCtx != null && !org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid)) {
-      out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
-      return out
+    // The scope is chosen and checked before any parsing for execution or clearing identity.
+    val parsed = try { if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg) } catch (_: Exception) { null }
+    val scope = HomeAssistantAccess.requiredScope(method, parsed)
+    var showContent = true
+    if (appCtx != null) {
+      if (!org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid, scope)) {
+        out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
+        return out
+      }
+      showContent = scope == HomeAssistantAccess.ROOT ||
+        org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid, HomeAssistantAccess.ROOT)
     }
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw AssistantException("UNAVAILABLE", "provider not attached")
-      val p = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
+      val p = parsed ?: JSONObject(arg)
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       val result = if (writesDraft || (method == "assistant/get" && !onUiThread)) {
@@ -125,7 +133,8 @@ class HomeAssistantProvider : ContentProvider() {
         }
         session.toJson()
       }
-      out.putString("result", JSONObject().put("ok", true).put("result", result).toString())
+      val visible = if (showContent) result else HomeAssistantAccess.uiState(result)
+      out.putString("result", JSONObject().put("ok", true).put("result", visible).toString())
     } catch (e: AssistantException) {
       out.putString("result", JSONObject().put("ok", false).put("code", e.code).put("message", e.message).toString())
     } catch (e: GatewayException) {
