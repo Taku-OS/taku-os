@@ -300,6 +300,9 @@ taku_call "$V" settings '{"action":"removeFalKey"}'
 ```
 
 Use `$V`, method `settings`, JSON `action`. Supply only the fields listed for each action.
+Third-party apps need `taku.control` for these actions, and `saveFalKey`, `removeFalKey`,
+`saveLiveKey` and `removeLiveKey` are for trusted callers only (root, system, shell,
+platform-signed): an app gets `PERMISSION_DENIED` for them whatever it is granted.
 
 | Action | Fields |
 |---|---|
