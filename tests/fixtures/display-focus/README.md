@@ -1,0 +1,1 @@
+Fixtures for tests/display-focus-check.test.mjs. The `window-focus-*` and `input-focus-*` files are trimmed `dumpsys window` and `dumpsys input` lines captured from a Google API 36 x86_64 emulator, before and after `input -d 3 tap` moved focus. They are text fixtures, not evidence of device behavior.

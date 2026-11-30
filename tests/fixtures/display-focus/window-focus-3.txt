@@ -1,0 +1,3 @@
+  mCurrentFocus=Window{c6a788a u0 com.google.android.settings.intelligence/com.google.android.settings.intelligence.modules.search.SearchActivity}
+  mFocusedApp=ActivityRecord{147860437 u0 com.google.android.settings.intelligence/.modules.search.SearchActivity t9}
+  mTopFocusedDisplayId=3
