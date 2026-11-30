@@ -19,6 +19,7 @@ import {humanizeToolNames} from '../model/phoneTools';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
 import {turnError, turnErrorKey} from '../model/turnError';
+import {taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {ReplyLoading} from './ReplyLoading';
 import {ThinkingBlock} from '../chat/ThinkingBlock';
@@ -175,12 +176,12 @@ function PendingSubmissionCard({text, language, onRetry, onContinue}: {text: str
  * [afresh] is offered on TAKU's own conversation only: when a request fails there, TAKU can carry
  * on in a new conversation instead of leaving the user with a main conversation that cannot answer.
  */
-function FailedTaskCard({failure, language, busy, onRestore, afresh}: {failure: {taskId: string; message: string; prompt: string}; language: Language; busy: boolean; onRestore: (taskId: string) => void;
+function FailedTaskCard({failure, language, busy, onRestore, afresh}: {failure: {taskId: string; message: string; messageCode?: string; historyUnsynced?: boolean; prompt: string}; language: Language; busy: boolean; onRestore: (taskId: string) => void;
   afresh?: {label: string; hint: string; run: () => void}}) {
   const t = textFor(language);
   return <View testID="failed-task-card" style={styles.pendingSubmission}>
     <Label role="meta" style={{color: colors.error}}>{t('taskFailed')}</Label>
-    {!!failure.message && <Label selectable role="meta">{failure.message}</Label>}
+    {!!failure.message && <Label selectable role="meta">{taskMessage(language, failure.messageCode, failure.message, failure.historyUnsynced)}</Label>}
     {!!failure.prompt && <OriginalRequestPreview text={failure.prompt} language={language}/>}
     <Label role="caption" style={styles.secondary}>{t('restoreDraftExplanation')}</Label>
     <Pressable testID="restore-failed-task" accessibilityRole="button" accessibilityLabel={t('restoreFailedRequest')}
@@ -274,7 +275,7 @@ function Message({block, language, renderMarkdown, renderCard, expanded, thinkin
   }
   // Long press opens Copy / Select once the reply text is final (or a primary card while streaming).
   const canCopy = !!block.text && (!block.active || block.parts.some(part => part.card?.kind === 'primary'));
-  const responseError = block.responseError || (block.responseErrorKey ? t(block.responseErrorKey) : untrackedPending && untrackedTimeout ? t('replyTimeout') : '');
+  const responseError = (block.responseError && taskMessage(language, block.responseErrorCode, block.responseError)) || (block.responseErrorKey ? t(block.responseErrorKey) : untrackedPending && untrackedTimeout ? t('replyTimeout') : '');
   const pending = !responseError && ((block.responsePending ?? untrackedPending) || waiting && !!block.thinking);
   const showState = !responseError && (block.status === 'failed' || block.status === 'stopped');
   return <View style={styles.assistant}>

@@ -61,6 +61,9 @@ export interface PendingQuestion {
 export interface TaskFailure {
   taskId: string;
   message: string;
+  /** Stable code of Taku's own message, shown in the user's language (taskMessage). */
+  messageCode: string;
+  historyUnsynced: boolean;
   prompt: string;
   /** False means no positive start evidence; it never proves the request was not executed. */
   turnStarted: boolean;
@@ -341,7 +344,8 @@ export function projectSession(value: unknown): SessionView {
   const superseded = failedTurnIndex >= 0 && failedTurnIndex < turns.length - 1
     && itemStatus(lastTurn) === 'completed';
   const taskFailure: TaskFailure | null = !running && !superseded && id && label(task.id) && ['failed', 'needs_user'].includes(string(task.state)) ? {
-    taskId: string(task.id), message: string(task.message), prompt: string(record(root.request).prompt),
+    taskId: string(task.id), message: string(task.message), messageCode: string(task.messageCode),
+    historyUnsynced: task.historyUnsynced === true, prompt: string(record(root.request).prompt),
     turnStarted: task.turnStarted === true || record(root.runtime).turnStarted === true,
   } : null;
   return {

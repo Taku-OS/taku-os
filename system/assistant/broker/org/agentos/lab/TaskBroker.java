@@ -47,15 +47,45 @@ public final class TaskBroker {
     }
 
     static void state(File dir, JSONObject r, String s, String m) throws Exception {
-        write(
-                new File(dir, "state.json"),
-                new JSONObject()
-                        .put("id", r.getString("id"))
-                        .put("state", s)
-                        .put("prompt", r.getString("prompt"))
-                        .put("message", m)
-                        .put("updatedAt", System.currentTimeMillis())
-                        .toString());
+        JSONObject value = new JSONObject()
+                .put("id", r.getString("id"))
+                .put("state", s)
+                .put("prompt", r.getString("prompt"))
+                .put("message", m)
+                .put("updatedAt", System.currentTimeMillis());
+        // Taku's own messages also carry a stable code, so the GUI shows them in the user's
+        // language; `message` stays the English text the Agent and CLI read (BUG-0057).
+        boolean unsynced = m != null && m.endsWith(HISTORY_UNSYNCED);
+        String code = messageCode(unsynced ? m.substring(0, m.length() - HISTORY_UNSYNCED.length()) : m);
+        if (code != null) {
+            value.put("messageCode", code);
+            if (unsynced) value.put("historyUnsynced", true);
+        }
+        write(new File(dir, "state.json"), value.toString());
+    }
+
+    /** Appended to a finished chat turn's message when its history view could not refresh. */
+    static final String HISTORY_UNSYNCED = " History has not fully synchronized. Reopen the conversation to refresh.";
+
+    private static final Map<String, String> MESSAGE_CODES = Map.ofEntries(
+            Map.entry("This turn failed. Please retry.", "TURN_FAILED"),
+            Map.entry("Execution timed out. Check the results of any actions.", "TURN_TIMED_OUT"),
+            Map.entry("Stopped. Completed actions will not be automatically undone.", "TURN_STOPPED"),
+            Map.entry("The conversation was interrupted, but the underlying process has not confirmed stopping. Check the results of any actions.", "STOP_UNCONFIRMED"),
+            Map.entry("This turn has ended. See the reply for the actual results.", "TURN_ENDED"),
+            Map.entry("The background service restarted without confirming this turn completed. Check any actions already taken before resubmitting.", "BROKER_RESTARTED"),
+            Map.entry("Background execution failed. Check the results before retrying.", "BACKGROUND_FAILED"),
+            Map.entry("Assistant network connection failed. Check the phone network and local proxy.", "NETWORK_FAILED"),
+            Map.entry("The current model does not support images. Select a model that supports images, or remove images and screenshots before sending.", "IMAGE_MODEL_REQUIRED"),
+            Map.entry("Cannot confirm the current model's image capability. Refresh the model catalog and retry.", "IMAGE_CAPABILITY_UNKNOWN"),
+            Map.entry("Cancelled before execution.", "CANCELLED_BEFORE_START"),
+            Map.entry("Taku is working. You can continue using your phone.", "WORKING"),
+            Map.entry("Stopping. Completed actions will not be automatically undone.", "STOPPING"),
+            Map.entry("Preparing the independent execution screen…", "PREPARING_SCREEN"));
+
+    /** The code of one of Taku's own task messages, or null for any other text (a model's own result). */
+    static String messageCode(String message) {
+        return message == null ? null : MESSAGE_CODES.get(message);
     }
 
     static String command(String... a) throws Exception {

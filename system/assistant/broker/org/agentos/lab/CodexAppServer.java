@@ -932,7 +932,7 @@ public final class CodexAppServer implements AutoCloseable {
                 } catch (Exception historyUnavailable) {
                     // Execution has already reached a real terminal state; a view refresh
                     // failure must not turn completed device work into a failed task.
-                    message += " History has not fully synchronized. Reopen the conversation to refresh.";
+                    message += TaskBroker.HISTORY_UNSYNCED;
                 }
             }
             if (HarnessContext.auditIncomplete) message += " Some Harness receipts have not been saved; native execution results are unchanged.";
