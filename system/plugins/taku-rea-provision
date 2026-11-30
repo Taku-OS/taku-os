@@ -15,6 +15,8 @@ packcli=${TAKU_REA_PACK_CLI:-/system_ext/bin/taku-rea-pack}
 pack=$root/rea-pack
 tmp=$root/tmp
 retired=$root/rea-boot-autostart-retired
+# While this file exists, taku-rea-mcp starts REA without the root frida-server.
+hold=${TAKU_REA_HOLD:-$root/rea-provision.hold}
 
 say() {
     echo "taku-rea-provision: $*" >&2
@@ -91,6 +93,9 @@ else
     rm -f "$archive" "$lock"
 fi
 
+# A hold left behind by an interrupted run must not keep Frida off for good.
+rm -f "$hold"
+
 if [ -d "$provider" ] && [ -x "$cli" ]; then
     # Wait for the God Mode daemon instead of racing it during boot.
     attempt=0
@@ -104,7 +109,8 @@ if [ -d "$provider" ] && [ -x "$cli" ]; then
     done
     # REA is off unless the user or Agent turns it on
     # (`taku-plugin godmode enable org.taku.rea`); boot never enables it.
-    # Builds before this change enabled it on every boot, so switch it off once.
+    # Builds before this change enabled it on every boot, so switch it off once. The marker is
+    # written only after the switch-off succeeded; a failure exits non-zero and is retried.
     if printf '%s' "$out" | grep -q '"id":"org.taku.rea"'; then
         if [ ! -f "$retired" ]; then
             say "turning off REA boot autostart once; enable it explicitly when needed"
@@ -118,6 +124,12 @@ if [ -d "$provider" ] && [ -x "$cli" ]; then
         "$cli" godmode install "$provider" >/dev/null 2>&1 || true
     else
         say "registering REA provider (off by default)"
+        # God Mode registers a new provider enabled and starts it for the MCP handshake. The
+        # hold keeps that start from launching the root frida-server; REA is switched off
+        # right after, and the hold is removed even if this script fails.
+        mkdir -p "$root"
+        : > "$hold"
+        trap 'rm -f "$hold"' EXIT
         if "$cli" godmode install "$provider" >/dev/null; then
             "$cli" godmode disable org.taku.rea >/dev/null 2>&1 || {
                 say "could not disable REA after install; migration will retry"
@@ -127,6 +139,7 @@ if [ -d "$provider" ] && [ -x "$cli" ]; then
         else
             say "provider install failed"
         fi
+        rm -f "$hold"
     fi
 fi
 

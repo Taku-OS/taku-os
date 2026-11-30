@@ -42,6 +42,7 @@ def make_env(tmp, lock_body=b'{"archiveSha256":"0"*64}', lock_pin=None):
         '#!/bin/sh\n'
         'printf "%s\\n" "plugin $*" >> "$FAKE_CALLS"\n'
         'if [ "$2" = disable ] && [ "${FAKE_DISABLE_FAIL:-0}" = 1 ]; then exit 1; fi\n'
+        'if [ "$2" = install ] && [ -f "$TAKU_AGENTOS_ROOT/rea-provision.hold" ]; then echo "hold during install" >> "$FAKE_CALLS"; fi\n'
         'if [ "$2" = list ]; then cat "$FAKE_LIST" 2>/dev/null || printf \'[]\'; fi\n')
     for name in ('curl', 'packcli', 'plugin'):
         (bindir / name).chmod(0o755)
@@ -106,6 +107,9 @@ def main():
         assert 'plugin godmode disable org.taku.rea' in log, log
         assert 'godmode enable' not in log, log
         assert (work / 'root/rea-boot-autostart-retired').exists()
+        # The launcher must not start Frida while the new provider is started for its handshake.
+        assert 'hold during install' in log, log
+        assert not (work / 'root/rea-provision.hold').exists()
 
         before = log.count('curl ')
         result = run(env)
@@ -146,10 +150,22 @@ def main():
             result = run(env)
             assert result.returncode != 0, 'disable failure must be reported'
             assert not (work / 'root/rea-boot-autostart-retired').exists(), 'failed migration must retry'
+            assert not (work / 'root/rea-provision.hold').exists(), 'the hold is removed on failure'
             env['FAKE_DISABLE_FAIL'] = '0'
             assert run(env).returncode == 0
             assert (work / 'root/rea-boot-autostart-retired').exists()
-            assert calls.read_text().count('plugin godmode disable org.taku.rea') == 2
+            log = calls.read_text()
+            assert log.count('plugin godmode disable org.taku.rea') == 2
+            # Every fresh registration runs under the hold; upgrades keep the user's state.
+            assert log.count('hold during install') == (0 if existing else 2), log
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # A hold left by an interrupted run is cleared at the next run.
+        work, env, calls = make_env(tmp)
+        (work / 'root').mkdir()
+        (work / 'root/rea-provision.hold').write_text('')
+        assert run(env).returncode == 0
+        assert not (work / 'root/rea-provision.hold').exists()
 
     print('rea-provision tests passed')
 

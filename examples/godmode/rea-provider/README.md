@@ -59,6 +59,9 @@ iptables chain, because Android shares loopback with every app and frida-server
 runs as root. It then starts the Frida server and stops it when REA exits. If
 the firewall cannot be installed, REA starts without Frida. REA is off by default
 and never starts at boot; enable it with `taku-plugin godmode enable org.taku.rea`.
+God Mode starts a newly registered provider once for its MCP handshake, so boot
+provisioning creates `/data/local/agentos/rea-provision.hold` while it registers REA
+and switches it off; the launcher starts REA without Frida while that file exists.
 The REA runtime
 uses `REA_FRIDA_REMOTE=127.0.0.1:27042` for Frida discovery and sessions, and
 `REA_FRIDA_JAVA_BRIDGE` loads a compiled `frida-java-bridge` runner before each
