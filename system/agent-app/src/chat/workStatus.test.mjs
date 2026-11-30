@@ -14,13 +14,13 @@ const reply = (items, running = true) => projectSession({thread: {id: 'thread', 
   items: [user, ...items]}]}, native: running ? {activeTurnId: 'turn'} : {}}).blocks[1];
 const status = (block, language = 'zh') => { const step = workStep(block); return step && workStatusText(step, key => textFor(language)(key)); };
 
-test('the status follows each step as it happens and the progress message comes first', () => {
+test('the status follows each step as it happens and only the answer is shown', () => {
   assert.equal(status(reply([])), '处理中…');
   assert.equal(status(reply([checking, battery('inProgress')])), '运行命令中…');
   assert.equal(status(reply([checking, battery('inProgress')]), 'en'), 'Run command…');
   assert.equal(status(reply([checking, battery('completed'), version('completed')])), '处理中…', 'between steps');
   const done = reply([checking, battery('completed'), version('completed'), answer], false);
-  assert.deepEqual(done.parts.map(part => part.text), ['Checking now.', 'Battery: 97%\nAndroid version: 17']);
+  assert.deepEqual(done.parts.map(part => part.text), ['Battery: 97%\nAndroid version: 17'], 'the progress message is not shown');
   assert.equal(done.text, 'Battery: 97%\nAndroid version: 17');
 });
 
@@ -38,4 +38,10 @@ test('reasoning in progress reads as thinking', () => {
   assert.equal(thinking.thinking?.active, true);
   assert.equal(status(thinking, 'en'), 'Thinking…');
   assert.equal(status(thinking), '思考中…');
+});
+
+test('a finished reply without an answer shows its last progress message instead of nothing', () => {
+  const unanswered = reply([checking, battery('completed')], false);
+  assert.deepEqual(unanswered.parts.map(part => part.text), ['Checking now.']);
+  assert.deepEqual(reply([checking, battery('inProgress')]).parts, [], 'not while the turn is still running');
 });

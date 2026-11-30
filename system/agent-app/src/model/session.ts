@@ -23,8 +23,6 @@ export interface MessagePart {
   card?: CardPresentation;
   replyState?: MainReply['lifecycle'];
   superseded?: boolean;
-  /** A progress message written before the answer ("Checking now."): shown in order, not part of the answer text. */
-  progress?: boolean;
 }
 /**
  * The model's public reasoning summary for one reply: every reasoning record of the reply, in order.
@@ -274,11 +272,12 @@ export function projectSession(value: unknown): SessionView {
       const writing = tail && active && thoughtLast && thoughts[thoughts.length - 1]?._streamCompleted !== true;
       const thinking = thoughts.length ? thinkingOf(`${turnId}/thinking/${anchor}`, thoughts, writing) : undefined;
       if (!segment.length && !thinking && !finalState) return;
-      // Progress messages ("Checking now.") show as replies in the order they were written, before the
-      // answer; tool calls only feed the live work status and are not shown once the turn ends (BUG-0061).
+      // Only the answer is shown (BUG-0061): progress messages ("Checking now.") are not, and tool
+      // calls only feed the live work status while the turn runs.
       // A card is part of the answer, so text before it is not demoted to progress.
       const lastTool = segment.reduce((last, item, i) => toolTypes.has(string(item.type)) && !isStateCardItem(item) ? i : last, -1);
       const parts: MessagePart[] = [], activities: Activity[] = [];
+      let lastProgress: {item: Json; index: number} | null = null;
       segment.forEach((item, i) => {
         const type = string(item.type);
         const progress = type === 'agentMessage' && (item.phase === 'commentary' || (!label(item.phase) && i < lastTool));
@@ -306,17 +305,24 @@ export function projectSession(value: unknown): SessionView {
         if (card) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, text: '', active: false,
           card: {kind: 'matter', request: card, sourceId: `${turnId}/${label(item.id) || `part-${i}`}`}});
         else if (toolTypes.has(type)) activities.push(activity(item, turnId, outputs, i));
+        else if (progress) lastProgress = {item, index: i};
         else if (type === 'agentMessage' || type === 'plan') {
           // Only the newest item can still be streaming; a message followed by a tool is finished.
           const itemActive = tail && active && i === segment.length - 1 && item._streamCompleted !== true
             && !['completed', 'failed', 'stopped'].includes(itemStatus(item));
           const text = trimPartialSurrogate(string(item.text), itemActive);
-          if (text) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, text, active: itemActive, ...(progress ? {progress: true} : {})});
+          if (text) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, text, active: itemActive});
         }
       });
+      // A finished reply never ends up empty: without an answer, its last progress message is the reply.
+      if (lastProgress && !(tail && active) && !parts.length) {
+        const {item, index} = lastProgress as {item: Json; index: number};
+        const text = string(item.text);
+        if (text) parts.push({id: `${turnId}/${label(item.id) || `part-${index}`}`, text, active: false});
+      }
       const primary = parts.find(part => part.card?.kind === 'primary')?.card;
       if (parts.length || activities.length || thinking || finalState) blocks.push({id: primary?.kind === 'primary' ? `${turnId}/reply-anchor/${primary.reply.provenance.anchorOrdinal}` : `${turnId}/after/${anchor}`,
-        turnId, role: 'assistant', text: parts.filter(part => !part.progress).map(part => part.text).filter(Boolean).join('\n\n'), parts, attachments: [], activity: activities,
+        turnId, role: 'assistant', text: parts.map(part => part.text).filter(Boolean).join('\n\n'), parts, attachments: [], activity: activities,
         ...(thinking ? {thinking} : {}), status, active: tail && active});
       segment = []; thoughts = []; thoughtLast = false;
     };

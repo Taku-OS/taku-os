@@ -22,7 +22,6 @@ import {taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {WorkingDots} from '../chat/WorkingDots';
 import {workStatusText, workStep} from '../chat/workStatus';
-import {ThinkingBlock} from '../chat/ThinkingBlock';
 import {gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
@@ -205,7 +204,7 @@ const statusKey: Record<string, TextKey> = {running: 'working', completed: 'comp
 
 type ViewHandle = React.ComponentRef<typeof View>;
 
-const hasBody = (block: ChatMessageBlock) => !!block.text || !!block.parts?.some(part => part.text || part.card || part.replyState);
+const hasBody = (block: ChatMessageBlock) => !!block.text || !!block.parts?.some(part => part.card || part.replyState);
 
 
 function MessageBody({block, language, renderMarkdown, renderCard, demand}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand}) {
@@ -227,7 +226,7 @@ function WorkStatus({text}: {text: string}) {
   </View>;
 }
 
-function Message({block, language, renderMarkdown, renderCard, thinkingExpanded, demand, onToggleThinking, onLongPressReply}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; thinkingExpanded: boolean; demand: CardDemand; onToggleThinking: () => void; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void}) {
+function Message({block, language, renderMarkdown, renderCard, demand, onLongPressReply}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void}) {
   const t = textFor(language);
   const body = useRef<ViewHandle>(null);
   const {fontScale} = useWindowDimensions();
@@ -277,7 +276,6 @@ function Message({block, language, renderMarkdown, renderCard, thinkingExpanded,
   // While the turn runs, one line says what Taku is doing; finished tool calls are not listed.
   const step = responseError ? null : workStep(block) ?? (pending && !hasBody(block) ? {kind: 'working' as const} : null);
   return <View style={styles.assistant}>
-    {block.thinking && <ThinkingBlock thinking={block.thinking} language={language} expanded={thinkingExpanded} onToggle={onToggleThinking}/>}
     {(hasBody(block) || !!responseError) && <Pressable ref={body} testID={`reply-body-${block.id}`} style={{minHeight: 26 * fontScale}}
       disabled={!canCopy || !onLongPressReply} onLongPress={() => { if (body.current) onLongPressReply?.(block, body.current); }}
       accessibilityActions={canCopy ? [{name: 'longpress', label: t('copy')}] : undefined}
@@ -408,7 +406,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Taku Home lists panels; opening one hands off to the desktop.
   const [composerHeight, setComposerHeight] = useState(40);
   const [composerBox, setComposerBox] = useState(64);
-  const [expandedThinking, setExpandedThinking] = useState<Set<string>>(() => new Set());
   // Android uses one complete native geometry snapshot, never KAV's asynchronously resized child.
   const space = sheetSpace(nativeIme ? imeGeometry : null, measuredHostHeight ?? dimensions.height, 0);
   // Full host height; the keyboard covers its bottom `space.bottom` dp. Absolutely placed children
@@ -922,16 +919,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {!props.session?.historyComplete && blocks.length > 0 && <Label role="caption" style={[styles.secondary, styles.historyHint]}>{t('historyIncomplete')}</Label>}
       </View>}
       renderItem={({item: block, index}) => {
-        // Keyed by the reasoning itself: a reply keeps its opened thinking when its row id changes hands.
-        const thinkingKey = `${sessionId}/${block.thinking?.id ?? ''}`;
+        // Reasoning is not shown (BUG-0061); while it runs, the work status says Taku is thinking.
         const messageNode = <Message block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
-        thinkingExpanded={expandedThinking.has(thinkingKey)} demand={rowDemand(demandBand, index)}
-        onToggleThinking={() => {
-          // Opening it is reading, as with activity: the list stays where the reader is.
-          if (!expandedThinking.has(thinkingKey)) dispatchScroll({type: 'scrolled', distance: Number.POSITIVE_INFINITY, byUser: true, spacerActive: pinnedSpacer > 0});
-          setExpandedThinking(previous => {const next = new Set(previous); if (next.has(thinkingKey)) next.delete(thinkingKey); else next.add(thinkingKey); return next;});
-        }}
-        onLongPressReply={openReplyMenu}/>;
+        demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}/>;
         if (pinnedTurn && (block.id === pinnedTurn.userId || block.id === pinnedTurn.assistantId)) {
           const roleKey = block.id === pinnedTurn.userId ? 'user' : 'assistant';
           return <View onLayout={event => {

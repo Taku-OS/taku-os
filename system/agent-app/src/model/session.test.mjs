@@ -22,8 +22,8 @@ test('chat and task records share native identities; commentary belongs to its f
   assert.equal(result.blocks[0].id, 'turn-1/u');
   assert.equal(result.blocks[1].id, 'turn-1/after/u');
   assert.equal(result.blocks[1].text, 'The Clock app is open.');
-  // BUG-0061: the progress message comes first, in order, then the answer; tools are activity only.
-  assert.deepEqual(result.blocks[1].parts.map(part => [part.text, part.progress === true]), [['Checking available apps.', true], ['The Clock app is open.', false]]);
+  // BUG-0061: the progress message is not shown; tools are activity only.
+  assert.deepEqual(result.blocks[1].parts.map(part => part.text), ['The Clock app is open.']);
   assert.deepEqual(result.blocks[1].activity.map(a => a.id), ['turn-1/tool']);
   assert.equal(result.blocks[1].activity[0].titleKey, 'openApp');
 });
@@ -146,7 +146,7 @@ test('tools-only, streaming and completed snapshots retain one reply identity an
   for (const snapshot of snapshots) {
     assert.deepEqual(snapshot.blocks.map(block => block.id), ['turn-1/u', 'turn-1/after/u']);
     assert.deepEqual(snapshot.blocks[1].activity.map(item => item.id), ['turn-1/tool']);
-    assert.deepEqual(snapshot.blocks[1].parts[0], {id: 'turn-1/c', text: 'Reading the current screen.', active: false, progress: true});
+    assert.ok(!snapshot.blocks[1].parts.some(part => part.id === 'turn-1/c'), 'the progress message is not shown');
     assert.equal(snapshot.blocks[0].activity.length, 0);
   }
   assert.deepEqual(snapshots.map(snapshot => snapshot.blocks[1].text), ['', 'The Clock', 'The Clock app shows no running timer.']);
@@ -178,9 +178,9 @@ test('a same-turn steering message does not move earlier tools into the newer re
     assert.deepEqual(blocks[1].activity, beforeSteering.activity);
     assert.deepEqual(blocks[1].activity.map(item => item.id), ['turn-1/t1']);
     assert.deepEqual(blocks[3].activity.map(item => item.id), ['turn-1/t2']);
-    // Each reply keeps its own progress message, in order before its answer (BUG-0061).
-    assert.deepEqual(blocks[1].parts.map(part => part.id), ['turn-1/c1', 'turn-1/a1']);
-    assert.deepEqual(blocks[3].parts.map(part => part.id), ['turn-1/c2', 'turn-1/a2']);
+    // Each reply shows only its own answer; progress messages are not shown (BUG-0061).
+    assert.deepEqual(blocks[1].parts.map(part => part.id), ['turn-1/a1']);
+    assert.deepEqual(blocks[3].parts.map(part => part.id), ['turn-1/a2']);
     assert.equal(blocks[3].text, 'One restaurant lists a private room.');
     assert.equal(blocks[1].active, false);
     assert.equal(blocks[3].active, !completed);

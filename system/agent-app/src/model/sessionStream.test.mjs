@@ -47,7 +47,7 @@ test('terminal summary merges by item ID without erasing user, commentary, or to
   assert.equal(view(state).blocks[1].text, 'Done.');
   assert.deepEqual(view(state).blocks[1].activity.map(activity => activity.id), ['turn/tool']);
   assert.equal(view(state).blocks[1].activity[0].status, 'completed');
-  assert.deepEqual(view(state).blocks[1].parts.map(part => [part.text, part.progress === true]), [['Checking', true], ['Done.', false]]);
+  assert.deepEqual(view(state).blocks[1].parts.map(part => part.text), ['Done.'], 'the progress message is not shown');
   assert.equal(view(state).running, false);
 });
 
