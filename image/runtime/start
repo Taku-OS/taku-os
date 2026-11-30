@@ -46,15 +46,17 @@ case "${1:-}" in
         auto_value=http://127.0.0.1:7890
         current=
         [ -f "$proxy" ] && current=$(cat "$proxy")
+        # A manual override releases ownership. An unmarked legacy value is ambiguous:
+        # never infer ownership from the URL alone, since users can set the same URL.
+        if [ -f "$auto" ] && [ "$current" != "$auto_value" ]; then
+            rm -f "$auto"
+        fi
         if pm list packages -s 2>/dev/null | grep -qx 'package:com.follow.clash'; then
             if [ ! -f "$proxy" ]; then
                 mkdir -p /data/local/agentos
                 (umask 077; printf '%s\n' "$auto_value" > "$proxy"; : > "$auto")
-            elif [ "$current" = "$auto_value" ]; then
-                (umask 077; : > "$auto")
             fi
-        elif [ -f "$auto" ] || [ "$current" = "$auto_value" ]; then
-            # Older builds wrote this value for any package named com.follow.clash.
+        elif [ -f "$auto" ] && [ "$current" = "$auto_value" ]; then
             rm -f "$proxy" "$auto"
             log -t TakuNetwork 'Removed the automatic FlClash proxy: no preinstalled FlClash'
         fi

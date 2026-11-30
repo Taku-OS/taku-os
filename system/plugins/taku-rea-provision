@@ -108,7 +108,10 @@ if [ -d "$provider" ] && [ -x "$cli" ]; then
     if printf '%s' "$out" | grep -q '"id":"org.taku.rea"'; then
         if [ ! -f "$retired" ]; then
             say "turning off REA boot autostart once; enable it explicitly when needed"
-            "$cli" godmode disable org.taku.rea >/dev/null 2>&1 || say "could not disable REA"
+            "$cli" godmode disable org.taku.rea >/dev/null 2>&1 || {
+                say "could not disable REA; migration will retry"
+                exit 1
+            }
             mkdir -p "$root" && : > "$retired"
         fi
         # A newer shipped manifest replaces the registered copy and keeps its on/off state.
@@ -116,7 +119,10 @@ if [ -d "$provider" ] && [ -x "$cli" ]; then
     else
         say "registering REA provider (off by default)"
         if "$cli" godmode install "$provider" >/dev/null; then
-            "$cli" godmode disable org.taku.rea >/dev/null 2>&1 || say "could not disable REA after install"
+            "$cli" godmode disable org.taku.rea >/dev/null 2>&1 || {
+                say "could not disable REA after install; migration will retry"
+                exit 1
+            }
             mkdir -p "$root" && : > "$retired"
         else
             say "provider install failed"

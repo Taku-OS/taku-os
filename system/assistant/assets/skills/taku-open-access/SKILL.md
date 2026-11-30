@@ -291,11 +291,14 @@ Interrupt targets the exact active turn, pauses its goal, and returns `TURN_CHAN
 The broker, Codex and Magpie send their traffic through the HTTP proxy in
 `/data/local/agentos/network-proxy` (one line, `http://HOST:PORT`, root-only, mode 0600)
 when the file exists. Read it with `su 0 cat /data/local/agentos/network-proxy`; set it with
-`su 0 sh -c 'umask 077; printf "%s\n" http://127.0.0.1:7890 > /data/local/agentos/network-proxy'`
-and remove it with `su 0 rm /data/local/agentos/network-proxy`. Codex and Magpie read it when
+`su 0 sh -c 'umask 077; printf "%s\n" http://127.0.0.1:7890 > /data/local/agentos/network-proxy; rm -f /data/local/agentos/network-proxy.auto'`
+and remove it with `su 0 rm -f /data/local/agentos/network-proxy /data/local/agentos/network-proxy.auto`. Codex and Magpie read it when
 they start; the broker reads it for every request. It is written automatically only for the
 ROM's preinstalled FlClash (marker `network-proxy.auto`), and that automatic value is removed
-when no preinstalled FlClash is present. An explicit setting is never changed.
+when no preinstalled FlClash is present. An explicit setting is never changed. Unmarked
+values from older images are preserved because their origin is unknown; inspect and remove
+an unwanted legacy value explicitly. When setting the same URL manually, remove the marker
+as shown above to release automatic ownership.
 
 ## Taku Audio settings
 

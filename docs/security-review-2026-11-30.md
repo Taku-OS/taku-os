@@ -301,6 +301,21 @@ Branch `vela/safe-review`. One commit per finding.
 - Kotlin changes (Home providers, audio, assistant, Magpie console activity) have not been compiled: no Kotlin compiler on the review host.
 - Nothing has run on an emulator. Each finding still needs the emulator acceptance described under "Contract and verification requirements", in particular REA staying off after an upgrade, the iptables chains, the Magpie console in TakuAgent, broker startup before unlock, and the God Mode host loading plugins after binding.
 
+**Acceptance follow-up corrections:**
+- Finding 1: write the one-time REA migration marker only after disabling succeeds;
+  a failed disable now reports failure and remains eligible for retry.
+- Findings 7/11: enforce the permission subprocess deadline before reading its output.
+  Return `STARTING` immediately during plugin loading rather than holding a worker for
+  120 seconds after the client has timed out.
+- Finding 9 / D6: only a marked, unchanged automatic proxy is removed. A manual
+  override releases the marker. An unmarked legacy value cannot be distinguished
+  from an explicit user setting and is preserved for manual inspection; matching
+  the default URL alone does not establish ownership. The Agent commands now remove
+  the marker when explicitly setting or clearing the proxy.
+- Regression coverage uses isolated temporary files, stubbed package/provisioning
+  tools and in-memory process/future fixtures. It does not run socket squatting,
+  flooding, credential extraction or Frida attachment against the Mac or emulator.
+
 ## Decisions
 
 Agreed 2026-11-30. The options considered are kept below each decision for the record.

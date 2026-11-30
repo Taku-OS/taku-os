@@ -49,18 +49,8 @@ public final class AndroidServer {
                     "--arg", req)
                     .redirectErrorStream(true)
                     .start();
-            byte[] bytes;
-            try (InputStream in = proc.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                byte[] buf = new byte[2048];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    out.write(buf, 0, n);
-                    if (out.size() > 65536) return false;
-                }
-                bytes = out.toByteArray();
-            }
-            if (!proc.waitFor(5, TimeUnit.SECONDS) || proc.exitValue() != 0) return false;
-            String output = new String(bytes, StandardCharsets.UTF_8);
+            String output = permissionOutput(proc);
+            if (output == null) return false;
             int start = output.indexOf("result="), end = output.lastIndexOf("}]");
             if (start < 0 || end <= start) return false;
             Object parsed = Json.parse(output.substring(start + 7, end).trim());
@@ -72,6 +62,22 @@ public final class AndroidServer {
         } finally {
             if (proc != null) proc.destroyForcibly();
         }
+    }
+
+    static String permissionOutput(Process proc) throws IOException, InterruptedException {
+        // Waiting after a blocking read does not impose a deadline. Permission responses
+        // are small; a process that stalls (including on a full output pipe) fails closed.
+        if (!proc.waitFor(5, TimeUnit.SECONDS) || proc.exitValue() != 0) return null;
+        try (InputStream in = proc.getInputStream()) {
+            byte[] bytes = in.readNBytes(65537);
+            return bytes.length > 65536 ? null : new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
+
+    static <T> T readyManager(CompletableFuture<T> manager) throws PluginException {
+        T loaded = manager.getNow(null);
+        if (loaded == null) throw new PluginException("STARTING", "God Mode is still loading plugins");
+        return loaded;
     }
 
     private static String readRequest(LocalSocket socket) throws IOException {
@@ -99,7 +105,8 @@ public final class AndroidServer {
         String root = args.length > 0 ? args[0] : "/data/local/agentos/godmode";
         String socketName = args.length > 1 ? args[1] : "taku-godmode";
         // Bind before loading plugins: starting providers can take tens of seconds, and any app
-        // could otherwise take the abstract name in that window. Requests wait for the load.
+        // could otherwise take the abstract name in that window. Requests report STARTING
+        // during loading rather than occupying workers until the client has timed out.
         try (LocalServerSocket server = new LocalServerSocket(socketName)) {
             CompletableFuture<PluginManager> manager = new CompletableFuture<>();
             Thread loader = new Thread(() -> {
@@ -151,11 +158,9 @@ public final class AndroidServer {
                 Object request = Json.parse(line);
                 if (!(request instanceof Map)) throw new PluginException("USAGE", "request must be object");
                 if ("shutdown".equals(((Map<?,?>)request).get("operation"))) throw new PluginException("USAGE", "use init to stop service");
-                PluginManager loaded = manager.get(120, TimeUnit.SECONDS);
+                PluginManager loaded = readyManager(manager);
                 // Requests run one at a time, as with the previous single-threaded loop.
                 synchronized (execution) { response = Protocol.execute(loaded, (Map<?,?>)request); }
-            } catch (java.util.concurrent.TimeoutException starting) {
-                response = Map.of("ok", false, "error", Map.of("code", "STARTING", "message", "God Mode is still loading plugins"));
             } catch (Exception error) {
                 String code = error instanceof PluginException ? ((PluginException)error).code : "INTERNAL";
                 response = Map.of("ok", false, "error", Map.of("code", code, "message", String.valueOf(error.getMessage())));

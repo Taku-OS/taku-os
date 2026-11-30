@@ -41,6 +41,7 @@ def make_env(tmp, lock_body=b'{"archiveSha256":"0"*64}', lock_pin=None):
     (bindir / 'plugin').write_text(
         '#!/bin/sh\n'
         'printf "%s\\n" "plugin $*" >> "$FAKE_CALLS"\n'
+        'if [ "$2" = disable ] && [ "${FAKE_DISABLE_FAIL:-0}" = 1 ]; then exit 1; fi\n'
         'if [ "$2" = list ]; then cat "$FAKE_LIST" 2>/dev/null || printf \'[]\'; fi\n')
     for name in ('curl', 'packcli', 'plugin'):
         (bindir / name).chmod(0o755)
@@ -133,6 +134,22 @@ def main():
         log = calls.read_text()
         assert log.count('plugin godmode disable org.taku.rea') == 1, log
         assert log.count('plugin godmode install') == 2, log
+
+    for existing in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            work, env, calls = make_env(tmp)
+            if existing:
+                listing = work / 'list.json'
+                listing.write_text('[{"id":"org.taku.rea","enabled":true}]')
+                env['FAKE_LIST'] = str(listing)
+            env['FAKE_DISABLE_FAIL'] = '1'
+            result = run(env)
+            assert result.returncode != 0, 'disable failure must be reported'
+            assert not (work / 'root/rea-boot-autostart-retired').exists(), 'failed migration must retry'
+            env['FAKE_DISABLE_FAIL'] = '0'
+            assert run(env).returncode == 0
+            assert (work / 'root/rea-boot-autostart-retired').exists()
+            assert calls.read_text().count('plugin godmode disable org.taku.rea') == 2
 
     print('rea-provision tests passed')
 
