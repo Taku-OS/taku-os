@@ -472,6 +472,11 @@ public final class AppPermissionPolicy {
                     if (rawGrant != null && grant == null) {
                         grants.remove(pkg);
                     }
+                    // Root (God Mode and other hosts asking through the provider) follows the same
+                    // rule as the broker socket: a manual grant recorded for this exact certificate.
+                    if (SCOPE_TAKU_ROOT.equals(scope) && !isRootGrantBoundToApp(grant, app)) {
+                        grant = null;
+                    }
                     if (MODE_AUTO.equals(mode) && grant == null && !MANUAL_ONLY_SCOPES.contains(scope)) {
                         pendingAutoApp = new JSONObject(app.toString());
                     } else {
@@ -526,10 +531,23 @@ public final class AppPermissionPolicy {
         }
 
         /**
-         * Root-socket admission (broker and God Mode plugin operations). The caller's package and
-         * signing certificate are resolved fresh on every call, never cached, and the grant must be a
-         * manual `taku.root` grant recorded for that same certificate. A grant left behind by an
-         * uninstalled app therefore never passes to a differently signed app or a reused UID.
+         * A `taku.root` grant counts only when it was set manually and recorded for the app's
+         * current certificate. Unlike {@link #isGrantValidForApp}, an empty certificate on either
+         * side (multiple or rotated signers) never matches.
+         */
+        static boolean isRootGrantBoundToApp(JSONObject grant, JSONObject app) {
+            if (grant == null || !"manual".equals(grant.optString("source"))) return false;
+            String cert = app.optString("certSha256", "");
+            return !cert.isEmpty() && cert.equals(grant.optString("certSha256", ""));
+        }
+
+        /**
+         * Root-socket admission for the broker. The caller's package and signing certificate are
+         * resolved fresh on every call, never cached, and the grant must pass
+         * {@link #isRootGrantBoundToApp}. God Mode asks through the provider's `check`, which applies
+         * the same rule to the identity the provider resolves for the calling UID. A grant left
+         * behind by an uninstalled app therefore never passes to a differently signed app or a
+         * reused UID.
          */
         public boolean isRootAllowedForUid(int uid) {
             if (uid == 0 || uid == 1000 || uid == 2000) return true;
@@ -544,8 +562,7 @@ public final class AppPermissionPolicy {
                     JSONObject state = readLocked();
                     if (MODE_DENY.equals(state.getString("mode"))) return false;
                     JSONObject grant = state.getJSONObject("grants").optJSONObject(pkg);
-                    if (grant == null || !"manual".equals(grant.optString("source"))) return false;
-                    if (!cert.equals(grant.optString("certSha256", ""))) return false;
+                    if (!isRootGrantBoundToApp(grant, app)) return false;
                     return grant.getJSONObject("scopes").optBoolean(SCOPE_TAKU_ROOT, false);
                 }
             } catch (Exception failClosed) {

@@ -42,7 +42,9 @@ Permissions`):
   fingerprint; `memory.write` and `taku.root` remain manual-only.
 - **`yolo`**: grants `memory.read`, `memory.write`, and `taku.control` to
   installed apps, while `taku.root` always needs a manual grant for the specific
-  app, bound to its signing certificate. The former "Root for all apps" switch
+  app, bound to its signing certificate. An app without a single signing
+  certificate (multiple or rotated signers) can't hold `taku.root`; `check`,
+  the broker socket and God Mode all apply this rule. The former "Root for all apps" switch
   (`allowRootInYolo`) is retired: the snapshot always reports `false`, and
   `setMode` with `allowRootInYolo:true` returns `ROOT_FOR_ALL_UNSUPPORTED`.
   Global settings mutations (`Memory` `configure`, `SystemAi` `configure`, Fal

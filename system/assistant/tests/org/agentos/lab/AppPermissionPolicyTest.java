@@ -184,6 +184,22 @@ public final class AppPermissionPolicyTest {
         uids.remove(10050);
         check(!rootStore.isRootAllowedForUid(10050), "a UID with no single package is refused");
         uids.put(10050, new JSONObject().put("packageName", "com.user.habit").put("certSha256", "aa11"));
+
+        // 5c. The provider's `check` (used by God Mode) applies the same certificate rule to root.
+        check(rootStore.check(catalog.getJSONObject(0), "taku.root").getBoolean("allowed"),
+                "check allows root for the granted certificate");
+        check(!rootStore.check(app("com.user.habit", "Habit", "evil99", "evil99:10:1", false), "taku.root").getBoolean("allowed"),
+                "check refuses root to a differently signed app");
+        JSONArray multi = new JSONArray().put(app("com.multi.signer", "Multi", "", "", false));
+        rootStore.setScope("com.multi.signer", "taku.root", true, "ui", multi);
+        rootStore.setScope("com.multi.signer", "memory.read", true, "ui", multi);
+        check(!rootStore.check(app("com.multi.signer", "Multi", "cc33", "cc33:10:1", false), "taku.root").getBoolean("allowed"),
+                "a root grant without a certificate never passes to a newly signed app");
+        check(!rootStore.check(multi.getJSONObject(0), "taku.root").getBoolean("allowed"),
+                "an app without a single certificate never gets root through check");
+        check(rootStore.check(multi.getJSONObject(0), "memory.read").getBoolean("allowed"),
+                "other scopes of such a grant keep working");
+
         rootStore.setMode("deny", null, "ui", catalog);
         check(!rootStore.isRootAllowedForUid(10050), "deny mode closes the root socket");
 
