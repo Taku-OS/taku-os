@@ -41,7 +41,7 @@ def make_env(tmp, lock_body=b'{"archiveSha256":"0"*64}', lock_pin=None):
     (bindir / 'plugin').write_text(
         '#!/bin/sh\n'
         'printf "%s\\n" "plugin $*" >> "$FAKE_CALLS"\n'
-        'if [ "$2" = list ]; then printf \'[]\'; fi\n')
+        'if [ "$2" = list ]; then cat "$FAKE_LIST" 2>/dev/null || printf \'[]\'; fi\n')
     for name in ('curl', 'packcli', 'plugin'):
         (bindir / name).chmod(0o755)
     lock = tmp / 'lock.json'
@@ -101,6 +101,10 @@ def main():
         assert 'packcli ' in log and str(work / 'root/rea-pack') in log, log
         assert 'plugin godmode install' in log, log
         assert (work / 'root/rea-pack/bin/rea-mcp').exists()
+        # A fresh install is switched off right away; boot never enables REA.
+        assert 'plugin godmode disable org.taku.rea' in log, log
+        assert 'godmode enable' not in log, log
+        assert (work / 'root/rea-boot-autostart-retired').exists()
 
         before = log.count('curl ')
         result = run(env)
@@ -113,6 +117,22 @@ def main():
         assert status.returncode == 0, status.stderr
         state = json.loads(status.stdout)
         assert state['pack'] is True, state
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # Upgrade from a build that enabled REA at boot: switch it off once, then
+        # replace the registered manifest without touching the user's later choice.
+        work, env, calls = make_env(tmp)
+        listing = work / 'list.json'
+        listing.write_text('[{"id":"org.taku.rea","enabled":true}]')
+        env['FAKE_LIST'] = str(listing)
+        assert run(env).returncode == 0
+        log = calls.read_text()
+        assert log.count('plugin godmode disable org.taku.rea') == 1, log
+        assert 'plugin godmode install' in log and 'godmode enable' not in log, log
+        assert run(env).returncode == 0
+        log = calls.read_text()
+        assert log.count('plugin godmode disable org.taku.rea') == 1, log
+        assert log.count('plugin godmode install') == 2, log
 
     print('rea-provision tests passed')
 
