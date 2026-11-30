@@ -540,11 +540,15 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const refreshing = props.busy || props.loading;
   const draftReady = props.draftReady ?? true;
   // A runtime turn error is summarized; app errors (props.error) are already localized (BUG-0055).
-  const banner = useMemo(() => !error ? null : props.error ? {summary: props.error, detail: ''} : turnError(error, language === 'zh'),
-    [error, props.error, language]);
+  const banner = !error ? null : props.error ? {summary: props.error, detail: ''} : turnError(error, language === 'zh');
   const [errorExpanded, setErrorExpanded] = useState(false);
   const [errorHeight, setErrorHeight] = useState(0);
-  useEffect(() => { setErrorExpanded(false); }, [error]);
+  const [previousError, setPreviousError] = useState(error);
+  // Reset before rendering a different error, without an effect-driven second commit.
+  if (previousError !== error) {
+    setPreviousError(error);
+    setErrorExpanded(false);
+  }
   const taskFailure = props.session?.taskFailure;
   // No thread is open: a fresh device, or TAKU started afresh. Its first message creates the thread.
   const newConversation = props.session?.knownEmpty || (!props.session && !props.loading && !error && !props.draftSessionId);
