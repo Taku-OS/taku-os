@@ -56,6 +56,9 @@
   <activity android:name=".CodexHomeActivity" android:exported="true" android:launchMode="singleTask"/>
   <activity android:name=".DiningPollBookingDetailsActivity" android:exported="false"
       android:theme="@style/Theme.Taku.DiningIslandForm" android:windowSoftInputMode="adjustResize|stateAlwaysHidden"/>
+  <activity android:name=".DiningPhoneConfirmActivity" android:exported="false"
+      android:theme="@style/Theme.Taku.DiningIslandForm" android:excludeFromRecents="true"
+      android:noHistory="true" android:launchMode="singleTop" android:windowSoftInputMode="adjustResize|stateAlwaysHidden"/>
   <activity android:name=".MirrorActivity" android:exported="false"/>
   <activity android:name=".BackgroundWorkspacesActivity" android:label="@string/workspace_title" android:exported="false"/>
   <activity android:name=".BScreenActivity" android:label="@string/bscreen_title" android:icon="@mipmap/ic_bscreen" android:exported="true" android:launchMode="singleTask" android:taskAffinity="org.agentos.assistant.bscreen">

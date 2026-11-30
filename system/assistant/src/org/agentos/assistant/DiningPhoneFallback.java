@@ -3,10 +3,13 @@ package org.agentos.assistant;
 import static org.agentos.assistant.DiningPollBookingFlow.*;
 
 import android.content.Context;
+import android.os.LocaleList;
 import java.io.File;
 import java.io.IOException;
 import java.time.Instant;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import org.json.JSONArray;
@@ -55,17 +58,20 @@ final class DiningPhoneFallback {
                 .put("status", "offered").put("offeredAt", now);
         watch.put("phoneFallback", offer);
         DiningPollBooking.save(context, watch);
+        LocaleList locales = context.getResources().getConfiguration().getLocales();
+        boolean chinese = "zh".equals((locales.isEmpty() ? Locale.getDefault() : locales.get(0)).getLanguage());
+        String callLabel = chinese ? "拨打餐厅" : "Call restaurant";
         JSONArray fields = new JSONArray()
-                .put(field("餐厅", state.booking().restaurant().name()))
-                .put(field("门店地址", branch))
-                .put(field("电话号码", number))
-                .put(field("日期和当地时间", state.meal().when().format(DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm"))
-                        + " (" + state.meal().when().getZone() + ")"))
-                .put(field("人数", Integer.toString(state.meal().people())));
-        if (!name.isEmpty()) fields.put(field("预订姓名", name));
-        JSONObject card = new JSONObject().put("title", "打电话预订餐厅")
-                .put("summary", "OpenTable 无法完成这次订位。允许 Agent 向这家门店拨打一次电话，按以下条件预订。")
-                .put("confirmLabel", "拨打电话").put("fields", fields);
+                .put(field(chinese ? "餐厅" : "Restaurant", state.booking().restaurant().name(), "field"))
+                .put(field(chinese ? "地址" : "Address", branch, "field"))
+                .put(field(chinese ? "电话" : "Phone", formatPhone(number), "field"))
+                .put(field(chinese ? "时间" : "Time", formatWhen(state.meal().when(), chinese), "fact"))
+                .put(field(chinese ? "人数" : "Guests", Integer.toString(state.meal().people()), "fact"));
+        if (!name.isEmpty()) fields.put(field(chinese ? "预订姓名" : "Name", name, "fact"));
+        JSONObject card = new JSONObject().put("title", callLabel)
+                .put("summary", chinese ? "OpenTable 无法完成订位。确认后，Taku 会给这家门店打一次电话，按以下条件预订。"
+                        : "OpenTable is unavailable. Taku will call the restaurant once to request this reservation.")
+                .put("confirmLabel", callLabel).put("fields", fields);
         return new JSONObject().put("attempt", offer.getString("attempt")).put("card", card)
                 .put("bookingKey", state.booking().key()).put("evidenceId", evidenceId)
                 .put("nativeProof", approvalProof(offer));
@@ -232,8 +238,23 @@ final class DiningPhoneFallback {
         return clean;
     }
 
-    private static JSONObject field(String label, String value) throws Exception {
-        return new JSONObject().put("label", label).put("value", value).put("style", "fact");
+    private static JSONObject field(String label, String value, String style) throws Exception {
+        return new JSONObject().put("label", label).put("value", value).put("style", style);
+    }
+
+    private static String formatPhone(String number) {
+        if (number != null && number.matches("\\+1[0-9]{10}")) {
+            return "+1 (" + number.substring(2, 5) + ") " + number.substring(5, 8) + "-" + number.substring(8);
+        }
+        if (number != null && number.matches("\\+86[0-9]{11}")) {
+            return "+86 " + number.substring(3, 6) + " " + number.substring(6, 10) + " " + number.substring(10);
+        }
+        return number;
+    }
+
+    private static String formatWhen(ZonedDateTime when, boolean chinese) {
+        String pattern = chinese ? "uuuu-MM-dd HH:mm" : "MMM d, uuuu · HH:mm";
+        return when.format(DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH)) + " · " + when.getZone();
     }
 
     private static String safeCode(String code, String fallback) {

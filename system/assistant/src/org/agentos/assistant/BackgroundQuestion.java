@@ -10,7 +10,7 @@ import org.json.JSONObject;
 
 /** Pure presentation of a pending phone question; rendering or dismissal never answers it. */
 final class BackgroundQuestion {
-    private final String method,title,summary;
+    private final String method,title,summary,placement;
     private final List<SurfaceSpec.Action> actions;
     private final List<SurfaceSpec.Block> blocks;
 
@@ -18,9 +18,14 @@ final class BackgroundQuestion {
         return Set.of("phone/askUser","phone/confirmAction","phone/action/requestApproval").contains(method);
     }
 
+    static boolean isDiningPhone(JSONObject params) {
+        return params != null && params.optBoolean("diningPhone");
+    }
+
     static BackgroundQuestion fromPending(String method,JSONObject params,Locale locale) throws Exception {
         if(!supports(method))throw new IllegalArgumentException("Unsupported phone question");
         boolean chinese=locale!=null && locale.getLanguage().equals("zh");
+        boolean lockedDiningPhone=method.equals("phone/confirmAction") && isDiningPhone(params);
         JSONObject args;
         if(method.equals("phone/action/requestApproval")) {
             String reason=params.optString("reason");
@@ -29,11 +34,12 @@ final class BackgroundQuestion {
             args=new JSONObject().put("question",reason).put("options",new JSONArray()
                 .put(chinese?"允许这一次":"Allow once").put(chinese?"不允许":"Don't allow"));
         } else args=params.getJSONObject("arguments");
-        return new BackgroundQuestion(method,args,chinese);
+        return new BackgroundQuestion(method,args,chinese,lockedDiningPhone);
     }
 
-    private BackgroundQuestion(String method,JSONObject args,boolean chinese) throws Exception {
+    private BackgroundQuestion(String method,JSONObject args,boolean chinese,boolean lockedDiningPhone) throws Exception {
         this.method=method;
+        this.placement=lockedDiningPhone?"top":"bottom";
         List<SurfaceSpec.Action> nextActions=new ArrayList<>();
         List<SurfaceSpec.Block> nextBlocks=new ArrayList<>();
         if(method.equals("phone/confirmAction")) {
@@ -48,8 +54,10 @@ final class BackgroundQuestion {
                 nextBlocks.add(new SurfaceSpec.Block(style,text(field,"label",80),text(field,"value",500)));
             }
             nextActions.add(new SurfaceSpec.Action("answer-0",confirmLabel,true));
-            nextActions.add(new SurfaceSpec.Action("answer-1",chinese?"修改信息":"Edit details",false));
-            nextActions.add(new SurfaceSpec.Action("answer-2",chinese?"暂不操作":"Not now",false));
+            if(!lockedDiningPhone) {
+                nextActions.add(new SurfaceSpec.Action("answer-1",chinese?"修改信息":"Edit details",false));
+            }
+            nextActions.add(new SurfaceSpec.Action("answer-2",chinese?(lockedDiningPhone?"暂不拨打":"暂不操作"):"Not now",false));
         } else {
             title=text(args,"question",160);summary=chinese?"选择后继续在后台处理":"Choose an option to continue in the background";
             JSONArray options=args.getJSONArray("options");
@@ -66,13 +74,13 @@ final class BackgroundQuestion {
 
     SurfaceSpec surface(String id,long revision) {
         return SurfaceSpec.choice(id,revision,title,summary,actions).withBlocks(blocks)
-            .withPlacement("bottom").withInitialState("expanded");
+            .withPlacement(placement).withInitialState("expanded");
     }
 
     JSONObject response(String actionId,long eventRevision,long shownRevision) throws Exception {
         if(eventRevision!=shownRevision || actionId==null || !actionId.matches("answer-[0-2]"))return null;
+        if(actions.stream().noneMatch(action -> action.id().equals(actionId)))return null;
         int index=actionId.charAt(7)-'0';
-        if(index>=actions.size())return null;
         if(method.equals("phone/askUser"))return new JSONObject().put("optionIndex",index);
         if(method.equals("phone/confirmAction"))return new JSONObject().put("decision",List.of("confirm","modify","cancel").get(index));
         return new JSONObject().put("decision",index==0?"accept":"decline");

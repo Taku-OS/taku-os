@@ -96,7 +96,10 @@ public final class ConversationQuestionCardsService extends Service implements S
             for (ActivityManager.RunningTaskInfo task : getSystemService(ActivityManager.class).getRunningTasks(20)) {
                 if (displayId.getInt(task) != Display.DEFAULT_DISPLAY || task.topActivity == null) continue;
                 String foreground = task.topActivity.getPackageName();
-                return !getPackageName().equals(foreground) && !"org.agentos.agent".equals(foreground);
+                if (getPackageName().equals(foreground)) {
+                    return DiningPhoneConfirmActivity.class.getName().equals(task.topActivity.getClassName());
+                }
+                return !"org.agentos.agent".equals(foreground);
             }
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
             return false;
@@ -106,6 +109,8 @@ public final class ConversationQuestionCardsService extends Service implements S
 
     private void reconcile(JSONArray pending) {
         Set<String> live = new HashSet<>();
+        Set<String> liveDiningPhone = new HashSet<>();
+        JSONObject diningPrompt = null;
         LocaleList locales = getResources().getConfiguration().getLocales();
         Locale locale = locales.isEmpty() ? Locale.getDefault() : locales.get(0);
         for (int i = 0; i < pending.length(); i++) {
@@ -114,13 +119,30 @@ public final class ConversationQuestionCardsService extends Service implements S
             JSONObject params = request.optJSONObject("params");
             String key = request.optString("key");
             if (key.isEmpty() || params == null || BackgroundScreenTasks.ownsThread(params.optString("threadId"))) continue;
+            String method = request.optString("method");
+            if ("phone/confirmAction".equals(method) && BackgroundQuestion.isDiningPhone(params)) {
+                liveDiningPhone.add(key);
+                if (diningPrompt == null && params.optJSONObject("arguments") != null
+                        && DiningPhoneConfirmActivity.shouldLaunch(key)) {
+                    diningPrompt = request;
+                }
+                continue;
+            }
             String id = "ask-" + key;
             try {
                 if (!cards.containsKey(id)) {
-                    cards.put(id, new Card(key, BackgroundQuestion.fromPending(request.getString("method"), params, locale)));
+                    cards.put(id, new Card(key, BackgroundQuestion.fromPending(method, params, locale)));
                 }
                 live.add(id);
             } catch (Exception invalid) { /* A malformed question cannot be presented or answered. */ }
+        }
+        DiningPhoneConfirmActivity.dismissIfNotIn(liveDiningPhone);
+        if (diningPrompt != null) {
+            JSONObject params = diningPrompt.optJSONObject("params");
+            try {
+                DiningPhoneConfirmActivity.launch(this, diningPrompt.optString("key"),
+                        params.optString("threadId"), params.optJSONObject("arguments"));
+            } catch (RuntimeException unavailable) { /* Retry only while the request remains pending. */ }
         }
         var entries = cards.values().iterator();
         while (entries.hasNext()) {
@@ -188,6 +210,7 @@ public final class ConversationQuestionCardsService extends Service implements S
     }
 
     private void withdrawAll() {
+        DiningPhoneConfirmActivity.dismissIfNotIn(Set.of());
         for (Card card : cards.values()) withdraw(card);
     }
 

@@ -306,6 +306,7 @@ final class NativeBridge {
       .put("threadId", params.getString("threadId"))
       .put("turnId", params.getString("turnId"))
       .put("arguments", new JSONObject(params.getJSONObject("arguments").toString()));
+    if (params.optJSONObject("diningPhoneTarget") != null) question.put("diningPhone", true);
     pending.put(new JSONObject().put("key", request.getString("key")).put("method", method).put("params", question));
    }
    return new JSONObject().put("requests", pending);
