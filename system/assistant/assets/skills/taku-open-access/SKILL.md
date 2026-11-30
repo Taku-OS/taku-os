@@ -286,6 +286,17 @@ Options accept `model,effort,serviceTier,multiAgentMode,permissionMode,responseS
 
 Interrupt targets the exact active turn, pauses its goal, and returns `TURN_CHANGED` if stale. `cancelQueued` returns `cancellationRequested:true`; re-read task state. Errors: `TASK_THREAD_MISMATCH`, `TASK_FINISHED`, `TURN_STARTED`.
 
+## Network proxy for root runtimes
+
+The broker, Codex and Magpie send their traffic through the HTTP proxy in
+`/data/local/agentos/network-proxy` (one line, `http://HOST:PORT`, root-only, mode 0600)
+when the file exists. Read it with `su 0 cat /data/local/agentos/network-proxy`; set it with
+`su 0 sh -c 'umask 077; printf "%s\n" http://127.0.0.1:7890 > /data/local/agentos/network-proxy'`
+and remove it with `su 0 rm /data/local/agentos/network-proxy`. Codex and Magpie read it when
+they start; the broker reads it for every request. It is written automatically only for the
+ROM's preinstalled FlClash (marker `network-proxy.auto`), and that automatic value is removed
+when no preinstalled FlClash is present. An explicit setting is never changed.
+
 ## Taku Audio settings
 
 ```sh
