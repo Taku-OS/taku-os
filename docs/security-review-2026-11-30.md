@@ -289,7 +289,7 @@ Branch `vela/safe-review`. One commit per finding.
 | 10 | `707ec356` | Done | The guard is best-effort: if iptables fails, the resolver still starts (logged). |
 | 11 | `f8719822` | Done | Root and system keep a thread per connection because session streams stay open; only shell and app connections use bounded pools. The audio app's own `taku-audio-engine` socket is not moved. |
 
-**Verified so far (host only):**
+**Initial verification (before the cloud/emulator follow-up below):**
 - `system/plugins/tests/rea-provision-test.py`, extended for the boot autostart change.
 - `AppPermissionPolicyTest` (with a stub `SystemAi`).
 - `NativeBridgeSocketTest`, `NativeBridgeRoutingTest` and `NativeBridgeFamilyRoutingTest` (with a stub `WorkspaceTextFiles`).
@@ -297,9 +297,19 @@ Branch `vela/safe-review`. One commit per finding.
 - `javac` compile checks of every changed Java file against API 36.
 - `tests/publish-rom-release.test.py` and the new `tests/release-signing.test.py` (key coverage, key directory checks, keys generated with `openssl`). `sign-release.py` has not run against a real target-files package with AOSP host tools.
 
-**Not yet verified:**
-- Kotlin changes (Home providers, audio, assistant, Magpie console activity) have not been compiled: no Kotlin compiler on the review host.
-- Nothing has run on an emulator. Each finding still needs the emulator acceptance described under "Contract and verification requirements", in particular REA staying off after an upgrade, the iptables chains, the Magpie console in TakuAgent, broker startup before unlock, and the God Mode host loading plugins after binding.
+**Cloud build and emulator follow-up, 2026-11-30:**
+- Commit `671d59523` compiled on the cloud builder for ARM64, including the Kotlin
+  Home/Assistant/console code. Audio reused cloud artifacts after all 89 input hashes
+  and both output hashes were verified against the checkout.
+- Updated components ran on the Android 17 emulator `Taku_PR27_Fresh`. Normal root/ADB
+  reads, four ungranted-app read checks, permission-center GUI, audio settings,
+  widget display, Magpie's internal console, key rotation and firewall configuration
+  were checked. No attack-style testing was performed, as requested.
+- This was a component update with runtime mounts, not a flashed ROM. Full-image
+  cold boot/before-unlock sequencing, private-key release signing and REA upgrade
+  behavior with an installed pack remain unverified. The emulator has no REA pack.
+- See the [acceptance report and screenshots](reviews/safe-review-671d5952-2026-11-30/README.md)
+  for per-finding scope, results, four follow-up corrections and remaining limits.
 
 **Acceptance follow-up corrections:**
 - Finding 1: write the one-time REA migration marker only after disabling succeeds;
