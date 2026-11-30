@@ -8,10 +8,29 @@ import {defineRegistry, useBoundProp} from '@json-render/react-native';
 import {ICONS, feedCatalog, type IconName} from './feedCatalog';
 import {accent, containsCjk, content, fills, frosted, main, radii, surface, textStyle, tones, type Fill, type TextVariant, type Tone} from './feedTokens';
 import {levelAt} from './value';
+import {backdropFor, readableTone, type Backdrop} from './feedContrast';
 import {FeedButton, FeedCornerTag, FeedHeader, FeedImage, FeedInset, FeedItem, FeedProgress, FeedSelection, FeedTags, FeedText, FeedValue} from './feedVisual';
 
 /** Reports a failed dispatch so the card can say so instead of pretending it worked. */
 export const FeedActionError = createContext<(message: string | null) => void>(() => {});
+
+/** What a spec element is drawn on; cards start on the light glass surface (BUG-0064). */
+export const FeedBackdrop = createContext<Backdrop>('light');
+
+/** Children of a container with [fill] are drawn on what that fill paints. */
+function OnFill({fill, photo, children}: {fill?: Fill; photo?: boolean; children: ReactNode}) {
+  const parent = useContext(FeedBackdrop);
+  const next = photo ? 'photo' : backdropFor(fill, parent);
+  return next === parent ? <>{children}</> : <FeedBackdrop.Provider value={next}>{children}</FeedBackdrop.Provider>;
+}
+
+/** Spec text keeps its tone unless that tone would vanish on its backdrop (white on the light card). */
+function SpecText(props: React.ComponentProps<typeof FeedText>) {
+  return <FeedText {...props} tone={readableTone(props.tone, useContext(FeedBackdrop))}/>;
+}
+function SpecValue({text, size, tone}: {text: string; size?: 'lg' | 'xl' | '2xl'; tone?: Tone}) {
+  return <FeedValue text={text} size={size} tone={readableTone(tone, useContext(FeedBackdrop))}/>;
+}
 
 /** FeedText with a style override, for mention chips, quote meta and word-wrapped message runs. */
 function T({text, variant = 'body-md', tone = 'primary', style, lines}: {text: string; variant?: TextVariant; tone?: Tone; style?: StyleProp<TextStyle>; lines?: number}) {
@@ -279,11 +298,11 @@ function Dots({count, index, variant = 'dot'}: {count: number; index?: number | 
 }
 
 const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
-  Column: ({props, children}) => <View style={boxStyle(props, false)}>{children}</View>,
-  Row: ({props, children}) => <View style={boxStyle(props, true)}>{children}</View>,
+  Column: ({props, children}) => <View style={boxStyle(props, false)}><OnFill fill={props.fill}>{children}</OnFill></View>,
+  Row: ({props, children}) => <View style={boxStyle(props, true)}><OnFill fill={props.fill}>{children}</OnFill></View>,
   Spacer: ({props}) => <View style={props.flex != null ? {flex: props.flex} : {width: props.size ?? 8, height: props.size ?? 8}}/>,
-  Text: ({props}) => <FeedText {...props}/>,
-  Value: ({props}) => <FeedValue text={props.text} size={props.size} tone={props.tone}/>,
+  Text: ({props}) => <SpecText {...props}/>,
+  Value: ({props}) => <SpecValue text={props.text} size={props.size} tone={props.tone}/>,
   Icon: ({props}) => {
     const src = props.src ?? (props.name ? iconRef(props.name) : undefined);
     return src ? <Asset src={src} width={props.size ?? 16} height={props.size ?? 16} fit="contain" label={props.label}/> : null;
@@ -292,7 +311,7 @@ const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
   CornerTag: ({props}) => <FeedCornerTag {...props}/>,
   Inset: ({props, children}) => <FeedInset fill={props.fill} radius={props.radius}>
     {props.tag ? <FeedCornerTag {...props.tag}/> : null}
-    {children}
+    <OnFill fill={props.fill}>{children}</OnFill>
   </FeedInset>,
   MessageQuote: ({props}) => <View style={styles.quote}>
     <Asset src={props.avatar} width={32} height={32} radius={radii.md}/>
@@ -375,7 +394,7 @@ const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
         <Defs><LinearGradient id="sheen" x1="0" y1="0" x2="0" y2="1"><Stop offset="0" stopColor="#fff" stopOpacity={0.16}/><Stop offset="1" stopColor="#fff" stopOpacity={0}/></LinearGradient></Defs>
         <Rect width="100%" height="100%" fill="url(#sheen)"/>
       </Svg> : null}
-      {children}
+      <OnFill photo>{children}</OnFill>
     </View>;
   },
   Chip: ({props}) => <View style={styles.statusChip}>
