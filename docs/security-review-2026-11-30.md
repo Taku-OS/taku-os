@@ -326,6 +326,22 @@ Branch `vela/safe-review`. One commit per finding.
   tools and in-memory process/future fixtures. It does not run socket squatting,
   flooding, credential extraction or Frida attachment against the Mac or emulator.
 
+**Code review follow-ups (after `8324414d`, host-verified only):**
+
+| Finding | Commit | Fix |
+| --- | --- | --- |
+| 1 | `7ac72898` | A fresh install no longer starts the root frida-server during registration (God Mode starts new providers for the MCP handshake): provisioning holds Frida off until REA is switched off. A watchdog stops only the Frida server its own launcher started, so a reload or upgrade keeps the new server. |
+| 5 | `bf3152e3` | The provider's `check`, which God Mode uses, applies the same certificate-bound `taku.root` rule as the broker socket. An empty certificate never matches. |
+| 8 | `2b10f05d` | Release allows cleartext to `127.0.0.1` and `localhost`; debug builds keep cleartext for Metro through a debug source-set copy of the config. |
+| 3 | `69b322a6` | Full Home assistant state is opt-in with `"content":true` (checked as `taku.root`) instead of a second root check, with its audit event and policy write, on every control call. |
+
+Verified: `rea-provision-test.py` (hold during fresh registration, hold removed on failure, stale hold cleared), the launcher's hold path and own-PID cleanup with a fake runtime pack, and `AppPermissionPolicyTest` with new root-through-`check` cases that fail without the fix. Not verified: the Kotlin and resource changes have not been built, and whether the app's `debugOptimized` build type picks up the module's debug resources depends on its variant fallback.
+
+Known limits of the broker startup change (finding 11), kept for now:
+- Sockets are bound before unlock but accepted only after broker setup, so clients that connect during boot wait for their own timeout instead of failing at once.
+- A failed post-unlock `broker-setup` is logged and not retried until the next boot; before, init restarted the whole service.
+- Binding early narrows the squatting window but does not close it: a direct-boot-aware app can bind a name before `sys.boot_completed`. Init-reserved sockets (D8 option B) remove it.
+
 ## Decisions
 
 Agreed 2026-11-30. The options considered are kept below each decision for the record.
