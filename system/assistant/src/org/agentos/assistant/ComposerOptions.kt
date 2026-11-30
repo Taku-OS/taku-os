@@ -43,6 +43,14 @@ internal object ComposerOptions {
         fun resolve(id: String?): Model? = if (id == null) default else byId[id]
         fun has(id: String): Boolean = id in byId
 
+        /** The runtime can keep deleted groups in model/list until it restarts. */
+        fun withCurrentGroups(groups: JSONArray): Catalog {
+            val ids = (0 until groups.length()).map { "group/" + groups.getJSONObject(it).getString("id") }.toSet()
+            val current = JSONArray()
+            for (model in byId.values) if (!model.id.startsWith("group/") || model.id in ids) current.put(model.json)
+            return Catalog(current)
+        }
+
         /**
          * The model a send uses for [id]. An id the catalog no longer lists (a routing group that
          * was renamed or deleted, a removed model) is never sent: it falls back to the assistant's
@@ -102,8 +110,8 @@ internal object ComposerOptions {
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
         // Under the connection lock, so a concurrent switch never receives the other mode's route.
         val route = synchronized(connectionLock) { assistantRoute(context, prefs)?.also { followRoute(prefs, it) } }
-        var catalog = loadCatalog()
-        if (route != null && !catalog.has(route)) catalog = refreshedFor(catalog)
+        var catalog = currentCatalog(context, prefs)
+        if (route != null && !catalog.has(route)) catalog = currentCatalog(context, prefs, refreshedFor(catalog))
         return SubmissionOptions(catalog, route)
     }
 
@@ -240,7 +248,7 @@ internal object ComposerOptions {
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
         val route = assistantRoute(context, prefs)
         if (route != null) followRoute(prefs, route)
-        val catalog = loadCatalog()
+        val catalog = currentCatalog(context, prefs)
         synchronized(monitor) {
             if (patch != null) write(prefs, thread, patch, catalog)
             snapshot(prefs, thread, catalog, route)
@@ -252,6 +260,13 @@ internal object ComposerOptions {
     private const val CATALOG_FRESH_MS = 30_000L
     private const val CATALOG_USABLE_MS = 10 * 60_000L
     private const val ROUTE_REFRESH_MS = 5_000L
+
+    private fun currentCatalog(context: Context, prefs: SharedPreferences, catalog: Catalog = loadCatalog()): Catalog {
+        if (prefs.getString("modelConnectionMode", "openai") != "magpie") return catalog
+        // Settings is the same authority used by the routing GUI. Filtering also applies to
+        // cached/fallback catalogs, so a stale runtime listing cannot resurrect a deleted group.
+        return catalog.withCurrentGroups(SceneRoutes.groups(context))
+    }
 
     /**
      * The runtime's model catalog. Options are read, written and resolved on every send, so the

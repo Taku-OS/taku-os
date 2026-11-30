@@ -48,6 +48,22 @@ public final class ComposerOptionsTest {
 
         // The binding is authoritative even before a cached catalog lists it.
         check("group/new".equals(catalog.sendable("group/new", "group/new")), "a new binding is sent as is");
+
+        // Device regression: model/list still advertises the deleted group after settings and
+        // Magpie have removed it. Read/send must use the current groups even with this stale list.
+        JSONArray staleModels = new JSONArray(catalog.getModels().toString())
+                .put(new JSONObject().put("model", DELETED));
+        ComposerOptions.Catalog current = new ComposerOptions.Catalog(staleModels)
+                .withCurrentGroups(new JSONArray().put(new JSONObject().put("id", "route-assistant")));
+        check(!current.has(DELETED), "deleted groups cannot survive in a cached catalog");
+        check(current.has(ROUTE) && current.has(OTHER), "current groups and direct models stay available");
+        prefs.edit().putString("model", ROUTE)
+                .putString(ComposerPreferences.INSTANCE.key(THREAD, "model"), DELETED).commit();
+        request = new JSONObject();
+        new ComposerOptions.SubmissionOptions(current, ROUTE).apply(prefs, THREAD, request);
+        check(ROUTE.equals(request.getString("model")), "stale runtime catalog falls back on send");
+        check(!prefs.contains(ComposerPreferences.INSTANCE.key(THREAD, "model")), "stale override is cleared");
+        check(!current.withCurrentGroups(new JSONArray()).has(ROUTE), "removing all groups removes cached group entries");
         System.out.println("PASS ComposerOptionsTest");
     }
 

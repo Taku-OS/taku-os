@@ -4,6 +4,10 @@ Versioned, user-facing records. Source-project versions are distinct from ROM re
 
 ## Unreleased
 
+- Keep bundled white Feed glyphs visible on light cards, including the FEED LAB illustration and header sparkle (BUG-0064).
+
+- Drop deleted Magpie routing groups from composer choices and sends even when the runtime still caches them; affected conversations fall back to the current assistant route (BUG-0053).
+
 - Preserve explicitly independent display power groups on Android 17. Desktop timeout grouping no longer puts background workspaces back into the main screen group (BUG-0034).
 
 - When a background app needs you to log in or enter a code, Taku keeps that screen open and shows it as a card in the conversation, so you can open it and finish there instead of only being told to go to the app.

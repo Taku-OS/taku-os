@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {backdropFor, readableTone} from './feedContrast.ts';
+import {backdropFor, readableTone, readableIconAsset} from './feedContrast.ts';
 import {validateFeedSpec} from './feedCatalog.ts';
 import {tones} from './feedTokens.ts';
 
@@ -71,4 +71,16 @@ test('white text over a Cover photo stays white', () => {
     title: {type: 'Text', props: {text: 'Tonight', tone: 'inverse'}, children: []},
   }};
   assert.equal(textColors(media).title, tones.inverse);
+});
+
+test('the reported white sparkle and bundled white glyphs remain visible on a light card', () => {
+  assert.equal(readableIconAsset(card.elements.sparkline.props.src, 'light'), 'asset:feed/icons/sparkle-dark.svg');
+  for (const name of ['sparkle', 'lightning', 'play']) {
+    const src = `asset:feed/icons/${name}-white.svg`;
+    assert.equal(readableIconAsset(src, 'light'), `asset:feed/icons/${name}-dark.svg`);
+    for (const backdrop of ['dark', 'photo']) assert.equal(readableIconAsset(src, backdrop), src);
+  }
+  for (const src of ['asset:feed/icons/heart.svg', 'https://example.com/photo.png', 'asset:feed/app/logo.svg']) {
+    assert.equal(readableIconAsset(src, 'light'), src, 'app artwork is not recoloured');
+  }
 });

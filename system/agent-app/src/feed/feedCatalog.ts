@@ -134,7 +134,7 @@ function feedPrompt({catalog: data, formatZodType, options}: PromptContext): str
     'Use only token props (variant, tone, fill); never raw colors or fonts. Values with units use Value. Every leaf has children:[].',
     'Interactive state lives under /ui/... and is bound with $bindState. Buttons emit dispatch with an actionId that exists in the card actions map; list state paths in select to send current choices.',
     'Bind events with the element field "on", never "events": {"type":"Button","props":{"label":"Open"},"children":[],"on":{"press":{"action":"dispatch","params":{"actionId":"open"}}}}. With choices: "params":{"actionId":"save","select":["/ui/choice"]}. Every Button and IconButton needs on.press. Elements have only type, props, children, visible, on and repeat.',
-    'Only primary buttons whose action Taku performs get icon sparkle. Never show success for something that has not happened.',
+    'Bundled white sparkle, lightning and play Image glyphs use dark variants on light backgrounds; photos and custom artwork keep their original colours. Only primary buttons whose action Taku performs get icon sparkle. Never show success for something that has not happened.',
     `COMPONENTS\n${describe(components)}`, `ACTIONS\n${describe(actions)}`,
     ...(options.customRules ?? []),
   ].join('\n\n');

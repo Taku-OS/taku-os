@@ -28,3 +28,14 @@ export function readableTone(tone: Tone | undefined, backdrop: Backdrop): Tone {
   if (backdrop === 'dark') return ON_DARK[requested] ?? requested;
   return requested;
 }
+
+/** Only bundled monochrome glyphs have known colours; photos and app artwork are untouched. */
+export function readableIconAsset(src: string, backdrop: Backdrop): string {
+  if (backdrop !== 'light') return src;
+  const variants: Record<string, string> = {
+    'asset:feed/icons/sparkle-white.svg': 'asset:feed/icons/sparkle-dark.svg',
+    'asset:feed/icons/lightning-white.svg': 'asset:feed/icons/lightning-dark.svg',
+    'asset:feed/icons/play-white.svg': 'asset:feed/icons/play-dark.svg',
+  };
+  return variants[src] ?? src;
+}

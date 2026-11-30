@@ -8,7 +8,7 @@ import {defineRegistry, useBoundProp} from '@json-render/react-native';
 import {ICONS, feedCatalog, type IconName} from './feedCatalog';
 import {accent, containsCjk, content, fills, frosted, main, radii, surface, textStyle, tones, type Fill, type TextVariant, type Tone} from './feedTokens';
 import {levelAt} from './value';
-import {backdropFor, readableTone, type Backdrop} from './feedContrast';
+import {backdropFor, readableTone, readableIconAsset, type Backdrop} from './feedContrast';
 import {FeedButton, FeedCornerTag, FeedHeader, FeedImage, FeedInset, FeedItem, FeedProgress, FeedSelection, FeedTags, FeedText, FeedValue} from './feedVisual';
 
 /** Reports a failed dispatch so the card can say so instead of pretending it worked. */
@@ -27,6 +27,12 @@ function OnFill({fill, photo, children}: {fill?: Fill; photo?: boolean; children
 /** Spec text keeps its tone unless that tone would vanish on its backdrop (white on the light card). */
 function SpecText(props: React.ComponentProps<typeof FeedText>) {
   return <FeedText {...props} tone={readableTone(props.tone, useContext(FeedBackdrop))}/>;
+}
+function SpecImage(props: React.ComponentProps<typeof FeedImage>) {
+  return <FeedImage {...props} src={readableIconAsset(props.src, useContext(FeedBackdrop))}/>;
+}
+function SpecHeader(props: React.ComponentProps<typeof FeedHeader>) {
+  return <FeedHeader {...props} backdrop={useContext(FeedBackdrop)}/>;
 }
 function SpecValue({text, size, tone}: {text: string; size?: 'lg' | 'xl' | '2xl'; tone?: Tone}) {
   return <FeedValue text={text} size={size} tone={readableTone(tone, useContext(FeedBackdrop))}/>;
@@ -307,7 +313,7 @@ const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
     const src = props.src ?? (props.name ? iconRef(props.name) : undefined);
     return src ? <Asset src={src} width={props.size ?? 16} height={props.size ?? 16} fit="contain" label={props.label}/> : null;
   },
-  AppHeader: ({props}) => <FeedHeader {...props}/>,
+  AppHeader: ({props}) => <SpecHeader {...props}/>,
   CornerTag: ({props}) => <FeedCornerTag {...props}/>,
   Inset: ({props, children}) => <FeedInset fill={props.fill} radius={props.radius}>
     {props.tag ? <FeedCornerTag {...props.tag}/> : null}
@@ -342,7 +348,7 @@ const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
     <Asset src={props.src} width="100%" height="100%" fit="contain" label={props.alt} style={StyleSheet.absoluteFill}/>
   </View>,
   Image: ({props}) => <View style={{width: props.width ?? '100%', height: props.aspectRatio ? undefined : props.height ?? 120, aspectRatio: props.aspectRatio, flex: props.flex}}>
-    <FeedImage src={props.src} label={props.alt} width="100%" height="100%" radius={props.radius} fit={props.fit}/></View>,
+    <SpecImage src={props.src} label={props.alt} width="100%" height="100%" radius={props.radius} fit={props.fit}/></View>,
   Avatar: ({props}) => {
     const size = props.size ?? 32;
     return <Asset src={props.src} width={size} height={size} radius={props.shape === 'rounded' ? size * 0.1875 : size / 2}/>;
