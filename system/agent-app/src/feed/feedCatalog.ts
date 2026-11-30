@@ -133,6 +133,7 @@ function feedPrompt({catalog: data, formatZodType, options}: PromptContext): str
     'The native shell draws the glass card (white .92, radius 24, 12dp padding); do not add an outer surface. Root is a Column with gap 12: AppHeader and content, followed by a ButtonRow only when the requested card has actions.',
     'Use only token props (variant, tone, fill); never raw colors or fonts. Values with units use Value. Every leaf has children:[].',
     'Interactive state lives under /ui/... and is bound with $bindState. Buttons emit dispatch with an actionId that exists in the card actions map; list state paths in select to send current choices.',
+    'Bind events with the element field "on", never "events": {"type":"Button","props":{"label":"Open"},"children":[],"on":{"press":{"action":"dispatch","params":{"actionId":"open"}}}}. With choices: "params":{"actionId":"save","select":["/ui/choice"]}. Every Button and IconButton needs on.press. Elements have only type, props, children, visible, on and repeat.',
     'Only primary buttons whose action Taku performs get icon sparkle. Never show success for something that has not happened.',
     `COMPONENTS\n${describe(components)}`, `ACTIONS\n${describe(actions)}`,
     ...(options.customRules ?? []),
@@ -279,6 +280,9 @@ export function validateFeedSpec(spec: unknown, state: unknown = {}, actionIds?:
     const definition = definitions[element.type];
     if (!definition?.props) { issues.push({element: id, message: `unknown component ${element.type}`}); return; }
     const add = (message: string) => { if (issues.length < 32) issues.push({element: id, message}); };
+    // The renderer drops fields it does not know, so a misspelt binding would leave a dead control (BUG-0065).
+    for (const field of Object.keys(element)) if (!ELEMENT_FIELDS.has(field)) add(`unsupported field ${field}${field === 'events' ? `; ${BINDING_HINT}` : ''}`);
+    for (const event of REQUIRED_EVENTS[element.type] ?? []) if (!isObject(element.on) || element.on[event] === undefined) add(`${element.type} needs on.${event}; ${BINDING_HINT}`);
     if (element.visible !== undefined && (!VisibilityConditionStrictSchema.safeParse(element.visible).success || conditionUsesItemScope(element.visible as Parameters<typeof conditionUsesItemScope>[0]) && context.repeatBasePath == null)) add('invalid visibility condition');
     const inspect = (value: unknown, shape: z.ZodType, references?: (resolved: unknown) => void, parameters = false) => {
       const error = expressionError(value, context);
@@ -328,6 +332,12 @@ export function validateFeedSpec(spec: unknown, state: unknown = {}, actionIds?:
   check(root, {stateModel: state});
   return issues;
 }
+
+/** Element fields a feed card may use; json-render ignores any other field silently. */
+const ELEMENT_FIELDS = new Set(['type', 'props', 'children', 'visible', 'on', 'repeat']);
+/** Controls that do nothing without their binding. */
+const REQUIRED_EVENTS: Record<string, readonly string[]> = {Button: ['press'], IconButton: ['press']};
+const BINDING_HINT = 'bind it as on:{press:{action:"dispatch",params:{actionId:"<id>"}}}';
 
 /** Every literal actionId a dispatch binding can produce (both branches of a $cond). */
 export function dispatchedActionIds(params: unknown): string[] {
