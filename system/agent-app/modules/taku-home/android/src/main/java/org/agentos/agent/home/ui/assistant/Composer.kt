@@ -304,8 +304,9 @@ private fun DictationLine(text: String) {
         drawContent()
         if (overflowing) {
           val fade = minOf(90.dp.toPx(), size.width)
-          val mask = colors.textSecondary.copy(alpha = 1f)
-          drawRect(Brush.horizontalGradient(0f to mask.copy(alpha = 0.24f), fade / size.width to mask), blendMode = BlendMode.DstIn)
+          val mask = colors.textSecondary
+          drawRect(Brush.horizontalGradient(0f to mask.copy(alpha = 0.24f), fade / size.width to mask.copy(alpha = 1f)),
+            blendMode = BlendMode.DstIn)
         }
       }
       .horizontalScroll(scroll, enabled = false),

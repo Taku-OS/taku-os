@@ -30,12 +30,11 @@ import kotlinx.coroutines.withContext
 import org.agentos.agent.home.assistant.AgentGateway
 import org.agentos.agent.home.assistant.AssistantSession
 import org.agentos.agent.home.assistant.AssistantState
+import org.agentos.agent.home.assistant.EntryMode
 import org.agentos.agent.home.assistant.IslandMode
 import org.agentos.agent.home.assistant.PollSendReceipt
 import org.agentos.agent.home.assistant.PollSendResumeStore
-import org.agentos.agent.home.assistant.VoicePhase
 import org.agentos.agent.home.assistant.VoiceState
-import org.agentos.agent.home.assistant.VoiceTarget
 import org.agentos.agent.home.assistant.candidateOwnsResultPresentation
 import org.agentos.agent.home.assistant.candidatePresentationIdentity
 import org.json.JSONArray
@@ -164,8 +163,7 @@ class IslandPublisherService : Service() {
     if (prefs.getString("thread", null) != state.threadId) {
       prefs.edit().putString("thread", state.threadId).putLong("created", System.currentTimeMillis()).apply()
     }
-    // A hold whose microphone has not started recording yet shows no listening cue at all.
-    val holdStarting = voice.target == VoiceTarget.Hold && voice.phase == VoicePhase.Preparing
+    val holdStarting = state.entry == EntryMode.Voice && voice.startingHold
     val falKeyMissing = state.error == AssistantSession.VOICE_FAL_KEY_MISSING
     val poll = pollSendPresentation(state, observation).takeUnless { voice.listening }
     val title = when {
