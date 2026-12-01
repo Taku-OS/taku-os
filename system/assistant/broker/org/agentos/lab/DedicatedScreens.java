@@ -53,11 +53,18 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
 
     /** emptySince until the session first lets its last App go. */
     private static final long NEVER = Long.MAX_VALUE;
+    static final String SURF_PACKAGE = "org.taku.surf";
 
     private final PhoneExecutionScreens.Host host;
     private final PhoneTasks tasks;
     private final Clock clock;
     private final PhoneSubAgents.Rpc codex;
+
+    interface AppRelease {
+        void release(String allocationId, int userId, long controlRevision, Collection<String> packages) throws Exception;
+    }
+    private AppRelease appRelease;
+    void appRelease(AppRelease release) { appRelease = release; }
 
     /** The system language ("zh", "en", ...), for the waitReason sentences. */
     private final Supplier<String> systemLanguage;
@@ -532,6 +539,17 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 }
         return screen == null ? new JSONObject().put("bound", false) : item(screen);
     } }
+
+    JSONObject browserLease(String session, String turnId) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            DedicatedScreen screen = allowed(session, Use.OPEN, SURF_PACKAGE);
+            if (screen.resumeRequired || sessionUnavailable(session)) throw agentPaused(screen);
+            if (turnId.isEmpty() || !turnId.equals(activeTurns.get(session)) || !turnId.equals(screen.turnId))
+                throw new IOException("TURN_NOT_ACTIVE");
+            return screen.screenHandle().json().put("threadId", session).put("turnId", turnId)
+                    .put("allocationId", screen.allocationId).put("controlRevision", screen.controlRevision);
+        }
+    }
 
     /** Policy writes and App grants share the ledger lock. Work that waits runs outside it. */
     List<RevokedScreen> configurePolicy(JSONObject patch) throws Exception { try (CleanupWork.Held held3 = lock()) {
@@ -1416,6 +1434,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 result.put(new JSONObject().put("session", screen.session).put("screenKey", screen.key)
                         .put("generation", screen.generation).put("allocationId", screen.allocationId)
                         .put("displayId", screen.display).put("userId", screen.userId)
+                        .put("surfHeld", holdsSurf(screen))
                         .put("resourceId", screen.key + "/" + screen.generation + "/" + screen.allocationId));
             return result;
         }
@@ -1450,6 +1469,8 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         } else {
             // Broker restart: there is no ledger entry, but the durable key/generation remains.
             String key = resource.getString("screenKey"), generation = resource.getString("generation");
+            if (appRelease != null && resource.optBoolean("surfHeld"))
+                appRelease.release(resource.getString("allocationId"), resource.getInt("userId"), Long.MAX_VALUE, null);
             String state = host.removalState(key, generation);
             if (state.equals("current")) host.stopRemoval(key, generation);
             else if (!state.equals("gone") && !state.equals("replaced")) throw new IOException("SCREEN_HOST_UNVERIFIED");
@@ -1993,6 +2014,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 }
                 String state = host.removalState(screen.key, screen.generation);
                 if (state.equals("gone") || state.equals("replaced")) {
+                    releaseBrowser(screen, null);
                     try (CleanupWork.Held held = lock()) {
                         ledger.remove(screen); screen.apps.clear(); screen.handing.clear();
                         screen.session = null; grantReady();
@@ -2120,7 +2142,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 if (live) {
                     closeTasks(screen, null);
                     host.stop(screen.key, screen.generation);
-                }
+                } else releaseBrowser(screen, null);
             } else {
                 try {
                     closeTasks(screen, null);
@@ -2198,9 +2220,24 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     /** Removes the tasks on the screen: those of these Apps, or every one if apps is null. */
     private void closeTasks(DedicatedScreen screen, Collection<String> apps) throws Exception {
         if (apps != null && apps.isEmpty()) return;
+        releaseBrowser(screen, apps);
         for (PhoneTasks.Task t : tasks.list())
             if (t.displayId() == screen.display && (apps == null || apps.contains(t.packageName())))
                 tasks.remove(t.id());
+    }
+
+    private static boolean holdsSurf(DedicatedScreen screen) {
+        return screen.apps.contains(SURF_PACKAGE) || screen.handing.contains(SURF_PACKAGE);
+    }
+
+    private void releaseBrowser(DedicatedScreen screen, Collection<String> apps) throws Exception {
+        if (appRelease == null || screen.allocationId.isEmpty() || !holdsSurf(screen)
+                || apps != null && !apps.contains(SURF_PACKAGE)) return;
+        long revision;
+        try (CleanupWork.Held held = lock()) {
+            revision = screen.releasing || screen.closing ? Long.MAX_VALUE : screen.controlRevision++;
+        }
+        appRelease.release(screen.allocationId, screen.userId, revision, apps);
     }
 
     /**
