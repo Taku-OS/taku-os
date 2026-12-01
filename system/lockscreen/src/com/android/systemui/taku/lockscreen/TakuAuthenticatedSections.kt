@@ -202,6 +202,12 @@ constructor(
                 ai.cancel(key)
             }
 
+            // Allow grants and runs, so a false tap does not count; Don't allow only ends the run.
+            override fun onAiConsent(key: String, allow: Boolean) {
+                if (allow && falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) return
+                ai.consent(key, allow, fromUser = true)
+            }
+
             // Typing a draft needs the keyboard, which the lock screen's window only takes on request.
             override fun onDraftFocus(focused: Boolean) = shadeWindow.setKeyguardNeedsInput(focused)
 

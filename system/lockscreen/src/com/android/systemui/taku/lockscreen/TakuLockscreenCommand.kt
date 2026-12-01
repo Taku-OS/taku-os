@@ -143,7 +143,7 @@ constructor(
 
     /**
      * The AI shortcuts: the apps' AI actions the menu offers (`ai`), and the runs on the cards. Each
-     * operation is the same as the chip, tone pill, "Send reply" or Cancel in the card.
+     * operation is the same as the chip, tone pill, "Send reply", Cancel, or Allow / Don't allow in the card.
      */
     private fun aiCommand(args: List<String>): JSONObject {
         fun result(r: TakuLockscreenNotifications.Result) = r.json().put("runs", ai.runsJson())
@@ -172,6 +172,11 @@ constructor(
                 result(ai.send(args[1], if (args.size > 2) args.drop(2).joinToString(" ") else null))
             } else usage()
             "cancel" -> if (args.size == 2) onMain { result(ai.cancel(args[1])) } else usage()
+            // A run in state "consent": the card's Allow / Don't allow. The grant is an Agent's: the
+            // assistant applies the App Permission Center's locks (USER_ONLY in Block and manual modes).
+            "consent" -> if (args.size == 3 && (args[2] == "allow" || args[2] == "deny")) onMain {
+                result(ai.consent(args[1], args[2] == "allow", fromUser = false))
+            } else usage()
             else -> usage()
         }
     }
@@ -204,7 +209,7 @@ constructor(
         private const val MAIN_TIMEOUT_SECONDS = 5L
         const val USAGE = "lockscreen state | notifications | expand | collapse | group GROUP expand|collapse" +
             " | card KEY expand|collapse | ai [list] | ai run KEY INDEX | ai tone KEY shorter|warmer|cooler" +
-            " | ai send KEY [TEXT] | ai cancel KEY" +
+            " | ai send KEY [TEXT] | ai cancel KEY | ai consent KEY allow|deny" +
             " | open KEY | dismiss KEY | action KEY INDEX | taku" +
             " | shortcuts [list] | shortcuts set SLOT SHORTCUT | shortcuts clear SLOT" +
             " | shortcuts app [COMPONENT|default]"

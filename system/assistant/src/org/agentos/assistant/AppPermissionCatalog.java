@@ -110,17 +110,38 @@ final class AppPermissionCatalog {
                 | PackageManager.MATCH_DISABLED_COMPONENTS;
         JSONArray out = new JSONArray();
         for (PackageInfo info : pm.getInstalledPackages(flags)) {
-            ApplicationInfo ai = info.applicationInfo;
-            if (ai == null || ai.uid < Process.FIRST_APPLICATION_UID) continue;
-            String pkg = info.packageName;
-            if (isPlatformSigned(pm, pkg)) continue;
-            boolean systemImage = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
-                    && (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0;
-            if (systemImage) continue;
+            if (!isExternal(pm, info)) continue;
             JSONObject descriptor = toAppDescriptor(pm, info);
             if (descriptor != null) out.put(descriptor);
         }
         return out;
+    }
+
+    /** An app the App Permission Center lists and can grant (third-party, not platform-signed). */
+    private static boolean isExternal(PackageManager pm, PackageInfo info) {
+        ApplicationInfo ai = info.applicationInfo;
+        if (ai == null || ai.uid < Process.FIRST_APPLICATION_UID) return false;
+        if (isPlatformSigned(pm, info.packageName)) return false;
+        boolean systemImage = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
+                && (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0;
+        return !systemImage;
+    }
+
+    /**
+     * Whether `uid` is exactly `packageName` and that app is one {@link #collectExternalApps} lists, so
+     * the App Permission Center can grant it a scope (`setScope` answers `APP_NOT_FOUND` otherwise).
+     */
+    static boolean isManagedApp(Context context, int uid, String packageName) {
+        try {
+            PackageManager pm = context.getPackageManager();
+            String[] pkgs = pm.getPackagesForUid(uid);
+            if (pkgs == null || pkgs.length != 1 || !pkgs[0].equals(packageName)) return false;
+            PackageInfo info = pm.getPackageInfo(packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.MATCH_DISABLED_COMPONENTS);
+            return isExternal(pm, info) && !primaryCertSha256(info).isEmpty();
+        } catch (Exception unknown) {
+            return false;
+        }
     }
 
     private static JSONObject toAppDescriptor(PackageManager pm, PackageInfo info) throws Exception {

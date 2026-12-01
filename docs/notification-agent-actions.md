@@ -73,9 +73,13 @@ the App Permission Center scope **`taku.agent.invoke`** ("AI actions in notifica
 "通知中的 AI 操作").
 
 - Default mode is `deny`: no third-party app can run AI actions until the user allows it.
-- The user allows an app in **Taku AI → App permissions**: choose manual approval, open the app and turn
-  on **AI actions in notifications**. A refused run is listed under **Recent requests** there, one tap
-  from that switch.
+- The simplest way: the first time the user taps one of the app's AI actions on the lock screen, the
+  card asks "Allow APP to use AI actions with Taku AI?" (section 4.1). **Allow** grants the scope to
+  that app only; **Don't allow** grants nothing.
+- The user can also allow an app in **Taku AI → App permissions**: choose manual approval, open the app
+  and turn on **AI actions in notifications**. A refused run is listed under **Recent requests** there,
+  one tap from that switch. Turning the switch off there also keeps the app out of the lock screen's
+  AI menu.
 - Agent auto-review never grants this scope by itself (like memory changes and Root). Open access
   (YOLO) grants it to every app unless the user turned it off for that app.
 - Platform-signed apps and UID 0/1000/2000 pass without a grant, as for the other non-Root scopes.
@@ -95,9 +99,12 @@ content call --uri content://org.agentos.assistant.permissions --method setScope
 A run is one text-only answer from the user's **Taku AI** text route for the Taku System Assistant:
 the **App text processing** feature in Taku AI (`org.agentos.assistant.text` scene), the same route the
 assistant's other one-shot text features use. It needs Taku AI enabled, the Taku System Assistant
-switch under Taku AI apps on, and a model group bound to App text processing. Otherwise `run` returns
-`AGENT_UNAVAILABLE`. The switch is off until the user turns it on; it is listed once the assistant
-has made its first System AI request (an AI action attempt registers it). The model has no tools, so
+switch under Taku AI apps on, and a model group bound to App text processing. The switch is off until
+the user turns it on; it is listed once the assistant has made its first System AI request (an AI
+action attempt registers it). When it is the only thing missing (or missing with the app's scope),
+`run` answers `CONSENT_REQUIRED` and the lock-screen card asks for it (section 4.1). Taku AI paused
+and a missing or unusable model are not consent: `run` answers `AGENT_UNAVAILABLE` with a `reason`
+(`paused`, `no_model`, `unavailable`) and the card says what to fix in Taku AI. The model has no tools, so
 it cannot act on the phone or the network. A run answers within about 25 seconds and its output is
 capped at 1,000 tokens.
 
@@ -128,12 +135,66 @@ SystemUI after the user taps. Calls do network I/O; do not make them on a UI thr
 | `status` | `{"id":"RUN_ID"}` | `{"ok":true,"id":"RUN_ID","state":"running"\|"done"\|"failed"\|"canceled","result":TEXT_OR_NULL,"error":CODE_OR_NULL}` |
 | `rewrite` | `{"id":"DONE_REPLY_RUN_ID","tone":"shorter"\|"warmer"\|"cooler","draft":"text the user may have edited"}` | `{"ok":true,"id":"NEW_RUN_ID"}` (a new `reply` run) |
 | `cancel` | `{"id":"RUN_ID"}` | `{"ok":true}`, also for unknown or expired IDs |
+| `consent` | `{"uid":10123,"package":"com.example.chat","grant":["scope","ai"],"from":"user"\|"agent"}` | `{"ok":true,"granted":["scope","ai"],"origin":"user"\|"agent"}` (`granted` lists only what was still missing) |
 
-`run` checks, in order: the arguments; that `uid` owns `package`; the posting app's
-`taku.agent.invoke` grant; that user 0 is unlocked; that the agent is usable; at most 2 runs in
-flight. It never opens an Activity. `uid` and `package` are the posting app's, not the caller's. The
-installed app label replaces `notification.app`. Poll `status` (for example every 500 ms) until the
-state is not `running`.
+`run` checks, in order: the arguments; that `uid` owns `package`; that user 0 is unlocked; that Taku
+AI is on and App text processing has a route (`AGENT_UNAVAILABLE` with `reason` `paused`,
+`no_model`, or `unavailable` when System AI cannot be read); that the App Permission Center can manage
+the app when it lacks the scope (`NOT_PERMITTED`); the user's consents (`CONSENT_REQUIRED`); that the
+model resolves (`AGENT_UNAVAILABLE`, `reason` `unavailable`); at most 2 runs in flight. It never opens
+an Activity. `uid` and `package` are the posting app's, not the caller's. The installed app label
+replaces `notification.app`. Poll `status` (for example every 500 ms) until the state is not
+`running`.
+
+`CONSENT_REQUIRED` names what the user has not allowed yet:
+
+```json
+{"ok":false,"error":"CONSENT_REQUIRED","needs":["scope","ai"],"app":"Slack","permissionMode":"deny"}
+```
+
+- `scope`: the posting app lacks `taku.agent.invoke` and is an app the App Permission Center lists
+  (third-party, not platform-signed, one package per UID). `permissionMode` is the center's mode.
+- `ai`: the Taku System Assistant switch under Taku AI apps (`taku_ai_app_org.agentos.assistant`) is off.
+
+### 4.1 Consent on the lock screen
+
+When `run` answers `CONSENT_REQUIRED`, the lock screen keeps the run on the card in state `consent`
+and asks inside the expanded card, where the answer would appear: "Allow Slack to use AI actions with
+Taku AI?" ("Turn on Taku AI for AI actions?" when only `ai` is missing), one line on what is sent (this
+notification's content and the app's request go to the user's Taku AI text model; nothing is sent for
+the user), a line when Allow also turns on the Taku System Assistant switch, and a line when Allow
+leaves Block mode. Buttons: **Don't allow** (secondary) and **Allow** (primary).
+
+- **Allow** shows the working glow at once, calls `consent` with the run's `needs` and
+  `"from":"user"`, then runs the same action again without another tap. The run is not asked again:
+  if it still cannot start, the card shows the error.
+- **Don't allow** ends the run (the card returns to normal) and grants nothing. The app's AI action
+  leaves the AI menu until the screen turns off; tapping its button again asks again.
+- Taku AI paused or no model for App text processing is never asked: the card says what to set in
+  Taku AI.
+
+`consent` grants exactly what is listed and still missing, through the stores their settings screens
+use: `scope` goes through the App Permission Center's `setScope` (the request the **App permissions**
+screen sends; the grant shows there as a manual grant of **AI actions in notifications**), and in
+Block (`deny`) mode first `setMode` `manual`, as that screen's **Allow manual approval** button does
+(grants saved earlier for other apps then apply again). `ai` goes through `manageSystemAi` `setApp`
+(Taku AI apps). The scope is written first; if it fails, nothing else changes.
+
+Whose decision it is: only SystemUI relaying the user's tap on **Allow** (`"from":"user"`) writes as
+the user (`origin` `ui`, like the GUI). Every other caller, and SystemUI relaying
+`cmd statusbar lockscreen ai consent`, is an Agent (`origin` `cli`), held to the App Permission
+Center's Agent rules: in Block or Ask & manage manually mode an Agent cannot grant an app's scope
+(`USER_ONLY`; the card keeps asking the user). The `ai` switch has no such lock.
+
+Agents can drive the same flow on the card, or grant directly:
+
+```sh
+cmd statusbar lockscreen ai                     # runs[]: {key,state:"consent",needs:["scope","ai"],permissionMode,...}
+cmd statusbar lockscreen ai consent KEY allow   # as Allow (an Agent's grant), then the run starts
+cmd statusbar lockscreen ai consent KEY deny    # as Don't allow
+content call --uri content://org.agentos.assistant.agent-actions --method consent \
+  --arg '{"uid":10123,"package":"com.example.chat","grant":["ai"]}'
+```
 
 `rewrite` repeats the grant and agent checks and works only on a `done` run whose mode is `reply`
 (also a previous rewrite). `cancel` stops waiting for a run (the model call finishes in the
@@ -151,9 +212,12 @@ Errors:
 | `UNKNOWN_METHOD`, `INVALID_ARGUMENT` | Unknown method; malformed JSON, missing or mistyped field, bad package name, missing `id`. |
 | `PROMPT_REQUIRED`, `PROMPT_TOO_LONG`, `DATA_TOO_LARGE`, `INVALID_RESULT` | The action's extras break the contract (empty prompt, over 4,000 / 16,000 characters, unknown result mode). |
 | `PACKAGE_MISMATCH` | `uid` does not own `package`. |
-| `NOT_PERMITTED` | The posting app lacks `taku.agent.invoke` (default deny). |
+| `CONSENT_REQUIRED` | `run`/`rewrite`: only the user's consent is missing; `needs` lists `scope` and/or `ai`, with `app` and (for `scope`) `permissionMode`. See 4.1. |
+| `NOT_PERMITTED` | The posting app lacks `taku.agent.invoke` and the App Permission Center cannot grant it (shared or unknown UID, platform or system-image package, no single signing certificate). Also `consent` for such an app. |
 | `USER_LOCKED` | User 0 has not unlocked since boot. |
-| `AGENT_UNAVAILABLE` | Taku AI is paused, the Taku System Assistant switch is off, or App text processing has no usable model. |
+| `AGENT_UNAVAILABLE` | Not a consent. `reason`: `paused` (Taku AI is paused as a whole), `no_model` (no route bound to App text processing), `unavailable` (System AI unreachable, or the bound model is gone or unusable). |
+| `USER_ONLY` | `consent` by an Agent for `scope` while the App Permission Center is in Block or Ask & manage manually mode. Nothing changed. |
+| `MANUAL_MODE_LOCKED`, `APP_NOT_FOUND`, `PERMISSION_DENIED`, `CONSENT_FAILED` | `consent`: the App Permission Center or Taku AI settings refused or failed the write; `CONSENT_FAILED` also when the grant did not take effect. |
 | `BUSY` | Two runs are already in flight. Also a run's `error` when System AI is rate limited. |
 | `NOT_FOUND` | `status`/`rewrite` ID unknown or expired. |
 | `INVALID_TONE`, `DRAFT_REQUIRED`, `DRAFT_TOO_LONG`, `NOT_REPLY`, `NOT_DONE` | `rewrite`: tone not in the set, empty or over-4,000-character draft, source run not in `reply` mode, or not `done`. |

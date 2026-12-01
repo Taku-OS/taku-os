@@ -51,13 +51,22 @@ public final class AgentActionPolicy {
 
     private AgentActionPolicy() {}
 
-    /** A rejected call; {@link #code} is the `error` value returned to the caller. */
+    /**
+     * A rejected call; {@link #code} is the `error` value returned to the caller and {@link #detail}
+     * (may be null) adds machine-readable fields such as `needs` or `reason`.
+     */
     public static final class Failure extends Exception {
         public final String code;
+        public final JSONObject detail;
 
         public Failure(String code) {
+            this(code, null);
+        }
+
+        public Failure(String code, JSONObject detail) {
             super(code);
             this.code = code;
+            this.detail = detail;
         }
     }
 
@@ -463,6 +472,191 @@ public final class AgentActionPolicy {
             return new JSONObject().put("ok", false).put("error", code).toString();
         } catch (Exception impossible) {
             throw new IllegalStateException(impossible);
+        }
+    }
+
+    /** `{"ok":false,"error":CODE}` plus the failure's detail fields. */
+    public static String error(Failure failure) {
+        try {
+            JSONObject out = new JSONObject().put("ok", false).put("error", failure.code);
+            if (failure.detail != null) {
+                for (Iterator<String> it = failure.detail.keys(); it.hasNext(); ) {
+                    String key = it.next();
+                    if (!"ok".equals(key) && !"error".equals(key)) out.put(key, failure.detail.get(key));
+                }
+            }
+            return out.toString();
+        } catch (Exception impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    // ---- Consent ----
+
+    /** The posting app's App Permission Center grant of {@link #SCOPE}. */
+    public static final String NEED_SCOPE = "scope";
+    /** The Taku AI switch of the assistant's consumer (`taku_ai_app_org.agentos.assistant`). */
+    public static final String NEED_AI = "ai";
+    public static final List<String> NEEDS = List.of(NEED_SCOPE, NEED_AI);
+
+    /** `AGENT_UNAVAILABLE` reasons. None of them is a consent the card can ask for. */
+    public static final String REASON_PAUSED = "paused";
+    public static final String REASON_NO_MODEL = "no_model";
+    public static final String REASON_UNAVAILABLE = "unavailable";
+
+    /** App Permission Center write origins: the user's own tap (as the GUI), or an Agent/shell. */
+    public static final String ORIGIN_USER = "ui";
+    public static final String ORIGIN_AGENT = "cli";
+
+    public enum ScopeState {
+        /** Granted, or a trusted subject (platform-signed, UID 0/1000/2000). */
+        ALLOWED,
+        /** Not granted, and the App Permission Center manages the app: the user can allow it. */
+        GRANTABLE,
+        /** Not granted and not manageable (shared or unknown UID, no single signing certificate). */
+        BLOCKED
+    }
+
+    /** What decides whether a run may start, as the provider reads it. */
+    public static final class Readiness {
+        public final ScopeState scope;
+        /** App Permission Center mode: deny, manual, auto or yolo ("" when unknown). */
+        public final String permissionMode;
+        /** Taku AI as a whole (`taku_ai_enabled`); null when System AI could not be read. */
+        public final Boolean aiEnabled;
+        /** The assistant's own Taku AI switch (`taku_ai_app_org.agentos.assistant`). */
+        public final boolean assistantSwitch;
+        /** A route bound to the `org.agentos.assistant.text` scene ("App text processing"). */
+        public final boolean routeBound;
+
+        public Readiness(ScopeState scope, String permissionMode, Boolean aiEnabled, boolean assistantSwitch,
+                boolean routeBound) {
+            this.scope = scope;
+            this.permissionMode = permissionMode == null ? "" : permissionMode;
+            this.aiEnabled = aiEnabled;
+            this.assistantSwitch = assistantSwitch;
+            this.routeBound = routeBound;
+        }
+    }
+
+    static Failure unavailable(String reason) {
+        try {
+            return new Failure("AGENT_UNAVAILABLE", new JSONObject().put("reason", reason));
+        } catch (Exception impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    /**
+     * The consents a run still needs, in {@link #NEEDS} order (empty: it may start).
+     *
+     * Only what the user can simply allow is a consent: the app's scope (when the App Permission
+     * Center manages the app) and the assistant's Taku AI switch. Taku AI paused as a whole is the
+     * user's explicit pause of every AI feature, and a missing route is setup, not consent: both are
+     * `AGENT_UNAVAILABLE` with a `reason`, checked first so the card never asks for something that
+     * would not make the run work.
+     */
+    public static List<String> missing(Readiness r) throws Failure {
+        if (r.aiEnabled == null) throw unavailable(REASON_UNAVAILABLE);
+        if (!r.aiEnabled) throw unavailable(REASON_PAUSED);
+        if (!r.routeBound) throw unavailable(REASON_NO_MODEL);
+        if (r.scope == ScopeState.BLOCKED) throw new Failure("NOT_PERMITTED");
+        List<String> needs = new ArrayList<>();
+        if (r.scope == ScopeState.GRANTABLE) needs.add(NEED_SCOPE);
+        if (!r.assistantSwitch) needs.add(NEED_AI);
+        return needs;
+    }
+
+    /** `run`/`rewrite` admission: `CONSENT_REQUIRED` names what the card should ask for. */
+    public static void admit(Readiness r, String appName) throws Failure {
+        List<String> needs = missing(r);
+        if (needs.isEmpty()) return;
+        JSONObject detail;
+        try {
+            detail = new JSONObject().put("needs", new JSONArray(needs))
+                    .put("app", appName == null ? JSONObject.NULL : appName);
+            if (needs.contains(NEED_SCOPE)) detail.put("permissionMode", r.permissionMode);
+        } catch (Exception impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        throw new Failure("CONSENT_REQUIRED", detail);
+    }
+
+    /** One validated `consent` request. */
+    public static final class Consent {
+        public final int uid;
+        public final String packageName;
+        /** In {@link #NEEDS} order, without repeats. */
+        public final List<String> grants;
+        /** SystemUI relays the user's own tap ("from":"user"); anything else is an Agent. */
+        public final boolean fromUser;
+
+        Consent(int uid, String packageName, List<String> grants, boolean fromUser) {
+            this.uid = uid;
+            this.packageName = packageName;
+            this.grants = Collections.unmodifiableList(grants);
+            this.fromUser = fromUser;
+        }
+    }
+
+    public static Consent parseConsent(String arg) throws Failure {
+        JSONObject in = object(arg);
+        Object uidValue = in.opt("uid");
+        if (!(uidValue instanceof Integer) || (Integer) uidValue < 0) throw new Failure("INVALID_ARGUMENT");
+        String pkg = requiredString(in, "package", 255);
+        if (!validPackage(pkg)) throw new Failure("INVALID_ARGUMENT");
+        JSONArray list = in.optJSONArray("grant");
+        if (list == null || list.length() == 0 || list.length() > NEEDS.size()) throw new Failure("INVALID_ARGUMENT");
+        List<String> asked = new ArrayList<>();
+        for (int i = 0; i < list.length(); i++) {
+            Object item = list.opt(i);
+            if (!(item instanceof String) || !NEEDS.contains(item) || asked.contains(item)) {
+                throw new Failure("INVALID_ARGUMENT");
+            }
+            asked.add((String) item);
+        }
+        List<String> grants = new ArrayList<>();
+        for (String need : NEEDS) if (asked.contains(need)) grants.add(need);
+        boolean fromUser = false;
+        if (in.has("from") && !in.isNull("from")) {
+            Object from = in.opt("from");
+            if ("user".equals(from)) fromUser = true;
+            else if (!"agent".equals(from)) throw new Failure("INVALID_ARGUMENT");
+        }
+        return new Consent((Integer) uidValue, pkg, grants, fromUser);
+    }
+
+    /**
+     * Whose decision a consent is. Only SystemUI relaying the user's tap on the card's Allow counts as
+     * the user ({@link #ORIGIN_USER}, like the App Permission Center GUI). Root, system, shell, other
+     * platform components and SystemUI relaying `cmd` are Agents ({@link #ORIGIN_AGENT}), held to the
+     * same locks as `content://org.agentos.assistant.permissions` `setScope`.
+     */
+    public static String consentOrigin(int callerUid, boolean callerIsSystemUi, boolean fromUser) {
+        boolean direct = callerUid == 0 || callerUid == 1000 || callerUid == 2000;
+        return callerIsSystemUi && !direct && fromUser ? ORIGIN_USER : ORIGIN_AGENT;
+    }
+
+    /**
+     * The App Permission Center writes that grant {@link #SCOPE} in the current mode: from Block
+     * (deny) mode `setMode:manual` then `setScope`, as the GUI's "Allow manual approval" and then the
+     * app's switch; otherwise `setScope` alone. An Agent cannot grant in Block or Ask &amp; manage
+     * manually mode (`USER_ONLY`): those modes keep per-app decisions for the user.
+     */
+    public static List<String> scopeSteps(String mode, String origin) throws Failure {
+        boolean user = ORIGIN_USER.equals(origin);
+        switch (mode == null ? "" : mode) {
+            case "deny":
+                if (!user) throw new Failure("USER_ONLY");
+                return List.of("setMode:manual", "setScope");
+            case "manual":
+                if (!user) throw new Failure("USER_ONLY");
+                return List.of("setScope");
+            case "auto":
+            case "yolo":
+                return List.of("setScope");
+            default:
+                throw new Failure("CONSENT_FAILED");
         }
     }
 }

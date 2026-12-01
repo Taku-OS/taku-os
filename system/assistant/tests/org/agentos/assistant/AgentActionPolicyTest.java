@@ -171,6 +171,104 @@ public final class AgentActionPolicyTest {
         check(runs.get("r4") == null, "result gone after ten minutes");
         check(runs.get("r1") == null && runs.get("r2") == null, "older runs expired too");
 
+        consent();
         System.out.println("AgentActionPolicyTest passed");
+    }
+
+    private static AgentActionPolicy.Readiness ready(AgentActionPolicy.ScopeState scope, String mode, Boolean ai,
+            boolean assistant, boolean route) {
+        return new AgentActionPolicy.Readiness(scope, mode, ai, assistant, route);
+    }
+
+    private static AgentActionPolicy.Failure failure(ThrowingRunnable call) {
+        try {
+            call.run();
+        } catch (AgentActionPolicy.Failure failure) {
+            return failure;
+        } catch (Exception other) {
+            throw new AssertionError(other);
+        }
+        return null;
+    }
+
+    private static void consent() throws Exception {
+        AgentActionPolicy.ScopeState allowed = AgentActionPolicy.ScopeState.ALLOWED;
+        AgentActionPolicy.ScopeState grantable = AgentActionPolicy.ScopeState.GRANTABLE;
+        AgentActionPolicy.ScopeState blocked = AgentActionPolicy.ScopeState.BLOCKED;
+
+        // Which consents are missing.
+        check(AgentActionPolicy.missing(ready(allowed, "manual", true, true, true)).isEmpty(), "all present: nothing to ask");
+        check(AgentActionPolicy.missing(ready(grantable, "deny", true, true, true)).equals(java.util.List.of("scope")),
+                "default deny with the switch on: the scope");
+        check(AgentActionPolicy.missing(ready(allowed, "yolo", true, false, true)).equals(java.util.List.of("ai")),
+                "granted app, assistant switch off (the default): the switch");
+        check(AgentActionPolicy.missing(ready(grantable, "deny", true, false, true)).equals(java.util.List.of("scope", "ai")),
+                "fresh device: both, scope first");
+
+        // Not consent: these stay errors and are checked before any consent.
+        AgentActionPolicy.Failure paused = failure(() -> AgentActionPolicy.missing(ready(grantable, "deny", false, false, true)));
+        check(paused != null && "AGENT_UNAVAILABLE".equals(paused.code) && "paused".equals(paused.detail.getString("reason")),
+                "Taku AI paused is not offered as consent");
+        AgentActionPolicy.Failure noModel = failure(() -> AgentActionPolicy.missing(ready(grantable, "deny", true, false, false)));
+        check(noModel != null && "AGENT_UNAVAILABLE".equals(noModel.code) && "no_model".equals(noModel.detail.getString("reason")),
+                "no route for App text processing is not consent");
+        AgentActionPolicy.Failure down = failure(() -> AgentActionPolicy.missing(ready(allowed, "", null, false, true)));
+        check(down != null && "unavailable".equals(down.detail.getString("reason")), "System AI unreachable");
+        check("NOT_PERMITTED".equals(code(() -> AgentActionPolicy.missing(ready(blocked, "", true, true, true)))),
+                "an app the App Permission Center cannot grant stays NOT_PERMITTED");
+        check("NOT_PERMITTED".equals(code(() -> AgentActionPolicy.missing(ready(blocked, "", true, false, true)))),
+                "no prompt for the switch when the scope cannot be granted");
+
+        // run's machine-readable answer.
+        AgentActionPolicy.Failure required = failure(() -> AgentActionPolicy.admit(ready(grantable, "deny", true, false, true), "Slack"));
+        JSONObject reply = new JSONObject(AgentActionPolicy.error(required));
+        check(!reply.getBoolean("ok") && "CONSENT_REQUIRED".equals(reply.getString("error")), "CONSENT_REQUIRED");
+        check("[\"scope\",\"ai\"]".equals(reply.getJSONArray("needs").toString()), "needs listed");
+        check("Slack".equals(reply.getString("app")) && "deny".equals(reply.getString("permissionMode")), "app and mode");
+        JSONObject aiOnly = new JSONObject(AgentActionPolicy.error(failure(() ->
+                AgentActionPolicy.admit(ready(allowed, "manual", true, false, true), "Slack"))));
+        check(!aiOnly.has("permissionMode") && "[\"ai\"]".equals(aiOnly.getJSONArray("needs").toString()),
+                "switch only: no permission mode");
+        check(failure(() -> AgentActionPolicy.admit(ready(allowed, "manual", true, true, true), "Slack")) == null, "admitted");
+        JSONObject unavailable = new JSONObject(AgentActionPolicy.error(paused));
+        check("AGENT_UNAVAILABLE".equals(unavailable.getString("error")) && "paused".equals(unavailable.getString("reason")),
+                "reason in the error reply");
+        check("{\"ok\":false,\"error\":\"BUSY\"}".equals(AgentActionPolicy.error(new AgentActionPolicy.Failure("BUSY"))),
+                "plain errors unchanged");
+
+        // consent arguments.
+        String base = "{\"uid\":10123,\"package\":\"com.example.chat\",";
+        AgentActionPolicy.Consent both = AgentActionPolicy.parseConsent(base + "\"grant\":[\"ai\",\"scope\"],\"from\":\"user\"}");
+        check(both.uid == 10123 && "com.example.chat".equals(both.packageName), "consent identity");
+        check(both.grants.equals(java.util.List.of("scope", "ai")) && both.fromUser, "grants in order, from the user");
+        check(!AgentActionPolicy.parseConsent(base + "\"grant\":[\"ai\"]}").fromUser, "from defaults to agent");
+        check(!AgentActionPolicy.parseConsent(base + "\"grant\":[\"ai\"],\"from\":\"agent\"}").fromUser, "explicit agent");
+        for (String bad : new String[]{
+                base + "\"grant\":[]}", base + "\"grant\":[\"root\"]}", base + "\"grant\":[\"ai\",\"ai\"]}",
+                base + "\"grant\":\"ai\"}", base + "\"grant\":[\"ai\"],\"from\":\"system\"}",
+                "{\"uid\":-1,\"package\":\"com.example.chat\",\"grant\":[\"ai\"]}",
+                "{\"uid\":10123,\"package\":\"bad package\",\"grant\":[\"ai\"]}", "{\"grant\":[\"ai\"]}"}) {
+            check("INVALID_ARGUMENT".equals(code(() -> AgentActionPolicy.parseConsent(bad))), "rejected consent " + bad);
+        }
+
+        // Whose decision: only SystemUI relaying the user's tap is the user.
+        check("ui".equals(AgentActionPolicy.consentOrigin(10050, true, true)), "SystemUI tap is the user");
+        check("cli".equals(AgentActionPolicy.consentOrigin(10050, true, false)), "SystemUI relaying cmd is an Agent");
+        check("cli".equals(AgentActionPolicy.consentOrigin(10060, false, true)), "other platform callers cannot claim the user");
+        for (int uid : new int[]{0, 1000, 2000}) {
+            check("cli".equals(AgentActionPolicy.consentOrigin(uid, true, true)), "uid " + uid + " is an Agent");
+        }
+
+        // Scope writes by mode: the GUI's path for the user, the CLI locks for Agents.
+        check(AgentActionPolicy.scopeSteps("deny", "ui").equals(java.util.List.of("setMode:manual", "setScope")),
+                "from Block the user's Allow switches to manual approval, as the GUI");
+        for (String mode : new String[]{"manual", "auto", "yolo"}) {
+            check(AgentActionPolicy.scopeSteps(mode, "ui").equals(java.util.List.of("setScope")), "user in " + mode);
+        }
+        check("USER_ONLY".equals(code(() -> AgentActionPolicy.scopeSteps("deny", "cli"))), "Agent cannot leave Block mode here");
+        check("USER_ONLY".equals(code(() -> AgentActionPolicy.scopeSteps("manual", "cli"))), "Agent cannot grant in manual mode");
+        check(AgentActionPolicy.scopeSteps("auto", "cli").equals(java.util.List.of("setScope")), "Agent in auto");
+        check(AgentActionPolicy.scopeSteps("yolo", "cli").equals(java.util.List.of("setScope")), "Agent in yolo");
+        check("CONSENT_FAILED".equals(code(() -> AgentActionPolicy.scopeSteps("", "ui"))), "unknown mode fails closed");
     }
 }

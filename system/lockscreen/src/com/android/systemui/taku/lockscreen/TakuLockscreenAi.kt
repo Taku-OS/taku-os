@@ -24,12 +24,17 @@ import org.json.JSONObject
  *
  * - The menu (the Taku button) lists them under the app's exact titles, in list order (newest first),
  *   one per card, at most [MAX_MENU]. Nothing is generated or ranked, and Taku adds no shortcut of its
- *   own. An app's actions appear only while it holds `taku.agent.invoke` in the App Permission Center
- *   (default deny), checked here and again by the assistant.
+ *   own. An app's actions appear while it holds `taku.agent.invoke` in the App Permission Center
+ *   (default deny), and also while the user has not decided for it yet: picking one then asks first.
+ *   An app the user turned off there, or declined on a card since the screen came on, is left out.
  * - Running one asks the assistant (`content://org.agentos.assistant.agent-actions`) to run the app's
  *   prompt and data with the notification as data; the card shows the run ([TakuAiRun]). A "reply"
  *   becomes a draft the user can rewrite (Shorter, Warmer, Cooler), edit and send through the app's own
  *   reply action, only on "Send reply"; "show" and "task" become a result the user reads.
+ * - When the assistant answers `CONSENT_REQUIRED` the run waits for the user ([TakuAiRun.State.CONSENT]):
+ *   the card asks "Allow APP to use AI actions with Taku AI?". Allow ([consent]) grants exactly the
+ *   missing `needs` through the assistant's `consent` and runs the same action again at once; Don't
+ *   allow ends the run, grants nothing and does not ask again for it.
  * - Runs live in memory while the lock screen shows; the screen turning off drops them ([clear]).
  *
  * Main thread, except the provider calls, which run on [worker].
@@ -49,6 +54,8 @@ constructor(
         Thread(task, "TakuLockscreenAi").apply { isDaemon = true }
     }
     private val granted = ConcurrentHashMap<Int, Pair<Boolean, Long>>()
+    /** Apps whose prompt the user answered "Don't allow" while the lock screen showed; cleared with it. */
+    private val declined: MutableSet<Int> = ConcurrentHashMap.newKeySet()
     private val _runs = MutableStateFlow<Map<String, TakuAiRun>>(emptyMap())
 
     /** The run of each card that has one, by notification key. */
@@ -60,7 +67,7 @@ constructor(
     fun menuItems(): List<MenuItem> = notifications.cards.value.asSequence()
         .mapNotNull { card ->
             val action = card.actions.firstOrNull { it.agent != null } ?: return@mapNotNull null
-            if (!mayInvoke(card.sbn.uid)) return@mapNotNull null
+            if (!mayOffer(card.sbn.uid)) return@mapNotNull null
             MenuItem(card.key, action.index, action.title, card.appIcon, card.packageName)
         }
         .take(MAX_MENU)
@@ -74,20 +81,27 @@ constructor(
         }
     }
 
-    /** Default deny: an unavailable or malformed answer is a refusal. Cached briefly per app. */
-    private fun mayInvoke(uid: Int): Boolean {
+    /**
+     * Whether the menu offers this app's AI action: granted, or not decided by the user yet (the
+     * card asks before anything runs; nothing is granted by showing it). Not offered when the user
+     * turned the switch off for the app (`manual:deny`), declined it on a card since the screen came
+     * on, or the answer is unavailable, malformed or names a UID the center cannot manage. Cached
+     * briefly per app.
+     */
+    private fun mayOffer(uid: Int): Boolean {
+        if (uid in declined) return false
         val now = android.os.SystemClock.elapsedRealtime()
-        granted[uid]?.let { (allowed, at) -> if (now - at < GRANT_TTL_MS) return allowed }
-        val allowed = try {
+        granted[uid]?.let { (offer, at) -> if (now - at < GRANT_TTL_MS) return offer }
+        val offer = try {
             val request = JSONObject().put("uid", uid).put("scope", SCOPE)
             val reply = context.contentResolver.call(PERMISSIONS, "check", request.toString(), null)
             val verdict = JSONObject(reply?.getString("result") ?: "{}")
-            verdict.optBoolean("ok") && verdict.optBoolean("allowed")
+            verdict.optBoolean("ok") && (verdict.optBoolean("allowed") || verdict.optString("by") in UNDECIDED)
         } catch (unavailable: Exception) {
             false
         }
-        granted[uid] = allowed to now
-        return allowed
+        granted[uid] = offer to now
+        return offer
     }
 
     // endregion
@@ -108,10 +122,55 @@ constructor(
         val run = TakuAiRun(key, index, action.title.toString(), agent.result, TakuAiRun.State.WORKING,
             generation = (previous?.generation ?: 0) + 1)
         put(run)
-        val request = JSONObject()
+        start(run, "run", runRequest(card, action, agent))
+        return TakuLockscreenNotifications.Result.OK
+    }
+
+    /**
+     * The user's answer to a run waiting for consent: the card's "Allow" / "Don't allow", or the Agent's
+     * `ai consent KEY allow|deny` ([fromUser] false: the assistant then applies the App Permission
+     * Center's Agent locks). Allow shows the working glow at once, grants the run's `needs` and runs the
+     * same action again; Don't allow ends the run without granting anything.
+     */
+    fun consent(key: String, allow: Boolean, fromUser: Boolean): TakuLockscreenNotifications.Result {
+        val run = _runs.value[key] ?: return TakuLockscreenNotifications.Result.error("NOT_FOUND")
+        if (run.state != TakuAiRun.State.CONSENT) return TakuLockscreenNotifications.Result.error("NO_CONSENT_PENDING")
+        val card = notifications.cards.value.firstOrNull { it.key == key }
+        if (!allow || card == null) {
+            if (card != null) declined += card.sbn.uid
+            remove(key)
+            return if (card == null) TakuLockscreenNotifications.Result.error("NOT_FOUND") else TakuLockscreenNotifications.Result.OK
+        }
+        val action = card.actions.firstOrNull { it.index == run.actionIndex }
+        val agent = action?.agent ?: return TakuLockscreenNotifications.Result.error("NOT_AI_ACTION")
+        val next = run.copy(state = TakuAiRun.State.WORKING, error = null, consented = true, generation = run.generation + 1)
+        put(next)
+        val grant = JSONObject().put("uid", card.sbn.uid).put("package", card.packageName)
+            .put("grant", JSONArray(run.needs)).put("from", if (fromUser) "user" else "agent")
+        val request = runRequest(card, action, agent)
+        worker.execute {
+            val reply = call("consent", grant)
+            granted.remove(card.sbn.uid)
+            main.post {
+                val current = _runs.value[key] ?: return@post
+                if (current.generation != next.generation) return@post
+                when {
+                    reply.optBoolean("ok") -> start(current, "run", request)
+                    // An Agent may not grant here (for example USER_ONLY): the question stays for the user.
+                    !fromUser -> put(current.copy(state = TakuAiRun.State.CONSENT, consented = false,
+                        error = reply.optString("error", "CONSENT_FAILED")))
+                    else -> put(current.copy(state = TakuAiRun.State.FAILED, error = reply.optString("error", "CONSENT_FAILED")))
+                }
+            }
+        }
+        return TakuLockscreenNotifications.Result.OK
+    }
+
+    private fun runRequest(card: TakuNotificationCard, action: TakuCardAction, agent: TakuAgentAction): JSONObject =
+        JSONObject()
             .put("uid", card.sbn.uid)
             .put("package", card.packageName)
-            .put("notificationKey", key)
+            .put("notificationKey", card.key)
             .put("label", action.title.toString())
             .put("prompt", agent.prompt)
             .put("data", agent.data ?: JSONObject.NULL)
@@ -127,9 +186,6 @@ constructor(
                             .put("text", message.text?.toString() ?: JSONObject.NULL))
                     }
                 }))
-        start(run, "run", request)
-        return TakuLockscreenNotifications.Result.OK
-    }
 
     /** Rewrites a ready reply draft in [tone] ("shorter", "warmer", "cooler"); [draft] is the text as edited. */
     fun rewrite(key: String, tone: String, draft: String): TakuLockscreenNotifications.Result {
@@ -167,6 +223,8 @@ constructor(
     fun clear() {
         _runs.value.values.mapNotNull { it.id }.forEach(::cancelRemote)
         _runs.value = emptyMap()
+        declined.clear()
+        granted.clear()
     }
 
     /** Runs whose card is gone end with it. */
@@ -180,12 +238,21 @@ constructor(
             main.post {
                 val current = _runs.value[run.key] ?: return@post
                 if (current.generation != run.generation) return@post
-                if (reply.optBoolean("ok")) {
-                    val id = reply.optString("id")
-                    put(current.copy(id = id))
-                    poll(run.key, run.generation, id, 0)
-                } else {
-                    put(current.copy(state = TakuAiRun.State.FAILED, error = reply.optString("error", "AGENT_UNAVAILABLE")))
+                val error = reply.optString("error", "AGENT_UNAVAILABLE")
+                val needs = reply.optJSONArray("needs")?.let { list -> List(list.length()) { list.optString(it) } }
+                    .orEmpty().filter { it in NEEDS }
+                when {
+                    reply.optBoolean("ok") -> {
+                        val id = reply.optString("id")
+                        put(current.copy(id = id))
+                        poll(run.key, run.generation, id, 0)
+                    }
+                    // Only the user's consent is missing: the card asks, once per run (not again after Allow).
+                    error == CONSENT_REQUIRED && method == "run" && !current.consented && needs.isNotEmpty() ->
+                        put(current.copy(state = TakuAiRun.State.CONSENT, needs = needs,
+                            permissionMode = reply.optString("permissionMode").ifEmpty { null }))
+                    else -> put(current.copy(state = TakuAiRun.State.FAILED, error = error,
+                        reason = reply.optString("reason").ifEmpty { null }))
                 }
             }
         }
@@ -236,13 +303,24 @@ constructor(
         _runs.value.values.forEach { run ->
             put(JSONObject().put("key", run.key).put("index", run.actionIndex).put("label", run.label)
                 .put("result", run.mode).put("state", run.state.name.lowercase())
-                .put("text", run.text ?: JSONObject.NULL).put("error", run.error ?: JSONObject.NULL))
+                .put("text", run.text ?: JSONObject.NULL).put("error", run.error ?: JSONObject.NULL)
+                .put("reason", run.reason ?: JSONObject.NULL)
+                // While state is "consent": what Allow grants ("scope", "ai") and the App Permission Center mode.
+                .put("needs", JSONArray(run.needs))
+                .put("permissionMode", run.permissionMode ?: JSONObject.NULL))
         }
     }
 
     companion object {
         private const val TAG = "TakuLockscreenAi"
         const val SCOPE = "taku.agent.invoke"
+        const val CONSENT_REQUIRED = "CONSENT_REQUIRED"
+        /** The consents the assistant names: the app's scope, and the assistant's Taku AI switch. */
+        const val NEED_SCOPE = "scope"
+        const val NEED_AI = "ai"
+        val NEEDS = setOf(NEED_SCOPE, NEED_AI)
+        /** App Permission Center verdicts that are no decision of the user's for this app yet. */
+        private val UNDECIDED = setOf("mode:deny", "mode:manual", "auto:manual_only")
         const val MAX_MENU = 4
         val TONES = setOf("shorter", "warmer", "cooler")
         private const val GRANT_TTL_MS = 30_000L
@@ -256,7 +334,8 @@ constructor(
 
 /**
  * One AI action running or finished on one card. [generation] tells a newer run (or rewrite) from an
- * older answer arriving late. [text] is the draft or result; [error] a code from the assistant.
+ * older answer arriving late. [text] is the draft or result; [error] a code from the assistant and
+ * [reason] its `AGENT_UNAVAILABLE` reason. In [State.CONSENT], [needs] is what Allow grants.
  */
 data class TakuAiRun(
     val key: String,
@@ -269,6 +348,13 @@ data class TakuAiRun(
     val error: String? = null,
     val id: String? = null,
     val generation: Int = 0,
+    val needs: List<String> = emptyList(),
+    /** App Permission Center mode when [needs] has "scope": "deny" means Allow also leaves Block mode. */
+    val permissionMode: String? = null,
+    val reason: String? = null,
+    /** The user (or an Agent) already allowed this run: it is not asked again. */
+    val consented: Boolean = false,
 ) {
-    enum class State { WORKING, READY, FAILED }
+    /** CONSENT: waiting for the user's Allow or Don't allow. */
+    enum class State { WORKING, READY, FAILED, CONSENT }
 }

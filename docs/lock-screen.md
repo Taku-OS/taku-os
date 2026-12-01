@@ -289,7 +289,10 @@ For app developers: [lock-screen-notifications-developer-guide.md](lock-screen-n
   `org.agentos.taku.AGENT_PROMPT`, `AGENT_DATA`, `AGENT_RESULT` in the action's extras). Taku adds no AI
   shortcut of its own (notification summaries are out of this release) and does not rank or name them.
 - The Taku button opens the menu when the current cards carry AI actions from apps that hold
-  `taku.agent.invoke` (App Permission Center, default deny; checked again by the assistant): the actions'
+  `taku.agent.invoke` (App Permission Center, default deny; checked again by the assistant) or that the
+  user has not decided on yet (picking one asks first; nothing is granted by listing it). Apps the user
+  turned off in App permissions (`manual:deny`), or declined on a card since the screen came on, are
+  left out. The actions'
   exact titles as pills around the button (two beside it, two above), newest card first, one per card,
   at most four; an app icon is added when two titles are the same. The cards behind are blurred 12 dp
   under a 620 dp veil. The button turns into a close button. With no AI actions the button opens Taku
@@ -302,6 +305,20 @@ For app developers: [lock-screen-notifications-developer-guide.md](lock-screen-n
   Cooler and Cancel / Send reply; for `show` and `task` the answer with Close. Send reply goes through
   the app's own free-form RemoteInput on that action (`TakuLockscreenNotifications.reply`), only on the
   tap. The draft field asks the lock screen's window for the keyboard on touch.
+- Consent: when the assistant answers `CONSENT_REQUIRED` (the app lacks `taku.agent.invoke`, and/or
+  the Taku System Assistant switch in Taku AI is off), the run waits in state `consent` and the card
+  asks in the same place, inside the still AI box: "Allow APP to use AI actions with Taku AI?" ("Turn
+  on Taku AI for AI actions?" when only the switch is missing), then "This notification's content and
+  APP's request go to your Taku AI text model. Taku only writes text; nothing is sent for you.", plus
+  a line when Allow also turns on Taku System Assistant and a line when it leaves Block mode for Ask &
+  manage manually. Buttons in the card's style: Don't allow (secondary), Allow (primary, false taps
+  ignored). Allow turns the box into the working glow at once, grants exactly the missing items
+  through the assistant (`consent`, `from:"user"`: the App Permission Center write the App permissions
+  screen makes, and Taku AI's `setApp`) and runs the same action again; it is not asked twice for one
+  run. Don't allow ends the run and grants nothing. Taku AI paused or no model for App text processing
+  is not asked: the card shows what to set in Taku AI (`TakuAiStrings.failed`). Agents: `cmd
+  statusbar lockscreen ai consent KEY allow|deny` (an Agent's grant: `USER_ONLY` in Block and manual
+  modes, the question stays), and `ai` lists `state:"consent"`, `needs`, `permissionMode`.
 - Runs live in SystemUI's memory; the screen turning off, the lock screen going away or the card
   leaving drops them. Texts the framework lacks are kept in English and Chinese (`TakuAiStrings`).
 - Not yet: the island's "Drafting replies" capsule and the screen-edge glow of 979:783.

@@ -1097,16 +1097,27 @@ cmd statusbar lockscreen notifications
 #  brings the next one forward. `notifications` lists every card, also those past a group's 10.
 cmd statusbar lockscreen ai                     # {ok, menu:[{key, index, label, package}], menuOpen, runs:[...]}
 # menu = the AI shortcuts the Taku button offers: AI actions apps put on their notification buttons
-#  (docs/notification-agent-actions.md), exact titles, newest card first, one per card, at most 4, only
-#  from apps holding `taku.agent.invoke`. No Taku-made shortcut, no ranking. Empty menu: the button opens Taku.
-# runs:[{key, index, label, result:"reply"|"show"|"task", state:"working"|"ready"|"failed", text, error}]
+#  (docs/notification-agent-actions.md), exact titles, newest card first, one per card, at most 4, from
+#  apps holding `taku.agent.invoke` or not decided by the user yet (the card asks first). Left out: apps
+#  the user turned off in App permissions, or declined on a card since the screen came on. No Taku-made
+#  shortcut, no ranking. Empty menu: the button opens Taku.
+# runs:[{key, index, label, result:"reply"|"show"|"task", state:"working"|"ready"|"failed"|"consent",
+#  text, error, reason, needs:["scope","ai"], permissionMode}]
+# state "consent": the card asks "Allow APP to use AI actions with Taku AI?" (Don't allow / Allow).
+#  needs: "scope" = the app's taku.agent.invoke, "ai" = the Taku System Assistant switch in Taku AI.
+#  permissionMode "deny": Allow also switches App permissions to manual approval.
 cmd statusbar lockscreen ai run 'KEY' INDEX      # a chip or the card's AI button: opens the card, runs the app's prompt
 cmd statusbar lockscreen ai tone 'KEY' shorter  # rewrite a ready reply draft: shorter | warmer | cooler
 cmd statusbar lockscreen ai send 'KEY' [TEXT]   # "Send reply": the draft (or TEXT) through the app's reply action
 cmd statusbar lockscreen ai cancel 'KEY'        # Cancel / Close: stops the run, drops its text
-# Errors: NOT_FOUND, NOT_AI_ACTION, NOT_READY, INVALID_TONE, INVALID_TEXT, INVALID_ACTION, CANCELED,
-#  KEYGUARD_NOT_SHOWING, LOCKED; a run that fails carries the assistant's code (NOT_PERMITTED,
-#  AGENT_UNAVAILABLE, BUSY, TIMEOUT...). Runs and drafts are dropped when the screen turns off.
+cmd statusbar lockscreen ai consent 'KEY' allow # Allow on a "consent" run: grants needs as an Agent, then reruns
+cmd statusbar lockscreen ai consent 'KEY' deny  # Don't allow: ends the run, grants nothing
+# An Agent's Allow follows the App Permission Center's Agent rules: in Block or manual mode the scope
+#  is the user's (the run returns to "consent" with error USER_ONLY; ask the user to tap Allow). Poll `ai`.
+# Errors: NOT_FOUND, NOT_AI_ACTION, NOT_READY, NO_CONSENT_PENDING, INVALID_TONE, INVALID_TEXT,
+#  INVALID_ACTION, CANCELED, KEYGUARD_NOT_SHOWING, LOCKED; a run that fails carries the assistant's code
+#  (NOT_PERMITTED, AGENT_UNAVAILABLE + reason paused|no_model|unavailable, BUSY, TIMEOUT, consent
+#  errors...). Runs and drafts are dropped when the screen turns off.
 cmd statusbar lockscreen card 'KEY' expand      # a long press: the app's expanded form (NOT_EXPANDABLE if none)
 cmd statusbar lockscreen card 'KEY' collapse    # a second long press
 cmd statusbar lockscreen group 'GROUP' expand   # a tap on the stack: the group as a column (opens the list)
@@ -1242,6 +1253,9 @@ taku_call "$U" status '{"id":"RUN_ID"}'
 taku_call "$U" rewrite '{"id":"RUN_ID","tone":"shorter","draft":"Sure, see you at 7 in room B!"}'
 # Stop waiting for a run or discard its result (always ok; the run reads canceled):
 taku_call "$U" cancel '{"id":"RUN_ID"}'
+# Grant what CONSENT_REQUIRED named (only what is still missing). "from" defaults to "agent"; only
+# SystemUI relaying the user's tap counts as "user". {ok,granted:["scope","ai"],origin:"agent"}
+taku_call "$U" consent '{"uid":10123,"package":"com.example.chat","grant":["scope","ai"]}'
 ```
 
 Callers: UID 0/1000/2000 and platform-signed components (SystemUI); others get
@@ -1250,10 +1264,24 @@ never auto-granted, open in YOLO; platform-signed apps pass). Enable the model r
 `manageSystemAi` `setApp` `{"app":"org.agentos.assistant","enabled":true}` (see Taku system AI
 settings) and a group bound to `org.agentos.assistant.text`. At most 2 runs at a time.
 
+`run` order: arguments, `PACKAGE_MISMATCH`, `USER_LOCKED`, `AGENT_UNAVAILABLE` with `reason`
+(`paused` = Taku AI paused, `no_model` = nothing bound to App text processing, `unavailable` = System AI
+unreachable or the model unusable; none of these is consent), `NOT_PERMITTED` (no scope and the
+App Permission Center cannot grant this app), then `CONSENT_REQUIRED`
+`{"needs":["scope","ai"],"app":LABEL,"permissionMode":"deny"|"manual"|"auto"|"yolo"}` (`scope` = the
+app's `taku.agent.invoke`, `ai` = the assistant's Taku AI switch), then `BUSY`. On the lock screen the
+card asks the user (Allow / Don't allow) and its Allow calls `consent` as the user. `consent` writes
+`scope` with the App Permission Center's own `setScope` (from `deny` mode first `setMode manual`, as
+the GUI's "Allow manual approval"), and `ai` with `manageSystemAi setApp`. As an Agent it follows the
+center's Agent rules: `scope` in `deny` or `manual` mode is `USER_ONLY` (nothing changes; ask the user
+to tap Allow on the card); in `auto`/`yolo` it works like `$Q setScope`. Consent errors:
+`USER_ONLY`, `NOT_PERMITTED`, `PACKAGE_MISMATCH`, `MANUAL_MODE_LOCKED`, `APP_NOT_FOUND`,
+`PERMISSION_DENIED`, `CONSENT_FAILED`.
+
 Errors (`{"ok":false,"error":CODE}`): `INVALID_ARGUMENT`, `UNKNOWN_METHOD`, `PROMPT_REQUIRED`,
 `PROMPT_TOO_LONG`, `DATA_TOO_LARGE`, `INVALID_RESULT`, `PACKAGE_MISMATCH` (uid does not own package),
-`NOT_PERMITTED` (no `taku.agent.invoke`), `USER_LOCKED`, `AGENT_UNAVAILABLE` (Taku AI paused, the
-assistant's switch off, or no usable model for App text processing), `BUSY` (2 runs in flight),
+`CONSENT_REQUIRED` (above), `NOT_PERMITTED` (no `taku.agent.invoke`, not grantable), `USER_LOCKED`,
+`AGENT_UNAVAILABLE` (with `reason`, above), `BUSY` (2 runs in flight),
 `NOT_FOUND` (unknown or expired id), rewrite `INVALID_TONE`, `DRAFT_REQUIRED`, `DRAFT_TOO_LONG`,
 `NOT_REPLY`, `NOT_DONE`, and `OPERATION_FAILED`. A run's `error` is `AGENT_FAILED`, `TIMEOUT`,
 `EMPTY_RESULT` or `BUSY` (System AI rate limited).

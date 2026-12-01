@@ -92,6 +92,27 @@ public final class AgentInvokeScopeTest {
         store.setMode("manual", null, "cli", catalog);
         check(allowed(store, chat), "the saved grant applies in manual mode");
 
+        // The lock-screen card's Allow (AgentActionProvider.consent), from a fresh default-deny store:
+        // the steps AgentActionPolicy.scopeSteps names, with the user's origin, as the GUI writes them.
+        File consentFile = new File(dir, "consent.json");
+        AppPermissionPolicy.Store fresh = new AppPermissionPolicy.Store(consentFile,
+                (a, scope) -> new AppPermissionPolicy.AutoVerdict(false, false, "unused"));
+        JSONObject before = fresh.check(chat, SCOPE);
+        check(!before.getBoolean("allowed") && "deny".equals(before.getString("mode")) && "mode:deny".equals(before.getString("by")),
+                "the verdict tells the card the mode (deny: not a user decision, the card may ask)");
+        for (String step : org.agentos.assistant.AgentActionPolicy.scopeSteps(before.getString("mode"), "ui")) {
+            if (step.equals("setMode:manual")) fresh.setMode("manual", null, "ui", catalog);
+            else fresh.setScope("com.example.chat", SCOPE, true, "ui", catalog);
+        }
+        JSONObject after = fresh.check(chat, SCOPE);
+        check(after.getBoolean("allowed") && "manual:grant".equals(after.getString("by")), "Allow grants exactly the scope");
+        JSONObject consented = entry(fresh.snapshot(catalog, ""), "com.example.chat").getJSONObject("effectiveScopes");
+        check(consented.getBoolean(SCOPE) && !consented.getBoolean("memory.read") && !consented.getBoolean("taku.control")
+                && !consented.getBoolean("memory.write") && !consented.getBoolean("taku.root"), "and nothing else; the GUI shows it");
+        fresh.setScope("com.example.chat", SCOPE, false, "ui", catalog);
+        check("manual:deny".equals(fresh.check(chat, SCOPE).getString("by")),
+                "a switch the user turned off reads manual:deny (the lock-screen menu hides that app)");
+
         // Grants saved before the scope existed stay valid and read it as false.
         File legacyFile = new File(dir, "legacy.json");
         JSONObject legacyScopes = new JSONObject().put("memory.read", true).put("memory.write", false)

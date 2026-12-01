@@ -92,8 +92,52 @@ object TakuAiStrings {
         else -> if (zh(context)) "Taku 正在处理…" else "Taku is working…"
     }
 
-    fun failed(context: Context, error: String?) =
-        (if (zh(context)) "未能完成" else "Couldn't finish") + (error?.let { " ($it)" } ?: "")
+    /** A failed run: a sentence for the errors the user can act on, the code otherwise. */
+    fun failed(context: Context, error: String?, reason: String? = null): String {
+        val zh = zh(context)
+        return when {
+            error == "AGENT_UNAVAILABLE" && reason == "paused" ->
+                if (zh) "Taku AI 已暂停。请在 Taku AI 中恢复后再试。" else "Taku AI is paused. Resume it in Taku AI, then try again."
+            error == "AGENT_UNAVAILABLE" && reason == "no_model" ->
+                if (zh) "还没有为「应用文本处理」选择模型。请在 Taku AI 中设置。"
+                else "No model is set for App text processing. Choose one in Taku AI."
+            error == "AGENT_UNAVAILABLE" ->
+                if (zh) "Taku AI 的模型暂时不可用。请检查 Taku AI 中的模型后再试。"
+                else "The Taku AI model isn't available right now. Check it in Taku AI and try again."
+            error == "NOT_PERMITTED" || error == "CONSENT_REQUIRED" ->
+                if (zh) "此应用不能使用 AI 操作。可在 Taku AI → 应用权限中管理。"
+                else "This app can't use AI actions. Manage it in Taku AI → App permissions."
+            else -> (if (zh) "未能完成" else "Couldn't finish") + (error?.let { " ($it)" } ?: "")
+        }
+    }
+
+    /**
+     * The consent question on the card, in the style of the App Permission Center's confirmations
+     * ("Allow Root for {app}?") and the assistant's approval cards (Allow / Don't allow): a title that
+     * names the app and what is allowed, then what is sent and what else Allow changes.
+     */
+    fun consentTitle(context: Context, app: CharSequence, needs: List<String>): String = when {
+        TakuLockscreenAi.NEED_SCOPE in needs ->
+            if (zh(context)) "允许「$app」通过 Taku AI 使用 AI 操作？" else "Allow $app to use AI actions with Taku AI?"
+        else -> if (zh(context)) "为 AI 操作开启 Taku AI？" else "Turn on Taku AI for AI actions?"
+    }
+
+    fun consentBody(context: Context, app: CharSequence, needs: List<String>, permissionMode: String?): String {
+        val zh = zh(context)
+        val lines = mutableListOf(
+            if (zh) "这条通知的内容和「$app」的请求会发送到你的 Taku AI 文本模型。Taku 只生成文字，不会替你发送任何内容。"
+            else "This notification's content and $app's request go to your Taku AI text model. Taku only writes text; nothing is sent for you.",
+        )
+        if (TakuLockscreenAi.NEED_AI in needs) lines += if (zh) "同时会在 Taku AI 中开启「Taku 系统助手」。"
+            else "This also turns on Taku System Assistant in Taku AI."
+        if (TakuLockscreenAi.NEED_SCOPE in needs && permissionMode == "deny") lines += if (zh)
+            "应用权限将从「禁止第三方应用」切换为「手动授权」。" else "App permissions will switch from Block third-party apps to Ask & manage manually."
+        return lines.joinToString("\n")
+    }
+
+    fun allow(context: Context) = if (zh(context)) "允许" else "Allow"
+
+    fun dontAllow(context: Context) = if (zh(context)) "不允许" else "Don't allow"
 
     fun sendReply(context: Context) = if (zh(context)) "发送回复" else "Send reply"
 

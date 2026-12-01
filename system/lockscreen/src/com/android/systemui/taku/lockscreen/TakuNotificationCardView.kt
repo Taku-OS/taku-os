@@ -52,6 +52,8 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
         fun onAiTone(key: String, tone: String, draft: String) {}
         fun onAiSend(key: String, text: String) {}
         fun onAiCancel(key: String) {}
+        /** The run's consent question: "Allow" ([allow] true) or "Don't allow". */
+        fun onAiConsent(key: String, allow: Boolean) {}
         /** The draft field gained or lost focus: the lock screen needs the keyboard while it has it. */
         fun onDraftFocus(focused: Boolean) {}
     }
@@ -317,7 +319,8 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
     /**
      * The AI run inside the expanded card (Figma 979:783, 979:1033): while working, a glowing box;
      * a reply draft as an editable field with Shorter / Warmer / Cooler and Cancel / Send reply; a
-     * result as text with Close. Nothing is sent without "Send reply".
+     * result as text with Close; a missing consent as a question with Don't allow / Allow
+     * ([consentSection]). Nothing is sent without "Send reply".
      */
     private fun aiSection(card: TakuNotificationCard, run: TakuAiRun): View {
         val section = LinearLayout(context).apply {
@@ -325,6 +328,7 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
             clipChildren = false
             clipToPadding = false
         }
+        if (run.state == TakuAiRun.State.CONSENT) return consentSection(section, card, run)
         val glow = TakuAiGlowDrawable(density, working = run.state == TakuAiRun.State.WORKING)
         val box: TextView = when {
             run.state == TakuAiRun.State.READY && run.mode == TakuAgentAction.RESULT_REPLY ->
@@ -348,7 +352,7 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
             text = when (run.state) {
                 TakuAiRun.State.WORKING -> run.text ?: TakuAiStrings.working(context, run.mode)
                 TakuAiRun.State.READY -> run.text
-                TakuAiRun.State.FAILED -> TakuAiStrings.failed(context, run.error)
+                TakuAiRun.State.FAILED, TakuAiRun.State.CONSENT -> TakuAiStrings.failed(context, run.error, run.reason)
             }
             typeface = TakuLockscreenFonts.hankenGrotesk
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -394,6 +398,37 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
                 callbacks?.onAiSend(card.key, draftField?.text?.toString() ?: run.text.orEmpty())
             }, LinearLayout.LayoutParams(0, dp(40f).toInt(), 1f).apply { marginStart = dp(8f).toInt() })
         }
+        section.addView(buttons, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(16f).toInt() })
+        return section
+    }
+
+    /**
+     * A run waiting for the user's consent, where its result would appear: the still AI box with the
+     * question (the app named, what is allowed) and what is sent, then "Don't allow" (secondary) and
+     * "Allow" (primary) in the card's button style. Allow goes straight to the working glow.
+     */
+    private fun consentSection(section: LinearLayout, card: TakuNotificationCard, run: TakuAiRun): View {
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = TakuAiGlowDrawable(density, working = false)
+            val pad = dp(8f).toInt()
+            setPadding(pad, pad, pad, pad)
+            minimumHeight = dp(56f).toInt()
+        }
+        box.addView(text(TakuAiStrings.consentTitle(context, card.appLabel, run.needs),
+            TakuLockscreenFonts.hankenGroteskMedium, 14f, 1.42f, INK_900, maxLines = 3))
+        box.addView(text(TakuAiStrings.consentBody(context, card.appLabel, run.needs, run.permissionMode),
+            TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_700, maxLines = 8),
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4f).toInt() })
+        section.addView(box, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        buttons.addView(plainButton(TakuAiStrings.dontAllow(context), primary = false) {
+            callbacks?.onAiConsent(card.key, false)
+        }, LinearLayout.LayoutParams(0, dp(40f).toInt(), 1f))
+        buttons.addView(plainButton(TakuAiStrings.allow(context), primary = true) {
+            callbacks?.onAiConsent(card.key, true)
+        }, LinearLayout.LayoutParams(0, dp(40f).toInt(), 1f).apply { marginStart = dp(8f).toInt() })
         section.addView(buttons, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
             .apply { topMargin = dp(16f).toInt() })
         return section

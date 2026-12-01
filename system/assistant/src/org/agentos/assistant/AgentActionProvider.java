@@ -31,10 +31,16 @@ import org.json.JSONObject;
  * assistant ("App text processing" in Taku AI), framed so that the posting app's prompt is a request
  * from that app and the notification is data. No Activity opens, nothing is persisted, and the
  * posting app must hold the App Permission Center scope `taku.agent.invoke` (default deny).
+ *
+ * When only the user's consent is missing (that scope, the assistant's Taku AI switch) `run` answers
+ * `CONSENT_REQUIRED` with `needs`; the lock-screen card asks, and its Allow calls `consent`, which
+ * writes exactly those through the App Permission Center and Taku AI settings paths their GUIs use.
  */
 public final class AgentActionProvider extends ContentProvider {
     public static final String AUTHORITY = "org.agentos.assistant.agent-actions";
     private static final String CONSUMER = "org.agentos.assistant";
+    /** "App text processing" in Taku AI: the route a run uses. */
+    private static final String TEXT_SCENE = "org.agentos.assistant.text";
     private static final AgentActionPolicy.Runs RUNS = new AgentActionPolicy.Runs(SystemClock::elapsedRealtime);
     private static final ExecutorService WORKER = Executors.newFixedThreadPool(AgentActionPolicy.MAX_CONCURRENT, r -> {
         Thread thread = new Thread(r, "agent-action");
@@ -68,11 +74,12 @@ public final class AgentActionProvider extends ContentProvider {
                 case "status": result = status(arg); break;
                 case "rewrite": result = rewrite(context, arg); break;
                 case "cancel": result = cancel(arg); break;
+                case "consent": result = consent(context, caller, arg); break;
                 default: throw new Failure("UNKNOWN_METHOD");
             }
             out.putString("result", result);
         } catch (Failure failure) {
-            out.putString("result", AgentActionPolicy.error(failure.code));
+            out.putString("result", AgentActionPolicy.error(failure));
         } catch (Exception failure) {
             out.putString("result", AgentActionPolicy.error("OPERATION_FAILED"));
         } finally {
@@ -122,22 +129,123 @@ public final class AgentActionProvider extends ContentProvider {
         return new JSONObject().put("ok", true).toString();
     }
 
-    /** The App Permission Center grant, then a usable agent, in that order (also for each rewrite). */
+    /**
+     * Unlocked user, then Taku AI on with a route for App text processing (`AGENT_UNAVAILABLE` with a
+     * reason), then the user's consents (`NOT_PERMITTED` when the scope cannot be granted,
+     * `CONSENT_REQUIRED` with `needs`), then a usable model. Also for each rewrite.
+     */
     private static void admit(Context context, Request request) throws Failure {
-        if (!AppPermissionProvider.isAllowedLocal(context, request.uid, AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE)) {
-            throw new Failure("NOT_PERMITTED");
-        }
         UserManager users = context.getSystemService(UserManager.class);
         if (users == null || !users.isUserUnlocked()) throw new Failure("USER_LOCKED");
+        AgentActionPolicy.admit(readiness(context, request.uid, request.packageName), request.appName);
         try {
             // Same consumer, switch and route as the assistant's other one-shot text features.
-            NativeClient.exchange(new JSONObject().put("op", "systemAi").put("action", "register").put("consumer", CONSUMER));
             JSONObject model = NativeClient.exchange(new JSONObject().put("op", "systemAi").put("action", "resolve")
                     .put("consumer", CONSUMER).put("role", "text"), 15_000);
             if ("decision".equals(model.optString("kind"))) throw new IllegalStateException("decision model");
         } catch (Exception unavailable) {
-            throw new Failure("AGENT_UNAVAILABLE");
+            throw AgentActionPolicy.unavailable(AgentActionPolicy.REASON_UNAVAILABLE);
         }
+    }
+
+    /** Reads what {@link AgentActionPolicy#missing} decides on. Registers the assistant's switch (off). */
+    private static AgentActionPolicy.Readiness readiness(Context context, int uid, String packageName) {
+        JSONObject verdict = AppPermissionProvider.checkLocal(context, uid, AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE);
+        AgentActionPolicy.ScopeState scope = verdict.optBoolean("allowed")
+                ? AgentActionPolicy.ScopeState.ALLOWED
+                : AppPermissionCatalog.isManagedApp(context, uid, packageName)
+                        ? AgentActionPolicy.ScopeState.GRANTABLE : AgentActionPolicy.ScopeState.BLOCKED;
+        Boolean enabled = null;
+        boolean assistant = false;
+        try {
+            JSONObject config = register();
+            enabled = config.optBoolean("enabled", false);
+            JSONObject apps = config.optJSONObject("apps");
+            assistant = apps != null && apps.optBoolean(CONSUMER, false);
+        } catch (Exception unreachable) {
+            // enabled stays null: AGENT_UNAVAILABLE "unavailable".
+        }
+        boolean route;
+        try {
+            route = !SceneRoutes.get(context, TEXT_SCENE).isEmpty();
+        } catch (Exception unreadable) {
+            route = false;
+        }
+        return new AgentActionPolicy.Readiness(scope, verdict.optString("mode", ""), enabled, assistant, route);
+    }
+
+    /** Lists the assistant under Taku AI apps (off until the user turns it on) and returns the System AI state. */
+    private static JSONObject register() throws Exception {
+        return NativeClient.exchange(new JSONObject().put("op", "systemAi").put("action", "register").put("consumer", CONSUMER));
+    }
+
+    /**
+     * Grants what a card's Allow (or an Agent) asks for, only what is still missing: the posting app's
+     * `taku.agent.invoke` through the App Permission Center store with the GUI's request
+     * ({@link AppPermissionUiBridge}), and the assistant's Taku AI switch through `manageSystemAi
+     * setApp` ({@link SystemAiUiBridge}). The scope goes first; if it fails nothing else changes.
+     */
+    private static String consent(Context context, int caller, String arg) throws Exception {
+        AgentActionPolicy.Consent consent = AgentActionPolicy.parseConsent(arg);
+        PackageManager packages = context.getPackageManager();
+        if (!postedBy(packages, consent.uid, consent.packageName)) throw new Failure("PACKAGE_MISMATCH");
+        String origin = AgentActionPolicy.consentOrigin(caller, isSystemUi(context, caller), consent.fromUser);
+        org.json.JSONArray granted = new org.json.JSONArray();
+        if (consent.grants.contains(AgentActionPolicy.NEED_SCOPE)) {
+            JSONObject verdict = AppPermissionProvider.checkLocal(context, consent.uid, AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE);
+            if (!verdict.optBoolean("allowed")) {
+                if (!AppPermissionCatalog.isManagedApp(context, consent.uid, consent.packageName)) {
+                    throw new Failure("NOT_PERMITTED");
+                }
+                for (String step : AgentActionPolicy.scopeSteps(verdict.optString("mode", ""), origin)) {
+                    try {
+                        if (step.equals("setMode:manual")) {
+                            AppPermissionUiBridge.execute(context, "setAppPermissionMode",
+                                    new JSONObject().put("mode", "manual"), origin);
+                        } else {
+                            AppPermissionUiBridge.execute(context, "setAppPermissionScope", new JSONObject()
+                                    .put("packageName", consent.packageName)
+                                    .put("scope", AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE)
+                                    .put("allowed", true), origin);
+                        }
+                    } catch (Exception refused) {
+                        throw new Failure(code(refused));
+                    }
+                }
+                if (!AppPermissionProvider.isAllowedLocal(context, consent.uid, AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE)) {
+                    throw new Failure("CONSENT_FAILED");
+                }
+                granted.put(AgentActionPolicy.NEED_SCOPE);
+            }
+        }
+        if (consent.grants.contains(AgentActionPolicy.NEED_AI)) {
+            try {
+                JSONObject apps = register().optJSONObject("apps");
+                if (apps == null || !apps.optBoolean(CONSUMER, false)) {
+                    SystemAiUiBridge.execute(context, "manageSystemAi", new JSONObject()
+                            .put("operation", "setApp").put("app", CONSUMER).put("enabled", true));
+                    granted.put(AgentActionPolicy.NEED_AI);
+                }
+            } catch (Exception refused) {
+                throw new Failure(code(refused));
+            }
+        }
+        return new JSONObject().put("ok", true).put("granted", granted).put("origin",
+                AgentActionPolicy.ORIGIN_USER.equals(origin) ? "user" : "agent").toString();
+    }
+
+    /** A broker refusal such as `MANUAL_MODE_LOCKED` or `APP_NOT_FOUND`; anything else `CONSENT_FAILED`. */
+    private static String code(Exception refused) {
+        String message = refused.getMessage();
+        return message != null && message.matches("[A-Z][A-Z0-9_]{2,60}") ? message : "CONSENT_FAILED";
+    }
+
+    /** SystemUI itself: platform-signed and exactly `com.android.systemui`. */
+    private static boolean isSystemUi(Context context, int uid) {
+        String[] names = context.getPackageManager().getPackagesForUid(uid);
+        if (names == null) return false;
+        for (String name : names) if ("com.android.systemui".equals(name)) return platformSigned(context, uid);
+        return false;
     }
 
     private static String start(String result, Request request, String instructions, String prompt) throws Exception {

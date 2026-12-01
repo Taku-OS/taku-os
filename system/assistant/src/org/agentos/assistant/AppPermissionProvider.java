@@ -30,20 +30,32 @@ public final class AppPermissionProvider extends ContentProvider {
 
     /** In-process check helper used by Assistant providers (`AgentOpenAccessProvider`, `SystemAiProvider`, `AgentActionProvider`). */
     static boolean isAllowedLocal(Context context, int targetUid, String scope) {
+        return checkLocal(context, targetUid, scope).optBoolean("allowed", false);
+    }
+
+    /**
+     * The full verdict `{allowed, by, mode?}` of {@link #isAllowedLocal}; `by` is `trusted`,
+     * `ambiguous_or_missing_uid` or `error:fail_closed` when the broker was not asked or failed.
+     */
+    static JSONObject checkLocal(Context context, int targetUid, String scope) {
         try {
             if (AppPermissionCatalog.isTrustedSubject(context, targetUid, scope)) {
-                return true;
+                return new JSONObject().put("allowed", true).put("by", "trusted");
             }
             JSONObject app = AppPermissionCatalog.inspectSingleUid(context, targetUid);
-            if (app == null) return false;
+            if (app == null) return new JSONObject().put("allowed", false).put("by", "ambiguous_or_missing_uid");
             JSONObject verdict = NativeClient.exchange(new JSONObject()
                     .put("op", "appPermissions")
                     .put("action", "check")
                     .put("scope", scope)
                     .put("app", app));
-            return verdict.optBoolean("allowed", false);
+            return verdict.put("allowed", verdict.optBoolean("allowed", false));
         } catch (Exception failClosed) {
-            return false;
+            try {
+                return new JSONObject().put("allowed", false).put("by", "error:fail_closed");
+            } catch (Exception impossible) {
+                throw new IllegalStateException(impossible);
+            }
         }
     }
 
