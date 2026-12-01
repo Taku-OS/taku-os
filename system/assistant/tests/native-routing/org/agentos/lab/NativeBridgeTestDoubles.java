@@ -190,6 +190,12 @@ final class ByokProviders {
     JSONObject control(JSONObject input) {throw new AssertionError("BYOK is outside this routing test");}
 }
 
+final class TakuProxyRelay {
+    static JSONObject control(JSONObject input) {
+        throw new AssertionError("Taku Account is outside this routing test");
+    }
+}
+
 final class TurnProcesses {
     static final String OWNER_ENV="TAKU_TEST_OWNER";
     TurnProcesses(String instance) {}
