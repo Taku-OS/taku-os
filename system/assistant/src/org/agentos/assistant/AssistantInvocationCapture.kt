@@ -14,6 +14,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import org.agentos.lab.SensitiveAppPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -91,8 +92,15 @@ internal object AssistantInvocationCapture {
                     if (current == null || current.received || input.getString("token") != current.token ||
                         SystemClock.elapsedRealtime() - current.capturedAt > 10_000) throw IOException("CAPTURE_EXPIRED")
                     invocation = current.copy(received = true)
-                    val image = if (screenshotsAllowed(context)) descriptor?.let { AssistantCaptureBackend.decode(it, false) } else null
-                    invocation = current.copy(received = true, foreground = input.getString("foreground"), image = image)
+                    val foreground = input.getString("foreground")
+                    val sensitive = SensitiveAppPolicy.isSensitiveForeground(foreground)
+                    val image = if (!sensitive && screenshotsAllowed(context)) descriptor?.let { AssistantCaptureBackend.decode(it, false) } else null
+                    invocation = current.copy(
+                        received = true,
+                        foreground = foreground,
+                        image = image,
+                        grant = if (sensitive) InvocationGrant.NONE else current.grant,
+                    )
                     JSONObject().put("available", image != null)
                 }
                 else -> throw IOException("INVALID_ARGUMENT")

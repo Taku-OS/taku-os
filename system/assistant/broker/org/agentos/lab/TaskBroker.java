@@ -1,6 +1,8 @@
 package org.agentos.lab;
 
 import android.os.Process;
+import android.system.ErrnoException;
+import android.system.Os;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -42,9 +44,39 @@ public final class TaskBroker {
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(t.getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
+        } catch (Exception e) {
+            tmp.delete();
+            throw e;
         }
-        if (!tmp.renameTo(f)) throw new IOException("atomic write failed");
-        f.setReadable(true, false);
+        try {
+            restrictPrivateFile(tmp);
+            if (!tmp.renameTo(f)) throw new IOException("atomic write failed");
+        } catch (Exception e) {
+            tmp.delete();
+            throw e;
+        }
+    }
+
+    private static void restrictPrivateFile(File file) throws IOException {
+        file.setReadable(false, false);
+        file.setWritable(false, false);
+        file.setExecutable(false, false);
+        file.setReadable(true, true);
+        file.setWritable(true, true);
+        try {
+            // While the broker still runs as root, TakuAssistant (UID 1000 system) reads
+            // state/policy records directly; 0640 root:system blocks ordinary apps and shell.
+            if (Os.getuid() == 0) {
+                Os.chown(file.getPath(), -1, Process.SYSTEM_UID);
+                Os.chmod(file.getPath(), 0640);
+            } else {
+                Os.chmod(file.getPath(), 0600);
+            }
+        } catch (ErrnoException error) {
+            throw new IOException("failed to set private file permissions", error);
+        } catch (RuntimeException stub) {
+            if (!"Stub!".equals(stub.getMessage())) throw stub;
+        }
     }
 
     /**

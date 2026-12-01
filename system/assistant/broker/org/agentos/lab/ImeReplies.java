@@ -53,6 +53,7 @@ final class ImeReplies {
    if(canceled.containsKey(id)){if(canceled.get(id)[0]!=owner)throw new SecurityException("Not the current request");return new JSONObject().put("id",id).put("state","canceled");}
    if(action.equals("start")&&j==null){
     String source=p.getString("foreground");if(!source.matches("[A-Za-z][A-Za-z0-9_.]{2,180}")||source.equals("org.agentos.inputmethod"))throw new IOException("This page is not supported");
+    if(SensitiveAppPolicy.isSensitivePackage(source)||!WorkspacePolicy.isAppAllowed(source))throw new IOException("This page stays with you");
     if(jobs.values().stream().filter(x->!x.canceled&&x.result==null&&x.error.isEmpty()).count()>=4)throw new IOException("Still preparing the previous reply");
     j=new Job(p);if(j.height<200||j.height>5000||j.top<0||j.top>512||j.height-j.top<200)throw new IOException("Invalid screenshot region");jobs.put(id,j);Job created=j;j.future=worker.submit(()->generate(created));return view(j);
    }
@@ -112,6 +113,7 @@ final class ImeReplies {
  }
  static void fail(Job j,Exception e){if(j.canceled)return;j.errorCode=e instanceof ImeReplyError?((ImeReplyError)e).code:e instanceof SocketTimeoutException?"timeout":"unavailable";j.error=(e instanceof IOException||e instanceof SecurityException||e instanceof IllegalArgumentException)?e.getMessage():"Could not connect this time. Tap on the right to retry";}
  static String foreground(String pkg)throws Exception{
+  if(SensitiveAppPolicy.isSensitivePackage(pkg)||!WorkspacePolicy.isAppAllowed(pkg))throw new IOException("This page stays with you");
   String windows=new String(command(6000000,"/system/bin/dumpsys","window"),StandardCharsets.UTF_8);
   Matcher focus=Pattern.compile("mCurrentFocus=Window\\{([^\\n]*\\s"+Pattern.quote(pkg)+"/[^\\n}]*)\\}").matcher(windows);
   if(!focus.find())throw new IOException("The page changed. Open the keyboard again to continue");String window=focus.group(1);
