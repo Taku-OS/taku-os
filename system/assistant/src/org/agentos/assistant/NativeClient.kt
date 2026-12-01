@@ -13,6 +13,7 @@ import java.util.concurrent.Executors
 /** Interactive answers and authorization URLs never enter task files. */
 internal object NativeClient {
     private const val SOCKET_NAME = "taku-agent-native"
+    class Failure(val code: String, message: String) : IOException(message)
 
     @JvmField val io: ExecutorService = Executors.newCachedThreadPool()
     @JvmField val main = Handler(Looper.getMainLooper())
@@ -24,10 +25,14 @@ internal object NativeClient {
 
     @JvmStatic
     @Throws(Exception::class)
-    fun exchange(request: JSONObject): JSONObject = LocalSocket().use { socket ->
+    fun exchange(request: JSONObject): JSONObject = exchange(request, 45_000)
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun exchange(request: JSONObject, timeoutMs: Int): JSONObject = LocalSocket().use { socket ->
         socket.connect(LocalSocketAddress(SOCKET_NAME))
         if (socket.peerCredentials.uid != 0) throw IOException("Invalid native service identity")
-        socket.soTimeout = 45_000
+        socket.soTimeout = timeoutMs
         socket.send(request)
 
         val input = socket.inputStream
@@ -42,7 +47,10 @@ internal object NativeClient {
         val answer = JSONObject(output.toString("UTF-8"))
         if (!answer.optBoolean("ok")) {
             if (answer.optString("code") == "STEER_NOT_SUBMITTED") throw AgentGatewaySubmissions.SteerNotSubmitted()
-            throw IOException(answer.optString("message", "Native service returned no result"))
+            val message = answer.optString("message", "Native service returned no result")
+            val code = answer.optString("code")
+            if (code.isNotEmpty()) throw Failure(code, message)
+            throw IOException(message)
         }
         answer.getJSONObject("result")
     }

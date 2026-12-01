@@ -51,7 +51,12 @@ git config --global http.lowSpeedTime 60
 integrate_home_policy() {
     # Narrow derived snapshots can retain an older product without this policy.
     # If the product opts in, missing patch inputs must fail instead of silently skipping.
-    if grep -Fq 'PRODUCT_SYSTEM_EXT_PROPERTIES += ro.taku.home.package=org.agentos.agent' /taku/image/taku.mk; then
+    local product=/taku/image/taku.mk
+    if grep -Fxq 'include vendor/taku/image/taku-core.mk' "$product"; then
+        product=/taku/image/taku-core.mk
+        test -f "$product"
+    fi
+    if grep -Fq 'PRODUCT_SYSTEM_EXT_PROPERTIES += ro.taku.home.package=org.agentos.agent' "$product"; then
         python3 /taku/image/apply-home-policy.py --source-root /src --results-dir /results "$@"
     fi
 }
@@ -96,6 +101,7 @@ PY
     if [ -f /taku/image/apply-display-audio-patch.py ]; then
         python3 /taku/image/apply-display-audio-patch.py --source-root /src --results-dir /results
     fi
+    python3 /taku/image/apply-display-power-patch.py --source-root /src --results-dir /results
     integrate_home_policy
     # Complete snapshots contain the pinned island implementation; historical narrow snapshots do not.
     if [ -f /taku/image/island/manifest.json ]; then
@@ -121,6 +127,7 @@ elif [[ "${1:-}" = "--resume" || "${1:-}" = "--verify-only" ]]; then
     if [ -f /taku/image/apply-display-audio-patch.py ]; then
         python3 /taku/image/apply-display-audio-patch.py --source-root /src --results-dir /results --verify-only
     fi
+    python3 /taku/image/apply-display-power-patch.py --source-root /src --results-dir /results --verify-only
     python3 /taku/image/apply-launcher-patches.py --source-root /src --results-dir /results --verify-only
     if [ -f /taku/image/island/manifest.json ]; then
         python3 /taku/image/apply-island-patches.py --source-root /src --results-dir /results --verify-only
