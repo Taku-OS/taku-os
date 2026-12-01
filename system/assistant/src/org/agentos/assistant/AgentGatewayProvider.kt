@@ -127,7 +127,7 @@ class AgentGatewayProvider : ContentProvider() {
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
             method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant") ||
-            method in TakuAccountUi.ACTIONS) {
+            method in TakuAccountUi.ACTIONS || method in TakuConnectGateway.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
         if ("nativeMatter" == method || "nativeAudio" == method) {
@@ -157,6 +157,7 @@ class AgentGatewayProvider : ContentProvider() {
                 method.startsWith("accounts/") -> AssistantAccounts.command(context!!, method, request, extras, challenge = true)
                 method == "manageAssistant" -> AssistantManagement.execute(context!!, request, extras)
                 method in TakuAccountUi.ACTIONS -> TakuAccountUi.execute(context!!, method, request, extras)
+                method in TakuConnectGateway.ACTIONS -> TakuConnectGateway.execute(method, request, extras)
                 method.startsWith("requests/") -> AssistantRequests.execute(method, request, extras, trusted = true)
                 else -> execute(method, request, callerUid)
             }

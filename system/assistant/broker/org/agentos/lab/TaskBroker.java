@@ -15,6 +15,9 @@ public final class TaskBroker {
     static java.nio.channels.FileLock guardLock;
     static final File ROOT = new File("/data/user/0/org.agentos.assistant/files/runtime"),
             TASKS = new File(ROOT, "tasks");
+    static final TakuConnect CONNECT = new TakuConnect(new File(ROOT, "connect-nodes.json"),
+            new File(ROOT, "connect.json"), new File(ROOT, "connect-secrets"), TakuConnect.DEFAULT_CLIENT);
+
 
     static void retirePanelCapabilities() {
         File markers = new File(ROOT, "panel-tools");

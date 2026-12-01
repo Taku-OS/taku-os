@@ -12,7 +12,7 @@ public final class AgentOpenAccessPolicy {
             "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup",
             "interrupt", "cancelQueued", "readTaskDetail");
     private static final Set<String> CONTROL_READS = Set.of(
-            "requests/list", "requests/read", "accounts/read", "accounts/keys", "accounts/agyRead",
+            "connect/list", "connect/probe", "requests/list", "requests/read", "accounts/read", "accounts/keys", "accounts/agyRead",
             "taku_account/status", "taku_account_status",
             "composer/read", "composer/receipt", "composer/options/read",
             "skills/read", "skills/community/catalog", "skills/community/detail",
@@ -22,7 +22,7 @@ public final class AgentOpenAccessPolicy {
 
     public static String requiredScope(String method) {
         // Draft/option writes can alter a later GUI submission; protect those as well as submit.
-        boolean sensitiveFamily = method.startsWith("requests/") || method.startsWith("accounts/")
+        boolean sensitiveFamily = method.startsWith("connect/") || method.startsWith("requests/") || method.startsWith("accounts/")
                 || method.startsWith("composer/") || method.startsWith("skills/")
                 || method.startsWith("capture/") || method.startsWith("jev/")
                 || method.startsWith("account/login/")

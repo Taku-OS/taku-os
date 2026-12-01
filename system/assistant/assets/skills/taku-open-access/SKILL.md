@@ -1136,3 +1136,32 @@ taku_call "$D" jev/status '{}'
 taku_call "$D" jev/enable '{}'
 taku_call "$D" jev/connect '{"key":"apikey_..."}'
 ```
+
+
+## Taku Connect
+
+Open Taku Connect from System AI settings, the Quick Settings tile, or
+`taku-agent://connect`. Agents use the same device registry through open access.
+
+```sh
+taku_call "$D" connect/list
+taku_call "$D" connect/probe '{"id":"taku_example"}'
+taku_call "$D" connect/routes '{"id":"taku_example","routes":[{"kind":"lan","url":"10.0.0.10:7878"},{"kind":"relay","url":"https://relay.example.com"}]}'
+taku_call "$D" connect/appearance '{"id":"taku_example","shortName":"Example","deviceType":"desktop"}'
+taku_call "$D" connect/setEnabled '{"id":"taku_example","enabled":false}'
+taku_call "$D" connect/remove '{"id":"taku_example"}'
+```
+
+`list` and `probe` require `taku.control`. Mutations and `connect/test` require
+`taku.root`. Test accepts `url` or `urls` and a token or a token file under
+`/data/local/agentos/`. Add accepts a `name`, a `url` or ordered `routes`, and
+the same credential inputs. Prefer the GUI credential field for interactive
+setup. Connect returns `hasToken` and never returns the credential.
+
+A remote taku-runtime must expose `GET /healthz` and authenticated
+`GET /v1/capabilities`. A successful probe verifies those endpoints. To enable
+device tools in the Agent, the host runtime must load enabled entries from the
+broker's `connect-nodes.json` `mcpServers` registry and run the taku-runtime
+client with `mcp-stdio --url` (or `--urls`) and `--token-file`. This branch
+provides the registry and prepares a chat draft. Upstream Agent tool loading
+still requires that integration. Demo cards are local previews.

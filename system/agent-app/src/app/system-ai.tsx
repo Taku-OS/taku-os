@@ -839,6 +839,7 @@ export default function SystemAiScreen() {
               <Row palette={palette} title="Input method settings" sub="Reply suggestions and apps allowed for screenshots" onPress={() => void openFeature("ime")} />
               <Row palette={palette} title="Memory settings" sub="Recording sources, analysis, and retention" onPress={() => void openFeature("memory")} />
               <Row palette={palette} title="Taku Audio" sub={data.audioAvailable ? "Voice, models, translation, and local reading" : "Install or enable Taku Audio first"} onPress={() => void openFeature("audio")} />
+              <Row palette={palette} title="Taku Connect" sub="Manage taku-runtime devices" onPress={() => router.push("/connect")} />
               <Row palette={palette} title="Background workspaces" sub="Preview, take over, pause, and release task screens" onPress={() => router.push("/workspaces")} />
               <View style={styles.switchRow}>
                 <View style={{ flex: 1, gap: 4 }}>

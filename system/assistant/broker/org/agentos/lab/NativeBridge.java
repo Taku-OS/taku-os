@@ -161,6 +161,7 @@ final class NativeBridge {
    case "workspaceTextFiles":answer=WorkspaceTextFiles.control(input);break;
    case "memory":answer=MemoryBridge.control(input);break;
    case "imeReplies":answer=ImeReplies.control(input,uid);break;
+   case "connect":answer=TaskBroker.CONNECT.control(input);break;
    case "systemAi":answer=SystemAi.control(input);break;
    case "byok":answer=byok.control(input);break;
    case "takuAccount":answer=TakuProxyRelay.control(input);break;
