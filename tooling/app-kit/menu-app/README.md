@@ -1,13 +1,18 @@
 # Fixed-template Menu App
 
-This build runs on the prepared Android 16 development environment used by
-the [native app kit](../README.md#java-native-apk-path). Stage this directory
-at `/data/local/agentos/light-app-lab/menu-app` and the matching `build-native.sh`
-at `/data/local/agentos/light-app-lab/build-native.sh`. Run from an Android shell
-that can read the input and install packages for the active user.
+The development ROM installs the manifest, Java sources, web template and build
+scripts under `/system_ext/etc/taku/app-kit`. Run the menu builder from an
+Android shell with permission to read the input and install for the active user.
+
+Prepare the [native toolchain](../README.md#java-native-apk-path) separately
+under `/data/local/agentos/light-app-lab`. Its `toolchain/` directory supplies
+`ecj.jar`, `d8.dex`, `android.jar`, `android.classes.jar`, `apksigner.dex`,
+`debug.pk8` and `debug.x509.pem`. Its `native/` directory supplies executable
+`aapt`, `aapt2` and `zipalign` with their shared libraries in `native/lib/`.
+Builds write temporary projects under `light-app-lab/generated/`.
 
 ```sh
-sh /data/local/agentos/light-app-lab/menu-app/build.sh /path/to/menu.json
+sh /system_ext/etc/taku/app-kit/menu-app/build.sh /path/to/menu.json
 ```
 
 On success, stdout contains one line of the form

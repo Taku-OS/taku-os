@@ -58,10 +58,12 @@ Preserve the user's request. While processing the request use the existing
    check leaves the dish and any existing verified recommendations intact. The builder uses
    the system HTTP proxy or an HTTP proxy URL supplied in `HTTPS_PROXY` or `HTTP_PROXY`
    (lowercase variants also work).
-4. Build with the existing device toolchain and fixed menu renderer:
+4. Use the menu builder shipped in the development image. It requires the separately
+   prepared Android compiler and signing files in `/data/local/agentos/light-app-lab/toolchain`
+   and native tools and libraries in the adjacent `native/` directory.
 
    ```sh
-   sh /data/local/agentos/light-app-lab/menu-app/build.sh /absolute/path/to/menu.json
+   sh /system_ext/etc/taku/app-kit/menu-app/build.sh /absolute/path/to/menu.json
    ```
 
    This command installs an independent package, verifies it can be opened from Chat,

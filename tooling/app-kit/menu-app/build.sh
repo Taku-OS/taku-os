@@ -2,30 +2,39 @@
 set -eu
 
 if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-  echo 'Usage: sh /data/local/agentos/light-app-lab/menu-app/build.sh PATH_TO_MENU_JSON' >&2
+  echo "Usage: sh $0 PATH_TO_MENU_JSON" >&2
   exit 2
 fi
 
 LAB=/data/local/agentos/light-app-lab
-KIT="$LAB/menu-app"
+KIT=$(CDPATH= cd "$(dirname "$0")" && pwd)
+BUILDER="$KIT/../build-native.sh"
 TOOLS="$LAB/toolchain"
 case "$1" in
   /*) INPUT="$1" ;;
   *) INPUT="$PWD/$1" ;;
 esac
-export PATH="$LAB/native:/apex/com.android.art/bin:/system/bin:/system_ext/bin"
+export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"
 
 for prerequisite in "$KIT/AndroidManifest.xml" "$KIT/template/index.html" \
   "$KIT/src/MenuData.java" "$KIT/src/MenuDishArtwork.java" \
   "$KIT/src/MainActivity.java" "$KIT/src/RecommendationLinks.java" \
-  "$LAB/build-native.sh" "$TOOLS/ecj.jar" "$TOOLS/d8.dex" "$TOOLS/android.jar" \
+  "$KIT/template/menu.css" "$KIT/template/menu.js" \
+  "$KIT/template/fonts/SpaceGrotesk.woff2" "$KIT/template/fonts/HankenGrotesk.woff2" \
+  "$BUILDER"; do
+  [ -r "$prerequisite" ] || { echo "Missing ROM Menu App file: $prerequisite" >&2; exit 1; }
+done
+for prerequisite in "$TOOLS/ecj.jar" "$TOOLS/d8.dex" "$TOOLS/android.jar" \
   "$TOOLS/android.classes.jar" "$TOOLS/apksigner.dex" "$TOOLS/debug.pk8" "$TOOLS/debug.x509.pem"; do
   if [ ! -r "$prerequisite" ]; then
-    echo "Missing Menu App build prerequisite: $prerequisite" >&2
+    echo "Missing separately provisioned Android toolchain file: $prerequisite" >&2
     exit 1
   fi
 done
-for command in dalvikvm app_process aapt aapt2 zipalign; do
+for native in aapt aapt2 zipalign; do
+  [ -x "$LAB/native/$native" ] || { echo "Missing executable Android build tool: $LAB/native/$native" >&2; exit 1; }
+done
+for command in dalvikvm app_process; do
   command -v "$command" >/dev/null || { echo "Missing Android build tool: $command" >&2; exit 1; }
 done
 
@@ -79,10 +88,10 @@ for source in MainActivity RecommendationLinks; do
   sed "s/^package org\.agentos\.generated\.menu;/package $PACKAGE;/" \
     "$KIT/src/$source.java" > "$PROJECT/src/$source.java"
 done
-sh "$LAB/build-native.sh" --install-only "$PROJECT" >&2
+sh "$BUILDER" --install-only "$PROJECT" >&2
 CLEANUP_INSTALL=true
 
-APK_PACKAGE=$(LD_LIBRARY_PATH="$LAB/native/lib" aapt dump badging "$PROJECT/build/app.apk" | \
+APK_PACKAGE=$(LD_LIBRARY_PATH="$LAB/native/lib" "$LAB/native/aapt" dump badging "$PROJECT/build/app.apk" | \
   sed -n "s/^package: name='\([^']*\)'.*/\1/p")
 if [ "$APK_PACKAGE" != "$PACKAGE" ]; then
   echo 'The generated APK package does not match' >&2

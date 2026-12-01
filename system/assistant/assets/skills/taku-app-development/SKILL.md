@@ -19,8 +19,9 @@ If the current UI session is unavailable, continue the actual work without inven
 When the user asks to build an ordering app from a menu, follow
 [the Menu Scan workflow](references/menu-scan.md). A request such as "Build an app for me"
 also qualifies when the current turn supplies a readable menu as its source and the user gives
-no other purpose. Use the same installed template for both Menu Scan and manually attached
-menu photos. Use the photo and any available OCR rows for content and estimate serving nutrition.
+no other purpose. Use the ROM menu template for both Menu Scan and manually attached menu photos.
+The on-device compiler and signing tools must be provisioned separately. Use the photo and any
+available OCR rows for content and estimate serving nutrition.
 If a branch is identified, run the source lookup in that workflow before building the app.
 
 For requests outside the Menu Scan workflow, choose based on the task:
