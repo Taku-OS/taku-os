@@ -1003,7 +1003,11 @@ class AssistantSession private constructor(private val context: Context, private
           val submission = HomeComposer.MenuSubmission(text, menu.photo, SystemInvocation.latest)
           try { send(text, keepVoiceEntry = true, menu = submission) }
           catch (e: AssistantException) {
-            flow.update { it.copy(error = e.code) }
+            // Refused before anything was staged: keep what was said for Edit, as a failed menu
+            // delivery does, and a menu refused only for being busy for Retry once the turn ends.
+            if (e.code == "BUSY" && editor.menuSubmission == null) editor.menuSubmission = submission
+            flow.update { it.copy(error = e.code,
+              failedText = MenuVoiceHandoff.spokenText(text).trim().takeIf(String::isNotEmpty) ?: it.failedText) }
           }
         }
       }
@@ -1190,8 +1194,10 @@ class AssistantSession private constructor(private val context: Context, private
   private fun deliveryError(current: Editor, code: String, text: String?) {
     if (editor === current && !flow.value.abandoned) {
       if (current.menuSubmission?.canRetryAfter(code) == false) {
+        // The photo is gone, so the menu cannot be sent again, but what was said stays for Edit.
         current.menuSubmission = null
-        flow.update { it.copy(sending = false, pending = null, error = code, failedText = null) }
+        flow.update { it.copy(sending = false, pending = null, error = code,
+          failedText = text?.let(MenuVoiceHandoff::spokenText) ?: it.failedText) }
         return
       }
       flow.update { it.copy(sending = false, pending = null, error = code,
