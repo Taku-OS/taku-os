@@ -1109,12 +1109,13 @@ cmd statusbar lockscreen notifications
 cmd statusbar lockscreen ai                     # {ok, menu:[{key, index, label, package}], menuOpen, runs:[...]}
 # menu = the AI shortcuts the Taku button offers: AI actions apps put on their notification buttons
 #  (docs/notification-agent-actions.md), exact titles, newest card first, one per card, at most 4, from
-#  apps holding `taku.agent.invoke` or not decided by the user yet (the card asks first). Left out: apps
+#  apps holding `taku.agent.invoke` or not decided by the user yet (the lock screen asks first). Left out: apps
 #  the user turned off in App permissions, or declined on a card since the screen came on. No Taku-made
 #  shortcut, no ranking. Empty menu: the button opens Taku.
 # runs:[{key, index, label, result:"reply"|"show"|"task", state:"working"|"ready"|"failed"|"consent",
 #  text, error, reason, needs:["scope","ai"], permissionMode}]
-# state "consent": the card asks "Allow APP to use AI actions with Taku AI?" (Don't allow / Allow).
+# state "consent": a centred alert asks "Allow APP to use AI actions with Taku AI?" (Don't allow / Allow);
+#  the card waits. `ai` shows it as consentDialog:{visible, key}.
 #  needs: "scope" = the app's taku.agent.invoke, "ai" = the Taku System Assistant switch in Taku AI.
 #  permissionMode "deny": Allow also switches App permissions to manual approval.
 cmd statusbar lockscreen ai run 'KEY' INDEX      # a chip or the card's AI button: opens the card, runs the app's prompt
@@ -1281,7 +1282,7 @@ unreachable or the model unusable; none of these is consent), `NOT_PERMITTED` (n
 App Permission Center cannot grant this app), then `CONSENT_REQUIRED`
 `{"needs":["scope","ai"],"app":LABEL,"permissionMode":"deny"|"manual"|"auto"|"yolo"}` (`scope` = the
 app's `taku.agent.invoke`, `ai` = the assistant's Taku AI switch), then `BUSY`. On the lock screen the
-card asks the user (Allow / Don't allow) and its Allow calls `consent` as the user. `consent` writes
+lock screen asks the user in a centred alert (Allow / Don't allow) and its Allow calls `consent` as the user. `consent` writes
 `scope` with the App Permission Center's own `setScope` (from `deny` mode first `setMode manual`, as
 the GUI's "Allow manual approval"), and `ai` with `manageSystemAi setApp`. As an Agent it follows the
 center's Agent rules: `scope` in `deny` or `manual` mode is `USER_ONLY` (nothing changes; ask the user

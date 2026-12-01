@@ -443,8 +443,158 @@
              !lockscreenUserManager.shouldShowLockscreenNotifications() -> HIDE
              // secure lock device mode is enabled always disallow
 --- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuAiConsentDialog.kt
+@@ -0,0 +1,147 @@
++package com.android.systemui.taku.lockscreen
++
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Color
++import android.graphics.drawable.ColorDrawable
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.MotionEvent
++import android.view.animation.PathInterpolator
++import android.widget.FrameLayout
++import android.widget.LinearLayout
++import android.widget.TextView
++
++/**
++ * The consent question of an AI action, as a centred alert over the lock screen, like an iPhone's
++ * permission alert: the title naming the app and what is allowed, what is sent and what else Allow
++ * changes, then "Don't allow" and "Allow" side by side. It is modal: the lock screen behind is dimmed
++ * and takes no touches until the user answers. The card it belongs to waits with a still AI box.
++ *
++ * Colours are the lock screen's own tokens (the cards' Figma variables): surface `surface/900`
++ * (white 92 %), title `content/900`, message `content/700`, secondary button `content/200` with
++ * `main/foreground` text, primary button `main/foreground` with white text; corners `rounded/3xl`.
++ */
++class TakuAiConsentDialog(context: Context) : FrameLayout(context) {
++    private val density = resources.displayMetrics.density
++    private val title = text(TakuLockscreenFonts.hankenGroteskMedium, 18f, 1.55f, INK_900)
++    private val message = text(TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_700)
++    private val deny = button(primary = false)
++    private val allow = button(primary = true)
++    private val panel = LinearLayout(context).apply {
++        orientation = LinearLayout.VERTICAL
++        background = GradientDrawable().apply {
++            setColor(SURFACE)
++            cornerRadius = dp(CORNER_DP)
++        }
++        val pad = dp(24f).toInt()
++        setPadding(pad, pad, pad, dp(20f).toInt())
++        elevation = dp(8f)
++        isClickable = true
++    }
++
++    /** The notification key of the run being asked about, or null when hidden. */
++    var key: String? = null
++        private set
++
++    init {
++        background = ColorDrawable(SCRIM)
++        visibility = GONE
++        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
++        accessibilityPaneTitle = ""
++        panel.addView(title)
++        panel.addView(message, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
++            LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8f).toInt() })
++        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
++        row.addView(deny, LinearLayout.LayoutParams(0, dp(BUTTON_DP).toInt(), 1f))
++        row.addView(allow, LinearLayout.LayoutParams(0, dp(BUTTON_DP).toInt(), 1f).apply { marginStart = dp(8f).toInt() })
++        panel.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
++            LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(20f).toInt() })
++        addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
++            val side = dp(SIDE_DP).toInt()
++            marginStart = side
++            marginEnd = side
++        })
++    }
++
++    /** Asks about run [runKey]; [onAnswer] gets true for Allow. Showing the same run again keeps it as is. */
++    fun show(runKey: String, titleText: CharSequence, messageText: CharSequence, onAnswer: (Boolean) -> Unit) {
++        title.text = titleText
++        message.text = messageText
++        deny.text = TakuAiStrings.dontAllow(context)
++        allow.text = TakuAiStrings.allow(context)
++        deny.setOnClickListener { onAnswer(false) }
++        allow.setOnClickListener { onAnswer(true) }
++        accessibilityPaneTitle = titleText
++        if (key == runKey && visibility == VISIBLE) return
++        key = runKey
++        bringToFront()
++        visibility = VISIBLE
++        // The iPhone alert's entrance: from slightly larger and transparent to rest.
++        alpha = 0f
++        panel.scaleX = ENTER_SCALE
++        panel.scaleY = ENTER_SCALE
++        animate().alpha(1f).setDuration(ENTER_MS).setInterpolator(EASE).start()
++        panel.animate().scaleX(1f).scaleY(1f).setDuration(ENTER_MS).setInterpolator(EASE).start()
++        announceForAccessibility(titleText)
++    }
++
++    fun dismiss() {
++        if (visibility != VISIBLE) return
++        key = null
++        animate().alpha(0f).setDuration(EXIT_MS).setInterpolator(EASE).withEndAction {
++            if (key == null) visibility = GONE
++        }.start()
++    }
++
++    /** Modal: touches outside the panel do nothing, as with an iPhone alert. */
++    override fun onTouchEvent(event: MotionEvent): Boolean = true
++
++    private fun text(face: android.graphics.Typeface, sizeSp: Float, lineHeight: Float, color: Int) =
++        TextView(context).apply {
++            typeface = face
++            setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
++            setLineHeight(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sizeSp * lineHeight,
++                resources.displayMetrics).toInt())
++            letterSpacing = -0.01f
++            includeFontPadding = false
++            setTextColor(color)
++            gravity = Gravity.START
++        }
++
++    private fun button(primary: Boolean) = TextView(context).apply {
++        typeface = TakuLockscreenFonts.hankenGrotesk
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
++        setTextColor(if (primary) Color.WHITE else FOREGROUND)
++        gravity = Gravity.CENTER
++        setSingleLine(true)
++        val shape = GradientDrawable().apply {
++            setColor(if (primary) FOREGROUND else BUTTON_FILL)
++            cornerRadius = dp(BUTTON_DP / 2f)
++        }
++        background = RippleDrawable(ColorStateList.valueOf(if (primary) PRESSED_ON_DARK else PRESSED), shape, null)
++        isClickable = true
++    }
++
++    private fun dp(value: Float) = value * density
++
++    companion object {
++        const val CORNER_DP = 24f
++        const val SIDE_DP = 40f
++        const val BUTTON_DP = 48f
++        const val ENTER_SCALE = 1.08f
++        const val ENTER_MS = 220L
++        const val EXIT_MS = 160L
++        private val EASE = PathInterpolator(0.2f, 0f, 0f, 1f)
++        private val SCRIM = Color.argb(0.32f, 0f, 0f, 0f)
++        private val SURFACE = Color.argb(0.92f, 1f, 1f, 1f)
++        private val INK_900 = Color.argb(0.92f, 0f, 0f, 0f)
++        private val INK_700 = Color.argb(0.64f, 0f, 0f, 0f)
++        private val BUTTON_FILL = Color.argb(0.08f, 0f, 0f, 0f)
++        private val FOREGROUND = Color.rgb(0x1B, 0x1B, 0x1B)
++        private val PRESSED = Color.argb(0.12f, 0f, 0f, 0f)
++        private val PRESSED_ON_DARK = Color.argb(0.16f, 1f, 1f, 1f)
++    }
++}
+--- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuAiGlow.kt
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,155 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.animation.ValueAnimator
@@ -559,7 +709,7 @@
 +    }
 +
 +    /**
-+     * The consent question on the card, in the style of the App Permission Center's confirmations
++     * The consent question (the centred alert, [TakuAiConsentDialog]), in the style of the App Permission Center's confirmations
 +     * ("Allow Root for {app}?") and the assistant's approval cards (Allow / Don't allow): a title that
 +     * names the app and what is allowed, then what is sent and what else Allow changes.
 +     */
@@ -583,6 +733,9 @@
 +    }
 +
 +    fun allow(context: Context) = if (zh(context)) "允许" else "Allow"
++
++    /** On the card while the consent alert asks. */
++    fun waitingConsent(context: Context) = if (zh(context)) "等待你的授权…" else "Waiting for your permission…"
 +
 +    fun dontAllow(context: Context) = if (zh(context)) "不允许" else "Don't allow"
 +
@@ -1013,7 +1166,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuAuthenticatedSections.kt
-@@ -0,0 +1,504 @@
+@@ -0,0 +1,543 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
@@ -1350,6 +1503,7 @@
 +) : KeyguardSection() {
 +    private val viewId = View.generateViewId()
 +    private val menuId = View.generateViewId()
++    private val consentId = View.generateViewId()
 +    private var binding: DisposableHandle? = null
 +    private var root: ConstraintLayout? = null
 +
@@ -1385,6 +1539,31 @@
 +        cards.setBehindMenu(false)
 +    }
 +
++    /**
++     * The consent alert ([TakuAiConsentDialog]) for the first run waiting for the user's Allow or Don't
++     * allow, centred over the lock screen; hidden when none waits. Main thread.
++     */
++    private fun showConsent(runs: Map<String, TakuAiRun>) {
++        val dialog = root?.findViewById<TakuAiConsentDialog>(consentId) ?: return
++        val run = runs.values.firstOrNull { it.state == TakuAiRun.State.CONSENT }
++        val card = run?.let { pending -> notifications.cards.value.firstOrNull { it.key == pending.key } }
++        if (run == null || card == null) return dialog.dismiss()
++        closeMenu()
++        dialog.show(run.key,
++            TakuAiStrings.consentTitle(dialog.context, card.appLabel, run.needs),
++            TakuAiStrings.consentBody(dialog.context, card.appLabel, run.needs, run.permissionMode),
++        ) { allow ->
++            if (!falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) ai.consent(run.key, allow, fromUser = true)
++        }
++    }
++
++    /** For `cmd statusbar lockscreen ai`: the consent alert as shown. Main thread. */
++    fun consentJson(): JSONObject {
++        val dialog = root?.findViewById<TakuAiConsentDialog>(consentId)
++        val key = dialog?.key?.takeIf { dialog.visibility == View.VISIBLE }
++        return JSONObject().put("visible", key != null).put("key", key ?: JSONObject.NULL)
++    }
++
 +    /** For `cmd statusbar lockscreen ai`: the menu's shortcuts now. Blocking (permission checks). */
 +    fun menuJson(): org.json.JSONArray = org.json.JSONArray().apply {
 +        ai.menuItems().forEach { item ->
@@ -1400,6 +1579,8 @@
 +            id = menuId
 +            visibility = View.GONE
 +        })
++        // Over everything, the button included: the consent alert (brought to front when shown).
++        constraintLayout.addView(TakuAiConsentDialog(constraintLayout.context).apply { id = consentId })
 +        constraintLayout.addView(TakuAssistantButton(constraintLayout.context).apply {
 +            id = viewId
 +            visibility = View.INVISIBLE
@@ -1424,10 +1605,13 @@
 +        binding?.dispose()
 +        binding = button.repeatWhenAttached {
 +            repeatOnLifecycle(Lifecycle.State.CREATED) {
-+                authenticatedSurfaceShown(containerViewModel, keyguardInteractor).collect { shown ->
-+                    button.fadeShown(shown)
-+                    if (!shown) closeMenu()
++                launch {
++                    authenticatedSurfaceShown(containerViewModel, keyguardInteractor).collect { shown ->
++                        button.fadeShown(shown)
++                        if (!shown) closeMenu()
++                    }
 +                }
++                launch { ai.runs.collect(::showConsent) }
 +            }
 +        }
 +    }
@@ -1441,6 +1625,13 @@
 +            connect(menuId, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
 +            connect(menuId, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
 +            setVisibilityMode(menuId, ConstraintSet.VISIBILITY_MODE_IGNORE)
++            constrainWidth(consentId, ConstraintSet.MATCH_CONSTRAINT)
++            constrainHeight(consentId, ConstraintSet.MATCH_CONSTRAINT)
++            connect(consentId, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
++            connect(consentId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
++            connect(consentId, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
++            connect(consentId, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
++            setVisibilityMode(consentId, ConstraintSet.VISIBILITY_MODE_IGNORE)
 +            constrainWidth(viewId, ConstraintSet.WRAP_CONTENT)
 +            constrainHeight(viewId, ConstraintSet.WRAP_CONTENT)
 +            connect(viewId, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
@@ -1456,6 +1647,7 @@
 +        binding = null
 +        constraintLayout.findViewById<View>(viewId)?.let(constraintLayout::removeView)
 +        constraintLayout.findViewById<View>(menuId)?.let(constraintLayout::removeView)
++        constraintLayout.findViewById<View>(consentId)?.let(constraintLayout::removeView)
 +        root = null
 +    }
 +}
@@ -3532,7 +3724,7 @@
 + *   becomes a draft the user can rewrite (Shorter, Warmer, Cooler), edit and send through the app's own
 + *   reply action, only on "Send reply"; "show" and "task" become a result the user reads.
 + * - When the assistant answers `CONSENT_REQUIRED` the run waits for the user ([TakuAiRun.State.CONSENT]):
-+ *   the card asks "Allow APP to use AI actions with Taku AI?". Allow ([consent]) grants exactly the
++ *   a centred alert ([TakuAiConsentDialog]) asks "Allow APP to use AI actions with Taku AI?". Allow ([consent]) grants exactly the
 + *   missing `needs` through the assistant's `consent` and runs the same action again at once; Don't
 + *   allow ends the run, grants nothing and does not ask again for it.
 + * - Runs live in memory while the lock screen shows; the screen turning off drops them ([clear]).
@@ -3583,7 +3775,7 @@
 +
 +    /**
 +     * Whether the menu offers this app's AI action: granted, or not decided by the user yet (the
-+     * card asks before anything runs; nothing is granted by showing it). Not offered when the user
++     * lock screen asks before anything runs; nothing is granted by showing it). Not offered when the user
 +     * turned the switch off for the app (`manual:deny`), declined it on a card since the screen came
 +     * on, or the answer is unavailable, malformed or names a UID the center cannot manage. Cached
 +     * briefly per app.
@@ -3627,7 +3819,7 @@
 +    }
 +
 +    /**
-+     * The user's answer to a run waiting for consent: the card's "Allow" / "Don't allow", or the Agent's
++     * The user's answer to a run waiting for consent: the consent alert's "Allow" / "Don't allow", or the Agent's
 +     * `ai consent KEY allow|deny` ([fromUser] false: the assistant then applies the App Permission
 +     * Center's Agent locks). Allow shows the working glow at once, grants the run's `needs` and runs the
 +     * same action again; Don't allow ends the run without granting anything.
@@ -3747,7 +3939,7 @@
 +                        put(current.copy(id = id))
 +                        poll(run.key, run.generation, id, 0)
 +                    }
-+                    // Only the user's consent is missing: the card asks, once per run (not again after Allow).
++                    // Only the user's consent is missing: the lock screen asks, once per run (not again after Allow).
 +                    error == CONSENT_REQUIRED && method == "run" && !current.consented && needs.isNotEmpty() ->
 +                        put(current.copy(state = TakuAiRun.State.CONSENT, needs = needs,
 +                            permissionMode = reply.optString("permissionMode").ifEmpty { null }))
@@ -4255,7 +4447,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenCommand.kt
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,222 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.util.Log
@@ -4413,6 +4605,8 @@
 +            null, "list" -> if (args.size <= 1) TakuLockscreenNotifications.Result.OK.json()
 +                .put("menu", assistant.menuJson())
 +                .put("menuOpen", onMain { JSONObject().put("open", assistant.menuOpen) }.optBoolean("open"))
++                // The centred consent alert: shown for which run (answer with `ai consent KEY allow|deny`).
++                .put("consentDialog", onMain { assistant.consentJson() })
 +                .put("runs", onMain { JSONObject().put("runs", ai.runsJson()) }.optJSONArray("runs")) else usage()
 +            "run" -> {
 +                val index = args.getOrNull(2)?.toIntOrNull()
@@ -4433,7 +4627,7 @@
 +                result(ai.send(args[1], if (args.size > 2) args.drop(2).joinToString(" ") else null))
 +            } else usage()
 +            "cancel" -> if (args.size == 2) onMain { result(ai.cancel(args[1])) } else usage()
-+            // A run in state "consent": the card's Allow / Don't allow. The grant is an Agent's: the
++            // A run in state "consent": the consent alert's Allow / Don't allow. The grant is an Agent's: the
 +            // assistant applies the App Permission Center's locks (USER_ONLY in Block and manual modes).
 +            "consent" -> if (args.size == 3 && (args[2] == "allow" || args[2] == "deny")) onMain {
 +                result(ai.consent(args[1], args[2] == "allow", fromUser = false))
@@ -5375,7 +5569,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationCardView.kt
-@@ -0,0 +1,651 @@
+@@ -0,0 +1,634 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.animation.Animator
@@ -5697,7 +5891,7 @@
 +    /**
 +     * The AI run inside the expanded card (Figma 979:783, 979:1033): while working, a glowing box;
 +     * a reply draft as an editable field with Shorter / Warmer / Cooler and Cancel / Send reply; a
-+     * result as text with Close; a missing consent as a question with Don't allow / Allow
++     * result as text with Close; while consent is asked (in a centred alert), a waiting box
 +     * ([consentSection]). Nothing is sent without "Send reply".
 +     */
 +    private fun aiSection(card: TakuNotificationCard, run: TakuAiRun): View {
@@ -5782,33 +5976,16 @@
 +    }
 +
 +    /**
-+     * A run waiting for the user's consent, where its result would appear: the still AI box with the
-+     * question (the app named, what is allowed) and what is sent, then "Don't allow" (secondary) and
-+     * "Allow" (primary) in the card's button style. Allow goes straight to the working glow.
++     * A run waiting for the user's consent: the question itself is the centred alert
++     * ([TakuAiConsentDialog]); the card only waits, with the still AI box and no buttons.
 +     */
 +    private fun consentSection(section: LinearLayout, card: TakuNotificationCard, run: TakuAiRun): View {
-+        val box = LinearLayout(context).apply {
-+            orientation = LinearLayout.VERTICAL
++        section.addView(text(TakuAiStrings.waitingConsent(context), TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_700).apply {
 +            background = TakuAiGlowDrawable(density, working = false)
 +            val pad = dp(8f).toInt()
 +            setPadding(pad, pad, pad, pad)
-+            minimumHeight = dp(56f).toInt()
-+        }
-+        box.addView(text(TakuAiStrings.consentTitle(context, card.appLabel, run.needs),
-+            TakuLockscreenFonts.hankenGroteskMedium, 14f, 1.42f, INK_900, maxLines = 3))
-+        box.addView(text(TakuAiStrings.consentBody(context, card.appLabel, run.needs, run.permissionMode),
-+            TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_700, maxLines = 8),
-+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4f).toInt() })
-+        section.addView(box, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-+        val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-+        buttons.addView(plainButton(TakuAiStrings.dontAllow(context), primary = false) {
-+            callbacks?.onAiConsent(card.key, false)
-+        }, LinearLayout.LayoutParams(0, dp(40f).toInt(), 1f))
-+        buttons.addView(plainButton(TakuAiStrings.allow(context), primary = true) {
-+            callbacks?.onAiConsent(card.key, true)
-+        }, LinearLayout.LayoutParams(0, dp(40f).toInt(), 1f).apply { marginStart = dp(8f).toInt() })
-+        section.addView(buttons, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-+            .apply { topMargin = dp(16f).toInt() })
++            minHeight = dp(56f).toInt()
++        }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 +        return section
 +    }
 +

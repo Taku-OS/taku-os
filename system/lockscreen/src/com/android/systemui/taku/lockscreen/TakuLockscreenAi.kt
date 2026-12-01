@@ -32,7 +32,7 @@ import org.json.JSONObject
  *   becomes a draft the user can rewrite (Shorter, Warmer, Cooler), edit and send through the app's own
  *   reply action, only on "Send reply"; "show" and "task" become a result the user reads.
  * - When the assistant answers `CONSENT_REQUIRED` the run waits for the user ([TakuAiRun.State.CONSENT]):
- *   the card asks "Allow APP to use AI actions with Taku AI?". Allow ([consent]) grants exactly the
+ *   a centred alert ([TakuAiConsentDialog]) asks "Allow APP to use AI actions with Taku AI?". Allow ([consent]) grants exactly the
  *   missing `needs` through the assistant's `consent` and runs the same action again at once; Don't
  *   allow ends the run, grants nothing and does not ask again for it.
  * - Runs live in memory while the lock screen shows; the screen turning off drops them ([clear]).
@@ -83,7 +83,7 @@ constructor(
 
     /**
      * Whether the menu offers this app's AI action: granted, or not decided by the user yet (the
-     * card asks before anything runs; nothing is granted by showing it). Not offered when the user
+     * lock screen asks before anything runs; nothing is granted by showing it). Not offered when the user
      * turned the switch off for the app (`manual:deny`), declined it on a card since the screen came
      * on, or the answer is unavailable, malformed or names a UID the center cannot manage. Cached
      * briefly per app.
@@ -127,7 +127,7 @@ constructor(
     }
 
     /**
-     * The user's answer to a run waiting for consent: the card's "Allow" / "Don't allow", or the Agent's
+     * The user's answer to a run waiting for consent: the consent alert's "Allow" / "Don't allow", or the Agent's
      * `ai consent KEY allow|deny` ([fromUser] false: the assistant then applies the App Permission
      * Center's Agent locks). Allow shows the working glow at once, grants the run's `needs` and runs the
      * same action again; Don't allow ends the run without granting anything.
@@ -247,7 +247,7 @@ constructor(
                         put(current.copy(id = id))
                         poll(run.key, run.generation, id, 0)
                     }
-                    // Only the user's consent is missing: the card asks, once per run (not again after Allow).
+                    // Only the user's consent is missing: the lock screen asks, once per run (not again after Allow).
                     error == CONSENT_REQUIRED && method == "run" && !current.consented && needs.isNotEmpty() ->
                         put(current.copy(state = TakuAiRun.State.CONSENT, needs = needs,
                             permissionMode = reply.optString("permissionMode").ifEmpty { null }))

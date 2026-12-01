@@ -219,7 +219,7 @@ val summarize = Notification.Action.Builder(icon, "Summarize thread", openThread
   System Assistant's Taku AI switch.
 - **You do not need to ask for anything.** Your AI actions appear in the menu and on your card even
   before the user decided. When the user taps one and only consent is missing (your app's scope, the
-  Taku AI switch, or both), the card asks inline: "Allow *your app* to use AI actions with Taku AI?",
+  Taku AI switch, or both), a centred alert asks over the lock screen, like an iPhone permission alert: "Allow *your app* to use AI actions with Taku AI?",
   with what is sent to the model, and **Don't allow** / **Allow**. Allow grants exactly what is
   missing, through the same path as the App permissions screen, and the action runs at once; Don't
   allow cancels it, and your actions stay out of the menu until the screen turns off again. If the

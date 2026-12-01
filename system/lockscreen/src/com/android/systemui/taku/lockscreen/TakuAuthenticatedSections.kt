@@ -334,6 +334,7 @@ constructor(
 ) : KeyguardSection() {
     private val viewId = View.generateViewId()
     private val menuId = View.generateViewId()
+    private val consentId = View.generateViewId()
     private var binding: DisposableHandle? = null
     private var root: ConstraintLayout? = null
 
@@ -369,6 +370,31 @@ constructor(
         cards.setBehindMenu(false)
     }
 
+    /**
+     * The consent alert ([TakuAiConsentDialog]) for the first run waiting for the user's Allow or Don't
+     * allow, centred over the lock screen; hidden when none waits. Main thread.
+     */
+    private fun showConsent(runs: Map<String, TakuAiRun>) {
+        val dialog = root?.findViewById<TakuAiConsentDialog>(consentId) ?: return
+        val run = runs.values.firstOrNull { it.state == TakuAiRun.State.CONSENT }
+        val card = run?.let { pending -> notifications.cards.value.firstOrNull { it.key == pending.key } }
+        if (run == null || card == null) return dialog.dismiss()
+        closeMenu()
+        dialog.show(run.key,
+            TakuAiStrings.consentTitle(dialog.context, card.appLabel, run.needs),
+            TakuAiStrings.consentBody(dialog.context, card.appLabel, run.needs, run.permissionMode),
+        ) { allow ->
+            if (!falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) ai.consent(run.key, allow, fromUser = true)
+        }
+    }
+
+    /** For `cmd statusbar lockscreen ai`: the consent alert as shown. Main thread. */
+    fun consentJson(): JSONObject {
+        val dialog = root?.findViewById<TakuAiConsentDialog>(consentId)
+        val key = dialog?.key?.takeIf { dialog.visibility == View.VISIBLE }
+        return JSONObject().put("visible", key != null).put("key", key ?: JSONObject.NULL)
+    }
+
     /** For `cmd statusbar lockscreen ai`: the menu's shortcuts now. Blocking (permission checks). */
     fun menuJson(): org.json.JSONArray = org.json.JSONArray().apply {
         ai.menuItems().forEach { item ->
@@ -384,6 +410,8 @@ constructor(
             id = menuId
             visibility = View.GONE
         })
+        // Over everything, the button included: the consent alert (brought to front when shown).
+        constraintLayout.addView(TakuAiConsentDialog(constraintLayout.context).apply { id = consentId })
         constraintLayout.addView(TakuAssistantButton(constraintLayout.context).apply {
             id = viewId
             visibility = View.INVISIBLE
@@ -408,10 +436,13 @@ constructor(
         binding?.dispose()
         binding = button.repeatWhenAttached {
             repeatOnLifecycle(Lifecycle.State.CREATED) {
-                authenticatedSurfaceShown(containerViewModel, keyguardInteractor).collect { shown ->
-                    button.fadeShown(shown)
-                    if (!shown) closeMenu()
+                launch {
+                    authenticatedSurfaceShown(containerViewModel, keyguardInteractor).collect { shown ->
+                        button.fadeShown(shown)
+                        if (!shown) closeMenu()
+                    }
                 }
+                launch { ai.runs.collect(::showConsent) }
             }
         }
     }
@@ -425,6 +456,13 @@ constructor(
             connect(menuId, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
             connect(menuId, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
             setVisibilityMode(menuId, ConstraintSet.VISIBILITY_MODE_IGNORE)
+            constrainWidth(consentId, ConstraintSet.MATCH_CONSTRAINT)
+            constrainHeight(consentId, ConstraintSet.MATCH_CONSTRAINT)
+            connect(consentId, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
+            connect(consentId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            connect(consentId, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
+            connect(consentId, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
+            setVisibilityMode(consentId, ConstraintSet.VISIBILITY_MODE_IGNORE)
             constrainWidth(viewId, ConstraintSet.WRAP_CONTENT)
             constrainHeight(viewId, ConstraintSet.WRAP_CONTENT)
             connect(viewId, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
@@ -440,6 +478,7 @@ constructor(
         binding = null
         constraintLayout.findViewById<View>(viewId)?.let(constraintLayout::removeView)
         constraintLayout.findViewById<View>(menuId)?.let(constraintLayout::removeView)
+        constraintLayout.findViewById<View>(consentId)?.let(constraintLayout::removeView)
         root = null
     }
 }

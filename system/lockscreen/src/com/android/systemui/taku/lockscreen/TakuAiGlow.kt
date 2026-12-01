@@ -112,7 +112,7 @@ object TakuAiStrings {
     }
 
     /**
-     * The consent question on the card, in the style of the App Permission Center's confirmations
+     * The consent question (the centred alert, [TakuAiConsentDialog]), in the style of the App Permission Center's confirmations
      * ("Allow Root for {app}?") and the assistant's approval cards (Allow / Don't allow): a title that
      * names the app and what is allowed, then what is sent and what else Allow changes.
      */
@@ -136,6 +136,9 @@ object TakuAiStrings {
     }
 
     fun allow(context: Context) = if (zh(context)) "允许" else "Allow"
+
+    /** On the card while the consent alert asks. */
+    fun waitingConsent(context: Context) = if (zh(context)) "等待你的授权…" else "Waiting for your permission…"
 
     fun dontAllow(context: Context) = if (zh(context)) "不允许" else "Don't allow"
 

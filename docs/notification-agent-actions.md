@@ -74,7 +74,7 @@ the App Permission Center scope **`taku.agent.invoke`** ("AI actions in notifica
 
 - Default mode is `deny`: no third-party app can run AI actions until the user allows it.
 - The simplest way: the first time the user taps one of the app's AI actions on the lock screen, the
-  card asks "Allow APP to use AI actions with Taku AI?" (section 4.1). **Allow** grants the scope to
+  centred alert asks "Allow APP to use AI actions with Taku AI?" (section 4.1). **Allow** grants the scope to
   that app only; **Don't allow** grants nothing.
 - The user can also allow an app in **Taku AI → App permissions**: choose manual approval, open the app
   and turn on **AI actions in notifications**. A refused run is listed under **Recent requests** there,
@@ -102,7 +102,7 @@ assistant's other one-shot text features use. It needs Taku AI enabled, the Taku
 switch under Taku AI apps on, and a model group bound to App text processing. The switch is off until
 the user turns it on; it is listed once the assistant has made its first System AI request (an AI
 action attempt registers it). When it is the only thing missing (or missing with the app's scope),
-`run` answers `CONSENT_REQUIRED` and the lock-screen card asks for it (section 4.1). Taku AI paused
+`run` answers `CONSENT_REQUIRED` and the lock screen asks for it in a centred alert (section 4.1). Taku AI paused
 and a missing or unusable model are not consent: `run` answers `AGENT_UNAVAILABLE` with a `reason`
 (`paused`, `no_model`, `unavailable`) and the card says what to fix in Taku AI. The model has no tools, so
 it cannot act on the phone or the network. A run answers within about 25 seconds and its output is

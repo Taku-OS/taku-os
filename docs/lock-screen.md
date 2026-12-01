@@ -306,13 +306,16 @@ For app developers: [lock-screen-notifications-developer-guide.md](lock-screen-n
   the app's own free-form RemoteInput on that action (`TakuLockscreenNotifications.reply`), only on the
   tap. The draft field asks the lock screen's window for the keyboard on touch.
 - Consent: when the assistant answers `CONSENT_REQUIRED` (the app lacks `taku.agent.invoke`, and/or
-  the Taku System Assistant switch in Taku AI is off), the run waits in state `consent` and the card
-  asks in the same place, inside the still AI box: "Allow APP to use AI actions with Taku AI?" ("Turn
+  the Taku System Assistant switch in Taku AI is off), the run waits in state `consent`: the card shows
+  the still AI box with "Waiting for your permission…", and a centred alert (`TakuAiConsentDialog`,
+  like an iPhone permission alert) asks over the lock screen, dimmed 32 % and modal: "Allow APP to use AI actions with Taku AI?" ("Turn
   on Taku AI for AI actions?" when only the switch is missing), then "This notification's content and
   APP's request go to your Taku AI text model. Taku only writes text; nothing is sent for you.", plus
   a line when Allow also turns on Taku System Assistant and a line when it leaves Block mode for Ask &
-  manage manually. Buttons in the card's style: Don't allow (secondary), Allow (primary, false taps
-  ignored). Allow turns the box into the working glow at once, grants exactly the missing items
+  manage manually. The alert uses the lock screen's tokens: surface white 92 % with 24 dp corners,
+  title Hanken Grotesk Medium 18 at ink 92 %, message 14 at ink 64 %, and two 48 dp pills side by side:
+  Don't allow (black 8 %, secondary) and Allow (`#1B1B1B`, primary; false taps ignored); it enters
+  from 108 % scale and transparent in 220 ms. Allow turns the card's box into the working glow at once, grants exactly the missing items
   through the assistant (`consent`, `from:"user"`: the App Permission Center write the App permissions
   screen makes, and Taku AI's `setApp`) and runs the same action again; it is not asked twice for one
   run. Don't allow ends the run and grants nothing. Taku AI paused or no model for App text processing

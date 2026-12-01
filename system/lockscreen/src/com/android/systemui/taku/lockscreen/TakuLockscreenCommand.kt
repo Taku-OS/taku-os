@@ -155,6 +155,8 @@ constructor(
             null, "list" -> if (args.size <= 1) TakuLockscreenNotifications.Result.OK.json()
                 .put("menu", assistant.menuJson())
                 .put("menuOpen", onMain { JSONObject().put("open", assistant.menuOpen) }.optBoolean("open"))
+                // The centred consent alert: shown for which run (answer with `ai consent KEY allow|deny`).
+                .put("consentDialog", onMain { assistant.consentJson() })
                 .put("runs", onMain { JSONObject().put("runs", ai.runsJson()) }.optJSONArray("runs")) else usage()
             "run" -> {
                 val index = args.getOrNull(2)?.toIntOrNull()
@@ -175,7 +177,7 @@ constructor(
                 result(ai.send(args[1], if (args.size > 2) args.drop(2).joinToString(" ") else null))
             } else usage()
             "cancel" -> if (args.size == 2) onMain { result(ai.cancel(args[1])) } else usage()
-            // A run in state "consent": the card's Allow / Don't allow. The grant is an Agent's: the
+            // A run in state "consent": the consent alert's Allow / Don't allow. The grant is an Agent's: the
             // assistant applies the App Permission Center's locks (USER_ONLY in Block and manual modes).
             "consent" -> if (args.size == 3 && (args[2] == "allow" || args[2] == "deny")) onMain {
                 result(ai.consent(args[1], args[2] == "allow", fromUser = false))

@@ -88,7 +88,7 @@ emergency call and accessibility all stay upstream code.
 `TakuLockscreenAi` lists the AI actions apps define on notification buttons (no Taku-made shortcut, no
 ranking), runs them through the assistant's `agent-actions` provider, and keeps the runs. The Taku
 button opens `TakuAiMenuView`; cards show runs, drafts (tone rewrite, Send reply through the app's
-RemoteInput) and results. When the assistant answers `CONSENT_REQUIRED` the card asks inline
+RemoteInput) and results. When the assistant answers `CONSENT_REQUIRED` a centred alert (`TakuAiConsentDialog`) asks
 (`TakuAiRun.State.CONSENT`, `consentSection`: "Allow APP to use AI actions with Taku AI?", Don't allow /
 Allow); Allow calls the provider's `consent` with the run's `needs` and reruns the action. The menu also
 offers apps the user has not decided on yet. Icons: `design/ai/generate.py` → `TakuAiIconAssets`.
