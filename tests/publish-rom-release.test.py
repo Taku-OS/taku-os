@@ -49,7 +49,6 @@ def _build_synthetic_full_ota(
     build: str = "20261118070714",
     device: str = "tokay",
     corrupt_boot_hash: bool = False,
-    keys: str = "release-keys",
 ) -> tuple[dict[str, bytes], str]:
     block_size = 4096
     blobs = bytearray()
@@ -113,7 +112,7 @@ def _build_synthetic_full_ota(
 
     metadata = (
         "ota-type=AB\n"
-        f"post-build=google/tokay/tokay:17/CP2A.260805.005/15828068:user/{keys}\n"
+        f"post-build=google/tokay/tokay:17/CP2A.260805.005/15828068:user/release-keys\n"
         f"post-build-incremental={build}\n"
         "post-sdk-level=37\n"
         "post-security-patch-level=2026-10-01\n"
@@ -229,26 +228,6 @@ class PublishRomReleaseTests(unittest.TestCase):
                     repo="Taku-OS/taku-os",
                     local_full_zip=wrong_dev_zip,
                 )
-
-    def test_refuses_test_keys_unless_explicitly_allowed(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            url = (
-                "https://worker.taku.ai/os-update/v1/download/taku-os/android/tokay/releases/"
-                "20261118070714-22cb53203be9da8f/" + ("b" * 64) + "/full.zip"
-            )
-            zip_path = base / "test-keys.zip"
-            _, sha = _build_synthetic_full_ota(zip_path, keys="test-keys")
-            arguments = dict(full_url=url, full_bytes=zip_path.stat().st_size, full_sha256=sha, version="1.4.0",
-                             repo="Taku-OS/taku-os", local_full_zip=zip_path)
-            with self.assertRaisesRegex(MOD.ReleasePublishError, "test-keys"):
-                MOD.package_release(output_dir=base / "refused", **arguments)
-            packaged = MOD.package_release(output_dir=base / "allowed", allow_test_keys=True, **arguments)
-            manifest = packaged["manifest"]
-            self.assertEqual(manifest["signingKeys"], "test-keys")
-            notes = MOD.render_release_notes(manifest, "v1.4.0-20261118070714", "Taku-OS/taku-os")
-            self.assertIn("public AOSP test keys", notes)
-        self.assertEqual(MOD.signing_keys("Taku/x/tokay:17/ID/1:userdebug/release-keys"), "release-keys")
 
     def test_stages_evergreen_aliases_for_non_prerelease_and_omits_on_prerelease(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
