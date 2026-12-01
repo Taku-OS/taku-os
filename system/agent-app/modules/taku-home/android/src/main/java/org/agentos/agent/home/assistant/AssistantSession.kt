@@ -609,6 +609,7 @@ class AssistantSession private constructor(private val context: Context, private
    * something to show, including a handed-off result still waiting to be drawn.
    */
   fun closeEntry() {
+    SystemInvocation.end()
     endLiveTalk()
     revokeVoice()
     flow.update { s ->
@@ -783,6 +784,7 @@ class AssistantSession private constructor(private val context: Context, private
 
   /** Explicit assistant dismissal; outside card taps are owned by SystemUI and never call this. */
   fun dismiss() {
+    SystemInvocation.end()
     endLiveTalk()
     org.agentos.agent.home.island.SystemIslandBridge.request(context, "collapse")
     val s = flow.value
@@ -791,7 +793,10 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   /** Ends this home conversation; the thread stays in the full chat history. */
-  fun reset() = reset(Editor(""))
+  fun reset() {
+    SystemInvocation.end()
+    reset(Editor(""))
+  }
 
   private fun reset(next: Editor) {
     endLiveTalk()
@@ -1047,6 +1052,10 @@ class AssistantSession private constructor(private val context: Context, private
     val generation = threadCreation.generation
     // Never steer into a turn the home already gave up on (it may still read active until the interrupt lands).
     val steerTurn = if (menu == null) now.turn?.takeIf { it.active && !now.abandoned }?.turnId else null
+    // Read before anything below can close the entry (the keyboard hiding does): closing it ends
+    // the invocation, and this message still belongs to the overlay it opened. A menu names the
+    // invocation it was spoken in.
+    val invocationId = SystemInvocation.forSubmit(if (menu == null) SystemInvocation.latest else menu.invocationId)
     flow.update { it.copy(expansionRequest = if (keepVoiceEntry || it.voiceContinuous) it.expansionRequest else ++expansionSequence, sending = true, pending = message, error = null, failedText = null, abandoned = false, entry = if (it.entry == EntryMode.Voice && !keepVoiceEntry) EntryMode.None else it.entry,
       // The visible voice card keeps its notification identity through capture → reply.
       activityId = if (steerTurn == null && !(keepVoiceEntry && it.entry == EntryMode.Voice)) UUID.randomUUID().toString() else it.activityId,
@@ -1092,8 +1101,7 @@ class AssistantSession private constructor(private val context: Context, private
             acceptDraft(current, saved)
           }
           if (editor !== target || flow.value.abandoned) return@withLock
-          val invocation = if (menu == null) SystemInvocation.latest else menu.invocationId
-          val request = HomeComposer.Request.new(saved, steerTurn, SystemInvocation.forSubmit(invocation))
+          val request = HomeComposer.Request.new(saved, steerTurn, invocationId)
           composer.remember(request)
           if (editor !== target || flow.value.abandoned) {
             composer.forget(request)
