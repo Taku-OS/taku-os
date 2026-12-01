@@ -29,7 +29,7 @@ public final class ComposerOptionsTest {
         prefs.edit().putString("model", ROUTE).putString(ComposerPreferences.INSTANCE.key(THREAD, "model"), DELETED)
                 .putString(ComposerPreferences.INSTANCE.key(THREAD, "effort"), "high").commit();
         request = new JSONObject();
-        new ComposerOptions.SubmissionOptions(catalog, ROUTE).apply(prefs, THREAD, request);
+        new ComposerOptions.SubmissionOptions(catalog, ROUTE, DELETED::equals).apply(prefs, THREAD, request);
         check(ROUTE.equals(request.getString("model")), "a stale conversation model falls back: " + request);
         check(!prefs.contains(ComposerPreferences.INSTANCE.key(THREAD, "model"))
                 && !prefs.contains(ComposerPreferences.INSTANCE.key(THREAD, "effort")), "the stale override is removed");
@@ -60,10 +60,36 @@ public final class ComposerOptionsTest {
         prefs.edit().putString("model", ROUTE)
                 .putString(ComposerPreferences.INSTANCE.key(THREAD, "model"), DELETED).commit();
         request = new JSONObject();
-        new ComposerOptions.SubmissionOptions(current, ROUTE).apply(prefs, THREAD, request);
+        new ComposerOptions.SubmissionOptions(current, ROUTE, DELETED::equals).apply(prefs, THREAD, request);
         check(ROUTE.equals(request.getString("model")), "stale runtime catalog falls back on send");
         check(!prefs.contains(ComposerPreferences.INSTANCE.key(THREAD, "model")), "stale override is cleared");
         check(!current.withCurrentGroups(new JSONArray()).has(ROUTE), "removing all groups removes cached group entries");
+
+        // A group chosen moments ago in another entry, missing only from this send's older
+        // catalog, is used as the fallback for this send but never cleared (review P1 2).
+        String fresh = "group/just-created";
+        prefs.edit().putString(ComposerPreferences.INSTANCE.key(THREAD, "model"), fresh)
+                .putString(ComposerPreferences.INSTANCE.key(THREAD, "effort"), "low").commit();
+        request = new JSONObject();
+        new ComposerOptions.SubmissionOptions(catalog, ROUTE, id -> false).apply(prefs, THREAD, request);
+        check(ROUTE.equals(request.getString("model")) && "medium".equals(request.getString("effort")),
+                "an unlisted model falls back for this send: " + request);
+        check(fresh.equals(prefs.getString(ComposerPreferences.INSTANCE.key(THREAD, "model"), null))
+                && "low".equals(prefs.getString(ComposerPreferences.INSTANCE.key(THREAD, "effort"), null)),
+                "an override the authority still lists is kept");
+
+        // Options prepared before a connection change are refused before anything is read or
+        // written, so a send never mixes two connections (review P1 1).
+        long stale = ComposerOptions.INSTANCE.getConnectionGeneration() - 1;
+        JSONObject untouched = new JSONObject().put("marker", true);
+        try {
+            new ComposerOptions.SubmissionOptions(catalog, ROUTE, id -> true, stale).apply(prefs, THREAD, untouched);
+            throw new AssertionError("stale options accepted");
+        } catch (ComposerOptions.ConnectionChanged expected) {
+            check("MODEL_CONNECTION_CHANGED".equals(expected.getMessage()), "retryable code");
+        }
+        check(untouched.length() == 1 && fresh.equals(prefs.getString(ComposerPreferences.INSTANCE.key(THREAD, "model"), null)),
+                "stale options change neither the request nor the stored override");
         System.out.println("PASS ComposerOptionsTest");
     }
 

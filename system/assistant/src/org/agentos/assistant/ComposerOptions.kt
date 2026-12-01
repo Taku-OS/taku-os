@@ -60,15 +60,33 @@ internal object ComposerOptions {
             if (id == null || has(id)) id else route ?: default?.id
     }
 
-    class SubmissionOptions internal constructor(private val catalog: Catalog, private val route: String?) {
+    /** The connection changed after these options were prepared; prepare them again. */
+    class ConnectionChanged : IOException("MODEL_CONNECTION_CHANGED")
+
+    /**
+     * One send's view of the model connection: its route, catalog and [generation] were read
+     * together under the connection lock. [deleted] asks the connection's authority whether a
+     * model was really removed, as opposed to missing from a stale or older catalog.
+     */
+    class SubmissionOptions @JvmOverloads internal constructor(
+        private val catalog: Catalog,
+        private val route: String?,
+        private val deleted: (String) -> Boolean = { false },
+        private val generation: Long = connectionGeneration,
+    ) {
         @Throws(Exception::class)
         fun apply(prefs: SharedPreferences, thread: String, request: JSONObject) {
             synchronized(monitor) {
+                // Mode, route and the global model all move with the generation, so a request is
+                // never built from one connection's preferences and another's catalog.
+                if (generation != connectionGeneration) throw ConnectionChanged()
                 captureSubmission(prefs, thread, request)
-                // A stale per-conversation model is dropped, so the conversation follows the
-                // current selection again instead of failing on every send.
+                // A conversation's model the catalog lacks is only replaced for this send
+                // ([resolve]). It is dropped, so the conversation follows the current selection
+                // again, only once the authority confirms it was deleted: a group chosen moments
+                // ago in another entry may simply be missing from this send's catalog.
                 val override = prefs.getString(Field.MODEL.storageKey(thread), null)?.takeUnless(String::isEmpty)
-                if (override != null && catalog.sendable(override, route) != override) {
+                if (override != null && catalog.sendable(override, route) != override && deleted(override)) {
                     val editor = prefs.edit()
                     for (field in MODEL_FIELDS) editor.remove(field.storageKey(thread))
                     if (editor.commit()) captureSubmission(prefs, thread, request)
@@ -106,13 +124,42 @@ internal object ComposerOptions {
      */
     @JvmStatic
     @Throws(Exception::class)
-    fun prepareSubmission(context: Context): SubmissionOptions {
+    fun prepareSubmission(context: Context): SubmissionOptions = synchronized(connectionLock) {
+        // Route, catalog and generation are one snapshot: a switch waits for it, and a send
+        // prepared before a switch is refused by [SubmissionOptions.apply].
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
-        // Under the connection lock, so a concurrent switch never receives the other mode's route.
-        val route = synchronized(connectionLock) { assistantRoute(context, prefs)?.also { followRoute(prefs, it) } }
+        val route = assistantRoute(context, prefs)?.also { followRoute(prefs, it) }
         var catalog = currentCatalog(context, prefs)
         if (route != null && !catalog.has(route)) catalog = currentCatalog(context, prefs, refreshedFor(catalog))
-        return SubmissionOptions(catalog, route)
+        val magpie = prefs.getString("modelConnectionMode", "openai") == "magpie"
+        SubmissionOptions(catalog, route, { id -> magpie && groupDeleted(context, id) }, connectionGeneration)
+    }
+
+    /**
+     * Runs [block] with freshly prepared options, preparing them again if the connection changed
+     * in between. [block] must not have effects before [SubmissionOptions.apply] succeeds.
+     */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun <T> withSubmission(context: Context, block: (SubmissionOptions) -> T): T {
+        var attempts = 0
+        while (true) {
+            try { return block(prepareSubmission(context)) }
+            catch (changed: ConnectionChanged) { if (++attempts >= 3) throw changed }
+        }
+    }
+
+    /**
+     * Whether Magpie routing group [id] is gone from the shared Settings configuration, read now:
+     * the same authority as the routing GUI. Direct models have no such authority here (the
+     * runtime catalog can lag), so they are never reported deleted.
+     */
+    private fun groupDeleted(context: Context, id: String): Boolean {
+        if (!id.startsWith("group/")) return false
+        return try {
+            val groups = SceneRoutes.groups(context)
+            (0 until groups.length()).none { "group/" + groups.getJSONObject(it).getString("id") == id }
+        } catch (_: Exception) { false }
     }
 
     /**
@@ -123,8 +170,9 @@ internal object ComposerOptions {
     private fun refreshedFor(current: Catalog): Catalog {
         val now = android.os.SystemClock.elapsedRealtime()
         val cached = cachedCatalog
-        if (cached != null && now - cached.readAt < ROUTE_REFRESH_MS) return current
-        return try { fetchCatalog().also { cachedCatalog = CachedCatalog(it.models.toString(), now) } } catch (_: Exception) { current }
+        val generation = connectionGeneration
+        if (cached != null && cached.generation == generation && now - cached.readAt < ROUTE_REFRESH_MS) return current
+        return try { fetchCatalog().also { remember(it, now, generation) } } catch (_: Exception) { current }
     }
 
     /** The assistant's Magpie routing group, or null outside Magpie mode or when none is bound. */
@@ -136,6 +184,7 @@ internal object ComposerOptions {
     /** Points the global model at [route]; effort and tier belonged to the previous group. */
     private fun followRoute(prefs: SharedPreferences, route: String) = synchronized(monitor) {
         if (prefs.getString(Field.MODEL.key, null) == route) return@synchronized
+        connectionGeneration++
         if (!prefs.edit().putString(Field.MODEL.key, route).remove(Field.EFFORT.key).remove(Field.SERVICE_TIER.key).commit())
             throw IOException("COMPOSER_OPTIONS_WRITE_FAILED")
     }
@@ -198,7 +247,7 @@ internal object ComposerOptions {
             invalid()
         val selected = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "select")
             .put("mode", mode).put("model", model))
-        cachedCatalog = null
+        synchronized(monitor) { connectionGeneration++; cachedCatalog = null }
         syncConnection(context, selected, resetModel = true)
         selected
     }
@@ -216,11 +265,13 @@ internal object ComposerOptions {
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
         val previous = prefs.getString("modelConnectionMode", "openai") ?: "openai"
         val changed = mode != previous
-        if (changed) cachedCatalog = null
         // The assistant binding can change without a mode switch (a routing group renamed,
         // deleted or rebound); the global model follows it.
         val follow = mode == "magpie" && prefs.getString(Field.MODEL.key, null) != state.getString("model").takeUnless(String::isEmpty)
         if (!changed && !resetModel && !follow) return@synchronized
+        // Sends prepared before this point were built for the previous mode or binding.
+        connectionGeneration++
+        if (changed) cachedCatalog = null
         val editor = prefs.edit()
         if (changed) {
             val saved = JSONObject()
@@ -255,8 +306,20 @@ internal object ComposerOptions {
         }
     }
 
-    private class CachedCatalog(val models: String, val readAt: Long)
+    private class CachedCatalog(val models: String, val readAt: Long, val generation: Long)
     @Volatile private var cachedCatalog: CachedCatalog? = null
+
+    /**
+     * Advances, under [monitor], whenever the connection mode or the assistant's route changes.
+     * A catalog read and a prepared send belong to the generation they started in.
+     */
+    @Volatile var connectionGeneration = 0L
+        private set
+
+    /** Caches [catalog] only if no connection change happened while it was being read. */
+    private fun remember(catalog: Catalog, readAt: Long, generation: Long) = synchronized(monitor) {
+        if (generation == connectionGeneration) cachedCatalog = CachedCatalog(catalog.models.toString(), readAt, generation)
+    }
     private const val CATALOG_FRESH_MS = 30_000L
     private const val CATALOG_USABLE_MS = 10 * 60_000L
     private const val ROUTE_REFRESH_MS = 5_000L
@@ -276,10 +339,11 @@ internal object ComposerOptions {
      */
     private fun loadCatalog(): Catalog {
         val now = android.os.SystemClock.elapsedRealtime()
-        val cached = cachedCatalog
+        val generation = connectionGeneration
+        val cached = cachedCatalog?.takeIf { it.generation == generation }
         if (cached != null && now - cached.readAt < CATALOG_FRESH_MS) return Catalog(JSONArray(cached.models))
         return try {
-            fetchCatalog().also { cachedCatalog = CachedCatalog(it.models.toString(), now) }
+            fetchCatalog().also { remember(it, now, generation) }
         } catch (failure: Exception) {
             if (cached == null || now - cached.readAt > CATALOG_USABLE_MS) throw failure
             Catalog(JSONArray(cached.models))
