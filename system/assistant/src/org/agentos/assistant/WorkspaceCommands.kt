@@ -2,6 +2,7 @@ package org.agentos.assistant
 
 import android.content.Context
 import android.content.Intent
+import android.os.UserManager
 import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -77,6 +78,9 @@ internal object WorkspaceCommands {
                     Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 for (key in leaseFields) intent.putExtra(key, lease.getString(key))
                 intent.putExtra("allocationId", lease.optString("allocationId").ifEmpty { null })
+                if (lease.optInt("userId", -1) != 0 ||
+                    context.getSystemService(UserManager::class.java)?.isUserForeground != true)
+                    throw IOException("USER_UNAVAILABLE")
                 context.startActivity(intent)
                 JSONObject().put("opened", true).put("threadId", lease.getString("threadId"))
             }

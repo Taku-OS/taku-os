@@ -477,7 +477,8 @@ Successful `returnAndResume` turns and successful `open_app` turns with no later
 An agent that already holds a background screen can call
 `taku_phone.show_background` with optional integer `durationSeconds` (10–1800,
 default 600) when the user asks to watch. It opens the same public
-`workspaces/preview` viewer for the exact current lease. It neither acquires an
+`workspaces/preview` viewer for the exact current lease while Android user 0 is
+in the foreground. It neither acquires an
 App nor transfers input control. Observe the App before showing it and verify
 the viewer afterward; `viewerLaunched:true,requiresObservation:true` confirms
 only an accepted launch, not displayed pixels or task success.
@@ -491,7 +492,9 @@ Failed/interrupted completion, releasing all
 Apps, workspace release, session deletion/archive and service loss retain their
 ordinary cleanup behavior. A viewer launch failure cancels the hold. Public
 `workspaces/preview` alone does not extend a lease. Errors include
-`INVALID_PRESENTATION_DURATION` and `BACKGROUND_VIEWER_LAUNCH_FAILED`.
+`INVALID_PRESENTATION_DURATION`, `BACKGROUND_VIEWER_LAUNCH_FAILED`,
+`BACKGROUND_VIEWER_OWNER_USER_REQUIRED` for a secondary-user lease and
+`ANDROID_USER_CHANGED` if the foreground user changes.
 
 `workspaces/list` shows `cleanup_failed` with `lastError:"SCREEN_CLEANUP_FAILED"`, `heldApps` and `cleanupRetryDelayMs`. The screen remains reserved. The worker retries after 30 seconds until close is confirmed. Wait and query while `stopping:true,admitted:false,canResume:false`. Empty `packageName` means current page unknown.
 

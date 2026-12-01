@@ -30,6 +30,7 @@ Neither field proves App login, business success or actual visible rendering.
 These fields are read from the same dedicated-screen ledger through public
 `workspaces/list`, the frontend gateway and the native tools. Preview launch
 uses the public `workspaces/preview` validation and does not grant input.
+The viewer opens only while Android user 0 is in the foreground.
 
 ## Interface
 
