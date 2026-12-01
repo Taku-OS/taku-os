@@ -6,6 +6,27 @@ data. Confirm names, printed prices and what is actually visible in the original
 Preserve the user's request. While processing the request use the existing
 `assistant/app-build` lifecycle and current thread/turn described in the skill.
 
+Before preparing build inputs or looking up posts, check the device's build files:
+
+```sh
+sh /system_ext/etc/taku/app-kit/menu-app/build.sh --check-env
+```
+
+A clean development ROM ships the template. APK generation on Android API 36+
+also needs separately provisioned files. The default directory
+`/data/local/agentos/light-app-lab/toolchain` holds ECJ, D8, the Android jars,
+apksigner and the development key and certificate. Its sibling `native/` holds
+executable `aapt`, `aapt2`, `zipalign` and their libraries in `lib/`. For
+custom locations, export `APP_KIT_TOOLCHAIN_DIR` and/or `APP_KIT_NATIVE_DIR`
+as absolute paths for both the check and the build. Each replaces its default.
+
+Exit 0 (`APP_KIT_STATUS=files_present`) allows the workflow below to continue.
+Exit 69 lists every missing path in an `APP_KIT_MISSING` line on stderr. If
+the builder is absent or files are missing, stop the build workflow. Tell the
+user which paths are missing and give them a menu directly in Chat, with dish
+names, printed prices and suggestions based on their request. Clear the
+app-build marker and finish without an installation receipt.
+
 1. Identify the restaurant branch from the photo or independently confirmed location/name
    and address. When the photo includes capture location, use it for a physical menu only,
    and require corroborating venue evidence. Never assign a venue to a screen capture by
@@ -58,9 +79,7 @@ Preserve the user's request. While processing the request use the existing
    check leaves the dish and any existing verified recommendations intact. The builder uses
    the system HTTP proxy or an HTTP proxy URL supplied in `HTTPS_PROXY` or `HTTP_PROXY`
    (lowercase variants also work).
-4. Use the menu builder shipped in the development image. It requires the separately
-   prepared Android compiler and signing files in `/data/local/agentos/light-app-lab/toolchain`
-   and native tools and libraries in the adjacent `native/` directory.
+4. Build and install the menu with the same tool directories used for preflight.
 
    ```sh
    sh /system_ext/etc/taku/app-kit/menu-app/build.sh /absolute/path/to/menu.json
@@ -71,8 +90,8 @@ Preserve the user's request. While processing the request use the existing
    result and let the user open the app from Chat. The receipt already confirms
    installation and launchability. In the final plain-text reply put the receipt on
    its own last line. Keep the marker out of commentary, code blocks and Markdown links.
-   If the template or toolchain is unavailable, surface the actual error. A different
-   generated interface cannot satisfy this workflow.
+   If files went missing after preflight, use the same Chat fallback. For any other
+   build failure, report the actual error and omit the receipt.
 
 The input has this structure:
 

@@ -2,7 +2,8 @@
 # Native Android app compiler for the explicitly prepared development environment.
 set -eu
 LAB=/data/local/agentos/light-app-lab
-TOOLS="$LAB/toolchain"
+TOOLS="${APP_KIT_TOOLCHAIN_DIR:-$LAB/toolchain}"
+NATIVE="${APP_KIT_NATIVE_DIR:-$LAB/native}"
 INSTALL_ONLY=false
 if [ "${1:-}" = --install-only ]; then
   INSTALL_ONLY=true
@@ -18,7 +19,7 @@ export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"
 native_tool() {
   tool="$1"
   shift
-  LD_LIBRARY_PATH="$LAB/native/lib" "$LAB/native/$tool" "$@"
+  LD_LIBRARY_PATH="$NATIVE/lib" "$NATIVE/$tool" "$@"
 }
 cd "$PROJECT"
 mkdir -p build/classes build/dex build/resources

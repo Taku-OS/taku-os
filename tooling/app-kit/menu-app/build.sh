@@ -1,20 +1,25 @@
 #!/system/bin/sh
 set -eu
 
-if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-  echo "Usage: sh $0 PATH_TO_MENU_JSON" >&2
+if [ "$#" -ne 1 ] || { [ "$1" != --check-env ] && [ ! -f "$1" ]; }; then
+  echo "Usage: sh $0 --check-env | PATH_TO_MENU_JSON" >&2
   exit 2
 fi
 
 LAB=/data/local/agentos/light-app-lab
 KIT=$(CDPATH= cd "$(dirname "$0")" && pwd)
 BUILDER="$KIT/../build-native.sh"
-TOOLS="$LAB/toolchain"
-case "$1" in
-  /*) INPUT="$1" ;;
-  *) INPUT="$PWD/$1" ;;
-esac
-export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"
+export APP_KIT_TOOLCHAIN_DIR="${APP_KIT_TOOLCHAIN_DIR:-$LAB/toolchain}"
+export APP_KIT_NATIVE_DIR="${APP_KIT_NATIVE_DIR:-$LAB/native}"
+for directory in "$APP_KIT_TOOLCHAIN_DIR" "$APP_KIT_NATIVE_DIR"; do
+  case "$directory" in /*) ;; *) echo "Expected absolute app-kit directory: $directory" >&2; exit 2;; esac
+done
+
+missing=false
+missing_path() {
+  printf 'APP_KIT_MISSING=%s PATH=%s\n' "$1" "$2" >&2
+  missing=true
+}
 
 for prerequisite in "$KIT/AndroidManifest.xml" "$KIT/template/index.html" \
   "$KIT/src/MenuData.java" "$KIT/src/MenuDishArtwork.java" \
@@ -22,18 +27,32 @@ for prerequisite in "$KIT/AndroidManifest.xml" "$KIT/template/index.html" \
   "$KIT/template/menu.css" "$KIT/template/menu.js" \
   "$KIT/template/fonts/SpaceGrotesk.woff2" "$KIT/template/fonts/HankenGrotesk.woff2" \
   "$BUILDER"; do
-  [ -r "$prerequisite" ] || { echo "Missing ROM Menu App file: $prerequisite" >&2; exit 1; }
+  [ -f "$prerequisite" ] && [ -r "$prerequisite" ] || missing_path rom_file "$prerequisite"
 done
-for prerequisite in "$TOOLS/ecj.jar" "$TOOLS/d8.dex" "$TOOLS/android.jar" \
-  "$TOOLS/android.classes.jar" "$TOOLS/apksigner.dex" "$TOOLS/debug.pk8" "$TOOLS/debug.x509.pem"; do
-  if [ ! -r "$prerequisite" ]; then
-    echo "Missing separately provisioned Android toolchain file: $prerequisite" >&2
-    exit 1
-  fi
+for file in ecj.jar d8.dex android.jar android.classes.jar apksigner.dex debug.pk8 debug.x509.pem; do
+  path="$APP_KIT_TOOLCHAIN_DIR/$file"
+  [ -f "$path" ] && [ -r "$path" ] || missing_path toolchain_file "$path"
 done
 for native in aapt aapt2 zipalign; do
-  [ -x "$LAB/native/$native" ] || { echo "Missing executable Android build tool: $LAB/native/$native" >&2; exit 1; }
+  path="$APP_KIT_NATIVE_DIR/$native"
+  [ -f "$path" ] && [ -x "$path" ] || missing_path executable "$path"
 done
+[ -d "$APP_KIT_NATIVE_DIR/lib" ] && [ -x "$APP_KIT_NATIVE_DIR/lib" ] || missing_path library_dir "$APP_KIT_NATIVE_DIR/lib"
+if [ "$missing" = true ]; then
+  echo 'APP_KIT_STATUS=missing_files' >&2
+  echo 'Use the development ROM menu template and provision the separate Android build tools. Set APP_KIT_TOOLCHAIN_DIR and APP_KIT_NATIVE_DIR for custom locations.' >&2
+  exit 69
+fi
+if [ "$1" = --check-env ]; then
+  echo 'APP_KIT_STATUS=files_present'
+  exit 0
+fi
+
+case "$1" in
+  /*) INPUT="$1" ;;
+  *) INPUT="$PWD/$1" ;;
+esac
+export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"
 for command in dalvikvm app_process; do
   command -v "$command" >/dev/null || { echo "Missing Android build tool: $command" >&2; exit 1; }
 done
@@ -71,10 +90,10 @@ trap 'exit 1' HUP INT TERM
 mkdir -p "$PROJECT/assets" "$PROJECT/src" "$PROJECT/validation/classes" "$PROJECT/validation/dex"
 cp -R "$KIT/template/." "$PROJECT/assets/"
 dalvikvm -Xmx512m -Djava.io.tmpdir="$PROJECT/validation" \
-  -cp "$TOOLS/ecj.jar" org.eclipse.jdt.internal.compiler.batch.Main -proc:none -16 \
-  -cp "$TOOLS/android.classes.jar" -d "$PROJECT/validation/classes" \
+  -cp "$APP_KIT_TOOLCHAIN_DIR/ecj.jar" org.eclipse.jdt.internal.compiler.batch.Main -proc:none -16 \
+  -cp "$APP_KIT_TOOLCHAIN_DIR/android.classes.jar" -d "$PROJECT/validation/classes" \
   "$KIT/src/MenuData.java" "$KIT/src/MenuDishArtwork.java" "$KIT/src/RecommendationLinks.java" >&2
-dalvikvm -Xmx512m -cp "$TOOLS/d8.dex" com.android.tools.r8.D8 --lib "$TOOLS/android.jar" \
+dalvikvm -Xmx512m -cp "$APP_KIT_TOOLCHAIN_DIR/d8.dex" com.android.tools.r8.D8 --lib "$APP_KIT_TOOLCHAIN_DIR/android.jar" \
   --min-api 36 --output "$PROJECT/validation/dex" \
   $(find "$PROJECT/validation/classes" -name '*.class') >&2
 chmod a-w "$PROJECT/validation/dex/classes.dex"
@@ -91,7 +110,7 @@ done
 sh "$BUILDER" --install-only "$PROJECT" >&2
 CLEANUP_INSTALL=true
 
-APK_PACKAGE=$(LD_LIBRARY_PATH="$LAB/native/lib" "$LAB/native/aapt" dump badging "$PROJECT/build/app.apk" | \
+APK_PACKAGE=$(LD_LIBRARY_PATH="$APP_KIT_NATIVE_DIR/lib" "$APP_KIT_NATIVE_DIR/aapt" dump badging "$PROJECT/build/app.apk" | \
   sed -n "s/^package: name='\([^']*\)'.*/\1/p")
 if [ "$APK_PACKAGE" != "$PACKAGE" ]; then
   echo 'The generated APK package does not match' >&2
