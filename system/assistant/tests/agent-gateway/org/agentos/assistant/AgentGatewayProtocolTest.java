@@ -146,6 +146,20 @@ public final class AgentGatewayProtocolTest {
         check(AgentGatewayProtocol.request("openSettings", "{\"page\":\"account\"}").getString("page").equals("account"));
         rejectsWithCode("INVALID_SETTINGS_PAGE", () -> AgentGatewayProtocol.request("openSettings", "{\"page\":\"login\"}"));
         rejects(() -> AgentGatewayProtocol.request("openMagpieManagement", "{\"url\":\"https://example.com\"}"));
+        check(AgentGatewayProtocol.request("takuAccountRead", "{}").length() == 0);
+        rejects(() -> AgentGatewayProtocol.request("takuAccountRead", "{\"url\":\"https://example.com\"}"));
+        check(AgentGatewayProtocol.request("takuAccountLogin", "{\"email\":\"a@taku.ai\"}").length() == 1);
+        // The password only ever arrives as the secret field's descriptor.
+        rejects(() -> AgentGatewayProtocol.request("takuAccountLogin", "{\"email\":\"a@taku.ai\",\"password\":\"secret\"}"));
+        rejects(() -> AgentGatewayProtocol.request("takuAccountLogin", "{}"));
+        check(AgentGatewayProtocol.request("takuAccountGoogle", "{}").length() == 0);
+        rejects(() -> AgentGatewayProtocol.request("takuAccountGoogle", "{\"redirectUri\":\"https://example.com\"}"));
+        check(AgentGatewayProtocol.request("takuAccountCancel", "{}").length() == 0);
+        check(AgentGatewayProtocol.request("takuAccountClearExpired", "{}").length() == 0);
+        check(AgentGatewayProtocol.request("takuAccountRefresh", "{}").length() == 0);
+        rejects(() -> AgentGatewayProtocol.request("takuAccountRefresh", "{\"password\":\"secret\"}"));
+        check(AgentGatewayProtocol.request("takuAccountLogout", "{}").length() == 0);
+        rejects(() -> AgentGatewayProtocol.request("takuAccountLogout", "{\"command\":\"sh\"}"));
         rejectsWithCode("UNSUPPORTED_PLUGIN_OPERATION", () -> AgentGatewayProtocol.request("pluginManager", "{\"operation\":\"rpc\"}"));
         rejectsWithCode("INVALID_argument", () -> AgentGatewayProtocol.request("pluginManager", "{\"operation\":\"show\",\"argument\":\"\"}"));
         rejectsWithCode("INVALID_name", () -> AgentGatewayProtocol.request("pluginManager", "{\"operation\":\"call-tool\",\"name\":false}"));
@@ -226,6 +240,19 @@ public final class AgentGatewayProtocolTest {
         check(visibleDelta.getJSONObject("params").length() == 3 && visibleDelta.getJSONObject("params").getString("delta").equals("中文🙂"));
         rejects(() -> AgentGatewayProtocol.sessionEvent(delta, KEY));
         rejects(() -> AgentGatewayProtocol.sessionEvent(new JSONObject(delta.toString()).put("method", "account/updated"), THREAD));
+        // A public reasoning summary streams by its own event; raw reasoning content has none.
+        JSONObject thought = new JSONObject(delta.toString()).put("method", "item/reasoning/summaryTextDelta").put("params", new JSONObject().put("turnId", "turn")
+                .put("itemId", "rs_1").put("summaryIndex", 1).put("delta", "**Weighing** 中文🙂").put("threadId", THREAD).put("extra", "private"));
+        JSONObject visibleThought = AgentGatewayProtocol.sessionEvent(thought, THREAD).getJSONObject("params");
+        check(visibleThought.length() == 4 && visibleThought.getString("delta").equals("**Weighing** 中文🙂") && visibleThought.getInt("summaryIndex") == 1
+                && visibleThought.getString("itemId").equals("rs_1"));
+        rejects(() -> AgentGatewayProtocol.sessionEvent(new JSONObject(thought.toString()).put("method", "item/reasoning/textDelta"), THREAD));
+        rejects(() -> AgentGatewayProtocol.sessionEvent(new JSONObject(thought.toString()).put("method", "item/reasoning/summaryPartAdded"), THREAD));
+        JSONObject thinking = new JSONObject(delta.toString()).put("method", "item/completed").put("params", new JSONObject().put("turnId", "turn").put("completedAtMs", 22_500)
+                .put("item", new JSONObject().put("id", "rs_1").put("type", "reasoning").put("summary", new JSONArray().put("Final thought")).put("durationMs", 21_500)));
+        JSONObject visibleThinking = AgentGatewayProtocol.sessionEvent(thinking, THREAD).getJSONObject("params");
+        check(visibleThinking.length() == 2 && visibleThinking.getJSONObject("item").getJSONArray("summary").getString(0).equals("Final thought")
+                && visibleThinking.getJSONObject("item").getInt("durationMs") == 21_500);
         JSONObject streamSnapshot = new JSONObject(delta.toString()).put("method", "session/snapshot").put("params", new JSONObject().put("thread",
                 new JSONObject().put("id", THREAD).put("turns", new JSONArray()).put("accessToken", "secret")));
         check(!AgentGatewayProtocol.sessionEvent(streamSnapshot, THREAD).getJSONObject("params").getJSONObject("thread").has("accessToken"));

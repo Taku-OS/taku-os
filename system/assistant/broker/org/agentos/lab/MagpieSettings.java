@@ -14,7 +14,9 @@ final class MagpieSettings {
  static final File DIR=new File("/data/local/agentos/magpie/config/magpie"), FILE=new File(DIR,"providers.json"), SECRETS=new File(DIR,"taku-credentials.json");
  static Handler handler; static android.os.FileObserver fileObserver;
  static final File HASH=new File(DIR,"taku-projection.sha256");
- static boolean startupReady;
+ static volatile boolean startupReady;
+ /** Runs once on this thread after the first successful startup reconcile (Taku Credits restore). */
+ static volatile Runnable afterStartup;
  static JSONObject file(File f)throws Exception{return f.exists()?new JSONObject(TaskBroker.read(f)):new JSONObject();}
  static void save(File f,JSONObject value)throws Exception{
   File dir=f.getParentFile();dir.mkdirs();android.system.Os.chmod(dir.getPath(),0700);File tmp=new File(dir,f.getName()+".taku.tmp");
@@ -126,8 +128,18 @@ final class MagpieSettings {
   config.put("groups",groups).put("scenes",bindings).put("updated_at",System.currentTimeMillis()).put("updated_by","taku");SystemAi.SETTINGS.put(SystemAiSettings.CONFIG,config.toString());sync();return target;
  }
  static String scene(String scene)throws Exception{String raw=SystemAi.SETTINGS.get(SCENES);return raw==null?"":new JSONObject(raw).optString(scene,"");}
- static String binding(String app,String role)throws Exception{
-  String raw=SystemAi.SETTINGS.get(SCENES);if(raw==null)return "";JSONObject b=new JSONObject(raw);String scene=app.equals("ime")&&role.equals("image")?"ime.vision":app.equals("org.agentos.assistant")&&role.equals("image")?"screen":app+"."+role;return b.optString(scene,"");
+ static String binding(String app, String role) throws Exception {
+  String raw = SystemAi.SETTINGS.get(SCENES);
+  if (raw == null) return "";
+  JSONObject bindings = new JSONObject(raw);
+  String scene = app + "." + role;
+  if ("image".equals(role)) {
+   if ("ime".equals(app)) scene = "ime.vision";
+   if ("org.agentos.assistant".equals(app)) scene = "screen";
+  }
+  String route = bindings.optString(scene, "");
+  if (route.isEmpty() && "org.agentos.notebook.image".equals(scene)) return bindings.optString("screen", "");
+  return route;
  }
  static String hash(File f)throws Exception{
   return hashBytes(Files.readAllBytes(f.toPath()));
@@ -164,7 +176,8 @@ final class MagpieSettings {
   // ActivityManager owns the observer; the standalone Broker receives UID-gated IPC.
   Thread starter=new Thread(()->{for(;;){try{TaskBroker.command("/system/bin/am","startservice","--user","0","-n","org.agentos.assistant/.MagpieSettingsObserverService");}catch(Exception e){System.err.println("Magpie observer service: "+e);}try{Thread.sleep(60000);}catch(InterruptedException e){return;}}},"magpie-observer-start");starter.setDaemon(true);starter.start();
  }
- static final Runnable STARTUP=new Runnable(){public void run(){try{startup();startupReady=true;}catch(Exception e){System.err.println("Magpie startup: "+e);handler.postDelayed(this,5000);}}};
+ static final Runnable STARTUP=new Runnable(){public void run(){try{startup();startupReady=true;}catch(Exception e){System.err.println("Magpie startup: "+e);handler.postDelayed(this,5000);return;}
+  Runnable hook=afterStartup;if(hook!=null)try{hook.run();}catch(Exception e){System.err.println("Magpie after startup: "+e);}}};
  static final Runnable APPLY=new Runnable(){public void run(){try{if(!startupReady){handler.postDelayed(this,5000);return;}sync();}catch(Exception e){System.err.println("Magpie Settings sync: "+e);handler.postDelayed(this,5000);}}};
  static final Runnable IMPORT=new Runnable(){public void run(){try{if(!startupReady){handler.postDelayed(this,5000);return;}fileChanged();}catch(Exception e){System.err.println("Magpie file sync: "+e);handler.postDelayed(this,5000);}}};
  static void schedule(){handler.removeCallbacks(APPLY);handler.postDelayed(APPLY,100);}

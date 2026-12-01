@@ -88,7 +88,9 @@ The following describes image integration in current source. Added or updated co
 
 The selected Lineage product does not introduce Pixel Launcher or Gemini. The upstream Recents provider remains temporarily for system gestures/Recents. Taku Quickstep contracts are not implemented, so replacing HOME does not mean Recents has also been replaced.
 
-Default navigation is gesture navigation (the single horizontal gesture bar in Figma 1-6): `taku.mk` sets `ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural`. OverlayManager enables it at boot only when the navigation-bar category has no enabled overlay. Fresh flashes and OTA devices without a manually selected mode therefore switch; three-button navigation selected in Settings is preserved. Development devices that previously selected three buttons can switch with `adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural`. [verify-artifacts.py](verify-artifacts.py) requires gesture navigation in product properties and both `NavigationBarModeGesturalOverlay` and `TakuGestureOverlay` in the image. This proves artifact contents only; actual navigation mode still needs device verification with the next complete build.
+The Pixel 9 product entry `taku.mk` includes `taku-core.mk` within the existing product node. The ARM64 emulator product inherits the same core fragment directly. The core owns shared packages, properties, overlays, and runtime file installation. Each product owns its OTA endpoint. The Pixel entry also owns the personal proxy opt-in.
+
+Default navigation is gesture navigation (the single horizontal gesture bar in Figma 1-6): `taku-core.mk` sets `ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural`. OverlayManager enables it at boot only when the navigation-bar category has no enabled overlay. Fresh flashes and OTA devices without a manually selected mode therefore switch; three-button navigation selected in Settings is preserved. Development devices that previously selected three buttons can switch with `adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural`. [verify-artifacts.py](verify-artifacts.py) requires gesture navigation in product properties and both `NavigationBarModeGesturalOverlay` and `TakuGestureOverlay` in the image. This proves artifact contents only; actual navigation mode still needs device verification with the next complete build.
 
 Assistant gestures: double-tap the system navigation handle to open Taku's text composer and focus the keyboard; long-press for temporary voice, release to send, slide to Cancel and release to cancel, or slide to Keep talking and release to continue the same recording. Patches in [launcher/](launcher/) for pinned Launcher3 `818f72b7` replace the `NavHandleLongPressInputConsumer` ContextualSearch branch only when Taku is the default assistant. Directional movement beyond slop, multiple pointers, lock screen, default-assistant changes, and consumer changes cancel it. If long press is not recognized, input continues to the original navigation consumer. Double-tap remains passive observation and does not consume navigation events.
 
@@ -162,3 +164,31 @@ TakuMemory uses the native Soong `privapp_allowlist` property. Its reviewed poli
 The `taku-memory-privapp-v1` integration derives only the four explicit policy/module/validator files from the immutable H snapshot; it preserves application source, pinned IME inputs, branding, runtime input contracts and platform/kernel locks. H failed real startup because the previous artifact gate omitted this policy; its logs and signed archive remain preserved. The new image still requires actual boot, stable system_server, granted DUMP, existing data/configuration checks and UI/AI acceptance. No enforcement switch, data wipe or temporary runtime policy is used.
 
 The standard Codex ARM64 archive includes the Taku plugin transaction patch, with source, size, and SHA-256 pinned in `runtime-assets.lock.json`. Taku release assets are in a private repository. Asset preparation requires GitHub CLI login or `GH_TOKEN` with repository read access; credentials are not included in the image. See [Codex runtime notes](../adapters/codex-runtime/README.md).
+
+### Kernel prebuilt cache and build timings
+
+The Pixel 9 image controller accepts an optional persistent host cache:
+
+```sh
+python3 scripts/pixel9-image.py start --kernel-cache-dir /path/to/kernel-cache
+```
+
+`TAKU_KERNEL_CACHE_DIR` supplies a default. For direct invocations of
+`image/build.sh` or `image/build-kernel.sh`, use the same option or environment
+variable with a directory writable inside the builder. An unset cache directory
+preserves the normal Bazel build. Use a cache writable only by trusted builders.
+
+The key binds the product and target, locked and resolved kernel sources
+(including the pinned prebuilt toolchains and GKI), wrapper and build
+configuration, builder/toolchain identity, and device boot/module inputs.
+The kernel source sync still runs. A verified hit installs the boot image and
+matched modules with the normal installer. A miss or damaged entry builds a
+fresh distribution and publishes it under a per-key lock.
+
+The results directory contains `timing-baseline.json` with stage durations in
+seconds. Unreached phases are null. The host controller adds signature
+verification and export as they run. Total is the sum of measured stages,
+excluding idle time between build and export. Repeated runs of signature verification or successful export
+accumulate measured time. The kernel section and `kernel-timing.json` report
+Bazel wall time, cache verification and installation wall time on a hit, and
+cache publication time on a miss.

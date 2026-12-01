@@ -32,6 +32,7 @@ internal class AgentViews {
                     val saved = File(ROOT, "$id.json")
                     if (saved.isFile) try { previous = MainReplySession.restored(JSONObject(TaskBroker.read(saved))) } catch (_: Exception) { }
                 }
+                AgentSessionReducer.retainReasoningTiming(raw, previous)
                 rawThreads[id] = raw
                 val session = replies.getOrPut(id) { MainReplySession(id, null) }
                 val view = session.project(raw, previous, true)
@@ -129,6 +130,33 @@ internal class AgentViews {
                 val thread = threads[id]
                 return if (thread == null) null else JSONObject(thread.toString())
             }
+        }
+
+        fun workspaceUtterance(thread: String, completed: JSONObject): String? = synchronized(AgentViews::class.java) {
+            val turns = rawThreads[thread]?.optJSONArray("turns")
+            val turn = turns?.let { MainReplyStream.find(it, completed.getString("id")) }
+            latestText(turn?.optJSONArray("items") ?: completed.optJSONArray("items"))
+        }
+
+        private fun latestText(items: JSONArray?): String? {
+            if (items == null) return null
+            for (i in items.length() - 1 downTo 0) {
+                val item = items.optJSONObject(i) ?: continue
+                if (item.optString("type") != "userMessage") continue
+                val parts = item.optJSONArray("content") ?: return null
+                return buildString {
+                    for (j in 0 until parts.length()) {
+                        val part = parts.optJSONObject(j) ?: continue
+                        if (part.optString("type") != "text") continue
+                        val text = part.opt("text") as? String ?: continue
+                        if (text.isBlank()) continue
+                        if (length + text.length + (if (isEmpty()) 0 else 1) > 4_000) return null
+                        if (isNotEmpty()) append('\n')
+                        append(text)
+                    }
+                }.takeIf { it.isNotBlank() }
+            }
+            return null
         }
 
         /**
@@ -375,7 +403,8 @@ internal class AgentViews {
                 val raw = rawThreads[id] ?: return
                 val view = threads[id] ?: return
                 val session = replies[id] ?: return
-                if (method == "turn/started" || method == "item/agentMessage/delta") liveThreads.add(id)
+                val streamed = method == "item/agentMessage/delta" || method == AgentSessionReducer.REASONING_SUMMARY_DELTA
+                if (method == "turn/started" || streamed) liveThreads.add(id)
                 if (method == "turn/completed") liveThreads.remove(id)
                 val update = session.update(raw, view, event) ?: return
                 for (change in update.replies) events.publish(id, "session/reply", change)
@@ -400,7 +429,7 @@ internal class AgentViews {
                     events.publish(id, publicMethod, publicParams)
                 }
                 val elapsed = System.nanoTime() - checkpoints.getOrDefault(id, 0L)
-                if (method != "item/agentMessage/delta" || terminalReply || elapsed >= 250_000_000L) checkpoint(view)
+                if (!streamed || terminalReply || elapsed >= 250_000_000L) checkpoint(view)
             }
         }
     }
