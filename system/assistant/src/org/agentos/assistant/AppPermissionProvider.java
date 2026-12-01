@@ -16,7 +16,9 @@ import org.json.JSONObject;
  *
  * - `check`: callable by trusted Taku enforcement hosts (Memory, Home, Audio, GodMode, SystemUI)
  *   to authorize a caller UID against `memory.read`, `memory.write`, `taku.control`, `taku.root`,
- *   or `taku.agent.invoke`.
+ *   or `taku.agent.invoke`. Each check is an access decision recorded in Recent requests; with
+ *   `"audit":false` it is a read-only availability peek (same verdict, nothing recorded or written),
+ *   for example whether the lock screen offers an app's AI action.
  * - `read` / `setMode` / `setScope` / `reset`: callable by root/system/shell CLI (`origin="cli"`),
  *   subject to manual-mode and root-escalation locks.
  */
@@ -38,17 +40,24 @@ public final class AppPermissionProvider extends ContentProvider {
      * `ambiguous_or_missing_uid` or `error:fail_closed` when the broker was not asked or failed.
      */
     static JSONObject checkLocal(Context context, int targetUid, String scope) {
+        return checkLocal(context, targetUid, scope, true);
+    }
+
+    /** {@link #checkLocal}; {@code audit} false is the read-only peek (no audit event, no file write). */
+    static JSONObject checkLocal(Context context, int targetUid, String scope, boolean audit) {
         try {
             if (AppPermissionCatalog.isTrustedSubject(context, targetUid, scope)) {
                 return new JSONObject().put("allowed", true).put("by", "trusted");
             }
             JSONObject app = AppPermissionCatalog.inspectSingleUid(context, targetUid);
             if (app == null) return new JSONObject().put("allowed", false).put("by", "ambiguous_or_missing_uid");
-            JSONObject verdict = NativeClient.exchange(new JSONObject()
+            JSONObject request = new JSONObject()
                     .put("op", "appPermissions")
                     .put("action", "check")
                     .put("scope", scope)
-                    .put("app", app));
+                    .put("app", app);
+            if (!audit) request.put("audit", false);
+            JSONObject verdict = NativeClient.exchange(request);
             return verdict.put("allowed", verdict.optBoolean("allowed", false));
         } catch (Exception failClosed) {
             try {
@@ -84,6 +93,9 @@ public final class AppPermissionProvider extends ContentProvider {
                 JSONObject input = arg == null || arg.isEmpty() ? new JSONObject() : new JSONObject(arg);
                 int targetUid = input.getInt("uid");
                 String scope = input.getString("scope");
+                Object auditValue = input.opt("audit");
+                if (auditValue != null && !(auditValue instanceof Boolean)) throw new IOException("INVALID_ARGUMENT");
+                boolean audit = !Boolean.FALSE.equals(auditValue);
                 if (AppPermissionCatalog.isTrustedSubject(context, targetUid, scope)) {
                     out.putString("result", new JSONObject()
                             .put("ok", true)
@@ -101,11 +113,14 @@ public final class AppPermissionProvider extends ContentProvider {
                             .toString());
                     return out;
                 }
-                JSONObject verdict = NativeClient.exchange(new JSONObject()
+                JSONObject request = new JSONObject()
                         .put("op", "appPermissions")
                         .put("action", "check")
                         .put("scope", scope)
-                        .put("app", app));
+                        .put("app", app);
+                // Only trusted enforcement hosts reach here, so only they can skip the audit.
+                if (!audit) request.put("audit", false);
+                JSONObject verdict = NativeClient.exchange(request);
                 out.putString("result", new JSONObject()
                         .put("ok", true)
                         .put("allowed", verdict.optBoolean("allowed", false))

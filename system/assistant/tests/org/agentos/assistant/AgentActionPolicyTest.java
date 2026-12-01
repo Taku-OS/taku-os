@@ -236,6 +236,20 @@ public final class AgentActionPolicyTest {
         check("{\"ok\":false,\"error\":\"BUSY\"}".equals(AgentActionPolicy.error(new AgentActionPolicy.Failure("BUSY"))),
                 "plain errors unchanged");
 
+        // What one admission records in the App Permission Center (once; readiness itself is a peek).
+        AgentActionPolicy.Failure scopeMissing = failure(() -> AgentActionPolicy.admit(ready(grantable, "deny", true, true, true), "Slack"));
+        check(Boolean.FALSE.equals(AgentActionPolicy.scopeAudit(ready(grantable, "deny", true, true, true), scopeMissing)),
+                "refused for the scope: one denied event");
+        check(Boolean.TRUE.equals(AgentActionPolicy.scopeAudit(ready(allowed, "manual", true, true, true), null)),
+                "admitted with the grant: one allowed event");
+        check(AgentActionPolicy.scopeAudit(ready(allowed, "manual", true, false, true),
+                failure(() -> AgentActionPolicy.admit(ready(allowed, "manual", true, false, true), "Slack"))) == null,
+                "refused for the Taku AI switch only: the scope decided nothing");
+        check(AgentActionPolicy.scopeAudit(ready(grantable, "deny", false, true, true), paused) == null,
+                "Taku AI paused: nothing recorded");
+        check(AgentActionPolicy.scopeAudit(new AgentActionPolicy.Readiness(allowed, "", true, true, true, false), null) == null,
+                "a trusted subject is not the center's decision");
+
         // consent arguments.
         String base = "{\"uid\":10123,\"package\":\"com.example.chat\",";
         AgentActionPolicy.Consent both = AgentActionPolicy.parseConsent(base + "\"grant\":[\"ai\",\"scope\"],\"from\":\"user\"}");

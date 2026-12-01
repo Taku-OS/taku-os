@@ -94,7 +94,8 @@ constructor(
         val now = android.os.SystemClock.elapsedRealtime()
         granted[uid]?.let { (offer, at) -> if (now - at < GRANT_TTL_MS) return offer }
         val offer = try {
-            val request = JSONObject().put("uid", uid).put("scope", SCOPE)
+            // An availability peek: not an access decision, so the App Permission Center records nothing.
+            val request = JSONObject().put("uid", uid).put("scope", SCOPE).put("audit", false)
             val reply = context.contentResolver.call(PERMISSIONS, "check", request.toString(), null)
             val verdict = JSONObject(reply?.getString("result") ?: "{}")
             verdict.optBoolean("ok") && (verdict.optBoolean("allowed") || verdict.optString("by") in UNDECIDED)

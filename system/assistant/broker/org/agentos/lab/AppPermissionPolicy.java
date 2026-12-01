@@ -570,6 +570,39 @@ public final class AppPermissionPolicy {
             }
         }
 
+        /**
+         * The same verdict as {@link #check} without its side effects: no audit event, no file write, no
+         * Auto review (an unreviewed app in Auto mode reads `auto:unreviewed`, not allowed). For
+         * availability checks by trusted enforcement hosts, such as whether the lock screen offers an
+         * app's AI action; real access decisions use {@link #check}.
+         */
+        public JSONObject peek(JSONObject app, String scope) {
+            try {
+                requireScope(scope);
+                String pkg = app.getString("packageName");
+                requirePackageName(pkg);
+                try (CleanupWork.Held ignored = CleanupWork.lock(lock)) {
+                    JSONObject state = readLocked();
+                    String mode = state.getString("mode");
+                    boolean allowRootInYolo = state.getBoolean("allowRootInYolo");
+                    JSONObject rawGrant = state.getJSONObject("grants").optJSONObject(pkg);
+                    JSONObject grant = isGrantValidForApp(rawGrant, app) ? rawGrant : null;
+                    if (MODE_AUTO.equals(mode) && grant == null && !MANUAL_ONLY_SCOPES.contains(scope)) {
+                        return new JSONObject().put("allowed", false).put("by", "auto:unreviewed").put("mode", mode);
+                    }
+                    boolean allowed = effectiveScopes(mode, allowRootInYolo, grant).optBoolean(scope, false);
+                    return new JSONObject().put("allowed", allowed)
+                            .put("by", decisionBy(mode, allowRootInYolo, grant, scope, allowed)).put("mode", mode);
+                }
+            } catch (Exception failClosed) {
+                try {
+                    return new JSONObject().put("allowed", false).put("by", "error:fail_closed");
+                } catch (Exception impossible) {
+                    throw new IllegalStateException(impossible);
+                }
+            }
+        }
+
         public boolean isRootAllowedForCachedOrProbedUid(int uid) {
             if (uid == 0 || uid == 1000 || uid == 2000) return true;
             if (uid < 10000) return false;
@@ -650,6 +683,11 @@ public final class AppPermissionPolicy {
             case "reset":
                 return store.reset(input.getString("packageName"), origin, installedApps);
             case "check":
+                // "audit":false: a read-only availability peek (AppPermissionProvider allows it only
+                // for trusted enforcement hosts); anything else is a recorded access decision.
+                if (Boolean.FALSE.equals(input.opt("audit"))) {
+                    return store.peek(input.getJSONObject("app"), input.getString("scope"));
+                }
                 return store.check(input.getJSONObject("app"), input.getString("scope"));
             default:
                 throw new IOException("UNKNOWN_APP_PERMISSION_ACTION");

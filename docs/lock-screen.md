@@ -296,7 +296,9 @@ For app developers: [lock-screen-notifications-developer-guide.md](lock-screen-n
   user has not decided on yet (picking one asks first; nothing is granted by listing it). Undecided is
   the App Permission Center's `check` `by` of `mode:deny`, `mode:manual`, `auto:manual_only`, or
   `manual:unset` (the app has a manual grant with no value for `taku.agent.invoke`, for example one
-  saved before the scope existed or made by switching other scopes). Apps the user explicitly
+  saved before the scope existed or made by switching other scopes). The menu asks with the unaudited
+  peek (`check` with `"audit":false`), so it never adds to App permissions' Recent requests; only a
+  run the assistant admits or refuses is recorded, once. Apps the user explicitly
   turned off in App permissions (`manual:deny`), or declined on a card since the screen came on, are
   left out. The actions'
   exact titles as pills around the button (two beside it, two above), newest card first, one per card,

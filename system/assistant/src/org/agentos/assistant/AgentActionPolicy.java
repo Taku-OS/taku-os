@@ -529,8 +529,17 @@ public final class AgentActionPolicy {
         /** A route bound to the `org.agentos.assistant.text` scene ("App text processing"). */
         public final boolean routeBound;
 
+        /** The App Permission Center decided {@link #scope} (not a trusted subject or an unmanaged UID). */
+        public final boolean centerDecided;
+
         public Readiness(ScopeState scope, String permissionMode, Boolean aiEnabled, boolean assistantSwitch,
                 boolean routeBound) {
+            this(scope, permissionMode, aiEnabled, assistantSwitch, routeBound, true);
+        }
+
+        public Readiness(ScopeState scope, String permissionMode, Boolean aiEnabled, boolean assistantSwitch,
+                boolean routeBound, boolean centerDecided) {
+            this.centerDecided = centerDecided;
             this.scope = scope;
             this.permissionMode = permissionMode == null ? "" : permissionMode;
             this.aiEnabled = aiEnabled;
@@ -580,6 +589,19 @@ public final class AgentActionPolicy {
             throw new IllegalStateException(impossible);
         }
         throw new Failure("CONSENT_REQUIRED", detail);
+    }
+
+    /**
+     * What one `run`/`rewrite` admission records in the App Permission Center's recent requests, once:
+     * {@code true} (allowed) when it was admitted with the center's grant, {@code false} (denied) when it
+     * was refused for the missing scope, {@code null} when the scope did not decide it (a trusted or
+     * unmanaged subject, or refused for something else first). The readiness itself, like the lock
+     * screen's menu, reads the center with an unaudited peek, so availability checks never flood the log.
+     */
+    public static Boolean scopeAudit(Readiness r, Failure refused) {
+        if (!r.centerDecided) return null;
+        if (refused == null) return r.scope == ScopeState.ALLOWED ? Boolean.TRUE : null;
+        return "CONSENT_REQUIRED".equals(refused.code) && r.scope == ScopeState.GRANTABLE ? Boolean.FALSE : null;
     }
 
     /** One validated `consent` request. */

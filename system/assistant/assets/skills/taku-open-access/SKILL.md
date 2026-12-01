@@ -134,6 +134,11 @@ Scopes are `memory.read`, `memory.write`, `taku.control`, `taku.root` and `taku.
 
 ```sh
 taku_call "$Q" setScope '{"packageName":"com.example.chat","scope":"taku.agent.invoke","allowed":true}'
+# One app UID against one scope, for trusted enforcement hosts (root/system/shell, platform-signed apps):
+# {ok, allowed, by}. Each check is an access decision recorded in Recent requests (`read` recentEvents,
+# at most 40). "audit":false is a read-only peek: the same verdict, nothing recorded or written (an
+# unreviewed app in auto mode reads by "auto:unreviewed"). Use the peek to ask whether something is available.
+taku_call "$Q" check '{"uid":10123,"scope":"taku.agent.invoke","audit":false}'
 ```
 
 Direct `plugin/read` takes `pluginName` and optional `marketplacePath` or `remoteMarketplaceName`. Reload MCP after direct plugin changes. `/system_ext/bin/taku-plugin` shares the plugin GUI's native RPC: `list`, `status`, `install MARKETPLACE_PATH NAME`, `enable ID`, `disable ID`, `uninstall ID` (alias `remove`), `reload`. JSON results; exit 1 signals failure, exit 2 a successful change with failed MCP reload. List covers registered sources including the workspace.

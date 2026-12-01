@@ -81,8 +81,10 @@ the App Permission Center scope **`taku.agent.invoke`** ("AI actions in notifica
   App permissions shows the exception on that app (**AI actions in notifications** on) and the user can
   turn it off there.
 - The user can also allow an app in **Taku AI → App permissions**: choose manual approval, open the app
-  and turn on **AI actions in notifications**. A refused run is listed under **Recent requests** there,
-  one tap from that switch. Turning the switch off there also keeps the app out of the lock screen's
+  and turn on **AI actions in notifications**. Each run the assistant admits or refuses for this scope is
+  recorded once under **Recent requests** there (a refused run is one tap from that switch). The lock
+  screen's menu and the assistant's own readiness checks use the unaudited `check` peek
+  (`"audit":false`), so showing the menu records nothing. Turning the switch off there also keeps the app out of the lock screen's
   AI menu. A grant made only for other scopes leaves this one undecided (`check` `by` `manual:unset`,
   not allowed): the menu still offers the app and the alert asks, as before any grant.
 - Agent auto-review never grants this scope by itself (like memory changes and Root). Open access

@@ -133,11 +133,25 @@ public final class AgentActionProvider extends ContentProvider {
      * Unlocked user, then Taku AI on with a route for App text processing (`AGENT_UNAVAILABLE` with a
      * reason), then the user's consents (`NOT_PERMITTED` when the scope cannot be granted,
      * `CONSENT_REQUIRED` with `needs`), then a usable model. Also for each rewrite.
+     *
+     * The readiness reads the App Permission Center without auditing it; this admission is recorded
+     * there once ({@link AgentActionPolicy#scopeAudit}) when the scope decided it.
      */
     private static void admit(Context context, Request request) throws Failure {
         UserManager users = context.getSystemService(UserManager.class);
         if (users == null || !users.isUserUnlocked()) throw new Failure("USER_LOCKED");
-        AgentActionPolicy.admit(readiness(context, request.uid, request.packageName), request.appName);
+        AgentActionPolicy.Readiness readiness = readiness(context, request.uid, request.packageName);
+        Failure refused = null;
+        try {
+            AgentActionPolicy.admit(readiness, request.appName);
+        } catch (Failure failure) {
+            refused = failure;
+        }
+        if (AgentActionPolicy.scopeAudit(readiness, refused) != null) {
+            // The recorded access decision: the center's own audited check, the same verdict.
+            AppPermissionProvider.checkLocal(context, request.uid, AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE);
+        }
+        if (refused != null) throw refused;
         try {
             // Same consumer, switch and route as the assistant's other one-shot text features.
             JSONObject model = NativeClient.exchange(new JSONObject().put("op", "systemAi").put("action", "resolve")
@@ -148,9 +162,12 @@ public final class AgentActionProvider extends ContentProvider {
         }
     }
 
-    /** Reads what {@link AgentActionPolicy#missing} decides on. Registers the assistant's switch (off). */
+    /**
+     * Reads what {@link AgentActionPolicy#missing} decides on, with an unaudited App Permission Center
+     * peek. Registers the assistant's switch (off).
+     */
     private static AgentActionPolicy.Readiness readiness(Context context, int uid, String packageName) {
-        JSONObject verdict = AppPermissionProvider.checkLocal(context, uid, AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE);
+        JSONObject verdict = AppPermissionProvider.checkLocal(context, uid, AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE, false);
         AgentActionPolicy.ScopeState scope = verdict.optBoolean("allowed")
                 ? AgentActionPolicy.ScopeState.ALLOWED
                 : AppPermissionCatalog.isManagedApp(context, uid, packageName)
@@ -171,7 +188,14 @@ public final class AgentActionProvider extends ContentProvider {
         } catch (Exception unreadable) {
             route = false;
         }
-        return new AgentActionPolicy.Readiness(scope, verdict.optString("mode", ""), enabled, assistant, route);
+        return new AgentActionPolicy.Readiness(scope, verdict.optString("mode", ""), enabled, assistant, route,
+                centerDecided(verdict));
+    }
+
+    /** The verdict came from the App Permission Center's policy (not a trusted, unmanaged or failed check). */
+    private static boolean centerDecided(JSONObject verdict) {
+        String by = verdict.optString("by", "");
+        return !by.isEmpty() && !by.equals("trusted") && !by.equals("ambiguous_or_missing_uid") && !by.startsWith("error:");
     }
 
     /** Lists the assistant under Taku AI apps (off until the user turns it on) and returns the System AI state. */
@@ -192,7 +216,8 @@ public final class AgentActionProvider extends ContentProvider {
         String origin = AgentActionPolicy.consentOrigin(caller, isSystemUi(context, caller), consent.fromUser);
         org.json.JSONArray granted = new org.json.JSONArray();
         if (consent.grants.contains(AgentActionPolicy.NEED_SCOPE)) {
-            JSONObject verdict = AppPermissionProvider.checkLocal(context, consent.uid, AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE);
+            JSONObject verdict = AppPermissionProvider.checkLocal(context, consent.uid,
+                    AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE, false);
             if (!verdict.optBoolean("allowed")) {
                 if (!AppPermissionCatalog.isManagedApp(context, consent.uid, consent.packageName)) {
                     throw new Failure("NOT_PERMITTED");
@@ -208,7 +233,8 @@ public final class AgentActionProvider extends ContentProvider {
                 } catch (Exception refused) {
                     throw new Failure(code(refused));
                 }
-                if (!AppPermissionProvider.isAllowedLocal(context, consent.uid, AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE)) {
+                if (!AppPermissionProvider.checkLocal(context, consent.uid, AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE, false)
+                        .optBoolean("allowed")) {
                     throw new Failure("CONSENT_FAILED");
                 }
                 granted.put(AgentActionPolicy.NEED_SCOPE);
