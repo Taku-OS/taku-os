@@ -342,6 +342,25 @@ Known limits of the broker startup change (finding 11), kept for now:
 - A failed post-unlock `broker-setup` is logged and not retried until the next boot; before, init restarted the whole service.
 - Binding early narrows the squatting window but does not close it: a direct-boot-aware app can bind a name before `sys.boot_completed`. Init-reserved sockets (D8 option B) remove it.
 
+**PR #93 build-input follow-up, 2026-12-01:**
+
+- The Agent APK pin predates four added inputs and five changed files from this
+  review. TakuAgent is rebuilt as `0.5.11` / code `23` and its published APK and
+  source closure are bound in `image/runtime-assets.lock.json`.
+  [Published APK](https://github.com/Taku-OS/taku-os/releases/tag/agent-ui-0.5.11-code23-43f4f779),
+  source `43f4f779a`; the downloaded bytes match the local signed build.
+- The Audio source pin was already repaired in `4e1f03a42`. Its original x86_64
+  cloud build receipt still matches all 89 compilation inputs. The original APK
+  (`0b515a01…`) and bridge (`2b8443b4…`) match the existing lock exactly; restoring
+  those cached artifacts makes full `prepare-rom.py` verification pass. The Audio
+  lock is retained, rather than replaced with different local compiler output.
+- Passing: `image/agent_ui.py check`, full Audio `prepare-rom.py`, 18 ROM input
+  contract tests, five Audio runtime suites, eight secret-scan tests, Agent
+  typecheck and lint. Three verified source-digest false positives have exact
+  value-and-path exceptions; different values and other paths remain detected.
+- This verifies component builds and the ROM input gates. It does not constitute
+  a new cloud ROM build, release-key signing run or emulator security acceptance.
+
 ## Decisions
 
 Agreed 2026-11-30. The options considered are kept below each decision for the record.

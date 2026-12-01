@@ -126,6 +126,11 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^image/runtime\-assets\.lock\.json$''']
 regexes = [
+    # PR #93 source digests, verified against the pinned 43f4f779 source blobs:
+    # SecretFieldView.kt, HomeAssistantAccess.kt and SecretField.tsx (not credentials).
+    '''^1775f09d44951b8875bae7c509bb769763f5e6d7656035f73a973a6d0ef8c485$''',
+    '''^28d5cd9b3a847349cbe89368ea48705f66ea9027c3cc914cbde0e3e44969c0a6$''',
+    '''^e477ecb5d0f02776f9ffb5f3f13d7f049cc7863b552b259bd1e9fb4cc0322652$''',
     # SHA-256 of system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/design/Tokens.kt.
     '''^56d2d3c9a73137ca1d84d335e355f83b5acebe2db26e72517b66ce216255aad7$''',
     # Verified onboarding source SHA-256 digests: Tokens.kt and TakuCallerAccess.kt.
