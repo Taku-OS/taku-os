@@ -43,6 +43,8 @@ content read --user "$U" --uri "$N/images/SAVED_ID" > original.png
 - `AgentViewProjection` preserves `notebook_recall` and `notebook_read_video` JSON receipts in
   display history while omitting binary image payloads. When native history is reopened, image
   grants are refreshed in the background and may become available after the history response.
+  The broker drops echoed inline image URLs as it reads app-server stdout, before applying the
+  message size limit. The app-server still receives the contact sheets as model inputs.
 
 ## Built-in Figma motion workflow
 
