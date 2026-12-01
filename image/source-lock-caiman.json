@@ -37,7 +37,7 @@
     {
       "repo": "TheMuppets/proprietary_vendor_google_caiman",
       "path": "vendor/google/caiman",
-      "revision": "6f00e36ebf8c8e2fee8c911ee6f7eceec96ddcde",
+      "revision": "7c8dd254e7ecad2041d771dac0520558d7765fa6",
       "branch": "lineage-24.0",
       "source": "Public lineage-24.0 ref resolved to immutable commit"
     }
@@ -50,6 +50,6 @@
   "androidVersion": 17,
   "apiLevel": 37,
   "aospTag": "android-17.0.0_r1",
-  "devicesManifestSha256": "107f5cef7d57bd29fca220b817ab5c41cfe412845396556c15f6f8a8203598b5",
+  "devicesManifestSha256": "7ed5e7347f43b2105558dce449f9d800ac5f387f2ce9505f038d26cba438507e",
   "resolvedOn": "2026-11-30"
 }
