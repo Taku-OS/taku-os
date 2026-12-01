@@ -41,10 +41,10 @@ final class ImeReplies {
   synchronized(jobs){
    prune();long time=now();
    if(action.equals("diagnostics")){
-    if(peer!=0)throw new SecurityException("Readable only for development diagnostics");
+    if(peer!=0&&peer!=android.os.Process.SYSTEM_UID)throw new SecurityException("Readable only for development diagnostics");
     return new JSONObject().put("captures",captures.get()).put("modelRequests",modelRequests.get()).put("cacheHits",cacheHits.get()).put("coalesced",coalesced.get()).put("cachedEntries",reuse.cachedEntries()).put("pendingFlights",reuse.pendingFlights());
    }
-   if(action.equals("latest")){if(peer!=0)throw new SecurityException("Readable only for development diagnostics");Job j=jobs.values().stream().filter(x->x.source.equals(p.optString("foreground"))).max(Comparator.comparingLong(x->x.started)).orElseThrow(()->new IOException("No result"));return view(j);}
+   if(action.equals("latest")){if(peer!=0&&peer!=android.os.Process.SYSTEM_UID)throw new SecurityException("Readable only for development diagnostics");Job j=jobs.values().stream().filter(x->x.source.equals(p.optString("foreground"))).max(Comparator.comparingLong(x->x.started)).orElseThrow(()->new IOException("No result"));return view(j);}
    String id=p.getString("id");if(!id.matches("[a-f0-9-]{36}"))throw new IOException("Invalid request");int owner=p.getInt("owner");Job j=jobs.get(id);
    if(action.equals("cancel")){
     if(j!=null&&j.owner!=owner)throw new SecurityException("Not the current request");long[] previous=canceled.get(id);if(previous!=null&&previous[0]!=owner)throw new SecurityException("Not the current request");
