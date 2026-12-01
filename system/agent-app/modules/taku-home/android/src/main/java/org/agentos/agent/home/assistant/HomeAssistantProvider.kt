@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.agentos.agent.home.TakuCallerAccess
 import org.agentos.agent.home.snapshot
 
 /**
@@ -31,14 +32,17 @@ class HomeAssistantProvider : ContentProvider() {
     val scope = HomeAssistantAccess.requiredScope(method, parsed)
     var showContent = true
     if (appCtx != null) {
-      if (!org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid, scope)) {
+      val allowed = allowsHomeAssistantCall(method,
+        systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
+        permitted = { TakuCallerAccess.isAllowed(appCtx, callerUid, scope) },
+      )
+      if (!allowed) {
         out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
         return out
       }
       // No second check: trusted callers see everything, a third-party app only when it asked
       // for content and passed the taku.root check above.
-      showContent = scope == HomeAssistantAccess.ROOT ||
-        org.agentos.agent.home.TakuCallerAccess.isTrusted(appCtx, callerUid)
+      showContent = scope == HomeAssistantAccess.ROOT || TakuCallerAccess.isTrusted(appCtx, callerUid)
     }
     val identity = Binder.clearCallingIdentity()
     try {
@@ -176,3 +180,6 @@ class HomeAssistantProvider : ContentProvider() {
     const val HOME_ACTIVITY = "org.agentos.agent.home.HomeActivity"
   }
 }
+
+internal fun allowsHomeAssistantCall(method: String, systemGesture: () -> Boolean, permitted: () -> Boolean): Boolean =
+  method == "gesture/event" && systemGesture() || permitted()

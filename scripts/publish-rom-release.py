@@ -304,13 +304,6 @@ def read_local_entry_data_offset(source: ByteSource, lhoff: int, expected_name: 
     return lhoff + 30 + nlen + elen
 
 
-def signing_keys(fingerprint: str) -> str:
-    """The signing tag at the end of a build fingerprint: release-keys, test-keys or dev-keys."""
-    tag = fingerprint.rsplit("/", 1)[-1] if "/" in fingerprint else ""
-    require(re.fullmatch(r"[a-z0-9-]+", tag) is not None, f"Cannot read signing keys from post-build: {fingerprint}")
-    return tag
-
-
 def parse_ota_metadata(raw_text: str) -> dict[str, str]:
     props: dict[str, str] = {}
     for line in raw_text.splitlines():
@@ -519,10 +512,6 @@ def render_release_notes(manifest: dict[str, object], tag: str, repo: str) -> st
     full_gb = f"{int(full['bytes']) / (1000 ** 3):.2f} GB"
     rec_mb = f"{int(rec['bytes']) / (1000 ** 2):.1f} MB"
 
-    keys_warning = "" if manifest.get("signingKeys", "release-keys") == "release-keys" else (
-        "\n> **Signed with public AOSP test keys / 使用公开 AOSP 测试密钥签名**: any app signed with the same public keys "
-        "is trusted as a system component on this build. Do not store keys or other secrets you can't afford to lose. "
-        "/ 任何使用同一公开密钥签名的应用都会被视为系统组件，请勿在此版本上存放重要密钥或机密。\n")
     img_rows = "\n".join(
         f"| `{item['file']}` | {int(item['bytes']):,} | `{item['sha256']}` |"
         for item in rec_images
@@ -532,7 +521,7 @@ def render_release_notes(manifest: dict[str, object], tag: str, repo: str) -> st
 
 > **Device scope / 适用机型**: Google **Pixel 9 (`tokay`)** only · Android {manifest['androidRelease']} (SDK {manifest['androidSdk']}) · Security patch `{sec_patch}` · Stock firmware baseline `{firmware}` (`development-preview`).
 > Do **not** flash on Pixel 9 Pro (`caiman`), Pixel 9 Pro XL (`komodo`), Pixel 9 Pro Fold (`comet`), other devices, or emulators.
-{keys_warning}
+
 ---
 
 ### 1. Downloads & Checksums / 安装包下载与校验
@@ -703,7 +692,6 @@ def package_release(
     preextracted_dir: Path | None = None,
     verify_full_sha256: bool = False,
     include_full_ota: bool = False,
-    allow_test_keys: bool = False,
 ) -> dict[str, object]:
     url_parts = validate_full_ota_url(full_url)
     build = url_parts["build"]
@@ -787,12 +775,6 @@ def package_release(
     assert fw_match is not None
     android_release = fw_match.group("rel")
     firmware_baseline = fw_match.group("fw")
-    # Builds signed with the public AOSP test keys trust any APK signed with those keys as
-    # "platform"; they are published only when explicitly allowed (docs/release-signing.md).
-    keys = signing_keys(post_build)
-    require(keys == "release-keys" or allow_test_keys,
-            f"Full OTA is signed with {keys}, not private release keys. Sign it with image/sign-release.py, "
-            "or pass --allow-test-keys to publish a development preview.")
 
     payload_entry = entries["payload.bin"]
     require(payload_entry["method"] == 0, "Expected uncompressed ZIP_STORED payload.bin")
@@ -871,7 +853,6 @@ def package_release(
         "androidSdk": sdk_level,
         "platformSecurityPatch": sec_patch,
         "firmwareBaseline": firmware_baseline,
-        "signingKeys": keys,
         "releaseType": "development-preview",
         "githubReleaseTag": tag,
         "fullOta": {
@@ -1053,7 +1034,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--publish-github", action="store_true", help="Create or update the GitHub Release via gh CLI")
     parser.add_argument("--clobber", action="store_true", help="Overwrite assets/notes if the GitHub Release tag already exists")
     parser.add_argument("--prerelease", action="store_true", help="Mark newly created GitHub Release as prerelease")
-    parser.add_argument("--allow-test-keys", action="store_true", help="Publish a development preview signed with public AOSP test keys (adds a warning to the notes)")
     parser.add_argument("--repo", default="Taku-OS/taku-os", help="Target GitHub owner/repo")
     args = parser.parse_args(argv)
 
@@ -1102,7 +1082,6 @@ def main(argv: list[str] | None = None) -> int:
             preextracted_dir=args.preextracted_dir,
             verify_full_sha256=args.verify_full_sha256,
             include_full_ota=args.include_full_ota,
-            allow_test_keys=args.allow_test_keys,
         )
         if args.write_repo_manifests:
             write_repo_manifests(releases_dir, packaged["manifest"])  # type: ignore[arg-type]

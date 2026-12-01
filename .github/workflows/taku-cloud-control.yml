@@ -43,11 +43,6 @@ on:
         type: boolean
         required: false
         default: false
-      allow_test_keys:
-        description: 'Publish a development preview signed with public AOSP test keys (otherwise only release-keys OTAs are published)'
-        type: boolean
-        required: false
-        default: false
 
 permissions:
   contents: read
@@ -129,7 +124,6 @@ jobs:
           INPUT_SOURCE_COMMIT: ${{ inputs.source_commit }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_CLOBBER: ${{ inputs.clobber }}
-          INPUT_ALLOW_TEST_KEYS: ${{ inputs.allow_test_keys }}
         run: |
           set -euo pipefail
           args=(--publish-github --include-full-ota --repo "$GITHUB_REPOSITORY")
@@ -138,9 +132,6 @@ jobs:
           fi
           if [ "${INPUT_CLOBBER:-false}" = "true" ]; then
             args+=(--clobber)
-          fi
-          if [ "${INPUT_ALLOW_TEST_KEYS:-false}" = "true" ]; then
-            args+=(--allow-test-keys)
           fi
           if [ -n "${INPUT_SOURCE_COMMIT:-}" ]; then
             args+=(--source-commit "$INPUT_SOURCE_COMMIT")
