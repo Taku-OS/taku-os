@@ -104,7 +104,22 @@ class SurfProvider : ContentProvider() {
             if (homeUid == uid && pm.checkSignatures(uid, Process.myUid()) == PackageManager.SIGNATURE_MATCH) return
         }
         if (pkg == ASSISTANT_PACKAGE && pm.checkSignatures(uid, Process.SYSTEM_UID) == PackageManager.SIGNATURE_MATCH) return
+        // Any other app is governed by the App Permission Center (default deny), like every Taku
+        // surface: reading what Surf offers needs taku.control; sessions, pages, scripts, settings
+        // changes and web app changes act on the user's browsing and need taku.root.
+        if (uid >= Process.FIRST_APPLICATION_UID && permissionCenterAllows(context, uid, scopeFor(method))) return
         surfFail("PERMISSION_DENIED", "Caller is not authorized for Surf")
+    }
+
+    private fun scopeFor(method: String): String = if (method in CONTROL_METHODS) "taku.control" else "taku.root"
+
+    private fun permissionCenterAllows(context: Context, uid: Int, scope: String): Boolean = try {
+        val raw = context.contentResolver.call(PERMISSION_CENTER, "check",
+            JSONObject().put("uid", uid).put("scope", scope).toString(), null)?.getString("result")
+        val verdict = raw?.let(::JSONObject)
+        verdict != null && verdict.optBoolean("ok") && verdict.optBoolean("allowed")
+    } catch (_: Exception) {
+        false
     }
 
     private fun response(envelope: JSONObject): Bundle {
@@ -126,6 +141,9 @@ class SurfProvider : ContentProvider() {
     companion object {
         private const val HOME_PACKAGE = "org.agentos.agent"
         private const val ASSISTANT_PACKAGE = "org.agentos.assistant"
+        private val PERMISSION_CENTER = Uri.parse("content://org.agentos.assistant.permissions")
+        /** Read-only methods that expose no browsing content. */
+        private val CONTROL_METHODS = setOf("capabilities", "settings/read", "webapps/list")
         internal const val MAX_WIRE_CHARS = 384 * 1024
     }
 }

@@ -78,7 +78,7 @@ Both operations require the ordinary `taku.control` permission. Errors are `PERM
 
 ### Taku Surf
 
-Android Settings owns the default browser. Read `cmd role get-role-holders --user 0 android.app.role.BROWSER`. Open an HTTP or HTTPS link using `am start -a android.intent.action.VIEW -d 'https://example.org/'`. On an unlocked user, shell/root and designated Taku callers can control Surf via `$S`. `taku.control` alone does not authorize it.
+Android Settings owns the default browser. Read `cmd role get-role-holders --user 0 android.app.role.BROWSER`. Open an HTTP or HTTPS link using `am start -a android.intent.action.VIEW -d 'https://example.org/'`. On an unlocked user, shell/root and designated Taku callers can control Surf via `$S`. Other apps go through the App Permission Center: `taku.control` allows `capabilities`, `settings/read` and `webapps/list`; every other method needs `taku.root`; `agent/execute` and `agent/revoke` are for the Broker only. Otherwise the call returns `PERMISSION_DENIED`.
 
 ```sh
 taku_call "$S" capabilities '{}'
@@ -132,7 +132,7 @@ When the active thread advertises `taku_phone.surf`, send `{action,...fields}`. 
 | `webapp_open`, `webapp_remove` | `webAppId` |
 | `webapp_move` | `webAppId`, `page`, optional `index` |
 
-For session, target, script, inspect, install and web app open operations, request and open Surf with the current thread's `request_apps` and `open_app` tools. The Broker supplies the BScreen lease and scopes all resulting IDs to that allocation. `readOnly` permits read actions, including `webapp_inspect`. Evaluation is a write. In `ask` mode, approve the exact action and target before it runs. A screen under user control or a changed allocation can return `SCREEN_AGENT_PAUSED` or `SCREEN_CHANGED`. After `DISPLAY_REQUIRED`, open Surf on the allocated screen and read its current sessions. For example, use `{"action":"session_create","url":"https://example.org/"}` after opening Surf, then `session_show` with the returned ID and `sessions_list` to read the committed document.
+For session, target, script, inspect, install and web app open operations, request and open Surf with the current thread's `request_apps` and `open_app` tools. The Broker supplies the BScreen lease and scopes all resulting IDs to that allocation. Sessions the agent creates belong to that allocation: they are listed again after Surf restarts or is reopened on the screen, and they are closed when the allocation ends, except one the user is viewing on the main display, which becomes an ordinary tab. `readOnly` permits read actions, including `webapp_inspect`. Evaluation is a write. In `ask` mode, approve the exact action and target before it runs. A screen under user control or a changed allocation can return `SCREEN_AGENT_PAUSED` or `SCREEN_CHANGED`. After `DISPLAY_REQUIRED`, open Surf on the allocated screen and read its current sessions. For example, use `{"action":"session_create","url":"https://example.org/"}` after opening Surf, then `session_show` with the returned ID and `sessions_list` to read the committed document.
 
 `sessions_close_all` is a write and obeys the same lease and approval rules as `session_close`. It closes only the sessions returned by `sessions_list` for that allocation.
 

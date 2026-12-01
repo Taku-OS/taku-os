@@ -57,31 +57,71 @@ internal fun parseSurfArgs(text: String?): JSONObject {
 }
 
 private val explicitWebScheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
+private const val URI_TAIL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#@!$&'()*+,;="
+private val registryHost = Regex("^[a-z0-9_-]+(\\.[a-z0-9_-]+)*\\.?$")
+
+/**
+ * Percent-encodes what browsers accept after the authority but java.net.URI rejects (`|`, `{`,
+ * `}`, `^`, `` ` ``, `"`, `<`, `>`, `[`, `]`, non-ASCII, a second `#`, a `%` not starting an escape), so such
+ * links stay navigable instead of being dropped.
+ */
+private fun escapeUriTail(value: String): String {
+    val authority = value.indexOf("://").takeIf { it >= 0 }?.plus(3) ?: return value
+    val tail = value.indexOfAny(charArrayOf('/', '?', '#'), authority).takeIf { it >= 0 } ?: return value
+    val out = StringBuilder(value.length + 16).append(value, 0, tail)
+    var index = tail
+    var fragment = false
+    while (index < value.length) {
+        val point = value.codePointAt(index)
+        val width = Character.charCount(point)
+        val c = value[index]
+        when {
+            c == '#' && fragment -> out.append("%23")
+            c == '#' -> { fragment = true; out.append(c) }
+            c == '%' && index + 2 < value.length && value[index + 1].digitToIntOrNull(16) != null &&
+                value[index + 2].digitToIntOrNull(16) != null -> out.append(c)
+            width == 1 && c in URI_TAIL_CHARS -> out.append(c)
+            else -> String(Character.toChars(point)).toByteArray(Charsets.UTF_8).forEach {
+                out.append('%').append("0123456789ABCDEF"[(it.toInt() shr 4) and 0xf]).append("0123456789ABCDEF"[it.toInt() and 0xf])
+            }
+        }
+        index += width
+    }
+    return out.toString()
+}
 
 internal fun surfUrl(input: String, allowBareHost: Boolean = true): String {
     val value = input.trim()
     if (value.isEmpty() || value.length > 8192 || value.any { it <= ' ' || it == '\u007f' || it == '\\' }) {
         surfInvalid("Enter a valid HTTP or HTTPS URL")
     }
-    val withScheme = if (allowBareHost && !explicitWebScheme.containsMatchIn(value)) "https://$value" else value
+    val withScheme = escapeUriTail(if (allowBareHost && !explicitWebScheme.containsMatchIn(value)) "https://$value" else value)
     val urlError = "Enter a valid HTTP or HTTPS URL"
     val uri = try { URI(withScheme) } catch (_: java.net.URISyntaxException) { surfInvalid(urlError) }
     val scheme = uri.scheme?.lowercase(Locale.ROOT)
     if (scheme != "https" && scheme != "http") surfInvalid(urlError)
     val authority = uri.rawAuthority ?: surfInvalid(urlError)
     if (authority.contains('@') || authority.contains('%')) surfInvalid(urlError)
-    val parsed = if (uri.host != null) uri else {
+    val host: String
+    val rawPort: Int
+    if (uri.host != null) {
+        host = uri.host.lowercase(Locale.ROOT)
+        rawPort = uri.port
+    } else {
+        // A registry-based authority: an IDN or a name java.net.URI won't treat as a server, such
+        // as one with `_` (my_host.example.com), which browsers open.
         val name = authority.substringBefore(':')
-        val ascii = try { IDN.toASCII(name, IDN.USE_STD3_ASCII_RULES) } catch (_: IllegalArgumentException) {
+        val portText = authority.substring(name.length).removePrefix(":")
+        val ascii = try { IDN.toASCII(name).lowercase(Locale.ROOT) } catch (_: IllegalArgumentException) {
             surfInvalid(urlError)
         }
-        try { URI("$scheme://$ascii${authority.substring(name.length)}") } catch (_: java.net.URISyntaxException) {
-            surfInvalid(urlError)
-        }
+        if (ascii.isEmpty() || ascii.length > 253 || !registryHost.matches(ascii)) surfInvalid(urlError)
+        if (portText.isNotEmpty() && !portText.all { it in '0'..'9' } || portText.length > 5) surfInvalid(urlError)
+        host = ascii
+        rawPort = portText.toIntOrNull() ?: -1
     }
-    val host = parsed.host?.lowercase(Locale.ROOT) ?: surfInvalid(urlError)
-    if (parsed.port == 0 || parsed.port > 65535) surfInvalid(urlError)
-    val port = parsed.port.takeUnless { it == -1 || scheme == "https" && it == 443 || scheme == "http" && it == 80 }
+    if (rawPort == 0 || rawPort > 65535) surfInvalid(urlError)
+    val port = rawPort.takeUnless { it == -1 || scheme == "https" && it == 443 || scheme == "http" && it == 80 }
     val normalized = buildString {
         append(scheme).append("://").append(host)
         if (port != null) append(':').append(port)
@@ -115,6 +155,8 @@ internal data class SurfSession(
     val usedAt: Long,
     val webAppId: String?,
     val browserChrome: Boolean,
+    /** The BScreen allocation whose agent created this session, until that allocation ends. */
+    val agentAllocation: String? = null,
 )
 
 internal data class SurfState(
@@ -145,6 +187,7 @@ internal class SurfStore(context: Context, private val main: Handler = Handler(L
                             value.nullableString("initialUrl"),
                             value.nullableString("title"), value.getLong("usedAt"),
                             value.nullableString("webAppId"), value.optBoolean("browserChrome"),
+                            value.nullableString("agentAllocationId"),
                         )
                     },
                     root.nullableString("activeSessionId"),
@@ -163,7 +206,7 @@ internal class SurfStore(context: Context, private val main: Handler = Handler(L
                         .putNullable("recoverableUrl", it.recoverableUrl).putNullable("initialUrl", it.initialUrl)
                         .putNullable("title", it.title)
                         .put("usedAt", it.usedAt).putNullable("webAppId", it.webAppId)
-                        .put("browserChrome", it.browserChrome))
+                        .put("browserChrome", it.browserChrome).putNullable("agentAllocationId", it.agentAllocation))
                 }
                 val bytes = JSONObject().putNullable("userAgentOverride", state.override)
                     .putNullable("activeSessionId", state.activeId).put("sessions", sessions)

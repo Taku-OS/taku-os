@@ -103,7 +103,10 @@ internal class SurfBrowser private constructor(private val context: Context) {
             admissions[allocation]?.let {
                 if (it.lease.controlRevision <= revoked.getValue(allocation)) admissions.remove(allocation)
             }
-            if (revision == null) cancelledTurns.removeAll { it.first == allocation }
+            if (revision == null) {
+                cancelledTurns.removeAll { it.first == allocation }
+                ready { endAllocation(allocation) }
+            }
         }
         pageOwners[allocation]?.let { owners ->
             val matching = owners.filter {
@@ -144,10 +147,66 @@ internal class SurfBrowser private constructor(private val context: Context) {
     fun detach(host: SurfActivity) {
         hosts.remove(host)
         bindings.values.removeAll { it.host === host }
-        admissions.values.filter { it.host === host }.forEach {
-            revoke(it.lease.allocationId, it.lease.controlRevision, null)
-        }
+        admissions.values.filter { it.host === host }.forEach { releaseAdmission(it.lease) }
         targets.values.filter { it.host === host }.forEach { destroy(it) }
+    }
+
+    /**
+     * The window that held [lease]'s admission is gone (back with no history, recreation). Its
+     * admission and page access end, but the revision is not fenced: the Broker still holds Surf
+     * for that screen, and opening Surf there again admits the same lease. Revocation fences.
+     */
+    private fun releaseAdmission(lease: SurfLease) {
+        admissions.remove(lease.allocationId)
+        pageOwners[lease.allocationId]?.let { owners ->
+            owners.filter { it.controlRevision <= lease.controlRevision }.forEach { owner ->
+                targets.values.toList().forEach { it.page.revoke(owner.pageOwner) }
+                owners.remove(owner)
+            }
+            if (owners.isEmpty()) pageOwners.remove(lease.allocationId)
+        }
+    }
+
+    /**
+     * [allocation] ended for good. Its agent's sessions would otherwise stay invisible to every
+     * later agent yet count toward the session limit: close them, except any the user is viewing
+     * on the main display, which become ordinary sessions.
+     */
+    private fun endAllocation(allocation: String) {
+        val owned = state.sessions.filter { it.agentAllocation == allocation }
+        if (owned.isEmpty()) return
+        // The allocation's own screen is going away; only a window on the main display keeps one.
+        val viewed = owned.filter { session ->
+            hosts.any { it.displayId == Display.DEFAULT_DISPLAY && it.selectedId == session.id }
+        }.mapTo(HashSet()) { it.id }
+        val closed = owned.map { it.id }.filterNot(viewed::contains).toSet()
+        val remaining = state.sessions.mapNotNull { session ->
+            when {
+                session.id in closed -> null
+                session.id in viewed -> session.copy(agentAllocation = null)
+                else -> session
+            }
+        }
+        val active = if (state.activeId in closed) remaining.maxByOrNull { it.usedAt }?.id else state.activeId
+        commit(state.copy(sessions = remaining, activeId = active)) { }
+        closed.forEach(::discardSession)
+        hosts.forEach { host ->
+            if (host.selectedId in closed) host.select(null, null)
+            host.refreshTabs()
+        }
+    }
+
+    /**
+     * Sessions the allocation's agent created stay its own across Surf restarts, windows and
+     * revisions: an admitted lease sees them again, so it can always list and close them.
+     */
+    private fun rebind(admitted: Binding) {
+        for (session in state.sessions) {
+            if (session.agentAllocation != admitted.lease.allocationId) continue
+            val current = bindings[session.id]
+            if (current == null || current.lease != admitted.lease || current.host !== admitted.host)
+                bindings[session.id] = admitted
+        }
     }
 
     fun currentTarget(host: SurfActivity): SurfTarget? = targets[host.selectedId]
@@ -416,7 +475,10 @@ internal class SurfBrowser private constructor(private val context: Context) {
         val host = hosts.lastOrNull { it.displayId == lease.displayId && it.shown }
             ?: surfFail("DISPLAY_REQUIRED", "Open Surf on the allocated display first")
         if (previous != null && previous.host !== host) surfFail("SCREEN_CHANGED", "Surf Activity changed")
-        return Binding(lease, host).also { admissions[lease.allocationId] = it }
+        return Binding(lease, host).also {
+            admissions[lease.allocationId] = it
+            rebind(it)
+        }
     }
 
     private fun requireLeaseFence(lease: SurfLease) {
@@ -459,7 +521,8 @@ internal class SurfBrowser private constructor(private val context: Context) {
 
     private fun create(url: String?, app: SurfWebApp?, access: Access, reply: SurfReply) {
         if (state.sessions.size >= 32) surfFail("SESSION_LIMIT", "Close a session before creating another")
-        val session = SurfSession(newSurfId(), null, url, null, System.currentTimeMillis(), app?.id, app?.kind != "pwa")
+        val session = SurfSession(newSurfId(), null, url, null, System.currentTimeMillis(), app?.id, app?.kind != "pwa",
+            access.lease?.allocationId)
         access.lease?.let { bindings[session.id] = Binding(it, checkNotNull(access.host)) }
         commit(state.copy(sessions = state.sessions + session)) { result ->
             reply(result.map { JSONObject().put("sessionId", session.id) })

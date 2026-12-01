@@ -252,7 +252,8 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
           } else AssistantEntry(scene, controller, pager.pageCount, pager.currentPage, navInset, gestures)
           if (controller.editingHome) HomeEditingToolbar(controller, scene, statusInset)
         }
-        HomeWorkspacePreviews(controller, workspaceSidebar) { workspaceSidebarExpanded = it }
+        // Onboarding's takeover owns Home: no workspace bookmark or previews over its card.
+        if (!takeover) HomeWorkspacePreviews(controller, workspaceSidebar) { workspaceSidebarExpanded = it }
         FolderSheet(controller, backdrop)
         LauncherHomeMenu(controller, scene)
         DragOverlay(controller, backdrop)
