@@ -215,6 +215,48 @@ class BuilderIsolation(unittest.TestCase):
         self.assertEqual(json.loads((self.out / 'run-input.json').read_text())['buildNumber'],
                          '20261020024900')
 
+    def start_with_variant(self, recorded, env, **kwargs):
+        snapshot = self.out / 'snapshots' / ('a' * 64)
+        snapshot.mkdir(parents=True, exist_ok=True)
+        (snapshot / 'input-manifest.json').write_text(json.dumps({'files': []}))
+        (self.out / 'run-input.json').write_text(json.dumps({'buildNumber': '20261020024900', **recorded}))
+        environment = {k: v for k, v in builder.os.environ.items() if k != 'TAKU_RELEASE_HARDENED'}
+        environment.update(env)
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.dict(builder.os.environ, environment, clear=True), \
+                mock.patch.object(builder.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+                mock.patch.object(builder.subprocess, 'check_output', side_effect=['b' * 40, b'']), \
+                mock.patch.object(builder.subprocess, 'Popen'), \
+                mock.patch.object(builder, 'run') as launch, \
+                mock.patch.object(builder, 'ensure_report_server'), \
+                mock.patch.object(builder, 'state'):
+            builder.start(snapshot_input=(snapshot, 'a' * 64), **kwargs)
+        docker = next(call.args for call in launch.call_args_list if call.args[:2] == ('docker', 'run'))
+        return json.loads((self.out / 'run-input.json').read_text()), docker
+
+    def test_release_variant_is_recorded_and_passed_to_the_builder(self):
+        for env, expected in (({}, False), ({'TAKU_RELEASE_HARDENED': 'true'}, True)):
+            with self.subTest(env=env):
+                inputs, docker = self.start_with_variant({}, env)
+                self.assertIs(inputs['releaseHardened'], expected)
+                self.assertIn('TAKU_RELEASE_HARDENED=' + ('true' if expected else 'false'), docker)
+                for name in builder.PER_RUN_OUTPUTS:
+                    (self.out / name).unlink(missing_ok=True)
+
+    def test_verify_keeps_the_recorded_release_variant(self):
+        inputs, docker = self.start_with_variant({'releaseHardened': True}, {}, verify=True)
+        self.assertIs(inputs['releaseHardened'], True)
+        self.assertIn('TAKU_RELEASE_HARDENED=true', docker)
+        inputs, docker = self.start_with_variant({}, {}, verify=True)
+        self.assertNotIn('releaseHardened', inputs)
+        self.assertFalse(any(str(arg).startswith('TAKU_RELEASE_HARDENED=') for arg in docker))
+
+    def test_conflicting_or_invalid_release_variant_is_rejected_before_launch(self):
+        for recorded, env, kwargs in (({'releaseHardened': True}, {'TAKU_RELEASE_HARDENED': 'false'}, {'verify': True}),
+                                      ({}, {'TAKU_RELEASE_HARDENED': 'yes'}, {})):
+            with self.subTest(env=env), self.assertRaises(SystemExit):
+                self.start_with_variant(recorded, env, **kwargs)
+
     def lifecycle_fixture(self):
         snapshot = self.out / 'snapshots' / ('a' * 64)
         snapshot.mkdir(parents=True)

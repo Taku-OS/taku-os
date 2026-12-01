@@ -4,6 +4,11 @@ import argparse,datetime,fcntl,hashlib,json,os,pathlib,shutil,subprocess,sys,run
 import time
 import urllib.error,urllib.request
 from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE
+import importlib.util
+_release_variant_spec=importlib.util.spec_from_file_location(
+    'release_variant',pathlib.Path(__file__).resolve().parents[1]/'image/release_variant.py')
+release_variant=importlib.util.module_from_spec(_release_variant_spec)
+_release_variant_spec.loader.exec_module(release_variant)
 def run(*args,**kw):return subprocess.run(args,check=True,**kw)
 def digest(p):
     h=hashlib.sha256()
@@ -21,6 +26,7 @@ PER_RUN_OUTPUTS = (
     'google-apps-artifacts.json', 'audio-rom.json',
     'carrier-defaults-source.json', 'carrier-defaults-apk.json',
     'carrier-defaults-apk-signature.txt', 'carrier-defaults-apk-badging.txt',
+    'release-variant.json',
 )
 RUN_EVIDENCE = (
     'build.log', 'status.json', 'run-input.json', 'resolved-manifest.xml',
@@ -563,8 +569,15 @@ def validate_carrier_candidate(snap):
     return runpy.run_path(str(snap/'image/carrier_defaults.py'))['declaration']()
 
 
-def start(resume=False,verify=False,incremental=False,snapshot_input=None,resources=None,kernel_cache_dir=None):
+def start(resume=False,verify=False,incremental=False,snapshot_input=None,resources=None,kernel_cache_dir=None,retry_candidate=False):
     prepare_started=time.monotonic()
+    # dev / release-preview: resume, verify and retry keep the recorded candidate's variant.
+    inherit_variant=resume or verify or retry_candidate
+    try:
+        release_hardened=release_variant.controller_value(
+            os.environ.get(release_variant.ENV),
+            json.loads((OUT/'run-input.json').read_text()) if inherit_variant else None,inherit_variant)
+    except ValueError as error:raise SystemExit(str(error))
     if subprocess.run(['docker','container','inspect',NAME],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
         raise SystemExit('Builder already exists. Inspect status/logs; do not overwrite its inputs.')
     if not resume and not verify and any((OUT/name).exists() or (OUT/name).is_symlink() for name in PER_RUN_OUTPUTS):
@@ -582,7 +595,6 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     run('docker','volume','inspect',PREVIOUS,stdout=subprocess.DEVNULL)
     snap,key=snapshot_input if snapshot_input else snapshot();OUT.mkdir(exist_ok=True)
     carrier=validate_carrier_candidate(snap)
-    import runpy
     google=None
     if (snap/'image/google-services.lock.json').is_file():
         google=runpy.run_path(str(ROOT/'image/google_services.py'))['build_mount'](snap,ROOT)
@@ -615,6 +627,10 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
         inputs['googleApps']={k:v for k,v in apps.items() if k!='path'}
         inputs['distribution']='internal-test-only'
     inputs['previousSourceVolume']=PREVIOUS
+    variant_env=[]
+    if release_hardened is not None:
+        inputs['releaseHardened']=release_hardened
+        variant_env=['--env',release_variant.ENV+'='+('true' if release_hardened else 'false')]
     cache_mount=[]
     launch_image=IMAGE
     if not (resume or verify or incremental):
@@ -641,7 +657,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
         '--mount',f'type=volume,source={PREVIOUS},target=/previous,readonly',
         '--mount',f'type=bind,source={snap},target=/taku,readonly',
         '--mount',f'type=bind,source={OUT},target=/results',
-        *google_mount,*apps_mount,*cache_mount,*host_timing,launch_image,'bash','-c',('bash /taku/image/build.sh'+(' --incremental' if incremental else ' --verify-only' if verify else ' --resume' if resume else '')+' > /results/build.log 2>&1'))
+        *google_mount,*apps_mount,*cache_mount,*host_timing,*variant_env,launch_image,'bash','-c',('bash /taku/image/build.sh'+(' --incremental' if incremental else ' --verify-only' if verify else ' --resume' if resume else '')+' > /results/build.log 2>&1'))
     with (OUT/'publication.log').open('a') as publication:
         publisher=subprocess.Popen([sys.executable,str(ROOT/'scripts/publish-image-status.py'),'--watch'],stdout=publication,stderr=publication,start_new_session=True)
     ensure_report_server()
@@ -943,7 +959,7 @@ def retry(resume=False,verify=False):
     # Preserve the failed container and immutable input snapshot for diagnosis.
     archive_run_evidence(info,OUT/'attempts'/info['Id'][:12],new_candidate=not (resume or verify))
     run('docker','rename',NAME,NAME+'-failed-'+info['Id'][:12])
-    start(resume=resume,verify=verify,resources=info['HostConfig'],snapshot_input=candidate)
+    start(resume=resume,verify=verify,resources=info['HostConfig'],snapshot_input=candidate,retry_candidate=True)
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('action',choices=['start','derive','prepare-runtime','derive-runtime','rebuild-runtime','derive-runtime-repair','rebuild-runtime-repair','updater-preview','google-apps-preview','telephony-preview','rebuild','retry','resume','verify','status','logs','export'])
     parser.add_argument('--from-snapshot',help='Derive a repair from an existing immutable snapshot, excluding current WIP')

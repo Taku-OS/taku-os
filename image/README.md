@@ -106,6 +106,8 @@ Current Android 17 device configuration declares vendor baseline `CP2A.260805.00
 
 Linux musl programs use Android platform DNS through loopback ResolverBridge instead of hard-coded emulator DNS. The bridge, background-display rendering/targeted swipes, main-display activity preservation, and Home/Assistant roles were validated on a fresh Android 16 emulator. October 15 Pixel 9 component acceptance also covered independent proxy networking, real model replies, Android read-only tools, and Wi-Fi/proxy/assistant recovery after cold boot. It did not cover every IME, video, sleep, or hardware behavior and does not replace physical-device regression for current new components.
 
+Pixel images are built as `dev` (`ro.debuggable=1`, default) or `release-preview` (`ro.debuggable=0`) with `TAKU_RELEASE_HARDENED=false|true`; `WITH_ADB_INSECURE` is allowed only in the emulator product. See [release variants](../docs/release-variants.md) for how the switch reaches `ro.debuggable` and the build/artifact gates.
+
 ## Artifact verification
 
 [verify-artifacts.py](verify-artifacts.py) checks target-files ZIP CRC, product/vendor tokay properties, development build type, OTA pre-device, key partition images, Taku packages/JARs/scripts, and absence of Gemini/Pixel Launcher, recording SHA-256 and firmware entries. It performs file checks only. Thus `physicalDeviceVerified=false` and `coldBootVerified=false` in build results mean this artifact check did not run device tests; they do not negate separately recorded older-candidate installation or component tests. Every new candidate still needs independent device acceptance.

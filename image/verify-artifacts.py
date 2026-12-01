@@ -21,6 +21,7 @@ google_services_integration=None
 google_apps_integration=None
 carrier_defaults_integration=None
 agent_ui_integration=None
+release_variant_evidence=None
 with zipfile.ZipFile(packages[0]) as archive:
     names=set(archive.namelist())
     audio_root=pathlib.Path(__file__).resolve().parents[1]/'system/audio-engine'
@@ -106,6 +107,17 @@ with zipfile.ZipFile(packages[0]) as archive:
     if vbmeta_flags & ~1:
         raise SystemExit('Root vbmeta disables boot verification or has unsupported flags; cannot measure OTA baseline')
     signing_evidence['vbmetaFlags']=vbmeta_flags
+    # dev / release-preview (image/release_variant.py). Candidates recorded before the
+    # switch existed carry no releaseHardened and keep their historical contract.
+    if 'releaseHardened' in run_input:
+        if not isinstance(run_input['releaseHardened'],bool):
+            raise SystemExit('Invalid run-input releaseHardened')
+        import release_variant
+        try:
+            release_variant_evidence=release_variant.verify_target_files(
+                archive.read,names,run_input['releaseHardened'],misc_info,vbmeta_flags)
+        except ValueError as error:
+            raise SystemExit(str(error))
     for suffix in ['/TakuAssistant.apk','/agentos-task-broker.jar','/agentos-virtual-display.jar','/agentos-resolver-bridge.jar','/phone-display','/taku-device','/device-probe.sh','/taku-runtime-start','/codex/codex.tar.gz','/bin/magpie','/bin/magpie-runtime','/etc/init/taku-magpie.rc','/etc/magpie-LICENSE']:
         if not any(n.endswith(suffix) for n in names):raise SystemExit('Missing Taku integration: '+suffix)
     for entry in (
@@ -272,6 +284,9 @@ if google_services_integration:receipt['googleServicesIntegration']=google_servi
 if google_apps_integration:receipt['googleAppsIntegration']=google_apps_integration
 if carrier_defaults_integration:receipt['carrierDefaultsIntegration']=carrier_defaults_integration
 if agent_ui_integration:receipt['agentUiIntegration']=agent_ui_integration
+if release_variant_evidence:
+    receipt['releaseVariant']=release_variant_evidence
+    state['releaseVariant']=release_variant_evidence['variant']
 receipt_path=results/'baseline-receipt.json'
 receipt_bytes=(json.dumps(receipt,indent=2)+'\n').encode()
 temporary=receipt_path.with_suffix('.tmp');temporary.write_bytes(receipt_bytes);temporary.replace(receipt_path)
