@@ -85,8 +85,11 @@ final class PhoneNativeTools {
     new JSONObject().put("query", string(PhoneYelpSearchRoute.MAX_FIELD_LENGTH))
       .put("location", string(PhoneYelpSearchRoute.MAX_FIELD_LENGTH))));
   tools.put(tool("open_url","Open a known HTTP or HTTPS URL in a browser you hold from request_apps on this background screen. Use observe_background to verify that the intended page loaded.",new JSONObject().put("packageName",string(200)).put("url",string(4096))));
-  tools.put(tool("read_web_address","Read the visible Android Chrome address bar on this background screen. Requires an expected HTTPS origin such as https://example.com. If the address is shortened, focus the bar. If Chrome shows the current page as a suggestion, tap its edit icon to fill the current URL. Select all with press_key SELECT_ALL and read again without typing or submitting.",
-    new JSONObject().put("packageName",new JSONObject().put("type","string").put("enum",new JSONArray().put(PhoneBrowserAddress.CHROME))).put("expectedOrigin",string(300))));
+  JSONObject browserAddress=tool("read_web_address","Read the visible Android Chrome address bar on this background screen. Requires an expected HTTPS origin such as https://example.com. If the address is shortened, focus the bar. If Chrome shows the current page as a suggestion, tap its edit icon to fill the current URL. Select all with press_key SELECT_ALL and read again without typing or submitting. With allowSchemeElided=true, an unfocused bar showing the complete expected authority and path without a scheme may return candidateUrl. Reopen that candidate and verify the same page before treating it as its link.",
+    new JSONObject().put("packageName",new JSONObject().put("type","string").put("enum",new JSONArray().put(PhoneBrowserAddress.CHROME)))
+      .put("expectedOrigin",string(300)).put("allowSchemeElided",new JSONObject().put("type","boolean")));
+  browserAddress.getJSONObject("inputSchema").put("required",new JSONArray().put("packageName").put("expectedOrigin"));
+  tools.put(browserAddress);
   tools.put(tool("tap","Tap coordinates on the independent execution screen.",new JSONObject().put("x",new JSONObject().put("type","integer")).put("y",new JSONObject().put("type","integer"))));
   tools.put(tool("press_key","Send Enter, @, or select all on the independent execution screen. Verify the intended field has focus. AT opens asset mentions in supporting editors. SELECT_ALL selects text in the focused Android or webpage field. Check what Enter would submit before pressing it, and observe the result.",new JSONObject()
     .put("key",new JSONObject().put("type","string").put("enum",new JSONArray().put("ENTER").put("AT").put("SELECT_ALL")))));
@@ -218,10 +221,13 @@ final class PhoneNativeTools {
    return text(DedicatedScreensOnDevice.shared().release(thread, packages(args)).toString());
   if (name.equals("read_web_address")) {
    if (!PhoneBrowserAddress.CHROME.equals(args.opt("packageName"))) throw new IOException("BROWSER_ADDRESS_UNSUPPORTED");
-   if (args.length()!=2 || !(args.opt("expectedOrigin") instanceof String origin)) throw new IOException("INVALID_EXPECTED_ORIGIN");
+   boolean hasElisionOption=args.has("allowSchemeElided");
+   if (args.length()!=(hasElisionOption?3:2) || !(args.opt("expectedOrigin") instanceof String origin)) throw new IOException("INVALID_EXPECTED_ORIGIN");
+   if(hasElisionOption && !(args.opt("allowSchemeElided") instanceof Boolean))throw new IOException("INVALID_ARGUMENT");
+   boolean allowSchemeElided=args.optBoolean("allowSchemeElided",false);
    PhoneBrowserAddress.expectedOrigin(origin);
    return DedicatedScreensOnDevice.shared().withScreen(thread, p.optString("turnId"), DedicatedScreens.Use.READ_LINK,
-     PhoneBrowserAddress.CHROME, screen -> readWebAddress(screen,origin));
+     PhoneBrowserAddress.CHROME, screen -> readWebAddress(screen,origin,allowSchemeElided));
   }
   final JSONObject arguments=args;final String toolName=name;
   boolean yelpSearch = name.equals("open_yelp_search");
@@ -249,15 +255,15 @@ final class PhoneNativeTools {
      return executeScreen(p, arguments, toolName, screen);
     });
  }
- private static JSONObject readWebAddress(PhoneExecutionScreens.Screen screen,String origin)throws Exception {
+ private static JSONObject readWebAddress(PhoneExecutionScreens.Screen screen,String origin,boolean allowSchemeElided)throws Exception {
   PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();
   try {
    PhoneGestures.requireLive(screen);
    if(PhoneAppCatalog.currentUser()!=screen.userId)throw new IOException("ANDROID_USER_CHANGED");
-   String url=PhoneBrowserAddress.read(screen.displayId,origin);
+   PhoneBrowserAddress.ToolbarAddress address=PhoneBrowserAddress.read(screen.displayId,origin,allowSchemeElided);
    if(PhoneAppCatalog.currentUser()!=screen.userId)throw new IOException("ANDROID_USER_CHANGED");
    PhoneGestures.requireLive(screen);
-   return text(new JSONObject().put("url",url).toString());
+   return text(new JSONObject().put(address.schemeElided()?"candidateUrl":"url",address.value()).toString());
   } finally {PhoneTextInput.AUTOMATION_LOCK.unlock();}
  }
  static java.util.List<String> packages(JSONObject args) throws Exception {

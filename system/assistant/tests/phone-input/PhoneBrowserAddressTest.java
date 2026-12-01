@@ -23,6 +23,10 @@ public final class PhoneBrowserAddressTest {
         return PhoneBrowserAddress.readAddress(visible, false, -1, -1, ORIGIN);
     }
 
+    private static PhoneBrowserAddress.ToolbarAddress candidate(String visible) throws IOException {
+        return PhoneBrowserAddress.readAddress(visible, false, -1, -1, ORIGIN, true);
+    }
+
     public static void main(String[] args) throws Exception {
         if (!PhoneBrowserAddress.expectedOrigin("https://example.com/").getHost().equals("example.com"))
             throw new AssertionError("HTTPS origin with root path");
@@ -44,6 +48,28 @@ public final class PhoneBrowserAddressTest {
         rejects("BROWSER_ADDRESS_WRONG_ORIGIN", () -> read("https://user:password@example.com/canvas"));
         rejects("BROWSER_ADDRESS_WRONG_ORIGIN", () -> read("https://example.com:8443/canvas"));
         rejects("BROWSER_ADDRESS_INVALID", () -> read("https://example.com/canvas\n"));
+        String elided = CANVAS.substring("https://".length());
+        if (!candidate(elided).equals(new PhoneBrowserAddress.ToolbarAddress(CANVAS, true)))
+            throw new AssertionError("An opted-in, same-authority steady-state address is only a candidate");
+        if (!candidate(CANVAS).equals(new PhoneBrowserAddress.ToolbarAddress(CANVAS, false)))
+            throw new AssertionError("The exact visible URL stays exact when opted in");
+        URI nonDefaultPort = URI.create("https://example.com:8443");
+        if (!PhoneBrowserAddress.readAddress("example.com:8443/canvas", false, -1, -1, nonDefaultPort, true)
+                .equals(new PhoneBrowserAddress.ToolbarAddress("https://example.com:8443/canvas", true)))
+            throw new AssertionError("Candidate authority includes its visible explicit port");
+        rejects("BROWSER_ADDRESS_ELIDED", () -> PhoneBrowserAddress.readAddress(elided, true, 0, elided.length(), ORIGIN, true));
+        rejects("BROWSER_ADDRESS_EDITING", () -> PhoneBrowserAddress.readAddress(elided, true, 2, 5, ORIGIN, true));
+        rejects("BROWSER_ADDRESS_ELIDED", () -> candidate("www.example.com/canvas"));
+        rejects("BROWSER_ADDRESS_ELIDED", () -> candidate("example.com.evil.test/canvas"));
+        rejects("BROWSER_ADDRESS_ELIDED", () -> candidate("example.com@evil.test/canvas"));
+        rejects("BROWSER_ADDRESS_ELIDED", () -> candidate("//example.com/canvas"));
+        rejects("BROWSER_ADDRESS_ELIDED", () -> candidate("/canvas"));
+        rejects("BROWSER_ADDRESS_ELIDED", () -> candidate("example.com/canvas?projectId=…"));
+        rejects("BROWSER_ADDRESS_ELIDED", () -> candidate("example.com/canvas?projectId=..."));
+        rejects("BROWSER_ADDRESS_ELIDED", () -> candidate("example.com/canvas?projectId=\u200b"));
+        rejects("BROWSER_ADDRESS_WRONG_ORIGIN", () -> candidate("example.com:8443/canvas"));
+        rejects("BROWSER_ADDRESS_WRONG_ORIGIN", () -> candidate("http://example.com/canvas"));
+        rejects("BROWSER_ADDRESS_INVALID", () -> candidate("example.com/canvas?projectId=" + "a".repeat(4096)));
         System.out.println("PASS: Chrome toolbar address and HTTPS origin validation");
     }
 }

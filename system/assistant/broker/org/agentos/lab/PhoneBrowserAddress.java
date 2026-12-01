@@ -21,12 +21,15 @@ public final class PhoneBrowserAddress {
     static final String CHROME = "com.android.chrome";
     private static final String URL_BAR = CHROME + ":id/url_bar";
     private static final String SUCCESS = "TAKU_WEB_ADDRESS:";
+    private static final String CANDIDATE = "TAKU_WEB_ADDRESS_CANDIDATE:";
     private static final String FAILURE = "TAKU_WEB_ADDRESS_ERROR:";
+    record ToolbarAddress(String value, boolean schemeElided) {}
 
-    static String read(int display, String origin) throws Exception {
+    static ToolbarAddress read(int display, String origin, boolean allowSchemeElided) throws Exception {
         if (display <= 0) throw new IOException("URL_REQUIRES_BACKGROUND_SCREEN");
         ProcessBuilder builder = new ProcessBuilder("/system/bin/app_process", "/system/bin",
-                PhoneBrowserAddress.class.getName(), Integer.toString(display), origin);
+                PhoneBrowserAddress.class.getName(), Integer.toString(display), origin,
+                allowSchemeElided ? "allowSchemeElided" : "strict");
         builder.environment().put("CLASSPATH", System.getProperty("java.class.path"));
         builder.redirectError(new File("/dev/null"));
         Process helper = builder.start();
@@ -37,7 +40,9 @@ public final class PhoneBrowserAddress {
                 result = new String(output.readNBytes(16800), StandardCharsets.UTF_8).stripTrailing();
             }
             if (helper.exitValue() == 0 && result.startsWith(SUCCESS))
-                return readAddress(result.substring(SUCCESS.length()), false, -1, -1, expectedOrigin(origin));
+                return new ToolbarAddress(readHttpsAddress(result.substring(SUCCESS.length()), expectedOrigin(origin)), false);
+            if (allowSchemeElided && helper.exitValue() == 0 && result.startsWith(CANDIDATE))
+                return new ToolbarAddress(readHttpsAddress(result.substring(CANDIDATE.length()), expectedOrigin(origin)), true);
             if (result.startsWith(FAILURE) && result.substring(FAILURE.length()).matches("[A-Z_]+"))
                 throw new IOException(result.substring(FAILURE.length()));
             throw new IOException("BROWSER_ADDRESS_UNAVAILABLE");
@@ -62,13 +67,15 @@ public final class PhoneBrowserAddress {
     public static void main(String[] args) {
         int exit = 1;
         try {
-            if (args.length != 2) throw new IOException("INVALID_EXPECTED_ORIGIN");
+            if (args.length != 2 && (args.length != 3 || !List.of("strict", "allowSchemeElided").contains(args[2])))
+                throw new IOException("INVALID_EXPECTED_ORIGIN");
             int display = Integer.parseInt(args[0]);
             if (display <= 0) throw new IOException("URL_REQUIRES_BACKGROUND_SCREEN");
             URI origin = expectedOrigin(args[1]);
             if (android.os.Process.myUid() == 0) Os.setuid(2000);
             Looper.prepareMainLooper();
-            System.out.println(SUCCESS + observeToolbar(display, origin));
+            ToolbarAddress address = observeToolbar(display, origin, args.length == 3 && args[2].equals("allowSchemeElided"));
+            System.out.println((address.schemeElided() ? CANDIDATE : SUCCESS) + address.value());
             exit = 0;
         } catch (Exception error) {
             String code = error.getMessage();
@@ -77,7 +84,7 @@ public final class PhoneBrowserAddress {
         System.exit(exit);
     }
 
-    private static String observeToolbar(int display, URI origin) throws Exception {
+    private static ToolbarAddress observeToolbar(int display, URI origin, boolean allowSchemeElided) throws Exception {
         HandlerThread callbacks = new HandlerThread("phone-browser-address");
         callbacks.start();
         UiAutomation automation = null;
@@ -108,7 +115,7 @@ public final class PhoneBrowserAddress {
                             && window.getLayer() > top.getLayer() && (window.isActive() || window.isFocused()))
                         throw new IOException("BROWSER_ADDRESS_NOT_VISIBLE");
                 }
-                return addressFromWindow(top, origin);
+                return addressFromWindow(top, origin, allowSchemeElided);
             } finally {
                 for (AccessibilityWindowInfo window : windows) window.recycle();
             }
@@ -119,7 +126,8 @@ public final class PhoneBrowserAddress {
         }
     }
 
-    private static String addressFromWindow(AccessibilityWindowInfo window, URI origin) throws IOException {
+    private static ToolbarAddress addressFromWindow(AccessibilityWindowInfo window, URI origin,
+                                                    boolean allowSchemeElided) throws IOException {
         AccessibilityNodeInfo root = window.getRoot();
         if (root == null) throw new IOException("BROWSER_ADDRESS_NOT_VISIBLE");
         try {
@@ -136,7 +144,7 @@ public final class PhoneBrowserAddress {
                 if (bar == null || !bar.refresh() || !bar.isVisibleToUser() || bar.isPassword())
                     throw new IOException("BROWSER_ADDRESS_NOT_VISIBLE");
                 return readAddress(value(bar.getText()).toString(), bar.isFocused(),
-                        bar.getTextSelectionStart(), bar.getTextSelectionEnd(), origin);
+                        bar.getTextSelectionStart(), bar.getTextSelectionEnd(), origin, allowSchemeElided);
             } finally {
                 for (AccessibilityNodeInfo node : matches) node.recycle();
             }
@@ -156,11 +164,30 @@ public final class PhoneBrowserAddress {
     }
 
     static String readAddress(String text, boolean focused, int start, int end, URI origin) throws IOException {
+        return readAddress(text, focused, start, end, origin, false).value();
+    }
+
+    static ToolbarAddress readAddress(String text, boolean focused, int start, int end, URI origin,
+                                      boolean allowSchemeElided) throws IOException {
         if (text.isEmpty()) throw new IOException("BROWSER_ADDRESS_NOT_VISIBLE");
         // Chrome selects the full current URL on focus. An active editing caret can contain a draft.
         if (focused && (Math.min(start, end) != 0 || Math.max(start, end) != text.length()))
             throw new IOException("BROWSER_ADDRESS_EDITING");
         if (text.indexOf('\u2026') >= 0) throw new IOException("BROWSER_ADDRESS_ELIDED");
+        // Chrome's steady-state text can omit the scheme. It must retain the complete authorized
+        // authority and path. Keep the inferred HTTPS address separate from an observed exact URL.
+        if (allowSchemeElided && !focused) {
+            String prefix = origin.getRawAuthority() + "/";
+            if (text.regionMatches(true, 0, prefix, 0, prefix.length())) {
+                if (text.contains("...") || text.chars().anyMatch(c -> c < 0x21 || c > 0x7e))
+                    throw new IOException("BROWSER_ADDRESS_ELIDED");
+                return new ToolbarAddress(readHttpsAddress("https://" + text, origin), true);
+            }
+        }
+        return new ToolbarAddress(readHttpsAddress(text, origin), false);
+    }
+
+    private static String readHttpsAddress(String text, URI origin) throws IOException {
         URI uri = addressUri(text, 4096, "BROWSER_ADDRESS_INVALID");
         if (uri.getScheme() == null) throw new IOException("BROWSER_ADDRESS_ELIDED");
         if (!"https".equalsIgnoreCase(uri.getScheme()) || !validAuthority(uri)

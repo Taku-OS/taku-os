@@ -6,6 +6,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.LongSupplier;
 
 /** Version-pinned stdio client; owned by TaskBroker, never a second scheduler. */
 public final class CodexAppServer implements AutoCloseable {
@@ -40,6 +41,7 @@ public final class CodexAppServer implements AutoCloseable {
     private final Map<String, String> threadModels = new HashMap<>();
     private static final String EOF = "\u0000";
     private static final long TASK_EXECUTION_LIMIT_NANOS = TimeUnit.MINUTES.toNanos(15);
+    private static final long COMPOSER_EXECUTION_LIMIT_NANOS = TimeUnit.MINUTES.toNanos(90);
     private TaskStart taskStart;
 
     private static final class TaskStart {
@@ -847,7 +849,20 @@ public final class CodexAppServer implements AutoCloseable {
         }
     }
 
+    static long executionLimitNanos(JSONObject request) {
+        // The trusted composer gateway adds this receipt to persisted user submissions.
+        // Panel continuations can also carry a receipt and keep the normal task budget.
+        boolean composer = !request.has("kind") && !request.has("panelUpdate")
+                && LIVE_UUID.matcher(request.optString("conversationId")).matches()
+                && LIVE_UUID.matcher(request.optString("composerRequestId")).matches();
+        return composer ? COMPOSER_EXECUTION_LIMIT_NANOS : TASK_EXECUTION_LIMIT_NANOS;
+    }
+
     static void run(File directory, JSONObject request) throws Exception {
+        run(directory, request, System::nanoTime);
+    }
+
+    static void run(File directory, JSONObject request, LongSupplier monotonicNanos) throws Exception {
         CodexAppServer server = shared();
         currentRequest = request;
         finalText = "";
@@ -934,19 +949,19 @@ public final class CodexAppServer implements AutoCloseable {
             TaskBroker.state(directory, request, "running", "Taku is working. You can continue using your phone.");
             // One fixed budget for the turn, including its final result. Streaming
             // messages, tool calls and user replies must not renew this deadline.
-            long deadline = System.nanoTime() + TASK_EXECUTION_LIMIT_NANOS;
+            long deadline = monotonicNanos.getAsLong() + executionLimitNanos(request);
             boolean stopped = false, timedOut = false;
             while (completion.isEmpty()) {
                 if (!stopped
                         && (new File(directory, "cancel").exists()
-                                || System.nanoTime() > deadline)) {
+                                || monotonicNanos.getAsLong() > deadline)) {
                     timedOut = !new File(directory, "cancel").exists();
                     server.interrupt(activeThread, activeTurn);
                     stopped = true;
-                    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    deadline = monotonicNanos.getAsLong() + TimeUnit.SECONDS.toNanos(10);
                     TaskBroker.state(directory, request, "running", "Stopping. Completed actions will not be automatically undone.");
                 }
-                if (stopped && System.nanoTime() > deadline) {
+                if (stopped && monotonicNanos.getAsLong() > deadline) {
                     server.close();
                     shared = null;
                     throw new IOException("Stopping has not been confirmed. Check the results on your phone");
