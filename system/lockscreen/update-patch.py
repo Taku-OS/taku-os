@@ -103,7 +103,11 @@ HOOKS = {
     SYSTEMUI + 'com/android/systemui/keyguard/ui/binder/KeyguardQuickAffordanceViewBinder.kt': [
         ('import com.android.systemui.res.R\n',
          'import com.android.systemui.res.R\n'
-         f'import {PKG}.TakuLockscreenPolicy\n'),
+         f'import {PKG}.TakuLockscreenPolicy\n'
+         f'import {PKG}.TakuShortcutIcons\n'),
+        ('        IconViewBinder.bind(viewModel.icon, view)\n',
+         '        IconViewBinder.bind(viewModel.icon, view)\n'
+         '        TakuShortcutIcons.bind(view, viewModel.configKey)\n'),
         ('        view.drawable.setTint(\n'
          '            view.context.getColor(\n'
          '                if (viewModel.isActivated) {\n'

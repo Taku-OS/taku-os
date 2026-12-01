@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-lockscreen.patch",
-  "patchSha256": "0c6e621e42323f7f6c4ddf12cc043ee09bdeff18f51a27f8c26dc84ab743e60d",
+  "patchSha256": "9197a752ab0916488f34d06fec70705f7ceb439dc0556852f0bad3ffdba7c769",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -54,7 +54,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardQuickAffordanceViewBinder.kt",
       "beforeSha256": "d20058bfbc4021a0fa6862c89eb20de8c6574ebd917b29784f4f252db17e3885",
-      "afterSha256": "e0aeb7e002e7b66280dc4e936b089b1e953c84a29478e9115bbb81d260fbda0e"
+      "afterSha256": "7d5a3a6a753590b4a8deb9c693205952e9931e1f4f7e9d05777a5d6a2b895f6e"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardRootViewBinder.kt",
@@ -252,6 +252,18 @@
       "beforeSha256": null,
       "afterSha256": "0361fbea5e40550bbdbc6141da279cdde8da2db786a7a8839613daccc1992abd",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuShortcutAppActivity.kt"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuShortcutIconAssets.kt",
+      "beforeSha256": null,
+      "afterSha256": "0049ec38f1dce50d566ea0cb21d9ded4c330ad226efa7d45b07bb6cfc957c24f",
+      "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuShortcutIconAssets.kt"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuShortcutIcons.kt",
+      "beforeSha256": null,
+      "afterSha256": "e4fa4f4c1e73b6214d9000317a8d454efa85ff9cee7f89b13165ba7c81889018",
+      "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuShortcutIcons.kt"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuTallClockView.kt",

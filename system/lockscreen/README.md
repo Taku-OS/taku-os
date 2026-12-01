@@ -57,6 +57,11 @@ emergency call and accessibility all stay upstream code.
 
 ## Phase 3: shortcuts
 
+- Flashlight and Camera use the original Figma artwork (979:456 / 979:464), bound by
+  selection key after the stock icon/accessibility binding. The 24 dp icon slots and the
+  flashlight's 1 dp vertical overflow match the design. Asset provenance and regeneration:
+  `design/shortcuts/README.md`. Activation colors and long-press actions remain native.
+
 - `TakuOpenAppQuickAffordanceConfig` joins the stock shortcut set (hook in
   `KeyguardDataQuickAffordanceModule`) as "Open app". Its target is `TakuOpenAppTarget`, stored in
   `Settings.Secure taku_lockscreen_open_app` and defaulting to Taku. `TakuShortcutAppActivity`
