@@ -102,7 +102,12 @@ def snapshot():
     asset_lock['assets'].append({'path':ime['path'],'sha256':ime['sha256']})
     asset_lock['assets'] += [{'path':i['path'],'sha256':i['sha256']} for i in ime.get('jni',[])]
     audio=json.loads((ROOT/'system/audio-engine/rom-input-lock.json').read_text())
-    runpy.run_path(str(ROOT/'system/audio-engine/prepare-rom.py'))['validate_inputs'](ROOT,audio)
+    audio_module=runpy.run_path(str(ROOT/'system/audio-engine/prepare-rom.py'))
+    audio_module['validate_inputs'](ROOT,audio)
+    model_manifest=json.loads((ROOT/'system/audio-engine/prebuilt/models/manifest.json').read_text())
+    model_names=sorted([item['path'] for item in model_manifest['files']]+['manifest.json'])
+    model_makefile='system/audio-engine/models/rom-files.mk'
+    model_contents=audio_module['model_makefile'](model_names).encode('utf-8')
     asset_lock['assets'] += audio['assets']
     for item in asset_lock['assets']:
         p=ROOT/item['path']
@@ -119,14 +124,19 @@ def snapshot():
             if (ROOT/name).is_file() and not (ROOT/name).is_symlink():files.append(name)
     files+=list(audio['sourceInputs'])
     files+= [x['path'] for x in asset_lock['assets']]
-    records=[{'path':name,'sha256':digest(ROOT/name)} for name in sorted(set(files))]
+    files.append(model_makefile)
+    records=[{'path':name,'sha256':hashlib.sha256(model_contents).hexdigest()
+              if name==model_makefile else digest(ROOT/name)} for name in sorted(set(files))]
     key=hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
     dest=OUT/'snapshots'/key
     if not dest.exists():
         dest.mkdir(parents=True)
         for record in records:
             target=dest/record['path'];target.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copy2(ROOT/record['path'],target)
+            if record['path']==model_makefile:
+                target.write_bytes(model_contents)
+            else:
+                shutil.copy2(ROOT/record['path'],target)
         manifest={'digest':key,'files':records}
         if 'image/branding/manifest.json' in {record['path'] for record in records}:manifest['integrationProfile']='taku-branding-v1'
         elif 'image/updater/manifest.json' in {record['path'] for record in records}:manifest['integrationProfile']='updater-canary'
