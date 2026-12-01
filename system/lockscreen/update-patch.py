@@ -215,6 +215,41 @@ HOOKS = {
          '        }\n'
          '        if (hasVisibleNotifications()) {\n'),
     ],
+    'packages/SystemUI/res/values/config.xml': [
+        ('    <string-array name="config_keyguardQuickAffordanceDefaults" translatable="false">\n'
+         '        <item>bottom_start:home</item>\n'
+         '        <item>bottom_end:wallet</item>\n'
+         '    </string-array>\n',
+         '    <!-- Taku: Flashlight at the start and Camera at the end (Figma 979:454), in SystemUI itself so\n'
+         '         a SystemUI-only install has them without the resource overlay. -->\n'
+         '    <string-array name="config_keyguardQuickAffordanceDefaults" translatable="false">\n'
+         '        <item>bottom_start:flashlight</item>\n'
+         '        <item>bottom_end:camera</item>\n'
+         '    </string-array>\n'),
+    ],
+    SYSTEMUI + 'com/android/systemui/keyguard/domain/interactor/LightRevealScrimInteractor.kt': [
+        ('import com.android.systemui.util.kotlin.sample\n',
+         'import com.android.systemui.util.kotlin.sample\n'
+         f'import {PKG}.TakuLockscreenPolicy\n'),
+        ('                val animationDuration =\n'
+         '                    if (it.to == KeyguardState.AOD && isLastSleepDueToFold) {\n',
+         '                val animationDuration =\n'
+         '                    if (TakuLockscreenPolicy.revealsInstantly(it.from, it.to)) {\n'
+         '                        // Taku: waking shows the lock screen at once; no reveal from black.\n'
+         '                        0L\n'
+         '                    } else if (it.to == KeyguardState.AOD && isLastSleepDueToFold) {\n'),
+    ],
+    SYSTEMUI + 'com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt': [
+        ('import com.android.systemui.keyguard.ui.transitions.DeviceEntryIconTransition\n',
+         'import com.android.systemui.keyguard.ui.transitions.DeviceEntryIconTransition\n'
+         f'import {PKG}.TakuLockscreenPolicy\n'),
+        ('    fun lockscreenAlpha(viewState: ViewStateAccessor): Flow<Float> {\n'
+         '        var startAlpha = 1f\n',
+         '    fun lockscreenAlpha(viewState: ViewStateAccessor): Flow<Float> {\n'
+         '        // Taku: the lock screen, wallpaper included, is fully there as the screen turns on.\n'
+         '        if (TakuLockscreenPolicy.INSTANT_WAKE) return transitionAnimation.immediatelyTransitionTo(1f)\n'
+         '        var startAlpha = 1f\n'),
+    ],
     SYSTEMUI + 'com/android/systemui/statusbar/notification/interruption/KeyguardNotificationVisibilityProvider.kt': [
         ('import com.android.systemui.CoreStartable\n',
          'import com.android.systemui.CoreStartable\n'

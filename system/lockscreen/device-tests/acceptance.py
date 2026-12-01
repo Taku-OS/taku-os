@@ -157,16 +157,34 @@ def date_suite(device, checks, name):
                          {'heightDp': height, 'expectedDp': expected})
 
 
+def wake_suite(device, checks):
+    """Waking shows the lock screen at once: the wallpaper layer is opaque immediately, no fade from black."""
+    device.shell('input keyevent KEYCODE_SLEEP')
+    time.sleep(1.5)
+    asleep = device.lockscreen('state')['state'].get('wallpaper') or {}
+    device.shell('input keyevent KEYCODE_WAKEUP')
+    # Read at once: the stock transition takes 500 ms, a cmd round trip far less.
+    awake = device.lockscreen('state')['state'].get('wallpaper') or {}
+    print(f"INFO screenshot {device.screenshot('wake-immediate')}")
+    checks.check('wallpaper opaque immediately on wake', awake.get('opacity') == 1, {'asleep': asleep, 'awake': awake})
+    checks.check('wallpaper source reported', awake.get('source') in ('lock', 'shared', 'default', 'live'), awake)
+    print(f"INFO lock wallpaper source: {awake.get('source')}")
+
+
 def shortcuts_suite(device, checks):
     listing = device.lockscreen('shortcuts')
     checks.check('shortcuts list ok', listing.get('ok'), listing)
     original = {slot['id']: slot['selected'] for slot in listing.get('slots', [])}
     enabled = {item['id']: item['enabled'] for item in listing.get('shortcuts', [])}
     checks.check('Open app shortcut offered', 'taku_open_app' in enabled, sorted(enabled))
-    # The image default is the overlay resource; the user's current selection may differ from it.
+    for default in ('flashlight', 'camera'):
+        if not enabled.get(default, False):
+            # Stock rule: Flashlight hides without a torch, Camera without a camera or under device policy.
+            print(f'INFO default shortcut {default} is unavailable on this device and stays hidden')
+    # The default is in SystemUI itself (and the image's overlay); the user's selection may differ from it.
     defaults = device.shell('cmd overlay lookup com.android.systemui '
                             'com.android.systemui:array/config_keyguardQuickAffordanceDefaults', check=False)
-    checks.check('overlay default: start flashlight, end camera',
+    checks.check('default shortcuts: start flashlight, end camera',
                  'bottom_start:flashlight' in defaults and 'bottom_end:camera' in defaults, defaults)
     print(f'INFO current shortcut selection: {original}')
 
@@ -396,6 +414,7 @@ def main():
     device.wait_boot()
     state = device.lockscreen('state')
     checks.check('cmd statusbar lockscreen present', state.get('ok'), state)
+    wake_suite(device, checks)
     shortcuts_suite(device, checks)
     authenticated_suite(device, checks)
     island_suite(device, checks)

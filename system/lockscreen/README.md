@@ -15,14 +15,24 @@ emergency call and accessibility all stay upstream code.
 - `TakuLockscreenBackgroundDrawable`, the keyguard root's background drawable (a child view at y = 0
   would trigger the burn-in shift of the large clock), draws the lock wallpaper again, blurred 24 dp under the Figma gradient,
   plus the 176 dp bottom bar with a further 12 dp blur and the "Edge Refraction" shader ported to AGSL.
-  It fades with the doze amount, so AOD stays black.
+  The picture is the lock screen's own: a lock-only wallpaper, else a wallpaper set for Home and lock
+  together, else the Taku default (`ro.config.lock_wallpaper`), never the framework's default home
+  wallpaper. Taku Home draws its own background, so the two screens stay independent.
+  It fades with the doze amount while going to sleep, so AOD stays black, and is opaque from the
+  moment the screen wakes.
+- Waking goes straight to the finished lock screen (`TakuLockscreenPolicy.INSTANT_WAKE`): the
+  `LightRevealScrimInteractor` hook skips the black-to-glow reveal for wake-ups into the lock screen
+  or bouncer, and the `DozingToLockscreenTransitionViewModel` hook shows the keyguard root at full
+  opacity at once (upstream's earlier behaviour). Going to sleep and biometric wake-and-unlock are stock.
 - `TakuClockProvider` wraps the stock `DefaultClockProvider` and adds the `TAKU` clock as the
   registry default. The large face (locked) is the tall glyph clock, `TakuTallClockView`. The small face
   (authenticated) uses the compact Space Grotesk contours. Both faces share the native path renderer;
   `TakuClockSizeTransition` morphs between them. The date is above both faces.
 - Notifications stay hidden until the user authenticates (`TakuLockscreenPolicy`, applied in
   `KeyguardNotificationVisibilityProvider`).
-- Resource overlays set the Flashlight / Camera shortcut defaults and their 56 dp size and offsets,
+- The Flashlight / Camera shortcut defaults are in SystemUI's own `config.xml` (hook), so a
+  SystemUI-only install has them too; upstream's `home` / `wallet` defaults are hidden on most devices.
+  Resource overlays repeat the defaults, set the shortcuts' 56 dp size and offsets,
   and turn face bypass off by default so a face match keeps the user on the lock screen.
   `image/taku.mk` ships the fonts, their OFL licences and the default lock wallpaper
   (`ro.config.lock_wallpaper`).
@@ -124,7 +134,8 @@ shortcut) to compare with Figma.
 ## Patch
 
 `src/` goes into `frameworks/base/packages/SystemUI/src/` through `image/lockscreen/`, an exact-revision
-patch with SHA-256 hashes for every file. Eleven upstream hooks are anchored edits (ten sources and the SystemUI manifest). Each must match exactly once.
+patch with SHA-256 hashes for every file. Fifteen upstream hooks are anchored edits (thirteen sources, SystemUI's `res/values/config.xml` and
+the SystemUI manifest). Each must match exactly once.
 The manifest edit is layered on the island patch's final bytes (`layeredOn: island`). Both apply scripts
 accept the combined result, and `tests/lockscreen-island-integration.test.py` checks the build order and
 every re-run against the pinned upstream files.

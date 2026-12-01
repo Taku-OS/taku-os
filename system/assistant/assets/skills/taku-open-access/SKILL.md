@@ -980,9 +980,28 @@ settings get secure lock_screen_allow_private_notifications
 settings get secure lock_screen_show_silent_notifications
 # The default lock wallpaper shipped in the image. It is read-only. A wallpaper the user sets replaces it.
 getprop ro.config.lock_wallpaper
+# Which wallpapers the user set (lock screen and system), as WallpaperManagerService keeps them.
+dumpsys wallpaper
 ```
 
-The bottom shortcuts default to Flashlight (`bottom_start`) and Camera (`bottom_end`). They are
+The lock screen has its own wallpaper, independent of Taku Home's background. Taku Home draws its
+own built-in picture and does not follow the system wallpaper. The lock screen shows, in order:
+a wallpaper set for the lock screen only (`source:"lock"`), a static wallpaper set for Home and lock
+screen together (`source:"shared"`), otherwise the Taku default from `ro.config.lock_wallpaper`
+(`source:"default"`). A live wallpaper is not covered (`source:"live"`). The Taku blur and dark gradient
+are drawn over every source. Read it from `cmd statusbar lockscreen state` → `wallpaper`. The user
+picks a lock-screen-only wallpaper in the wallpaper picker ("Lock screen"). There is no stock shell
+command that sets a wallpaper; an app needs `android.permission.SET_WALLPAPER` and
+`WallpaperManager.setStream(..., WallpaperManager.FLAG_LOCK)`.
+
+Waking the screen shows the lock screen at once with its wallpaper: there is no black screen and no
+glow spreading from the power button. Going to sleep still fades to the always-on display. This is
+fixed and has no setting.
+
+The bottom shortcuts default to Flashlight (`bottom_start`) and Camera (`bottom_end`), with no setup.
+A slot the user never changed shows its default; once changed (even to empty), the user's choice is
+kept. Stock availability still applies: Flashlight is hidden on a device without a torch, and Camera
+without a camera or when device policy disables it (`enabled:false` in `shortcuts`). They are
 SystemUI quick affordances. The user changes them by long-pressing the lock screen, then choosing
 Customize and Shortcuts. Agents use `cmd statusbar lockscreen shortcuts`, which reaches the same
 selection store with the picker's rules. The picker's own provider
@@ -1047,6 +1066,9 @@ cmd statusbar lockscreen collapse              # drag down: tall clock, newest i
 # bouncer:{visible, styled, input:"pin"|"pattern"|"password"|null, glassControls, wallpaper} = the
 #  unlock screen (PIN/pattern/password) in the Taku style. Which input shows follows the device's
 #  screen lock (`locksettings`). Read-only; an Agent cannot enter the credential.
+# wallpaper:{source:"lock"|"shared"|"default"|"live"|null, opacity} = where the lock screen's picture
+#  comes from (null before it loads) and the layer's opacity: 1 from the moment the screen wakes,
+#  0 on the always-on display. Read-only.
 cmd statusbar lockscreen notifications
 # {ok, state, notifications:[{key, package, app, title, text, context, when, conversation,
 #  sensitive, dismissable, clickable, layout:"compact"|"expanded", actions:[{index, title}]}]}

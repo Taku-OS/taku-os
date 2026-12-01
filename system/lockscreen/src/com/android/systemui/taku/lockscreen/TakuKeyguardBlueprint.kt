@@ -16,14 +16,18 @@ import com.android.systemui.keyguard.shared.model.ClockSize
 import com.android.systemui.keyguard.shared.model.BurnInModel
 import com.android.systemui.keyguard.shared.model.KeyguardBlueprint
 import com.android.systemui.keyguard.shared.model.KeyguardSection
+import com.android.systemui.keyguard.shared.model.KeyguardState
 import com.android.systemui.keyguard.ui.view.layout.blueprints.DefaultKeyguardBlueprint
 import com.android.systemui.lifecycle.repeatWhenAttached
+import com.android.systemui.power.domain.interactor.PowerInteractor
 import com.android.systemui.settings.UserTracker
 import com.android.systemui.res.R
 import com.android.systemui.shared.R as sharedR
 import java.util.concurrent.Executor
 import javax.inject.Inject
 import kotlinx.coroutines.DisposableHandle
+import kotlinx.coroutines.flow.combine
+import org.json.JSONObject
 
 /**
  * Taku's lock screen layout: the stock sections (clock, shortcuts, device entry, indication area,
@@ -63,14 +67,17 @@ constructor(
 
 /**
  * Installs [TakuLockscreenBackgroundDrawable] as the keyguard root's background (under every keyguard
- * view) and fades it out while dozing. A background drawable instead of a child view, so it does not
- * count as a visible view at y = 0 for the burn-in correction that would push the large clock down.
+ * view). It fades out as the device goes to sleep, so the always-on display stays black, and is fully
+ * there the moment the device wakes ([TakuLockscreenPolicy.INSTANT_WAKE]). A background drawable
+ * instead of a child view, so it does not count as a visible view at y = 0 for the burn-in correction
+ * that would push the large clock down.
  */
 @SysUISingleton
 class TakuBackgroundSection
 @Inject
 constructor(
     private val keyguardInteractor: KeyguardInteractor,
+    private val powerInteractor: PowerInteractor,
     private val userTracker: UserTracker,
     @Background private val backgroundExecutor: Executor,
 ) : KeyguardSection() {
@@ -91,15 +98,26 @@ constructor(
         binding?.dispose()
         binding = constraintLayout.repeatWhenAttached {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                // The always-on display stays black: the background follows 1 − doze amount.
-                keyguardInteractor.dozeAmount.collect { amount ->
-                    background.alpha = ((1f - amount) * 255).toInt().coerceIn(0, 255)
-                }
+                // Awake (from the moment the screen starts to wake): opaque, so the wallpaper shows at
+                // once. Going to sleep: 1 − doze amount, so it fades into a black always-on display.
+                combine(powerInteractor.isAwake, keyguardInteractor.dozeAmount) { awake, amount ->
+                        if (awake && TakuLockscreenPolicy.INSTANT_WAKE) 1f else 1f - amount
+                    }
+                    .collect { opacity -> background.alpha = (opacity * 255).toInt().coerceIn(0, 255) }
             }
         }
     }
 
     override fun applyConstraints(constraintSet: ConstraintSet) {}
+
+    /**
+     * `cmd statusbar lockscreen state` → `wallpaper`: where the lock screen's picture comes from
+     * ([TakuLockscreenBackgroundDrawable.Source], null before it loads or when the Taku lock screen is
+     * not installed) and the layer's current opacity (0 on a black always-on display). Main thread.
+     */
+    fun stateJson(): JSONObject = JSONObject()
+        .put("source", drawable?.source?.id ?: JSONObject.NULL)
+        .put("opacity", drawable?.let { it.alpha / 255.0 } ?: JSONObject.NULL)
 
     override fun removeViews(constraintLayout: ConstraintLayout) {
         binding?.dispose()
@@ -222,6 +240,27 @@ object TakuLockscreenPolicy {
 
     /** Cards and the Taku button fade in and out over this time. */
     const val FADE_MS = 200L
+
+    /**
+     * Waking the screen shows the lock screen at once, wallpaper and all (Figma 979:429), instead of
+     * the stock fade from black. Hook in DozingToLockscreenTransitionViewModel (the keyguard root's
+     * alpha); [TakuBackgroundSection] keeps the wallpaper opaque while awake.
+     */
+    const val INSTANT_WAKE = true
+
+    /**
+     * Whether the light reveal scrim skips its animation (hook in LightRevealScrimInteractor): when the
+     * screen turns on into the lock screen or its unlock screens, there is no black screen and no glow
+     * spreading from the power button, fingerprint sensor or tap. Going to sleep and waking straight
+     * into an app or Home (biometric wake-and-unlock) keep the stock animation.
+     */
+    @JvmStatic
+    fun revealsInstantly(from: KeyguardState, to: KeyguardState): Boolean =
+        INSTANT_WAKE && from in DARK_STATES && to in LOCK_SCREEN_STATES
+
+    private val DARK_STATES = setOf(KeyguardState.OFF, KeyguardState.DOZING, KeyguardState.AOD)
+    private val LOCK_SCREEN_STATES =
+        setOf(KeyguardState.LOCKSCREEN, KeyguardState.PRIMARY_BOUNCER, KeyguardState.ALTERNATE_BOUNCER)
 
     /** Figma 979:455 / 979:463: white at 92 % behind a `#1B1B1B` 24 dp icon. */
     private val SHORTCUT_FILL = Color.argb(0.92f, 1f, 1f, 1f)

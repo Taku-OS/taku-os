@@ -17,6 +17,22 @@
          <!-- TODO(b/278897602): Disable EmojiCompatInitializer until threading issues are fixed.
               https://developer.android.com/reference/androidx/emoji2/text/EmojiCompatInitializer -->
          <provider
+--- a/packages/SystemUI/res/values/config.xml
++++ b/packages/SystemUI/res/values/config.xml
+@@ -994,9 +994,11 @@
+     default is displayed by System UI as long as the user hasn't made a different choice for that
+     slot. If the user did make a choice, even if the choice is the "None" option, the default is
+     ignored. -->
++    <!-- Taku: Flashlight at the start and Camera at the end (Figma 979:454), in SystemUI itself so
++         a SystemUI-only install has them without the resource overlay. -->
+     <string-array name="config_keyguardQuickAffordanceDefaults" translatable="false">
+-        <item>bottom_start:home</item>
+-        <item>bottom_end:wallet</item>
++        <item>bottom_start:flashlight</item>
++        <item>bottom_end:camera</item>
+     </string-array>
+ 
+     <!-- Package name for the app that implements the wallpaper picker. -->
 --- a/packages/SystemUI/src/com/android/keyguard/dagger/ClockRegistryModule.java
 +++ b/packages/SystemUI/src/com/android/keyguard/dagger/ClockRegistryModule.java
 @@ -24,6 +24,7 @@
@@ -110,6 +126,28 @@
              }
          }
  
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/LightRevealScrimInteractor.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/LightRevealScrimInteractor.kt
+@@ -33,6 +33,7 @@
+ import com.android.systemui.statusbar.LightRevealEffect
+ import com.android.systemui.util.kotlin.BooleanFlowOperators.anyOf
+ import com.android.systemui.util.kotlin.sample
++import com.android.systemui.taku.lockscreen.TakuLockscreenPolicy
+ import dagger.Lazy
+ import java.util.Optional
+ import javax.inject.Inject
+@@ -68,7 +69,10 @@
+             transitionInteractor.startedKeyguardTransitionStep.collect {
+                 scrimLogger.d(TAG, "listenForStartedKeyguardTransitionStep", it)
+                 val animationDuration =
+-                    if (it.to == KeyguardState.AOD && isLastSleepDueToFold) {
++                    if (TakuLockscreenPolicy.revealsInstantly(it.from, it.to)) {
++                        // Taku: waking shows the lock screen at once; no reveal from black.
++                        0L
++                    } else if (it.to == KeyguardState.AOD && isLastSleepDueToFold) {
+                         // Do not animate the scrim when folding as we want to cover the screen
+                         // with the scrim immediately while displays are switching.
+                         // This is needed to play the fold to AOD animation which starts with
 --- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardQuickAffordanceViewBinder.kt
 +++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardQuickAffordanceViewBinder.kt
 @@ -47,6 +47,7 @@
@@ -267,6 +305,25 @@
          }
  
          addTransition(SmartspaceMoveTransition(config, clockViewModel, logBuffer))
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt
+@@ -24,6 +24,7 @@
+ import com.android.systemui.keyguard.shared.model.KeyguardState.LOCKSCREEN
+ import com.android.systemui.keyguard.ui.KeyguardTransitionAnimationFlow
+ import com.android.systemui.keyguard.ui.transitions.DeviceEntryIconTransition
++import com.android.systemui.taku.lockscreen.TakuLockscreenPolicy
+ import javax.inject.Inject
+ import kotlin.time.Duration.Companion.milliseconds
+ import kotlinx.coroutines.flow.Flow
+@@ -58,6 +59,8 @@
+     val lockscreenAlpha: Flow<Float> = transitionAnimation.immediatelyTransitionTo(1f)
+ 
+     fun lockscreenAlpha(viewState: ViewStateAccessor): Flow<Float> {
++        // Taku: the lock screen, wallpaper included, is fully there as the screen turns on.
++        if (TakuLockscreenPolicy.INSTANT_WAKE) return transitionAnimation.immediatelyTransitionTo(1f)
+         var startAlpha = 1f
+         return transitionAnimation.sharedFlow(
+             duration = FromDozingTransitionInteractor.TO_LOCKSCREEN_DURATION,
 --- a/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
 +++ b/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
 @@ -199,6 +199,7 @@
@@ -1608,7 +1665,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuKeyguardBlueprint.kt
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,278 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.graphics.Color
@@ -1627,14 +1684,18 @@
 +import com.android.systemui.keyguard.shared.model.BurnInModel
 +import com.android.systemui.keyguard.shared.model.KeyguardBlueprint
 +import com.android.systemui.keyguard.shared.model.KeyguardSection
++import com.android.systemui.keyguard.shared.model.KeyguardState
 +import com.android.systemui.keyguard.ui.view.layout.blueprints.DefaultKeyguardBlueprint
 +import com.android.systemui.lifecycle.repeatWhenAttached
++import com.android.systemui.power.domain.interactor.PowerInteractor
 +import com.android.systemui.settings.UserTracker
 +import com.android.systemui.res.R
 +import com.android.systemui.shared.R as sharedR
 +import java.util.concurrent.Executor
 +import javax.inject.Inject
 +import kotlinx.coroutines.DisposableHandle
++import kotlinx.coroutines.flow.combine
++import org.json.JSONObject
 +
 +/**
 + * Taku's lock screen layout: the stock sections (clock, shortcuts, device entry, indication area,
@@ -1674,14 +1735,17 @@
 +
 +/**
 + * Installs [TakuLockscreenBackgroundDrawable] as the keyguard root's background (under every keyguard
-+ * view) and fades it out while dozing. A background drawable instead of a child view, so it does not
-+ * count as a visible view at y = 0 for the burn-in correction that would push the large clock down.
++ * view). It fades out as the device goes to sleep, so the always-on display stays black, and is fully
++ * there the moment the device wakes ([TakuLockscreenPolicy.INSTANT_WAKE]). A background drawable
++ * instead of a child view, so it does not count as a visible view at y = 0 for the burn-in correction
++ * that would push the large clock down.
 + */
 +@SysUISingleton
 +class TakuBackgroundSection
 +@Inject
 +constructor(
 +    private val keyguardInteractor: KeyguardInteractor,
++    private val powerInteractor: PowerInteractor,
 +    private val userTracker: UserTracker,
 +    @Background private val backgroundExecutor: Executor,
 +) : KeyguardSection() {
@@ -1702,15 +1766,26 @@
 +        binding?.dispose()
 +        binding = constraintLayout.repeatWhenAttached {
 +            repeatOnLifecycle(Lifecycle.State.STARTED) {
-+                // The always-on display stays black: the background follows 1 − doze amount.
-+                keyguardInteractor.dozeAmount.collect { amount ->
-+                    background.alpha = ((1f - amount) * 255).toInt().coerceIn(0, 255)
-+                }
++                // Awake (from the moment the screen starts to wake): opaque, so the wallpaper shows at
++                // once. Going to sleep: 1 − doze amount, so it fades into a black always-on display.
++                combine(powerInteractor.isAwake, keyguardInteractor.dozeAmount) { awake, amount ->
++                        if (awake && TakuLockscreenPolicy.INSTANT_WAKE) 1f else 1f - amount
++                    }
++                    .collect { opacity -> background.alpha = (opacity * 255).toInt().coerceIn(0, 255) }
 +            }
 +        }
 +    }
 +
 +    override fun applyConstraints(constraintSet: ConstraintSet) {}
++
++    /**
++     * `cmd statusbar lockscreen state` → `wallpaper`: where the lock screen's picture comes from
++     * ([TakuLockscreenBackgroundDrawable.Source], null before it loads or when the Taku lock screen is
++     * not installed) and the layer's current opacity (0 on a black always-on display). Main thread.
++     */
++    fun stateJson(): JSONObject = JSONObject()
++        .put("source", drawable?.source?.id ?: JSONObject.NULL)
++        .put("opacity", drawable?.let { it.alpha / 255.0 } ?: JSONObject.NULL)
 +
 +    override fun removeViews(constraintLayout: ConstraintLayout) {
 +        binding?.dispose()
@@ -1833,6 +1908,27 @@
 +
 +    /** Cards and the Taku button fade in and out over this time. */
 +    const val FADE_MS = 200L
++
++    /**
++     * Waking the screen shows the lock screen at once, wallpaper and all (Figma 979:429), instead of
++     * the stock fade from black. Hook in DozingToLockscreenTransitionViewModel (the keyguard root's
++     * alpha); [TakuBackgroundSection] keeps the wallpaper opaque while awake.
++     */
++    const val INSTANT_WAKE = true
++
++    /**
++     * Whether the light reveal scrim skips its animation (hook in LightRevealScrimInteractor): when the
++     * screen turns on into the lock screen or its unlock screens, there is no black screen and no glow
++     * spreading from the power button, fingerprint sensor or tap. Going to sleep and waking straight
++     * into an app or Home (biometric wake-and-unlock) keep the stock animation.
++     */
++    @JvmStatic
++    fun revealsInstantly(from: KeyguardState, to: KeyguardState): Boolean =
++        INSTANT_WAKE && from in DARK_STATES && to in LOCK_SCREEN_STATES
++
++    private val DARK_STATES = setOf(KeyguardState.OFF, KeyguardState.DOZING, KeyguardState.AOD)
++    private val LOCK_SCREEN_STATES =
++        setOf(KeyguardState.LOCKSCREEN, KeyguardState.PRIMARY_BOUNCER, KeyguardState.ALTERNATE_BOUNCER)
 +
 +    /** Figma 979:455 / 979:463: white at 92 % behind a `#1B1B1B` 24 dp icon. */
 +    private val SHORTCUT_FILL = Color.argb(0.92f, 1f, 1f, 1f)
@@ -2044,7 +2140,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenBackgroundDrawable.kt
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,312 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.app.WallpaperColors
@@ -2142,6 +2238,7 @@
 +        wallpaperManager?.removeOnColorsChangedListener(colorsListener)
 +        generation++
 +        wallpaper = null
++        source = null
 +        bar.discardDisplayList()
 +        page.discardDisplayList()
 +        blurred.discardDisplayList()
@@ -2154,13 +2251,31 @@
 +        dirty = true
 +    }
 +
-+    /** Reads the lock wallpaper (falling back to the home wallpaper) off the main thread. */
++    /**
++     * Where the picture comes from, for `cmd statusbar lockscreen state` → `wallpaper.source`; null
++     * until the first load finishes or when nothing could be read. Main thread.
++     */
++    var source: Source? = null
++        private set
++
++    /**
++     * The lock screen's own picture, independent of Taku Home's background:
++     * - [LOCK]: a wallpaper the user set for the lock screen only (`WallpaperManager.FLAG_LOCK`);
++     * - [SHARED]: one static wallpaper the user set for Home and the lock screen together (the lock
++     *   screen then has none of its own and mirrors the system wallpaper);
++     * - [DEFAULT]: neither, so the Taku default lock wallpaper (`ro.config.lock_wallpaper`, the
++     *   Figma 979:429 fill), not the framework's default system wallpaper;
++     * - [LIVE]: a live wallpaper, drawn by its service under the overlay; no bitmap.
++     */
++    enum class Source(val id: String) { LOCK("lock"), SHARED("shared"), DEFAULT("default"), LIVE("live") }
++
++    /** Reads the lock wallpaper ([Source]) off the main thread. */
 +    fun reload() {
 +        val manager = wallpaperManager ?: return
 +        val ticket = ++generation
 +        val user = userId()
 +        background.execute {
-+            val bitmap = try {
++            val loaded = try {
 +                loadWallpaper(manager, user)
 +            } catch (error: IOException) {
 +                Log.w(TAG, "Lock wallpaper could not be decoded", error)
@@ -2171,27 +2286,31 @@
 +            }
 +            main.post {
 +                if (ticket != generation) return@post
-+                wallpaper = bitmap
++                wallpaper = loaded?.second
++                source = loaded?.first
 +                dirty = true
 +                invalidateSelf()
 +            }
 +        }
 +    }
 +
-+    private fun loadWallpaper(manager: WallpaperManager, user: Int): Bitmap? {
++    private fun loadWallpaper(manager: WallpaperManager, user: Int): Pair<Source, Bitmap?> {
 +        // WallpaperManager's bitmap cache is shared with ImageWallpaper. Its renderer can recycle
 +        // that bitmap while our RenderNode still references it, aborting SystemUI in native code.
 +        // Decode our own pixels from a descriptor instead; never recycle them while RenderThread
 +        // may still hold a display list from the previous frame. Normal GC owns their lifetime.
-+        for (which in intArrayOf(WallpaperManager.FLAG_LOCK, WallpaperManager.FLAG_SYSTEM)) {
-+            // A separate live lock wallpaper must not be covered by the static home wallpaper.
-+            if (manager.getWallpaperInfo(which, user) != null) return null
++        for ((which, kind) in listOf(WallpaperManager.FLAG_LOCK to Source.LOCK, WallpaperManager.FLAG_SYSTEM to Source.SHARED)) {
++            // A live wallpaper the lock screen shows must not be covered by a static picture.
++            if (manager.getWallpaperInfo(which, user) != null) return Source.LIVE to null
 +            manager.getWallpaperFile(which, user)?.use { file ->
-+                return BitmapFactory.decodeFileDescriptor(file.fileDescriptor)
++                return kind to BitmapFactory.decodeFileDescriptor(file.fileDescriptor)
 +            }
 +        }
-+        // No custom static file: this API decodes a fresh default drawable, outside the shared cache.
-+        return (manager.builtInDrawable as? BitmapDrawable)?.bitmap
++        // Nothing set by the user: the Taku default lock wallpaper. With FLAG_LOCK this API opens
++        // ro.config.lock_wallpaper (the framework default only if that is missing) and decodes fresh
++        // pixels, outside the shared cache.
++        val default = manager.getBuiltInDrawable(0, 0, false, 0.5f, 0.5f, WallpaperManager.FLAG_LOCK)
++        return Source.DEFAULT to (default as? BitmapDrawable)?.bitmap
 +    }
 +
 +    override fun draw(canvas: Canvas) {
@@ -2336,7 +2455,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenCommand.kt
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,135 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.util.Log
@@ -2373,6 +2492,7 @@
 +    private val island: TakuLockscreenIsland,
 +    private val cards: TakuNotificationSection,
 +    private val bouncer: TakuBouncerSection,
++    private val background: TakuBackgroundSection,
 +    private val expansion: TakuLockscreenExpansion,
 +    private val keyguardInteractor: com.android.systemui.keyguard.domain.interactor.KeyguardInteractor,
 +    @Main private val mainExecutor: Executor,
@@ -2437,6 +2557,8 @@
 +            .put("cardView", cards.islandCardJson() ?: JSONObject.NULL))
 +        // The unlock screen (stock bouncer) as styled by Taku.
 +        .put("bouncer", bouncer.stateJson())
++        // The lock screen's own wallpaper: its source and the layer's opacity.
++        .put("wallpaper", background.stateJson())
 +
 +    private fun shortcutsCommand(args: List<String>): JSONObject = runBlocking {
 +        when (args.getOrNull(0)) {

@@ -58,6 +58,11 @@ abstract class KeyguardClockInteractor { abstract fun setClockSize(size: com.and
 enum class ClockSize { LARGE, SMALL }
 class BurnInModel { companion object { const val MAX_LARGE_CLOCK_SCALE = 0.9f } }
 enum class StatusBarState { SHADE, KEYGUARD, SHADE_LOCKED }
+enum class KeyguardState { OFF, DOZING, DREAMING, AOD, ALTERNATE_BOUNCER, PRIMARY_BOUNCER, LOCKSCREEN, GLANCEABLE_HUB, GONE,
+ UNDEFINED, OCCLUDED }
+''',
+    'Power.kt': '''package com.android.systemui.power.domain.interactor
+abstract class PowerInteractor { abstract val isAwake: kotlinx.coroutines.flow.Flow<Boolean> }
 ''',
     'Dagger2.kt': '''package dagger
 interface Lazy<T> { fun get(): T }

@@ -95,6 +95,7 @@ class TakuLockscreenBackgroundDrawable(
         wallpaperManager?.removeOnColorsChangedListener(colorsListener)
         generation++
         wallpaper = null
+        source = null
         bar.discardDisplayList()
         page.discardDisplayList()
         blurred.discardDisplayList()
@@ -107,13 +108,31 @@ class TakuLockscreenBackgroundDrawable(
         dirty = true
     }
 
-    /** Reads the lock wallpaper (falling back to the home wallpaper) off the main thread. */
+    /**
+     * Where the picture comes from, for `cmd statusbar lockscreen state` → `wallpaper.source`; null
+     * until the first load finishes or when nothing could be read. Main thread.
+     */
+    var source: Source? = null
+        private set
+
+    /**
+     * The lock screen's own picture, independent of Taku Home's background:
+     * - [LOCK]: a wallpaper the user set for the lock screen only (`WallpaperManager.FLAG_LOCK`);
+     * - [SHARED]: one static wallpaper the user set for Home and the lock screen together (the lock
+     *   screen then has none of its own and mirrors the system wallpaper);
+     * - [DEFAULT]: neither, so the Taku default lock wallpaper (`ro.config.lock_wallpaper`, the
+     *   Figma 979:429 fill), not the framework's default system wallpaper;
+     * - [LIVE]: a live wallpaper, drawn by its service under the overlay; no bitmap.
+     */
+    enum class Source(val id: String) { LOCK("lock"), SHARED("shared"), DEFAULT("default"), LIVE("live") }
+
+    /** Reads the lock wallpaper ([Source]) off the main thread. */
     fun reload() {
         val manager = wallpaperManager ?: return
         val ticket = ++generation
         val user = userId()
         background.execute {
-            val bitmap = try {
+            val loaded = try {
                 loadWallpaper(manager, user)
             } catch (error: IOException) {
                 Log.w(TAG, "Lock wallpaper could not be decoded", error)
@@ -124,27 +143,31 @@ class TakuLockscreenBackgroundDrawable(
             }
             main.post {
                 if (ticket != generation) return@post
-                wallpaper = bitmap
+                wallpaper = loaded?.second
+                source = loaded?.first
                 dirty = true
                 invalidateSelf()
             }
         }
     }
 
-    private fun loadWallpaper(manager: WallpaperManager, user: Int): Bitmap? {
+    private fun loadWallpaper(manager: WallpaperManager, user: Int): Pair<Source, Bitmap?> {
         // WallpaperManager's bitmap cache is shared with ImageWallpaper. Its renderer can recycle
         // that bitmap while our RenderNode still references it, aborting SystemUI in native code.
         // Decode our own pixels from a descriptor instead; never recycle them while RenderThread
         // may still hold a display list from the previous frame. Normal GC owns their lifetime.
-        for (which in intArrayOf(WallpaperManager.FLAG_LOCK, WallpaperManager.FLAG_SYSTEM)) {
-            // A separate live lock wallpaper must not be covered by the static home wallpaper.
-            if (manager.getWallpaperInfo(which, user) != null) return null
+        for ((which, kind) in listOf(WallpaperManager.FLAG_LOCK to Source.LOCK, WallpaperManager.FLAG_SYSTEM to Source.SHARED)) {
+            // A live wallpaper the lock screen shows must not be covered by a static picture.
+            if (manager.getWallpaperInfo(which, user) != null) return Source.LIVE to null
             manager.getWallpaperFile(which, user)?.use { file ->
-                return BitmapFactory.decodeFileDescriptor(file.fileDescriptor)
+                return kind to BitmapFactory.decodeFileDescriptor(file.fileDescriptor)
             }
         }
-        // No custom static file: this API decodes a fresh default drawable, outside the shared cache.
-        return (manager.builtInDrawable as? BitmapDrawable)?.bitmap
+        // Nothing set by the user: the Taku default lock wallpaper. With FLAG_LOCK this API opens
+        // ro.config.lock_wallpaper (the framework default only if that is missing) and decodes fresh
+        // pixels, outside the shared cache.
+        val default = manager.getBuiltInDrawable(0, 0, false, 0.5f, 0.5f, WallpaperManager.FLAG_LOCK)
+        return Source.DEFAULT to (default as? BitmapDrawable)?.bitmap
     }
 
     override fun draw(canvas: Canvas) {

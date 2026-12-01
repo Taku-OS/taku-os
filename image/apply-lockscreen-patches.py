@@ -25,6 +25,9 @@ HOOKS = {
     SYSTEMUI + 'com/android/keyguard/dagger/ClockRegistryModule.java',
     SYSTEMUI + 'com/android/systemui/shade/NotificationPanelViewController.java',
     SYSTEMUI + 'com/android/systemui/statusbar/notification/interruption/KeyguardNotificationVisibilityProvider.kt',
+    'packages/SystemUI/res/values/config.xml',
+    SYSTEMUI + 'com/android/systemui/keyguard/domain/interactor/LightRevealScrimInteractor.kt',
+    SYSTEMUI + 'com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt',
 }
 
 

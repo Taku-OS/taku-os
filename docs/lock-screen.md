@@ -18,7 +18,7 @@ unless stated otherwise.
 | Authenticated, still on the lock screen | Notifications appear as a flat list of cards and the Taku AI button appears (frames 1–6). Swiping up goes to Taku Home. |
 | Face recognition fails | The standard flow: the status line explains the failure, and swiping up (or tapping a card / the Taku button) shows the PIN, pattern or password bouncer. |
 | Taku AI | Available only after authentication. |
-| Wallpaper | The design's wallpaper is the default lock-screen wallpaper. User choice comes in a later phase. |
+| Wallpaper | The design's wallpaper is the default lock-screen wallpaper, independent of Taku Home's background. A lock-screen-only wallpaper the user sets replaces it (4.1). Waking shows it at once, with no black screen or reveal glow (4.1.1). |
 | Status chips / small widgets (Spotify, weather, tasks) | Later phase; user-configurable when they arrive. |
 | Media controls | Later phase. |
 | Notifications | Real Android notifications from the system notification pipeline, rendered natively by SystemUI in the Taku style. Flat list, no pagination. Tapping opens the app (after authentication when required). |
@@ -95,6 +95,17 @@ Same pattern as the Dynamic Island (`system/island`, `image/island`):
 
 - Default lock wallpaper: the design's wallpaper (`979:429` fill), shipped as the system default lock
   wallpaper and portrait-cropped for 1080×2424. Lock and home wallpapers stay independent.
+  `system/lockscreen/media/default_lock_wallpaper.jpg` is the fill's centred 815×1814 crop (Figma's
+  `object-cover` in the 412×917 frame). The fill is the same picture as Taku Home's
+  `feed/home/wallpaper.jpg` (`1:2522`). The lock screen looks darker because of the overlay below,
+  not because the picture is different.
+- Picture order, per user: a wallpaper set for the lock screen only (`FLAG_LOCK`, `source:"lock"`);
+  else a static wallpaper set for Home and lock together, which the lock screen mirrors
+  (`FLAG_SYSTEM`, `source:"shared"`); else the Taku default via
+  `WallpaperManager.getBuiltInDrawable(…, FLAG_LOCK)`, which opens `ro.config.lock_wallpaper`
+  (`source:"default"`). The framework's default home wallpaper is never used. Taku Home draws its own
+  background and does not follow the system wallpaper, so a Home-only wallpaper does not change the lock
+  screen. Agents read `wallpaper {source, opacity}` from `cmd statusbar lockscreen state`.
 - Overlay (`979:430`): blur 24 over the wallpaper and a vertical gradient `rgba(0,0,0,0.48)` →
   `rgba(0,0,0,0.08)`. Because the wallpaper is static, the blurred copy is computed once per wallpaper change
   (not a live blur).
@@ -102,14 +113,26 @@ Same pattern as the Dynamic Island (`system/island`, `image/island`):
   and closes the descriptor. It must not retain `getBitmapAsUser`'s shared cache: ImageWallpaper can
   recycle those pixels while a RenderNode still uses them, causing a native SystemUI abort. Old
   snapshots are garbage-collected, never explicitly recycled; detach releases the display lists.
-  A separate live lock wallpaper stays uncovered; static lock wallpaper falls back to home, then
-  a freshly decoded built-in default when no custom file exists.
+  A live wallpaper stays uncovered (`source:"live"`); the built-in default is decoded fresh as well.
 - Bottom bar (`979:451`): 176 dp tall, blur 12, with the "Taku · Edge Refraction" shader (dispersion 0.4,
   flare 0.4). The Figma WGSL is ported line for line to AGSL and applied as a `RenderEffect` runtime shader.
 - Drawn as the keyguard root's background drawable, not as a child view. SystemUI's burn-in model
   (`AodBurnInViewModel`) moves the large clock down by `topInset - minViewY` whenever a visible
   keyguard child starts above the status-bar inset. A full-screen child at y = 0, or the stock date at
   the top, would push the tall clock below its 76 dp position.
+
+#### 4.1.1 Waking
+
+- The lock screen appears finished the moment the screen wakes: wallpaper, overlay, clock and
+  shortcuts. There is no black screen and no glow spreading from the power button (stock
+  `PowerButtonReveal`), tap point or sensor (`TakuLockscreenPolicy.INSTANT_WAKE`).
+- Three parts: the `LightRevealScrimInteractor` hook runs the reveal scrim with duration 0 for
+  wake-ups from OFF, DOZING or AOD into LOCKSCREEN, PRIMARY_BOUNCER or ALTERNATE_BOUNCER
+  (`TakuLockscreenPolicy.revealsInstantly`); the `DozingToLockscreenTransitionViewModel` hook sets
+  the keyguard root's alpha to 1 at once (upstream's earlier `immediatelyTransitionTo(1f)`); and
+  `TakuBackgroundSection` keeps the background opaque while `PowerInteractor.isAwake`.
+- Going to sleep is unchanged: the background follows 1 − doze amount into a black AOD, and the
+  scrim closes as before. Biometric wake-and-unlock straight to an app or Home keeps the stock reveal.
 
 ### 4.2 Date
 
@@ -163,8 +186,14 @@ Same pattern as the Dynamic Island (`system/island`, `image/island`):
   overlay sets a 28 dp radius (circle) and 16 dp padding (24 dp icon). The activated state (torch on) keeps
   the stock colours, because the design does not define it.
 - Defaults: `bottom_start:flashlight`, `bottom_end:camera` (`config_keyguardQuickAffordanceDefaults`,
-  upstream `home` / `wallet`). LineageOS already enables custom shortcuts
-  (`custom_lockscreen_shortcuts_enabled`).
+  upstream `home` / `wallet`). The patch changes SystemUI's own `res/values/config.xml`, and the
+  overlay repeats it, so the defaults also hold on a SystemUI-only install without the overlay.
+  Upstream's `home` and `wallet` are hidden without smart-home controls or a wallet, which left both
+  slots empty there. A slot the user never changed shows its default; any choice, including none, is
+  kept. LineageOS already enables custom shortcuts (`custom_lockscreen_shortcuts_enabled`).
+- Stock availability still applies: Flashlight is hidden without a torch (`FlashlightController`
+  reports it unavailable when no camera has a flash unit), Camera without
+  `FEATURE_CAMERA_ANY` or when device policy disables the camera or secure camera.
 - The stock shortcut configs keep their flows: Flashlight toggles `FlashlightController`; Camera calls
   `CameraGestureHelper.launchCamera`, which uses the secure camera intent over a secure keyguard.
 - User choice uses the stock selection store: long-press the lock screen, then Customize and Shortcuts in
@@ -325,6 +354,7 @@ authenticated, the island card also while locked.
 | Unlock screen (bouncer) style | `cmd statusbar lockscreen state` → `bouncer {visible, styled, input:"pin"\|"pattern"\|"password"\|null, glassControls, wallpaper}`; the input follows `locksettings` (`locksettings set-pin`, `set-pattern`, `set-password`) |
 | Island activities on the lock screen | `cmd statusbar lockscreen state` → `island {key, redacted, card, capsule, cardView}`; `cmd statusbar island state` → `presentation.surface`, `presentation.lockScreen`; setting `cmd statusbar island setLockScreen 0\|1` (`settings get global taku_island_lock_screen`) |
 | Lock status in the island | `cmd statusbar lockscreen state` → `lockStatus {status, visible}`; after unlock `cmd statusbar island state` → `presentation.lockStatus`, `lockStatusInCapsule` |
+| Lock wallpaper and instant wake | `cmd statusbar lockscreen state` → `wallpaper {source:"lock"\|"shared"\|"default"\|"live"\|null, opacity}`; `getprop ro.config.lock_wallpaper`; `dumpsys wallpaper`. Setting a wallpaper: no stock shell command (the wallpaper picker, or an app with `SET_WALLPAPER` and `WallpaperManager.FLAG_LOCK`). Instant wake is fixed, no setting |
 | Cards, open, dismiss, buttons, Taku | `cmd statusbar lockscreen notifications`, `open KEY`, `dismiss KEY`, `action KEY INDEX`, `taku` |
 | Shortcuts | `cmd statusbar lockscreen shortcuts [list]`, `set SLOT SHORTCUT`, `clear SLOT` |
 | "Open app" target | `cmd statusbar lockscreen shortcuts app [COMPONENT|default]`; stored in `settings get secure taku_lockscreen_open_app` |
