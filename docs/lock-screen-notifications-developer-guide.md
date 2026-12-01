@@ -214,13 +214,22 @@ val summarize = Notification.Action.Builder(icon, "Summarize thread", openThread
 ### 6.4 Permission and consent
 
 - Your app needs the App Permission Center scope **`taku.agent.invoke`** ("AI actions in
-  notifications"). It is off by default for third-party apps (platform-signed apps hold it). The user
-  grants it in the App Permission Center, and an Agent can grant it as described in
+  notifications"). It is off by default for third-party apps (platform-signed apps hold it).
+- Answers come from the model the user chose for Taku AI's app text processing, through the Taku
+  System Assistant's Taku AI switch.
+- **You do not need to ask for anything.** Your AI actions appear in the menu and on your card even
+  before the user decided. When the user taps one and only consent is missing (your app's scope, the
+  Taku AI switch, or both), the card asks inline: "Allow *your app* to use AI actions with Taku AI?",
+  with what is sent to the model, and **Don't allow** / **Allow**. Allow grants exactly what is
+  missing, through the same path as the App permissions screen, and the action runs at once; Don't
+  allow cancels it, and your actions stay out of the menu until the screen turns off again. If the
+  user switched your app off in App permissions, your AI actions do not appear.
+- What consent cannot fix stays an error on the card: Taku AI paused by the user, or no model set up
+  for app text processing.
+- The assistant checks the grant and the switch on every run. Your app is never told whether the user
+  uses AI actions; you only receive the confirmed reply (`reply`).
+- Agents can grant the scope as described in
   [`notification-agent-actions.md`](notification-agent-actions.md#2-permission-takuagentinvoke).
-- Answers come from the model the user chose for Taku AI's app text processing. Taku AI and its
-  Taku System Assistant switch must be on.
-- The assistant checks both on every run. Your app is never told whether the user uses AI actions;
-  you only receive the confirmed reply (`reply`).
 
 ## 7. Testing on a Taku OS device or emulator
 
