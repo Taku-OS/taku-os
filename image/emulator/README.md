@@ -60,6 +60,37 @@ actual SystemUI/Agent APK components and preinstalled Agent documentation, and e
 images with hashes in `images.tar.gz`. It keeps the original Pixel product and its outputs intact.
 Existing partly patched source must be resolved explicitly; never reset a colleague's checkout.
 
+## x86_64 variant (Windows/Linux x86_64 hosts)
+
+`lineage_taku_emu_x86_64-cp2a-userdebug` (device `taku_emu64x`) builds the same framework,
+SystemUI patches and Taku runtime on Goldfish x86_64 hardware for hosts that cannot run
+ARM64 guests at native speed. A custom AOSP image has no ARM translation, so every module
+that ships locked ARM64-only native code is left out by `TAKU_NATIVE_ABI := x86_64` in
+`image/taku-core.mk` instead of installing bytes that cannot execute:
+
+| Omitted on x86_64 | Effect | Path to restore |
+| --- | --- | --- |
+| Google services/apps (MindTheGapps/NikGapps ARM64 locks) | No GMS, Play, Pixel Weather; `distribution` is `open-source` | Pin x86_64 locks |
+| `TakuInputMethod` (+ Fcitx JNI) | Lineage's LatinIME is the keyboard | `system/inputmethod/build.sh x86_64` + x86_64 JNI prebuilts |
+| `TakuAudioEngine` + ASR/TTS models | No Live Talk/voice/translation | x86_64 sherpa-onnx JNI build |
+| `taku-codex-runtime-archive`, `taku-code-mode-runtime-archive` | On-device Codex runtime cannot start | x86_64 musl builds of the patched Codex panel runtime |
+| `taku-magpie-runtime` | Magpie CLI cannot start | Android x86_64 Magpie release |
+
+The Agent APK must contain x86_64 native code. Build it with both ABIs so one APK serves
+both images (`apk_identity` still sees the ARM64 build):
+
+```sh
+TAKU_AGENT_ARCHITECTURES=arm64-v8a,x86_64 npm run build:android
+```
+
+Seal the input with `prepare-input.py` as above, then build with
+`TAKU_EMULATOR_ARCH=x86_64` (Google apps default to and must stay `false`). The build
+runs `verify-abi.py`, which rejects an Agent without x86_64 libraries or an installed
+ARM64-only module, and records `omittedArm64OnlyModules` in `images.json`.
+`start.py` reads the receipt ABI, so the same launcher creates an x86_64 AVD; on Windows it
+uses `emulator.exe`, `%LOCALAPPDATA%\Android\Sdk` and hard links when symlinks are not
+permitted. Enable WHPX (Windows Hypervisor Platform) or AEHD for `-accel on`.
+
 ## Start a new local instance
 
 Extract the archive into a fresh local directory. On an Apple Silicon Mac with an ARM64-capable

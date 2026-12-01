@@ -10,6 +10,10 @@ import socket
 import subprocess
 import time
 
+# Receipt ABI -> AVD CPU architecture. x86_64 images need an x86_64 host (WHPX/AEHD/KVM);
+# they carry no ARM translation.
+CPU_ARCH = {'arm64-v8a': 'arm64', 'x86_64': 'x86_64'}
+
 
 def sha(path):
     with path.open('rb') as stream:
@@ -19,8 +23,8 @@ def sha(path):
 def verify_images(directory):
     receipt = directory / 'images.json'
     data = json.loads(receipt.read_text())
-    if data.get('schema') != 'taku.emulator-images/1' or data.get('abi') != 'arm64-v8a':
-        raise ValueError('Expected the ARM64 Taku emulator build receipt')
+    if data.get('schema') != 'taku.emulator-images/1' or data.get('abi') not in CPU_ARCH:
+        raise ValueError('Expected an ARM64 or x86_64 Taku emulator build receipt')
     required = {'system-qemu.img', 'vendor-qemu.img', 'ramdisk-qemu.img', 'kernel-ranchu',
                 'userdata.img', 'encryptionkey.img', 'advancedFeatures.ini', 'kernel_cmdline.txt', 'build.prop'}
     if {r['path'] for r in data['files']} != required or len(data['files']) != len(required):
@@ -29,7 +33,7 @@ def verify_images(directory):
         p = directory / 'images' / record['path']
         if p.is_symlink() or not p.is_file() or p.stat().st_size != record['bytes'] or sha(p) != record['sha256']:
             raise ValueError('Emulator image differs: ' + record['path'])
-    return sha(receipt)
+    return sha(receipt), data['abi']
 
 
 def sdk_names(image):
@@ -39,14 +43,22 @@ def sdk_names(image):
                             ('vendor.img', 'vendor-qemu.img'),
                             ('ramdisk.img', 'ramdisk-qemu.img')):
         target = image / alias
-        if target.exists() or target.is_symlink():
-            if not target.is_symlink() or target.resolve() != (image / original).resolve():
+        if target.is_symlink():
+            if target.resolve() != (image / original).resolve():
+                raise ValueError('Conflicting SDK image name: ' + alias)
+        elif target.exists():
+            if not os.path.samefile(target, image / original):
                 raise ValueError('Conflicting SDK image name: ' + alias)
         else:
-            target.symlink_to(original)
+            try:
+                target.symlink_to(original)
+            except OSError:
+                # Windows without Developer Mode cannot create symlinks; a hard link
+                # keeps the same verified bytes without copying them.
+                os.link(image / original, target)
 
 
-def prepare_avd(home, name, directory, digest):
+def prepare_avd(home, name, directory, digest, abi='arm64-v8a'):
     avd = home / (name + '.avd')
     ini = home / (name + '.ini')
     identity = {'schema': 'taku.custom-avd/1', 'images': str(directory), 'receiptSha256': digest}
@@ -59,7 +71,7 @@ def prepare_avd(home, name, directory, digest):
     avd.mkdir()
     config = {
         'AvdId': name, 'avd.ini.displayname': name, 'avd.ini.encoding': 'UTF-8',
-        'abi.type': 'arm64-v8a', 'hw.cpu.arch': 'arm64', 'hw.cpu.ncore': '4',
+        'abi.type': abi, 'hw.cpu.arch': CPU_ARCH[abi], 'hw.cpu.ncore': '4',
         'hw.ramSize': '4096', 'hw.gpu.enabled': 'yes', 'hw.gpu.mode': 'host',
         'hw.keyboard': 'yes', 'hw.lcd.width': '1080', 'hw.lcd.height': '2424',
         'hw.lcd.density': '420', 'hw.lcd.depth': '32', 'hw.lcd.vsync': '60',
@@ -80,6 +92,8 @@ def default_sdk() -> Path:
     for env_key in ('ANDROID_SDK_ROOT', 'ANDROID_HOME'):
         if val := os.environ.get(env_key):
             return Path(val)
+    if os.name == 'nt' and os.environ.get('LOCALAPPDATA'):
+        return Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk'
     mac_sdk = Path.home() / 'Library/Android/sdk'
     return mac_sdk if mac_sdk.exists() else Path.home() / 'Android/Sdk'
 
@@ -104,11 +118,12 @@ def main():
             except OSError:
                 parser.error('Selected port is occupied; no device was changed')
     directory, home = args.images.resolve(), args.avd_home.resolve()
-    digest = verify_images(directory)
+    digest, abi = verify_images(directory)
     sdk_names(directory / 'images')
-    avd = prepare_avd(home, args.name, directory, digest)
+    avd = prepare_avd(home, args.name, directory, digest, abi)
     image = directory / 'images'
-    command = [str(args.sdk / 'emulator/emulator'), '-avd', args.name, '-port', str(args.port),
+    emulator = args.sdk / 'emulator' / ('emulator.exe' if os.name == 'nt' else 'emulator')
+    command = [str(emulator), '-avd', args.name, '-port', str(args.port),
                '-sysdir', str(image), '-system', str(image / 'system-qemu.img'),
                '-vendor', str(image / 'vendor-qemu.img'), '-ramdisk', str(image / 'ramdisk-qemu.img'),
                '-kernel', str(image / 'kernel-ranchu'), '-initdata', str(image / 'userdata.img'),
@@ -116,7 +131,9 @@ def main():
                '-no-metrics', '-crash-report-mode', 'disabled']
     env = {**os.environ, 'ANDROID_AVD_HOME': str(home), 'ANDROID_SDK_ROOT': str(args.sdk)}
     with (avd / 'emulator.log').open('ab') as log:
-        process = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        detach = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt'
+                  else {'start_new_session': True})
+        process = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT, **detach)
     time.sleep(1)
     if process.poll() is not None:
         raise RuntimeError('Emulator exited during startup; see ' + str(avd / 'emulator.log'))
