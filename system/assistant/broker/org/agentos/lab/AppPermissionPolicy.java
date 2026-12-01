@@ -38,8 +38,10 @@ public final class AppPermissionPolicy {
     public static final String SCOPE_TAKU_ROOT = "taku.root";
     /**
      * Lets an app's notification action buttons run the Taku Agent on the notification
-     * (`content://org.agentos.assistant.agent-actions`). Added after the first four scopes: grants
-     * saved before it existed read it as false.
+     * (`content://org.agentos.assistant.agent-actions`). Added after the first four scopes: a manual
+     * grant without a value for it (saved before it existed, or made by switching other scopes) is
+     * undecided, not denied: still not allowed, but `check` reports `manual:unset` so the lock screen
+     * may ask the user.
      */
     public static final String SCOPE_TAKU_AGENT_INVOKE = "taku.agent.invoke";
 
@@ -47,7 +49,10 @@ public final class AppPermissionPolicy {
     static final List<String> SCOPES = List.of(
             SCOPE_MEMORY_READ, SCOPE_MEMORY_WRITE, SCOPE_TAKU_CONTROL, SCOPE_TAKU_ROOT, SCOPE_TAKU_AGENT_INVOKE);
     static final Set<String> SCOPE_SET = Set.copyOf(SCOPES);
-    /** Scopes later than the original four; a stored grant without one reads it as false. */
+    /**
+     * Scopes later than the original four. A stored grant may leave them out: that is no decision of the
+     * user's yet (not allowed, `check` says `manual:unset`), unlike an explicit false (`manual:deny`).
+     */
     static final Set<String> LATER_SCOPES = Set.of(SCOPE_TAKU_AGENT_INVOKE);
     /**
      * Auto mode never grants these by itself. An agent invocation sends the notification to the
@@ -185,7 +190,7 @@ public final class AppPermissionPolicy {
                 JSONObject scopes = g.optJSONObject("scopes");
                 if (scopes == null) throw new IOException("INVALID_GRANT_SCOPES");
                 for (String scope : SCOPES) {
-                    if (!scopes.has(scope) && LATER_SCOPES.contains(scope)) scopes.put(scope, false);
+                    if (!scopes.has(scope) && LATER_SCOPES.contains(scope)) continue;
                     if (!(scopes.opt(scope) instanceof Boolean)) throw new IOException("INVALID_GRANT_SCOPE_VALUE");
                 }
             }
@@ -223,6 +228,19 @@ public final class AppPermissionPolicy {
             return true;
         }
 
+        /** Every scope with a value: a grant's undecided later scope reads false. */
+        static JSONObject fullScopes(JSONObject scopes) throws Exception {
+            JSONObject out = emptyScopes();
+            for (String scope : SCOPES) out.put(scope, scopes.optBoolean(scope, false));
+            return out;
+        }
+
+        /** Whether the user decided [scope] in this manual grant (an explicit true or false). */
+        static boolean decided(JSONObject grant, String scope) {
+            JSONObject scopes = grant == null ? null : grant.optJSONObject("scopes");
+            return scopes != null && scopes.has(scope);
+        }
+
         public static JSONObject effectiveScopes(String mode, boolean allowRootInYolo, JSONObject grant)
                 throws Exception {
             JSONObject manual = grant != null && "manual".equals(grant.optString("source"))
@@ -236,9 +254,9 @@ public final class AppPermissionPolicy {
                     return blocked;
                 }
                 case MODE_MANUAL:
-                    return manual != null ? new JSONObject(manual.toString()) : emptyScopes();
+                    return manual != null ? fullScopes(manual) : emptyScopes();
                 case MODE_AUTO:
-                    if (manual != null) return new JSONObject(manual.toString());
+                    if (manual != null) return fullScopes(manual);
                     if (grant != null && "auto".equals(grant.optString("source"))) {
                         JSONObject autoScopes = grant.getJSONObject("scopes");
                         return emptyScopes()
@@ -271,7 +289,7 @@ public final class AppPermissionPolicy {
                 String mode, boolean allowRootInYolo, JSONObject app, JSONObject rawGrant) throws Exception {
             JSONObject grant = isGrantValidForApp(rawGrant, app) ? rawGrant : null;
             String grantSource = grant != null ? grant.getString("source") : "default";
-            JSONObject scopes = grant != null ? new JSONObject(grant.getJSONObject("scopes").toString()) : emptyScopes();
+            JSONObject scopes = grant != null ? fullScopes(grant.getJSONObject("scopes")) : emptyScopes();
             JSONObject effective = effectiveScopes(mode, allowRootInYolo, grant);
             String label = app.optString("label", "").trim();
             if (label.isEmpty()) label = app.getString("packageName");
@@ -439,6 +457,11 @@ public final class AppPermissionPolicy {
                 } else {
                     // Materialize current effective non-global-root scopes before flipping one switch.
                     base = effectiveScopes(mode, false, existing);
+                    // A later scope that is merely off stays undecided: switching another scope is no
+                    // decision about it (the lock screen may still ask for AI actions).
+                    for (String later : LATER_SCOPES) {
+                        if (!later.equals(scope) && !base.optBoolean(later, false)) base.remove(later);
+                    }
                 }
                 base.put(scope, allowed);
                 long now = System.currentTimeMillis();
@@ -583,7 +606,8 @@ public final class AppPermissionPolicy {
             }
             if (grant != null && "manual".equals(grant.optString("source"))
                     && (!MODE_DENY.equals(mode) || BLOCK_EXCEPTION_SCOPES.contains(scope))) {
-                return allowed ? "manual:grant" : "manual:deny";
+                if (allowed) return "manual:grant";
+                return decided(grant, scope) ? "manual:deny" : "manual:unset";
             }
             if (MODE_AUTO.equals(mode)) {
                 if (MANUAL_ONLY_SCOPES.contains(scope)) return "auto:manual_only";

@@ -293,7 +293,10 @@ For app developers: [lock-screen-notifications-developer-guide.md](lock-screen-n
   shortcut of its own (notification summaries are out of this release) and does not rank or name them.
 - The Taku button opens the menu when the current cards carry AI actions from apps that hold
   `taku.agent.invoke` (App Permission Center, default deny; checked again by the assistant) or that the
-  user has not decided on yet (picking one asks first; nothing is granted by listing it). Apps the user
+  user has not decided on yet (picking one asks first; nothing is granted by listing it). Undecided is
+  the App Permission Center's `check` `by` of `mode:deny`, `mode:manual`, `auto:manual_only`, or
+  `manual:unset` (the app has a manual grant with no value for `taku.agent.invoke`, for example one
+  saved before the scope existed or made by switching other scopes). Apps the user explicitly
   turned off in App permissions (`manual:deny`), or declined on a card since the screen came on, are
   left out. The actions'
   exact titles as pills around the button (two beside it, two above), newest card first, one per card,

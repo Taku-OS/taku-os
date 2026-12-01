@@ -3688,7 +3688,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenAi.kt
-@@ -0,0 +1,360 @@
+@@ -0,0 +1,365 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
@@ -3774,8 +3774,9 @@
 +
 +    /**
 +     * Whether the menu offers this app's AI action: granted, or not decided by the user yet (the
-+     * lock screen asks before anything runs; nothing is granted by showing it). Not offered when the user
-+     * turned the switch off for the app (`manual:deny`), declined it on a card since the screen came
++     * lock screen asks before anything runs; nothing is granted by showing it), as tapping the card's AI
++     * button asks too. Not offered when the user turned the switch off for the app (`manual:deny`; an
++     * undecided `manual:unset` is offered), declined it on a card since the screen came
 +     * on, or the answer is unavailable, malformed or names a UID the center cannot manage. Cached
 +     * briefly per app.
 +     */
@@ -4010,8 +4011,12 @@
 +        const val NEED_SCOPE = "scope"
 +        const val NEED_AI = "ai"
 +        val NEEDS = setOf(NEED_SCOPE, NEED_AI)
-+        /** App Permission Center verdicts that are no decision of the user's for this app yet. */
-+        private val UNDECIDED = setOf("mode:deny", "mode:manual", "auto:manual_only")
++        /**
++         * App Permission Center verdicts that are no decision of the user's for this app yet: the mode's
++         * default, or a manual grant that has no value for the scope (`manual:unset`, for example one
++         * saved before the scope existed). Only `manual:deny`, the user's explicit off, hides the app.
++         */
++        private val UNDECIDED = setOf("mode:deny", "mode:manual", "auto:manual_only", "manual:unset")
 +        const val MAX_MENU = 4
 +        val TONES = setOf("shorter", "warmer", "cooler")
 +        private const val GRANT_TTL_MS = 30_000L

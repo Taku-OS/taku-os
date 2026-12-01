@@ -130,7 +130,7 @@ taku_call "$D" thread/usage '{"threadId":"THREAD_ID"}'
 ```
 
 App Permission Center `read` and `setMode` above use the same policy as Taku AI settings. In manual mode, per-app grants and mode escalation are reserved for its UI (`MANUAL_MODE_LOCKED`).
-Scopes are `memory.read`, `memory.write`, `taku.control`, `taku.root` and `taku.agent.invoke` (the app's notification buttons may run the Taku Agent; see [Notification AI actions](#notification-ai-actions)). Auto mode never grants `memory.write`, `taku.root` or `taku.agent.invoke` by itself. Block (`deny`) mode refuses every scope except one per-app exception: an app's own manual grant of `taku.agent.invoke`, which only the user makes (the lock-screen consent alert's Allow, or the App permissions screen). `read` shows it in `effectiveScopes` in deny mode; other stored grants stay inactive there. Outside manual mode `setScope` changes one app's grant (`taku.root` cannot be granted this way: `PERMISSION_DENIED`; `taku.agent.invoke` cannot be granted in deny mode: `DENY_MODE_LOCKED`; revoking with `"allowed":false` works in every mode except manual):
+Scopes are `memory.read`, `memory.write`, `taku.control`, `taku.root` and `taku.agent.invoke` (the app's notification buttons may run the Taku Agent; see [Notification AI actions](#notification-ai-actions)). Auto mode never grants `memory.write`, `taku.root` or `taku.agent.invoke` by itself. A manual grant without a value for `taku.agent.invoke` (saved before the scope existed, or made by switching other scopes) leaves it undecided: not allowed, and `check` reports `by` `manual:unset` instead of `manual:deny` (the user's explicit off). Block (`deny`) mode refuses every scope except one per-app exception: an app's own manual grant of `taku.agent.invoke`, which only the user makes (the lock-screen consent alert's Allow, or the App permissions screen). `read` shows it in `effectiveScopes` in deny mode; other stored grants stay inactive there. Outside manual mode `setScope` changes one app's grant (`taku.root` cannot be granted this way: `PERMISSION_DENIED`; `taku.agent.invoke` cannot be granted in deny mode: `DENY_MODE_LOCKED`; revoking with `"allowed":false` works in every mode except manual):
 
 ```sh
 taku_call "$Q" setScope '{"packageName":"com.example.chat","scope":"taku.agent.invoke","allowed":true}'
@@ -1115,7 +1115,8 @@ cmd statusbar lockscreen notifications
 cmd statusbar lockscreen ai                     # {ok, menu:[{key, index, label, package}], menuOpen, runs:[...]}
 # menu = the AI shortcuts the Taku button offers: AI actions apps put on their notification buttons
 #  (docs/notification-agent-actions.md), exact titles, newest card first, one per card, at most 4, from
-#  apps holding `taku.agent.invoke` or not decided by the user yet (the lock screen asks first). Left out: apps
+#  apps holding `taku.agent.invoke` or not decided by the user yet (permissions `check` by mode:deny,
+#  mode:manual, auto:manual_only or manual:unset; the lock screen asks first). Left out: apps
 #  the user turned off in App permissions, or declined on a card since the screen came on. No Taku-made
 #  shortcut, no ranking. Empty menu: the button opens Taku.
 # runs:[{key, index, label, result:"reply"|"show"|"task", state:"working"|"ready"|"failed"|"consent",

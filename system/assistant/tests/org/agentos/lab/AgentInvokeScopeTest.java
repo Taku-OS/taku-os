@@ -162,6 +162,31 @@ public final class AgentInvokeScopeTest {
                 "a switch the user turned off reads manual:deny (the lock-screen menu hides that app)");
         check("deny".equals(fresh.snapshot(both, "").getString("mode")), "revoking leaves the mode alone too");
 
+        // Undecided versus denied: switching other scopes is no decision about AI actions.
+        File decideFile = new File(dir, "decide.json");
+        AppPermissionPolicy.Store decide = new AppPermissionPolicy.Store(decideFile,
+                (a, scope) -> new AppPermissionPolicy.AutoVerdict(false, false, "unused"));
+        decide.setMode("manual", null, "ui", both);
+        decide.setScope("com.example.chat", "memory.read", true, "ui", both);
+        JSONObject unset = decide.check(chat, SCOPE);
+        check(!unset.getBoolean("allowed") && "manual:unset".equals(unset.getString("by")),
+                "a grant made for another scope leaves AI actions undecided");
+        check(!entry(decide.snapshot(both, ""), "com.example.chat").getJSONObject("scopes").getBoolean(SCOPE),
+                "the snapshot still lists every scope as a boolean (the GUI contract)");
+        decide.setMode("deny", null, "ui", both);
+        check("manual:unset".equals(decide.check(chat, SCOPE).getString("by")), "undecided in Block mode too");
+        decide.setMode("yolo", false, "ui", both);
+        check("manual:unset".equals(decide.check(chat, SCOPE).getString("by")) && !allowed(decide, chat),
+                "YOLO does not open it over a manual grant; still undecided");
+        decide.setMode("manual", null, "ui", both);
+        decide.setScope("com.example.chat", SCOPE, false, "ui", both);
+        check("manual:deny".equals(decide.check(chat, SCOPE).getString("by")), "an explicit off is the user's denial");
+        decide.setScope("com.example.chat", "taku.control", true, "ui", both);
+        check("manual:deny".equals(decide.check(chat, SCOPE).getString("by")), "and switching another scope keeps it");
+        decide.setMode("yolo", false, "ui", both);
+        decide.setScope("com.example.shop", "memory.write", false, "ui", both);
+        check(allowed(decide, shop), "materializing YOLO keeps AI actions that were on");
+
         // Grants saved before the scope existed stay valid and read it as false.
         File legacyFile = new File(dir, "legacy.json");
         JSONObject legacyScopes = new JSONObject().put("memory.read", true).put("memory.write", false)
@@ -174,7 +199,12 @@ public final class AgentInvokeScopeTest {
         AppPermissionPolicy.Store legacy = new AppPermissionPolicy.Store(legacyFile,
                 (a, scope) -> new AppPermissionPolicy.AutoVerdict(false, false, "unused"));
         check(legacy.check(chat, "taku.control").getBoolean("allowed"), "legacy grant keeps working");
-        check(!legacy.check(chat, SCOPE).getBoolean("allowed"), "legacy grant reads taku.agent.invoke as false");
+        JSONObject undecided = legacy.check(chat, SCOPE);
+        check(!undecided.getBoolean("allowed"), "legacy grant reads taku.agent.invoke as not allowed");
+        check("manual:unset".equals(undecided.getString("by")),
+                "but undecided, not the user's denial (the lock screen offers the app and asks)");
+        check(!new JSONObject(Files.readString(legacyFile.toPath())).getJSONObject("grants")
+                .getJSONObject("com.example.chat").getJSONObject("scopes").has(SCOPE), "a check never back-fills a decision");
         JSONObject legacyEntry = entry(legacy.snapshot(catalog, ""), "com.example.chat");
         check(!legacyEntry.getJSONObject("scopes").getBoolean(SCOPE), "snapshot fills the missing scope");
         legacy.setScope("com.example.chat", SCOPE, true, "ui", catalog);
