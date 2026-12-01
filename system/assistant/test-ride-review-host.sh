@@ -4,7 +4,13 @@ cd "$(dirname "$0")/../.."
 source scripts/android-env.sh
 task_out="$PWD/out/ride-review-host"
 task_json="${TAKU_TEST_JSON_JAR:-$PWD/out/ime-replies-host/json-20240303.jar}"
-test -f "$task_json"
+if [ ! -f "$task_json" ]; then
+    if [ -n "${TAKU_TEST_JSON_JAR:-}" ]; then
+        printf 'TAKU_TEST_JSON_JAR does not point to an existing file: %s\n' "$task_json" >&2
+        exit 1
+    fi
+    bash system/assistant/test-confirmation-host.sh
+fi
 mkdir -p "$task_out/classes"
 "$JDK/bin/javac" --release 17 -nowarn -cp "$task_json:$ANDROID_JAR" -d "$task_out/classes" \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
