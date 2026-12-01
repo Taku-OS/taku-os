@@ -320,6 +320,12 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         /** Counts every control change; a user's tap or a give-back names the one it saw. */
         long controlRevision;
 
+        /**
+         * Counts Surf releases on this allocation. A browser lease names controlRevision plus this
+         * count, so releasing Surf fences the leases issued so far without a control change.
+         */
+        long browserReleases;
+
         /** A pause has started; its control change is not made yet. */
         boolean stopping;
 
@@ -547,8 +553,22 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             if (turnId.isEmpty() || !turnId.equals(activeTurns.get(session)) || !turnId.equals(screen.turnId))
                 throw new IOException("TURN_NOT_ACTIVE");
             return screen.screenHandle().json().put("threadId", session).put("turnId", turnId)
-                    .put("allocationId", screen.allocationId).put("controlRevision", screen.controlRevision);
+                    .put("allocationId", screen.allocationId).put("controlRevision", browserRevision(screen));
         }
+    }
+
+    /** The browser revision Surf fences at for this session's allocation, or null when unbound. */
+    JSONObject browserFence(String session) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            for (DedicatedScreen screen : ledger) if (session.equals(screen.session) && !screen.allocationId.isEmpty())
+                return new JSONObject().put("allocationId", screen.allocationId).put("controlRevision", browserRevision(screen));
+            return null;
+        }
+    }
+
+    /** Rises with every control change and every Surf release; never falls within an allocation. */
+    private static long browserRevision(DedicatedScreen screen) {
+        return screen.controlRevision + screen.browserReleases;
     }
 
     /** Policy writes and App grants share the ledger lock. Work that waits runs outside it. */
@@ -1469,8 +1489,14 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         } else {
             // Broker restart: there is no ledger entry, but the durable key/generation remains.
             String key = resource.getString("screenKey"), generation = resource.getString("generation");
-            if (appRelease != null && resource.optBoolean("surfHeld"))
-                appRelease.release(resource.getString("allocationId"), resource.getInt("userId"), Long.MAX_VALUE, null);
+            if (appRelease != null && resource.optBoolean("surfHeld")) {
+                // Best effort, as in releaseBrowser: the host must still be stopped.
+                try {
+                    appRelease.release(resource.getString("allocationId"), resource.getInt("userId"), Long.MAX_VALUE, null);
+                } catch (Exception unconfirmed) {
+                    warn.accept("Surf revocation not confirmed: " + unconfirmed.getMessage());
+                }
+            }
             String state = host.removalState(key, generation);
             if (state.equals("current")) host.stopRemoval(key, generation);
             else if (!state.equals("gone") && !state.equals("replaced")) throw new IOException("SCREEN_HOST_UNVERIFIED");
@@ -2230,14 +2256,28 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         return screen.apps.contains(SURF_PACKAGE) || screen.handing.contains(SURF_PACKAGE);
     }
 
-    private void releaseBrowser(DedicatedScreen screen, Collection<String> apps) throws Exception {
+    /**
+     * Tells Surf to drop the agent's leases on this allocation. Best effort: a Surf that cannot
+     * confirm (locked user, hung or slow process) must not keep the screen's tasks or its cleanup
+     * alive. The broker issues no further lease for the released Surf, and removing the task ends
+     * Surf's activity on this display, which drops the agent's pages there.
+     */
+    private void releaseBrowser(DedicatedScreen screen, Collection<String> apps) {
         if (appRelease == null || screen.allocationId.isEmpty() || !holdsSurf(screen)
                 || apps != null && !apps.contains(SURF_PACKAGE)) return;
         long revision;
         try (CleanupWork.Held held = lock()) {
-            revision = screen.releasing || screen.closing ? Long.MAX_VALUE : screen.controlRevision++;
+            // Only the browser revision moves: queued turns and composer requests name the
+            // control revision, and releasing Surf is not a control change.
+            if (screen.releasing || screen.closing) revision = Long.MAX_VALUE;
+            else revision = browserRevision(screen);
+            if (revision != Long.MAX_VALUE) screen.browserReleases++;
         }
-        appRelease.release(screen.allocationId, screen.userId, revision, apps);
+        try {
+            appRelease.release(screen.allocationId, screen.userId, revision, apps);
+        } catch (Exception unconfirmed) {
+            warn.accept("Surf revocation not confirmed: " + unconfirmed.getMessage());
+        }
     }
 
     /**

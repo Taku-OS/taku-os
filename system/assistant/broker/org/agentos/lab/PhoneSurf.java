@@ -213,7 +213,7 @@ final class PhoneSurf {
             Lease captured = lease;
             Binding binding = BINDINGS.computeIfAbsent(lease.allocationId, ignored -> new Binding(captured));
             synchronized (binding) { binding.turns.add(turn); }
-        } else user = PhoneAppCatalog.currentUser();
+        } else user = currentUser();
         return new Prepared(request, thread, turn, user, lease);
     }
 
@@ -234,7 +234,7 @@ final class PhoneSurf {
     }
 
     private static JSONObject dispatch(Prepared prepared, boolean approved) throws Exception {
-        requireCurrent(prepared, approved);
+        requireIdentity(prepared, approved);
         Action action = prepared.request.action;
         JSONObject args = new JSONObject(prepared.request.arguments);
         long requestId = 0;
@@ -277,23 +277,44 @@ final class PhoneSurf {
         }
     }
 
+    /**
+     * The full check, once before dispatch: for a screen lease, the live physical screen. The
+     * guard while the request is written and the check after the result compare only the turn,
+     * the Android user and the ledger ([requireCurrent]).
+     */
+    private static void requireIdentity(Prepared prepared, boolean approved) throws Exception {
+        if (prepared.lease != null) {
+            Lease lease = prepared.lease;
+            DedicatedScreensOnDevice.shared().validate(DedicatedScreensOnDevice.shared().exact(
+                    lease.threadId, lease.screenKey, lease.generation, lease.allocationId));
+        }
+        requireCurrent(prepared, approved);
+    }
+
     private static void requireCurrent(Prepared prepared, boolean approved) throws Exception {
         requireTurn(prepared.threadId, prepared.turnId, prepared.request.action, approved, true);
-        if (PhoneAppCatalog.currentUser() != prepared.userId) throw new IOException("ANDROID_USER_CHANGED");
-        if (prepared.lease == null) {
-            requireTurn(prepared.threadId, prepared.turnId, prepared.request.action, approved, true);
-            return;
-        }
+        if (currentUser() != prepared.userId) throw new IOException("ANDROID_USER_CHANGED");
+        if (prepared.lease == null) return;
         Lease lease = prepared.lease;
-        PhoneExecutionScreens.Lease binding = DedicatedScreensOnDevice.shared().exact(
-                lease.threadId, lease.screenKey, lease.generation, lease.allocationId);
-        DedicatedScreensOnDevice.shared().validate(binding);
         JSONObject now = DedicatedScreensOnDevice.shared().browserLease(prepared.threadId, prepared.turnId);
         if (!lease.screenKey.equals(now.getString("screenKey")) || !lease.generation.equals(now.getString("generation"))
                 || !lease.allocationId.equals(now.getString("allocationId")) || lease.controlRevision != now.getLong("controlRevision")
                 || lease.displayId != now.getInt("displayId") || lease.userId != now.getInt("userId"))
             throw new IOException("SCREEN_CHANGED");
-        requireTurn(prepared.threadId, prepared.turnId, prepared.request.action, approved, true);
+    }
+
+    /**
+     * The current Android user from ActivityManager in this process (a binder call), so a Surf
+     * call never launches `am` while NativeBridge's lock is held. Falls back to `am`.
+     */
+    static int currentUser() throws Exception {
+        try {
+            Object user = Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null);
+            if (user instanceof Integer && (Integer) user >= 0) return (Integer) user;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+            // Not callable here: use the command.
+        }
+        return PhoneAppCatalog.currentUser();
     }
 
     static JSONObject normalizeCdp(JSONObject envelope, long requestId) throws Exception {
@@ -353,12 +374,17 @@ final class PhoneSurf {
         }
     }
 
-    static void pauseAllocation(JSONObject screen) throws Exception {
-        String allocation = screen.optString("allocationId");
+    /** [fence] is DedicatedScreens.browserFence: the allocation and its current browser revision. */
+    static void pauseAllocation(JSONObject fence) throws Exception {
+        if (fence == null) return;
+        String allocation = fence.getString("allocationId");
         Binding binding = BINDINGS.get(allocation);
         if (binding == null) return;
-        revoke(binding.user, new JSONObject().put("allocationId", allocation).put("controlRevision", screen.getLong("controlRevision")));
-        synchronized (binding) { binding.revocation = CompletableFuture.completedFuture(null); }
+        revoke(binding.user, new JSONObject().put("allocationId", allocation).put("controlRevision", fence.getLong("controlRevision")));
+        // The confirmed revision revoke covers every earlier turn of this allocation (their leases
+        // name lower revisions), so an earlier turn revocation that failed no longer blocks calls.
+        // One still queued is kept in order: later calls wait for it as before.
+        synchronized (binding) { binding.revocation = binding.revocation.exceptionally(covered -> null); }
     }
 
     static void releaseAllocation(String allocation, int user, long revision, Collection<String> packages) throws Exception {
@@ -367,8 +393,12 @@ final class PhoneSurf {
         if (binding == null && revision != Long.MAX_VALUE) return;
         JSONObject args = new JSONObject().put("allocationId", allocation);
         if (revision != Long.MAX_VALUE) args.put("controlRevision", revision);
-        revoke(user, args);
-        if (binding != null) BINDINGS.remove(allocation, binding);
+        try {
+            revoke(user, args);
+        } finally {
+            // The broker stops dispatching for this allocation even when Surf did not confirm.
+            if (binding != null) BINDINGS.remove(allocation, binding);
+        }
     }
 
     private static void revoke(int user, JSONObject args) throws Exception {
