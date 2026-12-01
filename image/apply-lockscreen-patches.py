@@ -28,6 +28,8 @@ HOOKS = {
     'packages/SystemUI/res/values/config.xml',
     SYSTEMUI + 'com/android/systemui/keyguard/domain/interactor/LightRevealScrimInteractor.kt',
     SYSTEMUI + 'com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt',
+    SYSTEMUI + 'com/android/systemui/keyguard/domain/interactor/KeyguardInteractor.kt',
+    SYSTEMUI + 'com/android/systemui/keyguard/KeyguardUnlockAnimationController.kt',
 }
 
 

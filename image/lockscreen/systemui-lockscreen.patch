@@ -60,6 +60,36 @@
                  clockBuffers,
                  /* keepAllLoaded = */ false,
                  /* subTag = */ "System",
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardUnlockAnimationController.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardUnlockAnimationController.kt
+@@ -44,6 +44,7 @@
+ import com.android.systemui.flags.Flags
+ import com.android.systemui.plugins.BcSmartspaceDataPlugin
+ import com.android.systemui.shared.recents.utilities.Utilities
++import com.android.systemui.taku.lockscreen.TakuLockscreenPolicy
+ import com.android.systemui.shared.system.ActivityManagerWrapper
+ import com.android.systemui.shared.system.smartspace.ILauncherUnlockAnimationController
+ import com.android.systemui.shared.system.smartspace.ISysuiUnlockAnimationController
+@@ -85,7 +86,8 @@
+  * The dismiss amount is the inverse of the notification panel expansion, which decreases as the
+  * lock screen is swiped away.
+  */
+-const val DISMISS_AMOUNT_SHOW_SURFACE_THRESHOLD = 0.15f
++// Taku: Home is requested at the end of the slide; earlier, going away would fade the lock screen.
++const val DISMISS_AMOUNT_SHOW_SURFACE_THRESHOLD = TakuLockscreenPolicy.SHOW_HOME_SURFACE_AT
+ 
+ /**
+  * Dismiss amount at which to complete the keyguard exit animation and hide the keyguard.
+@@ -93,7 +95,8 @@
+  * The dismiss amount is the inverse of the notification panel expansion, which decreases as the
+  * lock screen is swiped away.
+  */
+-const val DISMISS_AMOUNT_EXIT_KEYGUARD_THRESHOLD = 0.3f
++// Taku: the unlock completes when the slide does (release or fling), never under the finger.
++const val DISMISS_AMOUNT_EXIT_KEYGUARD_THRESHOLD = TakuLockscreenPolicy.EXIT_TO_HOME_AT
+ 
+ /**
+  * How long the canned unlock animation takes. This is used if we are unlocking from biometric auth,
 --- a/packages/SystemUI/src/com/android/systemui/keyguard/data/quickaffordance/KeyguardDataQuickAffordanceModule.kt
 +++ b/packages/SystemUI/src/com/android/systemui/keyguard/data/quickaffordance/KeyguardDataQuickAffordanceModule.kt
 @@ -21,6 +21,7 @@
@@ -126,6 +156,44 @@
              }
          }
  
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/KeyguardInteractor.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/KeyguardInteractor.kt
+@@ -47,6 +47,7 @@
+ import com.android.systemui.log.table.TableLogBuffer
+ import com.android.systemui.log.table.logDiffsForTable
+ import com.android.systemui.res.R
++import com.android.systemui.taku.lockscreen.TakuLockscreenPolicy
+ import com.android.systemui.scene.domain.interactor.SceneInteractor
+ import com.android.systemui.scene.shared.flag.SceneContainerFlag
+ import com.android.systemui.scene.shared.model.Overlays
+@@ -427,7 +428,12 @@
+                         currentKeyguardState == LOCKSCREEN &&
+                         legacyShadeExpansion != 1f
+                 ) {
+-                    emit(MathUtils.constrainedMap(0f, 1f, 0.82f, 1f, legacyShadeExpansion))
++                    // Taku: the lock screen slides up as one opaque layer instead of fading.
++                    emit(
++                        TakuLockscreenPolicy.swipeAlpha(
++                            MathUtils.constrainedMap(0f, 1f, 0.82f, 1f, legacyShadeExpansion)
++                        )
++                    )
+                 } else if (
+                     !onGlanceableHub &&
+                         isKeyguardDismissible &&
+@@ -462,7 +468,12 @@
+                             // 0f and 1f need to be ignored in the legacy shade expansion. These can
+                             // flip arbitrarily as the legacy shade is reset, and would cause the
+                             // translation value to jump around unexpectedly.
+-                            emit(MathUtils.lerp(translationDistance, 0, legacyShadeExpansion))
++                            // Taku: the whole layer moves instead (TakuUnlockSlideSection).
++                            emit(
++                                TakuLockscreenPolicy.swipeTranslationY(
++                                    MathUtils.lerp(translationDistance, 0, legacyShadeExpansion)
++                                )
++                            )
+                         }
+                     }
+                 }
 --- a/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/LightRevealScrimInteractor.kt
 +++ b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/LightRevealScrimInteractor.kt
 @@ -33,6 +33,7 @@
@@ -1665,9 +1733,10 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuKeyguardBlueprint.kt
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,317 @@
 +package com.android.systemui.taku.lockscreen
 +
++import android.graphics.Bitmap
 +import android.graphics.Color
 +import android.graphics.drawable.Drawable
 +import android.view.View
@@ -1714,6 +1783,7 @@
 +    stockDateSection: TakuStockDateSection,
 +    lockStatusSection: TakuLockStatusSection,
 +    bouncerSection: TakuBouncerSection,
++    unlockSlideSection: TakuUnlockSlideSection,
 +    // Not used here: injecting it registers `cmd statusbar lockscreen` with the Taku lock screen.
 +    @Suppress("UNUSED_PARAMETER") command: TakuLockscreenCommand,
 +) : KeyguardBlueprint {
@@ -1723,10 +1793,11 @@
 +    // under every stock view (shortcuts, lock icon, indication text keep their touches); the Taku button
 +    // is on top. The stock-date section adds no view and must apply after the smartspace section.
 +    // The lock status is a strip at the camera that takes no touches. The bouncer section adds no
-+    // view to the keyguard root: it styles the bouncer, which is outside it.
++    // view to the keyguard root: it styles the bouncer, which is outside it. The unlock slide moves
++    // the root itself and puts Taku Home's background under it, outside the root.
 +    override val sections: List<KeyguardSection> =
 +        listOf(backgroundSection, notificationSection) + defaultBlueprint.sections +
-+            listOf(assistantSection, stockDateSection, lockStatusSection, bouncerSection)
++            listOf(assistantSection, stockDateSection, lockStatusSection, bouncerSection, unlockSlideSection)
 +
 +    companion object {
 +        const val ID = "taku"
@@ -1783,6 +1854,11 @@
 +     * ([TakuLockscreenBackgroundDrawable.Source], null before it loads or when the Taku lock screen is
 +     * not installed) and the layer's current opacity (0 on a black always-on display). Main thread.
 +     */
++    /** The unlock slide lifted the layer [offset] px; [beneath] is what shows under it. Main thread. */
++    fun setSlide(offset: Float, beneath: Bitmap?) {
++        drawable?.setSlide(offset, beneath)
++    }
++
 +    fun stateJson(): JSONObject = JSONObject()
 +        .put("source", drawable?.source?.id ?: JSONObject.NULL)
 +        .put("opacity", drawable?.let { it.alpha / 255.0 } ?: JSONObject.NULL)
@@ -1925,6 +2001,37 @@
 +    @JvmStatic
 +    fun revealsInstantly(from: KeyguardState, to: KeyguardState): Boolean =
 +        INSTANT_WAKE && from in DARK_STATES && to in LOCK_SCREEN_STATES
++
++    /**
++     * The lock screen slides up as one layer under the finger ([TakuUnlockSlideSection]): true while it
++     * is showing and needs no authentication. Read by the KeyguardInteractor hooks; main thread.
++     */
++    @JvmField
++    @Volatile
++    var slideToUnlock = false
++
++    /** KeyguardInteractor.dismissAlpha hook: the sliding layer stays opaque instead of fading by 18 %. */
++    @JvmStatic
++    fun swipeAlpha(stockAlpha: Float): Float = if (slideToUnlock) 1f else stockAlpha
++
++    /** KeyguardInteractor.keyguardTranslationY hook: no extra −180 dp shift of the children while sliding. */
++    @JvmStatic
++    fun swipeTranslationY(stockTranslationY: Float): Float = if (slideToUnlock) 0f else stockTranslationY
++
++    /**
++     * Swipe progress (dismiss amount) at which the live Home window is requested, replacing upstream's
++     * 0.15 (KeyguardUnlockAnimationController hook). Requesting it starts "keyguard going away", which
++     * fades the lock screen, so it waits until the layer has nearly left the screen. Home's window
++     * fades in over the rest of the slide.
++     */
++    const val SHOW_HOME_SURFACE_AT = 0.95f
++
++    /**
++     * Swipe progress at which the keyguard exits to Home, replacing upstream's 0.3 (same hook): only
++     * when the layer has left the screen, after a release past halfway or a fling. Upstream exits as
++     * soon as the finger passes 30 %, which would cut the slide short.
++     */
++    const val EXIT_TO_HOME_AT = 1f
 +
 +    private val DARK_STATES = setOf(KeyguardState.OFF, KeyguardState.DOZING, KeyguardState.AOD)
 +    private val LOCK_SCREEN_STATES =
@@ -2140,7 +2247,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenBackgroundDrawable.kt
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,384 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.app.WallpaperColors
@@ -2219,6 +2326,12 @@
 +    private var generation = 0
 +    private var attached = false
 +    private var opacity = 255
++    private var slideOffset = 0f
++    private var beneath: Bitmap? = null
++    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { setStyle(Paint.Style.STROKE) }
++    /** The bar's blur and refraction for the size it was made for; re-recording during a slide reuses it. */
++    private var barEffectSize = 0L
++    private var dirtyEffect = true
 +
 +    private val colorsListener = WallpaperManager.OnColorsChangedListener { _: WallpaperColors?, which: Int ->
 +        if (which and (WallpaperManager.FLAG_LOCK or WallpaperManager.FLAG_SYSTEM) != 0) reload()
@@ -2328,11 +2441,46 @@
 +            bar.setAlpha(alpha)
 +            canvas.drawRenderNode(page)
 +            if (style.bar) {
++                canvas.save()
 +                canvas.translate(0f, (bounds.height() - barHeight()).toFloat())
 +                canvas.drawRenderNode(bar)
++                canvas.restore()
++                if (slideOffset > 0f) drawRim(canvas)
 +            }
 +        }
 +        canvas.restore()
++    }
++
++    /**
++     * The unlock slide ([TakuUnlockSlideSection]) lifted the layer by [offset] px, and [beneath] (Taku
++     * Home's background, screen-sized) shows under it. The bottom band becomes Liquid Glass: slightly
++     * translucent, refracting what is underneath through the same blur and edge refraction as the bar,
++     * with a light rim along the rounded bottom edge. Main thread.
++     */
++    fun setSlide(offset: Float, beneath: Bitmap?) {
++        if (offset == slideOffset && beneath === this.beneath) return
++        slideOffset = offset
++        this.beneath = beneath
++        if (!dirty) recordBar()
++        invalidateSelf()
++    }
++
++    /** How much of what is under the layer shows through the band: 0 at rest, [GLASS_SEE_THROUGH] once lifted. */
++    private fun seeThrough(): Float =
++        if (beneath == null) 0f else GLASS_SEE_THROUGH * (slideOffset / dp(BAR_HEIGHT_DP)).coerceIn(0f, 1f)
++
++    /** A light rim on the layer's rounded edge, brightest at the bottom, fading in as the layer lifts. */
++    private fun drawRim(canvas: Canvas) {
++        val w = bounds.width().toFloat()
++        val h = bounds.height().toFloat()
++        val stroke = dp(RIM_DP)
++        val lift = (slideOffset / dp(BAR_HEIGHT_DP)).coerceIn(0f, 1f) * (opacity / 255f)
++        rimPaint.strokeWidth = stroke
++        rimPaint.shader = LinearGradient(0f, h - barHeight(), 0f, h,
++            Color.argb(0f, 1f, 1f, 1f), Color.argb(RIM_ALPHA * lift, 1f, 1f, 1f), Shader.TileMode.CLAMP)
++        val radius = dp(TakuUnlockSlideSection.CORNER_DP)
++        canvas.drawRoundRect(stroke / 2f, stroke / 2f, w - stroke / 2f, h - stroke / 2f,
++            radius - stroke / 2f, radius - stroke / 2f, rimPaint)
 +    }
 +
 +    /** The always-on display stays black: the section sets 1 − doze amount. */
@@ -2351,6 +2499,7 @@
 +
 +    private fun rebuild() {
 +        dirty = false
++        dirtyEffect = true
 +        val w = bounds.width()
 +        val h = bounds.height()
 +
@@ -2369,13 +2518,39 @@
 +        }
 +        page.endRecording()
 +
-+        if (!style.bar) return
++        recordBar()
++    }
++
++    /** The bottom band: the page's slice, and while lifted what is under the layer, blurred and refracted. */
++    private fun recordBar() {
++        if (!style.bar || bounds.isEmpty) return
++        val w = bounds.width()
++        val h = bounds.height()
 +        val barHeight = barHeight()
 +        bar.setPosition(0, 0, w, barHeight)
-+        bar.setRenderEffect(barEffect(w, barHeight, dp(BAR_BLUR_DP)))
++        val size = (w.toLong() shl 32) or barHeight.toLong()
++        if (size != barEffectSize || dirtyEffect) {
++            // A RuntimeShader compiles its source: only when the size changes, not on every slide frame.
++            bar.setRenderEffect(barEffect(w, barHeight, dp(BAR_BLUR_DP)))
++            barEffectSize = size
++            dirtyEffect = false
++        }
++        val see = seeThrough()
++        val under = beneath
 +        bar.beginRecording().also { recording ->
 +            recording.translate(0f, -(h - barHeight).toFloat())
-+            recording.drawRenderNode(page)
++            if (see > 0f && under != null) {
++                // Under the lifted layer at this height: Home's background at its place on screen.
++                recording.save()
++                recording.translate(0f, slideOffset)
++                recording.drawBitmap(under, centerCrop(under, w, h), bitmapPaint)
++                recording.restore()
++                recording.saveLayerAlpha(0f, (h - barHeight).toFloat(), w.toFloat(), h.toFloat(), ((1f - see) * 255).toInt())
++                recording.drawRenderNode(page)
++                recording.restore()
++            } else {
++                recording.drawRenderNode(page)
++            }
 +        }
 +        bar.endRecording()
 +    }
@@ -2407,6 +2582,10 @@
 +        const val BAR_HEIGHT_DP = 176f
 +        const val DISPERSION = 0.4f
 +        const val FLARE = 0.4f
++        /** While lifted, the band shows 30 % of what is underneath through the glass. */
++        const val GLASS_SEE_THROUGH = 0.3f
++        const val RIM_DP = 1.5f
++        const val RIM_ALPHA = 0.55f
 +
 +        /**
 +         * The bottom bar's effect for a [width] × [height] slice: blur first, then refract the blurred
@@ -2455,7 +2634,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenCommand.kt
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,138 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.util.Log
@@ -2493,6 +2672,7 @@
 +    private val cards: TakuNotificationSection,
 +    private val bouncer: TakuBouncerSection,
 +    private val background: TakuBackgroundSection,
++    private val unlockSlide: TakuUnlockSlideSection,
 +    private val expansion: TakuLockscreenExpansion,
 +    private val keyguardInteractor: com.android.systemui.keyguard.domain.interactor.KeyguardInteractor,
 +    @Main private val mainExecutor: Executor,
@@ -2559,6 +2739,8 @@
 +        .put("bouncer", bouncer.stateJson())
 +        // The lock screen's own wallpaper: its source and the layer's opacity.
 +        .put("wallpaper", background.stateJson())
++        // The swipe-up unlock: whether the layer slides (no authentication needed) and how far it is lifted.
++        .put("unlockSlide", unlockSlide.stateJson())
 +
 +    private fun shortcutsCommand(args: List<String>): JSONObject = runBlocking {
 +        when (args.getOrNull(0)) {
@@ -4335,5 +4517,222 @@
 +            canvas.translate(TakuClockGlyphs.advance(character, progress), 0f)
 +        }
 +        canvas.restore()
++    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuUnlockSlide.kt
+@@ -0,0 +1,214 @@
++package com.android.systemui.taku.lockscreen
++
++import android.app.WallpaperManager
++import android.content.Context
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.graphics.Canvas
++import android.graphics.Matrix
++import android.graphics.Outline
++import android.graphics.Paint
++import android.graphics.drawable.BitmapDrawable
++import android.os.Handler
++import android.os.Looper
++import android.util.Log
++import android.util.TypedValue
++import android.view.View
++import android.view.ViewGroup
++import android.view.ViewOutlineProvider
++import androidx.constraintlayout.widget.ConstraintLayout
++import androidx.constraintlayout.widget.ConstraintSet
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.repeatOnLifecycle
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.dagger.qualifiers.Background
++import com.android.systemui.keyguard.domain.interactor.KeyguardInteractor
++import com.android.systemui.keyguard.shared.model.KeyguardSection
++import com.android.systemui.lifecycle.repeatWhenAttached
++import com.android.systemui.shade.data.repository.ShadeRepository
++import com.android.systemui.statusbar.notification.stack.ui.view.SharedNotificationContainer
++import com.android.systemui.statusbar.policy.KeyguardStateController
++import java.util.concurrent.Executor
++import javax.inject.Inject
++import kotlinx.coroutines.DisposableHandle
++import kotlinx.coroutines.flow.combine
++import org.json.JSONObject
++
++/**
++ * The iPhone-style unlock: swiping up on a lock screen that needs no authentication (no credential, or
++ * the user already authenticated) lifts the whole lock screen as one layer, 1:1 with the finger, and
++ * Taku Home's background shows underneath. At the end of the swipe the layer is gone and Home takes
++ * over; a release that does not complete springs the layer back down.
++ *
++ * - Progress is SystemUI's own swipe: the shade panel collapsing on the keyguard
++ *   (`ShadeRepository.legacyShadeExpansion`, 1 at rest → 0 swiped away). The stock release rules
++ *   (fling or past halfway completes, falsing springs back) and the keyguard exit are unchanged.
++ * - The keyguard root and the notification container (its sibling) move together. The stock fade of
++ *   the lock screen and the −180 dp shift of its children are off while the slide is on
++ *   ([TakuLockscreenPolicy.slideToUnlock], hooks in KeyguardInteractor).
++ * - The live Home window is requested only at the very end ([TakuLockscreenPolicy.SHOW_HOME_SURFACE_AT],
++ *   hook in KeyguardUnlockAnimationController): asking for it earlier starts "keyguard going away",
++ *   whose transition fades the lock screen out under the finger. Until then [BeneathView] draws the same
++ *   picture Taku Home draws behind its feed.
++ * - The layer's edge is Liquid Glass: rounded bottom corners, and the bottom band turns slightly
++ *   translucent and refracts the background underneath ([TakuLockscreenBackgroundDrawable.setSlide]).
++ *
++ * A lock screen that needs the PIN, pattern or password keeps the stock swipe to the unlock screen.
++ */
++@SysUISingleton
++class TakuUnlockSlideSection
++@Inject
++constructor(
++    private val shadeRepository: ShadeRepository,
++    private val keyguardInteractor: KeyguardInteractor,
++    private val keyguardStateController: KeyguardStateController,
++    private val backgroundSection: TakuBackgroundSection,
++    @Background private val backgroundExecutor: Executor,
++) : KeyguardSection() {
++    private var root: ConstraintLayout? = null
++    private var beneath: BeneathView? = null
++    private var binding: DisposableHandle? = null
++    private var homeBackground: Bitmap? = null
++    private val main = Handler(Looper.getMainLooper())
++
++    /** 0 at rest … 1 lifted away. Main thread. */
++    var progress = 0f
++        private set
++
++    override fun addViews(constraintLayout: ConstraintLayout) {
++        root = constraintLayout
++    }
++
++    override fun bindData(constraintLayout: ConstraintLayout) {
++        root = constraintLayout
++        loadHomeBackground(constraintLayout.context)
++        binding?.dispose()
++        binding = constraintLayout.repeatWhenAttached {
++            repeatOnLifecycle(Lifecycle.State.STARTED) {
++                combine(shadeRepository.legacyShadeExpansion, keyguardInteractor.isKeyguardShowing, ::Pair)
++                    .collect { (expansion, showing) -> update(expansion, showing) }
++            }
++        }
++    }
++
++    override fun applyConstraints(constraintSet: ConstraintSet) {}
++
++    override fun removeViews(constraintLayout: ConstraintLayout) {
++        binding?.dispose()
++        binding = null
++        apply(0f)
++        TakuLockscreenPolicy.slideToUnlock = false
++        beneath?.let { (it.parent as? ViewGroup)?.removeView(it) }
++        beneath = null
++        root = null
++    }
++
++    private fun update(expansion: Float, showing: Boolean) {
++        // Hidden (unlocked): leave the layer where the swipe left it, off screen, so it cannot flash back
++        // in a last frame. It returns to rest when the keyguard shows again (expansion back at 1).
++        if (!showing) return
++        val dismissible = keyguardStateController.canDismissLockScreen()
++        TakuLockscreenPolicy.slideToUnlock = dismissible
++        apply(if (dismissible) (1f - expansion).coerceIn(0f, 1f) else 0f)
++    }
++
++    private fun apply(value: Float) {
++        val layer = root ?: return
++        progress = value
++        val offset = value * layer.height
++        val siblings = (layer.parent as? ViewGroup)?.let { parent ->
++            (0 until parent.childCount).map(parent::getChildAt).filterIsInstance<SharedNotificationContainer>()
++        }.orEmpty()
++        layer.translationY = -offset
++        siblings.forEach { it.translationY = -offset }
++        val lifted = offset > 0f
++        if (lifted) ensureBeneath(layer)
++        beneath?.visibility = if (lifted) View.VISIBLE else View.INVISIBLE
++        if (lifted != (layer.outlineProvider === GLASS_OUTLINE)) {
++            layer.outlineProvider = if (lifted) GLASS_OUTLINE else ViewOutlineProvider.BACKGROUND
++            layer.clipToOutline = lifted
++        }
++        backgroundSection.setSlide(offset, homeBackground)
++    }
++
++    /** The view under the keyguard root, in the notification shade window, drawn only while lifted. */
++    private fun ensureBeneath(layer: ConstraintLayout) {
++        if (beneath?.parent != null) return
++        val parent = layer.parent as? ViewGroup ?: return
++        val view = beneath ?: BeneathView(layer.context).also { beneath = it }
++        view.bitmap = homeBackground
++        parent.addView(view, parent.indexOfChild(layer),
++            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
++    }
++
++    /**
++     * Taku Home's background: the picture it draws behind its feed (`feed/home/wallpaper.jpg` in
++     * Taku Home), else the Taku default lock wallpaper, which is the same picture.
++     */
++    private fun loadHomeBackground(context: Context) {
++        if (homeBackground != null) return
++        backgroundExecutor.execute {
++            val bitmap = try {
++                context.createPackageContext(HOME_PACKAGE, 0).assets.open(HOME_BACKGROUND).use(BitmapFactory::decodeStream)
++            } catch (error: Exception) {
++                Log.w(TAG, "Taku Home background unavailable; using the default lock wallpaper", error)
++                (context.getSystemService(WallpaperManager::class.java)
++                    ?.getBuiltInDrawable(0, 0, false, 0.5f, 0.5f, WallpaperManager.FLAG_LOCK) as? BitmapDrawable)?.bitmap
++            }
++            main.post {
++                homeBackground = bitmap
++                beneath?.bitmap = bitmap
++                if (progress > 0f) apply(progress)
++            }
++        }
++    }
++
++    /** `cmd statusbar lockscreen state` → `unlockSlide`. Main thread. */
++    fun stateJson(): JSONObject = JSONObject()
++        .put("enabled", TakuLockscreenPolicy.slideToUnlock)
++        .put("progress", progress.toDouble())
++
++    /** Taku Home's background, centre-cropped to the screen as Home draws it. */
++    private class BeneathView(context: Context) : View(context) {
++        private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
++        var bitmap: Bitmap? = null
++            set(value) {
++                field = value
++                invalidate()
++            }
++
++        init {
++            visibility = INVISIBLE
++            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
++        }
++
++        override fun onDraw(canvas: Canvas) {
++            val image = bitmap ?: return canvas.drawColor(android.graphics.Color.BLACK)
++            canvas.drawBitmap(image, centerCrop(image, width, height), paint)
++        }
++    }
++
++    companion object {
++        private const val TAG = "TakuUnlockSlide"
++        const val HOME_PACKAGE = "org.agentos.agent"
++        const val HOME_BACKGROUND = "feed/home/wallpaper.jpg"
++        /** Figma 979:429: the lock screen frame's 48 dp corners. */
++        const val CORNER_DP = 48f
++
++        /** A rounded rectangle the size of the layer: its bottom corners show while it is lifted. */
++        private val GLASS_OUTLINE = object : ViewOutlineProvider() {
++            override fun getOutline(view: View, outline: Outline) {
++                val radius = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, CORNER_DP, view.resources.displayMetrics)
++                outline.setRoundRect(0, 0, view.width, view.height, radius)
++            }
++        }
++
++        fun centerCrop(bitmap: Bitmap, width: Int, height: Int): Matrix {
++            val scale = maxOf(width / bitmap.width.toFloat(), height / bitmap.height.toFloat())
++            return Matrix().apply {
++                setScale(scale, scale)
++                postTranslate((width - bitmap.width * scale) / 2f, (height - bitmap.height * scale) / 2f)
++            }
++        }
 +    }
 +}

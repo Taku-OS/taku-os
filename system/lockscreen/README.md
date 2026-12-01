@@ -108,6 +108,14 @@ Spec: [docs/dynamic-island-lock-screen-spec.md](../../docs/dynamic-island-lock-s
 - `cmd statusbar lockscreen state` gains `island {key, redacted, card, capsule, cardView}`.
 - Not built into SystemUI or run on an emulator; section 9.4 of the spec lists what to check.
 
+## Unlock slide
+
+`TakuUnlockSlideSection` lifts the lock screen with the finger when no authentication is needed, over
+Taku Home's background, with a Liquid Glass bottom edge drawn by `TakuLockscreenBackgroundDrawable`
+(`setSlide`). Hooks: `KeyguardInteractor` (no fade, no child shift while sliding) and
+`KeyguardUnlockAnimationController` (Home's window requested at 0.95, exit at 1). Spec section 4.10.
+Not built into SystemUI or run on an emulator.
+
 ## Unlock screen (bouncer)
 
 `TakuBouncerSection` restyles the stock primary bouncer: the Taku lock wallpaper under a 36 % dark
@@ -134,7 +142,7 @@ shortcut) to compare with Figma.
 ## Patch
 
 `src/` goes into `frameworks/base/packages/SystemUI/src/` through `image/lockscreen/`, an exact-revision
-patch with SHA-256 hashes for every file. Fifteen upstream hooks are anchored edits (thirteen sources, SystemUI's `res/values/config.xml` and
+patch with SHA-256 hashes for every file. Seventeen upstream hooks are anchored edits (fifteen sources, SystemUI's `res/values/config.xml` and
 the SystemUI manifest). Each must match exactly once.
 The manifest edit is layered on the island patch's final bytes (`layeredOn: island`). Both apply scripts
 accept the combined result, and `tests/lockscreen-island-integration.test.py` checks the build order and

@@ -1069,6 +1069,11 @@ cmd statusbar lockscreen collapse              # drag down: tall clock, newest i
 # wallpaper:{source:"lock"|"shared"|"default"|"live"|null, opacity} = where the lock screen's picture
 #  comes from (null before it loads) and the layer's opacity: 1 from the moment the screen wakes,
 #  0 on the always-on display. Read-only.
+# unlockSlide:{enabled, progress} = the swipe-up unlock. enabled = the lock screen needs no
+#  authentication, so a swipe up lifts it as one layer over Taku Home's background; progress 0 at
+#  rest … 1 lifted away. With a PIN, pattern or password, the swipe shows the unlock screen instead.
+#  Read-only; there is no command that unlocks. `input motionevent DOWN|MOVE|UP X Y` from the bottom
+#  edge performs the user's swipe.
 cmd statusbar lockscreen notifications
 # {ok, state, notifications:[{key, package, app, title, text, context, when, conversation,
 #  sensitive, dismissable, clickable, layout:"compact"|"expanded", actions:[{index, title}]}]}

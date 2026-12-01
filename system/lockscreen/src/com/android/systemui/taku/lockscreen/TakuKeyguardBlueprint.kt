@@ -1,5 +1,6 @@
 package com.android.systemui.taku.lockscreen
 
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.view.View
@@ -46,6 +47,7 @@ constructor(
     stockDateSection: TakuStockDateSection,
     lockStatusSection: TakuLockStatusSection,
     bouncerSection: TakuBouncerSection,
+    unlockSlideSection: TakuUnlockSlideSection,
     // Not used here: injecting it registers `cmd statusbar lockscreen` with the Taku lock screen.
     @Suppress("UNUSED_PARAMETER") command: TakuLockscreenCommand,
 ) : KeyguardBlueprint {
@@ -55,10 +57,11 @@ constructor(
     // under every stock view (shortcuts, lock icon, indication text keep their touches); the Taku button
     // is on top. The stock-date section adds no view and must apply after the smartspace section.
     // The lock status is a strip at the camera that takes no touches. The bouncer section adds no
-    // view to the keyguard root: it styles the bouncer, which is outside it.
+    // view to the keyguard root: it styles the bouncer, which is outside it. The unlock slide moves
+    // the root itself and puts Taku Home's background under it, outside the root.
     override val sections: List<KeyguardSection> =
         listOf(backgroundSection, notificationSection) + defaultBlueprint.sections +
-            listOf(assistantSection, stockDateSection, lockStatusSection, bouncerSection)
+            listOf(assistantSection, stockDateSection, lockStatusSection, bouncerSection, unlockSlideSection)
 
     companion object {
         const val ID = "taku"
@@ -115,6 +118,11 @@ constructor(
      * ([TakuLockscreenBackgroundDrawable.Source], null before it loads or when the Taku lock screen is
      * not installed) and the layer's current opacity (0 on a black always-on display). Main thread.
      */
+    /** The unlock slide lifted the layer [offset] px; [beneath] is what shows under it. Main thread. */
+    fun setSlide(offset: Float, beneath: Bitmap?) {
+        drawable?.setSlide(offset, beneath)
+    }
+
     fun stateJson(): JSONObject = JSONObject()
         .put("source", drawable?.source?.id ?: JSONObject.NULL)
         .put("opacity", drawable?.let { it.alpha / 255.0 } ?: JSONObject.NULL)
@@ -257,6 +265,37 @@ object TakuLockscreenPolicy {
     @JvmStatic
     fun revealsInstantly(from: KeyguardState, to: KeyguardState): Boolean =
         INSTANT_WAKE && from in DARK_STATES && to in LOCK_SCREEN_STATES
+
+    /**
+     * The lock screen slides up as one layer under the finger ([TakuUnlockSlideSection]): true while it
+     * is showing and needs no authentication. Read by the KeyguardInteractor hooks; main thread.
+     */
+    @JvmField
+    @Volatile
+    var slideToUnlock = false
+
+    /** KeyguardInteractor.dismissAlpha hook: the sliding layer stays opaque instead of fading by 18 %. */
+    @JvmStatic
+    fun swipeAlpha(stockAlpha: Float): Float = if (slideToUnlock) 1f else stockAlpha
+
+    /** KeyguardInteractor.keyguardTranslationY hook: no extra −180 dp shift of the children while sliding. */
+    @JvmStatic
+    fun swipeTranslationY(stockTranslationY: Float): Float = if (slideToUnlock) 0f else stockTranslationY
+
+    /**
+     * Swipe progress (dismiss amount) at which the live Home window is requested, replacing upstream's
+     * 0.15 (KeyguardUnlockAnimationController hook). Requesting it starts "keyguard going away", which
+     * fades the lock screen, so it waits until the layer has nearly left the screen. Home's window
+     * fades in over the rest of the slide.
+     */
+    const val SHOW_HOME_SURFACE_AT = 0.95f
+
+    /**
+     * Swipe progress at which the keyguard exits to Home, replacing upstream's 0.3 (same hook): only
+     * when the layer has left the screen, after a release past halfway or a fling. Upstream exits as
+     * soon as the finger passes 30 %, which would cut the slide short.
+     */
+    const val EXIT_TO_HOME_AT = 1f
 
     private val DARK_STATES = setOf(KeyguardState.OFF, KeyguardState.DOZING, KeyguardState.AOD)
     private val LOCK_SCREEN_STATES =

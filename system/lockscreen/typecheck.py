@@ -64,6 +64,12 @@ enum class KeyguardState { OFF, DOZING, DREAMING, AOD, ALTERNATE_BOUNCER, PRIMAR
     'Power.kt': '''package com.android.systemui.power.domain.interactor
 abstract class PowerInteractor { abstract val isAwake: kotlinx.coroutines.flow.Flow<Boolean> }
 ''',
+    'ShadeRepository.kt': '''package com.android.systemui.shade.data.repository
+interface ShadeRepository { val legacyShadeExpansion: kotlinx.coroutines.flow.StateFlow<Float> }
+''',
+    'KeyguardStateController.java': '''package com.android.systemui.statusbar.policy;
+public interface KeyguardStateController { boolean canDismissLockScreen(); }
+''',
     'Dagger2.kt': '''package dagger
 interface Lazy<T> { fun get(): T }
 ''',

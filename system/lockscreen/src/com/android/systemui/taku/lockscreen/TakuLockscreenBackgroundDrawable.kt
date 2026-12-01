@@ -76,6 +76,12 @@ class TakuLockscreenBackgroundDrawable(
     private var generation = 0
     private var attached = false
     private var opacity = 255
+    private var slideOffset = 0f
+    private var beneath: Bitmap? = null
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { setStyle(Paint.Style.STROKE) }
+    /** The bar's blur and refraction for the size it was made for; re-recording during a slide reuses it. */
+    private var barEffectSize = 0L
+    private var dirtyEffect = true
 
     private val colorsListener = WallpaperManager.OnColorsChangedListener { _: WallpaperColors?, which: Int ->
         if (which and (WallpaperManager.FLAG_LOCK or WallpaperManager.FLAG_SYSTEM) != 0) reload()
@@ -185,11 +191,46 @@ class TakuLockscreenBackgroundDrawable(
             bar.setAlpha(alpha)
             canvas.drawRenderNode(page)
             if (style.bar) {
+                canvas.save()
                 canvas.translate(0f, (bounds.height() - barHeight()).toFloat())
                 canvas.drawRenderNode(bar)
+                canvas.restore()
+                if (slideOffset > 0f) drawRim(canvas)
             }
         }
         canvas.restore()
+    }
+
+    /**
+     * The unlock slide ([TakuUnlockSlideSection]) lifted the layer by [offset] px, and [beneath] (Taku
+     * Home's background, screen-sized) shows under it. The bottom band becomes Liquid Glass: slightly
+     * translucent, refracting what is underneath through the same blur and edge refraction as the bar,
+     * with a light rim along the rounded bottom edge. Main thread.
+     */
+    fun setSlide(offset: Float, beneath: Bitmap?) {
+        if (offset == slideOffset && beneath === this.beneath) return
+        slideOffset = offset
+        this.beneath = beneath
+        if (!dirty) recordBar()
+        invalidateSelf()
+    }
+
+    /** How much of what is under the layer shows through the band: 0 at rest, [GLASS_SEE_THROUGH] once lifted. */
+    private fun seeThrough(): Float =
+        if (beneath == null) 0f else GLASS_SEE_THROUGH * (slideOffset / dp(BAR_HEIGHT_DP)).coerceIn(0f, 1f)
+
+    /** A light rim on the layer's rounded edge, brightest at the bottom, fading in as the layer lifts. */
+    private fun drawRim(canvas: Canvas) {
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
+        val stroke = dp(RIM_DP)
+        val lift = (slideOffset / dp(BAR_HEIGHT_DP)).coerceIn(0f, 1f) * (opacity / 255f)
+        rimPaint.strokeWidth = stroke
+        rimPaint.shader = LinearGradient(0f, h - barHeight(), 0f, h,
+            Color.argb(0f, 1f, 1f, 1f), Color.argb(RIM_ALPHA * lift, 1f, 1f, 1f), Shader.TileMode.CLAMP)
+        val radius = dp(TakuUnlockSlideSection.CORNER_DP)
+        canvas.drawRoundRect(stroke / 2f, stroke / 2f, w - stroke / 2f, h - stroke / 2f,
+            radius - stroke / 2f, radius - stroke / 2f, rimPaint)
     }
 
     /** The always-on display stays black: the section sets 1 − doze amount. */
@@ -208,6 +249,7 @@ class TakuLockscreenBackgroundDrawable(
 
     private fun rebuild() {
         dirty = false
+        dirtyEffect = true
         val w = bounds.width()
         val h = bounds.height()
 
@@ -226,13 +268,39 @@ class TakuLockscreenBackgroundDrawable(
         }
         page.endRecording()
 
-        if (!style.bar) return
+        recordBar()
+    }
+
+    /** The bottom band: the page's slice, and while lifted what is under the layer, blurred and refracted. */
+    private fun recordBar() {
+        if (!style.bar || bounds.isEmpty) return
+        val w = bounds.width()
+        val h = bounds.height()
         val barHeight = barHeight()
         bar.setPosition(0, 0, w, barHeight)
-        bar.setRenderEffect(barEffect(w, barHeight, dp(BAR_BLUR_DP)))
+        val size = (w.toLong() shl 32) or barHeight.toLong()
+        if (size != barEffectSize || dirtyEffect) {
+            // A RuntimeShader compiles its source: only when the size changes, not on every slide frame.
+            bar.setRenderEffect(barEffect(w, barHeight, dp(BAR_BLUR_DP)))
+            barEffectSize = size
+            dirtyEffect = false
+        }
+        val see = seeThrough()
+        val under = beneath
         bar.beginRecording().also { recording ->
             recording.translate(0f, -(h - barHeight).toFloat())
-            recording.drawRenderNode(page)
+            if (see > 0f && under != null) {
+                // Under the lifted layer at this height: Home's background at its place on screen.
+                recording.save()
+                recording.translate(0f, slideOffset)
+                recording.drawBitmap(under, centerCrop(under, w, h), bitmapPaint)
+                recording.restore()
+                recording.saveLayerAlpha(0f, (h - barHeight).toFloat(), w.toFloat(), h.toFloat(), ((1f - see) * 255).toInt())
+                recording.drawRenderNode(page)
+                recording.restore()
+            } else {
+                recording.drawRenderNode(page)
+            }
         }
         bar.endRecording()
     }
@@ -264,6 +332,10 @@ class TakuLockscreenBackgroundDrawable(
         const val BAR_HEIGHT_DP = 176f
         const val DISPERSION = 0.4f
         const val FLARE = 0.4f
+        /** While lifted, the band shows 30 % of what is underneath through the glass. */
+        const val GLASS_SEE_THROUGH = 0.3f
+        const val RIM_DP = 1.5f
+        const val RIM_ALPHA = 0.55f
 
         /**
          * The bottom bar's effect for a [width] × [height] slice: blur first, then refract the blurred

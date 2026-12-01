@@ -319,6 +319,36 @@ def bottom_unlock_suite(device, checks):
         device.shell(f'locksettings set-disabled {disabled}', check=False)
 
 
+def unlock_slide_suite(device, checks):
+    """Without a credential, the lock screen slides up with the finger and springs back when let go low."""
+    disabled = device.shell('locksettings get-disabled', check=False)
+    try:
+        device.shell('locksettings set-disabled false', check=False)
+        device.lock()
+        width, height = device.size()
+        x = width // 2
+        device.shell(f'input motionevent DOWN {x} {height - 4}')
+        for y in (int(height * 0.9), int(height * 0.8), int(height * 0.7)):
+            device.shell(f'input motionevent MOVE {x} {y}')
+        held = device.lockscreen('state')['state']
+        print(f"INFO screenshot {device.screenshot('unlock-slide-held')}")
+        slide = held.get('unlockSlide') or {}
+        checks.check('unlock slide follows the finger', slide.get('enabled') and 0.2 <= slide.get('progress', 0) < 0.95,
+                     slide)
+        checks.check('sliding layer stays opaque', (held.get('wallpaper') or {}).get('opacity') == 1, held.get('wallpaper'))
+        # Back down slowly and let go low: the layer springs back and the keyguard stays.
+        for y in (int(height * 0.8), int(height * 0.95)):
+            device.shell(f'input motionevent MOVE {x} {y}')
+        device.shell(f'input motionevent UP {x} {int(height * 0.95)}')
+        time.sleep(1.5)
+        rest = device.lockscreen('state')
+        checks.check('released low: back at rest, still locked',
+                     rest.get('ok') and rest['state'].get('keyguardShowing')
+                     and (rest['state'].get('unlockSlide') or {}).get('progress') == 0, rest)
+    finally:
+        device.shell(f'locksettings set-disabled {disabled}', check=False)
+
+
 def island_suite(device, checks):
     """The island's lock-screen switch: one value for the GUI switch, the command and raw settings."""
     def lock_screen():
@@ -418,6 +448,7 @@ def main():
     shortcuts_suite(device, checks)
     authenticated_suite(device, checks)
     island_suite(device, checks)
+    unlock_slide_suite(device, checks)
     bottom_unlock_suite(device, checks)
     if args.first_unlock:
         first_unlock_suite(device, checks)

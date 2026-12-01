@@ -35,6 +35,7 @@ constructor(
     private val cards: TakuNotificationSection,
     private val bouncer: TakuBouncerSection,
     private val background: TakuBackgroundSection,
+    private val unlockSlide: TakuUnlockSlideSection,
     private val expansion: TakuLockscreenExpansion,
     private val keyguardInteractor: com.android.systemui.keyguard.domain.interactor.KeyguardInteractor,
     @Main private val mainExecutor: Executor,
@@ -101,6 +102,8 @@ constructor(
         .put("bouncer", bouncer.stateJson())
         // The lock screen's own wallpaper: its source and the layer's opacity.
         .put("wallpaper", background.stateJson())
+        // The swipe-up unlock: whether the layer slides (no authentication needed) and how far it is lifted.
+        .put("unlockSlide", unlockSlide.stateJson())
 
     private fun shortcutsCommand(args: List<String>): JSONObject = runBlocking {
         when (args.getOrNull(0)) {

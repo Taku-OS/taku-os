@@ -250,6 +250,36 @@ HOOKS = {
          '        if (TakuLockscreenPolicy.INSTANT_WAKE) return transitionAnimation.immediatelyTransitionTo(1f)\n'
          '        var startAlpha = 1f\n'),
     ],
+    SYSTEMUI + 'com/android/systemui/keyguard/domain/interactor/KeyguardInteractor.kt': [
+        ('import com.android.systemui.res.R\n',
+         'import com.android.systemui.res.R\n'
+         f'import {PKG}.TakuLockscreenPolicy\n'),
+        ('                    emit(MathUtils.constrainedMap(0f, 1f, 0.82f, 1f, legacyShadeExpansion))\n',
+         '                    // Taku: the lock screen slides up as one opaque layer instead of fading.\n'
+         '                    emit(\n'
+         '                        TakuLockscreenPolicy.swipeAlpha(\n'
+         '                            MathUtils.constrainedMap(0f, 1f, 0.82f, 1f, legacyShadeExpansion)\n'
+         '                        )\n'
+         '                    )\n'),
+        ('                            emit(MathUtils.lerp(translationDistance, 0, legacyShadeExpansion))\n',
+         '                            // Taku: the whole layer moves instead (TakuUnlockSlideSection).\n'
+         '                            emit(\n'
+         '                                TakuLockscreenPolicy.swipeTranslationY(\n'
+         '                                    MathUtils.lerp(translationDistance, 0, legacyShadeExpansion)\n'
+         '                                )\n'
+         '                            )\n'),
+    ],
+    SYSTEMUI + 'com/android/systemui/keyguard/KeyguardUnlockAnimationController.kt': [
+        ('import com.android.systemui.shared.recents.utilities.Utilities\n',
+         'import com.android.systemui.shared.recents.utilities.Utilities\n'
+         f'import {PKG}.TakuLockscreenPolicy\n'),
+        ('const val DISMISS_AMOUNT_SHOW_SURFACE_THRESHOLD = 0.15f\n',
+         '// Taku: Home is requested at the end of the slide; earlier, going away would fade the lock screen.\n'
+         'const val DISMISS_AMOUNT_SHOW_SURFACE_THRESHOLD = TakuLockscreenPolicy.SHOW_HOME_SURFACE_AT\n'),
+        ('const val DISMISS_AMOUNT_EXIT_KEYGUARD_THRESHOLD = 0.3f\n',
+         '// Taku: the unlock completes when the slide does (release or fling), never under the finger.\n'
+         'const val DISMISS_AMOUNT_EXIT_KEYGUARD_THRESHOLD = TakuLockscreenPolicy.EXIT_TO_HOME_AT\n'),
+    ],
     SYSTEMUI + 'com/android/systemui/statusbar/notification/interruption/KeyguardNotificationVisibilityProvider.kt': [
         ('import com.android.systemui.CoreStartable\n',
          'import com.android.systemui.CoreStartable\n'

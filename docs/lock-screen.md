@@ -43,8 +43,9 @@ Interactions:
 - Authentication decides what content shows, never the layout. Every time the lock screen appears it
   is collapsed (tall clock); dragging the notification area up expands it (compact clock, full list)
   and dragging down collapses it (4.5.1).
-- Swiping up from the gesture bar at the very bottom is the system unlock: straight to Taku Home (or
-  the app underneath) when no authentication is needed, else the bouncer. With notifications on
+- Swiping up from the gesture bar at the very bottom is the system unlock. When no authentication is
+  needed, the lock screen slides up with the finger as one Liquid Glass layer over Taku Home's
+  background and gives way to Home at the end (4.10); else the bouncer. With notifications on
   screen, a swipe up elsewhere opens them instead of unlocking. With none, a swipe up anywhere is the
   stock unlock.
 
@@ -342,6 +343,36 @@ authenticated, the island card also while locked.
   while the bouncer slides in, pattern and password modes, lockout messages, TalkBack, and that a
   correct PIN lands directly on Home or the pending app.
 
+### 4.10 Unlock slide
+
+- Reference: the iPhone unlock. With no authentication needed (no credential, or already
+  authenticated), a swipe up lifts the whole lock screen as one layer, 1:1 with the finger. Taku
+  Home's background shows underneath. A release past halfway or a fling completes the slide and Home
+  takes over; a lower release springs the layer back. The release rules, falsing and the keyguard exit
+  are SystemUI's.
+- Progress is the stock swipe, the shade panel collapsing on the keyguard
+  (`ShadeRepository.legacyShadeExpansion`, 1 at rest, 0 swiped away). `TakuUnlockSlideSection` moves
+  `keyguard_root_view` and its sibling `SharedNotificationContainer` by `-(1 - expansion) × height`.
+  While the keyguard is hidden it leaves them where they are, so the layer cannot flash back in a last
+  frame; they return to rest with the panel when the keyguard shows again.
+- Hooks in `KeyguardInteractor`: `dismissAlpha` stays 1 (`TakuLockscreenPolicy.swipeAlpha`; stock
+  fades the lock screen out by 18 %), and `keyguardTranslationY` is 0 (`swipeTranslationY`; stock
+  shifts the children up to −180 dp). Both apply only while `slideToUnlock`, which is
+  `KeyguardStateController.canDismissLockScreen()` on a showing keyguard.
+- Hooks in `KeyguardUnlockAnimationController`: the live Home window is requested at 0.95
+  (`SHOW_HOME_SURFACE_AT`, stock 0.15) and the keyguard exits at 1 (`EXIT_TO_HOME_AT`, stock 0.3).
+  Requesting the window starts "keyguard going away", whose LOCKSCREEN→GONE transition fades the lock
+  screen, so it waits until the layer has nearly left; the stock 0.3 exit would end the slide under the
+  finger. Home's window fades in over the last 5 %.
+- Underneath: a view below the keyguard root in the shade window draws Taku Home's own background
+  (`feed/home/wallpaper.jpg` from `org.agentos.agent`, centre-cropped as Home draws it; fallback the
+  Taku default lock wallpaper, the same picture). It is visible only while the layer is lifted.
+- Liquid Glass edge: while lifted, the root clips to a rounded rectangle with the frame's 48 dp corners.
+  The 176 dp bottom band, already blurred and refracted (4.1), shows up to 30 % of the background
+  underneath at its place on screen, through the same blur and edge refraction; it ramps in over the
+  first 176 dp of lift. A 1.5 dp white rim, up to 55 %, runs along the rounded bottom edge.
+- With a PIN, pattern or password, the stock swipe to the bouncer is unchanged.
+
 ## 5. Agent interfaces (AGENTS.md)
 
 | Setting / state | Interface |
@@ -354,6 +385,7 @@ authenticated, the island card also while locked.
 | Unlock screen (bouncer) style | `cmd statusbar lockscreen state` → `bouncer {visible, styled, input:"pin"\|"pattern"\|"password"\|null, glassControls, wallpaper}`; the input follows `locksettings` (`locksettings set-pin`, `set-pattern`, `set-password`) |
 | Island activities on the lock screen | `cmd statusbar lockscreen state` → `island {key, redacted, card, capsule, cardView}`; `cmd statusbar island state` → `presentation.surface`, `presentation.lockScreen`; setting `cmd statusbar island setLockScreen 0\|1` (`settings get global taku_island_lock_screen`) |
 | Lock status in the island | `cmd statusbar lockscreen state` → `lockStatus {status, visible}`; after unlock `cmd statusbar island state` → `presentation.lockStatus`, `lockStatusInCapsule` |
+| Unlock slide | `cmd statusbar lockscreen state` → `unlockSlide {enabled, progress}`; the swipe itself is `input motionevent DOWN\|MOVE\|UP` from the bottom edge; no setting |
 | Lock wallpaper and instant wake | `cmd statusbar lockscreen state` → `wallpaper {source:"lock"\|"shared"\|"default"\|"live"\|null, opacity}`; `getprop ro.config.lock_wallpaper`; `dumpsys wallpaper`. Setting a wallpaper: no stock shell command (the wallpaper picker, or an app with `SET_WALLPAPER` and `WallpaperManager.FLAG_LOCK`). Instant wake is fixed, no setting |
 | Cards, open, dismiss, buttons, Taku | `cmd statusbar lockscreen notifications`, `open KEY`, `dismiss KEY`, `action KEY INDEX`, `taku` |
 | Shortcuts | `cmd statusbar lockscreen shortcuts [list]`, `set SLOT SHORTCUT`, `clear SLOT` |
