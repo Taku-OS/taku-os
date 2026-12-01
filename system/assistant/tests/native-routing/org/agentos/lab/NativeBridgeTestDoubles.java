@@ -225,6 +225,11 @@ final class AgentSkills {
     static JSONArray selected(String thread) {return new JSONArray();}
 }
 final class SkillUninstall {static void recover(CodexAppServer server) {}}
+final class TakuProxyRelay {
+    static JSONObject control(JSONObject request) {
+        throw new AssertionError("Taku Proxy relay is outside this routing test");
+    }
+}
 final class NotebookBridge {
     static volatile BiConsumer<JSONArray, Boolean> refreshHook;
 
