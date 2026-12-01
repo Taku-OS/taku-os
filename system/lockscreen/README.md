@@ -83,6 +83,14 @@ emergency call and accessibility all stay upstream code.
 - This is the first lock-screen source that calls `system/island` code. The image builds already
   apply the island patch first.
 
+## AI shortcuts
+
+`TakuLockscreenAi` lists the AI actions apps define on notification buttons (no Taku-made shortcut, no
+ranking), runs them through the assistant's `agent-actions` provider, and keeps the runs. The Taku
+button opens `TakuAiMenuView`; cards show runs, drafts (tone rewrite, Send reply through the app's
+RemoteInput) and results. Icons: `design/ai/generate.py` → `TakuAiIconAssets`. Agents: `ai`, `ai run`,
+`ai tone`, `ai send`, `ai cancel`. Spec 4.5.2. Not built into SystemUI or run on an emulator.
+
 ## Long press to expand
 
 Cards show compact. A long press expands a card when its app defined an expanded form (template,

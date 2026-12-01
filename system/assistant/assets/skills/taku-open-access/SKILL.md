@@ -1090,6 +1090,18 @@ cmd statusbar lockscreen notifications
 #  10 newest each (older ones stay in the shade and the app). Collapsed, a group shows stackVisible
 #  cards as a stack (3; 5 for the top group) and "+hidden"; opening or dismissing the front card
 #  brings the next one forward. `notifications` lists every card, also those past a group's 10.
+cmd statusbar lockscreen ai                     # {ok, menu:[{key, index, label, package}], menuOpen, runs:[...]}
+# menu = the AI shortcuts the Taku button offers: AI actions apps put on their notification buttons
+#  (docs/notification-agent-actions.md), exact titles, newest card first, one per card, at most 4, only
+#  from apps holding `taku.agent.invoke`. No Taku-made shortcut, no ranking. Empty menu: the button opens Taku.
+# runs:[{key, index, label, result:"reply"|"show"|"task", state:"working"|"ready"|"failed", text, error}]
+cmd statusbar lockscreen ai run 'KEY' INDEX      # a chip or the card's AI button: opens the card, runs the app's prompt
+cmd statusbar lockscreen ai tone 'KEY' shorter  # rewrite a ready reply draft: shorter | warmer | cooler
+cmd statusbar lockscreen ai send 'KEY' [TEXT]   # "Send reply": the draft (or TEXT) through the app's reply action
+cmd statusbar lockscreen ai cancel 'KEY'        # Cancel / Close: stops the run, drops its text
+# Errors: NOT_FOUND, NOT_AI_ACTION, NOT_READY, INVALID_TONE, INVALID_TEXT, INVALID_ACTION, CANCELED,
+#  KEYGUARD_NOT_SHOWING, LOCKED; a run that fails carries the assistant's code (NOT_PERMITTED,
+#  AGENT_UNAVAILABLE, BUSY, TIMEOUT...). Runs and drafts are dropped when the screen turns off.
 cmd statusbar lockscreen card 'KEY' expand      # a long press: the app's expanded form (NOT_EXPANDABLE if none)
 cmd statusbar lockscreen card 'KEY' collapse    # a second long press
 cmd statusbar lockscreen group 'GROUP' expand   # a tap on the stack: the group as a column (opens the list)

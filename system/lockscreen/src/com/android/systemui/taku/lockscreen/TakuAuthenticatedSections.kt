@@ -90,10 +90,37 @@ constructor(
     private val falsingManager: FalsingManager,
     private val island: TakuLockscreenIsland,
     private val expansion: TakuLockscreenExpansion,
+    private val ai: TakuLockscreenAi,
+    private val shadeWindow: com.android.systemui.statusbar.NotificationShadeWindowController,
 ) : KeyguardSection() {
     private val viewId = View.generateViewId()
     private var binding: DisposableHandle? = null
     private var islandCard: IslandLockScreenCard? = null
+
+    private fun list(): TakuNotificationListView? = root?.findViewById(viewId)
+
+    /**
+     * An AI shortcut was picked (menu chip or Agent): open the list, open the card where it can be
+     * seen, and start the app's AI action on it. Main thread.
+     */
+    fun runAi(key: String, index: Int): TakuLockscreenNotifications.Result {
+        val result = ai.run(key, index)
+        if (!result.ok) return result
+        expansion.expand()
+        list()?.let { list ->
+            list.setCardExpanded(key, true)
+            list.reveal(key)
+        }
+        return result
+    }
+
+    /** The AI menu is open: the cards behind its veil are blurred (Figma 979:767). */
+    fun setBehindMenu(open: Boolean) {
+        val list = list() ?: return
+        val radius = TakuAiMenuView.BEHIND_BLUR_DP * list.resources.displayMetrics.density
+        list.setRenderEffect(if (open) android.graphics.RenderEffect.createBlurEffect(radius, radius,
+            android.graphics.Shader.TileMode.CLAMP) else null)
+    }
 
     /** For `cmd statusbar lockscreen state`: the pinned island card as drawn, or null. */
     fun islandCardJson(): JSONObject? = islandCard?.state()?.takeIf { it.optBoolean("visible") }
@@ -155,6 +182,29 @@ constructor(
 
             override fun onToggleExpanded(key: String) = list.toggleCard(key)
 
+            override fun onAiAction(key: String, index: Int) {
+                if (falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) return
+                runAi(key, index)
+            }
+
+            override fun onAiTone(key: String, tone: String, draft: String) {
+                if (!falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) ai.rewrite(key, tone, draft)
+            }
+
+            override fun onAiSend(key: String, text: String) {
+                if (falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) return
+                shadeWindow.setKeyguardNeedsInput(false)
+                ai.send(key, text)
+            }
+
+            override fun onAiCancel(key: String) {
+                shadeWindow.setKeyguardNeedsInput(false)
+                ai.cancel(key)
+            }
+
+            // Typing a draft needs the keyboard, which the lock screen's window only takes on request.
+            override fun onDraftFocus(focused: Boolean) = shadeWindow.setKeyguardNeedsInput(focused)
+
             override fun onAppIntent(key: String, intent: android.app.PendingIntent) {
                 if (falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) return
                 notifications.appIntent(key, intent)
@@ -177,7 +227,14 @@ constructor(
         // root is hidden (unlocking), or the shade over apps would lose its notifications.
         binding = list.repeatWhenAttached {
             repeatOnLifecycle(Lifecycle.State.CREATED) {
-                launch { notifications.cards.collect(list::submit) }
+                launch {
+                    notifications.cards.collect { cards ->
+                        list.submit(cards)
+                        // A run ends with its card.
+                        ai.retain(cards.mapTo(HashSet()) { it.key })
+                    }
+                }
+                launch { ai.runs.collect { list.aiRuns = it } }
                 launch {
                     island.state.collect { state ->
                         pinned.show(state.card)
@@ -200,7 +257,12 @@ constructor(
                     combine(keyguardInteractor.isKeyguardShowing, keyguardInteractor.isDozing) { showing, dozing ->
                         showing && !dozing
                     }.distinctUntilChanged().collect { awake ->
-                        if (!awake) expansion.collapse(animate = false)
+                        if (!awake) {
+                            expansion.collapse(animate = false)
+                            // Drafts and results do not outlive the lock screen.
+                            ai.clear()
+                            shadeWindow.setKeyguardNeedsInput(false)
+                        }
                     }
                 }
                 launch {
@@ -261,12 +323,61 @@ constructor(
     private val keyguardInteractor: KeyguardInteractor,
     private val containerViewModel: SharedNotificationContainerViewModel,
     private val falsingManager: FalsingManager,
+    private val ai: TakuLockscreenAi,
+    private val cards: TakuNotificationSection,
 ) : KeyguardSection() {
     private val viewId = View.generateViewId()
+    private val menuId = View.generateViewId()
     private var binding: DisposableHandle? = null
+    private var root: ConstraintLayout? = null
+
+    /** The AI shortcuts menu is open (Figma 979:746). */
+    val menuOpen: Boolean get() = root?.findViewById<View>(menuId)?.visibility == View.VISIBLE
+
+    /**
+     * The Taku button: with AI actions from the current notifications (apps allowed to invoke the
+     * agent), the menu of them; without any, Taku as before. A second tap (the close button) closes it.
+     */
+    private fun toggleMenu() {
+        if (menuOpen) return closeMenu()
+        ai.loadMenu { items ->
+            if (items.isEmpty()) notifications.openTaku() else openMenu(items)
+        }
+    }
+
+    private fun openMenu(items: List<TakuLockscreenAi.MenuItem>) {
+        val layout = root ?: return
+        val button = layout.findViewById<TakuAssistantButton>(viewId) ?: return
+        val menu = layout.findViewById<TakuAiMenuView>(menuId) ?: return
+        menu.show(items, button.left + button.width / 2f + button.translationX,
+            button.top + button.height / 2f + button.translationY, button.width / 2f)
+        menu.visibility = View.VISIBLE
+        button.closeMode = true
+        cards.setBehindMenu(true)
+    }
+
+    fun closeMenu() {
+        val layout = root ?: return
+        layout.findViewById<TakuAiMenuView>(menuId)?.visibility = View.GONE
+        layout.findViewById<TakuAssistantButton>(viewId)?.closeMode = false
+        cards.setBehindMenu(false)
+    }
+
+    /** For `cmd statusbar lockscreen ai`: the menu's shortcuts now. Blocking (permission checks). */
+    fun menuJson(): org.json.JSONArray = org.json.JSONArray().apply {
+        ai.menuItems().forEach { item ->
+            put(JSONObject().put("key", item.key).put("index", item.index).put("label", item.label.toString())
+                .put("package", item.packageName))
+        }
+    }
 
     override fun addViews(constraintLayout: ConstraintLayout) {
         if (constraintLayout.findViewById<View>(viewId) != null) return
+        // Under the button, over the cards and shortcuts.
+        constraintLayout.addView(TakuAiMenuView(constraintLayout.context).apply {
+            id = menuId
+            visibility = View.GONE
+        })
         constraintLayout.addView(TakuAssistantButton(constraintLayout.context).apply {
             id = viewId
             visibility = View.INVISIBLE
@@ -275,19 +386,39 @@ constructor(
 
     override fun bindData(constraintLayout: ConstraintLayout) {
         val button = constraintLayout.findViewById<TakuAssistantButton>(viewId) ?: return
+        root = constraintLayout
         button.setOnClickListener {
-            if (!falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) notifications.openTaku()
+            if (!falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) toggleMenu()
+        }
+        constraintLayout.findViewById<TakuAiMenuView>(menuId)?.apply {
+            onDismiss = ::closeMenu
+            onPick = { item ->
+                if (!falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) {
+                    closeMenu()
+                    cards.runAi(item.key, item.index)
+                }
+            }
         }
         binding?.dispose()
         binding = button.repeatWhenAttached {
             repeatOnLifecycle(Lifecycle.State.CREATED) {
-                authenticatedSurfaceShown(containerViewModel, keyguardInteractor).collect(button::fadeShown)
+                authenticatedSurfaceShown(containerViewModel, keyguardInteractor).collect { shown ->
+                    button.fadeShown(shown)
+                    if (!shown) closeMenu()
+                }
             }
         }
     }
 
     override fun applyConstraints(constraintSet: ConstraintSet) {
         constraintSet.apply {
+            constrainWidth(menuId, ConstraintSet.MATCH_CONSTRAINT)
+            constrainHeight(menuId, ConstraintSet.MATCH_CONSTRAINT)
+            connect(menuId, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
+            connect(menuId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            connect(menuId, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
+            connect(menuId, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
+            setVisibilityMode(menuId, ConstraintSet.VISIBILITY_MODE_IGNORE)
             constrainWidth(viewId, ConstraintSet.WRAP_CONTENT)
             constrainHeight(viewId, ConstraintSet.WRAP_CONTENT)
             connect(viewId, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
@@ -302,6 +433,8 @@ constructor(
         binding?.dispose()
         binding = null
         constraintLayout.findViewById<View>(viewId)?.let(constraintLayout::removeView)
+        constraintLayout.findViewById<View>(menuId)?.let(constraintLayout::removeView)
+        root = null
     }
 }
 
@@ -326,7 +459,24 @@ class TakuAssistantButton(context: Context) : View(context) {
         setMeasuredDimension(size, size)
     }
 
+    /** While the AI menu is open the button closes it: a white 24 dp close icon (Figma 979:773). */
+    var closeMode = false
+        set(value) {
+            if (field == value) return
+            field = value
+            contentDescription = if (value) context.getString(android.R.string.cancel) else null
+            invalidate()
+        }
+    private val iconPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
     override fun onDraw(canvas: Canvas) {
+        if (closeMode) {
+            val size = 24f * density
+            val left = (width - size) / 2f
+            val top = (height - size) / 2f
+            canvas.drawBitmap(TakuAiIconAssets.close, null, android.graphics.RectF(left, top, left + size, top + size), iconPaint)
+            return
+        }
         val bar = 6f * density
         val eyeHeight = 16f * density
         val gap = 6f * density

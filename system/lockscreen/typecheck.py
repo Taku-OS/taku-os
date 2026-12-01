@@ -73,6 +73,9 @@ public interface KeyguardStateController { boolean canDismissLockScreen(); }
     'InternalR.kt': '''package com.android.internal
 object R { object string { const val expand_button_content_description_expanded = 301 } }
 ''',
+    'ShadeWindow.kt': '''package com.android.systemui.statusbar
+interface NotificationShadeWindowController { fun setKeyguardNeedsInput(needsInput: Boolean) }
+''',
     'Dagger2.kt': '''package dagger
 interface Lazy<T> { fun get(): T }
 ''',

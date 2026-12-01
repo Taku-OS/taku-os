@@ -1,6 +1,7 @@
 package com.android.systemui.taku.lockscreen
 
 import android.app.PendingIntent
+import android.os.Bundle
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -153,6 +154,35 @@ constructor(
     }
 
     /**
+     * Sends [text] as the reply of an AI action the user confirmed ("Send reply"): through that action's
+     * own free-form RemoteInput, as the stock inline reply does. Only for a card button that the app
+     * marked as an AI reply; only on the authenticated lock screen.
+     */
+    fun reply(key: String, index: Int, text: String): Result {
+        checkAvailable()?.let { return it }
+        val entry = entries[key] ?: return Result.error("NOT_FOUND")
+        val card = _cards.value.firstOrNull { it.key == key } ?: return Result.error("NOT_FOUND")
+        if (card.actions.none { it.index == index && it.agent?.result == TakuAgentAction.RESULT_REPLY }) {
+            return Result.error("INVALID_ACTION")
+        }
+        val message = text.trim()
+        if (message.isEmpty() || message.length > MAX_REPLY) return Result.error("INVALID_TEXT")
+        val action = entry.sbn.notification.actions?.getOrNull(index) ?: return Result.error("INVALID_ACTION")
+        val input = action.remoteInputs?.firstOrNull { it.allowFreeFormInput } ?: return Result.error("INVALID_ACTION")
+        val intent = android.content.Intent().addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND)
+        android.app.RemoteInput.addResultsToIntent(arrayOf(input), intent,
+            Bundle().apply { putCharSequence(input.resultKey, message) })
+        android.app.RemoteInput.setResultsSource(intent, android.app.RemoteInput.SOURCE_FREE_FORM_INPUT)
+        return try {
+            action.actionIntent.send(context, 0, intent)
+            Result.OK
+        } catch (canceled: PendingIntent.CanceledException) {
+            Log.w(TAG, "Reply to $key was canceled", canceled)
+            Result.error("CANCELED")
+        }
+    }
+
+    /**
      * A tap inside the app's own expanded layout (its RemoteViews): the app's intent, through the
      * same path as a card button (an activity dismisses the lock screen first).
      */
@@ -231,6 +261,8 @@ constructor(
     }
 
     companion object {
+        /** The same bound as the island's reply. */
+        const val MAX_REPLY = 4000
         private const val TAG = "TakuLockscreen"
         const val TAKU_PACKAGE = "org.agentos.agent"
     }

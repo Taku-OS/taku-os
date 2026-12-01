@@ -281,6 +281,29 @@ Same pattern as the Dynamic Island (`system/island`, `image/island`):
   the item above (at most 3 edges deep, deeper ones fade) and spread apart as scrolling brings them up.
   Earlier items are drawn on top. All of it is translation, scale and alpha on the column's items.
 
+#### 4.5.2 AI shortcuts (Figma 979:746, 979:783, 979:1033)
+
+- Apps define AI actions on their own notification buttons (`docs/notification-agent-actions.md`:
+  `org.agentos.taku.AGENT_PROMPT`, `AGENT_DATA`, `AGENT_RESULT` in the action's extras). Taku adds no AI
+  shortcut of its own (notification summaries are out of this release) and does not rank or name them.
+- The Taku button opens the menu when the current cards carry AI actions from apps that hold
+  `taku.agent.invoke` (App Permission Center, default deny; checked again by the assistant): the actions'
+  exact titles as pills around the button (two beside it, two above), newest card first, one per card,
+  at most four; an app icon is added when two titles are the same. The cards behind are blurred 12 dp
+  under a 620 dp veil. The button turns into a close button. With no AI actions the button opens Taku
+  as before.
+- On an expanded card an AI action is the primary button, with the sparkle before the app's title.
+- Picking one (pill or button) opens the list, opens the card (and its group when the card is behind),
+  scrolls to it and asks the assistant to run it (`content://org.agentos.assistant.agent-actions`,
+  `TakuLockscreenAi`). The card shows the run inside its message panel: a breathing glow box
+  ("Drafting a reply…" / "Taku is working…"), then for `reply` an editable draft with Shorter, Warmer,
+  Cooler and Cancel / Send reply; for `show` and `task` the answer with Close. Send reply goes through
+  the app's own free-form RemoteInput on that action (`TakuLockscreenNotifications.reply`), only on the
+  tap. The draft field asks the lock screen's window for the keyboard on touch.
+- Runs live in SystemUI's memory; the screen turning off, the lock screen going away or the card
+  leaving drops them. Texts the framework lacks are kept in English and Chinese (`TakuAiStrings`).
+- Not yet: the island's "Drafting replies" capsule and the screen-edge glow of 979:783.
+
 #### 4.5.1 Collapsed and expanded (iPhone behaviour)
 
 The list's items are the Dynamic Island's card (when pinned) followed by the notification cards.

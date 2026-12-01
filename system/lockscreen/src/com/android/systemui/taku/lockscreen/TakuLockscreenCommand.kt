@@ -36,6 +36,8 @@ constructor(
     private val bouncer: TakuBouncerSection,
     private val background: TakuBackgroundSection,
     private val unlockSlide: TakuUnlockSlideSection,
+    private val ai: TakuLockscreenAi,
+    private val assistant: TakuAssistantSection,
     private val expansion: TakuLockscreenExpansion,
     private val keyguardInteractor: com.android.systemui.keyguard.domain.interactor.KeyguardInteractor,
     @Main private val mainExecutor: Executor,
@@ -119,6 +121,7 @@ constructor(
                 else -> TakuLockscreenNotifications.Result.OK.json().put("expanded", open)
             }
         } else usage()
+        "ai" -> aiCommand(args.drop(1))
         "shortcuts" -> shortcutsCommand(args.drop(1))
         else -> usage()
     }
@@ -137,6 +140,41 @@ constructor(
         .put("wallpaper", background.stateJson())
         // The swipe-up unlock: whether the layer slides (no authentication needed) and how far it is lifted.
         .put("unlockSlide", unlockSlide.stateJson())
+
+    /**
+     * The AI shortcuts: the apps' AI actions the menu offers (`ai`), and the runs on the cards. Each
+     * operation is the same as the chip, tone pill, "Send reply" or Cancel in the card.
+     */
+    private fun aiCommand(args: List<String>): JSONObject {
+        fun result(r: TakuLockscreenNotifications.Result) = r.json().put("runs", ai.runsJson())
+        return when (args.getOrNull(0)) {
+            // The menu checks the App Permission Center: on this background thread, not main.
+            null, "list" -> if (args.size <= 1) TakuLockscreenNotifications.Result.OK.json()
+                .put("menu", assistant.menuJson())
+                .put("menuOpen", onMain { JSONObject().put("open", assistant.menuOpen) }.optBoolean("open"))
+                .put("runs", onMain { JSONObject().put("runs", ai.runsJson()) }.optJSONArray("runs")) else usage()
+            "run" -> {
+                val index = args.getOrNull(2)?.toIntOrNull()
+                if (args.size == 3 && index != null) onMain {
+                    if (!keyguardInteractor.isKeyguardShowing.value) TakuLockscreenNotifications.Result.error("KEYGUARD_NOT_SHOWING").json()
+                    else {
+                        assistant.closeMenu()
+                        result(cards.runAi(args[1], index))
+                    }
+                } else usage()
+            }
+            "tone" -> if (args.size == 3) onMain {
+                val draft = ai.runs.value[args[1]]?.text.orEmpty()
+                result(ai.rewrite(args[1], args[2], draft))
+            } else usage()
+            // TEXT replaces the draft; without it the draft is sent as it stands.
+            "send" -> if (args.size >= 2) onMain {
+                result(ai.send(args[1], if (args.size > 2) args.drop(2).joinToString(" ") else null))
+            } else usage()
+            "cancel" -> if (args.size == 2) onMain { result(ai.cancel(args[1])) } else usage()
+            else -> usage()
+        }
+    }
 
     private fun shortcutsCommand(args: List<String>): JSONObject = runBlocking {
         when (args.getOrNull(0)) {
@@ -165,7 +203,8 @@ constructor(
         const val FALLBACK_COMMAND = "taku-lockscreen"
         private const val MAIN_TIMEOUT_SECONDS = 5L
         const val USAGE = "lockscreen state | notifications | expand | collapse | group GROUP expand|collapse" +
-            " | card KEY expand|collapse" +
+            " | card KEY expand|collapse | ai [list] | ai run KEY INDEX | ai tone KEY shorter|warmer|cooler" +
+            " | ai send KEY [TEXT] | ai cancel KEY" +
             " | open KEY | dismiss KEY | action KEY INDEX | taku" +
             " | shortcuts [list] | shortcuts set SLOT SHORTCUT | shortcuts clear SLOT" +
             " | shortcuts app [COMPONENT|default]"

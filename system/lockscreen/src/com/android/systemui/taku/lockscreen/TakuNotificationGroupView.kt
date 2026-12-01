@@ -86,7 +86,8 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
     /** The cards in group order (newest first). */
     private fun ordered(): List<TakuNotificationCardView> = group?.cards?.mapNotNull { cards[it.key] }.orEmpty()
 
-    fun bind(next: TakuNotificationGroup, expandedNow: Boolean, expandedCards: Set<String> = emptySet()) {
+    fun bind(next: TakuNotificationGroup, expandedNow: Boolean, expandedCards: Set<String> = emptySet(),
+             runs: Map<String, TakuAiRun> = emptyMap()) {
         val animate = group != null && isLaidOut
         group = next
         expanded = expandedNow && next.count > 1
@@ -99,13 +100,18 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
                     addView(it)
                 }
             }
-            view.bind(card, card.key in expandedCards)
+            view.bind(card, card.key in expandedCards, runs[card.key])
         }
         showLess.visibility = if (expanded) VISIBLE else GONE
         pendingAnimation = animate
         requestLayout()
         invalidate()
     }
+
+    fun contains(key: String): Boolean = key in cards
+
+    /** Whether [key] is the front card (the only one fully shown while collapsed). */
+    fun isFront(key: String): Boolean = group?.cards?.firstOrNull()?.key == key
 
     fun restore(key: String): Boolean {
         val view = cards[key] ?: return false

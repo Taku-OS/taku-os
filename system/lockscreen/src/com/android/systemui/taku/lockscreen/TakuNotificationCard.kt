@@ -16,8 +16,44 @@ import com.android.systemui.statusbar.notification.collection.GroupEntry
 import com.android.systemui.statusbar.notification.collection.NotificationEntry
 import com.android.systemui.statusbar.notification.collection.PipelineEntry
 
-/** One notification action as a card button. Reply (RemoteInput) and contextual actions are not shown. */
-data class TakuCardAction(val index: Int, val title: CharSequence)
+/**
+ * One notification action as a card button. Reply (RemoteInput) and contextual actions are not shown,
+ * except a reply the app marked as an AI action ([agent] with result "reply"): its RemoteInput
+ * receives the draft the user sends.
+ */
+data class TakuCardAction(val index: Int, val title: CharSequence, val agent: TakuAgentAction? = null)
+
+/**
+ * An AI action the app defined on one of its notification buttons (docs/notification-agent-actions.md):
+ * the app's preset [prompt], optional [data], and what happens to the agent's answer ([result]). Taku
+ * shows the button under its exact title; nothing about it is decided by Taku.
+ */
+data class TakuAgentAction(val prompt: String, val data: String?, val result: String) {
+    companion object {
+        const val EXTRA_PROMPT = "org.agentos.taku.AGENT_PROMPT"
+        const val EXTRA_DATA = "org.agentos.taku.AGENT_DATA"
+        const val EXTRA_RESULT = "org.agentos.taku.AGENT_RESULT"
+        const val RESULT_REPLY = "reply"
+        const val RESULT_SHOW = "show"
+        const val RESULT_TASK = "task"
+        const val MAX_PROMPT = 4000
+        const val MAX_DATA = 16000
+
+        /** The action's AI extras, or null when it has none or they are out of bounds. */
+        fun from(action: Notification.Action): TakuAgentAction? {
+            val extras = action.extras ?: return null
+            val prompt = extras.getCharSequence(EXTRA_PROMPT)?.toString()?.trim()
+            if (prompt.isNullOrEmpty() || prompt.length > MAX_PROMPT) return null
+            val data = extras.getCharSequence(EXTRA_DATA)?.toString()
+            if (data != null && data.length > MAX_DATA) return null
+            val result = extras.getString(EXTRA_RESULT) ?: RESULT_SHOW
+            if (result !in setOf(RESULT_REPLY, RESULT_SHOW, RESULT_TASK)) return null
+            // A reply needs somewhere to send it: the action's own free-form RemoteInput.
+            if (result == RESULT_REPLY && action.remoteInputs.orEmpty().none { it.allowFreeFormInput }) return null
+            return TakuAgentAction(prompt, data, result)
+        }
+    }
+}
 
 /**
  * What the app's notification shows only when expanded, from Android's expandable-notification API:
@@ -121,11 +157,12 @@ class TakuNotificationCard(
                 ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
             val actions = if (sensitive || notification == null) emptyList() else
                 notification.actions.orEmpty().withIndex()
-                    .filter { (_, action) ->
-                        action.actionIntent != null && !action.isContextual && action.remoteInputs.isNullOrEmpty() &&
-                            !action.title.isNullOrBlank()
+                    .map { (index, action) -> Triple(index, action, TakuAgentAction.from(action)) }
+                    .filter { (_, action, agent) ->
+                        action.actionIntent != null && !action.isContextual && !action.title.isNullOrBlank() &&
+                            (action.remoteInputs.isNullOrEmpty() || agent?.result == TakuAgentAction.RESULT_REPLY)
                     }
-                    .map { (index, action) -> TakuCardAction(index, action.title) }
+                    .map { (index, action, agent) -> TakuCardAction(index, action.title, agent) }
                     .takeLast(MAX_ACTIONS)
             val original = sbn.notification
             val details = if (sensitive || notification == null) null else details(notification, actions.isNotEmpty())

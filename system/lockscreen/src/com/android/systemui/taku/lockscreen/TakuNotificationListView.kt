@@ -55,6 +55,14 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
     private val expandedGroups = HashSet<String>()
     private var lastGroups: List<TakuNotificationGroup> = emptyList()
     private var lastCards: List<TakuNotificationCard> = emptyList()
+    /** AI runs by card ([TakuLockscreenAi]); a change rebinds the cards. */
+    var aiRuns: Map<String, TakuAiRun> = emptyMap()
+        set(value) {
+            if (field == value) return
+            field = value
+            submit(lastCards)
+        }
+
     /** Cards the user long-pressed open; forgotten when the list collapses or the card leaves. */
     private val expandedCards = HashSet<String>()
 
@@ -124,7 +132,7 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
                     it.onExpandedChange = { key, open -> if (open) expandedGroups += key else expandedGroups -= key }
                 }
             }
-            view.bind(group, group.key in expandedGroups, expandedCards)
+            view.bind(group, group.key in expandedGroups, expandedCards, aiRuns)
             if (column.getChildAt(position) !== view) {
                 (view.parent as? LinearLayout)?.removeView(view)
                 column.addView(view, position, LinearLayout.LayoutParams(
@@ -178,6 +186,16 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
     }
 
     fun isCardExpanded(key: String): Boolean = key in expandedCards
+
+    /**
+     * Brings card [key] into view, open: its group is opened when the card is not in front, and the
+     * list scrolls so the card starts just under the top (an AI shortcut opens its card this way).
+     */
+    fun reveal(key: String) {
+        val group = groups.values.firstOrNull { it.contains(key) } ?: return
+        if (!group.isFront(key)) group.key?.let { setGroupExpanded(it, true) }
+        post { smoothScrollTo(0, (column.top + group.top - contentTop).coerceAtLeast(0)) }
+    }
 
     /** `cmd statusbar lockscreen notifications` → groups. */
     fun groupsJson() = TakuNotificationGroups.json(lastGroups, expandedGroups)
