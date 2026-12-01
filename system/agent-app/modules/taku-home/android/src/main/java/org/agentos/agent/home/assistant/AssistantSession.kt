@@ -1011,8 +1011,7 @@ class AssistantSession private constructor(private val context: Context, private
             // Refused before anything was staged: keep what was said for Edit, as a failed menu
             // delivery does, and a menu refused only for being busy for Retry once the turn ends.
             if (e.code == "BUSY" && editor.menuSubmission == null) editor.menuSubmission = submission
-            flow.update { it.copy(error = e.code,
-              failedText = MenuVoiceHandoff.spokenText(text).trim().takeIf(String::isNotEmpty) ?: it.failedText) }
+            recoverFailure(editor, e.code, MenuVoiceHandoff.spokenText(text))
           }
         }
       }
@@ -1206,6 +1205,7 @@ class AssistantSession private constructor(private val context: Context, private
         current.menuSubmission = null
         flow.update { it.copy(sending = false, pending = null, error = code,
           failedText = text?.let(MenuVoiceHandoff::spokenText) ?: it.failedText) }
+        recoverFailure(current, code, text?.let(MenuVoiceHandoff::spokenText))
         return
       }
       flow.update { it.copy(sending = false, pending = null, error = code,
