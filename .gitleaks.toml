@@ -131,6 +131,8 @@ regexes = [
     '''^1775f09d44951b8875bae7c509bb769763f5e6d7656035f73a973a6d0ef8c485$''',
     '''^28d5cd9b3a847349cbe89368ea48705f66ea9027c3cc914cbde0e3e44969c0a6$''',
     '''^e477ecb5d0f02776f9ffb5f3f13d7f049cc7863b552b259bd1e9fb4cc0322652$''',
+    # SecretField.tsx after the main merge, verified against cb520855's source blob.
+    '''^f35ce69c73c1f6f55275c439d13277722e4c2f0185116c1b0aaf86d52f101a61$''',
     # SHA-256 of system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/design/Tokens.kt.
     '''^56d2d3c9a73137ca1d84d335e355f83b5acebe2db26e72517b66ce216255aad7$''',
     # Verified onboarding source SHA-256 digests: Tokens.kt and TakuCallerAccess.kt.
