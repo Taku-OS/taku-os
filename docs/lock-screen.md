@@ -283,6 +283,8 @@ Same pattern as the Dynamic Island (`system/island`, `image/island`):
 
 #### 4.5.2 AI shortcuts (Figma 979:746, 979:783, 979:1033)
 
+For app developers: [lock-screen-notifications-developer-guide.md](lock-screen-notifications-developer-guide.md).
+
 - Apps define AI actions on their own notification buttons (`docs/notification-agent-actions.md`:
   `org.agentos.taku.AGENT_PROMPT`, `AGENT_DATA`, `AGENT_RESULT` in the action's extras). Taku adds no AI
   shortcut of its own (notification summaries are out of this release) and does not rank or name them.
