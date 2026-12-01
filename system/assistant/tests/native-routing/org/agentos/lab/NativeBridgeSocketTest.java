@@ -24,6 +24,25 @@ public final class NativeBridgeSocketTest {
         check(NativeBridge.isCallerAuthorized(10042, plugin, policy), "permission center grant");
         check(!NativeBridge.isCallerAuthorized(10043, plugin, policy), "permission center denial");
         check(!NativeBridge.isCallerAuthorized(1001, plugin, policy), "unrecognized system service");
+        for (String method : new String[]{"plugin/list", "plugin/install", "plugin/uninstall",
+                "mcpServerStatus/list", "config/mcpServer/reload"}) {
+            JSONObject request = new JSONObject().put("op", "rpc").put("method", method).put("uid", 0);
+            check(NativeBridge.isCallerAuthorized(2000, request, unexpected), "shell " + method);
+            check(NativeBridge.isCallerAuthorized(10042, request, policy), "granted app " + method);
+            check(!NativeBridge.isCallerAuthorized(10043, request, policy), "denied app " + method);
+        }
+        JSONObject catalog = new JSONObject().put("op", "pluginCatalogAdd");
+        check(NativeBridge.isCallerAuthorized(2000, catalog, unexpected), "shell catalog");
+        check(NativeBridge.isCallerAuthorized(10042, catalog, policy), "granted catalog");
+        check(!NativeBridge.isCallerAuthorized(10043, catalog, policy), "denied catalog");
+        for (boolean enabled : new boolean[]{true, false}) {
+            JSONObject setting = new JSONObject().put("op", "rpc").put("method", "config/value/write")
+                    .put("params", new JSONObject().put("keyPath", "plugins.\"fixture\".enabled")
+                            .put("value", enabled).put("mergeStrategy", "upsert"));
+            check(NativeBridge.isCallerAuthorized(2000, setting, unexpected), "shell plugin toggle");
+            check(NativeBridge.isCallerAuthorized(10042, setting, policy), "granted plugin toggle");
+            check(!NativeBridge.isCallerAuthorized(10043, setting, policy), "denied plugin toggle");
+        }
         JSONObject invalidSetting = new JSONObject().put("op", "rpc").put("method", "config/value/write")
                 .put("params", new JSONObject().put("keyPath", "unrelated").put("value", true)
                         .put("mergeStrategy", "upsert"));
@@ -43,6 +62,6 @@ public final class NativeBridgeSocketTest {
         check(NativeBridge.readAuthorizedRequest(
                 new ByteArrayInputStream(plugin.toString().getBytes(StandardCharsets.UTF_8)), 10043, policy)
                 == null, "denied plugin request does not reach dispatch");
-        System.out.println("NativeBridgeSocketTest passed (13 checks)");
+        System.out.println("NativeBridgeSocketTest passed (UID policy, complete plugin subset, bounded requests)");
     }
 }
