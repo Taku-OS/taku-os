@@ -208,6 +208,43 @@ public final class AgentViewRoutingHostTest {
         }
     }
 
+    private static void notebookPageSharesTheHistoryBudget() throws Exception {
+        JSONObject thread = thread("appServer");
+        String threadId = thread.getString("id");
+        read(thread, true);
+        String padding = "多".repeat(8_000);
+        JSONArray items = new JSONArray();
+        for (int i = 0; i < 10; i++) {
+            String receipt = new JSONObject().put("schema", "taku.notebook.references/1")
+                    .put("items", new JSONArray()).put("description", padding).toString();
+            items.put(new JSONObject().put("id", "notebook-" + i).put("type", "dynamicToolCall")
+                    .put("tool", "notebook_recall").put("namespace", "taku_phone").put("success", true)
+                    .put("contentItems", new JSONArray().put(new JSONObject().put("type", "inputText").put("text", receipt))));
+        }
+        JSONArray page = new JSONArray().put(new JSONObject().put("id", UUID.randomUUID().toString()).put("items", items));
+        var call = new NativeBridge.Call("thread/turns/list",
+                new JSONObject().put("threadId", threadId).put("itemsView", "full"));
+        CodexAppServer server = CodexAppServer.shared;
+        server.nativeRequest(call);
+        check(NativeBridge.complete(new JSONObject().put("id", server.nextRequest)
+                .put("result", new JSONObject().put("data", page))), "paged Notebook history completes");
+        JSONArray projected = call.result.get(2, TimeUnit.SECONDS).getJSONArray("data").getJSONObject(0).getJSONArray("items");
+        int receipts = 0;
+        for (int i = 0; i < projected.length(); i++) {
+            JSONArray content = projected.getJSONObject(i).optJSONArray("contentItems");
+            if (content == null) continue;
+            for (int j = 0; j < content.length(); j++) {
+                String text = content.getJSONObject(j).optString("text");
+                if (text.startsWith("{")) {
+                    check(padding.equals(new JSONObject(text).getString("description")),
+                            "retained Notebook receipts stay valid and complete");
+                    receipts++;
+                }
+            }
+        }
+        check(receipts > 0 && receipts <= 7, "full-item page uses the shared 60,000-text-unit budget");
+    }
+
     public static void main(String[] args) throws Exception {
         CodexAppServer.shared = new CodexAppServer();
         nativeReadKeepsChildIdentity();
@@ -217,6 +254,7 @@ public final class AgentViewRoutingHostTest {
         sourceIsCopiedAndTotalLimitStillApplies();
         historyRefreshDoesNotBlockNativeRouting(false);
         historyRefreshDoesNotBlockNativeRouting(true);
-        System.out.println("PASS AgentViewRoutingHostTest: " + checks + " checks, 7 cases");
+        notebookPageSharesTheHistoryBudget();
+        System.out.println("PASS AgentViewRoutingHostTest: " + checks + " checks, 8 cases");
     }
 }

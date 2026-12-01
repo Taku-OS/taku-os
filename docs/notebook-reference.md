@@ -45,6 +45,9 @@ content read --user "$U" --uri "$N/images/SAVED_ID" > original.png
   grants are refreshed in the background and may become available after the history response.
   The broker drops echoed inline image URLs as it reads app-server stdout, before applying the
   message size limit. The app-server still receives the contact sheets as model inputs.
+  The bounded history projection shares its text and node budget across Notebook receipts and
+  other items. If a receipt cannot fit, the projection omits the whole receipt and retains the
+  tool record when its routing fields fit.
 
 ## Built-in Figma motion workflow
 
