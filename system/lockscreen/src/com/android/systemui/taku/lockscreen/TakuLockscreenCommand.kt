@@ -86,9 +86,14 @@ constructor(
         } else usage()
         "open" -> if (args.size == 2) onMain { notifications.open(args[1]).json() } else usage()
         "dismiss" -> if (args.size == 2) onMain { notifications.dismiss(args[1]).json() } else usage()
+        // A card button, as a tap on it: an AI button runs the AI exactly as `ai run` (and the card) does.
         "action" -> {
             val index = args.getOrNull(2)?.toIntOrNull()
-            if (args.size == 3 && index != null) onMain { notifications.action(args[1], index).json() } else usage()
+            if (args.size == 3 && index != null) onMain {
+                val card = notifications.cards.value.firstOrNull { it.key == args[1] }
+                if (card?.actions?.firstOrNull { it.index == index }?.agent != null) runAi(args[1], index)
+                else notifications.action(args[1], index).json()
+            } else usage()
         }
         "taku" -> if (args.size == 1) onMain { notifications.openTaku().json() } else usage()
         // The notification area's drag: open (compact clock, full list) or closed (tall clock).
@@ -163,13 +168,7 @@ constructor(
                 .put("runs", onMain { JSONObject().put("runs", ai.runsJson()) }.optJSONArray("runs")) else usage()
             "run" -> {
                 val index = args.getOrNull(2)?.toIntOrNull()
-                if (args.size == 3 && index != null) onMain {
-                    if (!keyguardInteractor.isKeyguardShowing.value) TakuLockscreenNotifications.Result.error("KEYGUARD_NOT_SHOWING").json()
-                    else {
-                        assistant.closeMenu()
-                        result(cards.runAi(args[1], index))
-                    }
-                } else usage()
+                if (args.size == 3 && index != null) onMain { runAi(args[1], index) } else usage()
             }
             "tone" -> if (args.size == 3) onMain {
                 val draft = ai.runs.value[args[1]]?.text.orEmpty()
@@ -188,6 +187,17 @@ constructor(
             else -> usage()
         }
     }
+
+    /**
+     * A menu chip or a card's AI button (`ai run`, or `action` on an AI button): the same
+     * [TakuNotificationSection.runAi] the GUI calls, answered with the runs as `ai run` answers. Main thread.
+     */
+    private fun runAi(key: String, index: Int): JSONObject =
+        if (!keyguardInteractor.isKeyguardShowing.value) TakuLockscreenNotifications.Result.error("KEYGUARD_NOT_SHOWING").json()
+        else {
+            assistant.closeMenu()
+            cards.runAi(key, index).json().put("runs", ai.runsJson())
+        }
 
     private fun shortcutsCommand(args: List<String>): JSONObject = runBlocking {
         when (args.getOrNull(0)) {

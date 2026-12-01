@@ -4446,7 +4446,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenCommand.kt
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,235 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.util.Log
@@ -4535,9 +4535,14 @@
 +        } else usage()
 +        "open" -> if (args.size == 2) onMain { notifications.open(args[1]).json() } else usage()
 +        "dismiss" -> if (args.size == 2) onMain { notifications.dismiss(args[1]).json() } else usage()
++        // A card button, as a tap on it: an AI button runs the AI exactly as `ai run` (and the card) does.
 +        "action" -> {
 +            val index = args.getOrNull(2)?.toIntOrNull()
-+            if (args.size == 3 && index != null) onMain { notifications.action(args[1], index).json() } else usage()
++            if (args.size == 3 && index != null) onMain {
++                val card = notifications.cards.value.firstOrNull { it.key == args[1] }
++                if (card?.actions?.firstOrNull { it.index == index }?.agent != null) runAi(args[1], index)
++                else notifications.action(args[1], index).json()
++            } else usage()
 +        }
 +        "taku" -> if (args.size == 1) onMain { notifications.openTaku().json() } else usage()
 +        // The notification area's drag: open (compact clock, full list) or closed (tall clock).
@@ -4612,13 +4617,7 @@
 +                .put("runs", onMain { JSONObject().put("runs", ai.runsJson()) }.optJSONArray("runs")) else usage()
 +            "run" -> {
 +                val index = args.getOrNull(2)?.toIntOrNull()
-+                if (args.size == 3 && index != null) onMain {
-+                    if (!keyguardInteractor.isKeyguardShowing.value) TakuLockscreenNotifications.Result.error("KEYGUARD_NOT_SHOWING").json()
-+                    else {
-+                        assistant.closeMenu()
-+                        result(cards.runAi(args[1], index))
-+                    }
-+                } else usage()
++                if (args.size == 3 && index != null) onMain { runAi(args[1], index) } else usage()
 +            }
 +            "tone" -> if (args.size == 3) onMain {
 +                val draft = ai.runs.value[args[1]]?.text.orEmpty()
@@ -4637,6 +4636,17 @@
 +            else -> usage()
 +        }
 +    }
++
++    /**
++     * A menu chip or a card's AI button (`ai run`, or `action` on an AI button): the same
++     * [TakuNotificationSection.runAi] the GUI calls, answered with the runs as `ai run` answers. Main thread.
++     */
++    private fun runAi(key: String, index: Int): JSONObject =
++        if (!keyguardInteractor.isKeyguardShowing.value) TakuLockscreenNotifications.Result.error("KEYGUARD_NOT_SHOWING").json()
++        else {
++            assistant.closeMenu()
++            cards.runAi(key, index).json().put("runs", ai.runsJson())
++        }
 +
 +    private fun shortcutsCommand(args: List<String>): JSONObject = runBlocking {
 +        when (args.getOrNull(0)) {
@@ -4884,7 +4894,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenNotifications.kt
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,277 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.app.PendingIntent
@@ -5015,7 +5025,13 @@
 +        return Result.OK
 +    }
 +
-+    /** A card button. Only the buttons the card shows are accepted (no reply or contextual actions). */
++    /**
++     * A card's ordinary button: its PendingIntent as the app set it. Only the buttons the card shows are
++     * accepted; contextual actions never are. AI buttons ([TakuCardAction.agent]) run the AI instead
++     * ([TakuNotificationSection.runAi]); callers route them there. As a safety net an action that carries a
++     * RemoteInput (an AI reply button) is refused here (`INVALID_ACTION`): its PendingIntent is only ever
++     * sent with the user's confirmed text, through [reply].
++     */
 +    fun action(key: String, index: Int): Result {
 +        checkAvailable()?.let { return it }
 +        val entry = entries[key] ?: return Result.error("NOT_FOUND")
@@ -5024,6 +5040,7 @@
 +        if (position < 0) return Result.error("NOT_FOUND")
 +        if (cards[position].actions.none { it.index == index }) return Result.error("INVALID_ACTION")
 +        val action = entry.sbn.notification.actions?.getOrNull(index) ?: return Result.error("INVALID_ACTION")
++        if (!action.remoteInputs.isNullOrEmpty()) return Result.error("INVALID_ACTION")
 +        val intent = action.actionIntent ?: return Result.error("INVALID_ACTION")
 +        val visibility = NotificationVisibility.obtain(key, position, cards.size, true,
 +            NotificationVisibility.NotificationLocation.LOCATION_MAIN_AREA)

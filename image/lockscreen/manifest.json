@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-lockscreen.patch",
-  "patchSha256": "f5f3447c0add01bf32930347803412b26bc9fe8ad3315ee6227325ef05ebf976",
+  "patchSha256": "baa1870e645be3f565327c7997721850c717c29dc252accc3b15106ab86531c1",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -226,7 +226,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenCommand.kt",
       "beforeSha256": null,
-      "afterSha256": "edd3b7a849f26b7ed2ff3d2bb210d569d924583fc7b1b276a532a4440ed92c58",
+      "afterSha256": "ed5599cc72322684a6dc8595f54fbe59332ba0f4226e399aa13f79a150077ef3",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuLockscreenCommand.kt"
     },
     {
@@ -250,7 +250,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenNotifications.kt",
       "beforeSha256": null,
-      "afterSha256": "3ce6c3f063a62b85ad6ec0fe360006571508bd2561d21fc701fcadcdb17239e1",
+      "afterSha256": "00ec8f28f5dab3cbce56ac4e19e2c589adc1cb444c1f656b555b8efd6bff90ae",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuLockscreenNotifications.kt"
     },
     {

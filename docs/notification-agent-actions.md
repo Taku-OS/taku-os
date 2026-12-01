@@ -198,6 +198,7 @@ Agents can drive the same flow on the card, or grant directly:
 cmd statusbar lockscreen ai                     # runs[]: {key,state:"consent",needs:["scope","ai"],permissionMode,...}
 cmd statusbar lockscreen ai consent KEY allow   # as Allow (an Agent's grant), then the run starts
 cmd statusbar lockscreen ai consent KEY deny    # as Don't allow
+cmd statusbar lockscreen action KEY INDEX       # on an AI button: the same as its tap and `ai run KEY INDEX`
 content call --uri content://org.agentos.assistant.agent-actions --method consent \
   --arg '{"uid":10123,"package":"com.example.chat","grant":["ai"]}'
 ```

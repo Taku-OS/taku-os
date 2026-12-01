@@ -251,8 +251,11 @@ Same pattern as the Dynamic Island (`system/island`, `image/island`):
   - Swiping sideways calls `ExpandableNotificationRow.performDismiss`, with the stock dismissibility check.
   - Buttons: activity intents go through `ActivityStarter.startPendingIntentDismissingKeyguard`; other
     intents are sent directly. Either way the click is reported with `NotificationClickNotifier`.
-    Reply (RemoteInput) and contextual actions are not shown yet; the reply composer (`979:1033`)
-    comes later. Pulling down the shade still offers stock inline reply.
+    Reply (RemoteInput) and contextual actions are not shown, except a reply the app marked as an AI
+    action (4.5.2): an AI button runs the AI (`TakuNotificationSection.runAi`) and never sends its
+    PendingIntent; `TakuLockscreenNotifications.action` refuses any action with a RemoteInput
+    (`INVALID_ACTION`), so a reply is sent only with the user's confirmed text ("Send reply").
+    Pulling down the shade still offers stock inline reply.
 - While the lock screen shows without the shade, the stock notification stack is made INVISIBLE,
   because it sits above the keyguard views and would draw and take touches over the cards. Pulling the
   shade down shows the stock stack, unchanged.
@@ -520,7 +523,7 @@ authenticated, the island card also while locked.
 | AI work in the island and edge glow | `cmd statusbar lockscreen state` → `aiWorking {keys, island, capsule, edgeGlow, edgeGlowLevel}`; the island activity in `cmd statusbar island list` / `get taku:ai:working` (source `taku-ai`); read-only, follows `cmd statusbar lockscreen ai` runs; no setting of its own |
 | Unlock slide | `cmd statusbar lockscreen state` → `unlockSlide {enabled, progress}`; the swipe itself is `input motionevent DOWN\|MOVE\|UP` from the bottom edge; no setting |
 | Lock wallpaper and instant wake | `cmd statusbar lockscreen state` → `wallpaper {source:"lock"\|"shared"\|"default"\|"live"\|null, opacity}`; `getprop ro.config.lock_wallpaper`; `dumpsys wallpaper`. Setting a wallpaper: no stock shell command (the wallpaper picker, or an app with `SET_WALLPAPER` and `WallpaperManager.FLAG_LOCK`). Instant wake is fixed, no setting |
-| Cards, open, dismiss, buttons, Taku | `cmd statusbar lockscreen notifications`, `open KEY`, `dismiss KEY`, `action KEY INDEX`, `taku` |
+| Cards, open, dismiss, buttons, Taku | `cmd statusbar lockscreen notifications`, `open KEY`, `dismiss KEY`, `action KEY INDEX` (an AI button runs the AI exactly as its tap and `ai run KEY INDEX`, answering with `runs`; a RemoteInput action is never sent here: `INVALID_ACTION`), `taku` |
 | Shortcuts | `cmd statusbar lockscreen shortcuts [list]`, `set SLOT SHORTCUT`, `clear SLOT` |
 | "Open app" target | `cmd statusbar lockscreen shortcuts app [COMPONENT|default]`; stored in `settings get secure taku_lockscreen_open_app` |
 

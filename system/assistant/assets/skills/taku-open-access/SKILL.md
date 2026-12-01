@@ -1143,12 +1143,15 @@ cmd statusbar lockscreen group 'GROUP' expand   # a tap on the stack: the group 
 cmd statusbar lockscreen group 'GROUP' collapse # "Collapse"; errors NOT_FOUND, KEYGUARD_NOT_SHOWING
 cmd statusbar lockscreen open 'KEY'            # tap: opens the notification and leaves the lock screen
 cmd statusbar lockscreen dismiss 'KEY'         # swipe: only when dismissable is true
-cmd statusbar lockscreen action 'KEY' INDEX    # a card button; INDEX from actions[].index
+cmd statusbar lockscreen action 'KEY' INDEX    # a card button; INDEX from actions[].index. An AI button
+#  (the app's AI action) does what its tap does: it runs the AI exactly as `ai run KEY INDEX` and answers
+#  like it ({ok, runs:[...]}); an AI reply is sent only by `ai send`.
 cmd statusbar lockscreen taku                  # Taku button: leaves the lock screen, opens Taku
 ```
 
 Take KEY and INDEX from `notifications`. Never build keys yourself. Only the listed buttons are
-accepted. Reply (RemoteInput) and contextual actions are not exposed here. Errors:
+accepted. Contextual actions are not exposed here, and a reply (RemoteInput) action is never sent by
+`action` (`INVALID_ACTION`): an AI reply goes out only through `ai send`. Errors:
 - `KEYGUARD_NOT_SHOWING`: the phone is already unlocked. Use the normal notification and app paths.
 - `LOCKED`: the user has not authenticated.
 - `NOT_FOUND`: the key or index is no longer listed; re-read `notifications`.

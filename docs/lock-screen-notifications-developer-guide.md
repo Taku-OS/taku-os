@@ -111,7 +111,9 @@ The expanded card (Figma `979:642`, `979:574`) has:
   primary (dark) button; an AI action (section 6) is always primary.
 - Actions with a `RemoteInput` (inline reply) and contextual (system-suggested) actions are not shown,
   except a reply action that you mark as an AI action (section 6.2).
-- Each button sends your action's `PendingIntent`. An activity intent dismisses the lock screen first.
+- Each ordinary button sends your action's `PendingIntent`. An activity intent dismisses the lock screen
+  first. An AI action's button runs the AI instead; for an AI reply your `PendingIntent` is sent only with
+  the text the user confirmed ("Send reply"), never without RemoteInput results.
 - An action needs a title; an action without a title or intent is skipped.
 
 ## 6. AI actions: AI shortcuts and AI buttons

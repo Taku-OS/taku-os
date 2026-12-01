@@ -94,7 +94,9 @@ Allow); Allow calls the provider's `consent` with the run's `needs` and reruns t
 that app's `taku.agent.invoke` only and never changes the App Permission Center's mode (in Block mode it
 is the one per-app exception Block honours). The menu also
 offers apps the user has not decided on yet. Icons: `design/ai/generate.py` → `TakuAiIconAssets`.
-Agents: `ai`, `ai run`, `ai tone`, `ai send`, `ai cancel`, `ai consent KEY allow|deny`. Spec 4.5.2.
+Agents: `ai`, `ai run`, `ai tone`, `ai send`, `ai cancel`, `ai consent KEY allow|deny`; `action KEY INDEX`
+on an AI button runs the AI exactly as `ai run` (the card's tap), and `TakuLockscreenNotifications.action`
+refuses any action with a RemoteInput, so a reply is only sent through "Send reply". Spec 4.5.2.
 Not built into SystemUI or run on an emulator.
 
 While a run works, `TakuAiWorking` reports it to the Dynamic Island (`IslandTakuAi`): one island

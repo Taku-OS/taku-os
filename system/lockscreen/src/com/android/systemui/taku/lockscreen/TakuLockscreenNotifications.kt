@@ -128,7 +128,13 @@ constructor(
         return Result.OK
     }
 
-    /** A card button. Only the buttons the card shows are accepted (no reply or contextual actions). */
+    /**
+     * A card's ordinary button: its PendingIntent as the app set it. Only the buttons the card shows are
+     * accepted; contextual actions never are. AI buttons ([TakuCardAction.agent]) run the AI instead
+     * ([TakuNotificationSection.runAi]); callers route them there. As a safety net an action that carries a
+     * RemoteInput (an AI reply button) is refused here (`INVALID_ACTION`): its PendingIntent is only ever
+     * sent with the user's confirmed text, through [reply].
+     */
     fun action(key: String, index: Int): Result {
         checkAvailable()?.let { return it }
         val entry = entries[key] ?: return Result.error("NOT_FOUND")
@@ -137,6 +143,7 @@ constructor(
         if (position < 0) return Result.error("NOT_FOUND")
         if (cards[position].actions.none { it.index == index }) return Result.error("INVALID_ACTION")
         val action = entry.sbn.notification.actions?.getOrNull(index) ?: return Result.error("INVALID_ACTION")
+        if (!action.remoteInputs.isNullOrEmpty()) return Result.error("INVALID_ACTION")
         val intent = action.actionIntent ?: return Result.error("INVALID_ACTION")
         val visibility = NotificationVisibility.obtain(key, position, cards.size, true,
             NotificationVisibility.NotificationLocation.LOCATION_MAIN_AREA)
