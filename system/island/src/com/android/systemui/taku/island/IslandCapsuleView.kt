@@ -120,21 +120,23 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
         isClickable = true
         isFocusable = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-        setOnClickListener { tap() }
-        setOnLongClickListener { longPress(); true }
+        // An activity with a capsule only (Taku AI work) has no card or app: its tap and long press do nothing.
+        setOnClickListener { if (item?.capsuleOnly != true) tap() }
+        setOnLongClickListener { if (item?.capsuleOnly != true) longPress(); true }
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
-        // A status or the lock screen's own capsule only announces itself; an activity's gestures do not apply.
+        // A status only announces itself; an activity's gestures do not apply.
         if (displayOnly(item)) return
-        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Expand"))
+        if (item?.capsuleOnly != true) {
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Expand"))
+        }
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, "Next activity"))
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, "Hide"))
     }
 
-    private fun displayOnly(activity: IslandActivity?) =
-        activity?.source == IslandActivity.SOURCE_STATUS || activity?.source == IslandActivity.SOURCE_LOCK_SCREEN
+    private fun displayOnly(activity: IslandActivity?) = activity?.source == IslandActivity.SOURCE_STATUS
 
     override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean = when (action) {
         AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> if (displayOnly(item)) false else { next(); true }
@@ -337,8 +339,14 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
         }
         bindLock(activity)
         val overlay = statusOverlay
+        // Taps only where there is a card or an app to reach (TalkBack offers no "double tap" otherwise).
+        val tappable = interactive && !activity.capsuleOnly
+        if (isClickable != tappable) isClickable = tappable
+        if (isLongClickable != tappable) isLongClickable = tappable
         contentDescription = if (activity.source == IslandActivity.SOURCE_STATUS) activity.title
-            else if (activity.source == IslandActivity.SOURCE_LOCK_SCREEN) (if (overlay != null) "${overlay.title}. " else "") + activity.title
+            else if (activity.capsuleOnly) (if (overlay != null) "${overlay.title}. " else "") +
+                "${activity.title} Swipe left for the next activity; swipe right to hide." +
+                (if (second != null) " ${second?.title} is also live; tap the circle on the left to show it." else "")
             else if (overlay != null && redacted) "${overlay.title}. An activity is running."
             else (if (overlay != null) "${overlay.title}. " else "") +
             "${if (stale) "May be outdated. " else ""}${activity.title}. ${activity.body}. " +

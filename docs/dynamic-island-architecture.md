@@ -8,8 +8,9 @@ Status: **implementation in progress; integrated ROM/device acceptance pending**
 > with the contract in [`spec/taku-island-v2.schema.json`](../spec/taku-island-v2.schema.json).
 > - Two states only: the compact capsule (groups A/B) and the expanded card. Small Island became a
 >   system-managed secondary disc.
-> - No `category`/`relevance`. Order is system tier (call, alarm, recording/cast), then a live
->   alert, then the most recently triggered activity.
+> - No `category`/`relevance`. Order is system tier (call, alarm, recording/cast), then Taku AI
+>   work in progress (SystemUI's own `taku-ai` activity), then a live alert, then the most recently
+>   triggered activity.
 > - Lifetime is 1 h from the first post by default, up to 12 h when declared.
 > - Gestures: tap follows `tap` (`expand`/`open`), long press expands, swipe left selects the next
 >   activity, swipe right hides. The chooser card is gone.

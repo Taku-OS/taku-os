@@ -244,7 +244,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandActivity.kt
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,82 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -272,7 +272,7 @@
 +    val contentService: ComponentName?,
 +    val fallback: String?,
 +    val nativeActions: Map<String, IslandNativeAction> = emptyMap(),
-+    /** `custom` (Taku Island extras), `live-update`, `system`, `status` or `lock-screen`. */
++    /** `custom` (Taku Island extras), `live-update`, `system`, `taku-ai` or `status`. */
 +    val source: String = SOURCE_CUSTOM,
 +    /** [IslandStore] tier, derived from Android roles and SystemUI controllers, never from JSON. */
 +    val tier: Int = IslandStore.TIER_ACTIVITY,
@@ -286,6 +286,11 @@
 +    val template: String get() = expanded.getString("template")
 +    val title: String get() = expanded.getString("title")
 +    val body: String get() = expanded.optString("body")
++    /**
++     * A capsule and nothing else: no card, no app to open, no actions (Taku AI work). Taps and long
++     * presses on its capsule do nothing; swipes still move to the next activity or hide it.
++     */
++    val capsuleOnly: Boolean get() = source == SOURCE_TAKU_AI
 +    /** Capsule tap: `expand` opens the card, `open` sends the content intent. */
 +    val tap: String get() = payload.optString("tap", "expand")
 +    val cardPosition: String get() = payload.optString("cardPosition", "cover")
@@ -312,11 +317,8 @@
 +        const val SOURCE_SYSTEM = "system"
 +        /** A glyph-only system status ([IslandLockStatus]): no card, no actions, never in the store. */
 +        const val SOURCE_STATUS = "status"
-+        /**
-+         * Drawn by the lock screen itself in its capsule (its AI-working capsule): display only, so no
-+         * gestures, card or actions, and never in the store.
-+         */
-+        const val SOURCE_LOCK_SCREEN = "lock-screen"
++        /** Taku AI working on the user's request ([IslandTakuAi]): an activity with a capsule only. */
++        const val SOURCE_TAKU_AI = "taku-ai"
 +        /** A status activity's `status` payload field. */
 +        const val STATUS_LOCKED = "locked"
 +        const val STATUS_UNLOCKED = "unlocked"
@@ -592,7 +594,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandCapsuleView.kt
-@@ -0,0 +1,635 @@
+@@ -0,0 +1,643 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -715,21 +717,23 @@
 +        isClickable = true
 +        isFocusable = true
 +        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-+        setOnClickListener { tap() }
-+        setOnLongClickListener { longPress(); true }
++        // An activity with a capsule only (Taku AI work) has no card or app: its tap and long press do nothing.
++        setOnClickListener { if (item?.capsuleOnly != true) tap() }
++        setOnLongClickListener { if (item?.capsuleOnly != true) longPress(); true }
 +    }
 +
 +    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
 +        super.onInitializeAccessibilityNodeInfo(info)
-+        // A status or the lock screen's own capsule only announces itself; an activity's gestures do not apply.
++        // A status only announces itself; an activity's gestures do not apply.
 +        if (displayOnly(item)) return
-+        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Expand"))
++        if (item?.capsuleOnly != true) {
++            info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Expand"))
++        }
 +        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, "Next activity"))
 +        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, "Hide"))
 +    }
 +
-+    private fun displayOnly(activity: IslandActivity?) =
-+        activity?.source == IslandActivity.SOURCE_STATUS || activity?.source == IslandActivity.SOURCE_LOCK_SCREEN
++    private fun displayOnly(activity: IslandActivity?) = activity?.source == IslandActivity.SOURCE_STATUS
 +
 +    override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean = when (action) {
 +        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> if (displayOnly(item)) false else { next(); true }
@@ -932,8 +936,14 @@
 +        }
 +        bindLock(activity)
 +        val overlay = statusOverlay
++        // Taps only where there is a card or an app to reach (TalkBack offers no "double tap" otherwise).
++        val tappable = interactive && !activity.capsuleOnly
++        if (isClickable != tappable) isClickable = tappable
++        if (isLongClickable != tappable) isLongClickable = tappable
 +        contentDescription = if (activity.source == IslandActivity.SOURCE_STATUS) activity.title
-+            else if (activity.source == IslandActivity.SOURCE_LOCK_SCREEN) (if (overlay != null) "${overlay.title}. " else "") + activity.title
++            else if (activity.capsuleOnly) (if (overlay != null) "${overlay.title}. " else "") +
++                "${activity.title} Swipe left for the next activity; swipe right to hide." +
++                (if (second != null) " ${second?.title} is also live; tap the circle on the left to show it." else "")
 +            else if (overlay != null && redacted) "${overlay.title}. An activity is running."
 +            else (if (overlay != null) "${overlay.title}. " else "") +
 +            "${if (stale) "May be outdated. " else ""}${activity.title}. ${activity.body}. " +
@@ -1710,7 +1720,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandEngine.kt
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,457 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -1995,7 +2005,8 @@
 +    private fun timeoutKind(entry: IslandStore.Entry<IslandActivity>): String {
 +        val requested = entry.data.payload.optInt("timeoutS", 0)
 +        return when {
-+            entry.key.startsWith("taku:system:") || requested >= IslandStore.MAX_LIFETIME_S -> "cap"
++            // SystemUI's own sources (putSystem) last as long as their source, up to the cap.
++            entry.key.startsWith("taku:system:") || entry.key == IslandTakuAi.KEY || requested >= IslandStore.MAX_LIFETIME_S -> "cap"
 +            requested > 0 -> "explicit"
 +            else -> "default"
 +        }
@@ -2061,6 +2072,7 @@
 +            "expand" -> mutate(scope) {
 +                require(policy.enabled) { "island_disabled" }
 +                require(store.get(arg)?.active(SystemClock.elapsedRealtime()) == true) { "not_found" }
++                require(store.get(arg)?.data?.capsuleOnly != true) { NO_CARD }
 +                require(presentation?.expand(requireNotNull(arg)) == true) { unavailable() }
 +            }
 +            "collapse" -> mutate(scope) { presentation?.collapse("agent") }
@@ -2071,6 +2083,8 @@
 +                // A capsule tap exists only while the island is on, whichever way the tap resolves.
 +                require(policy.enabled) { "island_disabled" }
 +                val activity = requireActivity(arg)
++                // Taku AI work has no card or app: its capsule's tap does nothing.
++                require(!activity.capsuleOnly) { NO_CARD }
 +                val intent = activity.openIntent
 +                if (activity.tap == "open" && intent != null) {
 +                    require(!locked() || IslandLockScreenPolicy.openWhileLocked(activity.tier)) { LOCKED }
@@ -2160,6 +2174,8 @@
 +    companion object {
 +        /** The operation needs the user to authenticate; an Agent can never do that for them. */
 +        const val LOCKED = "locked"
++        /** `expand` or `tap` on an activity that has a capsule only ([IslandActivity.capsuleOnly]). */
++        const val NO_CARD = "no_card"
 +    }
 +}
 --- /dev/null
@@ -2615,9 +2631,12 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandLockScreenPolicy.java
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,91 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
++
++import java.util.List;
++import java.util.Set;
 +
 +/**
 + * What the lock screen may show and run for one island activity. Pure rules; the inputs come from
@@ -2642,8 +2661,8 @@
 +
 +    /**
 +     * @param enabled the "show activities on the lock screen" setting
-+     * @param tier {@link IslandStore} tier; calls, alarms, recording and casting are below
-+     *     {@link IslandStore#TIER_ACTIVITY}
++     * @param tier {@link IslandStore} tier; calls, alarms, recording and casting, and Taku AI work
++     *     ({@link IslandStore#TIER_TAKU_AI}) are below {@link IslandStore#TIER_ACTIVITY}
 +     * @param assistant Taku Agent's assistant activity, available only after authentication
 +     * @param authenticated the keyguard can be dismissed without a credential
 +     * @param secret the notification is {@code VISIBILITY_SECRET}
@@ -2656,7 +2675,9 @@
 +    public static int exposure(boolean enabled, int tier, boolean assistant, boolean authenticated,
 +            boolean secret, boolean allowedOnLockScreen, boolean needsRedaction, boolean profileLocked) {
 +        if (!enabled) return HIDDEN;
-+        // Stock Android already shows and operates these over the lock screen.
++        // Stock Android already shows and operates calls, alarms and recording over the lock screen.
++        // Taku AI work is SystemUI's own text about the user's own request on this lock screen: no
++        // notification content, so there is nothing to hide while locked.
 +        if (tier < IslandStore.TIER_ACTIVITY) return FULL;
 +        if (secret || !allowedOnLockScreen) return HIDDEN;
 +        if (assistant && !authenticated) return HIDDEN;
@@ -2675,10 +2696,31 @@
 +    /**
 +     * Whether an action button runs while the phone is locked: SystemUI's own controller actions
 +     * (stop recording, stop casting), call and alarm actions, and Now Playing transport controls.
-+     * Everything else, and opening the app, needs the user to authenticate first.
++     * Everything else, and opening the app, needs the user to authenticate first. Taku AI work has no
++     * actions, so an Agent's `action` on it answers `action_unavailable`, not `locked`.
 +     */
 +    public static boolean actionWhileLocked(int tier, boolean nativeAction, String category) {
 +        return nativeAction || tier < IslandStore.TIER_ACTIVITY || MEDIA.equals(category);
++    }
++
++    /**
++     * The key of the activity whose card the lock screen pins, or null.
++     *
++     * @param order the activities the lock screen may show, in island order
++     * @param shown the one the lock screen shows (the island's selection)
++     * @param capsuleOnly activities without a card (Taku AI work)
++     * @param full activities the lock screen may show in full ({@link #FULL})
++     * @return the shown activity when it has a card and may show in full. While the shown one has a
++     *     capsule only, the first activity in order that has a card and may show in full: the card
++     *     already pinned stays in the list while Taku works, instead of the column jumping.
++     */
++    public static String cardKey(List<String> order, String shown, Set<String> capsuleOnly, Set<String> full) {
++        if (shown == null) return null;
++        if (!capsuleOnly.contains(shown)) return full.contains(shown) ? shown : null;
++        for (String key : order) {
++            if (!capsuleOnly.contains(key) && full.contains(key)) return key;
++        }
++        return null;
 +    }
 +}
 --- /dev/null
@@ -3496,7 +3538,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandPresenter.kt
-@@ -0,0 +1,483 @@
+@@ -0,0 +1,490 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -3568,7 +3610,9 @@
 +     * What the lock screen draws. The status bar's window is under the keyguard, so the lock screen
 +     * hosts its own views for the same island (system/lockscreen: [IslandStatusView] for the capsule,
 +     * [IslandLockScreenCard] for the card). [activity] is the selected activity the lock screen may
-+     * show; [redacted] limits it to its glyph; [card] is set while its card is pinned.
++     * show; [redacted] limits it to its glyph; [card] is the pinned card: [activity]'s own, or, while
++     * [activity] has a capsule only (Taku AI work), the card of the first activity that has one
++     * ([IslandLockScreenPolicy.cardKey]). The capsule draws [activity] unless it is [card].
 +     */
 +    data class LockScreen(val activity: IslandActivity? = null, val redacted: Boolean = false, val card: IslandActivity? = null)
 +    private val lockScreenState = MutableStateFlow(LockScreen())
@@ -3727,6 +3771,7 @@
 +
 +    override fun expand(key: String): Boolean {
 +        val item = items.find { it.key == key } ?: return false
++        if (item.data.capsuleOnly) return false
 +        if (keyguard.isShowing) {
 +            // The lock screen pins the card in its own column; only content it may show in full.
 +            if (!item.data.compactVisible || engine.lockScreenExposure(item.data) != IslandLockScreenPolicy.FULL) return false
@@ -3815,7 +3860,11 @@
 +        // The lock screen's choice is the island's selection: taps, `next` and Agents act on it.
 +        selected = current.key
 +        val full = exposures[current.key] == IslandLockScreenPolicy.FULL
-+        lockScreenState.value = LockScreen(current.data, !full, current.data.takeIf { full && current.key !in folded })
++        val cardKey = IslandLockScreenPolicy.cardKey(candidates.map { it.key }, current.key,
++            candidates.filter { it.data.capsuleOnly }.map { it.key }.toSet(),
++            exposures.filterValues { it == IslandLockScreenPolicy.FULL }.keys)
++        lockScreenState.value = LockScreen(current.data, !full,
++            candidates.find { it.key == cardKey && it.key !in folded }?.data)
 +    }
 +
 +    private fun closeCard(reason: String) {
@@ -3961,7 +4010,7 @@
 +        .put("foregroundPackage", foreground.foregroundPackage ?: JSONObject.NULL)
 +        .put("suppressedByForeground", JSONArray(items.filter { it.data.compactVisible && foreground.suppresses(it.data) }.map { it.key }))
 +        .put("secondaryKey", visible?.let { items.find { it.key == selected }?.data?.let { if (statusShown) it.key.takeIf { visible.secondary } else secondary(it)?.key } } ?: JSONObject.NULL)
-+        .put("tap", items.find { it.key == selected }?.data?.tap ?: JSONObject.NULL)
++        .put("tap", items.find { it.key == selected }?.data?.takeUnless { it.capsuleOnly }?.tap ?: JSONObject.NULL)
 +        .put("compact", visible?.state() ?: JSONObject.NULL)
 +        .put("expanded", card != null || lockScreenState.value.card != null).put("card", card?.state() ?: JSONObject.NULL)
 +        // Where the island is drawn now, and what the lock screen's own views show of it.
@@ -4594,7 +4643,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandStatusView.kt
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,147 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -4611,9 +4660,9 @@
 + * does in the status bar. It shows a status (the padlock), an activity, or both: then the status
 + * takes the disc and the activity the pill. Portrait only, like the keyguard.
 + *
-+ * A capsule that only shows a status takes no touches, nor does one showing the lock screen's own
-+ * presentation ([IslandActivity.SOURCE_LOCK_SCREEN]). With an activity it takes the capsule's
-+ * gestures and reports them through [gestures]; vertical drags stay with the lock screen.
++ * A capsule that only shows a status takes no touches. With an activity it takes the capsule's
++ * gestures and reports them through [gestures] (an activity with a capsule only, Taku AI work, reports
++ * its swipes but no taps); vertical drags stay with the lock screen.
 + */
 +class IslandStatusView(context: Context) : ViewGroup(context) {
 +    /** The capsule's gestures on the shown activity (its notification key). */
@@ -4714,8 +4763,7 @@
 +        capsule.configure(height, camera.radius)
 +        capsule.statusOverlay = status.takeIf { live != null }
 +        capsule.redacted = redacted && live != null
-+        // The lock screen's own capsule (IslandActivity.SOURCE_LOCK_SCREEN) only displays.
-+        capsule.interactive = live != null && live.source != IslandActivity.SOURCE_LOCK_SCREEN
++        capsule.interactive = live != null
 +        val start = camera.x - capsule.cameraOffset()
 +        val origin = IntArray(2)
 +        getLocationOnScreen(origin)
@@ -4745,7 +4793,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandStore.java
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,184 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
 +
@@ -4758,8 +4806,9 @@
 +
 +/**
 + * Authoritative, main-thread-confined activity lifetime/revision store; no Android/renderer state.
-+ * Order: system tier (call, alarm, recording/cast) first, then a live alert, then the most recently
-+ * triggered activity. Routine updates never reorder; only a first post or a rising alert triggers.
++ * Order: system tier (call, alarm, recording/cast), then Taku AI work in progress, then a live
++ * alert, then the most recently triggered activity. Routine updates never reorder; only a first post
++ * or a rising alert triggers.
 + */
 +public final class IslandStore<T> {
 +    public static final int MAX_LIFETIME_S = 12 * 60 * 60;
@@ -4768,7 +4817,12 @@
 +    public static final int TIER_CALL = 0;
 +    public static final int TIER_ALARM = 1;
 +    public static final int TIER_RECORDING = 2;
-+    public static final int TIER_ACTIVITY = 3;
++    /**
++     * Taku AI working on the user's request ({@link IslandTakuAi}): below SystemUI's privacy and
++     * time-critical sources, above every ordinary activity and its alerts.
++     */
++    public static final int TIER_TAKU_AI = 3;
++    public static final int TIER_ACTIVITY = 4;
 +    public static final int MAX_ITEMS = 128;
 +    /** A rising alert re-presents an activity at most this often; faster false→true flips stay quiet. */
 +    public static final long ALERT_COOLDOWN_MS = 30_000L;
@@ -5195,6 +5249,74 @@
 +            emptyMap(), emptyMap(), null, null, null, mapOf("stop" to IslandNativeAction("Stop", stop)),
 +            source = IslandActivity.SOURCE_SYSTEM, tier = IslandStore.TIER_RECORDING),
 +            SystemClock.elapsedRealtime())
++    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandTakuAi.kt
+@@ -0,0 +1,65 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island
++
++import android.content.Context
++import android.os.Process
++import android.os.SystemClock
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.settings.UserTracker
++import javax.inject.Inject
++import org.json.JSONObject
++
++/**
++ * Taku AI working on something the user asked for, as one island activity ([KEY], source
++ * [IslandActivity.SOURCE_TAKU_AI], tier [IslandStore.TIER_TAKU_AI]). SystemUI's own producer: no
++ * notification, no app, no JSON from outside. The lock screen's AI shortcuts report their work here
++ * (system/lockscreen `TakuAiWorking`); the island's store, order, selection and presentation do the rest,
++ * as for any activity.
++ *
++ * One activity for all work in progress rather than one per run: the capsule says what Taku is doing
++ * as a whole ("Drafting a reply…" / "Taku is working…"), and several runs would otherwise fill the
++ * island with identical capsules. Its glyph is Taku's AI animation (the dot-matrix thinking loader)
++ * and its pill the producer's text. It has a capsule only ([IslandActivity.capsuleOnly]): no card, no
++ * app, no actions. It carries no notification content, so the lock screen shows it in full while
++ * locked ([IslandLockScreenPolicy]).
++ *
++ * Main thread, like every engine mutation.
++ */
++@SysUISingleton
++class IslandTakuAi @Inject constructor(
++    private val context: Context,
++    private val engine: IslandEngine,
++    private val users: UserTracker,
++) {
++    /** The text shown now, or null while nothing works. */
++    var label: String? = null
++        private set
++
++    /**
++     * [text] while Taku AI works (the capsule's pill), null once nothing works. A new stretch of work
++     * is a new activity: a swipe that hid the previous one does not hide it, and its lifetime starts
++     * again. A changed text updates the activity in place without re-ranking it.
++     */
++    fun update(text: String?) {
++        if (text == label) return
++        val starting = label == null
++        label = text
++        if (text == null || starting) engine.removeSystem(KEY)
++        if (text != null) engine.putSystem(activity(text), SystemClock.elapsedRealtime())
++    }
++
++    private fun activity(text: String) = IslandActivity(KEY, context.packageName, Process.myUid(), users.userId,
++        JSONObject().put("version", 2)
++            .put("compact", JSONObject()
++                .put("a", JSONObject().put("type", "animation").put("name", "ai-working"))
++                .put("b", JSONObject().put("type", "text").put("text", text)))
++            // The title is what the capsule announces; there is no card to draw.
++            .put("expanded", JSONObject().put("template", "basic").put("title", text)),
++        emptyMap(), emptyMap(), null, null, null,
++        source = IslandActivity.SOURCE_TAKU_AI, tier = IslandStore.TIER_TAKU_AI)
++
++    companion object {
++        /** The activity's key in `cmd statusbar island list` / `state`. */
++        const val KEY = "taku:ai:working"
 +    }
 +}
 --- /dev/null

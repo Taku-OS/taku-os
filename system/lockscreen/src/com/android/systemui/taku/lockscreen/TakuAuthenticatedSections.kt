@@ -245,7 +245,7 @@ constructor(
                     island.state.collect { state ->
                         pinned.show(state.card)
                         // Whatever the island shows is not also a notification card.
-                        notifications.represented = state.activity?.key
+                        notifications.represented = setOfNotNull(state.activity?.key, state.card?.key)
                         list.submit(notifications.cards.value)
                     }
                 }
@@ -309,7 +309,7 @@ constructor(
         binding?.dispose()
         binding = null
         islandCard = null
-        notifications.represented = null
+        notifications.represented = emptySet()
         expansion.collapse(animate = false)
         sharedNotificationContainer.visibility = View.VISIBLE
         constraintLayout.findViewById<View>(viewId)?.let(constraintLayout::removeView)

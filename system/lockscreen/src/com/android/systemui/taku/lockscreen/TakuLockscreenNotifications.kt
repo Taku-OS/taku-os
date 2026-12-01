@@ -56,14 +56,15 @@ constructor(
     private var all: List<TakuNotificationCard> = emptyList()
 
     /**
-     * The notification the Dynamic Island shows on the lock screen (its capsule or pinned card). It
-     * is left out of the cards, for the GUI and the Agent alike, so the same thing is not shown twice.
+     * The notifications the Dynamic Island shows on the lock screen (its capsule and its pinned card,
+     * which belong to different activities while Taku AI works beside a pinned card). They are left out
+     * of the cards, for the GUI and the Agent alike, so the same thing is not shown twice.
      */
-    var represented: String? = null
+    var represented: Set<String> = emptySet()
         set(value) {
             if (field == value) return
             field = value
-            _cards.value = all.filter { it.key != value }
+            _cards.value = all.filter { it.key !in value }
         }
 
     init {
@@ -83,7 +84,7 @@ constructor(
         }
         apps.retain(cards.mapTo(HashSet()) { it.packageName })
         all = cards
-        _cards.value = cards.filter { it.key != represented }
+        _cards.value = cards.filter { it.key !in represented }
     }
 
     /** Operation result: `{ok:true,...}` or `{ok:false,error:CODE}`, identical for GUI and Agent. */

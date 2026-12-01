@@ -69,7 +69,9 @@ class IslandPresenter @Inject constructor(
      * What the lock screen draws. The status bar's window is under the keyguard, so the lock screen
      * hosts its own views for the same island (system/lockscreen: [IslandStatusView] for the capsule,
      * [IslandLockScreenCard] for the card). [activity] is the selected activity the lock screen may
-     * show; [redacted] limits it to its glyph; [card] is set while its card is pinned.
+     * show; [redacted] limits it to its glyph; [card] is the pinned card: [activity]'s own, or, while
+     * [activity] has a capsule only (Taku AI work), the card of the first activity that has one
+     * ([IslandLockScreenPolicy.cardKey]). The capsule draws [activity] unless it is [card].
      */
     data class LockScreen(val activity: IslandActivity? = null, val redacted: Boolean = false, val card: IslandActivity? = null)
     private val lockScreenState = MutableStateFlow(LockScreen())
@@ -228,6 +230,7 @@ class IslandPresenter @Inject constructor(
 
     override fun expand(key: String): Boolean {
         val item = items.find { it.key == key } ?: return false
+        if (item.data.capsuleOnly) return false
         if (keyguard.isShowing) {
             // The lock screen pins the card in its own column; only content it may show in full.
             if (!item.data.compactVisible || engine.lockScreenExposure(item.data) != IslandLockScreenPolicy.FULL) return false
@@ -316,7 +319,11 @@ class IslandPresenter @Inject constructor(
         // The lock screen's choice is the island's selection: taps, `next` and Agents act on it.
         selected = current.key
         val full = exposures[current.key] == IslandLockScreenPolicy.FULL
-        lockScreenState.value = LockScreen(current.data, !full, current.data.takeIf { full && current.key !in folded })
+        val cardKey = IslandLockScreenPolicy.cardKey(candidates.map { it.key }, current.key,
+            candidates.filter { it.data.capsuleOnly }.map { it.key }.toSet(),
+            exposures.filterValues { it == IslandLockScreenPolicy.FULL }.keys)
+        lockScreenState.value = LockScreen(current.data, !full,
+            candidates.find { it.key == cardKey && it.key !in folded }?.data)
     }
 
     private fun closeCard(reason: String) {
@@ -462,7 +469,7 @@ class IslandPresenter @Inject constructor(
         .put("foregroundPackage", foreground.foregroundPackage ?: JSONObject.NULL)
         .put("suppressedByForeground", JSONArray(items.filter { it.data.compactVisible && foreground.suppresses(it.data) }.map { it.key }))
         .put("secondaryKey", visible?.let { items.find { it.key == selected }?.data?.let { if (statusShown) it.key.takeIf { visible.secondary } else secondary(it)?.key } } ?: JSONObject.NULL)
-        .put("tap", items.find { it.key == selected }?.data?.tap ?: JSONObject.NULL)
+        .put("tap", items.find { it.key == selected }?.data?.takeUnless { it.capsuleOnly }?.tap ?: JSONObject.NULL)
         .put("compact", visible?.state() ?: JSONObject.NULL)
         .put("expanded", card != null || lockScreenState.value.card != null).put("card", card?.state() ?: JSONObject.NULL)
         // Where the island is drawn now, and what the lock screen's own views show of it.

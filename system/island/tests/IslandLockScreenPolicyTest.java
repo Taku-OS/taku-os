@@ -70,6 +70,34 @@ public final class IslandLockScreenPolicyTest {
         check(!IslandLockScreenPolicy.actionWhileLocked(activity, false, null), "publisher action needs authentication");
         check(!IslandLockScreenPolicy.actionWhileLocked(activity, false, "delivery"), "unknown category needs authentication");
 
+        // Taku AI work carries no notification content: full while locked, whatever the privacy inputs.
+        int ai = IslandStore.TIER_TAKU_AI;
+        for (boolean authenticated : new boolean[] {false, true}) {
+            check(exposure(true, ai, false, authenticated, false, true, false) == full, "Taku AI work is full");
+            check(exposure(true, ai, false, authenticated, true, false, true, true) == full,
+                    "Taku AI work ignores notification privacy");
+        }
+        check(exposure(false, ai, false, false, false, true, false) == hidden, "setting off hides Taku AI work");
+        check(!IslandLockScreenPolicy.openWhileLocked(ai), "Taku AI work opens nothing while locked");
+        // It has no actions: the lock gate lets the request through to `action_unavailable`.
+        check(IslandLockScreenPolicy.actionWhileLocked(ai, false, null), "Taku AI work is not refused as locked");
+
+        // The pinned card: the shown activity's own; while Taku AI work is shown, the first other card.
+        java.util.List<String> order = java.util.List.of("ai", "music", "delivery");
+        java.util.Set<String> capsuleOnly = java.util.Set.of("ai");
+        java.util.Set<String> allFull = java.util.Set.of("ai", "music", "delivery");
+        check("music".equals(IslandLockScreenPolicy.cardKey(order, "music", capsuleOnly, allFull)), "shown activity's card");
+        check("delivery".equals(IslandLockScreenPolicy.cardKey(order, "delivery", capsuleOnly, allFull)), "selected activity's card");
+        check(IslandLockScreenPolicy.cardKey(order, "music", capsuleOnly, java.util.Set.of("ai")) == null,
+                "glyph-only activity has no card");
+        check("music".equals(IslandLockScreenPolicy.cardKey(order, "ai", capsuleOnly, allFull)),
+                "Taku AI work keeps the first card pinned");
+        check("delivery".equals(IslandLockScreenPolicy.cardKey(order, "ai", capsuleOnly, java.util.Set.of("ai", "delivery"))),
+                "Taku AI work skips activities that may not show a card");
+        check(IslandLockScreenPolicy.cardKey(java.util.List.of("ai"), "ai", capsuleOnly, allFull) == null,
+                "Taku AI work alone pins no card");
+        check(IslandLockScreenPolicy.cardKey(order, null, capsuleOnly, allFull) == null, "nothing shown, no card");
+
         System.out.println("PASS: " + checks + " island lock screen policy checks");
     }
 }

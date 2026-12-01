@@ -1067,18 +1067,24 @@ cmd statusbar lockscreen collapse              # drag down: tall clock, newest i
 # island:{key, redacted:"none"|"glyph"|null, card, capsule, cardView} = the Dynamic Island activity
 #  the lock screen shows (also while locked), the key of its pinned card, and the capsule and card
 #  as drawn (null when not drawn). Operate it with `cmd statusbar island ...` (taku-island skill).
-#  Its notification is not listed by `lockscreen notifications`.
-# aiWorking:{keys, capsule:"Drafting replies…"|"Taku is working…"|null, edgeGlow, edgeGlowLevel} = what
-#  the lock screen shows while an AI shortcut runs (`lockscreen ai`). keys = cards whose run is working.
-#  capsule = the text of the island capsule at the camera while the lock screen draws it: the thinking
-#  loader in the disc and this text in the pill ("Drafting replies…" when every working run is a reply,
-#  else "Taku is working…"; Chinese UI: 正在起草回复… / Taku 正在处理…). It replaces the island activity
-#  in the capsule (island.key stays the island's selection; island.capsule.disc reads "working", or "lock"
-#  while the padlock holds the disc). Lock screen only: the status-bar island never shows it. It takes no
-#  touches. edgeGlow = the multicolour glow around the screen edges (Taku Home's agent working glow) is
-#  shown; edgeGlowLevel = its fade, 0…1 (it fades out after the run is ready, failed or cancelled; still,
-#  not flowing, when the animator duration scale is 0). Both need the lock screen without the shade and
-#  not dozing. Read-only: they follow the runs; `lockscreen ai run|cancel` start and stop them.
+#  Its notifications (capsule and pinned card) are not listed by `lockscreen notifications`.
+# aiWorking:{keys, island:"taku:ai:working"|null, capsule:"Drafting a reply…"|"Taku is working…"|null,
+#  edgeGlow, edgeGlowLevel} = what the lock screen shows while an AI shortcut runs (`lockscreen ai`).
+#  keys = cards whose run is working. island = the Dynamic Island activity for that work while it is
+#  published: an ordinary island activity (source "taku-ai", tier 3: above every app activity, below
+#  calls, alarms and recording), in `cmd statusbar island list` / `get taku:ai:working` (taku-island
+#  skill). It is the island's selection while it lasts, so island.key is "taku:ai:working" too, unless
+#  the user or an Agent moved on with `next` or hid it with `dismiss`.
+#  capsule = its text while the lock screen's capsule draws it: the thinking loader in the disc (the
+#  padlock while locked: island.capsule.disc "lock", else "working") and this text in the pill
+#  ("Drafting a reply…" when every working run is a reply, else "Taku is working…"; Chinese UI:
+#  正在起草回复… / Taku 正在处理…). It has no card: a card already pinned stays (island.card is then
+#  another key), and a tap on the capsule does nothing (`island tap|expand` answer no_card). It exists
+#  only while the keyguard shows; the status-bar island never shows it. edgeGlow = the multicolour glow
+#  around the screen edges (Taku Home's agent working glow) is shown; edgeGlowLevel = its fade, 0…1 (it
+#  fades out after the run is ready, failed or cancelled; still, not flowing, when the animator duration
+#  scale is 0); it needs the lock screen without the shade and not dozing. Read-only: they follow the
+#  runs; `lockscreen ai run|cancel` start and stop them.
 # bouncer:{visible, styled, input:"pin"|"pattern"|"password"|null, glassControls, wallpaper, pin} = the
 #  unlock screen (PIN/pattern/password) in the Taku style. Which input shows follows the device's
 #  screen lock (`locksettings`). Read-only; an Agent cannot enter the credential.

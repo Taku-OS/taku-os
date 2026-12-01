@@ -73,12 +73,45 @@ pinned above the notification cards. The lock screen draws them with this packag
   track title in the pill and the notification's transport buttons on the card.
 - `state.presentation.surface` is `lock-screen` or `status-bar`; `state.presentation.lockScreen`
   reports `{key, redacted, card}`.
-- The lock screen may draw its own presentation in `IslandStatusView` as an `IslandActivity` of source
-  `lock-screen` (its AI-working capsule, docs/lock-screen.md 4.5.2): display only (no gestures or
-  accessibility actions), never in the store, never in the status bar. `cmd statusbar island` does not
-  see it; `cmd statusbar lockscreen state` → `aiWorking` reports it.
+- The lock screen draws only island activities; it has no presentation of its own. Its AI work is the
+  island's `taku-ai` activity (below).
 
 Not built into SystemUI or run on an emulator or device.
+
+## Taku AI work
+
+`IslandTakuAi` is SystemUI's own producer for "Taku AI is working on what you asked": one activity,
+key `taku:ai:working`, source `taku-ai`, tier `IslandStore.TIER_TAKU_AI` (3). The lock screen's AI
+shortcuts report to it (system/lockscreen `TakuAiWorking`, docs/lock-screen.md 4.5.2): it is published
+while at least one run is working and the keyguard shows, and removed when none is.
+
+- One aggregate activity rather than one per run: the capsule says what Taku is doing as a whole
+  ("Drafting a reply…" while every working run drafts a reply, else "Taku is working…"; Chinese
+  正在起草回复… / Taku 正在处理…), and several runs do not fill the island with identical capsules. A
+  changed text updates it in place; a new stretch of work is a new activity (new lifetime, a previous
+  swipe-hide does not carry over).
+- It enters the store through `IslandEngine.putSystem` like recording and casting: no notification,
+  no JSON from outside, `uid` SystemUI's. Group A is Taku's AI animation (`ai-working`, the dot-matrix
+  thinking loader), group B the text.
+- Order: system tier (call, alarm, recording/cast) > Taku AI work > live alert > most recently
+  triggered. Being new and at the head, it takes the island's selection when it starts, through the
+  presenter's usual rule; `next` still moves away from it.
+- Lock screen: `IslandLockScreenPolicy.exposure` gives it `FULL` while locked (it carries no
+  notification content), like the system tier; the "Show activities on the lock screen" switch and
+  the island switch still remove it. While locked the padlock keeps the disc and the text is in the
+  pill, as for any activity.
+- Capsule only (`IslandActivity.capsuleOnly`): no card, app or actions. Its capsule's tap and long
+  press do nothing and are not offered to accessibility; swipe left (`next`) and right (`dismiss`,
+  hidden until the work ends) work as for any activity. `tap` and `expand` answer `no_card`; `open`
+  and `action` answer `action_unavailable`. TalkBack reads the text, then the swipe hints.
+- A card already pinned on the lock screen stays while Taku works: when the selected activity has a
+  capsule only, the pinned card is the first activity in order that has one
+  (`IslandLockScreenPolicy.cardKey`), and the capsule shows the AI work beside it.
+- Status bar: nothing keeps it out, but runs belong to the lock screen. `TakuAiWorking` withdraws it in
+  the keyguard's own callback, in the same main-thread pass in which the status-bar island takes over,
+  so it is never drawn there.
+- Agents: `cmd statusbar island list` / `get taku:ai:working` / `state` show it with `source`
+  `taku-ai`, `tier` 3, `timeoutKind` `cap` and no `availableActions`.
 
 ## AI producer and remote body
 
@@ -104,7 +137,8 @@ Recording and casting use `ScreenRecordUxController` / `CastController` callback
 They neither wait for nor require the AI process. Native controller actions appear in `availableActions`
 and use the same `action` command as card buttons.
 
-Calls and alarms outrank ordinary alerts. A rising alert is bounded to five seconds; repeated
+Calls and alarms outrank ordinary alerts; Taku AI work in progress sits between recording/cast and
+every ordinary activity, alerts included. A rising alert is bounded to five seconds; repeated
 updates cannot extend it forever. Remaining categories follow recording/cast, navigation, timer,
 assistant, media, progress, other, then relevance/time. Explicit selection survives routine ticks.
 Every actually displayed island (the primary capsule and waiting disc) suppresses its identical
@@ -201,7 +235,8 @@ Settings cannot enforce read-only per key: the protocol marker is repaired by th
 provider/cmd reject protocol writes synchronously. Use provider/cmd for synchronous validation.
 
 Errors include `not_found`, `island_disabled`, `presentation_unavailable`, `invalid_enabled`,
-`invalid_allowed_packages`, `read_only_protocol`, `action_unavailable`, `reply_unavailable`,
+`invalid_allowed_packages`, `read_only_protocol`, `action_unavailable`, `no_card` (`tap`/`expand` on
+Taku AI work), `reply_unavailable`,
 `reply_too_long`, `systemui_starting` and `systemui_timeout`. Retry a read after a timeout before
 retrying a mutation. Expansion reports `presentation_unavailable` when the real bar is absent, landscape/lock/shade/heads-up
 blocks it, or window attachment fails. Device acceptance remains pending.

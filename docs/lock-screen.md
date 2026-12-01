@@ -324,14 +324,29 @@ For app developers: [lock-screen-notifications-developer-guide.md](lock-screen-n
   modes, the question stays), and `ai` lists `state:"consent"`, `needs`, `permissionMode`.
 - Runs live in SystemUI's memory; the screen turning off, the lock screen going away or the card
   leaving drops them. Texts the framework lacks are kept in English and Chinese (`TakuAiStrings`).
-- While any run is working (979:783) the whole lock screen shows it too (`TakuAiWorking`):
-  - The island capsule at the camera shows the dot-matrix thinking loader in the disc and "Drafting
-    replies…" in the pill ("Taku is working…" unless every working run is a reply; Chinese in code like
-    `TakuAiStrings`). It takes the capsule over the island's selected activity, also while that
-    activity's card is pinned, and like any activity leaves the disc to the padlock while there is one
-    (the open padlock for 1.5 s after authenticating). It is drawn by `TakuLockStatusSection` as an
-    `IslandActivity` of source `lock-screen`: display only (no gestures, no accessibility actions), never
-    in the island's store, never in the status bar.
+- While any run is working (979:783) the whole lock screen shows it too:
+  - The Dynamic Island shows it as an ordinary island activity: `TakuAiWorking` reports the work to
+    the island's own producer (`IslandTakuAi`, system/island README "Taku AI work"). There is one
+    activity for all working runs, key `taku:ai:working`, source `taku-ai`. It enters the island's store
+    and goes through its order, selection and presentation like any other activity; there is no
+    lock-screen-only capsule.
+  - Its glyph is the dot-matrix thinking loader and its text "Drafting a reply…" while every working run
+    is a reply, else "Taku is working…" (正在起草回复… / Taku 正在处理…; `TakuAiStrings.working`, in code
+    because the patch adds no resources).
+  - Priority: its tier (3) is below calls, alarms and recording/casting and above every ordinary
+    activity and alert, so it is selected while Taku works. The user can still swipe to the next
+    activity.
+  - On the lock screen it is drawn by `TakuLockStatusSection` like any selected activity. While locked
+    (and for the 1.5 s open padlock) the padlock holds the disc and the text is in the pill; otherwise
+    the loader holds the disc. It carries no notification content, so `IslandLockScreenPolicy` shows it
+    in full while locked. The island's switches ("Activity island", "Show activities on the lock
+    screen") still remove it.
+  - It has a capsule only: no card, app or actions. A tap or long press on it does nothing; swipe left
+    shows the next activity, swipe right hides it until the work ends. TalkBack reads its text and the
+    swipe hints. A card already pinned in the list stays while Taku works, and the capsule shows the AI
+    work beside it, so the column does not jump.
+  - Runs belong to the lock screen. The activity is published only while the keyguard shows and is
+    withdrawn in the keyguard's own callback, so the status-bar island never shows it after an unlock.
   - Taku Home's agent working glow runs around the screen edges (`TakuEdgeGlowSection`). Its shader,
     `LiveEdgeGlowSpec` constants, fade clock and view are ported from Taku Home
     (`ui/effects/ScreenEdgeGlow.kt`, `WorkingGlowClock.kt`, `WorkingGlowView.kt` →
@@ -340,9 +355,11 @@ For app developers: [lock-screen-notifications-developer-guide.md](lock-screen-n
     views, under the Taku button, its menu and the island strip; it takes no touches, is hidden from
     accessibility and is GONE once faded out. It fades in over 200 ms and out over 400 ms; with the
     animator duration scale at 0 the light is still, as in Taku Home.
-  - Both need the lock screen without the shade and not dozing, and leave when the run is ready,
-    failed or cancelled. `cmd statusbar lockscreen state` → `aiWorking:{keys, capsule, edgeGlow,
-    edgeGlowLevel}`.
+  - The glow needs the lock screen without the shade and not dozing (the capsule follows the island's
+    own lock-screen rules); both leave when the run is ready, failed or cancelled.
+    `cmd statusbar lockscreen state` → `aiWorking:{keys, island, capsule, edgeGlow, edgeGlowLevel}`:
+    `island` is `taku:ai:working` while the activity is published, `capsule` its text while the lock
+    screen's capsule draws it. `cmd statusbar island list` / `get taku:ai:working` show the activity.
 
 #### 4.5.1 Collapsed and expanded (iPhone behaviour)
 
@@ -499,7 +516,7 @@ authenticated, the island card also while locked.
 | Unlock screen (bouncer) style | `cmd statusbar lockscreen state` → `bouncer {visible, styled, input:"pin"\|"pattern"\|"password"\|null, glassControls, wallpaper}`; the input follows `locksettings` (`locksettings set-pin`, `set-pattern`, `set-password`) |
 | Island activities on the lock screen | `cmd statusbar lockscreen state` → `island {key, redacted, card, capsule, cardView}`; `cmd statusbar island state` → `presentation.surface`, `presentation.lockScreen`; setting `cmd statusbar island setLockScreen 0\|1` (`settings get global taku_island_lock_screen`) |
 | Lock status in the island | `cmd statusbar lockscreen state` → `lockStatus {status, visible}`; after unlock `cmd statusbar island state` → `presentation.lockStatus`, `lockStatusInCapsule` |
-| AI working capsule and edge glow | `cmd statusbar lockscreen state` → `aiWorking {keys, capsule, edgeGlow, edgeGlowLevel}`; read-only, follows `cmd statusbar lockscreen ai` runs; no setting |
+| AI work in the island and edge glow | `cmd statusbar lockscreen state` → `aiWorking {keys, island, capsule, edgeGlow, edgeGlowLevel}`; the island activity in `cmd statusbar island list` / `get taku:ai:working` (source `taku-ai`); read-only, follows `cmd statusbar lockscreen ai` runs; no setting of its own |
 | Unlock slide | `cmd statusbar lockscreen state` → `unlockSlide {enabled, progress}`; the swipe itself is `input motionevent DOWN\|MOVE\|UP` from the bottom edge; no setting |
 | Lock wallpaper and instant wake | `cmd statusbar lockscreen state` → `wallpaper {source:"lock"\|"shared"\|"default"\|"live"\|null, opacity}`; `getprop ro.config.lock_wallpaper`; `dumpsys wallpaper`. Setting a wallpaper: no stock shell command (the wallpaper picker, or an app with `SET_WALLPAPER` and `WallpaperManager.FLAG_LOCK`). Instant wake is fixed, no setting |
 | Cards, open, dismiss, buttons, Taku | `cmd statusbar lockscreen notifications`, `open KEY`, `dismiss KEY`, `action KEY INDEX`, `taku` |

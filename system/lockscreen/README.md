@@ -95,11 +95,17 @@ offers apps the user has not decided on yet. Icons: `design/ai/generate.py` → 
 Agents: `ai`, `ai run`, `ai tone`, `ai send`, `ai cancel`, `ai consent KEY allow|deny`. Spec 4.5.2.
 Not built into SystemUI or run on an emulator.
 
-While a run works (`TakuAiWorking`), `TakuLockStatusSection` shows the AI capsule (thinking loader,
-"Drafting replies…") instead of the island activity, and `TakuEdgeGlowSection` shows Taku Home's agent
-working glow around the screen edges. The glow is ported from Taku Home (`TakuEdgeGlowShader`,
-`TakuEdgeGlowClock`, `TakuEdgeGlowView`); `tests/lockscreen-edge-glow.test.py` keeps the copies
-identical. Agents: `state` → `aiWorking`.
+While a run works, `TakuAiWorking` reports it to the Dynamic Island (`IslandTakuAi`): one island
+activity, key `taku:ai:working`, source `taku-ai`, with the thinking loader and "Drafting a reply…" /
+"Taku is working…" (`TakuAiStrings.working`). The island ranks it above every ordinary activity and
+`TakuLockStatusSection` draws it like any selected activity (padlock in the disc while locked, text in
+the pill); a card already pinned stays (`IslandLockScreenPolicy.cardKey`). It is published only while
+the keyguard shows and withdrawn in the keyguard's callback, so the status-bar island never shows it.
+There is no lock-screen-only capsule any more. `TakuEdgeGlowSection` shows Taku Home's agent working
+glow around the screen edges from the same runs. The glow is ported from Taku Home
+(`TakuEdgeGlowShader`, `TakuEdgeGlowClock`, `TakuEdgeGlowView`); `tests/lockscreen-edge-glow.test.py`
+keeps the copies identical. Agents: `state` → `aiWorking` (`island` names the island activity), and
+`cmd statusbar island list` / `get taku:ai:working`.
 
 ## Long press to expand
 
@@ -135,12 +141,13 @@ Spec: [docs/dynamic-island-lock-screen-spec.md](../../docs/dynamic-island-lock-s
   lock screen only draws it.
 - `TakuLockStatusSection` draws the capsule: the padlock in the disc and the activity in the pill,
   stopping 12 dp before the status icons. While the activity's card is pinned, the capsule keeps only
-  the padlock.
+  the padlock; while Taku AI work (a capsule-only activity) is selected beside a pinned card, the
+  capsule shows the AI work.
 - `TakuNotificationSection` pins the island's card (`IslandLockScreenCard`) as the first item of
   `TakuNotificationListView`, so it also shows while locked and follows the list's collapse and
   expand.
-- `TakuLockscreenNotifications.represented` leaves the notification the island shows out of the cards
-  and out of `cmd statusbar lockscreen notifications`.
+- `TakuLockscreenNotifications.represented` leaves the notifications the island shows (capsule and
+  pinned card) out of the cards and out of `cmd statusbar lockscreen notifications`.
 - `TakuLockscreenIsland` carries touches to the island as ordinary island operations after the
   falsing check. When the island answers `locked`, it asks for the credential
   (`ActivityStarter.dismissKeyguardThenExecute`) and runs the operation again.

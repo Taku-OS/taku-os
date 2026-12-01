@@ -69,7 +69,8 @@ publisher's JSON, and a publisher cannot opt in to more.
 | Activity | Locked | Authenticated |
 | --- | --- | --- |
 | Call, alarm, screen recording, casting (`tier` 0–2) | Full | Full |
-| Any other activity (`tier` 3: Taku-format, Live Updates, timer, Now Playing) | Full | Full |
+| Taku AI work (`tier` 3, source `taku-ai`): SystemUI's own text, no notification content | Full | Full |
+| Any other activity (`tier` 4: Taku-format, Live Updates, timer, Now Playing) | Full | Full |
 | Taku Agent's assistant activity | Not shown. Taku AI is available only after authentication. | Full |
 | Notification with `VISIBILITY_SECRET` | Not shown | Not shown |
 | The user hides this user's notifications on the lock screen (`lock_screen_show_notifications` off) | Not shown | Not shown |
@@ -83,7 +84,8 @@ publisher's JSON, and a publisher cannot opt in to more.
 - A change to those settings, to public mode or to a notification's sensitivity takes effect at once
   (`NotificationStateChangedListener` and the pipeline's after-render list). They are the equivalent of iOS's "allow access when locked".
 - System-tier activities ignore those settings. Stock Android already shows calls, alarms and the
-  recording indicator over the lock screen.
+  recording indicator over the lock screen. Taku AI work ignores them too: it is SystemUI's text about
+  the request the user just made on this lock screen, not a notification.
 - The setting in [section 7](#7-settings) removes every activity from the lock screen.
 
 ### Now Playing
@@ -97,6 +99,22 @@ while it is ongoing.
 - It ends when playback stops and the notification is no longer ongoing.
 - It is an island activity everywhere, so it also shows in the status bar while unlocked. A dedicated
   media card (artwork, scrubber) is not part of this spec.
+
+### Taku AI work
+
+While an AI shortcut on the lock screen runs ([lock-screen.md 4.5.2](lock-screen.md)), SystemUI
+publishes one island activity for all working runs (`IslandTakuAi`: key `taku:ai:working`, source
+`taku-ai`, `tier` 3).
+
+- Capsule: the dot-matrix thinking loader in the disc (the padlock while locked), "Drafting a reply…"
+  or "Taku is working…" in the pill.
+- Order: below calls, alarms and recording/casting, above every other activity and its alerts. It is
+  new and at the head when the work starts, so it becomes the selection.
+- No card, app or actions. A card already pinned stays while it shows: the pinned card is then the
+  first activity in island order that has one and may show in full (`IslandLockScreenPolicy.cardKey`),
+  and the capsule shows the AI work beside it.
+- It is published only while the keyguard shows (the runs end with the lock screen) and withdrawn in
+  the keyguard's callback, so it does not reach the status-bar island after an unlock.
 
 ## 5. Compact capsule
 
@@ -144,6 +162,8 @@ the metaball necks, anchored to the real camera cutout.
 - An operation the island refuses with `locked` (opening an app while locked, pinning a glyph-only
   activity) makes the GUI ask for the credential and run it again after authentication.
 - A capsule that only shows the padlock takes no touches.
+- Taku AI work has a capsule only: tap and long press do nothing (no credential is asked), the swipes
+  work. Agents get `no_card` for `tap` and `expand`.
 
 ## 6. Expanded card
 
@@ -171,7 +191,8 @@ the metaball necks, anchored to the real camera cutout.
 | Tap or long press on the capsule | Pins the card |
 | Authentication | An activity that was hidden or glyph-only for lack of authentication gets its card |
 
-- One card at a time: the selected activity's. Moving to the next activity moves the card.
+- One card at a time: the selected activity's (while Taku AI work is selected, the first activity
+  that has a card). Moving to the next activity moves the card.
 - The user folds it with the card's handle, its Close button or by swiping it up. It then stays
   folded for that activity until the keyguard goes away. A new rising alert pins it again.
 - The activity's own notification is left out of the notification cards, and out of
@@ -228,13 +249,13 @@ The same operations serve both surfaces; none is lock-screen only.
 | `cmd statusbar island state` → `presentation` | `surface`: `lock-screen` while the keyguard shows, else `status-bar`. `lockScreen {key, redacted, card}`: the activity the lock screen shows, `redacted` `none` or `glyph`, and the key of the pinned card. `expanded` is also true while a lock-screen card is pinned. |
 | `cmd statusbar island settings` | `lockScreen` (boolean) |
 | `cmd statusbar island setLockScreen 0\|1` | Trusted callers only, like `setEnabled`. Writes the same value as the GUI switch. Error `invalid_lock_screen`. |
-| `expand KEY`, `tap KEY` | Pin the card. `locked` when the activity is hidden or glyph-only for lack of authentication. |
+| `expand KEY`, `tap KEY` | Pin the card. `locked` when the activity is hidden or glyph-only for lack of authentication; `no_card` for Taku AI work. |
 | `collapse` | Folds the pinned card |
 | `select KEY`, `next`, `dismiss KEY` | As in the status bar; `next` moves among the activities the lock screen may show |
 | `action KEY JSON`, `open KEY` | The table in 6.3 |
-| `get KEY`, `list` | Each activity has `category` (`call`, `alarm`, `timer`, `media` or null) |
+| `get KEY`, `list` | Each activity has `category` (`call`, `alarm`, `timer`, `media` or null). Taku AI work is `taku:ai:working` with `source` `taku-ai`, `tier` 3. |
 | `cmd statusbar lockscreen state` | `island {key, redacted, card, capsule, cardView}` beside `lockStatus`: the same three fields, plus the capsule and card as drawn (null when not drawn) |
-| `cmd statusbar lockscreen notifications` | Does not list the notification the island shows |
+| `cmd statusbar lockscreen notifications` | Does not list the notifications the island shows (capsule and pinned card) |
 
 Errors:
 
@@ -265,6 +286,8 @@ Third-party callers keep their existing scope: only activities their own UID pub
   the card as the list's header, and `TakuLockscreenIsland` carries their touches to the island,
   asking for the credential on `locked`.
 - **Now Playing**: `IslandSystemNotifications.media` and the extractor's baseline adapter.
+- **Taku AI work**: `IslandTakuAi` (the producer, `TIER_TAKU_AI`), fed by system/lockscreen
+  `TakuAiWorking`; `IslandLockScreenPolicy.cardKey` keeps a pinned card beside it.
 - No new upstream hook. Both patches were regenerated.
 
 ### 9.2 Phases
@@ -278,7 +301,8 @@ Third-party callers keep their existing scope: only activities their own UID pub
 
 ### 9.3 Verified
 
-- Host: `IslandLockScreenPolicyTest` (33 checks) and the existing island host tests.
+- Host: `IslandLockScreenPolicyTest` (47 checks, including Taku AI work's exposure and the pinned
+  card beside it) and the existing island host tests (`IslandStoreTest` covers its rank).
 - Type checks: the lock-screen sources compile against doubles of the island and SystemUI APIs. The
   island sources compile with the same hidden-API errors as before this change and no new ones,
   because the framework jar the island type check needs is not available here.
@@ -307,9 +331,14 @@ Nothing here was built into SystemUI or run on an emulator or device. To check t
 14. TalkBack reads the capsule as "Locked. <activity title>" and reaches the card's buttons.
 15. Scrolling the card column, the shade pull-down and the unlock swipe still work with a card
     pinned, and swiping up on the card folds it.
+16. Run an AI shortcut while locked: the capsule shows the padlock and "Drafting a reply…", a
+    pinned card stays, a tap on the capsule does nothing, `cmd statusbar island list` shows
+    `taku:ai:working` (source `taku-ai`) until the run is ready; after unlocking nothing of it
+    shows in the status bar.
 
 `system/lockscreen/device-tests/acceptance.py` covers the setting and the new state fields
-(`island_suite`). The capsule render tests cover the padlock-plus-pill arrangement.
+(`island_suite`, also that `aiWorking.island` and `island list` agree). The capsule render tests
+cover the padlock-plus-pill arrangement and the capsule-only Taku AI work.
 
 ## 10. Owner decisions
 

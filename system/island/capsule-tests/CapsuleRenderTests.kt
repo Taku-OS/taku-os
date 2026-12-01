@@ -160,7 +160,22 @@ class CapsuleRenderTests : Instrumentation() {
         assertThat(glyphOnly < withText, "the glyph-only pill is narrower than the text pill")
         assertThat(!view.contentDescription.contains("Signing"), "a redacted activity is not read out")
         view.redacted = false
+        // Taku AI work (capsule only): the padlock keeps the disc, the text the pill; no tap, still swipes.
+        val ai = activity("Drafting a reply…").copy(key = "taku:ai:working", source = IslandActivity.SOURCE_TAKU_AI,
+            tier = IslandStore.TIER_TAKU_AI)
+        assertThat(ai.capsuleOnly, "Taku AI work has a capsule only")
+        view.layout(0, 0, view.layoutWidth(ai, px(220f), false), height)
+        view.bind(ai, null)
+        assertThat(view.state().getString("disc") == "lock" && view.state().getString("text") == "Drafting a reply…",
+            "Taku AI work shares the capsule with the padlock")
+        assertThat(!view.isClickable && !view.isLongClickable, "Taku AI work offers no tap")
+        assertThat(view.contentDescription.startsWith("locked. Signing in to ChatGPT") &&
+            view.contentDescription.contains("Swipe left"), "Taku AI work is announced with its swipes")
         view.statusOverlay = null
+        view.bind(ai, null)
+        assertThat(view.state().getString("disc") == "working", "without the padlock the disc is the thinking loader")
+        view.bind(live, null)
+        assertThat(view.isClickable, "an ordinary activity is tappable again")
         // On the lock screen the capsule only displays: touches belong to the lock screen below.
         view.interactive = false
         val down = android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, px(16f).toFloat(), height / 2f, 0)

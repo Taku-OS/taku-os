@@ -430,6 +430,15 @@ def island_suite(device, checks):
                      set(state.get('island', {})) >= {'key', 'redacted', 'card', 'capsule', 'cardView'}, state)
         surface = json.loads(device.shell('cmd statusbar island state'))['presentation'].get('surface')
         checks.check('island reports its surface', surface in ('status-bar', 'lock-screen'), surface)
+        # Taku AI work is an island activity: the lock screen's aiWorking.island and the island's list agree.
+        working = state.get('aiWorking') or {}
+        checks.check('lock-screen state reports AI work',
+                     set(working) >= {'keys', 'island', 'capsule', 'edgeGlow', 'edgeGlowLevel'}, working)
+        listed = [item for item in json.loads(device.shell('cmd statusbar island list'))['activities']
+                  if item.get('key') == 'taku:ai:working']
+        checks.check('AI work is listed by the island exactly while it is reported',
+                     bool(listed) == (working.get('island') == 'taku:ai:working')
+                     and all(item.get('source') == 'taku-ai' for item in listed), {'aiWorking': working, 'listed': listed})
     finally:
         device.shell(f"cmd statusbar island setLockScreen {'1' if before else '0'}", check=False)
 

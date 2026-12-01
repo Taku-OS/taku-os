@@ -15,9 +15,9 @@ import com.android.systemui.keyguard.ui.viewmodel.DeviceEntryIconViewModel
 import com.android.systemui.lifecycle.repeatWhenAttached
 import com.android.systemui.res.R
 import com.android.systemui.statusbar.notification.stack.ui.viewmodel.SharedNotificationContainerViewModel
-import com.android.systemui.taku.island.IslandActivity
 import com.android.systemui.taku.island.IslandLockStatus
 import com.android.systemui.taku.island.IslandStatusView
+import com.android.systemui.taku.island.IslandTakuAi
 import javax.inject.Inject
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.flow.combine
@@ -36,11 +36,11 @@ import org.json.JSONObject
  * padlock, so nothing is shown twice. After an unlock that leaves the lock screen, the status-bar
  * island takes over.
  *
- * While an AI shortcut works ([TakuLockscreenAi.runs], Figma 979:783) the capsule shows that instead
- * of the island's activity, also while that activity's card is pinned: the thinking loader in the disc
- * and "Drafting replies…" in the pill ([TakuAiWorking]). Like any activity it leaves the disc to the
- * padlock while there is one (the pill keeps the text). It is the lock screen's own: display only,
- * never an island activity, never in the status bar.
+ * While an AI shortcut works (Figma 979:783) the island's selected activity is Taku AI's own
+ * (`taku:ai:working`, [TakuAiWorking]): it outranks ordinary activities in the island's order and is
+ * drawn here like any other, the thinking loader in the disc (the padlock while there is one) and its
+ * text in the pill. It has no card, so a card already pinned below stays ([IslandPresenter.LockScreen]);
+ * the capsule then shows the activity beside it, as the two are not the same thing.
  *
  * It replaces the stock padlock above the shortcuts: the device entry icon's lock and unlock glyphs
  * are drawn fully transparent here (image alpha, not view alpha, so TalkBack still sees the view).
@@ -58,7 +58,6 @@ constructor(
     private val containerViewModel: SharedNotificationContainerViewModel,
     private val deviceEntryIconViewModel: DeviceEntryIconViewModel,
     private val lockscreenIsland: TakuLockscreenIsland,
-    private val ai: TakuLockscreenAi,
 ) : KeyguardSection() {
     private val viewId = View.generateViewId()
     private var binding: DisposableHandle? = null
@@ -74,8 +73,6 @@ constructor(
         override fun hide(key: String) = lockscreenIsland.run("dismiss", key, null, TakuLockscreenIsland.Touch.SWIPE)
     }
     private var root: ConstraintLayout? = null
-    /** The AI-working capsule now, one instance per text so the capsule rebinds only when it changes. */
-    private var aiCapsule: IslandActivity? = null
     /** The stock icon currently shows its lock or unlock picture, which the island replaces. */
     private var stockPadlock = false
     // Re-applied after every layout: the stock section may rebuild its icon view at any time.
@@ -107,12 +104,11 @@ constructor(
         binding = view.repeatWhenAttached {
             repeatOnLifecycle(Lifecycle.State.CREATED) {
                 launch {
-                    combine(lockStatus.state, lockscreenIsland.state, ai.runs) { _, shown, runs -> shown to runs }
-                        .collect { (shown, runs) ->
-                            val working = aiCapsule(view, runs)
-                            // An AI run takes the pill over the island's activity; its text is not private.
-                            if (working != null) view.show(lockStatus.activity(), working, false)
-                            else view.show(lockStatus.activity(), shown.activity.takeIf { shown.card == null }, shown.redacted)
+                    combine(lockStatus.state, lockscreenIsland.state) { _, shown -> shown }
+                        .collect { shown ->
+                            // A pinned card shows its activity; the capsule only shows another one
+                            // (Taku AI work beside the card that was already pinned).
+                            view.show(lockStatus.activity(), shown.activity?.takeIf { it.key != shown.card?.key }, shown.redacted)
                             fitStatusBar()
                         }
                 }
@@ -132,16 +128,6 @@ constructor(
                 }
             }
         }
-    }
-
-    private fun aiCapsule(view: View, runs: Map<String, TakuAiRun>): IslandActivity? {
-        val label = TakuAiWorking.label(view.context, TakuAiWorking.working(runs))
-        aiCapsule = when {
-            label == null -> null
-            aiCapsule?.title == label -> aiCapsule
-            else -> TakuAiWorking.capsule(view.context, label)
-        }
-        return aiCapsule
     }
 
     /**
@@ -196,7 +182,6 @@ constructor(
         constraintLayout.viewTreeObserver.removeOnGlobalLayoutListener(enforce)
         stockPadlock = false
         hideStockPadlock()
-        aiCapsule = null
         root = null
         constraintLayout.findViewById<View>(viewId)?.let(constraintLayout::removeView)
     }
@@ -209,9 +194,9 @@ constructor(
     /** The capsule as drawn (text, disc, geometry), or null while the lock screen draws none. */
     fun capsuleJson(): JSONObject? = island?.state()?.takeIf { it.optBoolean("visible") }?.optJSONObject("capsule")
 
-    /** The AI-working capsule's full text while the lock screen draws it, else null. */
-    fun aiCapsuleText(): String? = island?.state()?.takeIf { it.optBoolean("visible") && it.optString("key") == TakuAiWorking.KEY }
-        ?.let { aiCapsule?.title }
+    /** Taku AI's island activity's full text while the lock screen's capsule draws it, else null. */
+    fun aiCapsuleText(): String? = island?.state()?.takeIf { it.optBoolean("visible") && it.optString("key") == IslandTakuAi.KEY }
+        ?.let { lockscreenIsland.state.value.activity?.takeIf { it.key == IslandTakuAi.KEY }?.title }
 
     private companion object {
         const val CARRIER_GAP_DP = 8f

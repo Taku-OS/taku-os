@@ -14,9 +14,9 @@ import org.json.JSONObject
  * does in the status bar. It shows a status (the padlock), an activity, or both: then the status
  * takes the disc and the activity the pill. Portrait only, like the keyguard.
  *
- * A capsule that only shows a status takes no touches, nor does one showing the lock screen's own
- * presentation ([IslandActivity.SOURCE_LOCK_SCREEN]). With an activity it takes the capsule's
- * gestures and reports them through [gestures]; vertical drags stay with the lock screen.
+ * A capsule that only shows a status takes no touches. With an activity it takes the capsule's
+ * gestures and reports them through [gestures] (an activity with a capsule only, Taku AI work, reports
+ * its swipes but no taps); vertical drags stay with the lock screen.
  */
 class IslandStatusView(context: Context) : ViewGroup(context) {
     /** The capsule's gestures on the shown activity (its notification key). */
@@ -117,8 +117,7 @@ class IslandStatusView(context: Context) : ViewGroup(context) {
         capsule.configure(height, camera.radius)
         capsule.statusOverlay = status.takeIf { live != null }
         capsule.redacted = redacted && live != null
-        // The lock screen's own capsule (IslandActivity.SOURCE_LOCK_SCREEN) only displays.
-        capsule.interactive = live != null && live.source != IslandActivity.SOURCE_LOCK_SCREEN
+        capsule.interactive = live != null
         val start = camera.x - capsule.cameraOffset()
         val origin = IntArray(2)
         getLocationOnScreen(origin)

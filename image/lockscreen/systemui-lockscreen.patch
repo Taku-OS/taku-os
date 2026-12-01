@@ -1020,70 +1020,93 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuAiWorking.kt
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,159 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
-+import android.os.Process
 +import android.view.View
 +import androidx.constraintlayout.widget.ConstraintLayout
 +import androidx.constraintlayout.widget.ConstraintSet
 +import androidx.lifecycle.Lifecycle
 +import androidx.lifecycle.repeatOnLifecycle
 +import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.dagger.qualifiers.Application
 +import com.android.systemui.keyguard.domain.interactor.KeyguardInteractor
 +import com.android.systemui.keyguard.shared.model.KeyguardSection
 +import com.android.systemui.lifecycle.repeatWhenAttached
 +import com.android.systemui.statusbar.notification.stack.ui.viewmodel.SharedNotificationContainerViewModel
-+import com.android.systemui.taku.island.IslandActivity
-+import java.util.Locale
++import com.android.systemui.statusbar.policy.KeyguardStateController
++import com.android.systemui.taku.island.IslandTakuAi
 +import javax.inject.Inject
++import kotlinx.coroutines.CoroutineScope
 +import kotlinx.coroutines.DisposableHandle
 +import kotlinx.coroutines.flow.combine
 +import kotlinx.coroutines.flow.distinctUntilChanged
++import kotlinx.coroutines.launch
 +import org.json.JSONArray
 +import org.json.JSONObject
 +
 +/**
 + * What the whole lock screen shows while an AI shortcut works (Figma 979:783), besides the card's own
-+ * glow box: the island capsule at the camera, with the thinking loader and "Drafting replies…"
-+ * ([TakuLockStatusSection]), and the screen-edge glow ([TakuEdgeGlowSection]). Both follow
++ * glow box: an island activity, and the screen-edge glow ([TakuEdgeGlowSection]). Both follow
 + * [TakuLockscreenAi.runs]: shown while any run is WORKING, gone once it is ready, failed or cancelled.
-+ * Lock screen only: the status-bar island never shows them.
++ *
++ * The island activity is the Dynamic Island's own ([IslandTakuAi], key `taku:ai:working`, source
++ * `taku-ai`): this class only reports the work. The island's store ranks it above every ordinary
++ * activity, selects it, and draws it in the same capsule as any other activity, here on the lock
++ * screen ([TakuLockStatusSection]: the padlock in the disc while there is one, the text in the pill)
++ * and in `cmd statusbar island state` / `list`. Its text is "Drafting a reply…" while every working run
++ * drafts a reply, else "Taku is working…" ([TakuAiStrings.working], English and Chinese in code: the
++ * patch adds no SystemUI resources).
++ *
++ * Runs belong to the lock screen and are dropped when it goes away, so the activity is published only
++ * while the keyguard shows. It is withdrawn in the keyguard's own callback, in the same main-thread
++ * pass in which the status-bar island takes over, so it never appears there.
 + */
-+object TakuAiWorking {
-+    /** The capsule's key in `cmd statusbar lockscreen state` → `island.capsule` (never an island activity). */
-+    const val KEY = "taku:lockscreen:ai-working"
++@SysUISingleton
++class TakuAiWorking
++@Inject
++constructor(
++    private val context: Context,
++    private val ai: TakuLockscreenAi,
++    private val island: IslandTakuAi,
++    private val keyguard: KeyguardStateController,
++    @Application scope: CoroutineScope,
++) {
++    init {
++        keyguard.addCallback(object : KeyguardStateController.Callback {
++            override fun onKeyguardShowingChanged() = publish()
++        })
++        scope.launch { ai.runs.collect { publish() } }
++    }
 +
-+    /** The runs working now, in the order they started. */
-+    fun working(runs: Map<String, TakuAiRun>): List<TakuAiRun> = runs.values.filter { it.state == TakuAiRun.State.WORKING }
-+
-+    private fun zh(context: Context) = context.resources.configuration.locales[0]?.language == Locale.CHINESE.language
-+
-+    /**
-+     * The capsule's text: "Drafting replies…" while every working run drafts a reply, else "Taku is
-+     * working…"; null without a working run. Kept here, in English and Chinese, because the patch adds
-+     * no SystemUI resources (as [TakuAiStrings]).
-+     */
-+    fun label(context: Context, working: List<TakuAiRun>): String? = when {
-+        working.isEmpty() -> null
-+        working.all { it.mode == TakuAgentAction.RESULT_REPLY } -> if (zh(context)) "正在起草回复…" else "Drafting replies…"
-+        else -> if (zh(context)) "Taku 正在处理…" else "Taku is working…"
++    /** Main thread. */
++    private fun publish() {
++        island.update(if (keyguard.isShowing) label(context, working(ai.runs.value)) else null)
 +    }
 +
 +    /**
-+     * The capsule's content in the island's vocabulary: Taku's AI animation (the dot-matrix thinking
-+     * loader) as group A in the disc, [label] as group B's text in the pill. Display only
-+     * ([IslandActivity.SOURCE_LOCK_SCREEN]): no gestures, card or actions, and never in the store.
++     * For `cmd statusbar lockscreen state` → `aiWorking`: the working runs, the island activity while it
++     * is published, the capsule's text while the lock screen draws it ([capsule]), and the edge glow.
 +     */
-+    fun capsule(context: Context, label: String): IslandActivity = IslandActivity(KEY, context.packageName,
-+        Process.myUid(), 0,
-+        JSONObject().put("version", 2)
-+            .put("compact", JSONObject()
-+                .put("a", JSONObject().put("type", "animation").put("name", "ai-working"))
-+                .put("b", JSONObject().put("type", "text").put("text", label)))
-+            .put("expanded", JSONObject().put("template", "basic").put("title", label)),
-+        emptyMap(), emptyMap(), null, null, null, source = IslandActivity.SOURCE_LOCK_SCREEN)
++    fun stateJson(capsule: String?, glow: TakuEdgeGlowSection): JSONObject = JSONObject()
++        .put("keys", JSONArray(working(ai.runs.value).map { it.key }))
++        .put("island", if (island.label != null) IslandTakuAi.KEY else JSONObject.NULL)
++        .put("capsule", capsule ?: JSONObject.NULL)
++        .put("edgeGlow", glow.shown)
++        .put("edgeGlowLevel", glow.level.toDouble())
++
++    companion object {
++        /** The runs working now, in the order they started. */
++        fun working(runs: Map<String, TakuAiRun>): List<TakuAiRun> = runs.values.filter { it.state == TakuAiRun.State.WORKING }
++
++        /** The island activity's text, or null without a working run. */
++        fun label(context: Context, working: List<TakuAiRun>): String? = when {
++            working.isEmpty() -> null
++            working.all { it.mode == TakuAgentAction.RESULT_REPLY } -> TakuAiStrings.working(context, TakuAgentAction.RESULT_REPLY)
++            else -> TakuAiStrings.working(context, TakuAgentAction.RESULT_TASK)
++        }
++    }
 +}
 +
 +/**
@@ -1156,13 +1179,6 @@
 +
 +    /** The fade's strength now, 0 to 1 (still above 0 while fading out). Main thread. */
 +    val level: Float get() = glow?.takeIf { it.isShown }?.level ?: 0f
-+
-+    /** For `cmd statusbar lockscreen state` → `aiWorking`, with the capsule's text from [TakuLockStatusSection]. */
-+    fun stateJson(capsule: String?): JSONObject = JSONObject()
-+        .put("keys", JSONArray(TakuAiWorking.working(ai.runs.value).map { it.key }))
-+        .put("capsule", capsule ?: JSONObject.NULL)
-+        .put("edgeGlow", shown)
-+        .put("edgeGlowLevel", level.toDouble())
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuAuthenticatedSections.kt
@@ -1414,7 +1430,7 @@
 +                    island.state.collect { state ->
 +                        pinned.show(state.card)
 +                        // Whatever the island shows is not also a notification card.
-+                        notifications.represented = state.activity?.key
++                        notifications.represented = setOfNotNull(state.activity?.key, state.card?.key)
 +                        list.submit(notifications.cards.value)
 +                    }
 +                }
@@ -1478,7 +1494,7 @@
 +        binding?.dispose()
 +        binding = null
 +        islandCard = null
-+        notifications.represented = null
++        notifications.represented = emptySet()
 +        expansion.collapse(animate = false)
 +        sharedNotificationContainer.visibility = View.VISIBLE
 +        constraintLayout.findViewById<View>(viewId)?.let(constraintLayout::removeView)
@@ -3466,7 +3482,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockStatusSection.kt
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,205 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.view.View
@@ -3484,9 +3500,9 @@
 +import com.android.systemui.lifecycle.repeatWhenAttached
 +import com.android.systemui.res.R
 +import com.android.systemui.statusbar.notification.stack.ui.viewmodel.SharedNotificationContainerViewModel
-+import com.android.systemui.taku.island.IslandActivity
 +import com.android.systemui.taku.island.IslandLockStatus
 +import com.android.systemui.taku.island.IslandStatusView
++import com.android.systemui.taku.island.IslandTakuAi
 +import javax.inject.Inject
 +import kotlinx.coroutines.DisposableHandle
 +import kotlinx.coroutines.flow.combine
@@ -3505,11 +3521,11 @@
 + * padlock, so nothing is shown twice. After an unlock that leaves the lock screen, the status-bar
 + * island takes over.
 + *
-+ * While an AI shortcut works ([TakuLockscreenAi.runs], Figma 979:783) the capsule shows that instead
-+ * of the island's activity, also while that activity's card is pinned: the thinking loader in the disc
-+ * and "Drafting replies…" in the pill ([TakuAiWorking]). Like any activity it leaves the disc to the
-+ * padlock while there is one (the pill keeps the text). It is the lock screen's own: display only,
-+ * never an island activity, never in the status bar.
++ * While an AI shortcut works (Figma 979:783) the island's selected activity is Taku AI's own
++ * (`taku:ai:working`, [TakuAiWorking]): it outranks ordinary activities in the island's order and is
++ * drawn here like any other, the thinking loader in the disc (the padlock while there is one) and its
++ * text in the pill. It has no card, so a card already pinned below stays ([IslandPresenter.LockScreen]);
++ * the capsule then shows the activity beside it, as the two are not the same thing.
 + *
 + * It replaces the stock padlock above the shortcuts: the device entry icon's lock and unlock glyphs
 + * are drawn fully transparent here (image alpha, not view alpha, so TalkBack still sees the view).
@@ -3527,7 +3543,6 @@
 +    private val containerViewModel: SharedNotificationContainerViewModel,
 +    private val deviceEntryIconViewModel: DeviceEntryIconViewModel,
 +    private val lockscreenIsland: TakuLockscreenIsland,
-+    private val ai: TakuLockscreenAi,
 +) : KeyguardSection() {
 +    private val viewId = View.generateViewId()
 +    private var binding: DisposableHandle? = null
@@ -3543,8 +3558,6 @@
 +        override fun hide(key: String) = lockscreenIsland.run("dismiss", key, null, TakuLockscreenIsland.Touch.SWIPE)
 +    }
 +    private var root: ConstraintLayout? = null
-+    /** The AI-working capsule now, one instance per text so the capsule rebinds only when it changes. */
-+    private var aiCapsule: IslandActivity? = null
 +    /** The stock icon currently shows its lock or unlock picture, which the island replaces. */
 +    private var stockPadlock = false
 +    // Re-applied after every layout: the stock section may rebuild its icon view at any time.
@@ -3576,12 +3589,11 @@
 +        binding = view.repeatWhenAttached {
 +            repeatOnLifecycle(Lifecycle.State.CREATED) {
 +                launch {
-+                    combine(lockStatus.state, lockscreenIsland.state, ai.runs) { _, shown, runs -> shown to runs }
-+                        .collect { (shown, runs) ->
-+                            val working = aiCapsule(view, runs)
-+                            // An AI run takes the pill over the island's activity; its text is not private.
-+                            if (working != null) view.show(lockStatus.activity(), working, false)
-+                            else view.show(lockStatus.activity(), shown.activity.takeIf { shown.card == null }, shown.redacted)
++                    combine(lockStatus.state, lockscreenIsland.state) { _, shown -> shown }
++                        .collect { shown ->
++                            // A pinned card shows its activity; the capsule only shows another one
++                            // (Taku AI work beside the card that was already pinned).
++                            view.show(lockStatus.activity(), shown.activity?.takeIf { it.key != shown.card?.key }, shown.redacted)
 +                            fitStatusBar()
 +                        }
 +                }
@@ -3601,16 +3613,6 @@
 +                }
 +            }
 +        }
-+    }
-+
-+    private fun aiCapsule(view: View, runs: Map<String, TakuAiRun>): IslandActivity? {
-+        val label = TakuAiWorking.label(view.context, TakuAiWorking.working(runs))
-+        aiCapsule = when {
-+            label == null -> null
-+            aiCapsule?.title == label -> aiCapsule
-+            else -> TakuAiWorking.capsule(view.context, label)
-+        }
-+        return aiCapsule
 +    }
 +
 +    /**
@@ -3665,7 +3667,6 @@
 +        constraintLayout.viewTreeObserver.removeOnGlobalLayoutListener(enforce)
 +        stockPadlock = false
 +        hideStockPadlock()
-+        aiCapsule = null
 +        root = null
 +        constraintLayout.findViewById<View>(viewId)?.let(constraintLayout::removeView)
 +    }
@@ -3678,9 +3679,9 @@
 +    /** The capsule as drawn (text, disc, geometry), or null while the lock screen draws none. */
 +    fun capsuleJson(): JSONObject? = island?.state()?.takeIf { it.optBoolean("visible") }?.optJSONObject("capsule")
 +
-+    /** The AI-working capsule's full text while the lock screen draws it, else null. */
-+    fun aiCapsuleText(): String? = island?.state()?.takeIf { it.optBoolean("visible") && it.optString("key") == TakuAiWorking.KEY }
-+        ?.let { aiCapsule?.title }
++    /** Taku AI's island activity's full text while the lock screen's capsule draws it, else null. */
++    fun aiCapsuleText(): String? = island?.state()?.takeIf { it.optBoolean("visible") && it.optString("key") == IslandTakuAi.KEY }
++        ?.let { lockscreenIsland.state.value.activity?.takeIf { it.key == IslandTakuAi.KEY }?.title }
 +
 +    private companion object {
 +        const val CARRIER_GAP_DP = 8f
@@ -4447,7 +4448,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenCommand.kt
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,225 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.util.Log
@@ -4482,6 +4483,8 @@
 +    private val shortcuts: TakuLockscreenShortcuts,
 +    private val lockStatus: TakuLockStatusSection,
 +    private val edgeGlow: TakuEdgeGlowSection,
++    // Also what starts reporting the AI work to the island: it lives as long as the Taku lock screen.
++    private val aiWorking: TakuAiWorking,
 +    private val island: TakuLockscreenIsland,
 +    private val cards: TakuNotificationSection,
 +    private val bouncer: TakuBouncerSection,
@@ -4585,8 +4588,9 @@
 +        // The Dynamic Island on the lock screen: the activity shown, and its capsule and card as drawn.
 +        .put("island", island.stateJson().put("capsule", lockStatus.capsuleJson() ?: JSONObject.NULL)
 +            .put("cardView", cards.islandCardJson() ?: JSONObject.NULL))
-+        // While an AI shortcut works (Figma 979:783): the working runs, the capsule's text and the edge glow.
-+        .put("aiWorking", edgeGlow.stateJson(lockStatus.aiCapsuleText()))
++        // While an AI shortcut works (Figma 979:783): the working runs, the island activity (`island`
++        // key `taku:ai:working`), the capsule's text as drawn and the edge glow.
++        .put("aiWorking", aiWorking.stateJson(lockStatus.aiCapsuleText(), edgeGlow))
 +        // The unlock screen (stock bouncer) as styled by Taku.
 +        .put("bouncer", bouncer.stateJson())
 +        // The lock screen's own wallpaper: its source and the layer's opacity.
@@ -4882,7 +4886,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenNotifications.kt
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,270 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.app.PendingIntent
@@ -4941,14 +4945,15 @@
 +    private var all: List<TakuNotificationCard> = emptyList()
 +
 +    /**
-+     * The notification the Dynamic Island shows on the lock screen (its capsule or pinned card). It
-+     * is left out of the cards, for the GUI and the Agent alike, so the same thing is not shown twice.
++     * The notifications the Dynamic Island shows on the lock screen (its capsule and its pinned card,
++     * which belong to different activities while Taku AI works beside a pinned card). They are left out
++     * of the cards, for the GUI and the Agent alike, so the same thing is not shown twice.
 +     */
-+    var represented: String? = null
++    var represented: Set<String> = emptySet()
 +        set(value) {
 +            if (field == value) return
 +            field = value
-+            _cards.value = all.filter { it.key != value }
++            _cards.value = all.filter { it.key !in value }
 +        }
 +
 +    init {
@@ -4968,7 +4973,7 @@
 +        }
 +        apps.retain(cards.mapTo(HashSet()) { it.packageName })
 +        all = cards
-+        _cards.value = cards.filter { it.key != represented }
++        _cards.value = cards.filter { it.key !in represented }
 +    }
 +
 +    /** Operation result: `{ok:true,...}` or `{ok:false,error:CODE}`, identical for GUI and Agent. */

@@ -1,6 +1,9 @@
 /* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 package com.android.systemui.taku.island;
 
+import java.util.List;
+import java.util.Set;
+
 /**
  * What the lock screen may show and run for one island activity. Pure rules; the inputs come from
  * Android (notification visibility, the user's lock-screen notification settings, the keyguard),
@@ -24,8 +27,8 @@ public final class IslandLockScreenPolicy {
 
     /**
      * @param enabled the "show activities on the lock screen" setting
-     * @param tier {@link IslandStore} tier; calls, alarms, recording and casting are below
-     *     {@link IslandStore#TIER_ACTIVITY}
+     * @param tier {@link IslandStore} tier; calls, alarms, recording and casting, and Taku AI work
+     *     ({@link IslandStore#TIER_TAKU_AI}) are below {@link IslandStore#TIER_ACTIVITY}
      * @param assistant Taku Agent's assistant activity, available only after authentication
      * @param authenticated the keyguard can be dismissed without a credential
      * @param secret the notification is {@code VISIBILITY_SECRET}
@@ -38,7 +41,9 @@ public final class IslandLockScreenPolicy {
     public static int exposure(boolean enabled, int tier, boolean assistant, boolean authenticated,
             boolean secret, boolean allowedOnLockScreen, boolean needsRedaction, boolean profileLocked) {
         if (!enabled) return HIDDEN;
-        // Stock Android already shows and operates these over the lock screen.
+        // Stock Android already shows and operates calls, alarms and recording over the lock screen.
+        // Taku AI work is SystemUI's own text about the user's own request on this lock screen: no
+        // notification content, so there is nothing to hide while locked.
         if (tier < IslandStore.TIER_ACTIVITY) return FULL;
         if (secret || !allowedOnLockScreen) return HIDDEN;
         if (assistant && !authenticated) return HIDDEN;
@@ -57,9 +62,30 @@ public final class IslandLockScreenPolicy {
     /**
      * Whether an action button runs while the phone is locked: SystemUI's own controller actions
      * (stop recording, stop casting), call and alarm actions, and Now Playing transport controls.
-     * Everything else, and opening the app, needs the user to authenticate first.
+     * Everything else, and opening the app, needs the user to authenticate first. Taku AI work has no
+     * actions, so an Agent's `action` on it answers `action_unavailable`, not `locked`.
      */
     public static boolean actionWhileLocked(int tier, boolean nativeAction, String category) {
         return nativeAction || tier < IslandStore.TIER_ACTIVITY || MEDIA.equals(category);
+    }
+
+    /**
+     * The key of the activity whose card the lock screen pins, or null.
+     *
+     * @param order the activities the lock screen may show, in island order
+     * @param shown the one the lock screen shows (the island's selection)
+     * @param capsuleOnly activities without a card (Taku AI work)
+     * @param full activities the lock screen may show in full ({@link #FULL})
+     * @return the shown activity when it has a card and may show in full. While the shown one has a
+     *     capsule only, the first activity in order that has a card and may show in full: the card
+     *     already pinned stays in the list while Taku works, instead of the column jumping.
+     */
+    public static String cardKey(List<String> order, String shown, Set<String> capsuleOnly, Set<String> full) {
+        if (shown == null) return null;
+        if (!capsuleOnly.contains(shown)) return full.contains(shown) ? shown : null;
+        for (String key : order) {
+            if (!capsuleOnly.contains(key) && full.contains(key)) return key;
+        }
+        return null;
     }
 }

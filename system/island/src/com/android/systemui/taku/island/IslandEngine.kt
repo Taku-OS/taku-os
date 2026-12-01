@@ -282,7 +282,8 @@ class IslandEngine @Inject constructor(
     private fun timeoutKind(entry: IslandStore.Entry<IslandActivity>): String {
         val requested = entry.data.payload.optInt("timeoutS", 0)
         return when {
-            entry.key.startsWith("taku:system:") || requested >= IslandStore.MAX_LIFETIME_S -> "cap"
+            // SystemUI's own sources (putSystem) last as long as their source, up to the cap.
+            entry.key.startsWith("taku:system:") || entry.key == IslandTakuAi.KEY || requested >= IslandStore.MAX_LIFETIME_S -> "cap"
             requested > 0 -> "explicit"
             else -> "default"
         }
@@ -348,6 +349,7 @@ class IslandEngine @Inject constructor(
             "expand" -> mutate(scope) {
                 require(policy.enabled) { "island_disabled" }
                 require(store.get(arg)?.active(SystemClock.elapsedRealtime()) == true) { "not_found" }
+                require(store.get(arg)?.data?.capsuleOnly != true) { NO_CARD }
                 require(presentation?.expand(requireNotNull(arg)) == true) { unavailable() }
             }
             "collapse" -> mutate(scope) { presentation?.collapse("agent") }
@@ -358,6 +360,8 @@ class IslandEngine @Inject constructor(
                 // A capsule tap exists only while the island is on, whichever way the tap resolves.
                 require(policy.enabled) { "island_disabled" }
                 val activity = requireActivity(arg)
+                // Taku AI work has no card or app: its capsule's tap does nothing.
+                require(!activity.capsuleOnly) { NO_CARD }
                 val intent = activity.openIntent
                 if (activity.tap == "open" && intent != null) {
                     require(!locked() || IslandLockScreenPolicy.openWhileLocked(activity.tier)) { LOCKED }
@@ -447,5 +451,7 @@ class IslandEngine @Inject constructor(
     companion object {
         /** The operation needs the user to authenticate; an Agent can never do that for them. */
         const val LOCKED = "locked"
+        /** `expand` or `tap` on an activity that has a capsule only ([IslandActivity.capsuleOnly]). */
+        const val NO_CARD = "no_card"
     }
 }

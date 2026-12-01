@@ -21,6 +21,7 @@ DOUBLES = {
 annotation class SysUISingleton
 ''',
     'Qualifiers.kt': '''package com.android.systemui.dagger.qualifiers
+annotation class Application
 annotation class Background
 annotation class Main
 ''',
@@ -68,7 +69,10 @@ abstract class PowerInteractor { abstract val isAwake: kotlinx.coroutines.flow.F
 interface ShadeRepository { val legacyShadeExpansion: kotlinx.coroutines.flow.StateFlow<Float> }
 ''',
     'KeyguardStateController.java': '''package com.android.systemui.statusbar.policy;
-public interface KeyguardStateController { boolean canDismissLockScreen(); }
+public interface KeyguardStateController {
+ boolean canDismissLockScreen(); boolean isShowing(); void addCallback(Callback callback);
+ interface Callback { default void onKeyguardShowingChanged() {} default void onUnlockedChanged() {} }
+}
 ''',
     'InternalR.kt': '''package com.android.internal
 object R { object string { const val expand_button_content_description_expanded = 301 } }
@@ -114,7 +118,11 @@ class IslandActivity(val key: String, val packageName: String, val uid: Int, val
  val actions: Map<String, android.app.Notification.Action>, val openIntent: android.app.PendingIntent?,
  val contentService: android.content.ComponentName?, val fallback: String?, val source: String = "custom") {
  val title: String get() = TODO()
- companion object { const val SOURCE_LOCK_SCREEN = "lock-screen" }
+}
+abstract class IslandTakuAi {
+ abstract val label: String?
+ abstract fun update(text: String?)
+ companion object { const val KEY = "taku:ai:working" }
 }
 abstract class IslandLockStatus {
  enum class State(val wire: String?) { NONE(null), LOCKED("locked"), UNLOCKED("unlocked") }

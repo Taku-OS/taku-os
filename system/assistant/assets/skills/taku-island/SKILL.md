@@ -74,8 +74,8 @@ content call --uri content://com.android.systemui.island --method action --arg '
 `state` returns policy, active activities and actual presentation (selected key, compact visibility,
 card geometry, rich readiness, focusability and reason). `get` additionally returns revision,
 firstSeenElapsedMs, triggeredAtElapsedMs, expiresElapsedMs, stale, dismissed, `source`
-(`custom` for `taku.island.v2` extras, `live-update` or `system`), `tier` (0 call, 1 alarm, 2 recording/cast,
-3 every other activity), `timeoutKind` (`explicit`, `default` or `cap`) and payload. `payload` is
+(`custom` for `taku.island.v2` extras, `live-update`, `system`, or `taku-ai` for Taku AI work), `tier`
+(0 call, 1 alarm, 2 recording/cast, 3 Taku AI work, 4 every other activity), `timeoutKind` (`explicit`, `default` or `cap`) and payload. `payload` is
 always the `taku.island.v2` shape (`compact.a`/`compact.b`, `expanded`, `tap`, `cardPosition`,
 `timeoutS`), also for Live Updates and system sources. The list contains active,
 undismissed items even when the global switch hides them; presentation says what is on screen.
@@ -110,11 +110,22 @@ Playing transport buttons. You cannot authenticate for the user: ask them to unl
 Playing is an activity with `category` `media` (also `call`, `alarm`, `timer`; null otherwise) in
 `get` and `list`.
 
-Order: system tier first, then an activity inside its five-second alert, then the most recently
-triggered activity. A trigger is the first post or a false-to-true `alert`; routine updates never
+Order: system tier first, then Taku AI work, then an activity inside its five-second alert, then the
+most recently triggered activity. A trigger is the first post or a false-to-true `alert`; routine updates never
 reorder. An island ends when its notification is cancelled, at its `timeoutS` (or the Live
 Update's `setTimeoutAfter`), one hour after the first post when neither is given, or at the 12 h
 cap. Updates cannot extend that deadline. The notification itself stays in the shade.
+Taku AI work: while an AI shortcut on the lock screen runs (`cmd statusbar lockscreen ai`, open-access
+skill), SystemUI publishes one activity for all working runs: key `taku:ai:working`, source `taku-ai`,
+tier 3, `payload.compact` = the `ai-working` loader and the text "Drafting a reply…" (every working run
+is a reply) or "Taku is working…" (Chinese UI: 正在起草回复… / Taku 正在处理…), `timeoutKind` `cap`, no
+`availableActions`. It outranks every ordinary activity, so it is the selection while it lasts
+(`next` still moves away). It has a capsule only: `tap` and `expand` answer `no_card`, `open` and
+`action` `action_unavailable`; `dismiss` hides it until the work ends. It shows in full on the lock
+screen also while locked (padlock in the disc, text in the pill); a card already pinned there stays
+(`presentation.lockScreen.card` is then another key). It exists only while the keyguard shows and
+ends when no run is working; it never reaches the status-bar island. You cannot publish or change it:
+start or cancel the run instead.
 `dismiss` hides only this island for that source lifetime. It does not stop a task, end a call,
 cancel a notification, or permit the producer to redisplay it by updating the same key.
 Use the explicit source action to stop work. A removed/reposted notification begins a new lifetime.
@@ -229,7 +240,7 @@ an observer; use the provider for immediate validation. Publishing a custom noti
 the platform certificate or this allow-list, in addition to normal Android notification
 permissions.
 
-Errors: `locked` (the phone is locked and the operation needs the user to authenticate), `reply_unavailable_on_lock_screen`, `invalid_lock_screen` (`setLockScreen` takes `0` or `1`), `permission_denied` (caller not allowed; see Caller access), `no_other_activity` (`next` with fewer than two capsules), `not_found` (removed/dismissed/expired activity), `island_disabled`, `presentation_unavailable`
+Errors: `locked` (the phone is locked and the operation needs the user to authenticate), `reply_unavailable_on_lock_screen`, `invalid_lock_screen` (`setLockScreen` takes `0` or `1`), `no_card` (`tap`/`expand` on Taku AI work, which has a capsule only), `permission_denied` (caller not allowed; see Caller access), `no_other_activity` (`next` with fewer than two capsules), `not_found` (removed/dismissed/expired activity), `island_disabled`, `presentation_unavailable`
 (no attached bar, locked/shade/heads-up/landscape, or window failure), `action_unavailable`,
 `reply_unavailable`, `reply_too_long`, `missing_action`, `missing_key`, `invalid_enabled`,
 `invalid_allowed_packages`, `read_only_protocol`, `settings_write_failed`, `source_ended`,
