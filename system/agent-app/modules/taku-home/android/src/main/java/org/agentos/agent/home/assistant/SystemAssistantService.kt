@@ -121,7 +121,7 @@ object SystemAssistantEntry {
     autoScreenshot(args?.getString(TRIGGER), args?.getInt(INVOCATION_TYPE, -1) ?: -1)
 
   fun autoScreenshot(trigger: String?, invocationType: Int): Boolean =
-    routeFor(trigger) == Route.Hardware && invocationType == POWER_BUTTON_LONG_PRESS
+    trigger.isNullOrEmpty() && invocationType == POWER_BUTTON_LONG_PRESS
 
   fun routeFor(trigger: String?): Route = when (trigger) {
     "nav_handle_long_press" -> Route.NavHold
