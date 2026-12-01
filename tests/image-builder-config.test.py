@@ -266,6 +266,39 @@ class BuilderIsolation(unittest.TestCase):
         for record in records:
             self.assertEqual(builder.digest(snapshot / record['path']), record['sha256'])
 
+    def test_snapshot_seals_memory_vector_dependencies(self):
+        aar_bytes = b'fixture onnxruntime aar'
+        model_bytes = b'fixture quantized onnx'
+        tok_bytes = json.dumps({'model': {'vocab': {'b': 1, 'a': 0}}}).encode('utf-8')
+        vocab_bytes = b'a\nb\n'
+        (self.root / 'system/memory/downloads/bge-small-zh-v1.5/onnx').mkdir(parents=True, exist_ok=True)
+        (self.root / 'system/memory/downloads/assets/bge').mkdir(parents=True, exist_ok=True)
+        (self.root / 'system/memory/downloads/onnxruntime-android-1.29.0.aar').write_bytes(aar_bytes)
+        (self.root / 'system/memory/downloads/bge-small-zh-v1.5/onnx/model_quantized.onnx').write_bytes(model_bytes)
+        (self.root / 'system/memory/downloads/bge-small-zh-v1.5/tokenizer.json').write_bytes(tok_bytes)
+        (self.root / 'system/memory/downloads/assets/bge/model.onnx').write_bytes(model_bytes)
+        (self.root / 'system/memory/downloads/assets/bge/vocab.txt').write_bytes(vocab_bytes)
+        (self.root / 'system/memory/vector-dependencies.json').write_text(json.dumps({
+            'assets': [
+                {'path': 'system/memory/downloads/onnxruntime-android-1.29.0.aar',
+                 'sha256': hashlib.sha256(aar_bytes).hexdigest()},
+                {'path': 'system/memory/downloads/bge-small-zh-v1.5/onnx/model_quantized.onnx',
+                 'sha256': hashlib.sha256(model_bytes).hexdigest()},
+                {'path': 'system/memory/downloads/bge-small-zh-v1.5/tokenizer.json',
+                 'sha256': hashlib.sha256(tok_bytes).hexdigest()},
+            ]
+        }))
+        snapshot = self.make_snapshot_fixture()
+        records = json.loads((snapshot / 'input-manifest.json').read_text())['files']
+        by_path = {record['path']: record['sha256'] for record in records}
+        for rel, content in [
+            ('system/memory/downloads/onnxruntime-android-1.29.0.aar', aar_bytes),
+            ('system/memory/downloads/assets/bge/model.onnx', model_bytes),
+            ('system/memory/downloads/assets/bge/vocab.txt', vocab_bytes),
+        ]:
+            self.assertEqual(by_path.get(rel), hashlib.sha256(content).hexdigest())
+            self.assertEqual((snapshot / rel).read_bytes(), content)
+
     def test_verification_preserves_the_existing_candidate_build_number(self):
         snapshot = self.out / 'snapshots' / ('a' * 64)
         snapshot.mkdir(parents=True)

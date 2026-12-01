@@ -54,4 +54,5 @@ for item in lock['assets']:
 
 if not args.asset:
     subprocess.run([sys.executable, str(ROOT / 'scripts/prepare-markdown.py')], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([sys.executable, str(ROOT / 'scripts/prepare-memory-vectors.py')], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(['node', str(ROOT / 'system/agent-app/scripts/export-reply-contract.ts')], check=True)

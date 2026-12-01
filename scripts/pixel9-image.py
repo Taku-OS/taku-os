@@ -93,6 +93,27 @@ def snapshot():
     runpy.run_path(str(ROOT/'image/agent_ui.py'))['validate_inputs'](ROOT)
     asset_lock=json.loads((ROOT/'image/runtime-assets.lock.json').read_text())
     asset_lock['assets']+=json.loads((ROOT/'system/assistant/markdown-dependencies.json').read_text())['assets']
+    vec_lock_path = ROOT / 'system/memory/vector-dependencies.json'
+    if vec_lock_path.is_file():
+        vec_assets = json.loads(vec_lock_path.read_text())['assets']
+        asset_lock['assets'] += vec_assets
+        model_item = next((a for a in vec_assets if a['path'].endswith('model_quantized.onnx')), None)
+        tokenizer_item = next((a for a in vec_assets if a['path'].endswith('tokenizer.json')), None)
+        if model_item:
+            asset_lock['assets'].append({
+                'path': 'system/memory/downloads/assets/bge/model.onnx',
+                'sha256': model_item['sha256'],
+            })
+        if tokenizer_item:
+            tok_path = ROOT / tokenizer_item['path']
+            if not tok_path.is_file() or digest(tok_path) != tokenizer_item['sha256']:
+                raise SystemExit('Runtime asset missing/hash mismatch: ' + tokenizer_item['path'])
+            vocab = json.loads(tok_path.read_text(encoding='utf-8'))['model']['vocab']
+            expected_vocab = ''.join(k + '\n' for k, _ in sorted(vocab.items(), key=lambda x: x[1])).encode('utf-8')
+            asset_lock['assets'].append({
+                'path': 'system/memory/downloads/assets/bge/vocab.txt',
+                'sha256': hashlib.sha256(expected_vocab).hexdigest(),
+            })
     reply_contract='system/assistant/out/reply-assets/native/reply-contract.json'
     asset_lock['assets'].append({'path':reply_contract,'sha256':digest(ROOT/reply_contract)})
     ime=json.loads((ROOT/'system/inputmethod/rom-input-lock.json').read_text())
