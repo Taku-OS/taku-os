@@ -9,7 +9,6 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
-import android.os.Process;
 import android.os.SystemClock;
 import android.os.UserManager;
 import java.net.SocketTimeoutException;
@@ -63,7 +62,8 @@ public final class AgentActionProvider extends ContentProvider {
             out.putString("result", AgentActionPolicy.error("UNAVAILABLE"));
             return out;
         }
-        if (!AgentActionPolicy.callerAllowed(caller, platformSigned(context, caller))) {
+        if (!AgentActionPolicy.callerAllowed(AppPermissionCatalog.isSystemOrShellUid(caller),
+                AppPermissionCatalog.isPlatformSignedUid(context, caller))) {
             out.putString("result", AgentActionPolicy.error("CALLER_NOT_ALLOWED"));
             return out;
         }
@@ -87,15 +87,6 @@ public final class AgentActionProvider extends ContentProvider {
             Binder.restoreCallingIdentity(identity);
         }
         return out;
-    }
-
-    private static boolean platformSigned(Context context, int uid) {
-        try {
-            return context.getPackageManager().checkSignatures(uid, Process.SYSTEM_UID)
-                    == PackageManager.SIGNATURE_MATCH;
-        } catch (Exception ignored) {
-            return false;
-        }
     }
 
     private static String run(Context context, String arg) throws Exception {
@@ -216,7 +207,8 @@ public final class AgentActionProvider extends ContentProvider {
         AgentActionPolicy.Consent consent = AgentActionPolicy.parseConsent(arg);
         PackageManager packages = context.getPackageManager();
         if (!postedBy(packages, consent.uid, consent.packageName)) throw new Failure("PACKAGE_MISMATCH");
-        String origin = AgentActionPolicy.consentOrigin(caller, isSystemUi(context, caller), consent.fromUser);
+        String origin = AgentActionPolicy.consentOrigin(AppPermissionCatalog.isSystemOrShellUid(caller),
+                isSystemUi(context, caller), consent.fromUser);
         org.json.JSONArray granted = new org.json.JSONArray();
         if (consent.grants.contains(AgentActionPolicy.NEED_SCOPE)) {
             JSONObject verdict = AppPermissionProvider.checkLocal(context, consent.uid,
@@ -269,7 +261,9 @@ public final class AgentActionProvider extends ContentProvider {
     private static boolean isSystemUi(Context context, int uid) {
         String[] names = context.getPackageManager().getPackagesForUid(uid);
         if (names == null) return false;
-        for (String name : names) if ("com.android.systemui".equals(name)) return platformSigned(context, uid);
+        for (String name : names) {
+            if ("com.android.systemui".equals(name)) return AppPermissionCatalog.isPlatformSigned(context.getPackageManager(), name);
+        }
         return false;
     }
 

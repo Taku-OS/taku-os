@@ -41,10 +41,10 @@ public final class AgentActionPolicyTest {
 
     public static void main(String[] args) throws Exception {
         // Caller decision: root/system/shell and platform-signed only.
-        for (int uid : new int[]{0, 1000, 2000}) check(AgentActionPolicy.callerAllowed(uid, false), "trusted uid " + uid);
-        check(AgentActionPolicy.callerAllowed(10050, true), "platform-signed SystemUI");
-        check(!AgentActionPolicy.callerAllowed(10200, false), "third-party app refused");
-        check(!AgentActionPolicy.callerAllowed(1001, false), "other system uids are not in the list");
+        // The provider passes AppPermissionCatalog.isSystemOrShellUid / isPlatformSignedUid.
+        check(AgentActionPolicy.callerAllowed(true, false), "root, system or shell");
+        check(AgentActionPolicy.callerAllowed(false, true), "platform-signed SystemUI");
+        check(!AgentActionPolicy.callerAllowed(false, false), "third-party app refused (also other system uids)");
         check("taku.agent.invoke".equals(AgentActionPolicy.SCOPE)
                 && AgentActionPolicy.SCOPE.equals(org.agentos.lab.AppPermissionPolicy.SCOPE_TAKU_AGENT_INVOKE),
                 "scope literal matches the App Permission Center");
@@ -294,12 +294,10 @@ public final class AgentActionPolicyTest {
         }
 
         // Whose decision: only SystemUI relaying the user's tap is the user.
-        check("ui".equals(AgentActionPolicy.consentOrigin(10050, true, true)), "SystemUI tap is the user");
-        check("cli".equals(AgentActionPolicy.consentOrigin(10050, true, false)), "SystemUI relaying cmd is an Agent");
-        check("cli".equals(AgentActionPolicy.consentOrigin(10060, false, true)), "other platform callers cannot claim the user");
-        for (int uid : new int[]{0, 1000, 2000}) {
-            check("cli".equals(AgentActionPolicy.consentOrigin(uid, true, true)), "uid " + uid + " is an Agent");
-        }
+        check("ui".equals(AgentActionPolicy.consentOrigin(false, true, true)), "SystemUI tap is the user");
+        check("cli".equals(AgentActionPolicy.consentOrigin(false, true, false)), "SystemUI relaying cmd is an Agent");
+        check("cli".equals(AgentActionPolicy.consentOrigin(false, false, true)), "other platform callers cannot claim the user");
+        check("cli".equals(AgentActionPolicy.consentOrigin(true, true, true)), "root, system and shell are Agents");
 
         // Who may grant the scope, by mode: the user in every mode (one app's switch, never the mode),
         // Agents only where the center lets them change per-app access.

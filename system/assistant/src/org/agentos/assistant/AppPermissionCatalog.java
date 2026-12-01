@@ -47,6 +47,18 @@ final class AppPermissionCatalog {
         }
     }
 
+    /** Whether any package of {@code uid} is platform-signed (SystemUI and the other first-party apps). */
+    static boolean isPlatformSignedUid(Context context, int uid) {
+        try {
+            PackageManager pm = context.getPackageManager();
+            String[] pkgs = pm.getPackagesForUid(uid);
+            if (pkgs == null) return false;
+            for (String pkg : pkgs) if (isPlatformSigned(pm, pkg)) return true;
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
     /**
      * Trusted enforcement hosts allowed to call `content://org.agentos.assistant.permissions` `check`:
      * root/system/shell, platform-signed first-party apps (Memory, Agent/Home, SystemUI, GodMode UI),

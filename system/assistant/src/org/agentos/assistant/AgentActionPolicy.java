@@ -76,12 +76,14 @@ public final class AgentActionPolicy {
     }
 
     /**
-     * Root, system and shell, plus any platform-signed caller (SystemUI). Everything else is
-     * `CALLER_NOT_ALLOWED`: third-party apps reach the agent only through their own notification
-     * buttons, which SystemUI relays after the user taps them.
+     * Root, system and shell ({@code systemOrShell}: {@code AppPermissionCatalog.isSystemOrShellUid}),
+     * plus any platform-signed caller such as SystemUI ({@code AppPermissionCatalog.isPlatformSignedUid}).
+     * Everything else is `CALLER_NOT_ALLOWED`: third-party apps reach the agent only through their own
+     * notification buttons, which SystemUI relays after the user taps them. The provider resolves both
+     * with the App Permission Center's catalog, the one definition of a trusted caller.
      */
-    public static boolean callerAllowed(int uid, boolean platformSigned) {
-        return uid == 0 || uid == 1000 || uid == 2000 || platformSigned;
+    public static boolean callerAllowed(boolean systemOrShell, boolean platformSigned) {
+        return systemOrShell || platformSigned;
     }
 
     public static final class Message {
@@ -668,11 +670,11 @@ public final class AgentActionPolicy {
      * Whose decision a consent is. Only SystemUI relaying the user's tap on the card's Allow counts as
      * the user ({@link #ORIGIN_USER}, like the App Permission Center GUI). Root, system, shell, other
      * platform components and SystemUI relaying `cmd` are Agents ({@link #ORIGIN_AGENT}), held to the
-     * same locks as `content://org.agentos.assistant.permissions` `setScope`.
+     * same locks as `content://org.agentos.assistant.permissions` `setScope`. {@code systemOrShell} is
+     * {@code AppPermissionCatalog.isSystemOrShellUid} of the caller.
      */
-    public static String consentOrigin(int callerUid, boolean callerIsSystemUi, boolean fromUser) {
-        boolean direct = callerUid == 0 || callerUid == 1000 || callerUid == 2000;
-        return callerIsSystemUi && !direct && fromUser ? ORIGIN_USER : ORIGIN_AGENT;
+    public static String consentOrigin(boolean systemOrShell, boolean callerIsSystemUi, boolean fromUser) {
+        return callerIsSystemUi && !systemOrShell && fromUser ? ORIGIN_USER : ORIGIN_AGENT;
     }
 
     /**
