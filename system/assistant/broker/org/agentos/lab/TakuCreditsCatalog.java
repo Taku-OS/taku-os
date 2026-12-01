@@ -1,11 +1,7 @@
 package org.agentos.lab;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
+import java.io.IOException;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -47,19 +43,7 @@ final class TakuCreditsCatalog {
 
     static final Set<String> ALL_LEGACY_ALLOWED_MODELS = buildAllAllowed();
 
-    interface ProjectionSync {
-        void sync(SystemAiSettings.Store store, File source, File secretFile) throws Exception;
-    }
-
-    private static volatile ProjectionSync defaultProjection = TakuCreditsCatalog::hostSafeProjection;
-
     private TakuCreditsCatalog() {}
-
-    static void setDefaultProjection(ProjectionSync projection) {
-        if (projection != null) {
-            defaultProjection = projection;
-        }
-    }
 
     static boolean isLegacyAllowedModel(String modelId) {
         return modelId != null && ALL_LEGACY_ALLOWED_MODELS.contains(modelId);
@@ -74,97 +58,115 @@ final class TakuCreditsCatalog {
                 && ("glm-5.2".equals(modelId) || LEGACY_CHAT_AND_MESSAGES_MODELS.contains(modelId));
     }
 
-    static synchronized void registerProvider(
+    /**
+     * Adds or replaces taku-credits in the unified configuration and its relay token in the
+     * credential file. Runs under the MagpieSettings lock with MagpieSettings' own migration, file
+     * and projection code, so it never races a BYOK or Jev write and never invents a bare
+     * configuration in front of an unmigrated install. Settings is authoritative: once the
+     * configuration is written, a failed projection is retried by MagpieSettings, not undone.
+     */
+    static void registerProvider(
             SystemAiSettings.Store store,
             File source,
             File secretFile,
             String relayToken) throws Exception {
-        registerProvider(store, source, secretFile, relayToken, defaultProjection);
-    }
-
-    static synchronized void registerProvider(
-            SystemAiSettings.Store store,
-            File source,
-            File secretFile,
-            String relayToken,
-            ProjectionSync projection) throws Exception {
         if (relayToken == null || relayToken.trim().isEmpty()) {
             throw new IllegalArgumentException("Relay token must not be blank");
         }
-        JSONObject config = readOrInitConfig(store);
-        JSONArray providers = optArray(config, "providers");
-        JSONObject models = optObject(config, "models");
-        JSONObject secrets = readJsonFile(secretFile);
+        synchronized (MagpieSettings.class) {
+            MagpieSettings.migrate(store, source, secretFile);
+            String snapshot = store.get(SystemAiSettings.CONFIG);
+            if (snapshot == null) throw new IOException("missing unified configuration");
+            JSONObject config = new JSONObject(snapshot);
+            JSONArray providers = optArray(config, "providers");
+            JSONObject models = optObject(config, "models");
 
-        // Preserve unrelated BYOK providers and write relay token only to taku-credentials.json.
-        JSONArray updatedProviders = new JSONArray();
-        for (int i = 0; i < providers.length(); i++) {
-            JSONObject existing = providers.getJSONObject(i);
-            if (!PROVIDER_ID.equals(existing.optString("id"))) {
-                updatedProviders.put(existing);
+            // Preserve unrelated BYOK providers and write relay token only to taku-credentials.json.
+            JSONArray updatedProviders = new JSONArray();
+            for (int i = 0; i < providers.length(); i++) {
+                JSONObject existing = providers.getJSONObject(i);
+                if (!PROVIDER_ID.equals(existing.optString("id"))) {
+                    updatedProviders.put(existing);
+                }
             }
-        }
-        updatedProviders.put(buildPublicProviderMetadata());
+            updatedProviders.put(buildPublicProviderMetadata());
 
-        JSONArray modelArray = new JSONArray();
-        for (String modelId : ALL_LEGACY_ALLOWED_MODELS) {
-            modelArray.put(modelId);
-        }
-        models.put(PROVIDER_ID, modelArray);
-
-        secrets.put(PROVIDER_ID, new JSONObject().put("key", relayToken.trim()));
-        writePrivateJson(secretFile, secrets);
-
-        config.put("providers", updatedProviders)
-                .put("models", models)
-                .put("updated_at", System.currentTimeMillis())
-                .put("updated_by", "taku");
-        store.put(SystemAiSettings.CONFIG, config.toString());
-        projection.sync(store, source, secretFile);
-    }
-
-    static synchronized void unregisterProvider(
-            SystemAiSettings.Store store,
-            File source,
-            File secretFile) throws Exception {
-        unregisterProvider(store, source, secretFile, defaultProjection);
-    }
-
-    static synchronized void unregisterProvider(
-            SystemAiSettings.Store store,
-            File source,
-            File secretFile,
-            ProjectionSync projection) throws Exception {
-        String raw = store.get(SystemAiSettings.CONFIG);
-        if (raw == null || raw.trim().isEmpty()) {
-            removeSecretEntry(secretFile);
-            return;
-        }
-        JSONObject config = new JSONObject(raw);
-        JSONArray providers = optArray(config, "providers");
-        JSONArray updatedProviders = new JSONArray();
-        boolean changed = false;
-        for (int i = 0; i < providers.length(); i++) {
-            JSONObject existing = providers.getJSONObject(i);
-            if (PROVIDER_ID.equals(existing.optString("id"))) {
-                changed = true;
-            } else {
-                updatedProviders.put(existing);
+            JSONArray modelArray = new JSONArray();
+            for (String modelId : ALL_LEGACY_ALLOWED_MODELS) {
+                modelArray.put(modelId);
             }
-        }
-        JSONObject models = optObject(config, "models");
-        if (models.has(PROVIDER_ID)) {
-            models.remove(PROVIDER_ID);
-            changed = true;
-        }
-        boolean secretRemoved = removeSecretEntry(secretFile);
-        if (changed || secretRemoved) {
+            models.put(PROVIDER_ID, modelArray);
+
+            // Credentials before the reference that names them, as MagpieSettings.migrate does.
+            JSONObject secrets = MagpieSettings.file(secretFile);
+            secrets.put(PROVIDER_ID, new JSONObject().put("key", relayToken.trim()));
+            MagpieSettings.save(secretFile, secrets);
+
             config.put("providers", updatedProviders)
                     .put("models", models)
                     .put("updated_at", System.currentTimeMillis())
                     .put("updated_by", "taku");
+            if (!snapshot.equals(store.get(SystemAiSettings.CONFIG))) {
+                throw new IOException("configuration changed during Taku Credits update");
+            }
             store.put(SystemAiSettings.CONFIG, config.toString());
-            projection.sync(store, source, secretFile);
+            project(store, source, secretFile);
+        }
+    }
+
+    static void unregisterProvider(
+            SystemAiSettings.Store store,
+            File source,
+            File secretFile) throws Exception {
+        synchronized (MagpieSettings.class) {
+            String snapshot = store.get(SystemAiSettings.CONFIG);
+            if (snapshot == null || snapshot.trim().isEmpty()) {
+                removeSecretEntry(secretFile);
+                return;
+            }
+            JSONObject config = new JSONObject(snapshot);
+            JSONArray providers = optArray(config, "providers");
+            JSONArray updatedProviders = new JSONArray();
+            boolean changed = false;
+            for (int i = 0; i < providers.length(); i++) {
+                JSONObject existing = providers.getJSONObject(i);
+                if (PROVIDER_ID.equals(existing.optString("id"))) {
+                    changed = true;
+                } else {
+                    updatedProviders.put(existing);
+                }
+            }
+            JSONObject models = optObject(config, "models");
+            if (models.has(PROVIDER_ID)) {
+                models.remove(PROVIDER_ID);
+                changed = true;
+            }
+            if (changed) {
+                // The reference goes before its credential, so a projection never misses it.
+                config.put("providers", updatedProviders)
+                        .put("models", models)
+                        .put("updated_at", System.currentTimeMillis())
+                        .put("updated_by", "taku");
+                store.put(SystemAiSettings.CONFIG, config.toString());
+            }
+            boolean secretRemoved = removeSecretEntry(secretFile);
+            if (changed || secretRemoved) project(store, source, secretFile);
+        }
+    }
+
+    /** True when a taku-credits relay credential survived a broker restart. */
+    static boolean isPersisted(File secretFile) throws Exception {
+        synchronized (MagpieSettings.class) {
+            return MagpieSettings.file(secretFile).has(PROVIDER_ID);
+        }
+    }
+
+    private static void project(SystemAiSettings.Store store, File source, File secretFile) {
+        try {
+            MagpieSettings.sync(store, source, secretFile);
+        } catch (Exception retry) {
+            System.err.println("Taku Credits projection: " + retry.getMessage());
+            if (MagpieSettings.handler != null) MagpieSettings.schedule();
         }
     }
 
@@ -178,65 +180,13 @@ final class TakuCreditsCatalog {
                 .put("credentialRef", PROVIDER_ID);
     }
 
-    private static JSONObject readOrInitConfig(SystemAiSettings.Store store) throws Exception {
-        String raw = store.get(SystemAiSettings.CONFIG);
-        if (raw != null && !raw.trim().isEmpty()) {
-            return new JSONObject(raw);
-        }
-        return new JSONObject()
-                .put("version", 1)
-                .put("updated_at", System.currentTimeMillis())
-                .put("updated_by", "taku")
-                .put("providers", new JSONArray())
-                .put("models", new JSONObject())
-                .put("groups", new JSONArray())
-                .put("scenes", new JSONObject());
-    }
-
     private static boolean removeSecretEntry(File secretFile) throws Exception {
         if (!secretFile.exists()) return false;
-        JSONObject secrets = readJsonFile(secretFile);
+        JSONObject secrets = MagpieSettings.file(secretFile);
         if (!secrets.has(PROVIDER_ID)) return false;
         secrets.remove(PROVIDER_ID);
-        writePrivateJson(secretFile, secrets);
+        MagpieSettings.save(secretFile, secrets);
         return true;
-    }
-
-    static void hostSafeProjection(SystemAiSettings.Store store, File source, File secretFile) throws Exception {
-        String raw = store.get(SystemAiSettings.CONFIG);
-        if (raw == null) return;
-        JSONObject config = new JSONObject(raw);
-        JSONArray providers = optArray(config, "providers");
-        JSONObject models = optObject(config, "models");
-        JSONArray groups = optArray(config, "groups");
-        JSONObject secrets = readJsonFile(secretFile);
-        JSONArray projectedProviders = new JSONArray();
-        for (int i = 0; i < providers.length(); i++) {
-            JSONObject p = new JSONObject(providers.getJSONObject(i).toString());
-            JSONObject probe = new JSONObject();
-            MagpieProviderSecrets.split(new JSONObject(p.toString()), probe);
-            if (probe.length() > 0) {
-                throw new IllegalStateException("Settings provider must not embed plaintext credentials");
-            }
-            String id = p.getString("id");
-            String ref = p.optString("credentialRef", "");
-            p.remove("credentialRef");
-            p.remove("models");
-            if (models.has(id)) {
-                p.put("models", models.getJSONArray(id));
-            }
-            if (!ref.isEmpty()) {
-                JSONObject s = secrets.optJSONObject(ref);
-                if (s != null) {
-                    MagpieProviderSecrets.restore(p, s);
-                }
-            }
-            projectedProviders.put(p);
-        }
-        JSONObject out = new JSONObject()
-                .put("providers", projectedProviders)
-                .put("groups", groups);
-        writePrivateJson(source, out);
     }
 
     private static JSONArray optArray(JSONObject obj, String key) {
@@ -247,42 +197,6 @@ final class TakuCreditsCatalog {
     private static JSONObject optObject(JSONObject obj, String key) {
         JSONObject value = obj.optJSONObject(key);
         return value != null ? value : new JSONObject();
-    }
-
-    private static JSONObject readJsonFile(File file) throws Exception {
-        if (!file.isFile()) return new JSONObject();
-        String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).trim();
-        return text.isEmpty() ? new JSONObject() : new JSONObject(text);
-    }
-
-    private static void writePrivateJson(File target, JSONObject value) throws Exception {
-        File dir = target.getParentFile();
-        if (dir != null) {
-            if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory()) {
-                throw new IllegalStateException("Cannot create Magpie directory");
-            }
-            dir.setReadable(false, false);
-            dir.setWritable(false, false);
-            dir.setExecutable(false, false);
-            dir.setReadable(true, true);
-            dir.setWritable(true, true);
-            dir.setExecutable(true, true);
-        }
-        File tmp = new File(target.getPath() + ".taku.tmp");
-        try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(value.toString().getBytes(StandardCharsets.UTF_8));
-            out.getFD().sync();
-        }
-        tmp.setReadable(false, false);
-        tmp.setWritable(false, false);
-        tmp.setExecutable(false, false);
-        tmp.setReadable(true, true);
-        tmp.setWritable(true, true);
-        try {
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        }
     }
 
     private static Set<String> unmodifiableSet(String... values) {

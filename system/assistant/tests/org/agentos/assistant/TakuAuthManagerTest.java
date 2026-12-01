@@ -17,6 +17,8 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -37,6 +39,8 @@ public final class TakuAuthManagerTest {
     private static final String USER_ID = "11111111-1111-4111-8111-111111111111";
     private static final String EMAIL = "alice@taku.ai";
     private static final String PUB_KEY = "sb_publishable_test_key";
+    /** Refresh mode 3 holds the refresh response until this opens, then answers 400 invalid_grant. */
+    private static volatile CountDownLatch refreshGate = new CountDownLatch(0);
 
     public static void main(String[] args) throws Exception {
         File dir = Files.createTempDirectory("taku-auth-mgr-test").toFile();
@@ -62,6 +66,7 @@ public final class TakuAuthManagerTest {
         AtomicReference<String> publishedState = new AtomicReference<>("");
         AtomicInteger activateCalls = new AtomicInteger();
         AtomicInteger deactivateCalls = new AtomicInteger();
+        AtomicBoolean brokerDown = new AtomicBoolean(false);
 
         // Mock upstream GoTrue + Worker endpoints
         AtomicInteger refreshCalls = new AtomicInteger();
@@ -91,6 +96,8 @@ public final class TakuAuthManagerTest {
             }
             sendJson(exchange, 200, "{\"available_credits\":42.5,\"active_credits\":42.5,\"scheduled_credits\":0,\"debt_amount\":0,\"next_expiry_at\":null}");
         });
+        // A held refresh must not block the sign-in that replaces it.
+        server.setExecutor(Executors.newCachedThreadPool());
         server.start();
 
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
@@ -99,12 +106,14 @@ public final class TakuAuthManagerTest {
         TakuAuthManager.BrokerSync brokerSync =
                 new TakuAuthManager.BrokerSync() {
                     @Override
-                    public void activate() {
+                    public void activate() throws IOException {
+                        if (brokerDown.get()) throw new IOException("broker down");
                         activateCalls.incrementAndGet();
                     }
 
                     @Override
-                    public void deactivate() {
+                    public void deactivate() throws IOException {
+                        if (brokerDown.get()) throw new IOException("broker down");
                         deactivateCalls.incrementAndGet();
                     }
                 };
@@ -124,6 +133,8 @@ public final class TakuAuthManagerTest {
             unlocked.set(true);
             lockedMgr.onUserUnlocked();
             check("signed_out".equals(lockedMgr.status().getString("authState")), "unlock empty -> signed_out");
+            // Signed out at unlock: any taku-credits a failed earlier sign-out left in the broker goes.
+            check(deactivateCalls.get() == 1, "unlock while signed out removes a stale provider once");
 
             // 3. Google PKCE flow + implicit flow rejection + bad state rejection + replay rejection
             JSONObject oauthStart = lockedMgr.startGoogleOAuth(null);
@@ -168,11 +179,12 @@ public final class TakuAuthManagerTest {
             checkNoSecretsInJson(publishedState.get(), latestAccessToken.get(), latestRefreshToken.get());
 
             // 4. Logout wipes store and deactivates provider cleanly
+            int deactivatesBeforeLogout = deactivateCalls.get();
             JSONObject loggedOut = lockedMgr.logout();
             check("signed_out".equals(loggedOut.getString("authState")), "logout -> signed_out");
             check(!loggedOut.getBoolean("providerRegistered"), "logout clears provider");
             check(!store.exists(), "logout deletes session.enc");
-            check(deactivateCalls.get() == 1, "logout deactivated broker");
+            check(deactivateCalls.get() == deactivatesBeforeLogout + 1, "logout deactivated broker");
 
             // 5. Password login (bad password fails cleanly; valid password signs in)
             expectCode("ERR_INVALID_CREDENTIALS", () -> lockedMgr.loginWithPassword(EMAIL, "wrong-pass"));
@@ -218,6 +230,7 @@ public final class TakuAuthManagerTest {
             AtomicBoolean secondUnlocked = new AtomicBoolean(true);
             TakuAuthManager rebootedMgr =
                     new TakuAuthManager(store, client, fakeClock::get, secondUnlocked::get, sink, brokerSync);
+            rebootedMgr.onUserUnlocked();
             JSONObject rebootStatus = rebootedMgr.status();
             String rebootState = rebootStatus.getString("authState");
             check("refreshing".equals(rebootState) || "signed_in".equals(rebootState),
@@ -238,6 +251,65 @@ public final class TakuAuthManagerTest {
 
             rebootedMgr.clearExpired();
             check("signed_out".equals(rebootedMgr.status().getString("authState")), "clearExpired -> signed_out");
+
+            // 10. A refresh that fails permanently after a newer sign-in must leave that sign-in alone:
+            // session.enc stays, taku-credits stays registered, and the broker is not told to drop it.
+            refreshMode.set(0);
+            check("signed_in".equals(rebootedMgr.loginWithPassword(EMAIL, "secret-123").getString("authState")),
+                    "sign in before the stale refresh");
+            refreshGate = new CountDownLatch(1);
+            refreshMode.set(3);
+            int refreshesBeforeStale = refreshCalls.get();
+            int deactivatesBeforeStale = deactivateCalls.get();
+            var staleCaller = Executors.newSingleThreadExecutor();
+            Future<String> stale = staleCaller.submit(() -> rebootedMgr.getValidAccessToken(true));
+            for (int i = 0; i < 500 && refreshCalls.get() == refreshesBeforeStale; i++) Thread.sleep(10);
+            check(refreshCalls.get() == refreshesBeforeStale + 1, "stale refresh reached the token endpoint");
+            JSONObject replaced = rebootedMgr.loginWithPassword(EMAIL, "secret-123");
+            check("signed_in".equals(replaced.getString("authState")), "new sign-in while the old refresh is held");
+            check("ERR_SESSION_REPLACED".equals(failureCode(stale)), "held refresh caller learns its session was replaced");
+            refreshGate.countDown();
+            staleCaller.shutdown();
+            check(staleCaller.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS), "stale caller finished");
+            for (int i = 0; i < 100 && refreshResponses.get() < refreshCalls.get(); i++) Thread.sleep(10);
+            Thread.sleep(200); // let the refresh thread handle its 400
+            refreshMode.set(0);
+            JSONObject afterStale = rebootedMgr.status();
+            check("signed_in".equals(afterStale.getString("authState")), "stale 400 keeps the new session signed in");
+            check(afterStale.getBoolean("providerRegistered"), "stale 400 keeps taku-credits registered");
+            check(store.exists(), "stale 400 must not delete the new session.enc");
+            check(deactivateCalls.get() == deactivatesBeforeStale, "stale 400 must not deactivate the broker");
+            check(latestAccessToken.get().equals(rebootedMgr.getValidAccessToken(false)), "new session token still served");
+
+            // 11. Sign-out while the broker is down: the provider is reported gone and removed on the
+            // next unlock/observer pass, instead of surviving until the next sign-in.
+            brokerDown.set(true);
+            int deactivatesBeforeDown = deactivateCalls.get();
+            JSONObject downLogout = rebootedMgr.logout();
+            check("signed_out".equals(downLogout.getString("authState")), "logout succeeds with the broker down");
+            check(!downLogout.getBoolean("providerRegistered"), "logout reports no provider with the broker down");
+            brokerDown.set(false);
+            rebootedMgr.onUserUnlocked();
+            check(deactivateCalls.get() == deactivatesBeforeDown + 1, "pending deactivation retried once the broker is back");
+            rebootedMgr.onUserUnlocked();
+            check(deactivateCalls.get() == deactivatesBeforeDown + 1, "confirmed deactivation is not repeated");
+
+            // 12. A session.enc that no longer decrypts (Keystore reset, lost key) is removed and
+            // reported as expired instead of locking the account for the life of the process.
+            check("signed_in".equals(rebootedMgr.loginWithPassword(EMAIL, "secret-123").getString("authState")),
+                    "sign in before corrupting session.enc");
+            File sessionFile = new File(dir, "session.enc");
+            byte[] blob = Files.readAllBytes(sessionFile.toPath());
+            blob[blob.length - 1] ^= 0x5a;
+            Files.write(sessionFile.toPath(), blob);
+            TakuAuthManager corruptMgr = new TakuAuthManager(store, client, fakeClock::get, () -> true, sink, brokerSync);
+            corruptMgr.onUserUnlocked();
+            JSONObject corruptStatus = corruptMgr.status();
+            check("expired".equals(corruptStatus.getString("authState")), "undecryptable session -> expired, got "
+                    + corruptStatus.getString("authState"));
+            check(!store.exists(), "undecryptable session.enc removed");
+            check("signed_in".equals(corruptMgr.loginWithPassword(EMAIL, "secret-123").getString("authState")),
+                    "sign-in works again after an undecryptable session");
 
             System.out.println("TakuAuthManagerTest: PASS");
         } finally {
@@ -310,8 +382,15 @@ public final class TakuAuthManagerTest {
                 sendJson(exchange, 503, "{\"error\":\"temporarily_unavailable\"}");
                 return;
             }
-            if (mode == 2) {
+            if (mode == 3) {
+                try {
+                    refreshGate.await();
+                } catch (InterruptedException ignored) {
+                }
+            }
+            if (mode == 2 || mode == 3) {
                 sendJson(exchange, 400, "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid Refresh Token\"}");
+                refreshResponses.incrementAndGet();
                 return;
             }
             long expSec = (fakeClock.get() / 1000L) + 3600L;
@@ -363,6 +442,17 @@ public final class TakuAuthManagerTest {
                 .put("expires_at", expSec)
                 .put("user", new JSONObject().put("id", USER_ID).put("email", EMAIL))
                 .toString();
+    }
+
+    private static final AtomicInteger refreshResponses = new AtomicInteger();
+
+    private static String failureCode(Future<?> future) throws InterruptedException {
+        try {
+            future.get();
+            return "";
+        } catch (ExecutionException e) {
+            return e.getCause() == null ? "" : e.getCause().getMessage();
+        }
     }
 
     private static void expectCode(String expectedCode, Callable<?> call) throws Exception {

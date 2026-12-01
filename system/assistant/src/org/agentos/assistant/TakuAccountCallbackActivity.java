@@ -1,63 +1,72 @@
 package org.agentos.assistant;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.widget.Toast;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Handles the taku-account://auth/callback OAuth PKCE redirect inside org.agentos.assistant. */
+/**
+ * Handles the taku-account://auth/callback OAuth PKCE redirect inside org.agentos.assistant.
+ * Theme.NoDisplay requires finish() before onResume(), so the code exchange runs on the
+ * application context after this activity is gone, and the Taku AI page opens straight away to
+ * follow the account state.
+ */
 public final class TakuAccountCallbackActivity extends Activity {
-    private static final ExecutorService IO = Executors.newCachedThreadPool();
+    private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "taku-account-callback");
+        thread.setDaemon(true);
+        return thread;
+    });
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        handleIntent(getIntent());
+        handle(getIntent());
+        finish();
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        handleIntent(intent);
+        handle(intent);
+        finish();
     }
 
-    private void handleIntent(Intent intent) {
+    private void handle(Intent intent) {
         Uri data = intent == null ? null : intent.getData();
         String callbackUrl = data == null ? null : data.toString();
-        TakuAccountTokenServer.ensureStarted(this);
-        if (callbackUrl == null || callbackUrl.isEmpty()) {
-            finish();
-            return;
+        if (callbackUrl == null || callbackUrl.isEmpty()) return;
+        Context app = getApplicationContext();
+        TakuAccountTokenServer.ensureStarted(app);
+        if (!AgentFrontendLauncher.openRoute(this, "/system-ai?section=account")) {
+            AgentFrontendLauncher.showUnavailable(this, R.string.taku_settings_unavailable);
         }
         IO.execute(() -> {
-            String toastMessage;
+            int message;
             try {
-                TakuAuthManager.get(getApplicationContext()).completeGoogleOAuthCallback(callbackUrl);
-                toastMessage = "Taku 账号已登录";
+                TakuAuthManager.get(app).completeGoogleOAuthCallback(callbackUrl);
+                message = R.string.taku_account_signed_in;
             } catch (Exception e) {
-                toastMessage = describeError(e.getMessage());
+                message = describeError(e.getMessage());
             }
-            String finalMessage = toastMessage;
-            runOnUiThread(() -> {
-                Toast.makeText(getApplicationContext(), finalMessage, Toast.LENGTH_LONG).show();
-                if (!isFinishing() && !isDestroyed()) {
-                    startActivity(
-                            new Intent(this, TakuAccountSettingsActivity.class)
-                                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
-                    finish();
-                }
-            });
+            int finalMessage = message;
+            new Handler(Looper.getMainLooper()).post(
+                    () -> Toast.makeText(app, finalMessage, Toast.LENGTH_LONG).show());
         });
     }
 
-    private static String describeError(String code) {
-        if ("ERR_IMPLICIT_FLOW_REJECTED".equals(code)) return "拒绝隐式令牌回调，请使用授权码重试";
-        if ("ERR_OAUTH_EXPIRED".equals(code)) return "Google 登录授权已超时，请重试";
-        if ("ERR_OAUTH_CANCELLED".equals(code)) return "已取消 Google 登录";
-        if ("ERR_OAUTH_STATE_INVALID".equals(code)) return "登录校验态无效，请重新发起登录";
-        if ("ERR_TRANSIENT_OFFLINE".equals(code)) return "网络异常，请检查网络后重试";
-        return "Taku 登录未完成，请重试";
+    private static int describeError(String code) {
+        if ("ERR_IMPLICIT_FLOW_REJECTED".equals(code)) return R.string.taku_account_oauth_implicit;
+        if ("ERR_OAUTH_EXPIRED".equals(code)) return R.string.taku_account_oauth_expired;
+        if ("ERR_OAUTH_CANCELLED".equals(code)) return R.string.taku_account_oauth_cancelled;
+        if ("ERR_OAUTH_STATE_INVALID".equals(code)) return R.string.taku_account_oauth_state;
+        if ("ERR_TRANSIENT_OFFLINE".equals(code)) return R.string.taku_account_offline;
+        return R.string.taku_account_sign_in_failed;
     }
 }

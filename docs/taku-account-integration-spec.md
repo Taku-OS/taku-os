@@ -272,18 +272,24 @@ stateDiagram-v2
 - Keystore 中的 `session.enc`、`access_token`、`refresh_token` 密码文本**永远不写入** Settings、属性或 `logcat`。
 
 ### 7.2 机上 Agent 接口（`AgentOpenAccessProvider` + CLI / `cmd` 封装）
-通过 [AgentOpenAccessProvider.java](../system/assistant/src/org/agentos/assistant/AgentOpenAccessProvider.java)（`content://org.agentos.assistant.open-access`）与对应 shell/cmd 入口暴露 5 个权威操作（与 UI 共用 `TakuAuthManager` 同一套校验与状态机）：
+通过 [AgentOpenAccessProvider.java](../system/assistant/src/org/agentos/assistant/AgentOpenAccessProvider.java)（`content://org.agentos.assistant.open-access`）暴露 7 个权威操作（与 UI 共用 `TakuAuthManager` 同一套校验与状态机）。GUI 只有一个入口：React Native `Taku AI` 页的「账号与模型服务」子页（`/system-ai?section=account`）中的 Taku Credits 卡片，经 `AgentGatewayProvider` 的 `takuAccount*` 动作调用同一个 `TakuAuthManager`；密码经原生 `SecretField` 以文件描述符送达，不经过 JavaScript。
+
+登录（`login_password`、`login_oauth_start`）与登出会改变本机消耗哪个账号的 Credits，因此与 `jev/connect` 一样只对可信调用方（root / system / shell / 平台签名）开放，与应用权限中心的授权无关。
 
 | 操作名 | 参数 | 返回 / 行为 | 错误码 |
 | :--- | :--- | :--- | :--- |
 | `taku_account_status` | 无 | 返回 `authState`、`email`、`providerRegistered`、`transientOffline`、`creditsBalance` 及与 BYOK/订阅的相对优先级；**脱敏返回，不含 Token** | `ERR_USER_LOCKED` |
-| `taku_account_login_password` | `email`、`password`（推荐从 stdin / 文件描述符传参避免进命令行历史） | 触发校验并登录、写 Keystore、注册 `taku-credits` | `ERR_USER_LOCKED`、`ERR_INVALID_CREDENTIALS`、`ERR_TRANSIENT_OFFLINE` |
-| `taku_account_login_oauth_start` | 可选 `redirect_uri` | 生成并启动 Google PKCE 授权 URL（供机上 Agent 或用户接管浏览器完成最后 OAuth 授权同意） | `ERR_USER_LOCKED` |
+| `taku_account_login_password` | `email`、`password`（或 shell/root 的 `passwordFile`，仅接受 ≤4096 字节的普通文件） | 触发校验并登录、写 Keystore、注册 `taku-credits` | `PERMISSION_DENIED`、`ERR_USER_LOCKED`、`ERR_INVALID_ARGUMENT`、`ERR_INVALID_CREDENTIALS`、`ERR_TRANSIENT_OFFLINE` |
+| `taku_account_login_oauth_start` | 可选 `redirect_uri`、`launchBrowser` | 生成并启动 Google PKCE 授权 URL（供机上 Agent 或用户接管浏览器完成最后 OAuth 授权同意） | `PERMISSION_DENIED`、`ERR_USER_LOCKED`、`ERR_ALREADY_SIGNED_IN` |
+| `taku_account_cancel_oauth` | 无 | 取消待完成的 Google 登录（`oauth_pending` → `signed_out`） | `ERR_USER_LOCKED` |
 | `taku_account_refresh` | 无 | 触发单飞令牌健康检查并刷新 Credits 余额 | `ERR_NOT_SIGNED_IN`、`ERR_TRANSIENT_OFFLINE`、`ERR_TOKEN_EXPIRED` |
-| `taku_account_logout` | 无 | 清除 Keystore `session.enc`、注销 `taku-credits` Provider、置空状态 | `ERR_USER_LOCKED` |
+| `taku_account_logout` | 无 | 清除 Keystore `session.enc`、注销 `taku-credits` Provider、置空状态 | `PERMISSION_DENIED`、`ERR_USER_LOCKED` |
+| `taku_account_clear_expired` | 无 | 确认过期提示（`expired` → `signed_out`），以便重新登录 | `ERR_USER_LOCKED` |
+
+`taku-credits` 在 Broker 中的注册由 `TakuAuthManager` 按当前状态对齐：登录、登出、过期与首次解锁都会标记待同步；Broker 不可用时登出仍立即生效，注销在下次解锁或 Broker 每分钟拉起观察服务时重试。一次在新登录之后才返回 `invalid_grant` 的旧刷新不会删除新会话或注销 Provider。
 
 ### 7.3 预置文档与隔离模拟器验证要求
-1. **预置 Agent 文档同步**：随改动同步更新系统预置 Agent 文档，记录上述 5 个接口的真实调用格式、参数、错误码，并如实注明 *Google OAuth 同意页面依赖交互式浏览器完成外部身份授权*，而状态查询、邮箱密码登录、刷新与登出均具备 100% 机上对等能力。
+1. **预置 Agent 文档同步**：随改动同步更新系统预置 Agent 文档，记录上述 7 个接口的真实调用格式、参数、错误码，并如实注明 *Google OAuth 同意页面依赖交互式浏览器完成外部身份授权*，而状态查询、邮箱密码登录、刷新与登出均具备 100% 机上对等能力。
 2. **隔离模拟器验收**：功能落地时必须在隔离 ARM64 模拟器实机核对：
    - GUI 登录后 via `settings` / `content` 读取到完全一致的 `signed_in` 与 `taku_magpie_providers` 状态；
    - 通过 Agent CLI 执行 `login_password` / `refresh` / `logout` 后 GUI 实时同步变化；
@@ -299,7 +305,7 @@ stateDiagram-v2
 2. **Android Keystore 认证核心（`org.agentos.assistant`）**：实现 `TakuAuthManager` 与 AES-GCM `session.enc` 存储、`MatterReceiver` 监听 `USER_UNLOCKED` 解封、单飞刷新与瞬态错误保留策略。
 3. **Broker 环回代理（`taku_broker`）**：实现 `TakuProxyRelay`（`127.0.0.1:3426`）、扩展 `taku_ai` iptables UID 白名单、`TAKU_PROXY_RELAY_TOKEN` 校验与 `SO_PEERCRED` IPC，完成 `/openai/v1/*`、`/claude/v1/*`、`/models/v1/*` 至公共 AI Gateway `https://worker.taku.ai` 及 `/decide/*` 至 `https://worker.taku.ai/typesafe/v1/*` 转发。
 4. **Magpie 增量注册与极简 UI**：仅注册表 3.1 核准的 `LegacyRequestIDs` 兼容模型；在 `Taku AI` 服务商页落地严格登录态（Google PKCE + 邮箱密码 + 刷新/登出，零注册零忘记密码，符合 Taku Mobile DS v0.8）。
-5. **Agent 契约落地与文档更新**：接入 `AgentOpenAccessProvider` 5 个操作，更新预置 Agent 文档，完成隔离模拟器双路径一致性验证。
+5. **Agent 契约落地与文档更新**：接入 `AgentOpenAccessProvider` 7 个操作，更新预置 Agent 文档，完成隔离模拟器双路径一致性验证。
 
 ### Phase 2：健壮性增强与存量债务清理
 1. **存量硬编码清理**：替换 [SystemAi.kt](../system/assistant/broker/org/agentos/lab/SystemAi.kt) 第 424 行、`SystemAiSettings.java` 与 `MemoryGen.java` 中的旧硬编码模型字串，统一收敛到 Magpie scene bindings 与 3.1 合法目录 ID。

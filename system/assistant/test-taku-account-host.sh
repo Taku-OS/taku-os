@@ -1,5 +1,6 @@
 #!/bin/bash
 # Host-only regression for Taku Account encryption store, auth state machine, and Broker loopback relay.
+# The relay registers taku-credits through the real MagpieSettings (Android file APIs stubbed).
 set -euo pipefail
 cd "$(python3 -c 'import os,sys;print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$0")/../.."
 source scripts/android-env.sh
@@ -22,6 +23,7 @@ PY
 fi
 CP="$JSON_JAR:$ANDROID_JAR"
 "$JDK/bin/javac" --release 17 --add-modules jdk.httpserver -cp "$CP" -d "$OUTPUT/classes" \
+  system/assistant/tests/taku-account-host/org/agentos/assistant/NativeClient.java \
   system/assistant/src/org/agentos/assistant/TakuAccountStore.java \
   system/assistant/src/org/agentos/assistant/TakuAccountClient.java \
   system/assistant/src/org/agentos/assistant/TakuAuthManager.java \
@@ -30,6 +32,11 @@ CP="$JSON_JAR:$ANDROID_JAR"
   system/assistant/broker/org/agentos/lab/AiPolicy.java \
   system/assistant/broker/org/agentos/lab/MagpieProviderSecrets.java \
   system/assistant/broker/org/agentos/lab/SystemAiSettings.java \
+  system/assistant/tests/magpie-host/android/os/*.java \
+  system/assistant/tests/magpie-host/android/system/*.java \
+  system/assistant/tests/magpie-host/org/agentos/lab/*.java \
+  system/assistant/broker/org/agentos/lab/MagpieSettings.java \
+  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \
   system/assistant/broker/org/agentos/lab/TakuCreditsCatalog.java \
   system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
   system/assistant/tests/org/agentos/lab/TakuProxyRelayTest.java

@@ -251,16 +251,6 @@ final class SystemAiUiBridge {
         put(c, GROUPS, groups.toString());
         return new JSONObject();
       }
-      case "openTakuAccount":
-        c.startActivity(new Intent(c, TakuAccountSettingsActivity.class)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        return new JSONObject();
-      case "takuAccountRefresh":
-        TakuAccountTokenServer.ensureStarted(c);
-        return TakuAuthManager.get(c).refreshAccount();
-      case "takuAccountLogout":
-        TakuAccountTokenServer.ensureStarted(c);
-        return TakuAuthManager.get(c).logout();
       default:
         throw new IOException("UNSUPPORTED_ACTION");
     }

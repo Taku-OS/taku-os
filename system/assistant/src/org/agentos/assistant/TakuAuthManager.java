@@ -1,25 +1,26 @@
 package org.agentos.assistant;
 
 import android.content.Context;
-import android.net.LocalSocket;
-import android.net.LocalSocketAddress;
 import android.os.UserManager;
 import android.provider.Settings;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.InvalidKeyException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
+import javax.crypto.BadPaddingException;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
@@ -99,12 +100,12 @@ final class TakuAuthManager {
                                 new BrokerSync() {
                                     @Override
                                     public void activate() throws Exception {
-                                        sendBrokerControl("activate");
+                                        NativeClient.exchange(brokerRequest("activate"));
                                     }
 
                                     @Override
                                     public void deactivate() throws Exception {
-                                        sendBrokerControl("deactivate");
+                                        NativeClient.exchange(brokerRequest("deactivate"));
                                     }
                                 });
             }
@@ -120,11 +121,23 @@ final class TakuAuthManager {
     private final BrokerSync brokerSync;
     private final SecureRandom random = new SecureRandom();
     private final Object lock = new Object();
+    /** Serializes broker IPC; never held together with [lock] while waiting on the broker. */
+    private final Object brokerLock = new Object();
+    private final ExecutorService brokerWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "taku-account-broker-sync");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private String authState = STATE_LOCKED_BOOT;
     private boolean unlocked;
     private boolean providerRegistered;
-    private boolean pendingBrokerActivation;
+    /**
+     * The broker's taku-credits registration may differ from this owner's state: set by every
+     * sign-in, sign-out, expiry and first load, cleared once the broker confirms the desired
+     * state (registered with a session, removed without one).
+     */
+    private boolean brokerDirty = true;
     private boolean transientOffline;
     private TakuAccountStore.Session currentSession;
     private PendingPkce pendingPkce;
@@ -148,20 +161,27 @@ final class TakuAuthManager {
         this.brokerSync = brokerSync;
     }
 
+    /**
+     * Loads the session for request paths (status, token, account actions) without waiting on the
+     * broker: a pending registration change is handed to the broker worker instead.
+     */
     void ensureUnlockedLoaded() {
-        if (unlockedSupplier.getAsBoolean()) {
-            try {
-                onUserUnlocked();
-            } catch (Exception ignored) {
-                // Status/token requests will still observe state or retry broker activation.
+        if (!unlockedSupplier.getAsBoolean()) return;
+        try {
+            synchronized (lock) {
+                if (!unlocked) loadSessionLocked();
             }
+        } catch (Exception ignored) {
+            // Requests observe locked_boot and retry the load on their next call.
         }
+        reconcileBrokerAsync();
     }
 
+    /**
+     * Boot, unlock and the broker's periodic observer-service start: loads the session if needed
+     * and pushes any pending taku-credits registration change on the calling (background) thread.
+     */
     void onUserUnlocked() throws Exception {
-        TakuAccountStore.Session loadedSession = null;
-        boolean shouldActivateBroker = false;
-
         synchronized (lock) {
             if (!unlockedSupplier.getAsBoolean()) {
                 authState = STATE_LOCKED_BOOT;
@@ -170,40 +190,69 @@ final class TakuAuthManager {
                 return;
             }
             if (!unlocked) {
-                unlocked = true;
-                if (!store.exists()) {
-                    authState = STATE_SIGNED_OUT;
-                    providerRegistered = false;
-                    currentSession = null;
-                    publishStateLocked();
-                    return;
-                }
-                loadedSession = store.read();
-                currentSession = loadedSession;
-                shouldActivateBroker = true;
-                transientOffline = false;
-                if (needsRefreshLocked(loadedSession)) {
-                    authState = STATE_REFRESHING;
-                    startRefreshFlightLocked();
-                } else {
-                    authState = STATE_SIGNED_IN;
-                }
-                publishStateLocked();
-            } else if (pendingBrokerActivation && currentSession != null) {
-                shouldActivateBroker = true;
+                loadSessionLocked();
             }
         }
+        reconcileBroker();
+    }
 
-        if (shouldActivateBroker) {
-            tryActivateBroker();
+    /**
+     * Reads session.enc once after unlock. A blob that can never decrypt or parse again (a
+     * Keystore reset, a lost key, tampering) is removed and reported as expired so the user can
+     * sign in again; any other failure leaves the account locked and is retried on the next call.
+     */
+    private void loadSessionLocked() throws Exception {
+        if (!store.exists()) {
+            unlocked = true;
+            authState = STATE_SIGNED_OUT;
+            providerRegistered = false;
+            currentSession = null;
+            brokerDirty = true;
+            publishStateLocked();
+            return;
         }
+        TakuAccountStore.Session loadedSession;
+        try {
+            loadedSession = store.read();
+        } catch (Exception failure) {
+            if (!isUnreadableSession(failure)) throw failure;
+            try {
+                store.clear();
+            } catch (Exception ignored) {
+                // A file that cannot be removed is still never trusted again in this process.
+            }
+            unlocked = true;
+            currentSession = null;
+            providerRegistered = false;
+            brokerDirty = true;
+            transientOffline = false;
+            authState = STATE_EXPIRED;
+            publishStateLocked();
+            return;
+        }
+        unlocked = true;
+        currentSession = loadedSession;
+        brokerDirty = true;
+        transientOffline = false;
+        if (needsRefreshLocked(loadedSession)) {
+            authState = STATE_REFRESHING;
+            startRefreshFlightLocked();
+        } else {
+            authState = STATE_SIGNED_IN;
+        }
+        publishStateLocked();
+    }
+
+    static boolean isUnreadableSession(Throwable failure) {
+        return failure instanceof BadPaddingException
+                || failure instanceof InvalidKeyException
+                || failure instanceof JSONException
+                || failure instanceof IllegalArgumentException
+                || failure instanceof IllegalStateException;
     }
 
     JSONObject status() throws Exception {
         ensureUnlockedLoaded();
-        if (unlocked && pendingBrokerActivation && currentSession != null) {
-            tryActivateBroker();
-        }
         synchronized (lock) {
             return buildPublicStatusLocked();
         }
@@ -338,7 +387,6 @@ final class TakuAuthManager {
                 authState = STATE_SIGNED_OUT;
                 currentSession = null;
                 providerRegistered = false;
-                pendingBrokerActivation = false;
                 transientOffline = false;
                 cachedCreditsBalance = null;
                 publishStateLocked();
@@ -357,10 +405,8 @@ final class TakuAuthManager {
                 throw new IOException("ERR_NOT_SIGNED_IN");
             }
             if (!forceRefresh && !needsRefreshLocked(currentSession)) {
-                if (pendingBrokerActivation) {
-                    // Best-effort sync if boot raced Broker startup.
-                    tryActivateBroker();
-                }
+                // Broker IPC never runs on a token request: the relay is waiting on this answer.
+                if (brokerDirty) reconcileBrokerAsync();
                 return currentSession.accessToken;
             }
             if (refreshInFlight != null) {
@@ -413,6 +459,9 @@ final class TakuAuthManager {
         requireUnlocked();
         CompletableFuture<String> staleFlight;
         synchronized (lock) {
+            // The session file goes in the same transition as the generation bump, so a
+            // concurrent sign-in can never save first and then lose its file to this logout.
+            store.clear();
             sessionGeneration++;
             staleFlight = refreshInFlight;
             refreshInFlight = null;
@@ -420,8 +469,7 @@ final class TakuAuthManager {
             currentSession = null;
             cachedCreditsBalance = null;
             creditsUpdatedAtMs = 0L;
-            providerRegistered = false;
-            pendingBrokerActivation = false;
+            brokerDirty = true;
             transientOffline = false;
             authState = STATE_SIGNED_OUT;
             publishStateLocked();
@@ -429,12 +477,9 @@ final class TakuAuthManager {
         if (staleFlight != null) {
             staleFlight.completeExceptionally(new IOException("ERR_NOT_SIGNED_IN"));
         }
-        store.clear();
-        try {
-            brokerSync.deactivate();
-        } catch (Exception ignored) {
-            // Broker restart/offline deactivation is idempotent on next activate or broker boot reconciliation.
-        }
+        // A broker that is down keeps brokerDirty set; reconcileBroker retries on the next
+        // unlock and on every observer-service start, so the provider cannot outlive the session.
+        reconcileBroker();
         synchronized (lock) {
             return buildPublicStatusLocked();
         }
@@ -463,13 +508,14 @@ final class TakuAuthManager {
                         verifiedUser.userId,
                         resolvedEmail,
                         now);
-        store.save(session);
         CompletableFuture<String> staleFlight;
         synchronized (lock) {
+            store.save(session);
             sessionGeneration++;
             staleFlight = refreshInFlight;
             refreshInFlight = null;
             currentSession = session;
+            brokerDirty = true;
             pendingPkce = null;
             transientOffline = false;
             cachedCreditsBalance = null;
@@ -480,7 +526,7 @@ final class TakuAuthManager {
         if (staleFlight != null) {
             staleFlight.completeExceptionally(new IOException("ERR_SESSION_REPLACED"));
         }
-        tryActivateBroker();
+        reconcileBroker();
         try {
             TakuAccountClient.BalanceInfo balance = client.fetchBalance(session.accessToken);
             synchronized (lock) {
@@ -544,33 +590,34 @@ final class TakuAuthManager {
                 refreshInFlight = null;
                 publishStateLocked();
             }
-            if (!providerRegistered) {
-                tryActivateBroker();
-            }
             flight.complete(updated.accessToken);
+            reconcileBrokerAsync();
         } catch (TakuAccountClient.PermanentAuthException permanent) {
-            try {
-                store.clear();
-            } catch (Exception ignored) {
-                // Keep transitioning to expired regardless of disk state.
-            }
+            // One transition: only the flight that still owns the current session may delete
+            // session.enc and ask the broker to drop taku-credits. A refresh that lost to a newer
+            // sign-in or logout must leave both alone.
             synchronized (lock) {
-                if (generation == sessionGeneration && refreshInFlight == flight) {
-                    currentSession = null;
-                    cachedCreditsBalance = null;
-                    creditsUpdatedAtMs = 0L;
-                    providerRegistered = false;
-                    pendingBrokerActivation = false;
-                    transientOffline = false;
-                    authState = STATE_EXPIRED;
-                    refreshInFlight = null;
-                    publishStateLocked();
+                if (generation != sessionGeneration || refreshInFlight != flight) {
+                    flight.completeExceptionally(new IOException("ERR_NOT_SIGNED_IN"));
+                    return;
                 }
+                try {
+                    store.clear();
+                } catch (Exception ignored) {
+                    // Keep transitioning to expired regardless of disk state.
+                }
+                sessionGeneration++;
+                currentSession = null;
+                cachedCreditsBalance = null;
+                creditsUpdatedAtMs = 0L;
+                brokerDirty = true;
+                transientOffline = false;
+                authState = STATE_EXPIRED;
+                refreshInFlight = null;
+                publishStateLocked();
             }
-            try {
-                brokerSync.deactivate();
-            } catch (Exception ignored) {
-            }
+            // Drop taku-credits before answering, so no caller sees expired with the provider live.
+            reconcileBroker();
             flight.completeExceptionally(new IOException("ERR_TOKEN_EXPIRED"));
         } catch (Exception transientFailure) {
             // Preserve session.enc and taku-credits provider on offline/5xx/429/timeout.
@@ -588,24 +635,49 @@ final class TakuAuthManager {
         }
     }
 
-    private void tryActivateBroker() {
-        try {
-            brokerSync.activate();
-            synchronized (lock) {
-                if (currentSession != null && !STATE_EXPIRED.equals(authState)) {
-                    providerRegistered = true;
-                    pendingBrokerActivation = false;
-                    publishStateLocked();
+    /**
+     * Brings the broker's taku-credits registration in line with the current state. Each pass
+     * reads the desired state when it starts, so a request queued by an older transition can never
+     * undo a newer one: a stale expiry that runs after a new sign-in activates instead.
+     */
+    void reconcileBroker() {
+        synchronized (brokerLock) {
+            for (int attempt = 0; attempt < 3; attempt++) {
+                boolean wantActive;
+                long generation;
+                synchronized (lock) {
+                    if (!unlocked || !brokerDirty) return;
+                    wantActive = currentSession != null && !STATE_EXPIRED.equals(authState);
+                    generation = sessionGeneration;
                 }
-            }
-        } catch (Exception ignored) {
-            synchronized (lock) {
-                if (currentSession != null && !STATE_EXPIRED.equals(authState)) {
-                    pendingBrokerActivation = true;
+                boolean applied;
+                try {
+                    if (wantActive) brokerSync.activate(); else brokerSync.deactivate();
+                    applied = true;
+                } catch (Exception ignored) {
+                    applied = false;
+                }
+                synchronized (lock) {
+                    if (generation != sessionGeneration) continue;
+                    if (applied) {
+                        brokerDirty = false;
+                        providerRegistered = wantActive;
+                    } else if (!wantActive) {
+                        providerRegistered = false;
+                    }
                     publishStateLocked();
+                    return;
                 }
             }
         }
+    }
+
+    /** Runs [reconcileBroker] off the caller's thread when the broker may be out of date. */
+    void reconcileBrokerAsync() {
+        synchronized (lock) {
+            if (!unlocked || !brokerDirty) return;
+        }
+        brokerWorker.execute(this::reconcileBroker);
     }
 
     private void requireUnlocked() throws IOException {
@@ -640,7 +712,7 @@ final class TakuAuthManager {
                 .put("authState", authState)
                 .put("userUnlocked", unlocked)
                 .put("providerId", "taku-credits")
-                .put("providerRegistered", providerRegistered)
+                .put("providerRegistered", providerRegistered && currentSession != null)
                 .put("transientOffline", transientOffline)
                 .put("priorityHint", PRIORITY_HINT);
         if (currentSession != null && (STATE_SIGNED_IN.equals(authState) || STATE_REFRESHING.equals(authState))) {
@@ -658,31 +730,8 @@ final class TakuAuthManager {
         return out;
     }
 
-    private static void sendBrokerControl(String action) throws Exception {
-        JSONObject request = new JSONObject().put("op", "takuAccount").put("action", action);
-        try (LocalSocket socket = new LocalSocket()) {
-            socket.connect(new LocalSocketAddress("taku-agent-native"));
-            if (socket.getPeerCredentials().getUid() != 0) {
-                throw new IOException("ERR_INVALID_RUNTIME_IDENTITY");
-            }
-            socket.setSoTimeout(30_000);
-            socket.getOutputStream().write(request.toString().getBytes(StandardCharsets.UTF_8));
-            socket.shutdownOutput();
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[1024];
-            InputStream in = socket.getInputStream();
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                out.write(buf, 0, n);
-                if (out.size() > 64 * 1024) {
-                    throw new IOException("ERR_BROKER_RESPONSE_TOO_LARGE");
-                }
-            }
-            JSONObject answer = new JSONObject(out.toString(StandardCharsets.UTF_8));
-            if (!answer.optBoolean("ok")) {
-                throw new IOException(answer.optString("message", "ERR_BROKER_SYNC_FAILED"));
-            }
-        }
+    private static JSONObject brokerRequest(String action) throws Exception {
+        return new JSONObject().put("op", "takuAccount").put("action", action);
     }
 
     private static String awaitRefresh(CompletableFuture<String> future) throws Exception {

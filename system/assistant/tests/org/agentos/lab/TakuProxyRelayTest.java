@@ -256,15 +256,38 @@ public final class TakuProxyRelayTest {
             check(!afterSecrets.has("taku-credits") && afterSecrets.has("byok-openrouter"),
                     "only taku-credits secret removed from taku-credentials.json");
 
+            // 11. On an install whose Settings were never migrated, registering runs MagpieSettings'
+            // migration first: legacy providers and their keys survive next to taku-credits instead of
+            // being hidden behind a configuration that holds only taku-credits.
+            File legacyDir = Files.createTempDirectory("taku-credits-legacy").toFile();
+            File legacyProviders = new File(legacyDir, "providers.json");
+            File legacySecrets = new File(legacyDir, "taku-credentials.json");
+            Files.writeString(legacyProviders.toPath(), new JSONObject()
+                    .put("providers", new JSONArray().put(new JSONObject()
+                            .put("id", "legacy").put("name", "Legacy").put("key", "legacy-key")
+                            .put("models", new JSONArray().put("m1"))))
+                    .put("groups", new JSONArray()).toString());
+            MemoryStore fresh = new MemoryStore();
+            TakuCreditsCatalog.registerProvider(fresh, legacyProviders, legacySecrets, "taku-relay-" + "a".repeat(64));
+            JSONObject migrated = new JSONObject(fresh.get(SystemAiSettings.CONFIG));
+            JSONArray migratedProviders = migrated.getJSONArray("providers");
+            java.util.Set<String> ids = new java.util.HashSet<>();
+            for (int i = 0; i < migratedProviders.length(); i++) ids.add(migratedProviders.getJSONObject(i).getString("id"));
+            check(ids.contains("legacy") && ids.contains("taku-credits"), "legacy provider kept beside taku-credits: " + ids);
+            check(!migrated.toString().contains("legacy-key"), "legacy key moved out of Settings");
+            JSONObject legacyCredentials = new JSONObject(Files.readString(legacySecrets.toPath()));
+            check(legacyCredentials.has("taku-credits") && legacyCredentials.toString().contains("legacy-key"),
+                    "both credentials stored in taku-credentials.json");
+            JSONObject projected = new JSONObject(Files.readString(legacyProviders.toPath()));
+            check(projected.toString().contains("legacy-key") && projected.toString().contains("taku-relay-"),
+                    "Magpie projection carries both providers");
+            deleteTree(legacyDir);
+
             System.out.println("TakuProxyRelayTest: PASS");
         } finally {
             relay.stopServer();
             upstream.stop(0);
-            Files.deleteIfExists(providersFile.toPath());
-            Files.deleteIfExists(secretsFile.toPath());
-            Files.deleteIfExists(new File(dir, "providers.json.taku.tmp").toPath());
-            Files.deleteIfExists(new File(dir, "taku-credentials.json.taku.tmp").toPath());
-            Files.deleteIfExists(dir.toPath());
+            deleteTree(dir);
         }
     }
 
@@ -337,6 +360,12 @@ public final class TakuProxyRelayTest {
         int n;
         while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
         return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private static void deleteTree(File file) {
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) deleteTree(child);
+        file.delete();
     }
 
     private static void check(boolean ok, String message) {

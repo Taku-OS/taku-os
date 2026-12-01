@@ -40,6 +40,8 @@ final class TakuProxyRelay {
     private static final int MAX_BODY_BYTES = 4 * 1024 * 1024;
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 60_000;
+    /** Covers a token refresh in the assistant (10s connect + 15s read) plus queueing. */
+    static final int TOKEN_TIMEOUT_MS = 45_000;
 
     interface TokenSupplier {
         TokenResult getAccessToken(boolean forceRefresh) throws IOException;
@@ -128,28 +130,45 @@ final class TakuProxyRelay {
                         new SocketTokenSupplier(),
                         bridge);
         relay.startServer();
-        StartupProbe probe = configuredStartupProbe;
-        if (probe != null) {
-            try {
-                if (probe.isProviderPersisted()) {
-                    relay.activate();
-                }
-            } catch (Exception ignored) {
-            }
-        }
         shared = relay;
     }
 
+    /**
+     * A broker restart loses the in-memory relay token, so a taku-credits credential that survived
+     * it is replaced with a fresh one. Runs after Magpie's startup reconcile; the assistant, which
+     * owns the account, removes it again if the user had signed out while the broker was down.
+     */
+    static void restorePersisted() {
+        StartupProbe probe = configuredStartupProbe;
+        if (probe == null) return;
+        try {
+            if (!probe.isProviderPersisted()) return;
+            start();
+            shared.activate();
+        } catch (Exception e) {
+            System.err.println("Taku Credits restore: " + e.getMessage());
+        }
+    }
+
     static JSONObject control(JSONObject input) throws Exception {
-        start();
         String action = input.getString("action");
         switch (action) {
             case "activate":
+                start();
                 shared.activate();
                 return new JSONObject().put("activated", true);
-            case "deactivate":
-                shared.deactivate();
+            case "deactivate": {
+                // Removing the provider must not depend on the relay being able to listen.
+                TakuProxyRelay relay = shared;
+                if (relay != null) {
+                    relay.deactivate();
+                } else {
+                    ProviderStoreBridge bridge = configuredBridge;
+                    if (bridge == null) throw new IOException("RELAY_RUNTIME_NOT_CONFIGURED");
+                    bridge.unregister();
+                }
                 return new JSONObject().put("deactivated", true);
+            }
             default:
                 throw new IOException("UNSUPPORTED_TAKU_ACCOUNT_ACTION");
         }
@@ -712,7 +731,7 @@ final class TakuProxyRelay {
                 if (uid != 0 && uid != 1000) {
                     return TokenResult.error("ERR_INVALID_RUNTIME_IDENTITY");
                 }
-                socket.setSoTimeout(15_000);
+                socket.setSoTimeout(TOKEN_TIMEOUT_MS);
                 JSONObject req = new JSONObject()
                         .put("action", "getAccessToken")
                         .put("forceRefresh", forceRefresh);
