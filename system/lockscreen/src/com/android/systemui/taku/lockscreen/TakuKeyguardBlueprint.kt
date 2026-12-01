@@ -46,6 +46,7 @@ constructor(
     assistantSection: TakuAssistantSection,
     stockDateSection: TakuStockDateSection,
     lockStatusSection: TakuLockStatusSection,
+    edgeGlowSection: TakuEdgeGlowSection,
     bouncerSection: TakuBouncerSection,
     unlockSlideSection: TakuUnlockSlideSection,
     // Not used here: injecting it registers `cmd statusbar lockscreen` with the Taku lock screen.
@@ -55,13 +56,14 @@ constructor(
 
     // Z-order follows this list. The background is the root's background drawable; the cards sit
     // under every stock view (shortcuts, lock icon, indication text keep their touches); the Taku button
-    // is on top. The stock-date section adds no view and must apply after the smartspace section.
+    // is on top. The AI edge glow covers the cards and stock views, under the Taku button, its menu and
+    // the island strip. The stock-date section adds no view and must apply after the smartspace section.
     // The lock status is a strip at the camera that takes no touches. The bouncer section adds no
     // view to the keyguard root: it styles the bouncer, which is outside it. The unlock slide moves
     // the root itself and puts Taku Home's background under it, outside the root.
     override val sections: List<KeyguardSection> =
         listOf(backgroundSection, notificationSection) + defaultBlueprint.sections +
-            listOf(assistantSection, stockDateSection, lockStatusSection, bouncerSection, unlockSlideSection)
+            listOf(edgeGlowSection, assistantSection, stockDateSection, lockStatusSection, bouncerSection, unlockSlideSection)
 
     companion object {
         const val ID = "taku"

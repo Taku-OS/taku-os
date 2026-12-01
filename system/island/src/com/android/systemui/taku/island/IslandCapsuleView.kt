@@ -126,16 +126,19 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
-        // A status only announces itself; an activity's gestures do not apply to it.
-        if (item?.source == IslandActivity.SOURCE_STATUS) return
+        // A status or the lock screen's own capsule only announces itself; an activity's gestures do not apply.
+        if (displayOnly(item)) return
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Expand"))
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, "Next activity"))
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, "Hide"))
     }
 
+    private fun displayOnly(activity: IslandActivity?) =
+        activity?.source == IslandActivity.SOURCE_STATUS || activity?.source == IslandActivity.SOURCE_LOCK_SCREEN
+
     override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean = when (action) {
-        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> { next(); true }
-        AccessibilityNodeInfo.ACTION_DISMISS -> { hide(); true }
+        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> if (displayOnly(item)) false else { next(); true }
+        AccessibilityNodeInfo.ACTION_DISMISS -> if (displayOnly(item)) false else { hide(); true }
         else -> super.performAccessibilityAction(action, arguments)
     }
 
@@ -335,6 +338,7 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
         bindLock(activity)
         val overlay = statusOverlay
         contentDescription = if (activity.source == IslandActivity.SOURCE_STATUS) activity.title
+            else if (activity.source == IslandActivity.SOURCE_LOCK_SCREEN) (if (overlay != null) "${overlay.title}. " else "") + activity.title
             else if (overlay != null && redacted) "${overlay.title}. An activity is running."
             else (if (overlay != null) "${overlay.title}. " else "") +
             "${if (stale) "May be outdated. " else ""}${activity.title}. ${activity.body}. " +

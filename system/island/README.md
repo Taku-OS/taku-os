@@ -73,6 +73,10 @@ pinned above the notification cards. The lock screen draws them with this packag
   track title in the pill and the notification's transport buttons on the card.
 - `state.presentation.surface` is `lock-screen` or `status-bar`; `state.presentation.lockScreen`
   reports `{key, redacted, card}`.
+- The lock screen may draw its own presentation in `IslandStatusView` as an `IslandActivity` of source
+  `lock-screen` (its AI-working capsule, docs/lock-screen.md 4.5.2): display only (no gestures or
+  accessibility actions), never in the store, never in the status bar. `cmd statusbar island` does not
+  see it; `cmd statusbar lockscreen state` → `aiWorking` reports it.
 
 Not built into SystemUI or run on an emulator or device.
 

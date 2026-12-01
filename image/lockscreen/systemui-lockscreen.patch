@@ -866,6 +866,152 @@
 +    }
 +}
 --- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuAiWorking.kt
+@@ -0,0 +1,143 @@
++package com.android.systemui.taku.lockscreen
++
++import android.content.Context
++import android.os.Process
++import android.view.View
++import androidx.constraintlayout.widget.ConstraintLayout
++import androidx.constraintlayout.widget.ConstraintSet
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.repeatOnLifecycle
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.keyguard.domain.interactor.KeyguardInteractor
++import com.android.systemui.keyguard.shared.model.KeyguardSection
++import com.android.systemui.lifecycle.repeatWhenAttached
++import com.android.systemui.statusbar.notification.stack.ui.viewmodel.SharedNotificationContainerViewModel
++import com.android.systemui.taku.island.IslandActivity
++import java.util.Locale
++import javax.inject.Inject
++import kotlinx.coroutines.DisposableHandle
++import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.distinctUntilChanged
++import org.json.JSONArray
++import org.json.JSONObject
++
++/**
++ * What the whole lock screen shows while an AI shortcut works (Figma 979:783), besides the card's own
++ * glow box: the island capsule at the camera, with the thinking loader and "Drafting replies…"
++ * ([TakuLockStatusSection]), and the screen-edge glow ([TakuEdgeGlowSection]). Both follow
++ * [TakuLockscreenAi.runs]: shown while any run is WORKING, gone once it is ready, failed or cancelled.
++ * Lock screen only: the status-bar island never shows them.
++ */
++object TakuAiWorking {
++    /** The capsule's key in `cmd statusbar lockscreen state` → `island.capsule` (never an island activity). */
++    const val KEY = "taku:lockscreen:ai-working"
++
++    /** The runs working now, in the order they started. */
++    fun working(runs: Map<String, TakuAiRun>): List<TakuAiRun> = runs.values.filter { it.state == TakuAiRun.State.WORKING }
++
++    private fun zh(context: Context) = context.resources.configuration.locales[0]?.language == Locale.CHINESE.language
++
++    /**
++     * The capsule's text: "Drafting replies…" while every working run drafts a reply, else "Taku is
++     * working…"; null without a working run. Kept here, in English and Chinese, because the patch adds
++     * no SystemUI resources (as [TakuAiStrings]).
++     */
++    fun label(context: Context, working: List<TakuAiRun>): String? = when {
++        working.isEmpty() -> null
++        working.all { it.mode == TakuAgentAction.RESULT_REPLY } -> if (zh(context)) "正在起草回复…" else "Drafting replies…"
++        else -> if (zh(context)) "Taku 正在处理…" else "Taku is working…"
++    }
++
++    /**
++     * The capsule's content in the island's vocabulary: Taku's AI animation (the dot-matrix thinking
++     * loader) as group A in the disc, [label] as group B's text in the pill. Display only
++     * ([IslandActivity.SOURCE_LOCK_SCREEN]): no gestures, card or actions, and never in the store.
++     */
++    fun capsule(context: Context, label: String): IslandActivity = IslandActivity(KEY, context.packageName,
++        Process.myUid(), 0,
++        JSONObject().put("version", 2)
++            .put("compact", JSONObject()
++                .put("a", JSONObject().put("type", "animation").put("name", "ai-working"))
++                .put("b", JSONObject().put("type", "text").put("text", label)))
++            .put("expanded", JSONObject().put("template", "basic").put("title", label)),
++        emptyMap(), emptyMap(), null, null, null, source = IslandActivity.SOURCE_LOCK_SCREEN)
++}
++
++/**
++ * The screen-edge glow of Figma 979:783 while an AI shortcut works: Taku Home's agent working glow
++ * ([TakuEdgeGlowView], ported), full screen in the keyguard root over the cards and stock views and
++ * under the Taku button, its menu and the island strip. It takes no touches and is not announced.
++ *
++ * It fades in while any run is WORKING on the lock screen without the shade and not dozing, and out
++ * with the same clock as Taku Home's. With animations off (animator duration scale 0) the light is
++ * still, as in Taku Home. Faded out, the view is GONE, so it is no visible keyguard child while idle.
++ */
++@SysUISingleton
++class TakuEdgeGlowSection
++@Inject
++constructor(
++    private val ai: TakuLockscreenAi,
++    private val keyguardInteractor: KeyguardInteractor,
++    private val containerViewModel: SharedNotificationContainerViewModel,
++) : KeyguardSection() {
++    private val viewId = View.generateViewId()
++    private var binding: DisposableHandle? = null
++    private var glow: TakuEdgeGlowView? = null
++
++    override fun addViews(constraintLayout: ConstraintLayout) {
++        if (constraintLayout.findViewById<View>(viewId) != null) return
++        constraintLayout.addView(TakuEdgeGlowView(constraintLayout.context, onHidden = { it.visibility = View.GONE }).apply {
++            id = viewId
++            visibility = View.GONE
++        })
++    }
++
++    override fun bindData(constraintLayout: ConstraintLayout) {
++        val view = constraintLayout.findViewById<TakuEdgeGlowView>(viewId) ?: return
++        glow = view
++        binding?.dispose()
++        binding = view.repeatWhenAttached {
++            repeatOnLifecycle(Lifecycle.State.CREATED) {
++                combine(ai.runs, containerViewModel.isOnLockscreenWithoutShade, keyguardInteractor.isDozing) {
++                    runs, onLockscreen, dozing -> onLockscreen && !dozing && TakuAiWorking.working(runs).isNotEmpty()
++                }.distinctUntilChanged().collect { on ->
++                    if (on) view.visibility = View.VISIBLE
++                    view.setWorking(on)
++                }
++            }
++        }
++    }
++
++    override fun applyConstraints(constraintSet: ConstraintSet) {
++        constraintSet.apply {
++            constrainWidth(viewId, ConstraintSet.MATCH_CONSTRAINT)
++            constrainHeight(viewId, ConstraintSet.MATCH_CONSTRAINT)
++            connect(viewId, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
++            connect(viewId, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
++            connect(viewId, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
++            connect(viewId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
++            // Visibility follows the runs, not blueprint transitions.
++            setVisibilityMode(viewId, ConstraintSet.VISIBILITY_MODE_IGNORE)
++        }
++    }
++
++    override fun removeViews(constraintLayout: ConstraintLayout) {
++        binding?.dispose()
++        binding = null
++        glow = null
++        constraintLayout.findViewById<View>(viewId)?.let(constraintLayout::removeView)
++    }
++
++    /** Shown now: asked for and on screen (true from the first frame of the fade-in). Main thread. */
++    val shown: Boolean get() = glow?.let { it.working && it.isShown } ?: false
++
++    /** The fade's strength now, 0 to 1 (still above 0 while fading out). Main thread. */
++    val level: Float get() = glow?.takeIf { it.isShown }?.level ?: 0f
++
++    /** For `cmd statusbar lockscreen state` → `aiWorking`, with the capsule's text from [TakuLockStatusSection]. */
++    fun stateJson(capsule: String?): JSONObject = JSONObject()
++        .put("keys", JSONArray(TakuAiWorking.working(ai.runs.value).map { it.key }))
++        .put("capsule", capsule ?: JSONObject.NULL)
++        .put("edgeGlow", shown)
++        .put("edgeGlowLevel", level.toDouble())
++}
+--- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuAuthenticatedSections.kt
 @@ -0,0 +1,504 @@
 +package com.android.systemui.taku.lockscreen
@@ -2431,8 +2577,382 @@
 +    }
 +}
 --- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuEdgeGlowClock.kt
+@@ -0,0 +1,52 @@
++package com.android.systemui.taku.lockscreen
++
++// Ported from Taku Home: system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/
++// home/ui/effects/WorkingGlowClock.kt (LiveEdgeGlowSpec, WorkingGlowClock). Its trigger policy
++// (shouldShowEdgeGlow, Live mode only) is Home's own and not ported: the lock screen shows the glow
++// while an AI shortcut runs (TakuEdgeGlowSection). Keep the spec and the fade identical:
++// tests/lockscreen-edge-glow.test.py checks them.
++
++/**
++ * Softened visual parameters for the Live-mode screen-edge glow, tuned for a calm breathing
++ * presence along the bezel without glare, dizziness, or encroachment on edge content.
++ */
++internal object TakuEdgeGlowSpec {
++  const val INTENSITY = 0.42f
++  const val SIGMA_DP = 9.0f
++  const val FLOOR = 0.52f
++  const val WIDTH_MIN_DP = 20f
++  const val WIDTH_MAX_DP = 150f
++  const val REACH_MIN = 0.45f
++  const val REACH_MAX = 1.05f
++  const val DRIFT_DP = 60f
++  const val OFFSET_DP = 2.5f
++  const val WARP_DP = 1.4f
++  val PACKETS = arrayOf(
++    doubleArrayOf(.05, 70.0, .47, 0.0, .65),
++    doubleArrayOf(.21, -52.0, .61, 1.7, .58),
++    doubleArrayOf(.37, 38.0, .39, 3.1, .72),
++    doubleArrayOf(.52, 91.0, .83, .6, .52),
++    doubleArrayOf(.66, -78.0, .52, 2.4, .62),
++    doubleArrayOf(.81, 55.0, .71, 4.2, .65),
++    doubleArrayOf(.93, -35.0, .33, 5.0, .55),
++  )
++}
++
++/** Designer's reversible linear envelope with smoothstep output and a continuous flow clock. */
++internal class TakuEdgeGlowClock {
++  var working = false
++  var progress = 0f
++    private set
++  var timeSeconds = 0f
++    private set
++  val level: Float get() = progress * progress * (3f - 2f * progress)
++  val visible: Boolean get() = working || progress > 0f
++
++  fun advance(deltaMillis: Float) {
++    val dt = deltaMillis.coerceIn(0f, 64f)
++    if (!visible) return
++    timeSeconds += dt / 1000f
++    progress = if (working) (progress + dt / 200f).coerceAtMost(1f)
++      else (progress - dt / 400f).coerceAtLeast(0f)
++  }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuEdgeGlowShader.kt
+@@ -0,0 +1,207 @@
++package com.android.systemui.taku.lockscreen
++
++import android.graphics.RuntimeShader
++import kotlin.math.PI
++import kotlin.math.exp
++import kotlin.math.floor
++import kotlin.math.sin
++import kotlin.math.sqrt
++
++// Ported from Taku Home: system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/
++// home/ui/effects/ScreenEdgeGlow.kt (class ScreenEdgeGlow). SystemUI cannot depend on that app. Keep
++// SOURCE and the uniforms byte-for-byte identical: tests/lockscreen-edge-glow.test.py checks them.
++
++/** Native AGSL port of the designer's screen-edge-glow; see Taku Home's working-glow.source.json. */
++internal class TakuEdgeGlowShader {
++  val shader = RuntimeShader(SOURCE)
++  private var geometry: List<Float>? = null
++
++  init {
++    val off = TakuEdgeGlowSpec.OFFSET_DP
++    shader.setFloatUniform("uCol", floatArrayOf(.2333f, 1f, 0f, .5098f, .8366f, 1f, 1f, .3991f, .2329f, .28f, .4f, 1f))
++    shader.setFloatUniform("uOff", floatArrayOf(0f, -off, off, 0f, -off, 0f, 0f, off))
++    shader.setFloatUniform("uDodge", floatArrayOf(1f, 0f, 0f, 1f))
++    shader.setFloatUniform("uSigma", TakuEdgeGlowSpec.SIGMA_DP)
++    shader.setFloatUniform("uFloor", TakuEdgeGlowSpec.FLOOR)
++    shader.setFloatUniform("uWidth", TakuEdgeGlowSpec.WIDTH_MIN_DP, TakuEdgeGlowSpec.WIDTH_MAX_DP)
++    shader.setFloatUniform("uReach", TakuEdgeGlowSpec.REACH_MIN, TakuEdgeGlowSpec.REACH_MAX)
++    shader.setFloatUniform("uDrift", TakuEdgeGlowSpec.DRIFT_DP)
++    shader.setFloatUniform("uIntensity", TakuEdgeGlowSpec.INTENSITY)
++    shader.setFloatUniform("uWarp", TakuEdgeGlowSpec.WARP_DP)
++    shader.setFloatUniform("uPk", TakuEdgeGlowSpec.PACKETS.flatMap { it.take(4) }.map { it.toFloat() }.toFloatArray())
++    shader.setFloatUniform("uPkA", TakuEdgeGlowSpec.PACKETS.map { it[4].toFloat() }.toFloatArray())
++  }
++
++  /** Geometry is physical pixels; the handoff's CSS px become Android dp. */
++  fun update(width: Float, height: Float, radius: Float, density: Float, time: Float, level: Float,
++             still: Boolean = false, windowAlpha: Float = 1f) {
++    val w = width / density; val h = height / density
++    val r = (radius / density).coerceIn(0f, minOf(w, h) / 2f)
++    val next = listOf(w, h, r)
++    if (geometry != next) {
++      geometry = next
++      shader.setFloatUniform("uSize", w, h)
++      shader.setFloatUniform("uRadius", r)
++      shader.setFloatUniform("uNorm", normaliser(w.toDouble(), h.toDouble(), r.toDouble()))
++    }
++    shader.setFloatUniform("uDensity", density)
++    shader.setFloatUniform("uPx", density)
++    shader.setFloatUniform("uWindowAlpha", windowAlpha)
++    shader.setFloatUniform("uTime", time)
++    shader.setFloatUniform("uLevel", level)
++    shader.setFloatUniform("uFlow", if (still) 0f else 1f)
++  }
++
++  companion object {
++    private fun normaliser(w: Double, h: Double, r: Double): Float {
++      val per = 2 * (w - 2 * r) + 2 * (h - 2 * r) + 2 * PI * r
++      val floor = TakuEdgeGlowSpec.FLOOR.toDouble()
++      val widthMin = TakuEdgeGlowSpec.WIDTH_MIN_DP.toDouble()
++      val widthSpan = (TakuEdgeGlowSpec.WIDTH_MAX_DP - TakuEdgeGlowSpec.WIDTH_MIN_DP).toDouble()
++      val packets = TakuEdgeGlowSpec.PACKETS
++      var sum = 0.0
++      for (i in 0 until 64) for (j in 0 until 200) {
++        val s = i / 64.0 * per; val t = j * .37
++        var b = floor
++        for (k in packets) {
++          val c = k[0] * per + k[1] * t + 46 * sin(.29 * t + k[3])
++          val width = widthMin + widthSpan * (.5 + .5 * sin(k[2] * t + k[3]))
++          val delta = s - c
++          val d = delta - per * floor(delta / per + .5)
++          b += k[4] * minOf(1.6, sqrt(widthMin * 2.2 / width)) * exp(-.5 * (d / width) * (d / width))
++        }
++        sum += b
++      }
++      return (12800 / sum).toFloat()
++    }
++
++    private const val SOURCE = """
++uniform float2 uSize;      // screen, CSS px
++uniform float uRadius;
++uniform float uDensity;
++uniform float uWindowAlpha;
++uniform float uPx;       // device px per CSS px
++uniform float uTime;     // s, continuous
++uniform float uLevel;    // 0–1
++uniform float uFlow;     // 1 = flowing, 0 = Figma's static light
++uniform float uNorm;     // 1 / time-mean of the packet field
++uniform float3 uCol[4];
++uniform float2 uOff[4];
++uniform float uDodge[4];
++uniform float uSigma;
++uniform float uFloor;
++uniform float2 uWidth;     // packet width range, px
++uniform float2 uReach;     // depth scale filament / bloom
++uniform float uDrift;    // colour drift, px
++uniform float uIntensity; // overall Live-mode glow intensity scale (0–1)
++uniform float uWarp;      // inner contour warp amplitude, px
++uniform float4 uPk[7];   // s0, speed, breathe, phase
++uniform float uPkA[7]; // amplitude
++const float PI = 3.14159265;
++float2 H; float2 IN; float R, LX, LY, ARC, PER;
++
++float sdRB(float2 p) {
++  float2 q = abs(p) - H + R;
++  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - R;
++}
++float erf_(float x) {
++  float t = 1.0 / (1.0 + 0.3275911 * abs(x));
++  float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-x * x);
++  return sign(x) * y;
++}
++float Phi(float x) { return 0.5 * (1.0 + erf_(x * 0.70710678)); }
++
++/* Arc length (clockwise from the top edge's left end) of the boundary point
++   nearest p. Continuous through every corner. */
++float arcOf(float2 p) {
++  bool cx = abs(p.x) > IN.x, cy = abs(p.y) > IN.y;
++  if (cx && cy) {
++    float2 c = float2(sign(p.x) * IN.x, sign(p.y) * IN.y);
++    float a = atan(p.y - c.y, p.x - c.x);                 // y down
++    if (p.x > 0.0 && p.y < 0.0) return LX + (a + 0.5 * PI) * R;               // TR
++    if (p.x > 0.0) return LX + ARC + LY + a * R;                               // BR
++    if (p.y > 0.0) return 2.0 * LX + 2.0 * ARC + LY + (a - 0.5 * PI) * R;      // BL
++    return 2.0 * LX + 3.0 * ARC + 2.0 * LY + (a < 0.0 ? a + 2.0 * PI : a) * R - PI * R; // TL
++  }
++  float dx = H.x - abs(p.x), dy = H.y - abs(p.y);
++  if (dy < dx || cy) {
++    return p.y < 0.0 ? p.x + IN.x : LX + 2.0 * ARC + LY + (IN.x - p.x);
++  }
++  return p.x > 0.0 ? LX + ARC + (p.y + IN.y) : 2.0 * LX + 3.0 * ARC + LY + (IN.y - p.y);
++}
++/* Outward normal of the boundary at arc s. */
++float2 normalAt(float s) {
++  s = mod(s, PER);
++  if (s < LX) return float2(0.0, -1.0);
++  s -= LX;
++  if (s < ARC) { float a = -0.5 * PI + s / R; return float2(cos(a), sin(a)); }
++  s -= ARC;
++  if (s < LY) return float2(1.0, 0.0);
++  s -= LY;
++  if (s < ARC) { float a = s / R; return float2(cos(a), sin(a)); }
++  s -= ARC;
++  if (s < LX) return float2(0.0, 1.0);
++  s -= LX;
++  if (s < ARC) { float a = 0.5 * PI + s / R; return float2(cos(a), sin(a)); }
++  s -= ARC;
++  if (s < LY) return float2(-1.0, 0.0);
++  s -= LY;
++  float a = PI + s / R;
++  return float2(cos(a), sin(a));
++}
++
++half4 main(float2 position) {
++  H = uSize * 0.5; R = uRadius; IN = H - R;
++  LX = 2.0 * IN.x; LY = 2.0 * IN.y; ARC = 0.5 * PI * R; PER = 2.0 * LX + 2.0 * LY + 4.0 * ARC;
++  float2 p = position / uDensity - H;
++  float sd = sdRB(p);
++  float inside = clamp(0.5 - sd * uPx, 0.0, 1.0);
++  if (inside <= 0.0 || sd < -110.0 || uLevel <= 0.0005) return half4(0.0);
++
++  float t = uTime;
++  float s = arcOf(p);
++
++  /* Packet field: brightness B and the local packet width. */
++  float B = 1.0, reachK = 1.0, drift = 0.0;
++  if (uFlow > 0.0) {
++    float b = uFloor, gw = 0.0, gs = 0.0;
++    for (int i = 0; i < 7; i++) {
++      float4 k = uPk[i];
++      float c = k.x * PER + k.y * t + 46.0 * sin(0.29 * t + k.w);
++      float w = mix(uWidth.x, uWidth.y, 0.5 + 0.5 * sin(k.z * t + k.w));
++      float d = s - c;
++      d -= PER * floor(d / PER + 0.5);
++      float g = exp(-0.5 * (d / w) * (d / w));
++      b += uPkA[i] * min(1.6, sqrt(uWidth.x * 2.2 / w)) * g;
++      gw += g * w; gs += g;
++    }
++    float bloom = smoothstep(uWidth.x, uWidth.y, gw / max(gs, 1e-4));
++    B = mix(1.0, b * uNorm, uFlow);
++    reachK = mix(1.0, mix(uReach.x, uReach.y, bloom), clamp(gs, 0.0, 1.0) * uFlow);
++    drift = uFlow * uDrift * (0.62 * sin(2.0 * PI * 2.0 * s / PER + 0.23 * t) + 0.38 * sin(2.0 * PI * 3.0 * s / PER - 0.31 * t + 1.1));
++  }
++  float2 n = normalAt(s + drift);
++  /* The inner contour flows a little (never at the very edge). */
++  float warp = uFlow * uWarp * sin(-sd * 0.16 + s * 0.027 - 1.4 * t) * (1.0 - smoothstep(-18.0, -1.0, sd));
++  float sigma = uSigma * reachK * (0.7 + 0.3 * uLevel);
++
++  /* Figma's stack, folded into  out = background · A + K. */
++  float3 K = float3(0.0);
++  float A = 1.0;
++  for (int i = 0; i < 4; i++) {
++    float sdk = sd - dot(uOff[i], n) + warp;
++    float a = clamp(Phi(sdk / sigma) * B * uLevel * uIntensity, 0.0, 1.0) * inside;
++    if (uDodge[i] > 0.5) {
++      K += uCol[i] * a;
++    } else {
++      K = K * (1.0 - a) + uCol[i] * a;
++      A *= 1.0 - a;
++    }
++  }
++  // Same folded premultiplied light as the designer's WebGL canvas. Additive
++  // layers contribute RGB without adding normal-layer coverage.
++  return half4(min(K, float3(1.0)), 1.0 - A) / uWindowAlpha;
++}
++    """
++  }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuEdgeGlowView.kt
+@@ -0,0 +1,106 @@
++package com.android.systemui.taku.lockscreen
++
++import android.animation.ValueAnimator
++import android.content.Context
++import android.database.ContentObserver
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.os.Handler
++import android.os.Looper
++import android.provider.Settings
++import android.view.Choreographer
++import android.view.RoundedCorner
++import android.view.View
++
++// Ported from Taku Home: system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/
++// home/ui/effects/WorkingGlowView.kt (WorkingGlowView). The frame loop, the reduced-motion rule and
++// the drawing are unchanged. Home shows it in its own overlay window (ui/assistant/WorkingGlowOverlay.kt)
++// and removes the window once faded; here it is a child of the keyguard root (TakuEdgeGlowSection)
++// that turns GONE once faded, so the window's alpha is 1.
++
++/**
++ * The screen-edge glow on the lock screen. Never takes input and is not announced by accessibility:
++ * the AI run it stands for is announced by its card.
++ */
++internal class TakuEdgeGlowView(
++  context: Context,
++  private val clock: TakuEdgeGlowClock = TakuEdgeGlowClock(),
++  private val windowAlpha: Float = 1f,
++  private val onHidden: (TakuEdgeGlowView) -> Unit = {},
++) : View(context), Choreographer.FrameCallback {
++  private val glow = TakuEdgeGlowShader()
++  private val paint = Paint()
++  private var previousFrame = 0L
++  private var scheduled = false
++  private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
++    override fun onChange(selfChange: Boolean) { invalidate(); schedule() }
++  }
++
++  init {
++    isClickable = false
++    isFocusable = false
++    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++  }
++
++  /** Asked for: the glow fades in, or out when false. */
++  val working: Boolean get() = clock.working
++
++  /** The fade's current strength, 0 (nothing drawn) to 1. */
++  val level: Float get() = clock.level
++
++  fun setWorking(on: Boolean) {
++    clock.working = on
++    schedule()
++  }
++
++  private fun schedule() {
++    if (scheduled || !isAttachedToWindow || windowVisibility != VISIBLE || !clock.visible) return
++    scheduled = true
++    Choreographer.getInstance().postFrameCallback(this)
++  }
++
++  private fun stop() {
++    Choreographer.getInstance().removeFrameCallback(this)
++    scheduled = false
++    previousFrame = 0L
++  }
++
++  override fun doFrame(frameTimeNanos: Long) {
++    scheduled = false
++    val dt = if (previousFrame == 0L) 0f else (frameTimeNanos - previousFrame) / 1_000_000f
++    previousFrame = frameTimeNanos
++    clock.advance(dt)
++    invalidate()
++    if (!clock.visible) { previousFrame = 0L; onHidden(this); return }
++    // Reduced motion retains the static designer light; no continuous redraw at full strength.
++    if (ValueAnimator.areAnimatorsEnabled() || clock.progress < 1f || !clock.working) schedule()
++    else previousFrame = 0L
++  }
++
++  override fun onAttachedToWindow() {
++    super.onAttachedToWindow()
++    context.contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
++    schedule()
++  }
++
++  override fun onDetachedFromWindow() {
++    stop()
++    context.contentResolver.unregisterContentObserver(observer)
++    super.onDetachedFromWindow()
++  }
++
++  override fun onWindowVisibilityChanged(visibility: Int) {
++    super.onWindowVisibilityChanged(visibility)
++    if (visibility == VISIBLE) schedule() else stop()
++  }
++
++  override fun onDraw(canvas: Canvas) {
++    if (clock.level <= .0005f || width == 0 || height == 0) return
++    val density = resources.displayMetrics.density
++    val radius = rootWindowInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat() ?: (48f * density)
++    glow.update(width.toFloat(), height.toFloat(), radius, density, clock.timeSeconds, clock.level,
++      still = !ValueAnimator.areAnimatorsEnabled(), windowAlpha = windowAlpha)
++    paint.shader = glow.shader
++    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
++  }
++}
+--- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuKeyguardBlueprint.kt
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,319 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.graphics.Bitmap
@@ -2481,6 +3001,7 @@
 +    assistantSection: TakuAssistantSection,
 +    stockDateSection: TakuStockDateSection,
 +    lockStatusSection: TakuLockStatusSection,
++    edgeGlowSection: TakuEdgeGlowSection,
 +    bouncerSection: TakuBouncerSection,
 +    unlockSlideSection: TakuUnlockSlideSection,
 +    // Not used here: injecting it registers `cmd statusbar lockscreen` with the Taku lock screen.
@@ -2490,13 +3011,14 @@
 +
 +    // Z-order follows this list. The background is the root's background drawable; the cards sit
 +    // under every stock view (shortcuts, lock icon, indication text keep their touches); the Taku button
-+    // is on top. The stock-date section adds no view and must apply after the smartspace section.
++    // is on top. The AI edge glow covers the cards and stock views, under the Taku button, its menu and
++    // the island strip. The stock-date section adds no view and must apply after the smartspace section.
 +    // The lock status is a strip at the camera that takes no touches. The bouncer section adds no
 +    // view to the keyguard root: it styles the bouncer, which is outside it. The unlock slide moves
 +    // the root itself and puts Taku Home's background under it, outside the root.
 +    override val sections: List<KeyguardSection> =
 +        listOf(backgroundSection, notificationSection) + defaultBlueprint.sections +
-+            listOf(assistantSection, stockDateSection, lockStatusSection, bouncerSection, unlockSlideSection)
++            listOf(edgeGlowSection, assistantSection, stockDateSection, lockStatusSection, bouncerSection, unlockSlideSection)
 +
 +    companion object {
 +        const val ID = "taku"
@@ -2752,7 +3274,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockStatusSection.kt
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,220 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.view.View
@@ -2770,6 +3292,7 @@
 +import com.android.systemui.lifecycle.repeatWhenAttached
 +import com.android.systemui.res.R
 +import com.android.systemui.statusbar.notification.stack.ui.viewmodel.SharedNotificationContainerViewModel
++import com.android.systemui.taku.island.IslandActivity
 +import com.android.systemui.taku.island.IslandLockStatus
 +import com.android.systemui.taku.island.IslandStatusView
 +import javax.inject.Inject
@@ -2790,6 +3313,12 @@
 + * padlock, so nothing is shown twice. After an unlock that leaves the lock screen, the status-bar
 + * island takes over.
 + *
++ * While an AI shortcut works ([TakuLockscreenAi.runs], Figma 979:783) the capsule shows that instead
++ * of the island's activity, also while that activity's card is pinned: the thinking loader in the disc
++ * and "Drafting replies…" in the pill ([TakuAiWorking]). Like any activity it leaves the disc to the
++ * padlock while there is one (the pill keeps the text). It is the lock screen's own: display only,
++ * never an island activity, never in the status bar.
++ *
 + * It replaces the stock padlock above the shortcuts: the device entry icon's lock and unlock glyphs
 + * are drawn fully transparent here (image alpha, not view alpha, so TalkBack still sees the view).
 + * Only the picture goes. The icon view keeps its place, its accessibility label and action, and its
@@ -2806,6 +3335,7 @@
 +    private val containerViewModel: SharedNotificationContainerViewModel,
 +    private val deviceEntryIconViewModel: DeviceEntryIconViewModel,
 +    private val lockscreenIsland: TakuLockscreenIsland,
++    private val ai: TakuLockscreenAi,
 +) : KeyguardSection() {
 +    private val viewId = View.generateViewId()
 +    private var binding: DisposableHandle? = null
@@ -2821,6 +3351,8 @@
 +        override fun hide(key: String) = lockscreenIsland.run("dismiss", key, null, TakuLockscreenIsland.Touch.SWIPE)
 +    }
 +    private var root: ConstraintLayout? = null
++    /** The AI-working capsule now, one instance per text so the capsule rebinds only when it changes. */
++    private var aiCapsule: IslandActivity? = null
 +    /** The stock icon currently shows its lock or unlock picture, which the island replaces. */
 +    private var stockPadlock = false
 +    // Re-applied after every layout: the stock section may rebuild its icon view at any time.
@@ -2852,10 +3384,14 @@
 +        binding = view.repeatWhenAttached {
 +            repeatOnLifecycle(Lifecycle.State.CREATED) {
 +                launch {
-+                    combine(lockStatus.state, lockscreenIsland.state) { _, shown -> shown }.collect { shown ->
-+                        view.show(lockStatus.activity(), shown.activity.takeIf { shown.card == null }, shown.redacted)
-+                        fitStatusBar()
-+                    }
++                    combine(lockStatus.state, lockscreenIsland.state, ai.runs) { _, shown, runs -> shown to runs }
++                        .collect { (shown, runs) ->
++                            val working = aiCapsule(view, runs)
++                            // An AI run takes the pill over the island's activity; its text is not private.
++                            if (working != null) view.show(lockStatus.activity(), working, false)
++                            else view.show(lockStatus.activity(), shown.activity.takeIf { shown.card == null }, shown.redacted)
++                            fitStatusBar()
++                        }
 +                }
 +                launch {
 +                    combine(containerViewModel.isOnLockscreenWithoutShade, keyguardInteractor.isDozing) {
@@ -2873,6 +3409,16 @@
 +                }
 +            }
 +        }
++    }
++
++    private fun aiCapsule(view: View, runs: Map<String, TakuAiRun>): IslandActivity? {
++        val label = TakuAiWorking.label(view.context, TakuAiWorking.working(runs))
++        aiCapsule = when {
++            label == null -> null
++            aiCapsule?.title == label -> aiCapsule
++            else -> TakuAiWorking.capsule(view.context, label)
++        }
++        return aiCapsule
 +    }
 +
 +    /**
@@ -2927,6 +3473,7 @@
 +        constraintLayout.viewTreeObserver.removeOnGlobalLayoutListener(enforce)
 +        stockPadlock = false
 +        hideStockPadlock()
++        aiCapsule = null
 +        root = null
 +        constraintLayout.findViewById<View>(viewId)?.let(constraintLayout::removeView)
 +    }
@@ -2938,6 +3485,10 @@
 +
 +    /** The capsule as drawn (text, disc, geometry), or null while the lock screen draws none. */
 +    fun capsuleJson(): JSONObject? = island?.state()?.takeIf { it.optBoolean("visible") }?.optJSONObject("capsule")
++
++    /** The AI-working capsule's full text while the lock screen draws it, else null. */
++    fun aiCapsuleText(): String? = island?.state()?.takeIf { it.optBoolean("visible") && it.optString("key") == TakuAiWorking.KEY }
++        ?.let { aiCapsule?.title }
 +
 +    private companion object {
 +        const val CARRIER_GAP_DP = 8f
@@ -3704,7 +4255,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenCommand.kt
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,220 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.util.Log
@@ -3738,6 +4289,7 @@
 +    private val notifications: TakuLockscreenNotifications,
 +    private val shortcuts: TakuLockscreenShortcuts,
 +    private val lockStatus: TakuLockStatusSection,
++    private val edgeGlow: TakuEdgeGlowSection,
 +    private val island: TakuLockscreenIsland,
 +    private val cards: TakuNotificationSection,
 +    private val bouncer: TakuBouncerSection,
@@ -3841,6 +4393,8 @@
 +        // The Dynamic Island on the lock screen: the activity shown, and its capsule and card as drawn.
 +        .put("island", island.stateJson().put("capsule", lockStatus.capsuleJson() ?: JSONObject.NULL)
 +            .put("cardView", cards.islandCardJson() ?: JSONObject.NULL))
++        // While an AI shortcut works (Figma 979:783): the working runs, the capsule's text and the edge glow.
++        .put("aiWorking", edgeGlow.stateJson(lockStatus.aiCapsuleText()))
 +        // The unlock screen (stock bouncer) as styled by Taku.
 +        .put("bouncer", bouncer.stateJson())
 +        // The lock screen's own wallpaper: its source and the layer's opacity.

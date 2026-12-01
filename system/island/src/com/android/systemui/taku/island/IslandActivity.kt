@@ -25,7 +25,7 @@ data class IslandActivity(
     val contentService: ComponentName?,
     val fallback: String?,
     val nativeActions: Map<String, IslandNativeAction> = emptyMap(),
-    /** `custom` (Taku Island extras), `live-update`, `system` or `status`. */
+    /** `custom` (Taku Island extras), `live-update`, `system`, `status` or `lock-screen`. */
     val source: String = SOURCE_CUSTOM,
     /** [IslandStore] tier, derived from Android roles and SystemUI controllers, never from JSON. */
     val tier: Int = IslandStore.TIER_ACTIVITY,
@@ -65,6 +65,11 @@ data class IslandActivity(
         const val SOURCE_SYSTEM = "system"
         /** A glyph-only system status ([IslandLockStatus]): no card, no actions, never in the store. */
         const val SOURCE_STATUS = "status"
+        /**
+         * Drawn by the lock screen itself in its capsule (its AI-working capsule): display only, so no
+         * gestures, card or actions, and never in the store.
+         */
+        const val SOURCE_LOCK_SCREEN = "lock-screen"
         /** A status activity's `status` payload field. */
         const val STATUS_LOCKED = "locked"
         const val STATUS_UNLOCKED = "unlocked"

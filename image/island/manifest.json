@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "b12d965b10bdb3cfe1ef2d952009802ccd6363444957f97845210e58dd934731",
+  "patchSha256": "1ff9d455c50a7058ce8efdae0d2abeabec4f5fb3dbd903d1ea1249809f186d09",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -39,7 +39,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandActivity.kt",
       "beforeSha256": null,
-      "afterSha256": "a586794ce0023c7ac4426420c97912ffb1e88f1dc83dc1fb1d35f94e7f0dc7ad",
+      "afterSha256": "b4388a0ad8dff83115d343a9d7287c4a3e7966979247abeb0619bacd7378456c",
       "source": "system/island/src/com/android/systemui/taku/island/IslandActivity.kt"
     },
     {
@@ -63,7 +63,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandCapsuleView.kt",
       "beforeSha256": null,
-      "afterSha256": "e3eae5dd24ca8e355f8348265a90b60980f87b7450ec73e816abc727103067c4",
+      "afterSha256": "e003029a732f9a6df82af99583805f43496e690371d8fafe88c8272d03e41616",
       "source": "system/island/src/com/android/systemui/taku/island/IslandCapsuleView.kt"
     },
     {
@@ -213,7 +213,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandStatusView.kt",
       "beforeSha256": null,
-      "afterSha256": "759498b7bd98e4eda84b6206495acf4c208340df046c81b1d543bc781845415c",
+      "afterSha256": "7db33fd5cd854c41c1eaf854520530adcd0af69753d4811938878c7e70c4796c",
       "source": "system/island/src/com/android/systemui/taku/island/IslandStatusView.kt"
     },
     {

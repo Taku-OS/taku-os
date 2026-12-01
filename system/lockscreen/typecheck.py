@@ -109,7 +109,13 @@ abstract class LockPatternUtils { abstract fun getPinLength(userId: Int): Int
  companion object { const val PIN_LENGTH_UNAVAILABLE = -1 } }
 ''',
     'Island.kt': '''package com.android.systemui.taku.island
-abstract class IslandActivity { abstract val key: String }
+class IslandActivity(val key: String, val packageName: String, val uid: Int, val userId: Int,
+ val payload: org.json.JSONObject, val pics: Map<String, android.graphics.drawable.Icon>,
+ val actions: Map<String, android.app.Notification.Action>, val openIntent: android.app.PendingIntent?,
+ val contentService: android.content.ComponentName?, val fallback: String?, val source: String = "custom") {
+ val title: String get() = TODO()
+ companion object { const val SOURCE_LOCK_SCREEN = "lock-screen" }
+}
 abstract class IslandLockStatus {
  enum class State(val wire: String?) { NONE(null), LOCKED("locked"), UNLOCKED("unlocked") }
  abstract val state: kotlinx.coroutines.flow.StateFlow<State>

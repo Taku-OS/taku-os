@@ -31,6 +31,7 @@ constructor(
     private val notifications: TakuLockscreenNotifications,
     private val shortcuts: TakuLockscreenShortcuts,
     private val lockStatus: TakuLockStatusSection,
+    private val edgeGlow: TakuEdgeGlowSection,
     private val island: TakuLockscreenIsland,
     private val cards: TakuNotificationSection,
     private val bouncer: TakuBouncerSection,
@@ -134,6 +135,8 @@ constructor(
         // The Dynamic Island on the lock screen: the activity shown, and its capsule and card as drawn.
         .put("island", island.stateJson().put("capsule", lockStatus.capsuleJson() ?: JSONObject.NULL)
             .put("cardView", cards.islandCardJson() ?: JSONObject.NULL))
+        // While an AI shortcut works (Figma 979:783): the working runs, the capsule's text and the edge glow.
+        .put("aiWorking", edgeGlow.stateJson(lockStatus.aiCapsuleText()))
         // The unlock screen (stock bouncer) as styled by Taku.
         .put("bouncer", bouncer.stateJson())
         // The lock screen's own wallpaper: its source and the layer's opacity.

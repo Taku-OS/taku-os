@@ -95,6 +95,12 @@ offers apps the user has not decided on yet. Icons: `design/ai/generate.py` → 
 Agents: `ai`, `ai run`, `ai tone`, `ai send`, `ai cancel`, `ai consent KEY allow|deny`. Spec 4.5.2.
 Not built into SystemUI or run on an emulator.
 
+While a run works (`TakuAiWorking`), `TakuLockStatusSection` shows the AI capsule (thinking loader,
+"Drafting replies…") instead of the island activity, and `TakuEdgeGlowSection` shows Taku Home's agent
+working glow around the screen edges. The glow is ported from Taku Home (`TakuEdgeGlowShader`,
+`TakuEdgeGlowClock`, `TakuEdgeGlowView`); `tests/lockscreen-edge-glow.test.py` keeps the copies
+identical. Agents: `state` → `aiWorking`.
+
 ## Long press to expand
 
 Cards show compact. A long press expands a card when its app defined an expanded form (template,

@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-lockscreen.patch",
-  "patchSha256": "3b2fe8a125cfbf94ad2aa16fce54b318bbbb9788ddf1cbfa9e4d1a0da3b8333f",
+  "patchSha256": "7ebf5cf773e5ade5b9b324357c9ee3bff2e2e7a0efda8d53a31b812dd0fa552f",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -110,6 +110,12 @@
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuAiMenuView.kt"
     },
     {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuAiWorking.kt",
+      "beforeSha256": null,
+      "afterSha256": "436a0527d4d6c4e6164a50c6def89bac81a3d20e8b736b353a89bfcd4754def3",
+      "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuAiWorking.kt"
+    },
+    {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuAuthenticatedSections.kt",
       "beforeSha256": null,
       "afterSha256": "5769cd3ae7099ccb763f017c01f576b5e873555a0f72ab2cbe84a282b533235b",
@@ -170,15 +176,33 @@
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuClockSizeTransition.kt"
     },
     {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuEdgeGlowClock.kt",
+      "beforeSha256": null,
+      "afterSha256": "8bb7205289c4e6a5a5fb74df43d63ae1d7ee2a4e672ab33cbbd5159d0c0b0db5",
+      "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuEdgeGlowClock.kt"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuEdgeGlowShader.kt",
+      "beforeSha256": null,
+      "afterSha256": "4024a805b3d7108a3f2dc507028db3de52a4c8a0bb72a54f785f386b400c9cee",
+      "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuEdgeGlowShader.kt"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuEdgeGlowView.kt",
+      "beforeSha256": null,
+      "afterSha256": "bd173bd7378144239c931f3e14d31e3c48f4c38d101ca0466b9b5d175b63009f",
+      "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuEdgeGlowView.kt"
+    },
+    {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuKeyguardBlueprint.kt",
       "beforeSha256": null,
-      "afterSha256": "0052cbf19cd3dc207abc8e20edb5a7f0cb41dd7b6a2ebeec7ef4245025995e47",
+      "afterSha256": "91b2f64470bcd5fa3c601ca1f891521c76f04d677449c3660186c098b4b3ab4a",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuKeyguardBlueprint.kt"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockStatusSection.kt",
       "beforeSha256": null,
-      "afterSha256": "b7ab0dab52909d03cb606cd2f35bf60e00c79dc08aa7eccff679f4f0ad5f9cf0",
+      "afterSha256": "3f7458e4182cc30736eea810c6781e90be265bc923c81dd95e0840d461638e53",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuLockStatusSection.kt"
     },
     {
@@ -196,7 +220,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenCommand.kt",
       "beforeSha256": null,
-      "afterSha256": "ae76a42d0e15d099240db73bba02be801e92de6805c443793560731688d7c2fe",
+      "afterSha256": "750e802ebcf7c4d3a5f96e5d3ca8b499678dc708986574cc6021a9362fae5207",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuLockscreenCommand.kt"
     },
     {
