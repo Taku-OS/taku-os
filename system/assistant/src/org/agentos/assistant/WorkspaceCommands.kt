@@ -78,9 +78,7 @@ internal object WorkspaceCommands {
                     Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 for (key in leaseFields) intent.putExtra(key, lease.getString(key))
                 intent.putExtra("allocationId", lease.optString("allocationId").ifEmpty { null })
-                if (lease.optInt("userId", -1) != 0 ||
-                    context.getSystemService(UserManager::class.java)?.isUserForeground != true)
-                    throw IOException("USER_UNAVAILABLE")
+                requireForegroundPreviewUser(context, lease)
                 context.startActivity(intent)
                 JSONObject().put("opened", true).put("threadId", lease.getString("threadId"))
             }
@@ -116,6 +114,21 @@ internal object WorkspaceCommands {
     private fun requireString(input: JSONObject, field: String, pattern: Regex, error: String) {
         val value = input.opt(field)
         if (value !is String || !pattern.matches(value)) throw IOException(error)
+    }
+
+    private fun requireForegroundPreviewUser(context: Context, lease: JSONObject) {
+        if (lease.optInt("userId", -1) != 0 ||
+            context.getSystemService(UserManager::class.java)?.isUserForeground != true)
+            throw IOException("USER_UNAVAILABLE")
+
+        // UserManager can still report the outgoing user as foreground during a switch.
+        val request = JSONObject().put("op", "workspaces").put("action", "previewUser")
+        val currentUser = try {
+            NativeClient.exchange(request, 3_000).getInt("userId")
+        } catch (error: Exception) {
+            throw IOException("USER_UNAVAILABLE", error)
+        }
+        if (currentUser != 0) throw IOException("USER_UNAVAILABLE")
     }
 
     private fun requireThread(thread: String) {
