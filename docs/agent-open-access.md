@@ -32,15 +32,16 @@ Permission Center** (`content://org.agentos.assistant.permissions`, persisted at
 Permissions`):
 
 - **`deny` (default)**: rejects all ungranted third-party app access across
-  `memory.read`, `memory.write`, `taku.control`, and `taku.root` (including the
+  `memory.read`, `memory.write`, `taku.control`, `taku.root`, and
+  `taku.agent.invoke` ([notification AI actions](notification-agent-actions.md)) (including the
   `\0taku-godmode` and `\0taku-agent-native` local sockets).
 - **`manual`**: requires explicit user toggles in the App Permissions UI per
   `(packageName, certSha256)`; CLI callers cannot escalate out of `manual` mode
   or modify per-app grants (`MANUAL_MODE_LOCKED`).
 - **`auto`**: evaluates non-root requests (`memory.read`, `taku.control`) via
   deterministic package checks and bounded model review cached per APK
-  fingerprint; `memory.write` and `taku.root` remain manual-only.
-- **`yolo`**: grants `memory.read`, `memory.write`, and `taku.control` to
+  fingerprint; `memory.write`, `taku.root` and `taku.agent.invoke` remain manual-only.
+- **`yolo`**: grants `memory.read`, `memory.write`, `taku.control`, and `taku.agent.invoke` to
   installed apps, while `taku.root` stays gated behind an independent opt-in
   `allowRootInYolo` toggle. Global settings mutations (`Memory` `configure`,
   `SystemAi` `configure`, `Audio` `fal` credential replacement) remain restricted

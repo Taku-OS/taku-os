@@ -61,7 +61,7 @@ export const fixtureEvents: PermissionAuditEvent[] = [
 
 const scopesFrom = (partial: Partial<ScopeGrantMap>): ScopeGrantMap => ({...emptyScopes(), ...partial});
 
-/** The policy matrix from the design: Deny blocks everything; Auto never grants memory.write or Root by itself. */
+/** The policy matrix from the design: Deny blocks everything; Auto never grants memory.write, AI actions or Root by itself. */
 export function fixtureEffectiveScopes(mode: PermissionMode, allowRootInYolo: boolean, grant: GrantRecord | undefined): ScopeGrantMap {
   const manual = grant?.source === 'manual' ? grant.scopes : null;
   switch (mode) {
@@ -71,9 +71,10 @@ export function fixtureEffectiveScopes(mode: PermissionMode, allowRootInYolo: bo
       if (manual) return {...manual};
       return grant ? {...emptyScopes(), 'memory.read': grant.scopes['memory.read'], 'taku.control': grant.scopes['taku.control']} : emptyScopes();
     case 'yolo': {
-      const open: ScopeGrantMap = {'memory.read': true, 'memory.write': true, 'taku.control': true, 'taku.root': allowRootInYolo};
+      const open: ScopeGrantMap = {'memory.read': true, 'memory.write': true, 'taku.control': true, 'taku.root': allowRootInYolo, 'taku.agent.invoke': true};
       if (!manual) return open;
-      return {'memory.read': manual['memory.read'], 'memory.write': manual['memory.write'], 'taku.control': manual['taku.control'], 'taku.root': allowRootInYolo || manual['taku.root']};
+      return {'memory.read': manual['memory.read'], 'memory.write': manual['memory.write'], 'taku.control': manual['taku.control'],
+        'taku.root': allowRootInYolo || manual['taku.root'], 'taku.agent.invoke': manual['taku.agent.invoke']};
     }
   }
 }

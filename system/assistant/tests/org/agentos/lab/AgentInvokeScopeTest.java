@@ -1,0 +1,121 @@
+package org.agentos.lab;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** `taku.agent.invoke` in the App Permission Center: default deny, manual-only, YOLO open, legacy grants. */
+public final class AgentInvokeScopeTest {
+    private static final String SCOPE = AppPermissionPolicy.SCOPE_TAKU_AGENT_INVOKE;
+
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError(msg);
+    }
+
+    private static JSONObject app(String pkg, String cert, boolean internet) throws Exception {
+        return new JSONObject().put("uid", 10300).put("packageName", pkg).put("label", pkg).put("versionName", "1")
+                .put("versionCode", 1L).put("enabled", true).put("certSha256", cert).put("apkFingerprint", cert + ":1:1")
+                .put("hasInternet", internet).put("hasHighRiskPermissions", false).put("installerPackage", "com.android.shell");
+    }
+
+    private static boolean allowed(AppPermissionPolicy.Store store, JSONObject app) {
+        try {
+            return store.check(app, SCOPE).getBoolean("allowed");
+        } catch (Exception failure) {
+            throw new AssertionError(failure);
+        }
+    }
+
+    private static JSONObject entry(JSONObject snapshot, String pkg) throws Exception {
+        JSONArray apps = snapshot.getJSONArray("apps");
+        for (int i = 0; i < apps.length(); i++) {
+            if (pkg.equals(apps.getJSONObject(i).getString("packageName"))) return apps.getJSONObject(i);
+        }
+        throw new AssertionError("missing " + pkg);
+    }
+
+    public static void main(String[] args) throws Exception {
+        check("taku.agent.invoke".equals(SCOPE), "scope literal is the documented contract");
+        check(AppPermissionPolicy.SCOPES.contains(SCOPE), "listed with the other scopes");
+        check(AppPermissionPolicy.MANUAL_ONLY_SCOPES.contains(SCOPE), "auto mode never grants it by itself");
+
+        File dir = Files.createTempDirectory("agent-invoke-scope-test").toFile();
+        File file = new File(dir, "app-permissions.json");
+        JSONObject chat = app("com.example.chat", "cc33", false);
+        JSONArray catalog = new JSONArray().put(chat);
+        AppPermissionPolicy.Store store = new AppPermissionPolicy.Store(file,
+                (a, scope) -> new AppPermissionPolicy.AutoVerdict(true, true, "Test auto evaluator"));
+
+        // Default deny.
+        check(!allowed(store, chat), "default deny mode refuses taku.agent.invoke");
+        check(!entry(store.snapshot(catalog, ""), "com.example.chat").getJSONObject("effectiveScopes").getBoolean(SCOPE),
+                "snapshot lists the scope as false");
+
+        // Manual: the GUI grants it; the CLI cannot in manual mode; taku.control does not imply it.
+        store.setMode("manual", null, "ui", catalog);
+        store.setScope("com.example.chat", "taku.control", true, "ui", catalog);
+        check(!allowed(store, chat), "taku.control does not imply taku.agent.invoke");
+        try {
+            store.setScope("com.example.chat", SCOPE, true, "cli", catalog);
+            throw new AssertionError("CLI must not grant in manual mode");
+        } catch (IOException expected) {
+            check("MANUAL_MODE_LOCKED".equals(expected.getMessage()), "MANUAL_MODE_LOCKED");
+        }
+        JSONObject granted = store.setScope("com.example.chat", SCOPE, true, "ui", catalog);
+        check(entry(granted, "com.example.chat").getJSONObject("scopes").getBoolean(SCOPE), "explicit grant stored");
+        check(allowed(store, chat), "manual UI grant allows taku.agent.invoke");
+        check(!allowed(store, app("com.example.chat", "evil", false)), "a re-signed package loses the grant");
+
+        // Auto: never granted by the evaluator, an explicit grant still counts.
+        store.reset("com.example.chat", "ui", catalog);
+        store.setMode("auto", null, "ui", catalog);
+        JSONObject verdict = store.check(chat, SCOPE);
+        check(!verdict.getBoolean("allowed") && "auto:manual_only".equals(verdict.getString("by")),
+                "auto mode leaves taku.agent.invoke to the user");
+        check(store.check(chat, "taku.control").getBoolean("allowed"), "evaluator still grants taku.control");
+        check(!allowed(store, chat), "an auto grant never includes taku.agent.invoke");
+
+        // YOLO opens it; an explicit manual denial still wins.
+        store.setMode("yolo", false, "ui", catalog);
+        store.reset("com.example.chat", "ui", catalog);
+        check(allowed(store, chat), "yolo opens taku.agent.invoke");
+        store.setScope("com.example.chat", SCOPE, false, "ui", catalog);
+        check(!allowed(store, chat), "explicit denial overrides yolo");
+        check(store.check(chat, "memory.read").getBoolean("allowed"), "other yolo scopes stay materialized");
+
+        // CLI (Agent/ADB) may grant outside manual mode, like the other non-root scopes.
+        store.setMode("deny", null, "ui", catalog);
+        store.setScope("com.example.chat", SCOPE, true, "cli", catalog);
+        check(!allowed(store, chat), "deny mode still blocks a saved grant");
+        store.setMode("manual", null, "cli", catalog);
+        check(allowed(store, chat), "the saved grant applies in manual mode");
+
+        // Grants saved before the scope existed stay valid and read it as false.
+        File legacyFile = new File(dir, "legacy.json");
+        JSONObject legacyScopes = new JSONObject().put("memory.read", true).put("memory.write", false)
+                .put("taku.control", true).put("taku.root", false);
+        Files.writeString(legacyFile.toPath(), new JSONObject().put("schemaVersion", 1).put("revision", 4L)
+                .put("mode", "manual").put("allowRootInYolo", false).put("recentEvents", new JSONArray())
+                .put("grants", new JSONObject().put("com.example.chat", new JSONObject().put("source", "manual")
+                        .put("certSha256", "cc33").put("apkFingerprint", "cc33:1:1").put("scopes", legacyScopes)))
+                .toString());
+        AppPermissionPolicy.Store legacy = new AppPermissionPolicy.Store(legacyFile,
+                (a, scope) -> new AppPermissionPolicy.AutoVerdict(false, false, "unused"));
+        check(legacy.check(chat, "taku.control").getBoolean("allowed"), "legacy grant keeps working");
+        check(!legacy.check(chat, SCOPE).getBoolean("allowed"), "legacy grant reads taku.agent.invoke as false");
+        JSONObject legacyEntry = entry(legacy.snapshot(catalog, ""), "com.example.chat");
+        check(!legacyEntry.getJSONObject("scopes").getBoolean(SCOPE), "snapshot fills the missing scope");
+        legacy.setScope("com.example.chat", SCOPE, true, "ui", catalog);
+        check(legacy.check(chat, SCOPE).getBoolean("allowed"), "legacy grant can be extended");
+        check(legacy.check(chat, "memory.read").getBoolean("allowed"), "extending keeps the old scopes");
+
+        // A malformed value is still rejected (fail closed).
+        Files.writeString(legacyFile.toPath(), Files.readString(legacyFile.toPath())
+                .replace("\"taku.agent.invoke\":true", "\"taku.agent.invoke\":\"yes\""));
+        check(!legacy.check(chat, "taku.control").getBoolean("allowed"), "malformed scope value fails closed");
+
+        System.out.println("AgentInvokeScopeTest passed");
+    }
+}

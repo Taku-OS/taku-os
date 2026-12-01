@@ -130,6 +130,11 @@ taku_call "$D" thread/usage '{"threadId":"THREAD_ID"}'
 ```
 
 App Permission Center `read` and `setMode` above use the same policy as Taku AI settings. In manual mode, per-app grants and mode escalation are reserved for its UI (`MANUAL_MODE_LOCKED`).
+Scopes are `memory.read`, `memory.write`, `taku.control`, `taku.root` and `taku.agent.invoke` (the app's notification buttons may run the Taku Agent; see [Notification AI actions](#notification-ai-actions)). Auto mode never grants `memory.write`, `taku.root` or `taku.agent.invoke` by itself. Outside manual mode `setScope` changes one app's grant (`taku.root` cannot be granted this way: `PERMISSION_DENIED`):
+
+```sh
+taku_call "$Q" setScope '{"packageName":"com.example.chat","scope":"taku.agent.invoke","allowed":true}'
+```
 
 Direct `plugin/read` takes `pluginName` and optional `marketplacePath` or `remoteMarketplaceName`. Reload MCP after direct plugin changes. `/system_ext/bin/taku-plugin` shares the plugin GUI's native RPC: `list`, `status`, `install MARKETPLACE_PATH NAME`, `enable ID`, `disable ID`, `uninstall ID` (alias `remove`), `reload`. JSON results; exit 1 signals failure, exit 2 a successful change with failed MCP reload. List covers registered sources including the workspace.
 
@@ -1127,6 +1132,8 @@ accepted. Reply (RemoteInput) and contextual actions are not exposed here. Error
 only run them when the user asked. If SystemUI could not register the `lockscreen` name, the same commands are under
 `cmd statusbar taku-lockscreen`.
 
+AI actions on notification buttons run through [Notification AI actions](#notification-ai-actions).
+
 ## Location arrival events
 
 The Agent shell can register a time-limited arrival watch. Choose the destination with
@@ -1208,3 +1215,45 @@ taku_call "$D" jev/status '{}'
 taku_call "$D" jev/enable '{}'
 taku_call "$D" jev/connect '{"key":"apikey_..."}'
 ```
+
+## Notification AI actions
+
+An app marks a notification button as an AI action with `Notification.Action` extras
+`org.agentos.taku.AGENT_PROMPT` (required, at most 4,000 characters), `org.agentos.taku.AGENT_DATA`
+(optional JSON text, at most 16,000) and `org.agentos.taku.AGENT_RESULT` (`reply`, `show` default, or
+`task`, which acts like `show`). The lock screen runs it through the provider below; the Agent and
+shell can call the same methods. Full contract: `docs/notification-agent-actions.md` in the source tree.
+
+A run is one text-only answer, without tools, from the assistant's Taku AI text route (scene
+`org.agentos.assistant.text`, "App text processing"). It opens no Activity, takes no action, and keeps
+its result in memory for 10 minutes only (never in receipts, task files or logs). The app's prompt is
+framed as a request from that app and the notification as data. `reply` returns only the reply text in
+the conversation's language; `show`/`task` return at most about 120 words.
+
+```sh
+U=content://org.agentos.assistant.agent-actions
+# uid/package = the POSTING app (cmd package list packages -U PACKAGE). The shell's own identity
+# (2000, com.android.shell) needs no grant, which tests the model route.
+taku_call "$U" run '{"uid":2000,"package":"com.android.shell","notificationKey":"test","label":"Summarize","prompt":"Summarize this message in one sentence","data":null,"result":"show","notification":{"app":"Shell","title":"Ana","text":"The meeting moved to 3 pm in room B.","conversation":null,"messages":[{"sender":"Ana","text":"Bring the slides."}]}}'
+# {ok:true,id}. Poll until state is not running:
+taku_call "$U" status '{"id":"RUN_ID"}'
+# {ok,id,state:"running"|"done"|"failed"|"canceled",result:TEXT|null,error:CODE|null}
+# Only a done run in reply mode; tone shorter|warmer|cooler; draft = current (possibly edited) text:
+taku_call "$U" rewrite '{"id":"RUN_ID","tone":"shorter","draft":"Sure, see you at 7 in room B!"}'
+# Stop waiting for a run or discard its result (always ok; the run reads canceled):
+taku_call "$U" cancel '{"id":"RUN_ID"}'
+```
+
+Callers: UID 0/1000/2000 and platform-signed components (SystemUI); others get
+`CALLER_NOT_ALLOWED`. The posting app needs App Permission Center `taku.agent.invoke` (default deny,
+never auto-granted, open in YOLO; platform-signed apps pass). Enable the model route with Taku AI on,
+`manageSystemAi` `setApp` `{"app":"org.agentos.assistant","enabled":true}` (see Taku system AI
+settings) and a group bound to `org.agentos.assistant.text`. At most 2 runs at a time.
+
+Errors (`{"ok":false,"error":CODE}`): `INVALID_ARGUMENT`, `UNKNOWN_METHOD`, `PROMPT_REQUIRED`,
+`PROMPT_TOO_LONG`, `DATA_TOO_LARGE`, `INVALID_RESULT`, `PACKAGE_MISMATCH` (uid does not own package),
+`NOT_PERMITTED` (no `taku.agent.invoke`), `USER_LOCKED`, `AGENT_UNAVAILABLE` (Taku AI paused, the
+assistant's switch off, or no usable model for App text processing), `BUSY` (2 runs in flight),
+`NOT_FOUND` (unknown or expired id), rewrite `INVALID_TONE`, `DRAFT_REQUIRED`, `DRAFT_TOO_LONG`,
+`NOT_REPLY`, `NOT_DONE`, and `OPERATION_FAILED`. A run's `error` is `AGENT_FAILED`, `TIMEOUT`,
+`EMPTY_RESULT` or `BUSY` (System AI rate limited).

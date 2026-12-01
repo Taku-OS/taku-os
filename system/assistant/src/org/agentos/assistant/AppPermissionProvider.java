@@ -15,7 +15,8 @@ import org.json.JSONObject;
  * `content://org.agentos.assistant.permissions`.
  *
  * - `check`: callable by trusted Taku enforcement hosts (Memory, Home, Audio, GodMode, SystemUI)
- *   to authorize a caller UID against `memory.read`, `memory.write`, `taku.control`, or `taku.root`.
+ *   to authorize a caller UID against `memory.read`, `memory.write`, `taku.control`, `taku.root`,
+ *   or `taku.agent.invoke`.
  * - `read` / `setMode` / `setScope` / `reset`: callable by root/system/shell CLI (`origin="cli"`),
  *   subject to manual-mode and root-escalation locks.
  */
@@ -27,7 +28,7 @@ public final class AppPermissionProvider extends ContentProvider {
         return true;
     }
 
-    /** In-process check helper used by Assistant providers (`AgentOpenAccessProvider`, `SystemAiProvider`). */
+    /** In-process check helper used by Assistant providers (`AgentOpenAccessProvider`, `SystemAiProvider`, `AgentActionProvider`). */
     static boolean isAllowedLocal(Context context, int targetUid, String scope) {
         try {
             if (AppPermissionCatalog.isTrustedSubject(context, targetUid, scope)) {

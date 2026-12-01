@@ -4,7 +4,7 @@ import {parseAppPermissionsSnapshot, unavailablePermissionsRepository} from './a
 import {createNativeAppPermissionsRepository} from './appPermissionsRepository.ts';
 import {createFixturePermissionsRepository, fixtureApps, fixtureEffectiveScopes} from './appPermissionsFixture.ts';
 
-const none = {'memory.read': false, 'memory.write': false, 'taku.control': false, 'taku.root': false};
+const none = {'memory.read': false, 'memory.write': false, 'taku.control': false, 'taku.root': false, 'taku.agent.invoke': false};
 const validSnapshot = {revision: 1, mode: 'deny', allowRootInYolo: false, apps: [], recentEvents: []};
 
 function recordingGateway(response = validSnapshot) {
@@ -87,7 +87,8 @@ test('fixture policy matrix: deny blocks all, auto never grants memory write or 
   assert.deepEqual(fixtureEffectiveScopes('manual', false, auto), none, 'manual mode ignores Agent decisions');
   assert.deepEqual(fixtureEffectiveScopes('auto', false, auto), {...none, 'memory.read': true, 'taku.control': true});
   assert.deepEqual(fixtureEffectiveScopes('auto', false, undefined), none);
-  assert.deepEqual(fixtureEffectiveScopes('yolo', false, undefined), {'memory.read': true, 'memory.write': true, 'taku.control': true, 'taku.root': false});
+  assert.deepEqual(fixtureEffectiveScopes('yolo', false, undefined), {'memory.read': true, 'memory.write': true, 'taku.control': true, 'taku.root': false, 'taku.agent.invoke': true});
+  assert.equal(fixtureEffectiveScopes('auto', false, {...auto, scopes: {...auto.scopes, 'taku.agent.invoke': true}})['taku.agent.invoke'], false, 'auto never grants AI actions');
   assert.equal(fixtureEffectiveScopes('yolo', true, undefined)['taku.root'], true);
   assert.deepEqual(fixtureEffectiveScopes('yolo', false, {...manual, scopes: {...none}}), none, 'an explicit manual denial overrides Open access');
 });
@@ -115,12 +116,12 @@ test('fixture transitions are read back through the same contract the native gat
   const habit = (value) => value.apps.find(entry => entry.packageName === 'com.user.habittracker');
   const shop = (value) => value.apps.find(entry => entry.packageName === 'com.example.shop');
   assert.ok(yolo.value.revision > initial.value.revision);
-  assert.deepEqual(shop(yolo.value).effectiveScopes, {'memory.read': true, 'memory.write': true, 'taku.control': true, 'taku.root': false});
+  assert.deepEqual(shop(yolo.value).effectiveScopes, {'memory.read': true, 'memory.write': true, 'taku.control': true, 'taku.root': false, 'taku.agent.invoke': true});
 
   // Toggling one switch on a YOLO default app keeps the scopes the user saw.
   const writeOff = await repository.setScope('com.example.shop', 'memory.write', false);
   assert.equal(shop(writeOff.value).grantSource, 'manual');
-  assert.deepEqual(shop(writeOff.value).effectiveScopes, {'memory.read': true, 'memory.write': false, 'taku.control': true, 'taku.root': false});
+  assert.deepEqual(shop(writeOff.value).effectiveScopes, {'memory.read': true, 'memory.write': false, 'taku.control': true, 'taku.root': false, 'taku.agent.invoke': true});
 
   const rootForAll = await repository.setMode('yolo', true);
   assert.equal(rootForAll.value.allowRootInYolo, true);

@@ -24,6 +24,8 @@ final class AppPermissionCatalog {
     static final String SCOPE_MEMORY_WRITE = "memory.write";
     static final String SCOPE_TAKU_CONTROL = "taku.control";
     static final String SCOPE_TAKU_ROOT = "taku.root";
+    /** Run the Taku Agent from the app's notification action buttons (`AgentActionProvider`). */
+    static final String SCOPE_TAKU_AGENT_INVOKE = "taku.agent.invoke";
 
     private static final Set<String> HIGH_RISK_PERMISSIONS = new HashSet<>(Arrays.asList(
             Manifest.permission.READ_SMS,
@@ -72,7 +74,8 @@ final class AppPermissionCatalog {
 
     /**
      * Fast-path check for first-party / system / shell callers (0 socket I/O).
-     * Ordinary platform-signed UI apps receive `memory.read`, `memory.write`, and `taku.control`,
+     * Ordinary platform-signed UI apps receive `memory.read`, `memory.write`, `taku.control`, and
+     * `taku.agent.invoke`,
      * while `taku.root` among ordinary-UID platform apps is granted only to `org.taku.plugins.ui`.
      */
     static boolean isTrustedSubject(Context context, int targetUid, String scope) {

@@ -36,12 +36,24 @@ public final class AppPermissionPolicy {
     public static final String SCOPE_MEMORY_WRITE = "memory.write";
     public static final String SCOPE_TAKU_CONTROL = "taku.control";
     public static final String SCOPE_TAKU_ROOT = "taku.root";
+    /**
+     * Lets an app's notification action buttons run the Taku Agent on the notification
+     * (`content://org.agentos.assistant.agent-actions`). Added after the first four scopes: grants
+     * saved before it existed read it as false.
+     */
+    public static final String SCOPE_TAKU_AGENT_INVOKE = "taku.agent.invoke";
 
     static final Set<String> MODES = Set.of(MODE_DENY, MODE_MANUAL, MODE_AUTO, MODE_YOLO);
     static final List<String> SCOPES = List.of(
-            SCOPE_MEMORY_READ, SCOPE_MEMORY_WRITE, SCOPE_TAKU_CONTROL, SCOPE_TAKU_ROOT);
+            SCOPE_MEMORY_READ, SCOPE_MEMORY_WRITE, SCOPE_TAKU_CONTROL, SCOPE_TAKU_ROOT, SCOPE_TAKU_AGENT_INVOKE);
     static final Set<String> SCOPE_SET = Set.copyOf(SCOPES);
-    static final Set<String> MANUAL_ONLY_SCOPES = Set.of(SCOPE_MEMORY_WRITE, SCOPE_TAKU_ROOT);
+    /** Scopes later than the original four; a stored grant without one reads it as false. */
+    static final Set<String> LATER_SCOPES = Set.of(SCOPE_TAKU_AGENT_INVOKE);
+    /**
+     * Auto mode never grants these by itself. An agent invocation sends the notification to the
+     * user's model and spends their model quota, so only the user grants it (or YOLO opens it).
+     */
+    static final Set<String> MANUAL_ONLY_SCOPES = Set.of(SCOPE_MEMORY_WRITE, SCOPE_TAKU_ROOT, SCOPE_TAKU_AGENT_INVOKE);
     static final int MAX_EVENTS = 40;
     static final long DEDUPE_WINDOW_MS = 10_000L;
 
@@ -83,7 +95,8 @@ public final class AppPermissionPolicy {
                     .put(SCOPE_MEMORY_READ, false)
                     .put(SCOPE_MEMORY_WRITE, false)
                     .put(SCOPE_TAKU_CONTROL, false)
-                    .put(SCOPE_TAKU_ROOT, false);
+                    .put(SCOPE_TAKU_ROOT, false)
+                    .put(SCOPE_TAKU_AGENT_INVOKE, false);
         }
 
         static JSONObject defaults() throws Exception {
@@ -165,6 +178,7 @@ public final class AppPermissionPolicy {
                 JSONObject scopes = g.optJSONObject("scopes");
                 if (scopes == null) throw new IOException("INVALID_GRANT_SCOPES");
                 for (String scope : SCOPES) {
+                    if (!scopes.has(scope) && LATER_SCOPES.contains(scope)) scopes.put(scope, false);
                     if (!(scopes.opt(scope) instanceof Boolean)) throw new IOException("INVALID_GRANT_SCOPE_VALUE");
                 }
             }
@@ -226,13 +240,15 @@ public final class AppPermissionPolicy {
                                 .put(SCOPE_MEMORY_READ, true)
                                 .put(SCOPE_MEMORY_WRITE, true)
                                 .put(SCOPE_TAKU_CONTROL, true)
-                                .put(SCOPE_TAKU_ROOT, allowRootInYolo);
+                                .put(SCOPE_TAKU_ROOT, allowRootInYolo)
+                                .put(SCOPE_TAKU_AGENT_INVOKE, true);
                     }
                     return new JSONObject()
                             .put(SCOPE_MEMORY_READ, manual.optBoolean(SCOPE_MEMORY_READ, false))
                             .put(SCOPE_MEMORY_WRITE, manual.optBoolean(SCOPE_MEMORY_WRITE, false))
                             .put(SCOPE_TAKU_CONTROL, manual.optBoolean(SCOPE_TAKU_CONTROL, false))
-                            .put(SCOPE_TAKU_ROOT, allowRootInYolo || manual.optBoolean(SCOPE_TAKU_ROOT, false));
+                            .put(SCOPE_TAKU_ROOT, allowRootInYolo || manual.optBoolean(SCOPE_TAKU_ROOT, false))
+                            .put(SCOPE_TAKU_AGENT_INVOKE, manual.optBoolean(SCOPE_TAKU_AGENT_INVOKE, false));
                 }
                 default:
                     return emptyScopes();

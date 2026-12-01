@@ -89,7 +89,8 @@ function summaryText(entry: ManagedAppEntry, t: PermissionText): string {
   if (entry.grantSource !== 'default') parts.push(t(`source.${entry.grantSource}`));
   if (access.memory !== 'none') parts.push(t(access.memory === 'readWrite' ? 'memoryReadWrite' : access.memory === 'read' ? 'memoryRead' : 'memoryWrite'));
   if (access.control) parts.push(t('takuModules'));
-  if (access.memory === 'none' && !access.control && !access.root) parts.push(t('noAccess'));
+  if (access.agent) parts.push(t('aiActions'));
+  if (access.memory === 'none' && !access.control && !access.agent && !access.root) parts.push(t('noAccess'));
   if (!entry.enabled) parts.push(t('disabledApp'));
   return parts.join(' · ');
 }

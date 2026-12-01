@@ -36,6 +36,8 @@
   <provider android:name=".AgentGatewayProvider" android:authorities="org.agentos.assistant.agent-gateway" android:permission="org.agentos.permission.AGENT_CLIENT" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".ImeReplyProvider" android:authorities="org.agentos.assistant.ime-replies" android:permission="org.agentos.assistant.permission.IME_REPLIES" android:exported="true"/>
   <provider android:name=".SystemAiProvider" android:authorities="org.agentos.ai" android:exported="true"/>
+  <!-- Notification AI actions: SystemUI and UID 0/1000/2000 only (checked in call); posting apps need taku.agent.invoke. -->
+  <provider android:name=".AgentActionProvider" android:authorities="org.agentos.assistant.agent-actions" android:exported="true"/>
   <activity android:name=".SystemAiActivity" android:exported="true" android:theme="@android:style/Theme.NoDisplay">
    <intent-filter android:priority="-1">
     <action android:name="org.agentos.action.AI_SETTINGS"/>

@@ -9,13 +9,15 @@
 // ---- Gateway contract (must match the native AgentGatewayProvider byte-for-byte) ----
 
 export type PermissionMode = 'deny' | 'manual' | 'auto' | 'yolo';
-export type PermissionScope = 'memory.read' | 'memory.write' | 'taku.control' | 'taku.root';
+export type PermissionScope = 'memory.read' | 'memory.write' | 'taku.control' | 'taku.root' | 'taku.agent.invoke';
 
 export interface ScopeGrantMap {
   'memory.read': boolean;
   'memory.write': boolean;
   'taku.control': boolean;
   'taku.root': boolean;
+  /** Notification AI actions: the app's notification buttons may run the Taku Agent. */
+  'taku.agent.invoke': boolean;
 }
 
 export interface ManagedAppEntry {
@@ -61,9 +63,9 @@ export interface AppPermissionParams {
 }
 
 export const PERMISSION_MODES: readonly PermissionMode[] = ['deny', 'manual', 'auto', 'yolo'];
-export const PERMISSION_SCOPES: readonly PermissionScope[] = ['memory.read', 'memory.write', 'taku.control', 'taku.root'];
+export const PERMISSION_SCOPES: readonly PermissionScope[] = ['memory.read', 'memory.write', 'taku.control', 'taku.agent.invoke', 'taku.root'];
 /** Scopes that Auto mode may never grant by itself. */
-export const MANUAL_ONLY_SCOPES: readonly PermissionScope[] = ['memory.write', 'taku.root'];
+export const MANUAL_ONLY_SCOPES: readonly PermissionScope[] = ['memory.write', 'taku.root', 'taku.agent.invoke'];
 
 // ---- Repository ----
 
@@ -117,6 +119,7 @@ function scopeMap(value: unknown): ScopeGrantMap | null {
   return {
     'memory.read': map['memory.read'] as boolean, 'memory.write': map['memory.write'] as boolean,
     'taku.control': map['taku.control'] as boolean, 'taku.root': map['taku.root'] as boolean,
+    'taku.agent.invoke': map['taku.agent.invoke'] as boolean,
   };
 }
 
@@ -178,15 +181,15 @@ export function parseAppPermissionsSnapshot(raw: unknown): PermissionResult<AppP
 
 // ---- Presentation helpers ----
 
-export const emptyScopes = (): ScopeGrantMap => ({'memory.read': false, 'memory.write': false, 'taku.control': false, 'taku.root': false});
+export const emptyScopes = (): ScopeGrantMap => ({'memory.read': false, 'memory.write': false, 'taku.control': false, 'taku.root': false, 'taku.agent.invoke': false});
 export const grantedScopes = (map: ScopeGrantMap): PermissionScope[] => PERMISSION_SCOPES.filter(scope => map[scope]);
 export const hasAnyGrant = (map: ScopeGrantMap): boolean => PERMISSION_SCOPES.some(scope => map[scope]);
 export const hasCustomGrant = (entry: Pick<ManagedAppEntry, 'grantSource'>): boolean => entry.grantSource !== 'default';
 
-export type AccessSummary = {memory: 'none' | 'read' | 'write' | 'readWrite'; control: boolean; root: boolean};
+export type AccessSummary = {memory: 'none' | 'read' | 'write' | 'readWrite'; control: boolean; agent: boolean; root: boolean};
 export function accessSummary(map: ScopeGrantMap): AccessSummary {
   const read = map['memory.read'], write = map['memory.write'];
-  return {memory: read && write ? 'readWrite' : read ? 'read' : write ? 'write' : 'none', control: map['taku.control'], root: map['taku.root']};
+  return {memory: read && write ? 'readWrite' : read ? 'read' : write ? 'write' : 'none', control: map['taku.control'], agent: map['taku.agent.invoke'], root: map['taku.root']};
 }
 
 export type AppFilter = 'all' | 'allowed' | 'custom' | 'root';
