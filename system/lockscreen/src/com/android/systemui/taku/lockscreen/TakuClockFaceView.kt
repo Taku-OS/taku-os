@@ -19,6 +19,27 @@ import java.util.Locale
  * - Small: the same outlines at their compact Space Grotesk endpoint, white at 64 %.
  */
 class TakuClockFaceView(context: Context, val isLarge: Boolean) : LinearLayout(context) {
+    /**
+     * The open notification list is scrolled this far: the date and clock move up by as much and leave
+     * the screen, as on an iPhone. Drawn shifted rather than translated, because the stock burn-in
+     * layer owns this view's translation; the parent stops clipping so the face can leave its bounds.
+     */
+    var scrollOffset = 0f
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value != 0f) (parent as? android.view.ViewGroup)?.clipChildren = false
+            invalidate()
+        }
+
+    override fun dispatchDraw(canvas: android.graphics.Canvas) {
+        if (scrollOffset == 0f) return super.dispatchDraw(canvas)
+        canvas.save()
+        canvas.translate(0f, -scrollOffset)
+        super.dispatchDraw(canvas)
+        canvas.restore()
+    }
+
     private val density = resources.displayMetrics.density
     private val date = TextView(context).apply {
         typeface = TakuLockscreenFonts.spaceGrotesk

@@ -435,7 +435,7 @@
              // secure lock device mode is enabled always disallow
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuAuthenticatedSections.kt
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,334 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
@@ -536,6 +536,27 @@
 +    /** For `cmd statusbar lockscreen state`: the pinned island card as drawn, or null. */
 +    fun islandCardJson(): JSONObject? = islandCard?.state()?.takeIf { it.optBoolean("visible") }
 +
++    private var root: ConstraintLayout? = null
++    private var contentTopListener: android.view.ViewTreeObserver.OnGlobalLayoutListener? = null
++
++    /** The open list's app groups, for `cmd statusbar lockscreen notifications`. Main thread. */
++    fun groupsJson(): org.json.JSONArray =
++        root?.findViewById<TakuNotificationListView>(viewId)?.groupsJson() ?: org.json.JSONArray()
++
++    /** Opens or closes an app group, as a tap on its stack does. Main thread. */
++    fun setGroupExpanded(key: String, open: Boolean): Boolean =
++        root?.findViewById<TakuNotificationListView>(viewId)?.setGroupExpanded(key, open) ?: false
++
++    private fun smallClockFace(group: android.view.ViewGroup): TakuClockFaceView? {
++        for (index in 0 until group.childCount) {
++            when (val child = group.getChildAt(index)) {
++                is TakuClockFaceView -> if (!child.isLarge) return child
++                is android.view.ViewGroup -> smallClockFace(child)?.let { return it }
++            }
++        }
++        return null
++    }
++
 +    override fun addViews(constraintLayout: ConstraintLayout) {
 +        if (constraintLayout.findViewById<View>(viewId) != null) return
 +        val list = TakuNotificationListView(constraintLayout.context, expansion).apply {
@@ -547,6 +568,7 @@
 +
 +    override fun bindData(constraintLayout: ConstraintLayout) {
 +        val list = constraintLayout.findViewById<TakuNotificationListView>(viewId) ?: return
++        root = constraintLayout
 +        list.callbacks = object : TakuNotificationCardView.Callbacks {
 +            override fun onOpen(key: String) {
 +                if (falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) return
@@ -566,6 +588,14 @@
 +        val pinned = IslandLockScreenCard(list.context, { method, key, extra -> island.run(method, key, extra) }, island::fold)
 +        islandCard = pinned
 +        list.header = pinned
++        // Figma: 32 dp between the compact clock group and the first card.
++        contentTopListener?.let(list.viewTreeObserver::removeOnGlobalLayoutListener)
++        contentTopListener = android.view.ViewTreeObserver.OnGlobalLayoutListener {
++            val clock = constraintLayout.findViewById<View>(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL)
++            if (clock != null && clock.bottom > 0) list.contentTop = clock.bottom + list.context.dp(CARDS_TOP_GAP_DP)
++        }.also(list.viewTreeObserver::addOnGlobalLayoutListener)
++        // Scrolling the open list carries the compact clock up and out, as on an iPhone.
++        list.onScrolled = { offset -> smallClockFace(constraintLayout)?.scrollOffset = offset.toFloat() }
 +        binding?.dispose()
 +        // CREATED, not STARTED: the stock stack must become visible again even when the keyguard
 +        // root is hidden (unlocking), or the shade over apps would lose its notifications.
@@ -622,9 +652,9 @@
 +            constrainHeight(viewId, ConstraintSet.MATCH_CONSTRAINT)
 +            connect(viewId, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
 +            connect(viewId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-+            // Figma: 32 dp between the compact clock group and the first card.
-+            connect(viewId, ConstraintSet.TOP, ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL, ConstraintSet.BOTTOM,
-+                context.dp(CARDS_TOP_GAP_DP))
++            // The whole screen: cards scroll up over the clock's place and under the status bar without
++            // a clipped edge. The content starts under the compact clock (TakuNotificationListView.contentTop).
++            connect(viewId, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
 +            connect(viewId, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
 +            // Visibility follows authentication, not blueprint transitions.
 +            setVisibilityMode(viewId, ConstraintSet.VISIBILITY_MODE_IGNORE)
@@ -1379,7 +1409,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuClockFaceView.kt
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,108 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
@@ -1401,6 +1431,27 @@
 + * - Small: the same outlines at their compact Space Grotesk endpoint, white at 64 %.
 + */
 +class TakuClockFaceView(context: Context, val isLarge: Boolean) : LinearLayout(context) {
++    /**
++     * The open notification list is scrolled this far: the date and clock move up by as much and leave
++     * the screen, as on an iPhone. Drawn shifted rather than translated, because the stock burn-in
++     * layer owns this view's translation; the parent stops clipping so the face can leave its bounds.
++     */
++    var scrollOffset = 0f
++        set(value) {
++            if (field == value) return
++            field = value
++            if (value != 0f) (parent as? android.view.ViewGroup)?.clipChildren = false
++            invalidate()
++        }
++
++    override fun dispatchDraw(canvas: android.graphics.Canvas) {
++        if (scrollOffset == 0f) return super.dispatchDraw(canvas)
++        canvas.save()
++        canvas.translate(0f, -scrollOffset)
++        super.dispatchDraw(canvas)
++        canvas.restore()
++    }
++
 +    private val density = resources.displayMetrics.density
 +    private val date = TextView(context).apply {
 +        typeface = TakuLockscreenFonts.spaceGrotesk
@@ -2688,7 +2739,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenCommand.kt
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,154 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.util.Log
@@ -2761,6 +2812,8 @@
 +            TakuLockscreenNotifications.Result.OK.json()
 +                .put("state", state())
 +                .put("notifications", notifications.notificationsJson())
++                // By app, as the lock screen shows them (TakuNotificationGroups).
++                .put("groups", cards.groupsJson())
 +        } else usage()
 +        "open" -> if (args.size == 2) onMain { notifications.open(args[1]).json() } else usage()
 +        "dismiss" -> if (args.size == 2) onMain { notifications.dismiss(args[1]).json() } else usage()
@@ -2775,6 +2828,19 @@
 +            else {
 +                if (args[0] == "expand") expansion.expand() else expansion.collapse()
 +                TakuLockscreenNotifications.Result.OK.json().put("expanded", args[0] == "expand")
++            }
++        } else usage()
++        // An app group's stack: open it as a column, or close it again (a tap on the stack, "Collapse").
++        "group" -> if (args.size == 3 && (args[2] == "expand" || args[2] == "collapse")) onMain {
++            val open = args[2] == "expand"
++            when {
++                !keyguardInteractor.isKeyguardShowing.value -> TakuLockscreenNotifications.Result.error("KEYGUARD_NOT_SHOWING").json()
++                !cards.setGroupExpanded(args[1], open) -> TakuLockscreenNotifications.Result.error("NOT_FOUND").json()
++                else -> {
++                    // An open group shows in the open list, as the user would reach it.
++                    if (open) expansion.expand()
++                    TakuLockscreenNotifications.Result.OK.json().put("expanded", open)
++                }
 +            }
 +        } else usage()
 +        "shortcuts" -> shortcutsCommand(args.drop(1))
@@ -2822,7 +2888,8 @@
 +        const val COMMAND = "lockscreen"
 +        const val FALLBACK_COMMAND = "taku-lockscreen"
 +        private const val MAIN_TIMEOUT_SECONDS = 5L
-+        const val USAGE = "lockscreen state | notifications | expand | collapse | open KEY | dismiss KEY | action KEY INDEX | taku" +
++        const val USAGE = "lockscreen state | notifications | expand | collapse | group GROUP expand|collapse" +
++            " | open KEY | dismiss KEY | action KEY INDEX | taku" +
 +            " | shortcuts [list] | shortcuts set SLOT SHORTCUT | shortcuts clear SLOT" +
 +            " | shortcuts app [COMPONENT|default]"
 +    }
@@ -3543,7 +3610,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationCardView.kt
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,362 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.animation.Animator
@@ -3737,6 +3804,8 @@
 +
 +    private fun picture(card: TakuNotificationCard, sizeDp: Float, radiusDp: Float): ImageView =
 +        ImageView(context).apply {
++            // The group's count badge sits on it (TakuNotificationGroupView).
++            tag = PICTURE_TAG
 +            scaleType = ImageView.ScaleType.CENTER_CROP
 +            val image: Drawable? = card.image?.let { icon ->
 +                try {
@@ -3883,6 +3952,8 @@
 +    private fun dp(value: Float) = value * density
 +
 +    companion object {
++        /** Tag of the card's picture view. */
++        const val PICTURE_TAG = "taku_card_picture"
 +        private const val TAG = "TakuNotificationCard"
 +        /** surface/700: white at 64 %. */
 +        private val CARD_FILL = Color.argb(0.64f, 1f, 1f, 1f)
@@ -3903,8 +3974,398 @@
 +    }
 +}
 --- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationGroupView.kt
+@@ -0,0 +1,317 @@
++package com.android.systemui.taku.lockscreen
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.graphics.Rect
++import android.graphics.RectF
++import android.view.MotionEvent
++import android.view.View
++import android.view.ViewGroup
++import android.view.animation.PathInterpolator
++import android.widget.TextView
++import kotlin.math.abs
++
++/**
++ * One app's notifications ([TakuNotificationGroup]) on the lock screen, like an iPhone group.
++ *
++ * Collapsed: the newest card in front; the next [TakuNotificationGroup.stackVisible] − 1 cards peek
++ * out below it, each [PEEK_DP] lower and [PEEK_SCALE_STEP] smaller, drawn behind it. With more than one
++ * notification, the front card's picture carries a badge with the group's count, and a `+N` pill under
++ * the stack counts the ones that do not show. Opening or dismissing the front card (its own tap and
++ * swipe) brings the next one forward. A tap on the peeking cards or the pill opens the group.
++ *
++ * Expanded: every card of the group (at most [TakuNotificationGroups.MAX_PER_GROUP]) as a column,
++ * with a "Collapse" label above that closes it again.
++ *
++ * Only the cards' translation and scale are set here; [TakuNotificationListView] moves and fades the
++ * whole group while scrolling.
++ */
++class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
++    private val density = resources.displayMetrics.density
++    private val cards = LinkedHashMap<String, TakuNotificationCardView>()
++    private var group: TakuNotificationGroup? = null
++    private val showLess = TextView(context).apply {
++        text = context.getString(SHOW_LESS)
++        typeface = TakuLockscreenFonts.hankenGroteskMedium
++        textSize = 14f
++        setTextColor(Color.WHITE)
++        val h = dp(12f).toInt()
++        val v = dp(6f).toInt()
++        setPadding(h, v, h, v)
++        background = android.graphics.drawable.GradientDrawable().apply {
++            setColor(PILL_FILL)
++            cornerRadius = dp(16f)
++        }
++        visibility = GONE
++        setOnClickListener { setExpanded(false) }
++    }
++    private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
++    private val badgeText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        color = BADGE_INK
++        textAlign = Paint.Align.CENTER
++        typeface = TakuLockscreenFonts.hankenGroteskMedium
++        textSize = 12f * resources.displayMetrics.scaledDensity
++    }
++    private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PILL_FILL }
++    private val pillText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        color = Color.WHITE
++        textAlign = Paint.Align.CENTER
++        typeface = TakuLockscreenFonts.hankenGroteskMedium
++        textSize = 13f * resources.displayMetrics.scaledDensity
++    }
++    private val pill = RectF()
++    private val pictureRect = Rect()
++
++    /** Open as a column. The list remembers it per group while the lock screen shows. */
++    var expanded = false
++        private set
++    var onExpandedChange: ((String, Boolean) -> Unit)? = null
++    var callbacks: TakuNotificationCardView.Callbacks? = null
++        set(value) {
++            field = value
++            cards.values.forEach { it.callbacks = value }
++        }
++
++    init {
++        isChildrenDrawingOrderEnabled = true
++        clipChildren = false
++        clipToPadding = false
++        addView(showLess)
++    }
++
++    val key: String? get() = group?.key
++
++    /** The cards in group order (newest first). */
++    private fun ordered(): List<TakuNotificationCardView> = group?.cards?.mapNotNull { cards[it.key] }.orEmpty()
++
++    fun bind(next: TakuNotificationGroup, expandedNow: Boolean) {
++        val animate = group != null && isLaidOut
++        group = next
++        expanded = expandedNow && next.count > 1
++        val keys = next.cards.mapTo(HashSet()) { it.key }
++        cards.keys.filter { it !in keys }.forEach { key -> cards.remove(key)?.let(::removeView) }
++        next.cards.forEach { card ->
++            val view = cards.getOrPut(card.key) {
++                TakuNotificationCardView(context).also {
++                    it.callbacks = callbacks
++                    addView(it)
++                }
++            }
++            view.bind(card)
++        }
++        showLess.visibility = if (expanded) VISIBLE else GONE
++        pendingAnimation = animate
++        requestLayout()
++        invalidate()
++    }
++
++    fun restore(key: String): Boolean {
++        val view = cards[key] ?: return false
++        view.resetSwipe()
++        return true
++    }
++
++    fun setExpanded(value: Boolean) {
++        val target = value && (group?.count ?: 0) > 1
++        if (target == expanded) return
++        expanded = target
++        showLess.visibility = if (target) VISIBLE else GONE
++        pendingAnimation = true
++        group?.key?.let { onExpandedChange?.invoke(it, target) }
++        requestLayout()
++    }
++
++    // region Layout
++
++    private var pendingAnimation = false
++    /** Where each card sits in this view, before the stack transform. */
++    private val tops = HashMap<View, Int>()
++
++    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
++        val width = MeasureSpec.getSize(widthMeasureSpec)
++        val childWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)
++        val unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
++        showLess.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), unspecified)
++        val ordered = ordered()
++        ordered.forEach { it.measure(childWidth, unspecified) }
++        val front = ordered.firstOrNull()?.measuredHeight ?: 0
++        val g = group
++        val height = when {
++            ordered.isEmpty() || g == null -> 0
++            expanded -> showLess.measuredHeight + dp(GAP_DP).toInt() +
++                ordered.sumOf { it.measuredHeight } + dp(GAP_DP).toInt() * (ordered.size - 1)
++            else -> front + dp(PEEK_DP).toInt() * (g.stackVisible - 1) +
++                (if (g.hidden > 0) dp(PILL_ROW_DP).toInt() else 0)
++        }
++        setMeasuredDimension(width, height)
++    }
++
++    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
++        val width = r - l
++        val ordered = ordered()
++        val g = group ?: return
++        val front = ordered.firstOrNull() ?: return
++        var y = 0
++        if (expanded) {
++            showLess.layout(width - showLess.measuredWidth, 0, width, showLess.measuredHeight)
++            y = showLess.measuredHeight + dp(GAP_DP).toInt()
++        }
++        ordered.forEachIndexed { index, card ->
++            val top = if (expanded) y else 0
++            card.layout(0, top, width, top + card.measuredHeight)
++            if (expanded) y += card.measuredHeight + dp(GAP_DP).toInt()
++            tops[card] = top
++            place(card, index, g, front.measuredHeight)
++        }
++        pendingAnimation = false
++    }
++
++    /**
++     * Expanded: in place. Collapsed: the front card in place; card [index] behind it, its bottom
++     * [PEEK_DP] × index below the front card's bottom and a little smaller; cards past the stack sit at
++     * its last step, invisible, ready to come forward.
++     */
++    private fun place(card: TakuNotificationCardView, index: Int, g: TakuNotificationGroup, frontHeight: Int) {
++        val ty: Float
++        val scale: Float
++        val alpha: Float
++        if (expanded || index == 0) {
++            ty = 0f
++            scale = 1f
++            alpha = 1f
++        } else {
++            val step = minOf(index, g.stackVisible - 1).coerceAtLeast(1)
++            ty = frontHeight + dp(PEEK_DP) * step - card.measuredHeight
++            scale = 1f - PEEK_SCALE_STEP * step
++            alpha = if (index < g.stackVisible) 1f else 0f
++        }
++        card.pivotX = card.measuredWidth / 2f
++        card.pivotY = card.measuredHeight.toFloat()
++        // Hidden cards take no touches; peeking ones are opened through the group (onInterceptTouchEvent).
++        card.visibility = if (alpha > 0f) VISIBLE else INVISIBLE
++        if (pendingAnimation && card.isLaidOut && card.card != null) {
++            card.animate().translationY(ty).scaleX(scale).scaleY(scale).alpha(alpha)
++                .setDuration(MOVE_MS).setInterpolator(EASE).start()
++        } else {
++            card.animate().cancel()
++            card.translationY = ty
++            card.scaleX = scale
++            card.scaleY = scale
++            card.alpha = alpha
++        }
++    }
++
++    /**
++     * Collapsed, the front card is drawn last (on top, and first to get touches); each card behind it
++     * earlier. Children are in arrival order, so the order comes from the group, not the child index.
++     */
++    override fun getChildDrawingOrder(childCount: Int, drawingPosition: Int): Int {
++        if (expanded) return drawingPosition
++        val back = ordered().asReversed().map(::indexOfChild).filter { it >= 0 }
++        val rest = (0 until childCount).filter { it !in back }
++        return (rest + back).getOrElse(drawingPosition) { drawingPosition }
++    }
++
++    // endregion
++
++    // region Badge and +N
++
++    override fun dispatchDraw(canvas: Canvas) {
++        super.dispatchDraw(canvas)
++        val g = group ?: return
++        if (expanded) return
++        val front = ordered().firstOrNull() ?: return
++        if (g.count > 1) drawBadge(canvas, front, g.count)
++        if (g.hidden > 0) drawPill(canvas, g.hidden)
++    }
++
++    /** The count on the front card's picture, top right, as on an iPhone. */
++    private fun drawBadge(canvas: Canvas, front: TakuNotificationCardView, count: Int) {
++        val picture = front.findViewWithTag<View>(TakuNotificationCardView.PICTURE_TAG)
++        val radius = dp(BADGE_RADIUS_DP)
++        val (cx, cy) = if (picture != null && picture.isLaidOut) {
++            picture.getDrawingRect(pictureRect)
++            offsetDescendantRectToMyCoords(picture, pictureRect)
++            pictureRect.right.toFloat() - radius * 0.4f to pictureRect.top.toFloat() + radius * 0.4f
++        } else {
++            front.left + dp(16f) to front.top + dp(16f)
++        }
++        val label = count.toString()
++        val half = maxOf(radius, badgeText.measureText(label) / 2f + dp(5f))
++        canvas.drawRoundRect(cx - half, cy - radius, cx + half, cy + radius, radius, radius, badgePaint)
++        canvas.drawText(label, cx, cy - (badgeText.ascent() + badgeText.descent()) / 2f, badgeText)
++    }
++
++    private fun drawPill(canvas: Canvas, hidden: Int) {
++        val label = "+$hidden"
++        val w = pillText.measureText(label) + dp(20f)
++        val h = dp(22f)
++        val right = width - dp(8f)
++        val bottom = height.toFloat()
++        pill.set(right - w, bottom - h, right, bottom)
++        canvas.drawRoundRect(pill, h / 2f, h / 2f, pillPaint)
++        canvas.drawText(label, pill.centerX(), pill.centerY() - (pillText.ascent() + pillText.descent()) / 2f, pillText)
++    }
++
++    // endregion
++
++    // region Touch: the peek and the pill open the group
++
++    private var downY = 0f
++    private var downX = 0f
++    private var tapping = false
++
++    /** Collapsed, below the front card: the peeking cards and the pill. */
++    private fun inPeek(y: Float): Boolean {
++        if (expanded) return false
++        val front = ordered().firstOrNull() ?: return false
++        return (group?.count ?: 0) > 1 && y > front.bottom
++    }
++
++    override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
++        event.actionMasked == MotionEvent.ACTION_DOWN && inPeek(event.y)
++
++    override fun onTouchEvent(event: MotionEvent): Boolean {
++        when (event.actionMasked) {
++            MotionEvent.ACTION_DOWN -> {
++                tapping = inPeek(event.y)
++                downX = event.x
++                downY = event.y
++                return tapping
++            }
++            MotionEvent.ACTION_MOVE -> if (abs(event.x - downX) > dp(8f) || abs(event.y - downY) > dp(8f)) tapping = false
++            MotionEvent.ACTION_UP -> if (tapping) {
++                tapping = false
++                performClick()
++                setExpanded(true)
++            }
++            MotionEvent.ACTION_CANCEL -> tapping = false
++        }
++        return true
++    }
++
++    override fun performClick(): Boolean {
++        super.performClick()
++        return true
++    }
++
++    // endregion
++
++    private fun dp(value: Float) = value * density
++
++    companion object {
++        const val PEEK_DP = 10f
++        const val PEEK_SCALE_STEP = 0.05f
++        const val GAP_DP = 8f
++        const val PILL_ROW_DP = 28f
++        const val BADGE_RADIUS_DP = 11f
++        const val MOVE_MS = 320L
++        private val EASE = PathInterpolator(0.2f, 0f, 0f, 1f)
++        private val PILL_FILL = Color.argb(0.24f, 1f, 1f, 1f)
++        private val BADGE_INK = Color.rgb(0x1B, 0x1B, 0x1B)
++        /** "Collapse", the framework's own string for closing an expanded notification. */
++        private val SHOW_LESS = com.android.internal.R.string.expand_button_content_description_expanded
++    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationGroups.kt
+@@ -0,0 +1,67 @@
++package com.android.systemui.taku.lockscreen
++
++import org.json.JSONArray
++import org.json.JSONObject
++
++/**
++ * The lock screen's notifications grouped by app, the iPhone way. One rule set, used by the cards
++ * ([TakuNotificationListView]) and by `cmd statusbar lockscreen notifications`:
++ *
++ * - every notification of one app (package and user) is one group, newest first;
++ * - a group holds at most [MAX_PER_GROUP] notifications: when a new one arrives in a full group, its
++ *   oldest leaves the group (it stays in the shade and in the app; only the lock screen drops it);
++ * - groups are ordered by their newest notification;
++ * - collapsed, a group shows [STACK_VISIBLE] notifications as a stack (the newest in front, the next
++ *   ones peeking below it), the topmost group [TOP_STACK_VISIBLE]; the rest are counted as `+N`.
++ *   Opening or dismissing the front one brings the next one forward.
++ */
++data class TakuNotificationGroup(
++    /** Stable across updates: package and user. */
++    val key: String,
++    val packageName: String,
++    val appLabel: CharSequence,
++    /** Newest first, at most [TakuNotificationGroups.MAX_PER_GROUP]. */
++    val cards: List<TakuNotificationCard>,
++    /** How many show in the collapsed stack; the rest are `+N`. */
++    val stackVisible: Int,
++) {
++    val count: Int get() = cards.size
++    val hidden: Int get() = (count - stackVisible).coerceAtLeast(0)
++}
++
++object TakuNotificationGroups {
++    const val MAX_PER_GROUP = 10
++    const val STACK_VISIBLE = 3
++    const val TOP_STACK_VISIBLE = 5
++
++    /** [cards] are newest first, as [TakuLockscreenNotifications.cards] gives them. */
++    fun group(cards: List<TakuNotificationCard>): List<TakuNotificationGroup> {
++        val byApp = LinkedHashMap<String, MutableList<TakuNotificationCard>>()
++        cards.forEach { card ->
++            val list = byApp.getOrPut(keyOf(card)) { ArrayList() }
++            if (list.size < MAX_PER_GROUP) list += card
++        }
++        return byApp.entries.mapIndexed { index, (key, members) ->
++            val limit = if (index == 0) TOP_STACK_VISIBLE else STACK_VISIBLE
++            TakuNotificationGroup(key, members[0].packageName, members[0].appLabel, members,
++                stackVisible = minOf(members.size, limit))
++        }
++    }
++
++    fun keyOf(card: TakuNotificationCard): String = "${card.packageName}|${card.sbn.user}"
++
++    /** For `cmd statusbar lockscreen notifications` → `groups`; [expanded] holds the open groups' keys. */
++    fun json(groups: List<TakuNotificationGroup>, expanded: Set<String>): JSONArray = JSONArray().apply {
++        groups.forEach { group ->
++            put(JSONObject()
++                .put("key", group.key)
++                .put("package", group.packageName)
++                .put("app", group.appLabel.toString())
++                .put("count", group.count)
++                .put("stackVisible", group.stackVisible)
++                .put("hidden", group.hidden)
++                .put("expanded", group.key in expanded)
++                .put("keys", JSONArray().apply { group.cards.forEach { put(it.key) } }))
++        }
++    }
++}
+--- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationListView.kt
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,431 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
@@ -3949,15 +4410,33 @@
 +     */
 +    private val column = object : LinearLayout(context) {
 +        init { isChildrenDrawingOrderEnabled = true }
-+        override fun getChildDrawingOrder(childCount: Int, drawingPosition: Int): Int =
-+            if (progress < 1f) childCount - 1 - drawingPosition else drawingPosition
++        // Earlier items on top: the stack, and the cards bunched at the bottom, peek out below.
++        override fun getChildDrawingOrder(childCount: Int, drawingPosition: Int): Int = childCount - 1 - drawingPosition
 +    }.apply {
 +        orientation = LinearLayout.VERTICAL
 +        val side = dp(16f)
-+        setPadding(side, 0, side, dp(TakuLockscreenBackgroundDrawable.BAR_HEIGHT_DP))
++        setPadding(side, 0, side, dp(BOTTOM_LINE_DP))
 +        clipChildren = false
 +    }
-+    private val views = LinkedHashMap<String, TakuNotificationCardView>()
++    private val groups = LinkedHashMap<String, TakuNotificationGroupView>()
++    /** Groups the user opened; forgotten when the list collapses. */
++    private val expandedGroups = HashSet<String>()
++    private var lastGroups: List<TakuNotificationGroup> = emptyList()
++
++    /**
++     * Where the content starts: under the compact clock (its bottom plus the design's gap), set by
++     * [TakuNotificationSection]. The list itself spans the whole screen, so scrolling carries the cards
++     * up over the clock's place and under the status bar without a clipped edge.
++     */
++    var contentTop = 0
++        set(value) {
++            if (field == value) return
++            field = value
++            column.setPadding(column.paddingLeft, value, column.paddingRight, column.paddingBottom)
++        }
++
++    /** How far the content is scrolled while open (0 collapsed): the clock moves up by as much. */
++    var onScrolled: ((Int) -> Unit)? = null
 +
 +    /**
 +     * A view pinned above the cards (the Dynamic Island's card). It stays the column's first child;
@@ -3980,7 +4459,7 @@
 +    var callbacks: TakuNotificationCardView.Callbacks? = null
 +        set(value) {
 +            field = value
-+            views.values.forEach { it.callbacks = value }
++            groups.values.forEach { it.callbacks = value }
 +        }
 +
 +    init {
@@ -3991,18 +4470,24 @@
 +        addView(column, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 +    }
 +
-+    /** Shows [cards] in order, reusing each card's view by notification key. */
++    /** Shows [cards] (newest first) grouped by app ([TakuNotificationGroups]), reusing views by group. */
 +    fun submit(cards: List<TakuNotificationCard>) {
-+        val keys = cards.mapTo(HashSet()) { it.key }
-+        views.keys.filter { it !in keys }.forEach { key -> views.remove(key)?.let(column::removeView) }
++        val grouped = TakuNotificationGroups.group(cards)
++        lastGroups = grouped
++        val keys = grouped.mapTo(HashSet()) { it.key }
++        groups.keys.filter { it !in keys }.forEach { key -> groups.remove(key)?.let(column::removeView) }
++        expandedGroups.retainAll(keys)
 +        val pinned = header
 +        val offset = if (pinned != null) 1 else 0
-+        cards.forEachIndexed { index, card ->
++        grouped.forEachIndexed { index, group ->
 +            val position = index + offset
-+            val view = views.getOrPut(card.key) {
-+                TakuNotificationCardView(context).also { it.callbacks = callbacks }
++            val view = groups.getOrPut(group.key) {
++                TakuNotificationGroupView(context).also {
++                    it.callbacks = callbacks
++                    it.onExpandedChange = { key, open -> if (open) expandedGroups += key else expandedGroups -= key }
++                }
 +            }
-+            view.bind(card)
++            view.bind(group, group.key in expandedGroups)
 +            if (column.getChildAt(position) !== view) {
 +                (view.parent as? LinearLayout)?.removeView(view)
 +                column.addView(view, position, LinearLayout.LayoutParams(
@@ -4021,10 +4506,20 @@
 +
 +    /** A dismissal the notification refused: put its card back. */
 +    fun restore(key: String) {
-+        views[key]?.resetSwipe()
++        groups.values.firstOrNull { it.restore(key) }
 +    }
 +
-+    val cardCount: Int get() = views.size
++    val cardCount: Int get() = lastGroups.sumOf { it.count }
++
++    /** Opens or closes the group [key] (a tap on its stack, or `cmd statusbar lockscreen group`). */
++    fun setGroupExpanded(key: String, open: Boolean): Boolean {
++        val view = groups[key] ?: return false
++        view.setExpanded(open)
++        return true
++    }
++
++    /** `cmd statusbar lockscreen notifications` → groups. */
++    fun groupsJson() = TakuNotificationGroups.json(lastGroups, expandedGroups)
 +
 +    // region Drawing
 +
@@ -4087,36 +4582,80 @@
 +
 +    /** From [TakuLockscreenExpansion.progress]. */
 +    fun setProgress(value: Float) {
-+        val reorder = (progress < 1f) != (value < 1f)
 +        progress = value
-+        if (reorder) column.invalidate()
 +        if (value < 1f && scrollY != 0) scrollTo(0, 0)
++        if (value <= 0f && expandedGroups.isNotEmpty()) {
++            expandedGroups.toList().forEach { setGroupExpanded(it, false) }
++        }
 +        applyProgress()
 +    }
 +
++    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
++        super.onScrollChanged(l, t, oldl, oldt)
++        applyProgress()
++    }
++
++    /**
++     * Every item's place, from the collapse progress and the scroll, the iPhone way:
++     * - collapsed: the first item rests above the shortcuts, the others behind it as a stack; dragging
++     *   up fans them out to their places in the column;
++     * - open, near the top: an item passing under the status bar shrinks a little and fades out, so the
++     *   content leaves the screen smoothly instead of being cut;
++     * - open, near the bottom: items whose top is below [BOTTOM_LINE_DP] are pulled up under the item
++     *   above them (keeping [COMPRESS] of their distance), a little smaller, at most [BOTTOM_EDGES] edges
++     *   deep: a stack that spreads apart as scrolling brings them up.
++     * All of it is translation, scale and alpha; the column keeps its layout and scroll range.
++     */
 +    private fun applyProgress() {
 +        val shown = items()
-+        val first = shown.firstOrNull() ?: return
++        val first = shown.firstOrNull()
++        if (first == null) {
++            onScrolled?.invoke(0)
++            return
++        }
 +        val eased = progress
-+        val restTop = stackTop(first)
-+        val restBottom = restTop + first.height
++        val restBottom = stackTop(first) + first.height
++        val topEdge = (rootWindowInsets?.getInsets(WindowInsets.Type.statusBars())?.top ?: 0).toFloat()
++        val bottomLine = (height - dp(BOTTOM_LINE_DP)).toFloat()
++        val step = dp(STACK_OFFSET_DP).toFloat()
 +        shown.forEachIndexed { index, item ->
 +            // Collapsed: bottom-aligned behind the first item, each a little lower and smaller.
 +            val depth = minOf(index, STACK_DEPTH)
 +            val collapsedScale = 1f - STACK_SCALE_STEP * depth
-+            val collapsedTop = restBottom + dp(STACK_OFFSET_DP) * depth - item.height
-+            val collapsedY = collapsedTop - item.top
++            val collapsedY = restBottom + step * depth - item.height - item.top
++
++            // Open: where it is on screen, then the top fade and the bottom stack.
++            val screenTop = column.top + item.top - scrollY.toFloat()
++            var openY = 0f
++            var openScale = 1f
++            var openAlpha = 1f
++            if (screenTop < topEdge && item.height > 0) {
++                val gone = ((topEdge - screenTop) / item.height).coerceIn(0f, 1f)
++                openScale = 1f - TOP_SHRINK * gone
++                openAlpha = 1f - gone
++            }
++            if (bottomLine > topEdge && screenTop > bottomLine) {
++                val below = screenTop - bottomLine
++                val pulled = below * COMPRESS
++                openY = pulled - below
++                openScale = 1f - (pulled / step * STACK_SCALE_STEP).coerceAtMost(MAX_BOTTOM_SHRINK)
++                openAlpha = (1f - (pulled - step * BOTTOM_EDGES) / step).coerceIn(0f, 1f)
++            }
++
++            item.pivotX = item.width / 2f
 +            item.pivotY = item.height.toFloat()
-+            item.translationY = collapsedY * (1f - eased)
-+            val scale = collapsedScale + (1f - collapsedScale) * eased
++            item.translationY = collapsedY + (openY - collapsedY) * eased
++            val scale = collapsedScale + (openScale - collapsedScale) * eased
 +            item.scaleX = scale
 +            item.scaleY = scale
-+            // Only the first item shows when collapsed; the rest appear as the stack fans out. A fully
-+            // hidden item is INVISIBLE so it takes no touches behind the first one.
-+            item.alpha = if (index == 0) 1f else (eased / FAN_IN).coerceIn(0f, 1f)
++            // Only the first item shows when collapsed; the rest fade in as the stack fans out. A fully
++            // hidden item is INVISIBLE so it takes no touches behind the others.
++            item.alpha = if (index == 0) 1f + (openAlpha - 1f) * eased
++            else openAlpha * (eased / FAN_IN).coerceIn(0f, 1f)
 +            val visibility = if (item.alpha > 0f) View.VISIBLE else View.INVISIBLE
 +            if (item.visibility != visibility) item.visibility = visibility
 +        }
++        onScrolled?.invoke(if (eased >= 1f) scrollY else 0)
 +        column.invalidate()
 +        invalidate()
 +    }
@@ -4236,6 +4775,15 @@
 +    companion object {
 +        /** The collapsed first item's bottom, above the screen's bottom: just over the shortcuts. */
 +        const val STACK_BOTTOM_DP = 112f
++        /** Open, items whose top is below this line (above the bottom) bunch up into a stack. */
++        const val BOTTOM_LINE_DP = 200f
++        /** In that stack, items keep this share of their distance below the line. */
++        const val COMPRESS = 0.12f
++        /** At most this many edges peek out of the bottom stack; deeper items fade. */
++        const val BOTTOM_EDGES = 3
++        const val MAX_BOTTOM_SHRINK = 0.15f
++        /** An item passing under the status bar shrinks by up to this much while it fades. */
++        const val TOP_SHRINK = 0.08f
 +        /** Each item behind it sits this much lower and 5 % smaller, at most two deep. */
 +        const val STACK_OFFSET_DP = 8f
 +        const val STACK_SCALE_STEP = 0.05f

@@ -78,6 +78,15 @@ emergency call and accessibility all stay upstream code.
 - This is the first lock-screen source that calls `system/island` code. The image builds already
   apply the island patch first.
 
+## App groups and scrolling
+
+`TakuNotificationGroups` groups the cards by app (newest 10 each; a stack of 3, or 5 for the top group,
+then `+N`), drawn by `TakuNotificationGroupView` (count badge, front card forward on open or dismiss,
+tap the stack to open the group). `TakuNotificationListView` spans the screen: scrolling carries the
+compact clock up and out, fades items under the status bar and bunches the ones near the bottom into a
+stack that spreads as they come up. Agents: `notifications` → `groups`, `group GROUP expand|collapse`.
+Spec 4.5.0. Not built into SystemUI or run on an emulator.
+
 ## Collapsed and expanded notifications
 
 The lock screen appears collapsed: tall clock, the first item resting above the shortcuts. Dragging

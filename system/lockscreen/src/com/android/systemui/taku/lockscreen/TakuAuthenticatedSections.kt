@@ -98,6 +98,27 @@ constructor(
     /** For `cmd statusbar lockscreen state`: the pinned island card as drawn, or null. */
     fun islandCardJson(): JSONObject? = islandCard?.state()?.takeIf { it.optBoolean("visible") }
 
+    private var root: ConstraintLayout? = null
+    private var contentTopListener: android.view.ViewTreeObserver.OnGlobalLayoutListener? = null
+
+    /** The open list's app groups, for `cmd statusbar lockscreen notifications`. Main thread. */
+    fun groupsJson(): org.json.JSONArray =
+        root?.findViewById<TakuNotificationListView>(viewId)?.groupsJson() ?: org.json.JSONArray()
+
+    /** Opens or closes an app group, as a tap on its stack does. Main thread. */
+    fun setGroupExpanded(key: String, open: Boolean): Boolean =
+        root?.findViewById<TakuNotificationListView>(viewId)?.setGroupExpanded(key, open) ?: false
+
+    private fun smallClockFace(group: android.view.ViewGroup): TakuClockFaceView? {
+        for (index in 0 until group.childCount) {
+            when (val child = group.getChildAt(index)) {
+                is TakuClockFaceView -> if (!child.isLarge) return child
+                is android.view.ViewGroup -> smallClockFace(child)?.let { return it }
+            }
+        }
+        return null
+    }
+
     override fun addViews(constraintLayout: ConstraintLayout) {
         if (constraintLayout.findViewById<View>(viewId) != null) return
         val list = TakuNotificationListView(constraintLayout.context, expansion).apply {
@@ -109,6 +130,7 @@ constructor(
 
     override fun bindData(constraintLayout: ConstraintLayout) {
         val list = constraintLayout.findViewById<TakuNotificationListView>(viewId) ?: return
+        root = constraintLayout
         list.callbacks = object : TakuNotificationCardView.Callbacks {
             override fun onOpen(key: String) {
                 if (falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) return
@@ -128,6 +150,14 @@ constructor(
         val pinned = IslandLockScreenCard(list.context, { method, key, extra -> island.run(method, key, extra) }, island::fold)
         islandCard = pinned
         list.header = pinned
+        // Figma: 32 dp between the compact clock group and the first card.
+        contentTopListener?.let(list.viewTreeObserver::removeOnGlobalLayoutListener)
+        contentTopListener = android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            val clock = constraintLayout.findViewById<View>(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL)
+            if (clock != null && clock.bottom > 0) list.contentTop = clock.bottom + list.context.dp(CARDS_TOP_GAP_DP)
+        }.also(list.viewTreeObserver::addOnGlobalLayoutListener)
+        // Scrolling the open list carries the compact clock up and out, as on an iPhone.
+        list.onScrolled = { offset -> smallClockFace(constraintLayout)?.scrollOffset = offset.toFloat() }
         binding?.dispose()
         // CREATED, not STARTED: the stock stack must become visible again even when the keyguard
         // root is hidden (unlocking), or the shade over apps would lose its notifications.
@@ -184,9 +214,9 @@ constructor(
             constrainHeight(viewId, ConstraintSet.MATCH_CONSTRAINT)
             connect(viewId, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
             connect(viewId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-            // Figma: 32 dp between the compact clock group and the first card.
-            connect(viewId, ConstraintSet.TOP, ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL, ConstraintSet.BOTTOM,
-                context.dp(CARDS_TOP_GAP_DP))
+            // The whole screen: cards scroll up over the clock's place and under the status bar without
+            // a clipped edge. The content starts under the compact clock (TakuNotificationListView.contentTop).
+            connect(viewId, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
             connect(viewId, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
             // Visibility follows authentication, not blueprint transitions.
             setVisibilityMode(viewId, ConstraintSet.VISIBILITY_MODE_IGNORE)

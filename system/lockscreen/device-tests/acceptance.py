@@ -319,6 +319,38 @@ def bottom_unlock_suite(device, checks):
         device.shell(f'locksettings set-disabled {disabled}', check=False)
 
 
+def groups_suite(device, checks):
+    """One app's notifications form one group: at most 10, a stack of 3 (5 at the top) plus +N."""
+    disabled = device.shell('locksettings get-disabled', check=False)
+    tags = [f'{TEST_TAG}_group_{i}' for i in range(12)]
+    try:
+        device.shell('locksettings set-disabled false', check=False)
+        for i, tag in enumerate(tags):
+            device.shell(f"cmd notification post -t 'Group test {i}' {tag} 'Message {i}'", check=False)
+        device.lock()
+        reply = device.lockscreen('notifications')
+        shell = [g for g in reply.get('groups', []) if g.get('package') == 'com.android.shell']
+        checks.check('shell notifications form one group', len(shell) == 1, reply.get('groups'))
+        if shell:
+            group = shell[0]
+            top = reply['groups'][0]['key'] == group['key']
+            limit = 5 if top else 3
+            checks.check('group keeps the newest 10', group['count'] == 10, group)
+            checks.check('collapsed stack size and +N', group['stackVisible'] == limit
+                         and group['hidden'] == group['count'] - limit, group)
+            opened = device.lockscreen('group', group['key'], 'expand')
+            checks.check('group expands', opened.get('ok') and opened.get('expanded') is True, opened)
+            print(f"INFO screenshot {device.screenshot('group-expanded')}")
+            closed = device.lockscreen('group', group['key'], 'collapse')
+            checks.check('group collapses', closed.get('ok') and closed.get('expanded') is False, closed)
+        checks.check('unknown group rejected',
+                     device.lockscreen('group', 'no.such|UserHandle{0}', 'expand').get('error') == 'NOT_FOUND')
+    finally:
+        for tag in tags:
+            device.shell(f'cmd notification cancel {tag}', check=False)
+        device.shell(f'locksettings set-disabled {disabled}', check=False)
+
+
 def unlock_slide_suite(device, checks):
     """Without a credential, the lock screen slides up with the finger and springs back when let go low."""
     disabled = device.shell('locksettings get-disabled', check=False)
@@ -458,6 +490,7 @@ def main():
     shortcuts_suite(device, checks)
     authenticated_suite(device, checks)
     island_suite(device, checks)
+    groups_suite(device, checks)
     unlock_slide_suite(device, checks)
     bottom_unlock_suite(device, checks)
     if args.first_unlock:

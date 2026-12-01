@@ -70,6 +70,8 @@ constructor(
             TakuLockscreenNotifications.Result.OK.json()
                 .put("state", state())
                 .put("notifications", notifications.notificationsJson())
+                // By app, as the lock screen shows them (TakuNotificationGroups).
+                .put("groups", cards.groupsJson())
         } else usage()
         "open" -> if (args.size == 2) onMain { notifications.open(args[1]).json() } else usage()
         "dismiss" -> if (args.size == 2) onMain { notifications.dismiss(args[1]).json() } else usage()
@@ -84,6 +86,19 @@ constructor(
             else {
                 if (args[0] == "expand") expansion.expand() else expansion.collapse()
                 TakuLockscreenNotifications.Result.OK.json().put("expanded", args[0] == "expand")
+            }
+        } else usage()
+        // An app group's stack: open it as a column, or close it again (a tap on the stack, "Collapse").
+        "group" -> if (args.size == 3 && (args[2] == "expand" || args[2] == "collapse")) onMain {
+            val open = args[2] == "expand"
+            when {
+                !keyguardInteractor.isKeyguardShowing.value -> TakuLockscreenNotifications.Result.error("KEYGUARD_NOT_SHOWING").json()
+                !cards.setGroupExpanded(args[1], open) -> TakuLockscreenNotifications.Result.error("NOT_FOUND").json()
+                else -> {
+                    // An open group shows in the open list, as the user would reach it.
+                    if (open) expansion.expand()
+                    TakuLockscreenNotifications.Result.OK.json().put("expanded", open)
+                }
             }
         } else usage()
         "shortcuts" -> shortcutsCommand(args.drop(1))
@@ -131,7 +146,8 @@ constructor(
         const val COMMAND = "lockscreen"
         const val FALLBACK_COMMAND = "taku-lockscreen"
         private const val MAIN_TIMEOUT_SECONDS = 5L
-        const val USAGE = "lockscreen state | notifications | expand | collapse | open KEY | dismiss KEY | action KEY INDEX | taku" +
+        const val USAGE = "lockscreen state | notifications | expand | collapse | group GROUP expand|collapse" +
+            " | open KEY | dismiss KEY | action KEY INDEX | taku" +
             " | shortcuts [list] | shortcuts set SLOT SHORTCUT | shortcuts clear SLOT" +
             " | shortcuts app [COMPONENT|default]"
     }

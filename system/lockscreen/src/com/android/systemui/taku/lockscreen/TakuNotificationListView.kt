@@ -42,15 +42,33 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
      */
     private val column = object : LinearLayout(context) {
         init { isChildrenDrawingOrderEnabled = true }
-        override fun getChildDrawingOrder(childCount: Int, drawingPosition: Int): Int =
-            if (progress < 1f) childCount - 1 - drawingPosition else drawingPosition
+        // Earlier items on top: the stack, and the cards bunched at the bottom, peek out below.
+        override fun getChildDrawingOrder(childCount: Int, drawingPosition: Int): Int = childCount - 1 - drawingPosition
     }.apply {
         orientation = LinearLayout.VERTICAL
         val side = dp(16f)
-        setPadding(side, 0, side, dp(TakuLockscreenBackgroundDrawable.BAR_HEIGHT_DP))
+        setPadding(side, 0, side, dp(BOTTOM_LINE_DP))
         clipChildren = false
     }
-    private val views = LinkedHashMap<String, TakuNotificationCardView>()
+    private val groups = LinkedHashMap<String, TakuNotificationGroupView>()
+    /** Groups the user opened; forgotten when the list collapses. */
+    private val expandedGroups = HashSet<String>()
+    private var lastGroups: List<TakuNotificationGroup> = emptyList()
+
+    /**
+     * Where the content starts: under the compact clock (its bottom plus the design's gap), set by
+     * [TakuNotificationSection]. The list itself spans the whole screen, so scrolling carries the cards
+     * up over the clock's place and under the status bar without a clipped edge.
+     */
+    var contentTop = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            column.setPadding(column.paddingLeft, value, column.paddingRight, column.paddingBottom)
+        }
+
+    /** How far the content is scrolled while open (0 collapsed): the clock moves up by as much. */
+    var onScrolled: ((Int) -> Unit)? = null
 
     /**
      * A view pinned above the cards (the Dynamic Island's card). It stays the column's first child;
@@ -73,7 +91,7 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
     var callbacks: TakuNotificationCardView.Callbacks? = null
         set(value) {
             field = value
-            views.values.forEach { it.callbacks = value }
+            groups.values.forEach { it.callbacks = value }
         }
 
     init {
@@ -84,18 +102,24 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
         addView(column, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
-    /** Shows [cards] in order, reusing each card's view by notification key. */
+    /** Shows [cards] (newest first) grouped by app ([TakuNotificationGroups]), reusing views by group. */
     fun submit(cards: List<TakuNotificationCard>) {
-        val keys = cards.mapTo(HashSet()) { it.key }
-        views.keys.filter { it !in keys }.forEach { key -> views.remove(key)?.let(column::removeView) }
+        val grouped = TakuNotificationGroups.group(cards)
+        lastGroups = grouped
+        val keys = grouped.mapTo(HashSet()) { it.key }
+        groups.keys.filter { it !in keys }.forEach { key -> groups.remove(key)?.let(column::removeView) }
+        expandedGroups.retainAll(keys)
         val pinned = header
         val offset = if (pinned != null) 1 else 0
-        cards.forEachIndexed { index, card ->
+        grouped.forEachIndexed { index, group ->
             val position = index + offset
-            val view = views.getOrPut(card.key) {
-                TakuNotificationCardView(context).also { it.callbacks = callbacks }
+            val view = groups.getOrPut(group.key) {
+                TakuNotificationGroupView(context).also {
+                    it.callbacks = callbacks
+                    it.onExpandedChange = { key, open -> if (open) expandedGroups += key else expandedGroups -= key }
+                }
             }
-            view.bind(card)
+            view.bind(group, group.key in expandedGroups)
             if (column.getChildAt(position) !== view) {
                 (view.parent as? LinearLayout)?.removeView(view)
                 column.addView(view, position, LinearLayout.LayoutParams(
@@ -114,10 +138,20 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
 
     /** A dismissal the notification refused: put its card back. */
     fun restore(key: String) {
-        views[key]?.resetSwipe()
+        groups.values.firstOrNull { it.restore(key) }
     }
 
-    val cardCount: Int get() = views.size
+    val cardCount: Int get() = lastGroups.sumOf { it.count }
+
+    /** Opens or closes the group [key] (a tap on its stack, or `cmd statusbar lockscreen group`). */
+    fun setGroupExpanded(key: String, open: Boolean): Boolean {
+        val view = groups[key] ?: return false
+        view.setExpanded(open)
+        return true
+    }
+
+    /** `cmd statusbar lockscreen notifications` → groups. */
+    fun groupsJson() = TakuNotificationGroups.json(lastGroups, expandedGroups)
 
     // region Drawing
 
@@ -180,36 +214,80 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
 
     /** From [TakuLockscreenExpansion.progress]. */
     fun setProgress(value: Float) {
-        val reorder = (progress < 1f) != (value < 1f)
         progress = value
-        if (reorder) column.invalidate()
         if (value < 1f && scrollY != 0) scrollTo(0, 0)
+        if (value <= 0f && expandedGroups.isNotEmpty()) {
+            expandedGroups.toList().forEach { setGroupExpanded(it, false) }
+        }
         applyProgress()
     }
 
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        applyProgress()
+    }
+
+    /**
+     * Every item's place, from the collapse progress and the scroll, the iPhone way:
+     * - collapsed: the first item rests above the shortcuts, the others behind it as a stack; dragging
+     *   up fans them out to their places in the column;
+     * - open, near the top: an item passing under the status bar shrinks a little and fades out, so the
+     *   content leaves the screen smoothly instead of being cut;
+     * - open, near the bottom: items whose top is below [BOTTOM_LINE_DP] are pulled up under the item
+     *   above them (keeping [COMPRESS] of their distance), a little smaller, at most [BOTTOM_EDGES] edges
+     *   deep: a stack that spreads apart as scrolling brings them up.
+     * All of it is translation, scale and alpha; the column keeps its layout and scroll range.
+     */
     private fun applyProgress() {
         val shown = items()
-        val first = shown.firstOrNull() ?: return
+        val first = shown.firstOrNull()
+        if (first == null) {
+            onScrolled?.invoke(0)
+            return
+        }
         val eased = progress
-        val restTop = stackTop(first)
-        val restBottom = restTop + first.height
+        val restBottom = stackTop(first) + first.height
+        val topEdge = (rootWindowInsets?.getInsets(WindowInsets.Type.statusBars())?.top ?: 0).toFloat()
+        val bottomLine = (height - dp(BOTTOM_LINE_DP)).toFloat()
+        val step = dp(STACK_OFFSET_DP).toFloat()
         shown.forEachIndexed { index, item ->
             // Collapsed: bottom-aligned behind the first item, each a little lower and smaller.
             val depth = minOf(index, STACK_DEPTH)
             val collapsedScale = 1f - STACK_SCALE_STEP * depth
-            val collapsedTop = restBottom + dp(STACK_OFFSET_DP) * depth - item.height
-            val collapsedY = collapsedTop - item.top
+            val collapsedY = restBottom + step * depth - item.height - item.top
+
+            // Open: where it is on screen, then the top fade and the bottom stack.
+            val screenTop = column.top + item.top - scrollY.toFloat()
+            var openY = 0f
+            var openScale = 1f
+            var openAlpha = 1f
+            if (screenTop < topEdge && item.height > 0) {
+                val gone = ((topEdge - screenTop) / item.height).coerceIn(0f, 1f)
+                openScale = 1f - TOP_SHRINK * gone
+                openAlpha = 1f - gone
+            }
+            if (bottomLine > topEdge && screenTop > bottomLine) {
+                val below = screenTop - bottomLine
+                val pulled = below * COMPRESS
+                openY = pulled - below
+                openScale = 1f - (pulled / step * STACK_SCALE_STEP).coerceAtMost(MAX_BOTTOM_SHRINK)
+                openAlpha = (1f - (pulled - step * BOTTOM_EDGES) / step).coerceIn(0f, 1f)
+            }
+
+            item.pivotX = item.width / 2f
             item.pivotY = item.height.toFloat()
-            item.translationY = collapsedY * (1f - eased)
-            val scale = collapsedScale + (1f - collapsedScale) * eased
+            item.translationY = collapsedY + (openY - collapsedY) * eased
+            val scale = collapsedScale + (openScale - collapsedScale) * eased
             item.scaleX = scale
             item.scaleY = scale
-            // Only the first item shows when collapsed; the rest appear as the stack fans out. A fully
-            // hidden item is INVISIBLE so it takes no touches behind the first one.
-            item.alpha = if (index == 0) 1f else (eased / FAN_IN).coerceIn(0f, 1f)
+            // Only the first item shows when collapsed; the rest fade in as the stack fans out. A fully
+            // hidden item is INVISIBLE so it takes no touches behind the others.
+            item.alpha = if (index == 0) 1f + (openAlpha - 1f) * eased
+            else openAlpha * (eased / FAN_IN).coerceIn(0f, 1f)
             val visibility = if (item.alpha > 0f) View.VISIBLE else View.INVISIBLE
             if (item.visibility != visibility) item.visibility = visibility
         }
+        onScrolled?.invoke(if (eased >= 1f) scrollY else 0)
         column.invalidate()
         invalidate()
     }
@@ -329,6 +407,15 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
     companion object {
         /** The collapsed first item's bottom, above the screen's bottom: just over the shortcuts. */
         const val STACK_BOTTOM_DP = 112f
+        /** Open, items whose top is below this line (above the bottom) bunch up into a stack. */
+        const val BOTTOM_LINE_DP = 200f
+        /** In that stack, items keep this share of their distance below the line. */
+        const val COMPRESS = 0.12f
+        /** At most this many edges peek out of the bottom stack; deeper items fade. */
+        const val BOTTOM_EDGES = 3
+        const val MAX_BOTTOM_SHRINK = 0.15f
+        /** An item passing under the status bar shrinks by up to this much while it fades. */
+        const val TOP_SHRINK = 0.08f
         /** Each item behind it sits this much lower and 5 % smaller, at most two deep. */
         const val STACK_OFFSET_DP = 8f
         const val STACK_SCALE_STEP = 0.05f

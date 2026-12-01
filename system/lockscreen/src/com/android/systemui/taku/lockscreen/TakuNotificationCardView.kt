@@ -191,6 +191,8 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
 
     private fun picture(card: TakuNotificationCard, sizeDp: Float, radiusDp: Float): ImageView =
         ImageView(context).apply {
+            // The group's count badge sits on it (TakuNotificationGroupView).
+            tag = PICTURE_TAG
             scaleType = ImageView.ScaleType.CENTER_CROP
             val image: Drawable? = card.image?.let { icon ->
                 try {
@@ -337,6 +339,8 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
     private fun dp(value: Float) = value * density
 
     companion object {
+        /** Tag of the card's picture view. */
+        const val PICTURE_TAG = "taku_card_picture"
         private const val TAG = "TakuNotificationCard"
         /** surface/700: white at 64 %. */
         private val CARD_FILL = Color.argb(0.64f, 1f, 1f, 1f)

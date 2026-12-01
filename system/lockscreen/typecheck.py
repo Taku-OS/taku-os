@@ -70,6 +70,9 @@ interface ShadeRepository { val legacyShadeExpansion: kotlinx.coroutines.flow.St
     'KeyguardStateController.java': '''package com.android.systemui.statusbar.policy;
 public interface KeyguardStateController { boolean canDismissLockScreen(); }
 ''',
+    'InternalR.kt': '''package com.android.internal
+object R { object string { const val expand_button_content_description_expanded = 301 } }
+''',
     'Dagger2.kt': '''package dagger
 interface Lazy<T> { fun get(): T }
 ''',

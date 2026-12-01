@@ -244,6 +244,29 @@ Same pattern as the Dynamic Island (`system/island`, `image/island`):
   shade down shows the stock stack, unchanged.
 - Taps and buttons pass the stock falsing check.
 
+#### 4.5.0 App groups and scrolling (iPhone behaviour)
+
+- Grouping (`TakuNotificationGroups`, one rule set for the cards and `cmd statusbar lockscreen
+  notifications` → `groups`): one group per app (package and user), newest first, groups ordered by
+  their newest notification. A group holds at most 10: when a new notification arrives in a full group,
+  the oldest leaves the group. That is the lock screen only; the notification stays in the shade and the
+  app, and delivery is unchanged.
+- A collapsed group (`TakuNotificationGroupView`) shows up to 3 notifications, the topmost group up to 5:
+  the newest card in front, the next ones peeking out below it, each 10 dp lower and 5 % smaller, drawn
+  behind it. With more than one, the front card's picture carries a white badge with the group's count;
+  a `+N` pill under the stack counts the rest. Opening or dismissing the front card (its own tap and
+  swipe) brings the next one forward, animated (320 ms). A tap on the peeking cards or the pill opens the
+  group as a column with a "Collapse" label (the framework's string) that closes it; collapsing the list
+  closes every group.
+- Scrolling: the list spans the whole screen and its content starts 32 dp under the compact clock, so
+  the first card is never cut by the list's edge. Scrolling the open list moves the date and clock up by
+  the same amount until they leave the screen (`TakuClockFaceView.scrollOffset`, drawn shifted: the stock
+  burn-in layer owns the clock's translation). An item passing under the status bar shrinks up to 8 %
+  and fades out with the share of it that is past the edge. Items whose top is more than 200 dp above the
+  bottom keep 12 % of their distance below that line, a little smaller, so they bunch into a stack under
+  the item above (at most 3 edges deep, deeper ones fade) and spread apart as scrolling brings them up.
+  Earlier items are drawn on top. All of it is translation, scale and alpha on the column's items.
+
 #### 4.5.1 Collapsed and expanded (iPhone behaviour)
 
 The list's items are the Dynamic Island's card (when pinned) followed by the notification cards.
