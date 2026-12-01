@@ -153,6 +153,26 @@ constructor(
     }
 
     /**
+     * A tap inside the app's own expanded layout (its RemoteViews): the app's intent, through the
+     * same path as a card button (an activity dismisses the lock screen first).
+     */
+    fun appIntent(key: String, intent: PendingIntent): Result {
+        checkAvailable()?.let { return it }
+        if (_cards.value.none { it.key == key && it.details?.custom != null }) return Result.error("NOT_FOUND")
+        if (intent.isActivity) {
+            activityStarter.get().startPendingIntentDismissingKeyguard(intent)
+        } else {
+            try {
+                intent.send()
+            } catch (canceled: PendingIntent.CanceledException) {
+                Log.w(TAG, "An intent in $key's expanded layout was canceled", canceled)
+                return Result.error("CANCELED")
+            }
+        }
+        return Result.OK
+    }
+
+    /**
      * The Taku button: leave the lock screen (already authenticated, so no bouncer), then open Taku's
      * assistant through Taku Home's existing ACTION_ASSIST entry, which only opens once the keyguard
      * is gone.
@@ -200,7 +220,9 @@ constructor(
                 .put("sensitive", card.sensitive)
                 .put("dismissable", card.dismissable)
                 .put("clickable", card.clickable)
-                .put("layout", if (card.expanded) "expanded" else "compact")
+                // What the app defined for the expanded form (null: nothing, so a long press only nudges).
+                .put("expandable", card.expandable)
+                .put("style", card.details?.style ?: JSONObject.NULL)
                 .put("actions", JSONArray().apply {
                     card.actions.forEach { put(JSONObject().put("index", it.index).put("title", it.title.toString())) }
                 }))

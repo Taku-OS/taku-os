@@ -319,6 +319,36 @@ def bottom_unlock_suite(device, checks):
         device.shell(f'locksettings set-disabled {disabled}', check=False)
 
 
+def expand_suite(device, checks):
+    """A long press expands only what the app defined: big text expands, a plain notification does not."""
+    disabled = device.shell('locksettings get-disabled', check=False)
+    rich, plain = f'{TEST_TAG}_bigtext', f'{TEST_TAG}_plain'
+    try:
+        device.shell('locksettings set-disabled false', check=False)
+        device.shell(f"cmd notification post -S bigtext -t 'Expandable' {rich} 'Long text for the expanded card'", check=False)
+        device.shell(f"cmd notification post -t 'Plain' {plain} 'No expanded form'", check=False)
+        device.lock()
+        listed = device.lockscreen('notifications').get('notifications', [])
+        # Keys are pkg|id|tag|...: find each test notification by its tag.
+        by_tag = {tag: next((n for n in listed if f'|{tag}|' in n['key']), None) for tag in (rich, plain)}
+        big, flat = by_tag[rich], by_tag[plain]
+        checks.check('big text notification is expandable', big and big.get('expandable') and big.get('style') == 'bigText', big)
+        checks.check('plain notification is not expandable', flat and flat.get('expandable') is False, flat)
+        checks.check('cards start compact', all(n and n.get('layout') == 'compact' for n in (big, flat)), [big, flat])
+        if big:
+            opened = device.lockscreen('card', big['key'], 'expand')
+            checks.check('long-press equivalent expands it', opened.get('ok') and opened.get('expanded') is True, opened)
+            print(f"INFO screenshot {device.screenshot('card-expanded')}")
+            device.lockscreen('card', big['key'], 'collapse')
+        if flat:
+            refused = device.lockscreen('card', flat['key'], 'expand')
+            checks.check('nothing to expand is refused', refused.get('error') == 'NOT_EXPANDABLE', refused)
+    finally:
+        for tag in (rich, plain):
+            device.shell(f'cmd notification cancel {tag}', check=False)
+        device.shell(f'locksettings set-disabled {disabled}', check=False)
+
+
 def groups_suite(device, checks):
     """One app's notifications form one group: at most 10, a stack of 3 (5 at the top) plus +N."""
     disabled = device.shell('locksettings get-disabled', check=False)
@@ -491,6 +521,7 @@ def main():
     authenticated_suite(device, checks)
     island_suite(device, checks)
     groups_suite(device, checks)
+    expand_suite(device, checks)
     unlock_slide_suite(device, checks)
     bottom_unlock_suite(device, checks)
     if args.first_unlock:

@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.os.Bundle
+import android.widget.RemoteViews
 import android.os.Parcelable
 import android.service.notification.StatusBarNotification
 import com.android.systemui.statusbar.notification.collection.BundleEntry
@@ -17,6 +18,32 @@ import com.android.systemui.statusbar.notification.collection.PipelineEntry
 
 /** One notification action as a card button. Reply (RemoteInput) and contextual actions are not shown. */
 data class TakuCardAction(val index: Int, val title: CharSequence)
+
+/**
+ * What the app's notification shows only when expanded, from Android's expandable-notification API:
+ * the template it applied with `setStyle` (big text, big picture, inbox lines, a conversation, media,
+ * a call, progress) or its own expanded layout (`setCustomBigContentView`, also with
+ * `DecoratedCustomViewStyle`). The app decides all of it; Taku only draws it in the card.
+ */
+class TakuCardDetails(
+    /** "bigText", "bigPicture", "inbox", "messaging", "media", "call", "progress", "custom" or "actions". */
+    val style: String,
+    val bigTitle: CharSequence? = null,
+    val bigText: CharSequence? = null,
+    val summary: CharSequence? = null,
+    val picture: Icon? = null,
+    val pictureDescription: CharSequence? = null,
+    val lines: List<CharSequence> = emptyList(),
+    val messages: List<TakuCardMessage> = emptyList(),
+    /** max, current; max 0 with [indeterminate] for an indeterminate bar. */
+    val progressMax: Int = 0,
+    val progress: Int = 0,
+    val indeterminate: Boolean = false,
+    /** The app's own expanded layout. */
+    val custom: RemoteViews? = null,
+)
+
+class TakuCardMessage(val sender: CharSequence?, val text: CharSequence?)
 
 /**
  * What one lock-screen card shows for one real notification (Figma 979:574). The content comes from
@@ -42,9 +69,17 @@ class TakuNotificationCard(
     val sensitive: Boolean,
     val dismissable: Boolean,
     val clickable: Boolean,
+    /** The expanded form the app defined, or null. */
+    val details: TakuCardDetails? = null,
 ) {
-    /** Conversations and notifications with buttons use the large card (979:642); the rest are compact (979:680). */
-    val expanded: Boolean get() = !sensitive && (conversation || actions.isNotEmpty())
+    /**
+     * Every card shows compact; a long press expands it only when the app gave the notification an
+     * expanded form (an expandable template, its own expanded layout, or buttons, which Android also
+     * shows only expanded). This is the platform's own rule (`Notification.Builder`: no style, no
+     * custom expanded view and no actions means no expanded view), so long text alone does not expand.
+     * A sensitive card shows the public version and never expands.
+     */
+    val expandable: Boolean get() = !sensitive && (details != null || actions.isNotEmpty())
 
     fun sameContent(other: TakuNotificationCard): Boolean =
         other.sbn === sbn && other.sensitive == sensitive && other.dismissable == dismissable
@@ -93,6 +128,7 @@ class TakuNotificationCard(
                     .map { (index, action) -> TakuCardAction(index, action.title) }
                     .takeLast(MAX_ACTIONS)
             val original = sbn.notification
+            val details = if (sensitive || notification == null) null else details(notification, actions.isNotEmpty())
             return TakuNotificationCard(
                 key = entry.key,
                 sbn = sbn,
@@ -112,10 +148,63 @@ class TakuNotificationCard(
                 sensitive = sensitive,
                 dismissable = entry.row?.canViewBeDismissed() ?: entry.isClearable,
                 clickable = original.contentIntent != null || original.fullScreenIntent != null,
+                details = details,
             )
         }
 
         private class Message(val sender: CharSequence?, val text: CharSequence?, val icon: Icon?)
+
+        /**
+         * The expanded form [notification] defines, by its template (`EXTRA_TEMPLATE`) and extras, or
+         * its custom expanded view; null when it has none (then only [hasActions] can make it expand).
+         */
+        @Suppress("DEPRECATION")
+        private fun details(notification: Notification, hasActions: Boolean): TakuCardDetails? {
+            val extras = notification.extras ?: Bundle.EMPTY
+            val template = extras.getString(Notification.EXTRA_TEMPLATE)?.substringAfterLast('$')
+            val bigTitle = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.takeIf { it.isNotBlank() }
+            val summary = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.takeIf { it.isNotBlank() }
+            val progressMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+            val indeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
+            val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
+            val hasProgress = progressMax > 0 || indeterminate
+            fun make(style: String, picture: Icon? = null, description: CharSequence? = null,
+                     bigText: CharSequence? = null, lines: List<CharSequence> = emptyList(),
+                     messages: List<TakuCardMessage> = emptyList(), custom: RemoteViews? = null) =
+                TakuCardDetails(style, bigTitle, bigText, summary, picture, description, lines, messages,
+                    progressMax, progress, indeterminate, custom)
+            // The app's own expanded layout comes first: Android shows it instead of any template.
+            notification.bigContentView?.let { return make("custom", custom = it) }
+            return when (template) {
+                "BigTextStyle" -> extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.takeIf { it.isNotBlank() }
+                    ?.let { make("bigText", bigText = it) }
+                "BigPictureStyle" -> (extras.getParcelable(Notification.EXTRA_PICTURE_ICON, Icon::class.java)
+                    ?: extras.getParcelable(Notification.EXTRA_PICTURE, android.graphics.Bitmap::class.java)
+                        ?.let(Icon::createWithBitmap))
+                    ?.let { make("bigPicture", picture = it,
+                        description = extras.getCharSequence(Notification.EXTRA_PICTURE_CONTENT_DESCRIPTION)) }
+                "InboxStyle" -> extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                    ?.filter { !it.isNullOrBlank() }?.takeIf { it.isNotEmpty() }
+                    ?.let { make("inbox", lines = it.take(MAX_LINES)) }
+                "MessagingStyle" -> messages(extras).takeIf { it.isNotEmpty() }?.let { make("messaging", messages = it) }
+                "MediaStyle", "DecoratedMediaCustomViewStyle" -> if (hasActions) make("media") else null
+                "CallStyle" -> if (hasActions) make("call") else null
+                else -> null
+            } ?: when {
+                hasProgress -> make("progress")
+                hasActions -> make("actions")
+                else -> null
+            }
+        }
+
+        /** The latest [MAX_MESSAGES] messages of a MessagingStyle notification, oldest first. */
+        private fun messages(extras: Bundle): List<TakuCardMessage> {
+            val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable::class.java) ?: return emptyList()
+            return messages.mapNotNull { it as? Bundle }.takeLast(MAX_MESSAGES).map { bundle ->
+                val person = bundle.getParcelable(KEY_SENDER_PERSON, Person::class.java)
+                TakuCardMessage(person?.name ?: bundle.getCharSequence(KEY_SENDER), bundle.getCharSequence(KEY_TEXT))
+            }
+        }
 
         /** The newest message of a MessagingStyle notification (the bundles `Notification` writes). */
         private fun latestMessage(extras: Bundle): Message? {
@@ -134,8 +223,11 @@ class TakuNotificationCard(
         private const val KEY_TEXT = "text"
         private const val KEY_SENDER = "sender"
         private const val KEY_SENDER_PERSON = "sender_person"
-        /** Figma shows at most two buttons per card. */
-        const val MAX_ACTIONS = 2
+        /** Android shows up to three action buttons on an expanded notification. */
+        const val MAX_ACTIONS = 3
+        /** InboxStyle: Android shows the first six lines. */
+        const val MAX_LINES = 6
+        const val MAX_MESSAGES = 5
     }
 }
 

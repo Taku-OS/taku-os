@@ -444,7 +444,7 @@
              // secure lock device mode is enabled always disallow
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuAuthenticatedSections.kt
-@@ -0,0 +1,334 @@
+@@ -0,0 +1,348 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
@@ -552,6 +552,13 @@
 +    fun groupsJson(): org.json.JSONArray =
 +        root?.findViewById<TakuNotificationListView>(viewId)?.groupsJson() ?: org.json.JSONArray()
 +
++    /** Opens or closes one card's expanded form, as a long press does. Main thread. */
++    fun setCardExpanded(key: String, open: Boolean): Boolean =
++        root?.findViewById<TakuNotificationListView>(viewId)?.setCardExpanded(key, open) ?: false
++
++    fun isCardExpanded(key: String): Boolean =
++        root?.findViewById<TakuNotificationListView>(viewId)?.isCardExpanded(key) ?: false
++
 +    /** Opens or closes an app group, as a tap on its stack does. Main thread. */
 +    fun setGroupExpanded(key: String, open: Boolean): Boolean =
 +        root?.findViewById<TakuNotificationListView>(viewId)?.setGroupExpanded(key, open) ?: false
@@ -591,6 +598,13 @@
 +            override fun onAction(key: String, index: Int) {
 +                if (falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) return
 +                notifications.action(key, index)
++            }
++
++            override fun onToggleExpanded(key: String) = list.toggleCard(key)
++
++            override fun onAppIntent(key: String, intent: android.app.PendingIntent) {
++                if (falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) return
++                notifications.appIntent(key, intent)
 +            }
 +        }
 +        // Card controls are taps: the island checks them as taps.
@@ -2748,7 +2762,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenCommand.kt
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,173 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.util.Log
@@ -2820,7 +2834,13 @@
 +        "notifications" -> if (args.size == 1) onMain {
 +            TakuLockscreenNotifications.Result.OK.json()
 +                .put("state", state())
-+                .put("notifications", notifications.notificationsJson())
++                .put("notifications", notifications.notificationsJson().also { list ->
++                    // The layout each card shows now: compact, or expanded after a long press.
++                    for (i in 0 until list.length()) list.getJSONObject(i).let { item ->
++                        val open = cards.isCardExpanded(item.getString("key"))
++                        item.put("expanded", open).put("layout", if (open) "expanded" else "compact")
++                    }
++                })
 +                // By app, as the lock screen shows them (TakuNotificationGroups).
 +                .put("groups", cards.groupsJson())
 +        } else usage()
@@ -2850,6 +2870,18 @@
 +                    if (open) expansion.expand()
 +                    TakuLockscreenNotifications.Result.OK.json().put("expanded", open)
 +                }
++            }
++        } else usage()
++        // One card's expanded form, as a long press: only what the app defined (NOT_EXPANDABLE otherwise).
++        "card" -> if (args.size == 3 && (args[2] == "expand" || args[2] == "collapse")) onMain {
++            val open = args[2] == "expand"
++            val card = notifications.cards.value.firstOrNull { it.key == args[1] }
++            when {
++                !keyguardInteractor.isKeyguardShowing.value -> TakuLockscreenNotifications.Result.error("KEYGUARD_NOT_SHOWING").json()
++                card == null -> TakuLockscreenNotifications.Result.error("NOT_FOUND").json()
++                open && !card.expandable -> TakuLockscreenNotifications.Result.error("NOT_EXPANDABLE").json()
++                !cards.setCardExpanded(args[1], open) -> TakuLockscreenNotifications.Result.error("NOT_FOUND").json()
++                else -> TakuLockscreenNotifications.Result.OK.json().put("expanded", open)
 +            }
 +        } else usage()
 +        "shortcuts" -> shortcutsCommand(args.drop(1))
@@ -2898,6 +2930,7 @@
 +        const val FALLBACK_COMMAND = "taku-lockscreen"
 +        private const val MAIN_TIMEOUT_SECONDS = 5L
 +        const val USAGE = "lockscreen state | notifications | expand | collapse | group GROUP expand|collapse" +
++            " | card KEY expand|collapse" +
 +            " | open KEY | dismiss KEY | action KEY INDEX | taku" +
 +            " | shortcuts [list] | shortcuts set SLOT SHORTCUT | shortcuts clear SLOT" +
 +            " | shortcuts app [COMPONENT|default]"
@@ -3115,7 +3148,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenNotifications.kt
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,237 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.app.PendingIntent
@@ -3271,6 +3304,26 @@
 +    }
 +
 +    /**
++     * A tap inside the app's own expanded layout (its RemoteViews): the app's intent, through the
++     * same path as a card button (an activity dismisses the lock screen first).
++     */
++    fun appIntent(key: String, intent: PendingIntent): Result {
++        checkAvailable()?.let { return it }
++        if (_cards.value.none { it.key == key && it.details?.custom != null }) return Result.error("NOT_FOUND")
++        if (intent.isActivity) {
++            activityStarter.get().startPendingIntentDismissingKeyguard(intent)
++        } else {
++            try {
++                intent.send()
++            } catch (canceled: PendingIntent.CanceledException) {
++                Log.w(TAG, "An intent in $key's expanded layout was canceled", canceled)
++                return Result.error("CANCELED")
++            }
++        }
++        return Result.OK
++    }
++
++    /**
 +     * The Taku button: leave the lock screen (already authenticated, so no bouncer), then open Taku's
 +     * assistant through Taku Home's existing ACTION_ASSIST entry, which only opens once the keyguard
 +     * is gone.
@@ -3318,7 +3371,9 @@
 +                .put("sensitive", card.sensitive)
 +                .put("dismissable", card.dismissable)
 +                .put("clickable", card.clickable)
-+                .put("layout", if (card.expanded) "expanded" else "compact")
++                // What the app defined for the expanded form (null: nothing, so a long press only nudges).
++                .put("expandable", card.expandable)
++                .put("style", card.details?.style ?: JSONObject.NULL)
 +                .put("actions", JSONArray().apply {
 +                    card.actions.forEach { put(JSONObject().put("index", it.index).put("title", it.title.toString())) }
 +                }))
@@ -3444,7 +3499,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationCard.kt
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,264 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.app.Notification
@@ -3455,6 +3510,7 @@
 +import android.graphics.drawable.Drawable
 +import android.graphics.drawable.Icon
 +import android.os.Bundle
++import android.widget.RemoteViews
 +import android.os.Parcelable
 +import android.service.notification.StatusBarNotification
 +import com.android.systemui.statusbar.notification.collection.BundleEntry
@@ -3464,6 +3520,32 @@
 +
 +/** One notification action as a card button. Reply (RemoteInput) and contextual actions are not shown. */
 +data class TakuCardAction(val index: Int, val title: CharSequence)
++
++/**
++ * What the app's notification shows only when expanded, from Android's expandable-notification API:
++ * the template it applied with `setStyle` (big text, big picture, inbox lines, a conversation, media,
++ * a call, progress) or its own expanded layout (`setCustomBigContentView`, also with
++ * `DecoratedCustomViewStyle`). The app decides all of it; Taku only draws it in the card.
++ */
++class TakuCardDetails(
++    /** "bigText", "bigPicture", "inbox", "messaging", "media", "call", "progress", "custom" or "actions". */
++    val style: String,
++    val bigTitle: CharSequence? = null,
++    val bigText: CharSequence? = null,
++    val summary: CharSequence? = null,
++    val picture: Icon? = null,
++    val pictureDescription: CharSequence? = null,
++    val lines: List<CharSequence> = emptyList(),
++    val messages: List<TakuCardMessage> = emptyList(),
++    /** max, current; max 0 with [indeterminate] for an indeterminate bar. */
++    val progressMax: Int = 0,
++    val progress: Int = 0,
++    val indeterminate: Boolean = false,
++    /** The app's own expanded layout. */
++    val custom: RemoteViews? = null,
++)
++
++class TakuCardMessage(val sender: CharSequence?, val text: CharSequence?)
 +
 +/**
 + * What one lock-screen card shows for one real notification (Figma 979:574). The content comes from
@@ -3489,9 +3571,17 @@
 +    val sensitive: Boolean,
 +    val dismissable: Boolean,
 +    val clickable: Boolean,
++    /** The expanded form the app defined, or null. */
++    val details: TakuCardDetails? = null,
 +) {
-+    /** Conversations and notifications with buttons use the large card (979:642); the rest are compact (979:680). */
-+    val expanded: Boolean get() = !sensitive && (conversation || actions.isNotEmpty())
++    /**
++     * Every card shows compact; a long press expands it only when the app gave the notification an
++     * expanded form (an expandable template, its own expanded layout, or buttons, which Android also
++     * shows only expanded). This is the platform's own rule (`Notification.Builder`: no style, no
++     * custom expanded view and no actions means no expanded view), so long text alone does not expand.
++     * A sensitive card shows the public version and never expands.
++     */
++    val expandable: Boolean get() = !sensitive && (details != null || actions.isNotEmpty())
 +
 +    fun sameContent(other: TakuNotificationCard): Boolean =
 +        other.sbn === sbn && other.sensitive == sensitive && other.dismissable == dismissable
@@ -3540,6 +3630,7 @@
 +                    .map { (index, action) -> TakuCardAction(index, action.title) }
 +                    .takeLast(MAX_ACTIONS)
 +            val original = sbn.notification
++            val details = if (sensitive || notification == null) null else details(notification, actions.isNotEmpty())
 +            return TakuNotificationCard(
 +                key = entry.key,
 +                sbn = sbn,
@@ -3559,10 +3650,63 @@
 +                sensitive = sensitive,
 +                dismissable = entry.row?.canViewBeDismissed() ?: entry.isClearable,
 +                clickable = original.contentIntent != null || original.fullScreenIntent != null,
++                details = details,
 +            )
 +        }
 +
 +        private class Message(val sender: CharSequence?, val text: CharSequence?, val icon: Icon?)
++
++        /**
++         * The expanded form [notification] defines, by its template (`EXTRA_TEMPLATE`) and extras, or
++         * its custom expanded view; null when it has none (then only [hasActions] can make it expand).
++         */
++        @Suppress("DEPRECATION")
++        private fun details(notification: Notification, hasActions: Boolean): TakuCardDetails? {
++            val extras = notification.extras ?: Bundle.EMPTY
++            val template = extras.getString(Notification.EXTRA_TEMPLATE)?.substringAfterLast('$')
++            val bigTitle = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.takeIf { it.isNotBlank() }
++            val summary = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.takeIf { it.isNotBlank() }
++            val progressMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
++            val indeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
++            val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
++            val hasProgress = progressMax > 0 || indeterminate
++            fun make(style: String, picture: Icon? = null, description: CharSequence? = null,
++                     bigText: CharSequence? = null, lines: List<CharSequence> = emptyList(),
++                     messages: List<TakuCardMessage> = emptyList(), custom: RemoteViews? = null) =
++                TakuCardDetails(style, bigTitle, bigText, summary, picture, description, lines, messages,
++                    progressMax, progress, indeterminate, custom)
++            // The app's own expanded layout comes first: Android shows it instead of any template.
++            notification.bigContentView?.let { return make("custom", custom = it) }
++            return when (template) {
++                "BigTextStyle" -> extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.takeIf { it.isNotBlank() }
++                    ?.let { make("bigText", bigText = it) }
++                "BigPictureStyle" -> (extras.getParcelable(Notification.EXTRA_PICTURE_ICON, Icon::class.java)
++                    ?: extras.getParcelable(Notification.EXTRA_PICTURE, android.graphics.Bitmap::class.java)
++                        ?.let(Icon::createWithBitmap))
++                    ?.let { make("bigPicture", picture = it,
++                        description = extras.getCharSequence(Notification.EXTRA_PICTURE_CONTENT_DESCRIPTION)) }
++                "InboxStyle" -> extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
++                    ?.filter { !it.isNullOrBlank() }?.takeIf { it.isNotEmpty() }
++                    ?.let { make("inbox", lines = it.take(MAX_LINES)) }
++                "MessagingStyle" -> messages(extras).takeIf { it.isNotEmpty() }?.let { make("messaging", messages = it) }
++                "MediaStyle", "DecoratedMediaCustomViewStyle" -> if (hasActions) make("media") else null
++                "CallStyle" -> if (hasActions) make("call") else null
++                else -> null
++            } ?: when {
++                hasProgress -> make("progress")
++                hasActions -> make("actions")
++                else -> null
++            }
++        }
++
++        /** The latest [MAX_MESSAGES] messages of a MessagingStyle notification, oldest first. */
++        private fun messages(extras: Bundle): List<TakuCardMessage> {
++            val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable::class.java) ?: return emptyList()
++            return messages.mapNotNull { it as? Bundle }.takeLast(MAX_MESSAGES).map { bundle ->
++                val person = bundle.getParcelable(KEY_SENDER_PERSON, Person::class.java)
++                TakuCardMessage(person?.name ?: bundle.getCharSequence(KEY_SENDER), bundle.getCharSequence(KEY_TEXT))
++            }
++        }
 +
 +        /** The newest message of a MessagingStyle notification (the bundles `Notification` writes). */
 +        private fun latestMessage(extras: Bundle): Message? {
@@ -3581,8 +3725,11 @@
 +        private const val KEY_TEXT = "text"
 +        private const val KEY_SENDER = "sender"
 +        private const val KEY_SENDER_PERSON = "sender_person"
-+        /** Figma shows at most two buttons per card. */
-+        const val MAX_ACTIONS = 2
++        /** Android shows up to three action buttons on an expanded notification. */
++        const val MAX_ACTIONS = 3
++        /** InboxStyle: Android shows the first six lines. */
++        const val MAX_LINES = 6
++        const val MAX_MESSAGES = 5
 +    }
 +}
 +
@@ -3619,7 +3766,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationCardView.kt
-@@ -0,0 +1,362 @@
+@@ -0,0 +1,474 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.animation.Animator
@@ -3665,6 +3812,10 @@
 +        fun onOpen(key: String)
 +        fun onDismiss(key: String)
 +        fun onAction(key: String, index: Int)
++        /** A long press on an expandable card: open or close its expanded form. */
++        fun onToggleExpanded(key: String) {}
++        /** A tap inside the app's own expanded layout. */
++        fun onAppIntent(key: String, intent: android.app.PendingIntent) {}
 +    }
 +
 +    var callbacks: Callbacks? = null
@@ -3686,16 +3837,52 @@
 +        setPadding(pad, pad, pad, pad)
 +        isClickable = true
 +        setOnClickListener { card?.let { callbacks?.onOpen(it.key) } }
++        // Long press: expand what the app defined, or a short nudge when there is nothing to expand.
++        setOnLongClickListener {
++            val current = card ?: return@setOnLongClickListener false
++            if (current.expandable) {
++                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
++                callbacks?.onToggleExpanded(current.key)
++            } else {
++                nudge()
++            }
++            true
++        }
 +    }
 +
-+    fun bind(card: TakuNotificationCard) {
++    /** Shown expanded (the user long-pressed it, and the app defined an expanded form). */
++    var expanded = false
++        private set
++
++    fun bind(card: TakuNotificationCard, expanded: Boolean = false) {
 +        val previous = this.card
++        val show = expanded && card.expandable
 +        this.card = card
-+        if (previous != null && previous.sameContent(card)) return
++        if (previous != null && previous.sameContent(card) && show == this.expanded) return
++        this.expanded = show
 +        removeAllViews()
-+        addView(if (card.expanded) expandedContent(card) else compactContent(card))
++        addView(if (show) expandedContent(card) else compactContent(card))
 +        contentDescription = listOfNotNull(card.appLabel, card.title, card.text).joinToString(", ")
 +        isClickable = card.clickable
++        isLongClickable = true
++    }
++
++    /**
++     * Nothing to expand: the card swells a little and settles back, with the system's "rejected"
++     * haptic, so the press is answered without changing anything.
++     */
++    fun nudge() {
++        performHapticFeedback(android.view.HapticFeedbackConstants.REJECT)
++        animate().cancel()
++        pivotX = width / 2f
++        pivotY = height / 2f
++        animate().scaleX(NUDGE_SCALE).scaleY(NUDGE_SCALE).setDuration(NUDGE_IN_MS)
++            .setInterpolator(android.view.animation.DecelerateInterpolator())
++            .withEndAction {
++                animate().scaleX(1f).scaleY(1f).setDuration(NUDGE_OUT_MS)
++                    .setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
++            }
++            .start()
 +    }
 +
 +    // region Layouts
@@ -3732,6 +3919,7 @@
 +
 +    private fun expandedContent(card: TakuNotificationCard): View {
 +        minimumHeight = 0
++        val details = card.details
 +        val gap = dp(12f).toInt()
 +        val column = LinearLayout(context).apply {
 +            orientation = LinearLayout.VERTICAL
@@ -3746,6 +3934,8 @@
 +            .apply { marginEnd = dp(4f).toInt() })
 +        header.addView(text(card.appLabel, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800),
 +            LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
++        // Where Figma has "Message 2/3": the app's summary text (`setSummaryText`), when it sets one.
++        details?.summary?.let { header.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800)) }
 +        column.addView(header)
 +
 +        val panel = LinearLayout(context).apply {
@@ -3760,7 +3950,7 @@
 +            orientation = LinearLayout.HORIZONTAL
 +            gravity = Gravity.CENTER_VERTICAL
 +        }
-+        top.addView(text(card.title, TakuLockscreenFonts.hankenGroteskMedium, 16f, 1.5f, INK_900),
++        top.addView(text(details?.bigTitle ?: card.title, TakuLockscreenFonts.hankenGroteskMedium, 16f, 1.5f, INK_900),
 +            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0f)
 +                .apply { marginEnd = dp(8f).toInt() })
 +        if (card.showWhen) {
@@ -3774,14 +3964,36 @@
 +            })
 +        }
 +        message.addView(top)
-+        card.text?.let {
-+            message.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800, maxLines = 4),
++        val below = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
++            .apply { topMargin = dp(8f).toInt() }
++        when {
++            // A conversation: its latest messages, sender above each.
++            details?.messages?.isNotEmpty() == true -> details.messages.forEach { item ->
++                val row = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
++                item.sender?.let { row.addView(text(it, TakuLockscreenFonts.hankenGroteskMedium, 14f, 1.42f, INK_900)) }
++                item.text?.let { row.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800, maxLines = 3)) }
++                message.addView(row, LinearLayout.LayoutParams(below))
++            }
++            // Big text: all of it (up to a screenful).
++            else -> (details?.bigText ?: card.text)?.let {
++                val lines = if (details?.bigText != null) BIG_TEXT_LINES else 4
++                message.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800, maxLines = lines),
++                    LinearLayout.LayoutParams(below))
++            }
++        }
++        // Inbox: one line each.
++        details?.lines?.forEach {
++            message.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800),
 +                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-+                    .apply { topMargin = dp(8f).toInt() })
++                    .apply { topMargin = dp(4f).toInt() })
 +        }
 +        panel.addView(message, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 +        column.addView(panel, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 +            .apply { topMargin = dp(4f).toInt() })
++        details?.let { extraBlock(card, it) }?.let { block ->
++            column.addView(block, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
++                .apply { topMargin = gap })
++        }
 +
 +        if (card.actions.isNotEmpty()) {
 +            val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
@@ -3796,6 +4008,47 @@
 +                .apply { topMargin = gap })
 +        }
 +        return column
++    }
++
++    /** Big picture, progress, or the app's own expanded layout, under the message panel. */
++    private fun extraBlock(card: TakuNotificationCard, details: TakuCardDetails): View? {
++        details.custom?.let { remote ->
++            val frame = FrameLayout(context).apply {
++                background = GradientDrawable().apply { setColor(PANEL_FILL); cornerRadius = dp(12f) }
++                clipToOutline = true
++            }
++            val view = TakuRemoteViews.inflate(remote, context, frame) { intent -> callbacks?.onAppIntent(card.key, intent) }
++                ?: return null
++            frame.addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
++            return frame
++        }
++        details.picture?.let { icon ->
++            val drawable = try { icon.loadDrawable(context) } catch (error: RuntimeException) { null } ?: return null
++            return ImageView(context).apply {
++                setImageDrawable(drawable)
++                adjustViewBounds = true
++                scaleType = ImageView.ScaleType.CENTER_CROP
++                maxHeight = dp(PICTURE_MAX_DP).toInt()
++                contentDescription = details.pictureDescription
++                outlineProvider = object : ViewOutlineProvider() {
++                    override fun getOutline(view: View, outline: Outline) {
++                        outline.setRoundRect(0, 0, view.width, view.height, dp(12f))
++                    }
++                }
++                clipToOutline = true
++            }
++        }
++        if (details.progressMax > 0 || details.indeterminate) {
++            return android.widget.ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
++                isIndeterminate = details.indeterminate
++                max = details.progressMax.coerceAtLeast(1)
++                progress = details.progress
++                progressTintList = ColorStateList.valueOf(FOREGROUND)
++                progressBackgroundTintList = ColorStateList.valueOf(BUTTON_FILL)
++                indeterminateTintList = ColorStateList.valueOf(FOREGROUND)
++            }
++        }
++        return null
 +    }
 +
 +    private fun button(key: String, action: TakuCardAction, primary: Boolean): TextView =
@@ -3961,6 +4214,12 @@
 +    private fun dp(value: Float) = value * density
 +
 +    companion object {
++        /** BigTextStyle shows this many lines at most. */
++        const val BIG_TEXT_LINES = 12
++        const val PICTURE_MAX_DP = 240f
++        const val NUDGE_SCALE = 1.03f
++        const val NUDGE_IN_MS = 110L
++        const val NUDGE_OUT_MS = 260L
 +        /** Tag of the card's picture view. */
 +        const val PICTURE_TAG = "taku_card_picture"
 +        private const val TAG = "TakuNotificationCard"
@@ -4073,7 +4332,7 @@
 +    /** The cards in group order (newest first). */
 +    private fun ordered(): List<TakuNotificationCardView> = group?.cards?.mapNotNull { cards[it.key] }.orEmpty()
 +
-+    fun bind(next: TakuNotificationGroup, expandedNow: Boolean) {
++    fun bind(next: TakuNotificationGroup, expandedNow: Boolean, expandedCards: Set<String> = emptySet()) {
 +        val animate = group != null && isLaidOut
 +        group = next
 +        expanded = expandedNow && next.count > 1
@@ -4086,7 +4345,7 @@
 +                    addView(it)
 +                }
 +            }
-+            view.bind(card)
++            view.bind(card, card.key in expandedCards)
 +        }
 +        showLess.visibility = if (expanded) VISIBLE else GONE
 +        pendingAnimation = animate
@@ -4374,7 +4633,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationListView.kt
-@@ -0,0 +1,431 @@
+@@ -0,0 +1,465 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
@@ -4431,6 +4690,9 @@
 +    /** Groups the user opened; forgotten when the list collapses. */
 +    private val expandedGroups = HashSet<String>()
 +    private var lastGroups: List<TakuNotificationGroup> = emptyList()
++    private var lastCards: List<TakuNotificationCard> = emptyList()
++    /** Cards the user long-pressed open; forgotten when the list collapses or the card leaves. */
++    private val expandedCards = HashSet<String>()
 +
 +    /**
 +     * Where the content starts: under the compact clock (its bottom plus the design's gap), set by
@@ -4483,6 +4745,8 @@
 +    fun submit(cards: List<TakuNotificationCard>) {
 +        val grouped = TakuNotificationGroups.group(cards)
 +        lastGroups = grouped
++        lastCards = cards
++        expandedCards.retainAll(cards.filter { it.expandable }.mapTo(HashSet()) { it.key })
 +        val keys = grouped.mapTo(HashSet()) { it.key }
 +        groups.keys.filter { it !in keys }.forEach { key -> groups.remove(key)?.let(column::removeView) }
 +        expandedGroups.retainAll(keys)
@@ -4496,7 +4760,7 @@
 +                    it.onExpandedChange = { key, open -> if (open) expandedGroups += key else expandedGroups -= key }
 +                }
 +            }
-+            view.bind(group, group.key in expandedGroups)
++            view.bind(group, group.key in expandedGroups, expandedCards)
 +            if (column.getChildAt(position) !== view) {
 +                (view.parent as? LinearLayout)?.removeView(view)
 +                column.addView(view, position, LinearLayout.LayoutParams(
@@ -4526,6 +4790,30 @@
 +        view.setExpanded(open)
 +        return true
 +    }
++
++    /** Long press on an expandable card: open or close it, the change animated. */
++    fun toggleCard(key: String) {
++        setCardExpanded(key, key !in expandedCards)
++    }
++
++    /**
++     * Opens or closes one card's expanded form (long press, or `cmd statusbar lockscreen card`).
++     * False when the card is not shown or its app defined no expanded form.
++     */
++    fun setCardExpanded(key: String, open: Boolean): Boolean {
++        val card = lastCards.firstOrNull { it.key == key } ?: return false
++        if (open && !card.expandable) return false
++        val changed = if (open) expandedCards.add(key) else expandedCards.remove(key)
++        if (changed) {
++            android.transition.TransitionManager.beginDelayedTransition(column,
++                android.transition.ChangeBounds().setDuration(CARD_EXPAND_MS)
++                    .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)))
++            submit(lastCards)
++        }
++        return true
++    }
++
++    fun isCardExpanded(key: String): Boolean = key in expandedCards
 +
 +    /** `cmd statusbar lockscreen notifications` → groups. */
 +    fun groupsJson() = TakuNotificationGroups.json(lastGroups, expandedGroups)
@@ -4595,6 +4883,10 @@
 +        if (value < 1f && scrollY != 0) scrollTo(0, 0)
 +        if (value <= 0f && expandedGroups.isNotEmpty()) {
 +            expandedGroups.toList().forEach { setGroupExpanded(it, false) }
++        }
++        if (value <= 0f && expandedCards.isNotEmpty()) {
++            expandedCards.clear()
++            submit(lastCards)
 +        }
 +        applyProgress()
 +    }
@@ -4784,6 +5076,7 @@
 +    companion object {
 +        /** The collapsed first item's bottom, above the screen's bottom: just over the shortcuts. */
 +        const val STACK_BOTTOM_DP = 112f
++        const val CARD_EXPAND_MS = 300L
 +        /** Open, items whose top is below this line (above the bottom) bunch up into a stack. */
 +        const val BOTTOM_LINE_DP = 200f
 +        /** In that stack, items keep this share of their distance below the line. */
@@ -5191,6 +5484,66 @@
 +        val INVISIBLE: RenderEffect =
 +            RenderEffect.createColorFilterEffect(PorterDuffColorFilter(Color.TRANSPARENT, PorterDuff.Mode.SRC_IN))
 +    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuRemoteViews.kt
+@@ -0,0 +1,57 @@
++package com.android.systemui.taku.lockscreen
++
++import android.app.PendingIntent
++import android.content.Context
++import android.util.Log
++import android.view.View
++import android.view.ViewGroup
++import android.widget.RemoteViews
++import java.lang.reflect.Proxy
++
++/**
++ * Inflates an app's own expanded notification layout (`setCustomBigContentView`) inside a lock-screen
++ * card, as SystemUI does in the shade. Taps on the app's views do not start the app's intent directly
++ * (behind the lock screen); they go to [onIntent], which runs them through the card's own path
++ * (dismiss the lock screen, then launch).
++ *
++ * `RemoteViews.apply(Context, ViewGroup, InteractionHandler)` is platform API that the public SDK
++ * hides; it is reached by reflection so this source also compiles against the SDK. Without it the
++ * layout is applied with the public `apply`, whose taps start the intent themselves.
++ */
++object TakuRemoteViews {
++    private const val TAG = "TakuRemoteViews"
++
++    fun inflate(remoteViews: RemoteViews, context: Context, parent: ViewGroup, onIntent: (PendingIntent) -> Unit): View? =
++        try {
++            val handlerType = Class.forName("android.widget.RemoteViews\$InteractionHandler")
++            val handler = Proxy.newProxyInstance(handlerType.classLoader, arrayOf(handlerType)) { proxy, method, args ->
++                when (method.name) {
++                    "onInteraction" -> {
++                        (args?.getOrNull(1) as? PendingIntent)?.let(onIntent)
++                        true
++                    }
++                    "hashCode" -> System.identityHashCode(proxy)
++                    "equals" -> proxy === args?.getOrNull(0)
++                    "toString" -> "TakuRemoteViewsHandler"
++                    else -> null
++                }
++            }
++            RemoteViews::class.java
++                .getMethod("apply", Context::class.java, ViewGroup::class.java, handlerType)
++                .invoke(remoteViews, context, parent, handler) as View
++        } catch (error: ReflectiveOperationException) {
++            Log.w(TAG, "No interaction handler; using the public apply", error)
++            applyPublic(remoteViews, context, parent)
++        } catch (error: RuntimeException) {
++            Log.w(TAG, "The app's expanded layout could not be inflated", error)
++            null
++        }
++
++    private fun applyPublic(remoteViews: RemoteViews, context: Context, parent: ViewGroup): View? =
++        try {
++            remoteViews.apply(context, parent)
++        } catch (error: RuntimeException) {
++            Log.w(TAG, "The app's expanded layout could not be inflated", error)
++            null
++        }
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuShortcutAppActivity.kt

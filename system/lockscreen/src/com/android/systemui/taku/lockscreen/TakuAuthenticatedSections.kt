@@ -105,6 +105,13 @@ constructor(
     fun groupsJson(): org.json.JSONArray =
         root?.findViewById<TakuNotificationListView>(viewId)?.groupsJson() ?: org.json.JSONArray()
 
+    /** Opens or closes one card's expanded form, as a long press does. Main thread. */
+    fun setCardExpanded(key: String, open: Boolean): Boolean =
+        root?.findViewById<TakuNotificationListView>(viewId)?.setCardExpanded(key, open) ?: false
+
+    fun isCardExpanded(key: String): Boolean =
+        root?.findViewById<TakuNotificationListView>(viewId)?.isCardExpanded(key) ?: false
+
     /** Opens or closes an app group, as a tap on its stack does. Main thread. */
     fun setGroupExpanded(key: String, open: Boolean): Boolean =
         root?.findViewById<TakuNotificationListView>(viewId)?.setGroupExpanded(key, open) ?: false
@@ -144,6 +151,13 @@ constructor(
             override fun onAction(key: String, index: Int) {
                 if (falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) return
                 notifications.action(key, index)
+            }
+
+            override fun onToggleExpanded(key: String) = list.toggleCard(key)
+
+            override fun onAppIntent(key: String, intent: android.app.PendingIntent) {
+                if (falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) return
+                notifications.appIntent(key, intent)
             }
         }
         // Card controls are taps: the island checks them as taps.

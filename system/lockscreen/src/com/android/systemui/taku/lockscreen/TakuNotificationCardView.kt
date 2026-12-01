@@ -43,6 +43,10 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
         fun onOpen(key: String)
         fun onDismiss(key: String)
         fun onAction(key: String, index: Int)
+        /** A long press on an expandable card: open or close its expanded form. */
+        fun onToggleExpanded(key: String) {}
+        /** A tap inside the app's own expanded layout. */
+        fun onAppIntent(key: String, intent: android.app.PendingIntent) {}
     }
 
     var callbacks: Callbacks? = null
@@ -64,16 +68,52 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
         setPadding(pad, pad, pad, pad)
         isClickable = true
         setOnClickListener { card?.let { callbacks?.onOpen(it.key) } }
+        // Long press: expand what the app defined, or a short nudge when there is nothing to expand.
+        setOnLongClickListener {
+            val current = card ?: return@setOnLongClickListener false
+            if (current.expandable) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                callbacks?.onToggleExpanded(current.key)
+            } else {
+                nudge()
+            }
+            true
+        }
     }
 
-    fun bind(card: TakuNotificationCard) {
+    /** Shown expanded (the user long-pressed it, and the app defined an expanded form). */
+    var expanded = false
+        private set
+
+    fun bind(card: TakuNotificationCard, expanded: Boolean = false) {
         val previous = this.card
+        val show = expanded && card.expandable
         this.card = card
-        if (previous != null && previous.sameContent(card)) return
+        if (previous != null && previous.sameContent(card) && show == this.expanded) return
+        this.expanded = show
         removeAllViews()
-        addView(if (card.expanded) expandedContent(card) else compactContent(card))
+        addView(if (show) expandedContent(card) else compactContent(card))
         contentDescription = listOfNotNull(card.appLabel, card.title, card.text).joinToString(", ")
         isClickable = card.clickable
+        isLongClickable = true
+    }
+
+    /**
+     * Nothing to expand: the card swells a little and settles back, with the system's "rejected"
+     * haptic, so the press is answered without changing anything.
+     */
+    fun nudge() {
+        performHapticFeedback(android.view.HapticFeedbackConstants.REJECT)
+        animate().cancel()
+        pivotX = width / 2f
+        pivotY = height / 2f
+        animate().scaleX(NUDGE_SCALE).scaleY(NUDGE_SCALE).setDuration(NUDGE_IN_MS)
+            .setInterpolator(android.view.animation.DecelerateInterpolator())
+            .withEndAction {
+                animate().scaleX(1f).scaleY(1f).setDuration(NUDGE_OUT_MS)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
+            }
+            .start()
     }
 
     // region Layouts
@@ -110,6 +150,7 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
 
     private fun expandedContent(card: TakuNotificationCard): View {
         minimumHeight = 0
+        val details = card.details
         val gap = dp(12f).toInt()
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -124,6 +165,8 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
             .apply { marginEnd = dp(4f).toInt() })
         header.addView(text(card.appLabel, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800),
             LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        // Where Figma has "Message 2/3": the app's summary text (`setSummaryText`), when it sets one.
+        details?.summary?.let { header.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800)) }
         column.addView(header)
 
         val panel = LinearLayout(context).apply {
@@ -138,7 +181,7 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        top.addView(text(card.title, TakuLockscreenFonts.hankenGroteskMedium, 16f, 1.5f, INK_900),
+        top.addView(text(details?.bigTitle ?: card.title, TakuLockscreenFonts.hankenGroteskMedium, 16f, 1.5f, INK_900),
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0f)
                 .apply { marginEnd = dp(8f).toInt() })
         if (card.showWhen) {
@@ -152,14 +195,36 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
             })
         }
         message.addView(top)
-        card.text?.let {
-            message.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800, maxLines = 4),
+        val below = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(8f).toInt() }
+        when {
+            // A conversation: its latest messages, sender above each.
+            details?.messages?.isNotEmpty() == true -> details.messages.forEach { item ->
+                val row = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+                item.sender?.let { row.addView(text(it, TakuLockscreenFonts.hankenGroteskMedium, 14f, 1.42f, INK_900)) }
+                item.text?.let { row.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800, maxLines = 3)) }
+                message.addView(row, LinearLayout.LayoutParams(below))
+            }
+            // Big text: all of it (up to a screenful).
+            else -> (details?.bigText ?: card.text)?.let {
+                val lines = if (details?.bigText != null) BIG_TEXT_LINES else 4
+                message.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800, maxLines = lines),
+                    LinearLayout.LayoutParams(below))
+            }
+        }
+        // Inbox: one line each.
+        details?.lines?.forEach {
+            message.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800),
                 LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-                    .apply { topMargin = dp(8f).toInt() })
+                    .apply { topMargin = dp(4f).toInt() })
         }
         panel.addView(message, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         column.addView(panel, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
             .apply { topMargin = dp(4f).toInt() })
+        details?.let { extraBlock(card, it) }?.let { block ->
+            column.addView(block, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = gap })
+        }
 
         if (card.actions.isNotEmpty()) {
             val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
@@ -174,6 +239,47 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
                 .apply { topMargin = gap })
         }
         return column
+    }
+
+    /** Big picture, progress, or the app's own expanded layout, under the message panel. */
+    private fun extraBlock(card: TakuNotificationCard, details: TakuCardDetails): View? {
+        details.custom?.let { remote ->
+            val frame = FrameLayout(context).apply {
+                background = GradientDrawable().apply { setColor(PANEL_FILL); cornerRadius = dp(12f) }
+                clipToOutline = true
+            }
+            val view = TakuRemoteViews.inflate(remote, context, frame) { intent -> callbacks?.onAppIntent(card.key, intent) }
+                ?: return null
+            frame.addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            return frame
+        }
+        details.picture?.let { icon ->
+            val drawable = try { icon.loadDrawable(context) } catch (error: RuntimeException) { null } ?: return null
+            return ImageView(context).apply {
+                setImageDrawable(drawable)
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                maxHeight = dp(PICTURE_MAX_DP).toInt()
+                contentDescription = details.pictureDescription
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(12f))
+                    }
+                }
+                clipToOutline = true
+            }
+        }
+        if (details.progressMax > 0 || details.indeterminate) {
+            return android.widget.ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+                isIndeterminate = details.indeterminate
+                max = details.progressMax.coerceAtLeast(1)
+                progress = details.progress
+                progressTintList = ColorStateList.valueOf(FOREGROUND)
+                progressBackgroundTintList = ColorStateList.valueOf(BUTTON_FILL)
+                indeterminateTintList = ColorStateList.valueOf(FOREGROUND)
+            }
+        }
+        return null
     }
 
     private fun button(key: String, action: TakuCardAction, primary: Boolean): TextView =
@@ -339,6 +445,12 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
     private fun dp(value: Float) = value * density
 
     companion object {
+        /** BigTextStyle shows this many lines at most. */
+        const val BIG_TEXT_LINES = 12
+        const val PICTURE_MAX_DP = 240f
+        const val NUDGE_SCALE = 1.03f
+        const val NUDGE_IN_MS = 110L
+        const val NUDGE_OUT_MS = 260L
         /** Tag of the card's picture view. */
         const val PICTURE_TAG = "taku_card_picture"
         private const val TAG = "TakuNotificationCard"

@@ -226,9 +226,23 @@ Same pattern as the Dynamic Island (`system/island`, `image/island`):
   - Compact card (`979:680`): 72 dp tall, a 48 dp picture, the title and one line below it. The
     picture is the large icon, or the app icon when there is none. A large icon adds a 16 dp app
     icon to the second line.
-  - Expanded card (`979:642`): used for conversations (MessagingStyle) and notifications with buttons.
-    It has an app header, then a message panel with the sender picture, sender, time, conversation
-    name and up to 4 lines of text, then up to two buttons. The last button is primary.
+  - Expanded card (`979:642`, `979:574`): every card starts compact; a long press expands it, and a
+    second long press closes it. Only what the app defined expands (`TakuNotificationCard.expandable`,
+    the platform's own rule from `Notification.Builder`: no style, no custom expanded view and no
+    actions means no expanded view, so long text alone does not expand). Nothing is per app.
+    With nothing to expand, the card swells 3 % and settles back with the "reject" haptic.
+    The expanded card has an app header (with the app's summary text on the right, where Figma has
+    "Message 2/3"), a message panel (sender picture, the big title or title, time, conversation name),
+    then what the app's template carries (`TakuCardDetails`, from `EXTRA_TEMPLATE` and its extras):
+    `BigTextStyle` its full text (12 lines); `MessagingStyle` its latest 5 messages, sender above each;
+    `InboxStyle` its lines (6); `BigPictureStyle` the picture (up to 240 dp, 12 dp corners, the app's
+    description); progress a bar; `MediaStyle`/`CallStyle` their buttons; a custom expanded view
+    (`setCustomBigContentView`, also with `DecoratedCustomViewStyle`) the app's own layout, inflated
+    from its RemoteViews in a panel, with taps routed through the lock screen dismissal
+    (`TakuRemoteViews`). Then up to three buttons (Android's limit); the last is primary. The change
+    animates (300 ms); collapsing the list closes every card. Reply (RemoteInput) and contextual actions
+    are still not shown. An app's custom layout keeps the app's own colours, which assume a light
+    notification background.
 - Expanded, cards start 32 dp below the compact clock and scroll under the bottom bar. The slice under
   the bar gets the same blur and edge refraction as the wallpaper. Collapsed, see 4.5.1.
 - Actions use the stock paths:

@@ -54,6 +54,9 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
     /** Groups the user opened; forgotten when the list collapses. */
     private val expandedGroups = HashSet<String>()
     private var lastGroups: List<TakuNotificationGroup> = emptyList()
+    private var lastCards: List<TakuNotificationCard> = emptyList()
+    /** Cards the user long-pressed open; forgotten when the list collapses or the card leaves. */
+    private val expandedCards = HashSet<String>()
 
     /**
      * Where the content starts: under the compact clock (its bottom plus the design's gap), set by
@@ -106,6 +109,8 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
     fun submit(cards: List<TakuNotificationCard>) {
         val grouped = TakuNotificationGroups.group(cards)
         lastGroups = grouped
+        lastCards = cards
+        expandedCards.retainAll(cards.filter { it.expandable }.mapTo(HashSet()) { it.key })
         val keys = grouped.mapTo(HashSet()) { it.key }
         groups.keys.filter { it !in keys }.forEach { key -> groups.remove(key)?.let(column::removeView) }
         expandedGroups.retainAll(keys)
@@ -119,7 +124,7 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
                     it.onExpandedChange = { key, open -> if (open) expandedGroups += key else expandedGroups -= key }
                 }
             }
-            view.bind(group, group.key in expandedGroups)
+            view.bind(group, group.key in expandedGroups, expandedCards)
             if (column.getChildAt(position) !== view) {
                 (view.parent as? LinearLayout)?.removeView(view)
                 column.addView(view, position, LinearLayout.LayoutParams(
@@ -149,6 +154,30 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
         view.setExpanded(open)
         return true
     }
+
+    /** Long press on an expandable card: open or close it, the change animated. */
+    fun toggleCard(key: String) {
+        setCardExpanded(key, key !in expandedCards)
+    }
+
+    /**
+     * Opens or closes one card's expanded form (long press, or `cmd statusbar lockscreen card`).
+     * False when the card is not shown or its app defined no expanded form.
+     */
+    fun setCardExpanded(key: String, open: Boolean): Boolean {
+        val card = lastCards.firstOrNull { it.key == key } ?: return false
+        if (open && !card.expandable) return false
+        val changed = if (open) expandedCards.add(key) else expandedCards.remove(key)
+        if (changed) {
+            android.transition.TransitionManager.beginDelayedTransition(column,
+                android.transition.ChangeBounds().setDuration(CARD_EXPAND_MS)
+                    .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)))
+            submit(lastCards)
+        }
+        return true
+    }
+
+    fun isCardExpanded(key: String): Boolean = key in expandedCards
 
     /** `cmd statusbar lockscreen notifications` → groups. */
     fun groupsJson() = TakuNotificationGroups.json(lastGroups, expandedGroups)
@@ -218,6 +247,10 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
         if (value < 1f && scrollY != 0) scrollTo(0, 0)
         if (value <= 0f && expandedGroups.isNotEmpty()) {
             expandedGroups.toList().forEach { setGroupExpanded(it, false) }
+        }
+        if (value <= 0f && expandedCards.isNotEmpty()) {
+            expandedCards.clear()
+            submit(lastCards)
         }
         applyProgress()
     }
@@ -407,6 +440,7 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
     companion object {
         /** The collapsed first item's bottom, above the screen's bottom: just over the shortcuts. */
         const val STACK_BOTTOM_DP = 112f
+        const val CARD_EXPAND_MS = 300L
         /** Open, items whose top is below this line (above the bottom) bunch up into a stack. */
         const val BOTTOM_LINE_DP = 200f
         /** In that stack, items keep this share of their distance below the line. */

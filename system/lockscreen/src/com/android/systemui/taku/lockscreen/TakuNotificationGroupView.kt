@@ -86,7 +86,7 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
     /** The cards in group order (newest first). */
     private fun ordered(): List<TakuNotificationCardView> = group?.cards?.mapNotNull { cards[it.key] }.orEmpty()
 
-    fun bind(next: TakuNotificationGroup, expandedNow: Boolean) {
+    fun bind(next: TakuNotificationGroup, expandedNow: Boolean, expandedCards: Set<String> = emptySet()) {
         val animate = group != null && isLaidOut
         group = next
         expanded = expandedNow && next.count > 1
@@ -99,7 +99,7 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
                     addView(it)
                 }
             }
-            view.bind(card)
+            view.bind(card, card.key in expandedCards)
         }
         showLess.visibility = if (expanded) VISIBLE else GONE
         pendingAnimation = animate

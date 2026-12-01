@@ -1079,13 +1079,19 @@ cmd statusbar lockscreen collapse              # drag down: tall clock, newest i
 #  edge performs the user's swipe.
 cmd statusbar lockscreen notifications
 # {ok, state, notifications:[{key, package, app, title, text, context, when, conversation,
-#  sensitive, dismissable, clickable, layout:"compact"|"expanded", actions:[{index, title}]}]}
+#  sensitive, dismissable, clickable, expandable, expanded, layout:"compact"|"expanded",
+#  style:"bigText"|"bigPicture"|"inbox"|"messaging"|"media"|"call"|"progress"|"custom"|"actions"|null,
+#  actions:[{index, title}]}]}
+# Cards show compact; expandable = the app defined an expanded form (its notification template, its own
+#  expanded layout, or buttons), named by style. layout/expanded = what the card shows now.
 # Empty while locked. A sensitive card carries the app's public version or only the app name.
 #  groups:[{key, package, app, count, stackVisible, hidden, expanded, keys:[KEY]}] = the cards as the
 #  lock screen shows them: one group per app (package and user), ordered by newest notification, at most
 #  10 newest each (older ones stay in the shade and the app). Collapsed, a group shows stackVisible
 #  cards as a stack (3; 5 for the top group) and "+hidden"; opening or dismissing the front card
 #  brings the next one forward. `notifications` lists every card, also those past a group's 10.
+cmd statusbar lockscreen card 'KEY' expand      # a long press: the app's expanded form (NOT_EXPANDABLE if none)
+cmd statusbar lockscreen card 'KEY' collapse    # a second long press
 cmd statusbar lockscreen group 'GROUP' expand   # a tap on the stack: the group as a column (opens the list)
 cmd statusbar lockscreen group 'GROUP' collapse # "Collapse"; errors NOT_FOUND, KEYGUARD_NOT_SHOWING
 cmd statusbar lockscreen open 'KEY'            # tap: opens the notification and leaves the lock screen

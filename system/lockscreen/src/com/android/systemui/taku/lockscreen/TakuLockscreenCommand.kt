@@ -69,7 +69,13 @@ constructor(
         "notifications" -> if (args.size == 1) onMain {
             TakuLockscreenNotifications.Result.OK.json()
                 .put("state", state())
-                .put("notifications", notifications.notificationsJson())
+                .put("notifications", notifications.notificationsJson().also { list ->
+                    // The layout each card shows now: compact, or expanded after a long press.
+                    for (i in 0 until list.length()) list.getJSONObject(i).let { item ->
+                        val open = cards.isCardExpanded(item.getString("key"))
+                        item.put("expanded", open).put("layout", if (open) "expanded" else "compact")
+                    }
+                })
                 // By app, as the lock screen shows them (TakuNotificationGroups).
                 .put("groups", cards.groupsJson())
         } else usage()
@@ -99,6 +105,18 @@ constructor(
                     if (open) expansion.expand()
                     TakuLockscreenNotifications.Result.OK.json().put("expanded", open)
                 }
+            }
+        } else usage()
+        // One card's expanded form, as a long press: only what the app defined (NOT_EXPANDABLE otherwise).
+        "card" -> if (args.size == 3 && (args[2] == "expand" || args[2] == "collapse")) onMain {
+            val open = args[2] == "expand"
+            val card = notifications.cards.value.firstOrNull { it.key == args[1] }
+            when {
+                !keyguardInteractor.isKeyguardShowing.value -> TakuLockscreenNotifications.Result.error("KEYGUARD_NOT_SHOWING").json()
+                card == null -> TakuLockscreenNotifications.Result.error("NOT_FOUND").json()
+                open && !card.expandable -> TakuLockscreenNotifications.Result.error("NOT_EXPANDABLE").json()
+                !cards.setCardExpanded(args[1], open) -> TakuLockscreenNotifications.Result.error("NOT_FOUND").json()
+                else -> TakuLockscreenNotifications.Result.OK.json().put("expanded", open)
             }
         } else usage()
         "shortcuts" -> shortcutsCommand(args.drop(1))
@@ -147,6 +165,7 @@ constructor(
         const val FALLBACK_COMMAND = "taku-lockscreen"
         private const val MAIN_TIMEOUT_SECONDS = 5L
         const val USAGE = "lockscreen state | notifications | expand | collapse | group GROUP expand|collapse" +
+            " | card KEY expand|collapse" +
             " | open KEY | dismiss KEY | action KEY INDEX | taku" +
             " | shortcuts [list] | shortcuts set SLOT SHORTCUT | shortcuts clear SLOT" +
             " | shortcuts app [COMPONENT|default]"

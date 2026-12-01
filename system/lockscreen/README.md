@@ -83,6 +83,13 @@ emergency call and accessibility all stay upstream code.
 - This is the first lock-screen source that calls `system/island` code. The image builds already
   apply the island patch first.
 
+## Long press to expand
+
+Cards show compact. A long press expands a card when its app defined an expanded form (template,
+custom expanded view or buttons; `TakuCardDetails`), else the card nudges. Custom layouts are inflated
+from the app's RemoteViews (`TakuRemoteViews`). Agents: `card KEY expand|collapse`, `expandable` and
+`style` per notification. Spec 4.5. Not built into SystemUI or run on an emulator.
+
 ## App groups and scrolling
 
 `TakuNotificationGroups` groups the cards by app (newest 10 each; a stack of 3, or 5 for the top group,
