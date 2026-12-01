@@ -140,6 +140,15 @@ class ArtifactBoundary(unittest.TestCase):
         result, _ = self.invoke(device='caiman', build_device='caiman', vendor_device='tokay')
         self.assertIn('Wrong target device', result.stderr)
 
+    def test_stallion_requires_matching_product_vendor_and_ota(self):
+        result, output = self.invoke(device='stallion', build_device='stallion', system_device='generic')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((output/'status.json').read_text())['target'], 'stallion')
+        result, _ = self.invoke(device='stallion', build_device='stallion', ota_changes={'pre-device':'tokay'})
+        self.assertIn('Wrong OTA device', result.stderr)
+        result, _ = self.invoke(device='stallion', build_device='stallion', vendor_device='tokay')
+        self.assertIn('Wrong target device', result.stderr)
+
     def test_wrong_device_is_rejected(self):
         p,r=self.invoke(device='marble');self.assertNotEqual(p.returncode,0);self.assertFalse((r/'status.json').exists())
     def test_canary_profile_requires_the_actual_archived_uri(self):

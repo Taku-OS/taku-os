@@ -1,0 +1,48 @@
+{
+  "schema": "taku.image-source-lock/1",
+  "target": "lineage_stallion",
+  "variant": "userdebug",
+  "platform": "LineageOS 24.0 / Android 17",
+  "manifestCommit": "d4c6331bc603e5038a9e48f5e526e7f10c8b96d9",
+  "platformManifestSha256": "6a75fd7ec1ae6753f8da0a9e817f5cc2d79dc2892e94745c12b4477be4bcf455",
+  "repositories": [
+    {
+      "repo": "LineageOS/android_device_google_zumapro",
+      "path": "device/google/zumapro",
+      "revision": "68ba9dd7b620da033874eff4b660dddcf23066ff",
+      "branch": "lineage-24.0",
+      "source": "official-20261019-tokay-build-manifest"
+    },
+    {
+      "repo": "LineageOS/android_device_google_stallion-kernels",
+      "path": "device/google/stallion-kernels",
+      "revision": "46e78fa4efa7593d4edab0780907eeba1973427e",
+      "branch": "lineage-24.0",
+      "source": "Public lineage-24.0 ref resolved to immutable CP2A commit"
+    },
+    {
+      "repo": "LineageOS/android_device_google_stallion",
+      "path": "device/google/stallion",
+      "revision": "0792f39e2af9fb764575c097ccf5b90769d4f262",
+      "branch": "lineage-24.0",
+      "source": "Public lineage-24.0 ref resolved to immutable CP2A commit"
+    },
+    {
+      "repo": "TheMuppets/proprietary_vendor_google_stallion",
+      "path": "vendor/google/stallion",
+      "revision": "6a71f4202fd2b37716dc1894dce69bd439b0c53d",
+      "branch": "lineage-24.0",
+      "source": "Public lineage-24.0 ref resolved to immutable CP2A commit"
+    }
+  ],
+  "vendorBaseline": "CP2A.260805.005 / SPL 2026-08-05 as declared by pinned device tree",
+  "source": "public upstream Git; no organization credentials",
+  "physicalDeviceVerified": false,
+  "licenseBoundary": "proprietary vendor inputs are local build inputs; this lock does not grant redistribution rights",
+  "integration": "inherit vendor/taku/image/taku.mk from pinned stallion lineage_stallion product",
+  "androidVersion": 17,
+  "apiLevel": 37,
+  "aospTag": "android-17.0.0_r1",
+  "devicesManifestSha256": "9111df4099a358c57d6012a62a2d45046a07f85c1ca9fbf54f77f97c2db999d0",
+  "resolvedOn": "2026-12-01"
+}

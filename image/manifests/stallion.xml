@@ -1,0 +1,6 @@
+<manifest>
+  <project name="LineageOS/android_device_google_zumapro" path="device/google/zumapro" revision="68ba9dd7b620da033874eff4b660dddcf23066ff" upstream="refs/heads/lineage-24.0" dest-branch="refs/heads/lineage-24.0" remote="github" />
+  <project name="LineageOS/android_device_google_stallion-kernels" path="device/google/stallion-kernels" revision="46e78fa4efa7593d4edab0780907eeba1973427e" upstream="refs/heads/lineage-24.0" dest-branch="refs/heads/lineage-24.0" remote="github" />
+  <project name="LineageOS/android_device_google_stallion" path="device/google/stallion" revision="0792f39e2af9fb764575c097ccf5b90769d4f262" upstream="refs/heads/lineage-24.0" dest-branch="refs/heads/lineage-24.0" remote="github" />
+  <project name="TheMuppets/proprietary_vendor_google_stallion" path="vendor/google/stallion" revision="6a71f4202fd2b37716dc1894dce69bd439b0c53d" remote="github" upstream="refs/heads/lineage-24.0" />
+</manifest>

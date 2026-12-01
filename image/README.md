@@ -240,3 +240,35 @@ The publisher validates caiman metadata and the complete A/B partition
 set before packaging recovery images. GitHub caiman release tags carry
 the device name and use separate asset aliases. Existing automatic
 canary discovery continues to use the tokay feed.
+
+## Pixel 10a cold build
+
+Set `TAKU_BUILD_DEVICE=stallion` when using the image controller. It uses
+`out/pixel10a-android17`, container `taku-pixel10a-android17-build`, and
+writable volume `taku-pixel10a-lineage24-source`. The existing reference
+volumes are mounted read-only. The controller supports `start`, `status`,
+`logs`, and `export` for this cold-build path.
+
+The [stallion lock](source-lock-stallion.json) shares the pinned LineageOS 24.0
+platform and GS 6.1 kernel manifest (`build_stallion.sh`) with Pixel 9. Its own
+[device manifest](manifests/stallion.xml) selects the stallion device,
+stallion-kernels, and vendor trees aligned to the CP2A.260805.005 firmware
+baseline. Check proprietary vendor redistribution rights separately.
+
+After starting the cloud builder VM, run these commands in a shell on the
+builder with its existing Docker image, reference volumes, Node 22.18+, and
+access to pinned private runtime assets:
+
+```sh
+git clone --single-branch --branch feat/stallion-pixel10a-build \
+  https://github.com/Taku-OS/taku-os.git /mnt/taku-build/stallion-pixel10a-build
+cd /mnt/taku-build/stallion-pixel10a-build
+npm --prefix system/agent-app ci
+python3 scripts/prepare-image-assets.py
+python3 scripts/google-services.py fetch
+TAKU_BUILD_DEVICE=stallion python3 scripts/pixel9-image.py start
+TAKU_BUILD_DEVICE=stallion python3 scripts/pixel9-image.py status
+TAKU_BUILD_DEVICE=stallion python3 scripts/pixel9-image.py logs
+# After successful build and artifact verification:
+TAKU_BUILD_DEVICE=stallion python3 scripts/pixel9-image.py export
+```

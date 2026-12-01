@@ -46,11 +46,11 @@ EVERGREEN_FULL_FILENAME = "TakuOS-tokay-full.zip"
 EVERGREEN_RECOVERY_FILENAME = "TakuOS-tokay-recovery.zip"
 EVERGREEN_MANIFEST_FILENAME = "latest.json"
 DOWNLOAD_PATH_RE = re.compile(
-    r"^/os-update/v1/download/taku-os/android/(?P<device>tokay|caiman)/releases/"
+    r"^/os-update/v1/download/taku-os/android/(?P<device>tokay|caiman|stallion)/releases/"
     r"(?P<build>\d{14})-(?P<snap>[0-9a-f]{16})/(?P<manifest_sha>[0-9a-f]{64})/full\.zip$"
 )
 FULL_FILENAME_RE = re.compile(
-    r"^TakuOS-(?P<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-(?P<device>tokay|caiman)-(?P<build>\d{14})-full\.zip$"
+    r"^TakuOS-(?P<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-(?P<device>tokay|caiman|stallion)-(?P<build>\d{14})-full\.zip$"
 )
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -65,10 +65,14 @@ FULL_TOKAY_AB_PARTITIONS = frozenset(
     "product pvmfw system system_dlkm system_ext tzsw vbmeta vbmeta_system "
     "vbmeta_vendor vendor vendor_boot vendor_dlkm vendor_kernel_boot".split()
 )
-# Both caimito products share the platform partitions and the same firmware
+# These zumapro products share the platform partitions and the same firmware
 # partition names. The firmware bytes and device identities differ.
-MODELS = {"tokay": "Pixel 9", "caiman": "Pixel 9 Pro"}
-FULL_AB_PARTITIONS = {"tokay": FULL_TOKAY_AB_PARTITIONS, "caiman": FULL_TOKAY_AB_PARTITIONS}
+MODELS = {"tokay": "Pixel 9", "caiman": "Pixel 9 Pro", "stallion": "Pixel 10a"}
+FULL_AB_PARTITIONS = {
+    "tokay": FULL_TOKAY_AB_PARTITIONS,
+    "caiman": FULL_TOKAY_AB_PARTITIONS,
+    "stallion": FULL_TOKAY_AB_PARTITIONS,
+}
 EXPECTED_AB_PARTITIONS = FULL_TOKAY_AB_PARTITIONS
 RECOVERY_PARTITIONS = ("boot", "dtbo", "vendor_kernel_boot", "vendor_boot")
 
@@ -508,7 +512,7 @@ def render_release_notes(manifest: dict[str, object], tag: str, repo: str) -> st
     build = str(manifest["build"])
     device = str(manifest["device"])
     model = MODELS[device]
-    other_device = "caiman" if device == "tokay" else "tokay"
+    other_devices = ", ".join(f"{MODELS[d]} (`{d}`)" for d in MODELS if d != device)
     firmware = str(manifest["firmwareBaseline"])
     sec_patch = str(manifest["platformSecurityPatch"])
     full = manifest["fullOta"]
@@ -527,7 +531,7 @@ def render_release_notes(manifest: dict[str, object], tag: str, repo: str) -> st
     return f"""## TakuOS {version} · {model} (`{device}`) · Build `{build}`
 
 > **Device scope / 适用机型**: Google **{model} (`{device}`)** only · Android {manifest['androidRelease']} (SDK {manifest['androidSdk']}) · Security patch `{sec_patch}` · Stock firmware baseline `{firmware}` (`development-preview`).
-> Do **not** flash on {MODELS[other_device]} (`{other_device}`), Pixel 9 Pro XL (`komodo`), Pixel 9 Pro Fold (`comet`), other devices, or emulators.
+> Do **not** flash on {other_devices}, Pixel 9 Pro XL (`komodo`), Pixel 9 Pro Fold (`comet`), other devices, or emulators.
 
 ---
 

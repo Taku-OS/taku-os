@@ -969,8 +969,8 @@ def main():
     parser.add_argument('--minimum-runtime-versions',type=json.loads,help='Reviewed JSON version floors for explicit source repair only')
     parser.add_argument('--kernel-cache-dir',type=pathlib.Path,help='Opt-in persistent host kernel prebuilt cache for start')
     args=parser.parse_args()
-    if DEVICE == 'caiman' and args.action not in ('start', 'status', 'logs', 'export'):
-        parser.error('caiman supports cold builds and artifact export only')
+    if DEVICE != 'tokay' and args.action not in ('start', 'status', 'logs', 'export'):
+        parser.error(f'{DEVICE} supports cold builds and artifact export only')
     if args.kernel_cache_dir is not None and args.action!='start':
         parser.error('--kernel-cache-dir requires start')
     runtime=(args.runtime_handoff,args.runtime_manifest_sha256,args.runtime_packet,args.runtime_packet_sha256)

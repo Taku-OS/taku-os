@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import xml.etree.ElementTree as ET
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -66,6 +67,26 @@ class BuilderIsolation(unittest.TestCase):
         manifest = ROOT / 'image/manifests/caiman.xml'
         self.assertEqual(hashlib.sha256(manifest.read_bytes()).hexdigest(),
                          caiman.SOURCE_LOCK['devicesManifestSha256'])
+
+    def test_stallion_profile_has_its_own_writable_resources_and_pinned_manifest(self):
+        with mock.patch.dict(os.environ, {'TAKU_BUILD_DEVICE': 'caiman'}):
+            caiman = load_module('caiman_config_cmp', ROOT / 'scripts/image_build_config.py')
+        with mock.patch.dict(os.environ, {'TAKU_BUILD_DEVICE': 'stallion'}):
+            stallion = load_module('stallion_config', ROOT / 'scripts/image_build_config.py')
+        self.assertEqual(stallion.SOURCE_LOCK['target'], 'lineage_stallion')
+        self.assertNotIn(stallion.OUT, (config.OUT, caiman.OUT))
+        self.assertNotIn(stallion.NAME, (config.NAME, caiman.NAME))
+        self.assertNotIn(stallion.VOLUME, (config.VOLUME, caiman.VOLUME))
+        self.assertEqual(stallion.REFERENCE, config.REFERENCE)
+        self.assertEqual(stallion.SOURCE_LOCK['platformManifestSha256'], config.SOURCE_LOCK['platformManifestSha256'])
+        manifest = ROOT / 'image/manifests/stallion.xml'
+        self.assertEqual(hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                         stallion.SOURCE_LOCK['devicesManifestSha256'])
+        projects = {(node.attrib['name'], node.attrib['path'], node.attrib['revision'])
+                    for node in ET.parse(manifest).findall('project')}
+        locked = {(item['repo'], item['path'], item['revision'])
+                  for item in stallion.SOURCE_LOCK['repositories']}
+        self.assertEqual(projects, locked)
 
     def test_unknown_device_is_rejected(self):
         with mock.patch.dict(os.environ, {'TAKU_BUILD_DEVICE': 'komodo'}):

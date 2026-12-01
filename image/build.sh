@@ -20,16 +20,23 @@ fi
 device=$(python3 - <<'PYCODE'
 import json
 device = json.load(open('/results/run-input.json')).get('device', 'tokay')
-if device not in ('tokay', 'caiman'):
+if device not in ('tokay', 'caiman', 'stallion'):
     raise SystemExit('Unsupported image device')
 print(device)
 PYCODE
 )
-if [[ "$device" = caiman && $# -ne 0 ]]; then
-    echo 'caiman requires a cold build' >&2
+if [[ "$device" != tokay && $# -ne 0 ]]; then
+    echo "$device requires a cold build" >&2
     exit 2
 fi
 export TAKU_BUILD_PRODUCT="lineage_$device"
+if [[ "$device" = stallion ]]; then
+    export TAKU_KERNEL_TARGET="stallion"
+    product_mk="device/google/stallion/lineage_stallion.mk"
+else
+    export TAKU_KERNEL_TARGET="caimito"
+    product_mk="device/google/caimito/lineage_${device}.mk"
+fi
 product_dir="out/target/product/$device"
 cd /src
 exec 9>.taku-builder.lock
@@ -93,10 +100,10 @@ integrate_taku() {
     mkdir -p vendor/taku
     # Snapshots may predate cached Ninja outputs. Refresh changed inputs only.
     rsync -a --checksum --no-times --delete /taku/ vendor/taku/
-    python3 - "$TAKU_BUILD_PRODUCT" <<'PY'
+    python3 - "$product_mk" <<'PY'
 import sys
 from pathlib import Path
-p=Path('device/google/caimito') / (sys.argv[1] + '.mk')
+p=Path(sys.argv[1])
 line='$(call inherit-product, vendor/taku/image/taku.mk)'
 s=p.read_text()
 if line not in s:s+='\n# Taku development runtime integration\n'+line+'\n'
@@ -153,9 +160,9 @@ elif [[ "${1:-}" = "--resume" || "${1:-}" = "--verify-only" ]]; then
 else
 device_manifest=devices.xml
 source_lock=source-lock.json
-if [[ "$device" = caiman ]]; then
-    device_manifest=caiman.xml
-    source_lock=source-lock-caiman.json
+if [[ "$device" != tokay ]]; then
+    device_manifest="${device}.xml"
+    source_lock="source-lock-${device}.json"
 fi
 manifest_commit=$(python3 - "$source_lock" "$device_manifest" "$TAKU_BUILD_PRODUCT" <<'PY'
 import hashlib,json,pathlib,re,sys

@@ -9,7 +9,7 @@ try:
     run_input=json.loads(run_input_bytes)
 except (OSError,ValueError) as error:raise SystemExit('Missing or invalid build run-input.json: '+str(error))
 device=run_input.get('device','tokay')
-if device not in ('tokay','caiman'):
+if device not in ('tokay','caiman','stallion'):
     raise SystemExit('Unsupported image device')
 build_number=run_input.get('buildNumber')
 if isinstance(build_number,bool) or not isinstance(build_number,(str,int)) or not str(build_number).strip():

@@ -6,18 +6,22 @@ import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'image/build-config.json').read_text())
+SUPPORTED_DEVICES = ('tokay', 'caiman', 'stallion')
 DEVICE = os.environ.get('TAKU_BUILD_DEVICE', 'tokay')
-if DEVICE not in ('tokay', 'caiman'):
+if DEVICE not in SUPPORTED_DEVICES:
     raise ValueError('Unsupported image device: ' + DEVICE)
-SOURCE_LOCK_NAME = 'source-lock.json' if DEVICE == 'tokay' else 'source-lock-caiman.json'
+SOURCE_LOCK_NAME = 'source-lock.json' if DEVICE == 'tokay' else f'source-lock-{DEVICE}.json'
 SOURCE_LOCK = json.loads((ROOT / 'image' / SOURCE_LOCK_NAME).read_text())
 if SOURCE_LOCK['target'] != 'lineage_' + DEVICE:
     raise ValueError('Source lock target differs from requested device')
-if DEVICE == 'caiman':
+if DEVICE != 'tokay':
     profile = CONFIG['devices'][DEVICE]
     keys = {'outputDirectory', 'container', 'sourceVolume', 'statusReport'}
     if set(profile) != keys or any(profile[key] == CONFIG[key] for key in keys):
-        raise ValueError('caiman requires separate output and Docker resources')
+        raise ValueError(f'{DEVICE} requires separate output and Docker resources')
+    for other_device, other_profile in CONFIG['devices'].items():
+        if other_device != DEVICE and any(profile[key] == other_profile.get(key) for key in keys):
+            raise ValueError(f'{DEVICE} collides with {other_device} resources')
     CONFIG.update(profile)
 
 

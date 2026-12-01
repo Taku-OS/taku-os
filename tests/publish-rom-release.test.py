@@ -182,6 +182,40 @@ class PublishRomReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(MOD.ReleasePublishError, "Expected caiman pre-device"):
                 MOD.package_release(**args)
 
+    def test_stallion_release_uses_separate_tag_and_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ota_zip = base / "full.zip"
+            _, sha = _build_synthetic_full_ota(ota_zip, device="stallion")
+            url = ("https://worker.taku.ai/os-update/v1/download/taku-os/android/stallion/releases/"
+                   "20261118070714-22cb53203be9da8f/" + "a" * 64 + "/full.zip")
+            args = dict(full_url=url, full_bytes=ota_zip.stat().st_size, full_sha256=sha,
+                        version="1.4.0", output_dir=base / "out", repo="Taku-OS/taku-os",
+                        local_full_zip=ota_zip, include_full_ota=True)
+            release = MOD.package_release(**args)
+            self.assertEqual(release["tag"], "v1.4.0-stallion-20261118070714")
+            self.assertEqual(release["manifest"]["model"], "Pixel 10a")
+            self.assertEqual(release["manifestPath"].name, "stallion-20261118070714.json")
+            aliases = {path.name for path in MOD.stage_release_assets(release)}
+            self.assertIn("latest-stallion.json", aliases)
+            self.assertIn("TakuOS-stallion-full.zip", aliases)
+            notes = release["notesPath"].read_text()
+            self.assertIn("must be: stallion", notes)
+            self.assertIn("Do **not** flash on Pixel 9 (`tokay`)", notes)
+
+            releases = base / "releases"
+            releases.mkdir()
+            (releases / "latest.json").write_text("tokay pointer")
+            _, latest = MOD.write_repo_manifests(releases, release["manifest"])
+            self.assertEqual(latest.name, "latest-stallion.json")
+            self.assertEqual((releases / "latest.json").read_text(), "tokay pointer")
+
+            _, args["full_sha256"] = _build_synthetic_full_ota(ota_zip, device="tokay")
+            args["full_bytes"] = ota_zip.stat().st_size
+            args["include_full_ota"] = False
+            with self.assertRaisesRegex(MOD.ReleasePublishError, "Expected stallion pre-device"):
+                MOD.package_release(**args)
+
     def test_reconstructs_all_recovery_partitions_and_writes_deterministic_zip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

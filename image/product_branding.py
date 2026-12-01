@@ -72,7 +72,7 @@ def load(path=None):
 
 
 def build_identity(config, number, device="tokay"):
-    require(device in ("tokay", "caiman"), "Unsupported image device")
+    require(device in ("tokay", "caiman", "stallion"), "Unsupported image device")
     require(re.fullmatch(r"[0-9]{14}", number) is not None, "Expected the exact immutable build number")
     return {**config, "buildDisplayId": config["displayVersion"] + "-" + number,
             "fullOtaFileName": f"{config['productName']}-{config['productVersion']}-{device}-{number}-full.zip"}
@@ -218,7 +218,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage-full-ota", type=pathlib.Path)
     parser.add_argument("--build-number")
-    parser.add_argument("--device", choices=("tokay", "caiman"), default="tokay")
+    parser.add_argument("--device", choices=("tokay", "caiman", "stallion"), default="tokay")
     args = parser.parse_args()
     if args.stage_full_ota:
         print(stage_full_ota(args.stage_full_ota, args.build_number, args.device))

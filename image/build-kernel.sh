@@ -63,6 +63,11 @@ if [[ -n "${TAKU_KERNEL_CACHE_DIR:-}" ]]; then
         unset TAKU_KERNEL_CACHE_DIR
     fi
 fi
-python3 /taku/image/kernel_cache.py --product "${TAKU_BUILD_PRODUCT:-lineage_tokay}" --target caimito \
-    "$kernel_root/out/caimito/dist" /src/device/google/caimito-kernels/6.1 /results \
-    ./build_caimito.sh --jobs=4 --local_ram_resources=24576
+kernel_target="${TAKU_KERNEL_TARGET:-caimito}"
+case "$kernel_target" in
+    caimito|stallion) ;;
+    *) echo "Unsupported kernel target: $kernel_target" >&2; exit 2 ;;
+esac
+python3 /taku/image/kernel_cache.py --product "${TAKU_BUILD_PRODUCT:-lineage_tokay}" --target "$kernel_target" \
+    "$kernel_root/out/$kernel_target/dist" "/src/device/google/${kernel_target}-kernels/6.1" /results \
+    "./build_${kernel_target}.sh" --jobs=4 --local_ram_resources=24576
