@@ -68,6 +68,36 @@ public final class DiningBrokerTest {
                 new JSONArray().put(appTask(51, 1, 6, WHATSAPP).put("visible", false)), 6, 1));
     }
 
+    private static void directPollRequestsEitherAcquireOrKeepAnExactBinding() throws Exception {
+        JSONObject input = new JSONObject().put("op", "diningPollInput").put("action", "direct-send")
+                .put("intentId", INTENT).put("executionThreadId", THREAD);
+        DiningPollInput.DirectRequest fresh = DiningPollInput.directRequest(input);
+        check(fresh.binding() == null && THREAD.equals(fresh.thread()),
+                "fresh direct send requests a lease for its approved execution thread");
+        rejects("DINING_POLL_INPUT_INVALID",
+                () -> DiningPollInput.directRequest(new JSONObject(input.toString()).put("taskId", 51)));
+        rejects("DINING_POLL_TARGET_CHANGED",
+                () -> DiningPollInput.directRequest(new JSONObject(input.toString()).put("action", "direct-inspect")));
+
+        String screenKey = "task-" + "a".repeat(20);
+        JSONObject binding = new JSONObject().put("screenKey", screenKey)
+                .put("generation", INTENT).put("turnId", "original-turn")
+                .put("taskId", 51).put("displayId", 6).put("userId", 1);
+        input.put("binding", binding).put("action", "direct-inspect");
+        DiningPollInput.DirectRequest inspect = DiningPollInput.directRequest(input);
+        check("original-turn".equals(inspect.binding().turn()), "reconciliation uses the original turn proof");
+        PhoneExecutionScreens.Screen screen = new PhoneExecutionScreens.Screen(
+                screenKey, INTENT, 6, false, WHATSAPP, 1);
+        inspect.requireTarget(screen, 51);
+        rejects("DINING_POLL_TARGET_CHANGED", () -> inspect.requireTarget(screen, 52));
+        rejects("DINING_POLL_TARGET_CHANGED", () -> inspect.requireTarget(
+                new PhoneExecutionScreens.Screen(screenKey, THREAD, 6, false, WHATSAPP, 1), 51));
+        rejects("DINING_POLL_SCREEN_UNAVAILABLE", () -> inspect.requireTarget(
+                new PhoneExecutionScreens.Screen(screenKey, INTENT, 0, false, WHATSAPP, 1), 51));
+        rejects("DINING_POLL_OBSERVATION_INVALID",
+                () -> DiningPollInput.directRequest(input.put("binding", binding.put("displayId", 0))));
+    }
+
     private static void yelpUriEncodesExactUntrustedFields() throws Exception {
         JSONObject query = new JSONObject().put("query", "Tacos & noodles").put("location", "New York, NY");
         check(PhoneYelpSearchRoute.uri(query).equals(
@@ -121,6 +151,12 @@ public final class DiningBrokerTest {
         JSONObject result = DiningPollInput.nativeResult(envelope, argument, THREAD, false);
         check(result.optBoolean("sent") && Boolean.FALSE.equals(result.opt("cleanupConfirmed")),
                 "a durable sent outcome is distinguishable from its unconfirmed cleanup");
+        for (String direct : new String[] {"direct-send", "direct-inspect"}) {
+            JSONObject directResult = DiningPollInput.nativeResult(envelope, argument.put("action", direct),
+                    THREAD, false);
+            check(directResult.optBoolean("sent") && Boolean.FALSE.equals(directResult.opt("cleanupConfirmed")),
+                    "direct actions preserve the matching durable receipt");
+        }
         rejects("DINING_POLL_CLEANUP_UNVERIFIED",
                 () -> DiningPollInput.nativeResult(envelope, argument, INTENT, false));
         argument.put("intentId", THREAD);
@@ -210,6 +246,12 @@ public final class DiningBrokerTest {
                 "a late tool stays guarded if the locally active record was cleared before native completion");
         check(turns.scope(new JSONObject(call.toString()).put("turnId", "subsequent-turn"), null, "") == null,
                 "unrelated later turns do not inherit the booking guard");
+        check(turns.prepareProfile(new JSONObject(call.toString()).put("turnId", "subsequent-turn"),
+                        captured, null) == null,
+                "a later turn cannot invoke the previous booking's Profile check");
+        check(turns.prepareProfile(call, new DiningBookingInput.Request(THREAD, "1795450000002", key),
+                        null) == null,
+                "a different booking cannot borrow the active Profile check");
         active.remove("diningBookingKey");
         rejects("BOOKING_EXECUTION_CHANGED", () -> DiningBookingInput.requireBooking(captured, active, THREAD));
         for (String tool : new String[]{"tap", "touch", "swipe", "type_text"}) {
@@ -226,6 +268,24 @@ public final class DiningBrokerTest {
                 new JSONObject().put("x", 720).put("y", 12)));
         rejects("BOOKING_SAFE_INPUT_INVALID", () -> DiningBookingInput.safeInput("tap",
                 new JSONObject(tap.toString()).put("packageName", "com.opentable")));
+    }
+
+    private static void bookingProfileCheckRequiresTypedNativeEvidence() throws Exception {
+        rejects("BOOKING_UNSAFE_INPUT", () -> DiningBookingInput.safeInput("open_profile", new JSONObject()));
+        JSONArray tools = PhoneNativeTools.definitions().getJSONObject(0).getJSONArray("tools");
+        for (int i = 0; i < tools.length(); i++) {
+            check(!"open_profile".equals(tools.getJSONObject(i).getString("name")),
+                    "the model cannot select the internal Profile input");
+        }
+        for (String status : new String[]{"opened", "opening", "already_open", "preserved", "not_required"}) {
+            boolean applied = status.equals("opened") || status.equals("opening");
+            JSONObject reply = new JSONObject().put("bookingProfileCheck", status).put("inputApplied", applied);
+            check(status.equals(DiningBookingInput.verifiedProfileStatus(reply)), "valid guarded evidence: " + status);
+            rejects("BOOKING_SAFE_INPUT_UNVERIFIED", () -> DiningBookingInput.verifiedProfileStatus(
+                    new JSONObject(reply.toString()).put("inputApplied", !applied)));
+        }
+        rejects("BOOKING_SAFE_INPUT_UNVERIFIED", () -> DiningBookingInput.verifiedProfileStatus(
+                new JSONObject().put("inputApplied", true)));
     }
 
     private static void bookingRecoveryIsReadOnlyAndBoundToVisibleScope() throws Exception {
@@ -325,6 +385,7 @@ public final class DiningBrokerTest {
     public static void main(String[] args) throws Exception {
         pollRequestUsesConfirmedTaskOnly();
         acceptsOnlyExactVisibleWhatsAppTask();
+        directPollRequestsEitherAcquireOrKeepAnExactBinding();
         yelpUriEncodesExactUntrustedFields();
         cleanupEvidenceBelongsToTheCurrentOperation();
         operationFenceNeedsAReleasedLock();
@@ -332,6 +393,7 @@ public final class DiningBrokerTest {
         passiveObservationNeverAdoptsAnotherVisibleTaskForInput();
         bookingEvidenceRequiresTheMatchingConfirmedTask();
         bookingInputStaysScopedAfterDispatch();
+        bookingProfileCheckRequiresTypedNativeEvidence();
         bookingRecoveryIsReadOnlyAndBoundToVisibleScope();
         uberEvidenceRequiresNativeRideDispatch();
         rideCalendarObservationUsesBrokerForegroundScope();

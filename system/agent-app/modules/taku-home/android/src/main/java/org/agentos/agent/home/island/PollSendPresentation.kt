@@ -4,6 +4,9 @@ import org.agentos.agent.home.assistant.*
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal const val POLL_CONTINUE_ACTION = "poll_continue"
+internal const val POLL_CHECK_ACTION = "poll_check"
+
 /** Frozen identity of the source and execution, independent of any model-authored status text. */
 internal data class PollSendOwner(
   val generation: Long,
@@ -70,11 +73,17 @@ internal fun pollSendPresentation(state: AssistantState, observation: PollSendOb
   val owner = PollSendOwner.from(state) ?: return null
   // A new recording, capture or character invocation keeps its existing presentation owner.
   if (state.entry == EntryMode.Voice) return null
-  val receipt = observation?.takeIf { it.owner == owner }?.receipt
+  val observed = observation?.takeIf { it.owner == owner }?.receipt
+  val operation = state.pollOperationReceipt?.let { PollSendObservation.from(owner, it) }?.receipt
+  // A status read started before the action returned may still report the pre-click state.
+  val receipt = observed?.takeIf { it.sent } ?: operation?.takeIf { it.sent }
+    ?: observed?.takeIf { it.status == "unknown" } ?: operation ?: observed
   val waiting = state.needsUser
+  val checking = state.pollRetryOperation != null && receipt?.status == "unknown"
   val sending = state.working && !waiting && receipt?.sent != true && receipt?.status != "unknown"
   val headline = when {
     waiting -> "Sending to “${owner.source.target}” needs your confirmation."
+    checking -> "Checking delivery…"
     receipt?.sent == true || receipt?.status == "unknown" -> receipt.headline(owner.source.target)!!
     sending -> "Sending to “${owner.source.target}”…"
     receipt?.notSent == true -> "Poll not sent"
@@ -84,8 +93,8 @@ internal fun pollSendPresentation(state: AssistantState, observation: PollSendOb
   val reason = pollSendFailureReason(state, receipt).takeIf { !state.needsUser }
   val actions = buildList {
     if (waiting) return@buildList
-    if (pollSendActionAvailable(state, receipt, false)) add("pollContinue" to "Continue sending")
-    if (pollSendActionAvailable(state, receipt, true)) add("pollCheck" to "Check delivery")
+    if (pollSendActionAvailable(state, receipt, false)) add(POLL_CONTINUE_ACTION to "Retry sending")
+    if (pollSendActionAvailable(state, receipt, true)) add(POLL_CHECK_ACTION to "Check delivery")
   }
-  return PollSendPresentation(owner, listOfNotNull(headline, reason).joinToString("\n"), sending, actions)
+  return PollSendPresentation(owner, listOfNotNull(headline, reason).joinToString("\n"), sending || checking, actions)
 }

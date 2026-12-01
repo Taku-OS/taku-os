@@ -313,7 +313,52 @@ public final class DiningRidePolicyTest {
                 "A changed App on the same display cannot attest an Uber preview");
     }
 
+    private static void homePresentationPriority() throws Exception {
+        JSONObject idle =
+                new JSONObject()
+                        .put("entry", "none")
+                        .put("threadId", JSONObject.NULL)
+                        .put("options", JSONObject.NULL)
+                        .put("share", JSONObject.NULL);
+        check(
+                DiningBookingRidePolicy.allowsAutomaticOffer(idle),
+                "After a verified Calendar visit, idle Home does not require a current thread");
+        check(
+                DiningBookingRidePolicy.allowsAutomaticOffer(
+                        copy(idle)
+                                .put("options", new JSONObject().put("visible", false))
+                                .put("pollPreparation", "prepared")),
+                "A previous poll and hidden options do not monopolize Home");
+        check(
+                !DiningBookingRidePolicy.allowsAutomaticOffer(null)
+                        && !DiningBookingRidePolicy.allowsAutomaticOffer(new JSONObject()),
+                "An unavailable or unknown Home state cannot grant automatic presentation");
+        for (String active : new String[] {"working", "needsUser", "sending"}) {
+            check(
+                    !DiningBookingRidePolicy.allowsAutomaticOffer(copy(idle).put(active, true)),
+                    "An active Home task takes precedence: " + active);
+        }
+        check(
+                !DiningBookingRidePolicy.allowsAutomaticOffer(copy(idle).put("question", "input")),
+                "A pending Home question takes precedence");
+        for (String entry : new String[] {"voice", "text"}) {
+            check(
+                    !DiningBookingRidePolicy.allowsAutomaticOffer(copy(idle).put("entry", entry)),
+                    "A Home input surface takes precedence: " + entry);
+        }
+        JSONObject candidate = copy(idle).put("options", new JSONObject().put("visible", true));
+        check(
+                DiningBookingRidePolicy.homeIsIdle(candidate)
+                        && !DiningBookingRidePolicy.allowsAutomaticOffer(candidate),
+                "The candidate options take precedence even after generation finishes");
+        check(
+                !DiningBookingRidePolicy.allowsAutomaticOffer(
+                        copy(idle).put("share", new JSONObject())),
+                "The sharing form takes precedence even when Home is otherwise idle");
+    }
+
     public static void main(String[] args) throws Exception {
+        homePresentationPriority();
         long now = Instant.parse("2026-11-25T01:00:00Z").toEpochMilli();
         JSONObject receipt =
                 new JSONObject()
@@ -487,7 +532,19 @@ public final class DiningRidePolicyTest {
                         copy(entry).put("notBefore", now - 120_000),
                         now),
                 "An old Calendar launch cannot establish a fresh visit");
+        check(
+                !DiningBookingRidePolicy.hasUnannouncedVisit(entry, now)
+                        && !DiningBookingRidePolicy.hasUnannouncedVisit(
+                                copy(entry)
+                                        .put("calendarDispatchCursor", JSONObject.NULL)
+                                        .put("calendarOpenedAt", now),
+                                now),
+                "A saved ride needs a verified Calendar dispatch before it can auto-offer");
         entry.put("calendarDispatchCursor", click.getString("cursor")).put("calendarOpenedAt", now);
+        check(
+                DiningBookingRidePolicy.hasUnannouncedVisit(entry, now)
+                        && !DiningBookingRidePolicy.hasUnannouncedVisit(entry, now - 1),
+                "Only a current dispatch can arm a new ride offer");
         var details =
                 new DiningBookingRidePolicy.Observation(
                         DiningBookingRidePolicy.Screen.DETAILS,
@@ -537,13 +594,37 @@ public final class DiningRidePolicyTest {
         check(
                 !late.has("detailObservation"),
                 "The matching view must be observed shortly after Feed launch");
+        entry.put("autoOfferDispatchCursor", entry.getString("calendarDispatchCursor"));
+        check(
+                !DiningBookingRidePolicy.hasUnannouncedVisit(copy(entry), now + 4550),
+                "A restored offer does not auto-publish again for the same Calendar visit");
+        JSONObject revisit =
+                copy(click)
+                        .put("cursor", "11111111-1111-4111-8111-111111111111:8")
+                        .put("acceptedCursor", "11111111-1111-4111-8111-111111111111:7")
+                        .put("at", now + 4600);
+        check(
+                DiningBookingRidePolicy.click(revisit, entry, now + 4600),
+                "A new dispatch of the same exact event can rearm automatic presentation");
         JSONObject reopened =
                 copy(entry)
-                        .put("calendarDispatchCursor", "11111111-1111-4111-8111-111111111111:8")
-                        .put("calendarOpenedAt", now + 4600);
+                        .put("calendarDispatchCursor", revisit.getString("cursor"))
+                        .put("calendarOpenedAt", revisit.getLong("at"));
         check(
-                !DiningBookingRidePolicy.observeDetails(reopened, differentTask, now + 5500),
+                DiningBookingRidePolicy.hasUnannouncedVisit(reopened, now + 5500)
+                        && !DiningBookingRidePolicy.observeDetails(
+                                reopened, differentTask, now + 5500),
                 "A new visit never reuses the earlier detail proof");
+        check(
+                !DiningBookingRidePolicy.observeDetails(reopened, details, now + 5600)
+                        && !DiningBookingRidePolicy.observeDetails(
+                                reopened, differentTask, now + 5700)
+                        && DiningBookingRidePolicy.observeDetails(
+                                reopened, differentTask, now + 6600),
+                "A new ride offer requires its own detail observation and stable exit");
+        check(
+                !DiningBookingRidePolicy.hasUnannouncedVisit(reopened, now + 310_000),
+                "An expired unannounced visit cannot auto-publish");
 
         JSONObject detailMeal =
                 new JSONObject()
@@ -875,19 +956,32 @@ public final class DiningRidePolicyTest {
                         && prompt.contains("这是用户提交原生表单后的同一次仅准备任务")
                         && prompt.contains("不证明从未下单"),
                 "New preparation checks actual prior orders and never replays old requests");
-        check(
-                DiningBookingRidePolicy.needsPolling(
-                                new JSONObject().put("phase", "waiting_details"))
-                        && DiningBookingRidePolicy.needsPolling(
-                                new JSONObject().put("phase", "awaiting_review"))
-                        && DiningBookingRidePolicy.needsPolling(
-                                new JSONObject().put("phase", "queued"))
-                        && !DiningBookingRidePolicy.needsPolling(
-                                new JSONObject().put("phase", "dismissed"))
-                        && !DiningBookingRidePolicy.needsPolling(
-                                new JSONObject().put("phase", "input_cancelled"))
-                        && !DiningBookingRidePolicy.needsPolling(null),
-                "Ride background polling stops for dismissed or cancelled entries");
+        for (String phase : new String[] {"waiting_details", "offered", "failed"}) {
+            JSONObject eligible = copy(reopened).put("phase", phase);
+            check(
+                    DiningBookingRidePolicy.needsPolling(eligible)
+                            && DiningBookingRidePolicy.hasUnannouncedVisit(eligible, now + 6700),
+                    "Automatic Calendar visit observation remains eligible: " + phase);
+        }
+        for (String phase : new String[] {
+            "submitting", "queued", "running", "unknown", "awaiting_review"
+        }) {
+            JSONObject pending = copy(reopened).put("phase", phase);
+            check(
+                    DiningBookingRidePolicy.needsPolling(pending)
+                            && !DiningBookingRidePolicy.observesCalendarVisit(pending),
+                    "In-flight preparation reconciles without a new Calendar offer: " + phase);
+        }
+        for (String phase : new String[] {
+            "input_required", "collecting_input", "input_ready", "ended", "dismissed", "input_cancelled"
+        }) {
+            JSONObject prior = copy(reopened).put("phase", phase);
+            check(
+                    !DiningBookingRidePolicy.needsPolling(prior)
+                            && !DiningBookingRidePolicy.hasUnannouncedVisit(prior, now + 6700),
+                    "Prior ride drafts and terminal entries stay out of automatic offers: " + phase);
+        }
+        check(!DiningBookingRidePolicy.needsPolling(null), "A missing ride cannot be polled");
         System.out.println("DiningRidePolicyTest: " + checks + " checks passed");
     }
 }

@@ -27,7 +27,10 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.agentos.agent.home.ScreenState
+import org.agentos.agent.home.island.PollSendObservation
+import org.agentos.agent.home.island.PollSendOwner
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
@@ -84,6 +87,7 @@ data class AssistantState(
   val pollPreparation: Boolean = false,
   val pollSource: PollPreparationSource? = null,
   internal val pollRetryOperation: String? = null,
+  internal val pollOperationReceipt: JSONObject? = null,
   /** A turn the full chat left running; its result opens the card once (BUG-0027). */
   val handoff: Handoff? = null,
   /** A handed-off result is waiting for SystemUI to draw its card (locked, shade, landscape). */
@@ -91,7 +95,8 @@ data class AssistantState(
   /** The voice surface is following a submitted request and no longer owns a recording. */
   internal val voiceEntrySubmitted: Boolean = false,
 ) {
-  val working: Boolean get() = !abandoned && (sending || pending != null || turn?.active == true || task == "queued" || task == "running")
+  val working: Boolean get() = !abandoned && (sending || pollRetryOperation != null || pending != null ||
+    turn?.active == true || task == "queued" || task == "running")
   val buildingApp: Boolean get() = appBuildTurnId != null && turn?.turnId == appBuildTurnId &&
     turn.active && !turn.failed && !abandoned && error == null && !needsUser &&
     task !in setOf("completed", "failed", "cancelled")
@@ -207,6 +212,10 @@ class AssistantSession private constructor(private val context: Context, private
   }
   private var editor = Editor("")
   private var openingConversation = false
+  private var stagedBottomInvocation: String? = null
+  private var bottomInvocationGeneration: Long? = null
+  private var candidateChatReturn: CandidateChatReturn? = null
+  private var candidateReturnJob: Job? = null
 
   private val gesturePrefs = context.getSharedPreferences("voice-gesture", 0)
   private val boot = android.provider.Settings.Global.getInt(context.contentResolver, "boot_count", -1)
@@ -311,8 +320,11 @@ class AssistantSession private constructor(private val context: Context, private
           IslandHandoff.Outcome.DROP -> flow.update { if (it.handoff == handoff) it.copy(handoff = null) else it }
           IslandHandoff.Outcome.REVEAL -> flow.update { current ->
             if (current.handoff != handoff) current
-            else current.copy(handoff = null, revealPending = true, island = IslandMode.Expanded,
-              expansionRequest = ++expansionSequence)
+            else {
+              if (candidateChatReturn?.threadId == handoff.threadId) candidateChatReturn = null
+              current.copy(handoff = null, revealPending = true, island = IslandMode.Expanded,
+                expansionRequest = ++expansionSequence)
+            }
           }
         }
       }
@@ -351,9 +363,101 @@ class AssistantSession private constructor(private val context: Context, private
   fun reclaim(threadId: String): Boolean {
     if (!IslandHandoff.validThread(threadId)) throw AssistantException("INVALID_ARGUMENT", "threadId must be a conversation id")
     val s = flow.value
+    if (candidateChatReturn?.threadId == threadId) candidateReturnJob?.cancel()
     if (s.threadId != threadId || (s.handoff == null && !s.revealPending && s.island == IslandMode.Hidden)) return false
     flow.update { it.copy(handoff = null, revealPending = false, island = IslandMode.Hidden) }
     return true
+  }
+
+  /** The exported overlay can consume only a fresh token issued by the system assistant. */
+  internal fun stageBottomInvocation(): String = UUID.randomUUID().toString().also { stagedBottomInvocation = it }
+
+  internal fun acceptBottomInvocation(token: String?) {
+    bottomInvocationGeneration = if (token != null && token == stagedBottomInvocation) flow.value.requestGeneration else null
+    stagedBottomInvocation = null
+  }
+
+  private suspend fun prepareCandidateReturn(threadId: String) {
+    val generation = bottomInvocationGeneration ?: return
+    bottomInvocationGeneration = null
+    val before = flow.value
+    val status = try {
+      withContext(worker) { gateway.call("readSession", JSONObject().put("threadId", threadId).put("statusOnly", true)) }
+    } catch (_: GatewayException) {
+      return
+    }
+    val current = flow.value
+    if (!current.ownsRequest(before.requestGeneration, before.threadId)) return
+    if (status.optJSONObject("thread")?.optString("id") != threadId) return
+    val previousTask = status.optJSONObject("task")?.optString("id")?.ifBlank { null }
+    val sentFromBottom = current.requestGeneration != generation && current.working && !current.sending &&
+      current.threadId == threadId && previousTask != null && previousTask == current.taskId
+    candidateChatReturn = CandidateChatReturn(threadId, before.requestGeneration, previousTask, sentFromBottom)
+  }
+
+  /** Full chat has stopped with no running handoff: recover only this bottom invocation's card. */
+  internal fun returnCandidates(threadId: String): JSONObject {
+    if (!IslandHandoff.validThread(threadId)) throw AssistantException("INVALID_ARGUMENT", "threadId must be a conversation id")
+    val owner = candidateChatReturn?.takeIf {
+      it.threadId == threadId && it.requestGeneration == flow.value.requestGeneration
+    } ?: return JSONObject().put("armed", false).put("reason", "NO_MATCHING_INVOCATION")
+    if (startedChats.isNotEmpty()) return JSONObject().put("armed", false).put("reason", "CHAT_VISIBLE")
+    if (candidateReturnJob?.isActive != true) candidateReturnJob = scope.launch { recoverReturnedCandidates(owner) }
+    return JSONObject().put("armed", true).put("reason", "FOLLOWING_RESULT")
+  }
+
+  private suspend fun recoverReturnedCandidates(owner: CandidateChatReturn) {
+    val params = JSONObject().put("threadId", owner.threadId)
+    val statusOnly = JSONObject(params.toString()).put("statusOnly", true)
+    val result = withTimeoutOrNull(CANDIDATE_RETURN_TIMEOUT_MS) {
+      var taskId: String? = null
+      var misses = 0
+      while (candidateChatReturn === owner && startedChats.isEmpty() && flow.value.handoff == null) {
+        // Allow the send receipt to become visible on a quick leave, then pin exactly that task.
+        val status = readCandidateSession(statusOnly)
+        val task = status?.let(owner::returnedTask)
+        if (task != null) {
+          val id = task.getString("id")
+          if (taskId != null && taskId != id) break
+          taskId = id
+          if (task.optString("state") in setOf("failed", "cancelled")) break
+          val turnId = status?.let(owner::returnedTurn)
+          if (turnId != null) {
+            val snapshot = readCandidateSession(params)
+            if (snapshot != null && owner.returnedTask(snapshot)?.optString("id") != id) break
+            if (snapshot != null && owner.returnedTurn(snapshot) == turnId) {
+              ThreadProjection.completedResult(snapshot, owner.threadId, turnId)?.let {
+                return@withTimeoutOrNull id to it
+              }
+            }
+            // The status update and durable canonical reply can become readable separately.
+            if (++misses >= CANDIDATE_RETURN_ATTEMPTS) break
+          }
+        } else if (taskId == null && ++misses >= CANDIDATE_RETURN_ATTEMPTS) break
+        delay(if (taskId == null) 350 else POLL_MS)
+      }
+      null
+    }
+    if (candidateChatReturn !== owner || startedChats.isNotEmpty() || flow.value.handoff != null) return
+    candidateChatReturn = null
+    val (taskId, completed) = result ?: return
+    val turnId = completed.turnId
+    val current = flow.value
+    if (current.requestGeneration != owner.requestGeneration || current.handoff != null || current.entry != EntryMode.None ||
+      current.voiceContinuous || current.share != null || current.abandoned ||
+      current.threadId != owner.threadId && (current.working || current.needsUser || current.optionsVisible) ||
+      current.turn?.turnId == turnId && (current.optionsDismissed || current.optionsVisible)) return
+    follow(owner.threadId)
+    flow.update { it.copy(turn = completed, task = "completed", taskId = taskId,
+      pending = null, error = null, activityId = it.activityId ?: UUID.randomUUID().toString(),
+      optionsItemId = completed.options?.items?.firstOrNull()?.id, optionsDismissed = false,
+      island = IslandMode.Expanded, revealPending = true, expansionRequest = ++expansionSequence) }
+  }
+
+  private suspend fun readCandidateSession(params: JSONObject): JSONObject? = try {
+    withContext(worker) { gateway.call("readSession", params) }
+  } catch (_: GatewayException) {
+    null
   }
 
   /** SystemUI drew the expanded card: a pending reveal is delivered. */
@@ -401,7 +505,11 @@ class AssistantSession private constructor(private val context: Context, private
     if (live.snapshot?.open == true) throw AssistantException("VOICE_BUSY", "Live Talk is already active")
     if (voice.state.value.listening) throw AssistantException("VOICE_BUSY", "voice is already active")
     val changed = gesture.prepare(id, source, startedAt, android.os.SystemClock.uptimeMillis())
-    if (changed) flow.update { it.copy(holdZone = gesture.zone, voiceEntrySubmitted = false) }
+    if (changed) {
+      candidateChatReturn = null
+      bottomInvocationGeneration = null
+      flow.update { it.copy(holdZone = gesture.zone, voiceEntrySubmitted = false) }
+    }
     return changed
   }
 
@@ -470,6 +578,8 @@ class AssistantSession private constructor(private val context: Context, private
         val started = android.os.SystemClock.uptimeMillis()
         val id = flow.value.threadId ?: liveDelivery.createThread()
         delay((820 - (android.os.SystemClock.uptimeMillis() - started)).coerceAtLeast(0))
+        if (live.snapshot?.open != true || gesture.id != gestureId) return@launch
+        prepareCandidateReturn(id)
         if (live.snapshot?.open != true || gesture.id != gestureId) return@launch
         live.bindHandoff(id)
         flow.update { it.copy(entry = EntryMode.None, island = IslandMode.Hidden) }
@@ -625,6 +735,8 @@ class AssistantSession private constructor(private val context: Context, private
     if (mode == EntryMode.None) return closeEntry()
     if (mode == EntryMode.Voice) { beginDesktopHold(); return }
     if (mode == EntryMode.Text && !canOpenText) return
+    candidateChatReturn = null
+    bottomInvocationGeneration = null
     if (mode == EntryMode.Text && flow.value.entry != EntryMode.Text) revokeVoice()
     flow.update { it.copy(entry = mode, activityId = it.activityId ?: UUID.randomUUID().toString(), hintExpanded = false, voiceFailure = null, island = if (it.island == IslandMode.Hidden || it.island == IslandMode.Collapsed) IslandMode.Expanded else it.island, error = null) }
     refreshDraft()
@@ -638,6 +750,7 @@ class AssistantSession private constructor(private val context: Context, private
     endLiveTalk()
     revokeVoice()
     flow.update { s ->
+      if (!s.working) bottomInvocationGeneration = null
       val keep = s.working || s.turn != null || s.error != null || s.revealPending
       s.copy(entry = EntryMode.None, voiceEntrySubmitted = false, island = if (keep) s.island else IslandMode.Hidden)
     }
@@ -817,6 +930,9 @@ class AssistantSession private constructor(private val context: Context, private
     endLiveTalk()
     threadCreation.invalidate()
     editor = Editor("")
+    candidateChatReturn = null
+    bottomInvocationGeneration = null
+    stagedBottomInvocation = null
     openingConversation = false
     liveLaunchJob?.cancel(); liveLaunchJob = null
     revokeVoice()
@@ -1026,6 +1142,7 @@ class AssistantSession private constructor(private val context: Context, private
   fun dismissOptions(replyId: String) {
     if (flow.value.share?.busy == true) throw AssistantException("BUSY", "The poll action is in progress.")
     val options = flow.value.optionsFor(replyId)
+    candidateChatReturn = null
     flow.update { if (it.options?.sourceIdentity != options.sourceIdentity) it else it.copy(optionsDismissed = true, optionShare = null, island = IslandMode.Collapsed, entry = EntryMode.None) }
   }
 
@@ -1109,7 +1226,6 @@ class AssistantSession private constructor(private val context: Context, private
       flow.update { it.failCandidateShare(share.id, e.message ?: "The poll could not be prepared.") }
       throw e
     }
-    val request = pollSendRequest(source, false)
     flow.update { it.copy(optionShare = share.copy(busy = true, error = null)) }
     scope.launch(worker) {
       try {
@@ -1118,14 +1234,16 @@ class AssistantSession private constructor(private val context: Context, private
           registered.opt("sent") != false || registered.optString("wireQuestion") != share.wireQuestion ||
           !PollSendRestoration.matches(source, registered))
           throw AssistantException("POLL_SEND_UNVERIFIED", "The request could not be verified. Sending has not started.")
+        val thread = HomeComposer.createThread(gateway)
+        PollSendResumeStore.save(context, thread, source)
         withContext(Dispatchers.Main.immediate) {
           val latest = flow.value
           if (latest.share?.id != share.id) return@withContext
           latest.pollPreparationSource(share)
-          // A separate execution conversation cannot steer or rewrite the source reply.
-          reset()
-          flow.update { it.copy(pollPreparation = true, pollSource = source, island = IslandMode.Expanded) }
-          sendRequest(request, pollSendIntentId = source.sendIntentId)
+          follow(thread)
+          flow.update { it.copy(pollPreparation = true, pollSource = source, island = IslandMode.Expanded,
+            activityId = UUID.randomUUID().toString(), expansionRequest = ++expansionSequence) }
+          retryPollSend(inspectOnly = false)
         }
       } catch (failure: Exception) {
         if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -1150,36 +1268,48 @@ class AssistantSession private constructor(private val context: Context, private
     flow.update {
       if (it.pollSendContinuation() != owner)
         throw AssistantException("POLL_REQUEST_EXPIRED", "This poll no longer belongs to the current request.")
-      it.copy(sending = true, pollRetryOperation = operation, error = null)
+      it.copy(sending = true, pollRetryOperation = operation, pollOperationReceipt = null, error = null, abandoned = false)
     }
     scope.launch {
-      var submitting = false
+      var receipt: JSONObject? = null
+      var error: String? = null
       try {
-        val request = withContext(worker) {
+        withContext(worker) {
           val journal = gateway.call("diningPoll", JSONObject().put("action", "status").put("args", JSONObject().put("intentId", owner.intentId)))
-          val envelope = JSONObject().put("ok", true).put("result", journal)
           val execution = gateway.call("readSession", JSONObject().put("threadId", owner.executionThreadId).put("statusOnly", true))
-          owner.request(envelope, execution, inspectOnly)
+          owner.validate(journal, execution, inspectOnly)
+          PollSendResumeStore.save(context, owner.executionThreadId, owner.source)
         }
-        val current = flow.value
-        if (current.pollRetryOperation != operation || !owner.owns(current)) return@launch
-        flow.update { it.finishPollRetry(operation) }
-        submitting = true
-        sendRequest(request, pollSendIntentId = owner.intentId)
+        receipt = withContext(Dispatchers.IO) {
+          val current = flow.value
+          if (current.pollRetryOperation != operation || !owner.owns(current)) return@withContext null
+          if (current.hasUnrelatedPollDraft())
+            throw AssistantException("DRAFT_PRESENT", "Handle the unsent text in the composer first.")
+          val pollOwner = PollSendOwner.from(current) ?: return@withContext null
+          val action = if (inspectOnly) "direct-inspect" else "direct-send"
+          val args = JSONObject().put("intentId", owner.intentId).put("executionThreadId", owner.executionThreadId)
+          val result = gateway.call("diningPoll", JSONObject().put("action", action).put("args", args))
+          result.takeIf { PollSendObservation.from(pollOwner, it) != null }
+            ?: throw AssistantException("POLL_STATUS_UNAVAILABLE", "Poll status is unavailable. Try again shortly.")
+        }
       } catch (failure: Exception) {
         if (failure is kotlinx.coroutines.CancellationException) throw failure
-        flow.update {
-          if (!owner.owns(it) || (!submitting && it.pollRetryOperation != operation)) it
-          else it.copy(error = (failure as? AssistantException)?.code ?: "POLL_STATUS_UNAVAILABLE")
-        }
+        error = (failure as? AssistantException)?.code ?: (failure as? GatewayException)?.code ?: "POLL_STATUS_UNAVAILABLE"
       } finally {
-        flow.update { it.finishPollRetry(operation) }
+        flow.update { state ->
+          val settled = state.finishPollRetry(operation)
+          if (settled === state || !owner.owns(state)) settled
+          else settled.copy(pollOperationReceipt = receipt, error = error)
+        }
       }
     }
   }
 
   internal fun acknowledgeCandidateOverlay(owner: Any, identity: String) {
-    if (flow.value.candidatePresentationIdentity == identity) candidateOverlay.value = CandidateOverlay(owner, identity)
+    if (flow.value.candidatePresentationIdentity == identity) {
+      candidateOverlay.value = CandidateOverlay(owner, identity)
+      revealShown()
+    }
   }
 
   internal fun releaseCandidateOverlay(owner: Any, identity: String) {
@@ -1202,17 +1332,14 @@ class AssistantSession private constructor(private val context: Context, private
   /** Sends the current shared draft or hands off a new text request. */
   fun send(text: String, keepVoiceEntry: Boolean = false) = sendRequest(text, keepVoiceEntry)
 
-  private fun sendRequest(text: String, keepVoiceEntry: Boolean = false, pollSendIntentId: String? = null) {
+  private fun sendRequest(text: String, keepVoiceEntry: Boolean = false) {
     val message = text.trim()
     if (text.length > MAX_TEXT || (message.isEmpty() && flow.value.draftAttachmentNames.isEmpty()))
       throw AssistantException("INVALID_TEXT", "Enter a message or select an attachment")
     val now = flow.value
-    if (now.sending) throw AssistantException("BUSY", "a message is already being sent")
+    if (now.sending || now.pollRetryOperation != null) throw AssistantException("BUSY", "a message is already being sent")
     if (openingConversation) throw AssistantException("BUSY", "the conversation is opening")
     val current = editor
-    val poll = now.pollSource?.takeIf { it.sendIntentId == pollSendIntentId }
-    if (pollSendIntentId != null && (poll == null || now.working || now.needsUser || now.hasUnrelatedPollDraft()))
-      throw AssistantException("POLL_REQUEST_EXPIRED", "The poll request can no longer be submitted.")
     val waiting = composer.savedRequest(current.threadId) ?: current.saved?.pending
     if (waiting != null) return checkDelivery(current, waiting)
     val edit = current.edit?.takeIf { it.text == text }
@@ -1220,7 +1347,7 @@ class AssistantSession private constructor(private val context: Context, private
     // Never steer into a turn the home already gave up on (it may still read active until the interrupt lands).
     val steerTurn = now.turn?.takeIf { it.active && !now.abandoned }?.turnId
     flow.update { it.copy(requestGeneration = it.requestGeneration + 1, optionsDismissed = false, optionShare = null,
-      pollPreparation = pollSendIntentId != null, pollSource = it.pollSource.takeIf { pollSendIntentId != null },
+      pollPreparation = false, pollSource = null, pollOperationReceipt = null,
       voiceEntrySubmitted = keepVoiceEntry && it.entry == EntryMode.Voice,
       expansionRequest = if (keepVoiceEntry || it.voiceContinuous) it.expansionRequest else ++expansionSequence, sending = true, pending = message, error = null, failedText = null, abandoned = false, entry = if (it.entry == EntryMode.Voice && !keepVoiceEntry) EntryMode.None else it.entry,
       // The visible voice card keeps its notification identity through capture → reply.
@@ -1232,32 +1359,21 @@ class AssistantSession private constructor(private val context: Context, private
         composerLock.withLock {
           if (editor !== current || flow.value.abandoned) return@withLock
           val id = ensureComposerThread(generation, current)
-          // Freeze the source/execution reference durably before any poll submission.
-          if (poll != null) {
-            withContext(worker) { PollSendResumeStore.save(context, id, poll) }
-            if (editor !== current || flow.value.abandoned) return@withLock
-          }
-          var saved = if (poll != null) composer.read(id).also { acceptDraft(current, it) }
-            else current.saved ?: composer.read(id).also { acceptDraft(current, it) }
+          var saved = current.saved ?: composer.read(id).also { acceptDraft(current, it) }
           val previous = pendingRequest(saved)
           if (previous != null) {
             flow.update { it.copy(pending = null) }
             reconcile(current, previous)
             return@withLock
           }
-          if (poll != null) {
-            if (current.edit != null || saved.attachments.isNotEmpty() || !isPollDraft(saved.text, poll))
-              throw AssistantException("DRAFT_PRESENT", "The conversation has another unsent draft.")
-            if (saved.text != text) saved = composer.write(saved, text).also { acceptDraft(current, it) }
-          } else if (edit != null) saved = writeDraft(current, edit)
+          if (edit != null) saved = writeDraft(current, edit)
           else if (saved.text != text) {
             saved = composer.handoff(id, UUID.randomUUID().toString(), text)
             current.edit?.baseText = saved.text
             acceptDraft(current, saved)
           }
           if (editor !== current || flow.value.abandoned) return@withLock
-          val request = HomeComposer.Request.new(saved, steerTurn,
-            pollSendIntentId = pollSendIntentId, invocationId = SystemInvocation.forSubmit)
+          val request = HomeComposer.Request.new(saved, steerTurn, invocationId = SystemInvocation.forSubmit)
           composer.remember(request)
           if (editor !== current || flow.value.abandoned) {
             composer.forget(request)
@@ -1272,25 +1388,24 @@ class AssistantSession private constructor(private val context: Context, private
               composer.forget(request)
               throw failure
             }
-            reconcile(current, request, allowPollSubmit = poll != null)
+            reconcile(current, request)
             return@withLock
           }
           if (receipt.terminal) finishDelivery(current, request, receipt)
-          else reconcile(current, request, allowPollSubmit = poll != null)
+          else reconcile(current, request)
         }
       } catch (failure: Exception) {
         if (failure is kotlinx.coroutines.CancellationException) throw failure
         Log.w(TAG, "composer submission failed: ${composerError(failure)}")
         val code = (failure as? AssistantException)?.code ?: composerError(failure)
-        deliveryError(current, code, message.takeIf { poll == null })
+        deliveryError(current, code, message)
       }
     }
   }
 
-  private suspend fun reconcile(current: Editor, request: HomeComposer.Request, allowPollSubmit: Boolean = false) {
+  private suspend fun reconcile(current: Editor, request: HomeComposer.Request) {
     var receipt = composer.receipt(request)
-    if (receipt.state == "missing" && request.pollSendIntentId != null &&
-      (!allowPollSubmit || flow.value.abandoned || flow.value.pollSource?.sendIntentId != request.pollSendIntentId)) {
+    if (receipt.state == "missing" && request.pollSendIntentId != null) {
       composer.forget(request)
       deliveryError(current, "POLL_REQUEST_EXPIRED", null)
       return
@@ -1437,6 +1552,8 @@ class AssistantSession private constructor(private val context: Context, private
   fun stop() = requestStop(flow.value, reportErrors = true)
 
   private fun requestStop(s: AssistantState, reportErrors: Boolean) {
+    if (s.pollRetryOperation != null)
+      throw AssistantException("POLL_SEND_IN_PROGRESS", "Wait for WhatsApp to finish checking delivery.")
     val threadId = s.threadId ?: throw AssistantException("NOT_WORKING", "Taku is not working on anything")
     val turnId = s.turn?.takeIf { it.active }?.turnId
     val taskId = s.taskId
@@ -1474,7 +1591,7 @@ class AssistantSession private constructor(private val context: Context, private
       })
     }.onFailure { Log.w(TAG, "network callback unavailable", it) }
     scope.launch {
-      flow.map { !it.online && it.working }.distinctUntilChanged().collectLatest { stalled ->
+      flow.map { !it.online && it.working && it.pollRetryOperation == null }.distinctUntilChanged().collectLatest { stalled ->
         if (stalled) { delay(OFFLINE_GRACE_MS); giveUpOffline() }
       }
     }
@@ -1482,7 +1599,7 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun giveUpOffline() {
     val s = flow.value
-    if (s.online || !s.working) return
+    if (s.online || !s.working || s.pollRetryOperation != null) return
     Log.w(TAG, "offline for ${OFFLINE_GRACE_MS / 1000}s while working; stopping and restoring the request")
     runCatching { requestStop(s, reportErrors = false) } // nothing started yet is fine: the receipt path cancels it
     flow.update { it.copy(sending = false, pollRetryOperation = null, pending = null, abandoned = true) }
@@ -1505,9 +1622,11 @@ class AssistantSession private constructor(private val context: Context, private
           val id = ensureComposerThread(generation, current)
           while (current.edit != null && editor === current) current.edit?.let { writeDraft(current, it) }
           if (editor !== current) return@withLock
-          context.startActivity(Intent().setClassName(context.packageName, "org.agentos.agent.MainActivity")
-            .putExtra("threadId", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+          prepareCandidateReturn(id)
+          if (editor !== current) return@withLock
           flow.update { it.copy(island = IslandMode.Hidden, entry = EntryMode.None, voicePaused = false, handoff = null, revealPending = false) }
+          context.startActivity(Intent().setClassName(context.packageName, CHAT_ACTIVITY)
+            .putExtra("threadId", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         }
       } catch (failure: Exception) {
         if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -1530,6 +1649,9 @@ class AssistantSession private constructor(private val context: Context, private
     val id = threadId.trim()
     liveLaunchJob?.cancel(); liveLaunchJob = null
     revokeVoice()
+    // For this entry route, the same onStop path as Back/Home verifies the task before
+    // presenting. An idle snapshot can otherwise expose yesterday's card during collapse.
+    if (candidateChatReturn?.threadId == id && startedChats.isNotEmpty()) return
     if (id.isEmpty()) {
       reset()
       flow.update { it.copy(island = IslandMode.Expanded, expansionRequest = ++expansionSequence) }
@@ -1540,18 +1662,23 @@ class AssistantSession private constructor(private val context: Context, private
     flow.update { it.copy(island = IslandMode.Expanded, entry = EntryMode.None, error = null, handoff = null, revealPending = false,
       voicePaused = false, expansionRequest = ++expansionSequence,
       activityId = it.activityId ?: UUID.randomUUID().toString()) }
-    ensureStream(id)
-    ensurePolling(id)
-    refreshDraft()
-    restorePollPreparation(id)
+    val current = editor
+    scope.launch {
+      // Recover the saved poll before the old task can be projected as a failed text message.
+      restorePollPreparation(id)
+      if (editor !== current) return@launch
+      ensureStream(id)
+      ensurePolling(id)
+      refreshDraft()
+    }
   }
 
-  private fun restorePollPreparation(threadId: String) {
+  private suspend fun restorePollPreparation(threadId: String) {
     val before = flow.value
     if (before.pollPreparation || before.threadId != threadId) return
-    scope.launch(worker) {
-      val record = PollSendResumeStore.read(context, threadId) ?: return@launch
-      val restored = try {
+    val restored = withContext(worker) {
+      val record = PollSendResumeStore.read(context, threadId) ?: return@withContext null
+      try {
         val intent = gateway.call("diningPoll", JSONObject().put("action", "status")
           .put("args", JSONObject().put("intentId", record.getString("intentId"))))
         val canonicalReply = gateway.call("mainReply", PollSendRestoration.replyQuery(record).put("action", "read"))
@@ -1561,12 +1688,12 @@ class AssistantSession private constructor(private val context: Context, private
         throw cancelled
       } catch (failure: Exception) {
         Log.w(TAG, "Poll preparation could not be verified: ${failure.javaClass.simpleName}")
-        return@launch
+        null
       }
-      flow.update { current ->
-        if (!PollSendRestoration.owns(before, current, restored.second)) current
-        else current.copy(pollPreparation = true, pollSource = restored.first)
-      }
+    } ?: return
+    flow.update { current ->
+      if (!PollSendRestoration.owns(before, current, restored.second)) current
+      else current.copy(pollPreparation = true, pollSource = restored.first)
     }
   }
 
@@ -1653,8 +1780,9 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun publish(turn: TurnView?) {
     val before = flow.value
-    flow.update { it.withPublishedTurn(turn) }
-    if (turn?.failed == true && before.error != "TURN_FAILED" && !before.abandoned && !before.sending)
+    val showingOriginChat = startedChats.isNotEmpty() && candidateChatReturn?.threadId == before.threadId
+    flow.update { it.withPublishedTurn(turn, revealCandidates = !showingOriginChat) }
+    if (turn?.failed == true && !before.pollPreparation && before.error != "TURN_FAILED" && !before.abandoned && !before.sending)
       recoverFailure(editor, "TURN_FAILED", turn.userText ?: before.pending)
   }
 
@@ -1669,13 +1797,41 @@ class AssistantSession private constructor(private val context: Context, private
           val task = read.optJSONObject("task")
           val taskState = task?.optString("state")?.ifEmpty { null }
           val taskId = task?.optString("id")?.ifEmpty { null }
+          val runtime = read.optJSONObject("runtime")
+          val runtimeTurnId = runtime?.takeIf {
+            it.optString("threadId").ifBlank { it.optString("conversationId") } == threadId &&
+              (task?.optBoolean("turnStarted") == true || it.optBoolean("turnStarted"))
+          }?.optString("turnId")?.takeIf(IslandHandoff::validThread)
+          var recovered: TurnView? = null
+          val currentHandoff = flow.value.handoff
+          if (taskState == "completed" && runtimeTurnId != null && currentHandoff != null &&
+            currentHandoff.threadId == threadId &&
+            (currentHandoff.turnId == runtimeTurnId ||
+              (currentHandoff.turnId == null && currentHandoff.taskId != null && currentHandoff.taskId == taskId)) &&
+            (flow.value.turn?.turnId != runtimeTurnId || flow.value.turn?.active == true)) {
+            val snapshot = readCandidateSession(JSONObject().put("threadId", threadId))
+            recovered = snapshot?.let { ThreadProjection.completedResult(it, threadId, runtimeTurnId) }
+          }
           withContext(Dispatchers.Main.immediate) {
             if (editor !== current) return@withContext
             val before = flow.value
             if (before.sending || before.abandoned) return@withContext
-            flow.update { s -> s.copy(task = taskState ?: s.task, taskId = taskId ?: s.taskId,
-              pending = if (taskState in setOf("failed", "cancelled") && s.turn?.active != true) null else s.pending) }
-            if (taskState == "failed" && before.turn?.active != true && before.error != "TASK_FAILED")
+            flow.update { s ->
+              val reboundHandoff = s.handoff?.let { h ->
+                if (h.threadId == threadId && h.turnId == null && runtimeTurnId != null &&
+                  h.taskId != null && h.taskId == taskId) {
+                  h.copy(turnId = runtimeTurnId, knownTurnIds = null)
+                } else h
+              }
+              s.copy(
+                handoff = reboundHandoff,
+                task = taskState ?: s.task,
+                taskId = taskId ?: s.taskId,
+                pending = if (taskState in setOf("failed", "cancelled") && s.turn?.active != true) null else s.pending,
+              )
+            }
+            if (recovered != null) publish(recovered)
+            if (taskState == "failed" && !before.pollPreparation && before.turn?.active != true && before.error != "TASK_FAILED")
               recoverFailure(current, "TASK_FAILED", before.pending ?: before.turn?.userText, taskId)
           }
         } catch (e: GatewayException) {
@@ -1763,6 +1919,8 @@ class AssistantSession private constructor(private val context: Context, private
 
   companion object {
     private const val CHAT_ACTIVITY = "org.agentos.agent.MainActivity"
+    private const val CANDIDATE_RETURN_ATTEMPTS = 5
+    private const val CANDIDATE_RETURN_TIMEOUT_MS = 15 * 60_000L
     const val MAX_TEXT = 16_000
     /** Saved dictation settings the desktop entry and its field microphone share. */
     const val DESKTOP_SCOPE = "assistant-entry"

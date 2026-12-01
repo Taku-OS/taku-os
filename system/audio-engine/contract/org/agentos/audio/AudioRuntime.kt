@@ -35,7 +35,14 @@ class AudioRuntime(private val clock: ()->Long = {System.nanoTime()/1_000_000},
                 return existing.id
             }
         }
-        if(request.purpose !in listOf("DICTATION","SPEAK","MEDIA_TRANSLATE","CALL_TRANSLATE","LEGACY_REALTIME","LIVE_TALK")) throw AudioFailure("UNSUPPORTED", "This purpose is not integrated yet")
+        if(request.purpose !in listOf("DICTATION","SPEAK","MEDIA_TRANSLATE","CALL_TRANSLATE","LEGACY_REALTIME","LIVE_TALK","CALL_AGENT")) throw AudioFailure("UNSUPPORTED", "This purpose is not integrated yet")
+        if(request.purpose=="CALL_AGENT") {
+            if(request.profileId !in AudioProfiles.live)throw AudioFailure("UNSUPPORTED_PROFILE","Unsupported Call Agent voice provider")
+            if(request.language !in listOf("zh-CN","en-US") || request.callInstructions.isBlank() || request.callInstructions.length > 3000 ||
+                !request.callAttemptKey.matches(Regex("[A-Za-z0-9._:-]{1,128}")) ||
+                request.voiceId.isNotEmpty() || request.speed!=1f || request.muted || request.history.isNotEmpty())
+                throw AudioFailure("INVALID_PARAMS","Call Agent requires an attempt and bounded booking instructions")
+        }
         if(request.purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")) {
             if(request.language !in listOf("zh-CN","en-US","ja-JP","ko-KR") || request.targetLanguage !in listOf("zh-CN","en-US","ja-JP","ko-KR") || request.language==request.targetLanguage)throw AudioFailure("UNSUPPORTED_LANGUAGE","Select different translation languages")
             if(request.profileId !in AudioProfiles.media)throw AudioFailure("UNSUPPORTED_PROFILE","Select an integrated media model")
@@ -49,7 +56,7 @@ class AudioRuntime(private val clock: ()->Long = {System.nanoTime()/1_000_000},
         } else if(request.purpose=="LIVE_TALK") {
             if(request.profileId !in AudioProfiles.live)throw AudioFailure("UNSUPPORTED_PROFILE","Choose a Live Talk provider")
             if(request.voiceId.isNotEmpty() || request.speed!=1f)throw AudioFailure("UNSUPPORTED_VOICE","Live Talk uses its configured voice")
-        } else if(request.purpose != "LEGACY_REALTIME") {
+        } else if(request.purpose !in setOf("LEGACY_REALTIME","CALL_AGENT")) {
             if(request.language !in listOf("zh-CN","en-US")) throw AudioFailure("UNSUPPORTED_LANGUAGE", "Select Chinese or English")
             if(request.purpose=="DICTATION") {
                 if(request.profileId !in AudioProfiles.dictation)throw AudioFailure("UNSUPPORTED_PROFILE","The selected model does not support this purpose")
@@ -129,7 +136,7 @@ class AudioRuntime(private val clock: ()->Long = {System.nanoTime()/1_000_000},
                     if(entry.phase in listOf(AudioPhase.Running,AudioPhase.Draining))publish(entry,AudioEvent(entry.id,++entry.sequence,entry.phase,"Playback",chunkIndex=index,playbackState=state,frames=frames,sampleRate=rate,nonSilent=nonSilent,direction=direction))
                 }
                 override fun live(event: LiveAudioEvent) = synchronized(this@AudioRuntime) {
-                    if(entry.request.purpose=="LIVE_TALK" && entry.phase==AudioPhase.Running)
+                    if(entry.request.purpose in setOf("LIVE_TALK","CALL_AGENT") && entry.phase==AudioPhase.Running)
                         publish(entry,AudioEvent(entry.id,++entry.sequence,entry.phase,"Live",live=event))
                 }
                 override fun interrupted() = synchronized(this@AudioRuntime) {
@@ -172,7 +179,8 @@ class AudioRuntime(private val clock: ()->Long = {System.nanoTime()/1_000_000},
     }
     @Synchronized fun live(owner: String, id: String, command: LiveAudioCommand) {
         val e=owned(owner,id)
-        if(e.request.purpose!="LIVE_TALK")throw AudioFailure("UNEXPECTED_INPUT","Live commands require a Live Talk session")
+        if(e.request.purpose!="LIVE_TALK" && !(e.request.purpose=="CALL_AGENT" && command is LiveAudioCommand.ToolResult))
+            throw AudioFailure("UNEXPECTED_INPUT","Live command is unavailable for this session")
         if(e.phase !in listOf(AudioPhase.Preparing,AudioPhase.Ready,AudioPhase.Running))throw AudioFailure("INPUT_CLOSED","The live session has closed")
         e.driver!!.live(command)
     }

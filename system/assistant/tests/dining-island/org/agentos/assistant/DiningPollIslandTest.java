@@ -82,9 +82,11 @@ public final class DiningPollIslandTest {
         check(
                 expanded.getJSONArray("actions")
                                 .toString()
-                                .equals("[\"book\",\"decline\",\"open\"]")
-                        && "book".equals(expanded.getString("primaryAction")),
-                "Stable original action order");
+                                .equals("[\"details\",\"decline\",\"open\"]")
+                        && "details".equals(expanded.getString("primaryAction")),
+                "A complete schedule opens the review card before confirmation");
+        DiningPollIslandModel.validateAction(w, "decision:test", "details", "");
+        checks++;
         DiningPollIslandModel.validateAction(w, "decision:test", "book", "");
         checks++;
         DiningPollIslandModel.validateAction(w, "decision:test", "decline", "");
@@ -121,13 +123,15 @@ public final class DiningPollIslandTest {
         JSONObject failure = DiningPollIslandModel.presentation(w, true);
         String revision = failure.getString("revision");
         check(
-                failure.getJSONObject("actions").has("retry")
+                failure.getJSONObject("actions").has("details")
                         && failure.getJSONObject("actions").has("dismiss"),
-                "Known preflight failure has Retry and Dismiss");
+                "Known preflight failure opens review before retry");
         rejects(
                 "CONFIRMATION_RETRY_REQUIRED",
                 () -> DiningPollIslandModel.validateAction(failed, "decision:test", "book", ""));
         DiningPollIslandModel.validateAction(w, "decision:test", "retry", revision);
+        checks++;
+        DiningPollIslandModel.validateAction(w, "decision:test", "details", revision);
         checks++;
         DiningPollIslandModel.validateAction(w, "decision:test", "dismiss", revision);
         checks++;
@@ -138,7 +142,7 @@ public final class DiningPollIslandTest {
                                 failed, "decision:test", "retry", "old-revision"));
         w.getJSONObject("confirmation").put("retryable", false);
         check(
-                !DiningPollIslandModel.presentation(w, true).getJSONObject("actions").has("retry"),
+                !DiningPollIslandModel.presentation(w, true).getJSONObject("actions").has("details"),
                 "Uncertain/blocked result has no Retry action");
         rejects(
                 "CONFIRMATION_RETRY_UNAVAILABLE",

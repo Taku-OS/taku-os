@@ -189,7 +189,8 @@ class IslandPublisherService : Service() {
       actions.putParcelable(id, Notification.Action.Builder(null as Icon?, label, intent).build())
       ids.put(id)
     }
-    if ((poll?.working ?: state.working) || state.needsUser) add("stop", "Stop", action("stop", thread, state.activityId))
+    if (state.pollRetryOperation == null && ((poll?.working ?: state.working) || state.needsUser))
+      add("stop", "Stop", action("stop", thread, state.activityId))
     poll?.actions?.forEach { (id, label) ->
       add(id, label, pollAction(id, state, poll.owner))
       if (actions.containsKey(id)) suggestions.put(id)

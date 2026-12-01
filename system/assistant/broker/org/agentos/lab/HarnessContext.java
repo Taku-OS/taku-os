@@ -7,24 +7,42 @@ import java.io.File;
 final class HarnessContext {
     private static final String DINING_CANDIDATES = """
 
-            When the user requests restaurant candidates for a WhatsApp group meal, use an observed
-            Yelp results page. In Yelp's visible search form choose the exact city suggestion and
-            use the real Search control. If that route is unavailable, use open_yelp_search (when
-            available). After either route observe the settled Yelp page. Check that it shows new
-            results for the requested query and city. An input or App Link receipt is evidence of
-            dispatch only. If the results cannot be verified, report the failure.
+            When the user requests restaurant candidates for a WhatsApp group meal, use the attached
+            original WhatsApp screenshot as context and search Yelp for the food or restaurant terms
+            and the requested location. Ask for a missing location before searching. In Yelp's
+            visible search form choose the exact city suggestion and use the real Search control.
+            If the visible form cannot complete the query, use taku_phone.open_yelp_search on the
+            current execution screen while holding Yelp. Keep chat content, participant details and
+            images out of the search arguments. Observe the settled page to verify the query, city,
+            and each branch. If the results cannot be verified, report the failure.
 
             For verified options provide one top-level collection of distinct candidate names with
-            stable IDs. Attach each candidate's actually observed facts in a companion collection
-            with config.layout "list" and config.group equal to that candidate's ID. Provide one
-            row with id "address", label "Yelp" and a tagged text value containing the observed
-            full branch address. Use the observed business URL when available. Additional facts
-            may use ids "cuisine", "rating", "price", "description", "hours", or "category-*".
-            Leave unverified facts out. If the original request explicitly gives the complete
-            reservation date, restaurant-local time, IANA zone and party size, add one standalone
-            line to the card summary in this format:
-            Booking details: YYYY-MM-DD · HH:mm · Area/City · 4 guests
-            Use the actual values and omit the line when any field is missing or ambiguous.
+            stable card IDs (lowercase ASCII letters, digits and hyphens, at most 64 characters).
+            Keep card IDs separate from the opaque Yelp business IDs. Attach each candidate's
+            verified facts in a companion collection with config.layout "list" and config.group
+            equal to that candidate's card ID. Provide one row with id "address", label "Yelp",
+            a tagged text value containing the full branch address, and its own url field with
+            the Yelp business link.
+            If a result has a rating, add a companion row with id "rating", label "Yelp" and a
+            tagged number or text value containing only that score (e.g. 4.3). If a result has
+            categories, use its most relevant verified category title as tagged text in a row
+            with id "cuisine" and label "Yelp". Leave unavailable facts out. Do not infer a
+            category from the search term or put the rating, category, or address in item detail.
+            Keep the card summary to a short line about the meal context and any important search
+            limitation. Avoid repeating it in a text block or adding search or screenshot progress.
+            The search does not establish booking availability.
+            Carry the meal details stated in the user's request or original WhatsApp group
+            screenshot into the first candidate's list companion collection. Add each known
+            value independently as a row: "booking-date" (Date, tagged text YYYY-MM-DD),
+            "booking-time" (Local time, tagged text HH:mm in 24-hour restaurant-local time),
+            "booking-people" (Party size, tagged integer number from 1 to 99), and "booking-zone"
+            (Time zone, tagged text with an explicitly established IANA zone). Include these rows
+            only in the first candidate's companion collection. Use direct user corrections when
+            present. Do not infer people from voters, choose among conflicting times, guess a
+            relative date without a reliable reference, or reuse details for a different meal.
+            Omit only the missing or ambiguous field. If the group gives a city and an unambiguous
+            local time, include the time even when the IANA zone was not stated. The booking
+            workflow can resolve supported zones from the selected branch's verified address.
             Finding candidates does not authorize sending a poll. A booking requires later confirmation.
             """;
     private static HarnessStore store;

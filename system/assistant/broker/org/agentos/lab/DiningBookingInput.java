@@ -17,7 +17,13 @@ final class DiningBookingInput {
     private static final Pattern BOOKING = Pattern.compile("booking:[a-f0-9]{40}");
     private static final Pattern TASK = Pattern.compile("[0-9]{13,17}");
     private static final Set<String> ACTIVE_ACTIONS =
-            Set.of("booking-inspect", "booking-verify-date", "booking-begin-submit");
+            Set.of(
+                    "booking-inspect",
+                    "booking-verify-date",
+                    "booking-begin-submit",
+                    "booking-observe-unavailable",
+                    "booking-reconcile-unavailable",
+                    "booking-verify-slot-date");
     private static final Set<String> RECOVERY_ACTIONS = Set.of("booking-reconcile", "booking-reconcile-date");
     private static final Set<String> SCOPED_INPUT = Set.of("tap", "touch", "swipe", "type_text");
     private static final Set<String> FIELDS = Set.of("op", "action", "watchId", "intentId",
@@ -85,9 +91,16 @@ final class DiningBookingInput {
                     PhoneGestures.prepare(screen);
                     PhoneGestures.requireIdle(screen.displayId);
                     JSONObject callback = target(new JSONObject(input.toString()), request, turn, screen, task);
+                    String action = input.optString("action");
+                    if ("booking-begin-submit".equals(action)) {
+                        TaskBroker.write(possibleSubmit(request.task()), "attempted\n");
+                    }
                     JSONObject proof = DiningPollInput.nativeCall(callback);
                     if (proof.optBoolean("cancelled") || visibleTask(registry, request, turn, screen, expected) != task)
                         throw error("BOOKING_RECEIPT_TARGET_CHANGED");
+                    if ("booking-reconcile-unavailable".equals(action)) {
+                        sealPhoneFallback(request, proof, callback);
+                    }
                     return proof;
                 } finally {
                     automation.unlock();
@@ -113,7 +126,16 @@ final class DiningBookingInput {
 
     /** A turn may still emit tools after the local task record was unloaded on an error. */
     static final class Turns {
-        private record Entry(String turn, Request booking) {}
+        private static final class Entry {
+            final String turn;
+            final Request booking;
+            volatile boolean profileChecked;
+
+            Entry(String turn, Request booking) {
+                this.turn = turn;
+                this.booking = booking;
+            }
+        }
 
         private final ConcurrentHashMap<String, Entry> remembered = new ConcurrentHashMap<>();
 
@@ -125,11 +147,55 @@ final class DiningBookingInput {
 
         Request scope(JSONObject call, JSONObject task, String activeThread) {
             Entry entry = remembered.get(call.optString("threadId"));
-            if (entry != null && entry.turn().equals(call.optString("turnId"))) return entry.booking();
+            if (entry != null && entry.turn.equals(call.optString("turnId"))) return entry.booking;
             return DiningBookingInput.scope(call, task, activeThread);
         }
 
+        JSONObject prepareProfile(JSONObject call, Request request, DedicatedScreens registry)
+                throws InterruptedException {
+            Entry entry = remembered.get(request.thread());
+            if (entry == null || !entry.turn.equals(call.optString("turnId"))
+                    || !entry.booking.equals(request) || entry.profileChecked) return null;
+            try {
+                return registry.withScreen(request.thread(), DedicatedScreens.Use.ACT_HELD, PACKAGE, screen -> {
+                    // The screen input lease serializes checks from simultaneous observations.
+                    if (entry.profileChecked) return null;
+                    PhoneGestures.prepare(screen);
+                    String status;
+                    try {
+                        JSONObject input = new JSONObject().put("tool", "open_profile");
+                        JSONObject result = applyScopedInput(request, entry.turn, input, screen);
+                        status = verifiedProfileStatus(result);
+                        entry.profileChecked = true;
+                    } catch (IOException unavailable) {
+                        if (!"OPENTABLE_NAVIGATION_NOT_VERIFIED".equals(unavailable.getMessage())) return null;
+                        requireCurrent(request, entry.turn);
+                        status = "unverified";
+                    }
+                    return "not_required".equals(status) ? null : screen.json().put("bookingProfileCheck", status);
+                });
+            } catch (InterruptedException stopped) {
+                throw stopped;
+            } catch (Exception unavailable) {
+                // A retry can still inspect its screen when OpenTable is not yet ready for input.
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                return null;
+            }
+        }
+
         void clear() { remembered.clear(); }
+    }
+
+    static String verifiedProfileStatus(JSONObject result) throws IOException {
+        String status = result.optString("bookingProfileCheck");
+        boolean applied = switch (status) {
+            case "opened", "opening" -> true;
+            case "already_open", "preserved", "not_required" -> false;
+            default -> throw error("BOOKING_SAFE_INPUT_UNVERIFIED");
+        };
+        if (!Boolean.valueOf(applied).equals(result.opt("inputApplied")))
+            throw error("BOOKING_SAFE_INPUT_UNVERIFIED");
+        return status;
     }
 
     static boolean guards(String tool, JSONObject args) {
@@ -139,8 +205,14 @@ final class DiningBookingInput {
 
     static JSONObject applyInput(Request request, JSONObject call, JSONObject args, String tool,
             PhoneExecutionScreens.Screen screen) throws Exception {
-        JSONObject input = safeInput(tool, args);
-        String turn = call.getString("turnId");
+        JSONObject result = applyScopedInput(request, call.getString("turnId"), safeInput(tool, args), screen);
+        if (!Boolean.TRUE.equals(result.opt("inputApplied")))
+            throw error("BOOKING_SAFE_INPUT_UNVERIFIED");
+        return screen.json().put("action", tool).put("ok", true).put("inputApplied", true);
+    }
+
+    private static JSONObject applyScopedInput(Request request, String turn, JSONObject input,
+            PhoneExecutionScreens.Screen screen) throws Exception {
         var automation = PhoneTextInput.AUTOMATION_LOCK;
         if (!automation.tryLock(3, TimeUnit.SECONDS)) throw error("BOOKING_RECEIPT_BUSY");
         try {
@@ -154,10 +226,10 @@ final class DiningBookingInput {
                     .put("executionThreadId", request.thread()).put("bookingKey", request.bookingKey()),
                     request, turn, screen, task);
             JSONObject result = DiningPollInput.nativeCall(callback);
-            if (result.optBoolean("cancelled") || !Boolean.TRUE.equals(result.opt("inputApplied"))
-                    || visibleTask(registry, request, turn, screen, lease) != task)
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if (result.optBoolean("cancelled") || visibleTask(registry, request, turn, screen, lease) != task)
                 throw error("BOOKING_SAFE_INPUT_UNVERIFIED");
-            return screen.json().put("action", tool).put("ok", true).put("inputApplied", true);
+            return result;
         } finally {
             automation.unlock();
         }
@@ -233,6 +305,75 @@ final class DiningBookingInput {
                     || !"full".equals(task.optString("permissionMode", "full")))
                 throw error("BOOKING_PERMISSION_DENIED");
         }
+    }
+
+    static boolean hasPhoneSeal(String task) {
+        try {
+            return phoneSeal(task).isFile() && !possibleSubmit(task).exists();
+        } catch (IOException invalid) {
+            return false;
+        }
+    }
+
+    static boolean yelpHeld(DedicatedScreens registry, String thread) {
+        try {
+            return registry != null && registry.holds(thread, PhoneYelpSearchRoute.PACKAGE);
+        } catch (Exception unavailable) {
+            return false;
+        }
+    }
+
+    static void requirePhoneSeal(String task, String key, String evidenceId) throws Exception {
+        File record = phoneSeal(task);
+        if (!record.isFile()
+                || possibleSubmit(task).exists()
+                || key == null
+                || evidenceId == null
+                || !BOOKING.matcher(key).matches()
+                || !UUID.matcher(evidenceId).matches()) {
+            throw error("OPENTABLE_FALLBACK_UNVERIFIED");
+        }
+        JSONObject seal = new JSONObject(TaskBroker.read(record));
+        if (!task.equals(seal.optString("bookingTaskId"))
+                || !key.equals(seal.optString("bookingKey"))
+                || !evidenceId.equals(seal.optString("evidenceId"))) {
+            throw error("OPENTABLE_FALLBACK_UNVERIFIED");
+        }
+    }
+
+    private static void sealPhoneFallback(Request request, JSONObject proof, JSONObject callback)
+            throws Exception {
+        JSONObject failure = proof.optJSONObject("openTableFailure");
+        if (possibleSubmit(request.task()).exists()
+                || failure == null
+                || !request.bookingKey().equals(failure.optString("bookingKey"))
+                || !request.task().equals(failure.optString("bookingTaskId"))
+                || !callback.getString("turnId").equals(failure.optString("turnId"))
+                || !UUID.matcher(failure.optString("evidenceId")).matches()
+                || failure.optLong("reconciledAt", 0) <= 0) {
+            throw error("OPENTABLE_AVAILABILITY_TARGET_CHANGED");
+        }
+        JSONObject seal =
+                new JSONObject()
+                        .put("bookingTaskId", request.task())
+                        .put("bookingKey", request.bookingKey())
+                        .put("evidenceId", failure.getString("evidenceId"))
+                        .put("reconciledAt", failure.getLong("reconciledAt"));
+        TaskBroker.write(phoneSeal(request.task()), seal.toString());
+    }
+
+    private static File phoneSeal(String task) throws IOException {
+        return taskFile(task, "dining-opentable-phone.json");
+    }
+
+    private static File possibleSubmit(String task) throws IOException {
+        return taskFile(task, "dining-opentable-possible-submit");
+    }
+
+    private static File taskFile(String task, String name) throws IOException {
+        if (task == null || !TASK.matcher(task).matches())
+            throw error("BOOKING_RECEIPT_INVALID_ARGUMENT");
+        return new File(new File(TaskBroker.TASKS, task), name);
     }
 
     private static IOException error(String code) { return new IOException(code); }

@@ -4,8 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 
 /** Data for the public SystemUI v2 basic card; owns only booking copy and actions. */
 final class DiningPollIslandModel {
@@ -14,7 +13,10 @@ final class DiningPollIslandModel {
         String key = DiningPollConfirmationState.offer(watch);
         if (key.isEmpty() || !watch.optBoolean("active", true))
             throw new IOException("REQUEST_EXPIRED");
-        boolean scheduled = meal.has("when") && meal.has("people");
+        String option = state.getJSONObject("offer").getString("restaurant");
+        JSONObject addresses = watch.optJSONObject("bookingAddresses");
+        String address = addresses == null ? "" : addresses.optString(option);
+        DiningPollSchedule known = DiningPollSchedule.forWatch(watch, address);
         JSONObject actions = new JSONObject();
         String title, revision = "";
         if (failed) {
@@ -25,40 +27,23 @@ final class DiningPollIslandModel {
             revision = DiningPollConfirmationState.uiRevision(record);
             title = record.optString("message", "The reservation has not started.");
             if (record.optBoolean("retryable") && !DiningPollConfirmationState.submitted(watch))
-                actions.put(
-                        scheduled ? "retry" : "details",
-                        scheduled ? "Retry" : "Enter booking details");
+                actions.put("details", "Review booking");
             actions.put("dismiss", "Dismiss");
         } else {
             if (!DiningPollConfirmationState.mayOffer(watch, key))
                 throw new IOException("REQUEST_EXPIRED");
-            String restaurant = state.getJSONObject("offer").getString("restaurant"), name = null;
+            String name = null;
             JSONArray options = meal.getJSONArray("restaurants");
             for (int i = 0; i < options.length(); i++)
-                if (restaurant.equals(options.getJSONObject(i).getString("id")))
+                if (option.equals(options.getJSONObject(i).getString("id")))
                     name = options.getJSONObject(i).getString("name");
             if (name == null) throw new IOException("INVALID_STORED_TARGET");
             title = "Book " + name + "?";
             actions.put(
-                            scheduled ? "book" : "details",
-                            scheduled ? "Book on OpenTable" : "Enter booking details")
+                            "details", known.complete() ? "Review booking" : "Enter booking details")
                     .put("decline", "Not now");
         }
-        String schedule;
-        if (scheduled) {
-            ZonedDateTime when = ZonedDateTime.parse(meal.getString("when"));
-            String option = state.getJSONObject("offer").getString("restaurant");
-            JSONObject addresses = watch.optJSONObject("bookingAddresses");
-            String address = addresses == null ? "" : addresses.optString(option);
-            schedule =
-                    (address.isBlank() ? "" : address + "\n")
-                            + when.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm VV"))
-                            + " · "
-                            + meal.getInt("people")
-                            + " guests";
-        } else
-            schedule =
-                    missingDetails(DiningPollSchedule.read(watch.optJSONObject("bookingSchedule")));
+        String schedule = summary(known, address);
         String token =
                 "dining:"
                         + watch.getString("id")
@@ -95,6 +80,21 @@ final class DiningPollIslandModel {
                 .put("payload", payload);
     }
 
+    private static String summary(DiningPollSchedule known, String address) {
+        if (known.complete()) {
+            return (address.isBlank() ? "" : address + "\n")
+                    + known.date() + " " + known.time() + " " + known.zone()
+                    + " · " + known.people() + " guests";
+        }
+        var details = new ArrayList<String>(4);
+        if (known.date() != null) details.add(known.date().toString());
+        if (known.time() != null) details.add(known.time().toString());
+        if (known.zone() != null) details.add(known.zone().toString());
+        if (known.people() != null) details.add(known.people() + " guests");
+        String fields = details.isEmpty() ? "" : String.join(" · ", details) + "\n";
+        return fields + missingDetails(known);
+    }
+
     private static String missingDetails(DiningPollSchedule known) {
         var missing =
                 DiningPollBookingForm.missing(known).stream()
@@ -112,8 +112,7 @@ final class DiningPollIslandModel {
                 || !key.equals(DiningPollConfirmationState.offer(watch))
                 || !watch.optBoolean("active", true)) throw new IOException("REQUEST_EXPIRED");
         if (action.equals("details")) {
-            if (watch.getJSONObject("state").getJSONObject("meal").has("when") || revision == null)
-                throw new IOException("REQUEST_EXPIRED");
+            if (revision == null) throw new IOException("REQUEST_EXPIRED");
             if (!revision.isEmpty()) {
                 JSONObject record = watch.optJSONObject("confirmation");
                 if (record == null

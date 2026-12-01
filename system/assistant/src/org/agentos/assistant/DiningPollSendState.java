@@ -98,6 +98,17 @@ final class DiningPollSendState {
             throw failure("POLL_INTENT_CHANGED");
     }
 
+    static void verifyDirectOwner(JSONObject intent, String thread) throws Exception {
+        if (thread.equals(intent.getString("sourceThreadId"))
+                || intent.has("executionThreadId") && !thread.equals(intent.get("executionThreadId")))
+            throw failure("POLL_EXECUTION_THREAD_CHANGED");
+        if (!usesQuestionCode(intent)) throw failure("POLL_MESSAGE_IDENTITY_UNAVAILABLE");
+    }
+
+    static boolean directAction(String action) {
+        return "direct-send".equals(action) || "direct-inspect".equals(action);
+    }
+
     static boolean mayClick(JSONObject intent) {
         return "bound".equals(intent.optString("status"))
                 && !intent.has("sendAttemptedAt")
@@ -180,6 +191,13 @@ final class DiningPollSendState {
                         "displayId"))
             if (!binding.get(field).equals(screen.get(field)))
                 throw failure("POLL_EXECUTION_SCREEN_CHANGED");
+    }
+
+    static JSONObject directBinding(JSONObject binding) throws Exception {
+        JSONObject target = new JSONObject();
+        for (String field : List.of("screenKey", "generation", "turnId", "taskId", "displayId", "userId"))
+            target.put(field, binding.get(field));
+        return target;
     }
 
     /** A new foreground task may only reidentify an already confirmed, coded message. */

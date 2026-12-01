@@ -3,10 +3,15 @@ package org.agentos.assistant;
 import android.app.Activity;
 import android.app.DatePickerDialog;
 import android.app.TimePickerDialog;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup.LayoutParams;
 import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
@@ -26,11 +31,16 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
-import java.util.ArrayList;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
+import java.time.format.TextStyle;
 
-/** Focusable form shown as the input continuation of the dining island. */
+/** Focusable confirmation card shown as a continuation of the dining island. */
 public final class DiningPollBookingDetailsActivity extends Activity {
     private static final String[] EDIT_FIELDS = {"date", "time", "zone", "people"};
+    // The white surface roles from the candidate island's TakuTheme.
+    private static final int ISLAND_CHIP = 0x14FFFFFF;
+    private static final int ISLAND_MUTED = 0xA3FFFFFF;
     private static volatile DiningPollBookingDetailsActivity active;
     private String watchId, decisionKey, revision;
     private DiningPollSchedule schedule;
@@ -41,7 +51,6 @@ public final class DiningPollBookingDetailsActivity extends Activity {
     private AutoCompleteTextView zone;
     private EditText people;
     private TextView message;
-    private DrawerTheme theme;
     private boolean submitting;
 
     static boolean preserves(String id, String key) {
@@ -61,7 +70,6 @@ public final class DiningPollBookingDetailsActivity extends Activity {
         }
         restoredEdits = state;
 
-        theme = new DrawerTheme(this, true);
         getWindow().setDecorFitsSystemWindows(false);
         getWindow().setStatusBarContrastEnforced(false);
         getWindow().setNavigationBarContrastEnforced(false);
@@ -70,18 +78,29 @@ public final class DiningPollBookingDetailsActivity extends Activity {
                 view -> {
                     if (!submitting) finish();
                 });
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        int pad = theme.dp(this, 16);
+        LinearLayout body = column();
+        int pad = dim(R.dimen.taku_space_16);
         body.setPadding(pad, pad, pad, pad);
         body.setClickable(true);
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackground(theme.rounded(this, Color.BLACK, 36, false));
+        // Match TopIslandFrame's opaque Content/900 over Main/Canvas.
+        int canvas = getColor(R.color.taku_canvas);
+        int remaining = 255 - Color.alpha(getColor(R.color.taku_content_900));
+        int panel =
+                Color.rgb(
+                        Color.red(canvas) * remaining / 255,
+                        Color.green(canvas) * remaining / 255,
+                        Color.blue(canvas) * remaining / 255);
+        scroll.setBackground(rounded(panel, dim(R.dimen.taku_space_40)));
         scroll.setClipToOutline(true);
+        scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(body);
-        int screenWidth = getResources().getDisplayMetrics().widthPixels;
-        int margin = theme.dp(this, 8);
-        int width = Math.min(theme.dp(this, 420), screenWidth - 2 * margin);
+        int screenWidth = getWindowManager().getCurrentWindowMetrics().getBounds().width();
+        int margin = dim(R.dimen.taku_space_8);
+        int width =
+                Math.min(
+                        Math.round(420 * getResources().getDisplayMetrics().density),
+                        screenWidth - 2 * margin);
         root.addView(
                 scroll,
                 new FrameLayout.LayoutParams(
@@ -94,27 +113,50 @@ public final class DiningPollBookingDetailsActivity extends Activity {
                                             | WindowInsets.Type.displayCutout());
                     var ime = insets.getInsets(WindowInsets.Type.ime());
                     root.setPadding(
-                            0, bars.top + margin, 0, Math.max(bars.bottom, ime.bottom) + margin);
+                            bars.left,
+                            margin,
+                            bars.right,
+                            Math.max(bars.bottom, ime.bottom) + margin);
+                    // The island surface extends behind the status area. Keep its contents
+                    // below the real status icons and camera cutout even while scrolling.
+                    scroll.setPadding(0, Math.max(0, bars.top - pad), 0, 0);
                     return insets;
                 });
 
-        TextView restaurant = text("Booking details", ChatDesign.Role.HEADING);
-        body.addView(restaurant);
-        LinearLayout fields = new LinearLayout(this);
-        fields.setOrientation(LinearLayout.VERTICAL);
-        body.addView(fields);
-        message = text("Loading booking details…", ChatDesign.Role.META);
-        body.addView(message);
+        TextView title = text("Booking details", ChatDesign.Role.CONTEXT, Color.WHITE);
+        title.setAccessibilityHeading(true);
+        body.addView(title);
+        LinearLayout card = column();
+        card.setBackground(rounded(ISLAND_CHIP, dim(R.dimen.taku_space_20)));
+        int gutter = dim(R.dimen.taku_space_12);
+        card.setPadding(gutter, gutter, gutter, gutter);
+        addRow(body, card, R.dimen.taku_space_12);
+        TextView restaurant = text("", ChatDesign.Role.HEADING, Color.WHITE);
+        restaurant.setVisibility(View.GONE);
+        card.addView(restaurant);
+        TextView address = text("", ChatDesign.Role.META, ISLAND_MUTED);
+        address.setVisibility(View.GONE);
+        addRow(card, address, R.dimen.taku_space_4);
+        LinearLayout fields = column();
+        fields.setVisibility(View.GONE);
+        addRow(card, fields, R.dimen.taku_space_12);
+        message = text("Loading booking details…", ChatDesign.Role.META, ISLAND_MUTED);
+        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        addRow(card, message, R.dimen.taku_space_8);
         LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.END);
-        body.addView(actions);
-        button(
-                actions,
-                "Cancel",
-                () -> {
-                    if (!submitting) finish();
-                });
-        book = button(actions, "Confirm booking", this::submit);
+        addRow(card, actions, R.dimen.taku_space_12);
+        Button cancel =
+                button(
+                        "Cancel",
+                        false,
+                        () -> {
+                            if (!submitting) finish();
+                        });
+        actions.addView(cancel, new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
+        book = button("Confirm booking", true, this::submit);
+        var confirmLayout = new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1);
+        confirmLayout.setMarginStart(dim(R.dimen.taku_space_8));
+        actions.addView(book, confirmLayout);
         book.setEnabled(false);
         body.setFocusableInTouchMode(true);
         body.requestFocus();
@@ -130,75 +172,89 @@ public final class DiningPollBookingDetailsActivity extends Activity {
                                 () -> {
                                     if (isFinishing() || isDestroyed()) return;
                                     schedule = details.schedule();
-                                    if (schedule.complete()) {
-                                        restoredEdits = null;
-                                        finish();
-                                        return;
-                                    }
-                                    restaurant.setText(
-                                            "Book "
-                                                    + details.restaurant()
-                                                    + "\n"
-                                                    + details.address()
-                                                    + "?");
-                                    showMissingFields(fields);
+                                    restaurant.setText(details.restaurant());
+                                    ChatDesign.text(restaurant, ChatDesign.Role.HEADING);
+                                    restaurant.setVisibility(View.VISIBLE);
+                                    address.setText(details.address());
+                                    ChatDesign.text(address, ChatDesign.Role.META);
+                                    address.setVisibility(View.VISIBLE);
+                                    showSchedule(fields);
+                                    fields.setVisibility(View.VISIBLE);
                                     restoredEdits = null;
-                                    message.setText("");
+                                    showMessage("");
                                     book.setEnabled(true);
                                 });
                     } catch (Exception expired) {
                         runOnUiThread(
                                 () -> {
                                     if (!isFinishing() && !isDestroyed())
-                                        message.setText("This booking prompt has expired.");
+                                        showMessage("This booking prompt has expired.");
                                 });
                     }
                 });
     }
 
-    private void showMissingFields(LinearLayout fields) {
+    private void showSchedule(LinearLayout fields) {
         date = schedule.date();
         time = schedule.time();
-        var confirmed = new ArrayList<String>(4);
-        if (date != null) confirmed.add(date.toString());
-        if (time != null) confirmed.add(time.toString());
-        if (schedule.zone() != null) confirmed.add(schedule.zone().getId());
-        if (schedule.people() != null) confirmed.add("Party of " + schedule.people());
-        if (!confirmed.isEmpty())
-            fields.addView(text(String.join(" · ", confirmed), ChatDesign.Role.META));
-
-        for (DiningPollBookingForm.Field field : DiningPollBookingForm.missing(schedule)) {
+        var missing = DiningPollBookingForm.missing(schedule);
+        for (DiningPollBookingForm.Field field : DiningPollBookingForm.Field.values()) {
+            if (!missing.contains(field)) {
+                showKnownField(fields, field);
+                continue;
+            }
             switch (field) {
                 case DATE -> {
-                    dateButton = button(fields, "Choose date", this::chooseDate);
+                    dateButton = picker("Choose date", this::chooseDate);
+                    addField(fields, field.label, dateButton);
                     if (restoredEdits != null && restoredEdits.containsKey(field.key))
                         selectDate(LocalDate.parse(restoredEdits.getString(field.key)));
                 }
                 case TIME -> {
-                    timeButton = button(fields, "Choose local time", this::chooseTime);
+                    timeButton = picker("Choose time", this::chooseTime);
+                    addField(fields, field.label, timeButton);
                     if (restoredEdits != null && restoredEdits.containsKey(field.key))
                         selectTime(LocalTime.parse(restoredEdits.getString(field.key)));
                 }
                 case ZONE -> showZoneField(fields);
                 case PEOPLE -> {
-                    fields.addView(text(field.label, ChatDesign.Role.LABEL));
                     people = new EditText(this);
-                    people.setHint("Number of guests");
                     people.setInputType(InputType.TYPE_CLASS_NUMBER);
                     people.setSingleLine(true);
+                    styleInput(people, "Number of guests");
                     if (restoredEdits != null)
                         people.setText(restoredEdits.getString(field.key, ""));
-                    fields.addView(people);
+                    addField(fields, field.label, people);
                 }
             }
         }
     }
 
+    private void showKnownField(LinearLayout fields, DiningPollBookingForm.Field field) {
+        var locale = getResources().getConfiguration().getLocales().get(0);
+        String value = switch (field) {
+            case DATE -> DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+                    .withLocale(locale).format(date);
+            case TIME -> time.toString();
+            case ZONE -> schedule.zone().getDisplayName(TextStyle.FULL, locale);
+            case PEOPLE -> Integer.toString(schedule.people());
+        };
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(text(field.label, ChatDesign.Role.META, ISLAND_MUTED),
+                new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        TextView known = text(value, ChatDesign.Role.LABEL, Color.WHITE);
+        known.setGravity(Gravity.END);
+        var valueLayout = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
+        valueLayout.setMarginStart(dim(R.dimen.taku_space_8));
+        row.addView(known, valueLayout);
+        addRow(fields, row, R.dimen.taku_space_4);
+    }
+
     private void showZoneField(LinearLayout body) {
-        body.addView(text(DiningPollBookingForm.Field.ZONE.label, ChatDesign.Role.LABEL));
         zone = new AutoCompleteTextView(this);
         zone.setSingleLine(true);
-        zone.setHint("Search for a city or time zone");
+        styleInput(zone, "Search for a city or time zone");
         zone.setThreshold(1);
         String[] zones =
                 ZoneId.getAvailableZoneIds().stream()
@@ -222,7 +278,7 @@ public final class DiningPollBookingDetailsActivity extends Activity {
                     zone.setText(separator < 0 ? label : label.substring(separator + 3), false);
                 });
         if (restoredEdits != null) zone.setText(restoredEdits.getString("zone", ""), false);
-        body.addView(zone);
+        addField(body, DiningPollBookingForm.Field.ZONE.label, zone);
     }
 
     @Override
@@ -255,21 +311,102 @@ public final class DiningPollBookingDetailsActivity extends Activity {
         if (people != null) state.putString("people", people.getText().toString());
     }
 
-    private TextView text(String value, ChatDesign.Role role) {
+    private int dim(int resource) {
+        return getResources().getDimensionPixelSize(resource);
+    }
+
+    private LinearLayout column() {
+        LinearLayout view = new LinearLayout(this);
+        view.setOrientation(LinearLayout.VERTICAL);
+        return view;
+    }
+
+    private void addRow(LinearLayout parent, View child, int topSpacing) {
+        var layout = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        layout.topMargin = dim(topSpacing);
+        parent.addView(child, layout);
+    }
+
+    private GradientDrawable rounded(int color, int radius) {
+        var surface = new GradientDrawable();
+        surface.setColor(color);
+        surface.setCornerRadius(radius);
+        return surface;
+    }
+
+    private TextView text(String value, ChatDesign.Role role, int color) {
         TextView view = new TextView(this);
         view.setText(value);
-        view.setTextColor(theme.ink);
+        view.setTextColor(color);
         ChatDesign.text(view, role);
         return view;
     }
 
-    private Button button(LinearLayout body, String title, Runnable click) {
+    private void showMessage(String value) {
+        message.setText(value);
+        message.setVisibility(value.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private Button button(String title, boolean primary, Runnable click) {
         Button button = new Button(this);
         button.setText(title);
         button.setAllCaps(false);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(dim(R.dimen.taku_button_height));
+        button.setStateListAnimator(null);
+        button.setBackgroundTintList(null);
+        int radius = dim(R.dimen.taku_radius_full);
+        int fill = primary ? getColor(R.color.taku_surface) : ISLAND_CHIP;
+        int ink = primary ? getColor(R.color.taku_ink) : Color.WHITE;
+        int[] disabled = {-android.R.attr.state_enabled};
+        int[] enabled = {};
+        var plate = new StateListDrawable();
+        plate.addState(disabled, rounded(ISLAND_CHIP, radius));
+        plate.addState(enabled, rounded(fill, radius));
+        int ripple = primary ? getColor(R.color.taku_content_200) : 0x24FFFFFF;
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(ripple), plate, null));
+        button.setTextColor(new ColorStateList(new int[][] {disabled, enabled},
+                new int[] {ISLAND_MUTED, ink}));
+        ChatDesign.text(button, ChatDesign.Role.LABEL);
+        int pad = dim(R.dimen.taku_space_8);
+        button.setPadding(pad, pad, pad, pad);
         button.setOnClickListener(view -> click.run());
-        body.addView(button);
         return button;
+    }
+
+    private Button picker(String title, Runnable choose) {
+        Button picker = button(title, false, choose);
+        picker.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        picker.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                null, null, ChatDesign.icon(this, R.drawable.ic_taku_chevron_down, ISLAND_MUTED), null);
+        return picker;
+    }
+
+    private void styleInput(EditText input, String hint) {
+        input.setHint(hint);
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(ISLAND_MUTED);
+        ChatDesign.text(input, ChatDesign.Role.BODY);
+        int radius = dim(R.dimen.taku_radius_xl);
+        GradientDrawable focused = rounded(ISLAND_CHIP, radius);
+        focused.setStroke(dim(R.dimen.taku_space_1), ISLAND_MUTED);
+        var plate = new StateListDrawable();
+        plate.addState(new int[] {android.R.attr.state_focused}, focused);
+        plate.addState(new int[0], rounded(ISLAND_CHIP, radius));
+        input.setBackgroundTintList(null);
+        input.setBackground(plate);
+        int pad = dim(R.dimen.taku_space_12);
+        input.setPadding(pad, 0, pad, 0);
+        input.setMinHeight(dim(R.dimen.taku_button_height));
+    }
+
+    private void addField(LinearLayout body, String label, View control) {
+        control.setId(View.generateViewId());
+        TextView caption = text(label, ChatDesign.Role.META, ISLAND_MUTED);
+        caption.setLabelFor(control.getId());
+        addRow(body, caption, R.dimen.taku_space_8);
+        addRow(body, control, R.dimen.taku_space_4);
     }
 
     private void chooseDate() {
@@ -318,11 +455,11 @@ public final class DiningPollBookingDetailsActivity extends Activity {
     private void submit() {
         if (schedule == null || submitting || !book.isEnabled()) return;
         if (date == null) {
-            message.setText("Choose a date.");
+            showMessage("Choose a date.");
             return;
         }
         if (time == null) {
-            message.setText("Choose a local time.");
+            showMessage("Choose a local time.");
             return;
         }
         var values = new JSONObject();
@@ -332,7 +469,7 @@ public final class DiningPollBookingDetailsActivity extends Activity {
             if (zone != null) {
                 String zoneId = zone.getText().toString().trim();
                 if (!ZoneId.getAvailableZoneIds().contains(zoneId)) {
-                    message.setText("Select the restaurant’s time zone.");
+                    showMessage("Select the restaurant’s time zone.");
                     return;
                 }
                 values.put("zone", zoneId);
@@ -344,10 +481,10 @@ public final class DiningPollBookingDetailsActivity extends Activity {
             }
             DiningPollBookingForm.complete(schedule, values, Instant.now());
         } catch (NumberFormatException invalid) {
-            message.setText("Enter a party size from 1 to 99.");
+            showMessage("Enter a party size from 1 to 99.");
             return;
         } catch (Exception invalid) {
-            message.setText(formError(invalid));
+            showMessage(formError(invalid));
             return;
         }
 

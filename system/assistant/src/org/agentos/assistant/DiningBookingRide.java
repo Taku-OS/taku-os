@@ -114,36 +114,43 @@ final class DiningBookingRide {
                                         ACTIVE.remove(id);
                                         continue;
                                     }
-                                    if (DiningRideInputActivity.isShowing()
-                                            || !available(owner)
-                                            || !Set.of(
-                                                            "waiting_details",
-                                                            "offered",
-                                                            "failed",
-                                                            "input_required",
-                                                            "collecting_input",
-                                                            "input_ready",
-                                                            "ended")
-                                                    .contains(e.optString("phase"))) continue;
-                                    if (Set.of("waiting_details", "offered", "failed")
-                                            .contains(e.optString("phase"))) {
-                                        readClick(owner, e);
-                                        if (!viewedAndLeftDetails(owner, e)) continue;
-                                    }
-                                    if (e.optString("phase").equals("waiting_details")) {
+                                    if (!DiningBookingRidePolicy.observesCalendarVisit(e)
+                                            || DiningRideInputActivity.isShowing()) continue;
+                                    JSONObject home = homeIfIdle(owner);
+                                    if (home == null) continue;
+                                    readClick(owner, e);
+                                    long now = System.currentTimeMillis();
+                                    if (DiningBookingRidePolicy.allowsAutomaticOffer(home)
+                                            && DiningBookingRidePolicy.activeVisit(e, now)
+                                            && DiningBookingRideIsland.isShowingAutomatically(e))
+                                        shown = true;
+                                    if (!DiningBookingRidePolicy.hasUnannouncedVisit(e, now)
+                                            || !viewedAndLeftDetails(owner, e)
+                                            || !DiningBookingRidePolicy.allowsAutomaticOffer(
+                                                    homeIfIdle(owner))) continue;
+                                    if (e.optString("phase").equals("waiting_details"))
                                         e.put("phase", "offered")
                                                 .put("key", UUID.randomUUID().toString());
-                                        save(owner, e);
+                                    String previous = e.optString("autoOfferDispatchCursor");
+                                    e.put(
+                                            "autoOfferDispatchCursor",
+                                            e.getString("calendarDispatchCursor"));
+                                    // A restart must not expand the same verified visit again.
+                                    save(owner, e);
+                                    if (DiningBookingRideIsland.showAutomatically(owner, e)) {
+                                        shown = true;
+                                        break;
                                     }
-                                    DiningBookingRideIsland.show(owner, e);
-                                    shown = true;
-                                    break;
+                                    // A form became visible before we could publish.
+                                    if (previous.isEmpty()) e.remove("autoOfferDispatchCursor");
+                                    else e.put("autoOfferDispatchCursor", previous);
+                                    save(owner, e);
                                 } catch (Exception stale) {
                                     android.util.Log.w(
                                             "TakuDining",
                                             "Ride continuation pending: " + stale.getMessage());
                                 }
-                            if (!shown) DiningBookingRideIsland.hide(owner);
+                            if (!shown) DiningBookingRideIsland.hideAutomatic(owner);
                         } catch (Exception failure) {
                             android.util.Log.w("TakuDining", "Ride observation unavailable");
                         } finally {
@@ -759,7 +766,11 @@ final class DiningBookingRide {
     }
 
     private static boolean available(Context c) throws Exception {
-        if (c.getSystemService(KeyguardManager.class).isKeyguardLocked()) return false;
+        return homeIfIdle(c) != null;
+    }
+
+    private static JSONObject homeIfIdle(Context c) throws Exception {
+        if (c.getSystemService(KeyguardManager.class).isKeyguardLocked()) return null;
         Bundle result =
                 c.getContentResolver()
                         .call(
@@ -770,11 +781,7 @@ final class DiningBookingRide {
         JSONObject
                 envelope = new JSONObject(result == null ? "{}" : result.getString("result", "{}")),
                 home = envelope.optJSONObject("result");
-        return home != null
-                && !home.optBoolean("working")
-                && !home.optBoolean("needsUser")
-                && !home.optBoolean("sending")
-                && home.isNull("question");
+        return DiningBookingRidePolicy.homeIsIdle(home) ? home : null;
     }
 
     /**

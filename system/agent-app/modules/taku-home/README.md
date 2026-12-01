@@ -476,6 +476,12 @@ Figma 1-1 … 1-6. Native Kotlin/Compose (`assistant/`, `ui/assistant/`); state 
   `assistant/reclaim` cancels it when the chat shows the thread again. See
   `docs/dynamic-island-chat-handoff-spec.md`.
 
+  When a navigation-bar invocation over WhatsApp opened the chat, the chat calls
+  `assistant/return-candidates` with `threadId` after leaving without an active handoff.
+  It returns `armed: true` with `FOLLOWING_RESULT` only for that invocation and follows
+  the exact task to its completed restaurant candidates. An unrelated invocation or a
+  visible chat returns `armed: false` with `NO_MATCHING_INVOCATION` or `CHAT_VISIBLE`.
+
 * **Conversation**: the session calls the system Agent gateway from this package
   (`createThread`, `sendMessage`, or `steer` while a turn runs) and follows the thread over
   `subscribeSession` (`ThreadProjection` ports the RN stream reducer); `readSession(statusOnly)`

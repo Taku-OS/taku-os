@@ -76,6 +76,17 @@ final class PhoneNativeTools {
       + "Observe the resulting page and verify the query, city and candidate branch addresses. This tool reports dispatch only.",
     new JSONObject().put("query", string(PhoneYelpSearchRoute.MAX_FIELD_LENGTH))
       .put("location", string(PhoneYelpSearchRoute.MAX_FIELD_LENGTH))));
+  tools.put(tool("prepare_dining_phone",
+    "Read the exact original restaurant branch in the current held Yelp business details. "
+      + "Requires a native OpenTable unavailability and no-submission proof for this booking. "
+      + "Returns a confirmationKey, and does not dial. Supply the user's reservation name if explicitly provided, otherwise pass an empty string.",
+    new JSONObject().put("watchId", string(60))
+      .put("reservationName", new JSONObject().put("type", "string").put("maxLength", 80))));
+  tools.put(tool("confirm_dining_phone",
+    "Show the verified phone fallback's exact details on the existing native confirmation card. "
+      + "Call only with a confirmationKey from prepare_dining_phone, in the same booking turn. "
+      + "The user's current confirmation dispatches at most one call.",
+    new JSONObject().put("confirmationKey", string(36))));
   tools.put(tool("tap","Tap coordinates on the independent execution screen.",new JSONObject().put("x",new JSONObject().put("type","integer")).put("y",new JSONObject().put("type","integer"))));
   tools.put(tool("swipe","Perform one continuous drag or scroll on the independent screen, then release. Observe the actual result before another action.",new JSONObject()
     .put("fromX",coordinate(720)).put("fromY",coordinate(1280)).put("toX",coordinate(720)).put("toY",coordinate(1280))
@@ -175,24 +186,31 @@ final class PhoneNativeTools {
    return text(DedicatedScreensOnDevice.shared().release(thread, packages(args)).toString());
   final JSONObject arguments=args;final String toolName=name;
   boolean yelpSearch = name.equals("open_yelp_search");
+  boolean preparePhone = name.equals("prepare_dining_phone");
   boolean uberReview = name.equals("inspect_uber_upcoming") || name.equals("handoff_for_review");
-  boolean bookingInput = booking != null && DiningBookingInput.guards(name, args);
+  DedicatedScreens registry = DedicatedScreensOnDevice.shared();
+  boolean phoneFallbackYelp =
+    booking != null && DiningBookingInput.hasPhoneSeal(booking.task())
+      && DiningBookingInput.yelpHeld(registry, thread);
+  boolean bookingInput = booking != null && !phoneFallbackYelp && DiningBookingInput.guards(name, args);
   if (name.equals("inspect_uber_upcoming") && args.length() != 0) throw new IOException("INVALID_ARGUMENT");
   DedicatedScreens.Use use =
-    name.equals("open_app") || yelpSearch ? DedicatedScreens.Use.OPEN
+    name.equals("open_app") || yelpSearch || preparePhone ? DedicatedScreens.Use.OPEN
     : uberReview || bookingInput ? DedicatedScreens.Use.ACT_HELD
     : name.equals("observe_background") || name.equals("device_info") ? DedicatedScreens.Use.LOOK
     : DedicatedScreens.Use.ACT;
-  String pkg = yelpSearch ? PhoneYelpSearchRoute.PACKAGE
+  String pkg = (yelpSearch || preparePhone) ? PhoneYelpSearchRoute.PACKAGE
     : uberReview ? PhoneRideReview.PACKAGE
     : bookingInput ? DiningBookingInput.PACKAGE : args.optString("packageName");
-  return DedicatedScreensOnDevice.shared().withScreen(thread, p.optString("turnId"), use, pkg,
+  JSONObject profileCheck = booking != null && !phoneFallbackYelp && name.equals("observe_background")
+    ? bookingTurns.prepareProfile(p, booking, registry) : null;
+  return registry.withScreen(thread, p.optString("turnId"), use, pkg,
     screen -> {
      if (bookingInput) {
       PhoneGestures.prepare(screen);
       return text(DiningBookingInput.applyInput(booking, p, arguments, toolName, screen).toString());
      }
-     return executeScreen(p, arguments, toolName, screen);
+     return executeScreen(p, arguments, toolName, screen, profileCheck);
     });
  }
  static java.util.List<String> packages(JSONObject args) throws Exception {
@@ -256,12 +274,13 @@ final class PhoneNativeTools {
   }
   return text(result.toString());
  }
- static JSONObject executeScreen(JSONObject call,JSONObject args,String name,PhoneExecutionScreens.Screen screen)throws Exception {
+ private static JSONObject executeScreen(JSONObject call, JSONObject args, String name,
+     PhoneExecutionScreens.Screen screen, JSONObject profileCheck) throws Exception {
   // Every action renews the screen's wake lock and wakes a screen that slept, not only captures.
   if(!name.equals("observe_background")&&!name.equals("device_info"))PhoneGestures.wake(screen);
   if(name.equals("open_app")){
    DiningPollInput.requireAutomationAvailable();
-   return PhoneAppLaunch.open(screen,args.getString("packageName"),null);
+   return openApp(screen,args.getString("packageName"));
   }
   PhoneGestures.prepare(screen);
   String display=Integer.toString(screen.displayId);
@@ -278,13 +297,9 @@ final class PhoneNativeTools {
    case "swipe":return text(PhoneGestures.swipe(call,screen.displayId,args).toString());
    case "touch":return text(PhoneGestures.touch(call,screen.displayId,args).toString());
    case "device_info":return text(screen.json().put("android",TaskBroker.command("/system/bin/getprop","ro.build.version.release").trim()).put("model",TaskBroker.command("/system/bin/getprop","ro.product.model").trim()).toString());
-   case "observe_background":
-    try{screen.command("capture");}catch(IOException refused){throw PhoneExecutionScreens.captureFailure(refused);}JSONObject frame=new JSONObject(TaskBroker.read(new File(screen.directory(),"capture.json")));screen.validateCapture(frame);
-    File file=new File(screen.directory(),"screen.png");try(InputStream in=new FileInputStream(file)){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1){out.write(bytes,0,n);if(out.size()>3000000)throw new IOException("Screen image is too large");}
-     return text(screen.json().put("frame",frame).toString()).put("contentItems",new JSONArray()
-       .put(new JSONObject().put("type","inputText").put("text",screen.json().put("frame",frame).toString()))
-       .put(new JSONObject().put("type","inputImage").put("imageUrl","data:image/png;base64,"+Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP))));}
+   case "observe_background":return observe(screen, profileCheck);
    case "open_yelp_search":return text(PhoneYelpSearchRoute.open(args, screen, call).toString());
+   case "prepare_dining_phone":return text(DiningPhoneInput.prepare(call, args, screen).toString());
    case "tap":
     // On a dead screen Android drops the tap and input still reports success: ask the screen process first.
     PhoneGestures.requireLive(screen);
@@ -293,6 +308,39 @@ final class PhoneNativeTools {
     try{DiningPollInput.requireAutomationAvailable();if(Thread.currentThread().isInterrupted())throw new InterruptedException();if(!PhoneExecutionScreens.current(screen))throw new IOException("SCREEN_GENERATION_CHANGED");PhoneTextInput.enter(screen.displayId,value);return text(screen.json().put("action","type_text").put("ok",true).toString());}
     finally{PhoneTextInput.AUTOMATION_LOCK.unlock();}
    default:throw new IOException("Unknown phone tool");
+  }
+ }
+ static JSONObject openApp(PhoneExecutionScreens.Screen screen,String pkg)throws Exception {
+  return PhoneAppLaunch.open(screen, pkg, null);
+ }
+
+ private static JSONObject observe(PhoneExecutionScreens.Screen screen, JSONObject profileCheck)
+     throws Exception {
+  try {
+   screen.command("capture");
+  } catch (IOException refused) {
+   throw PhoneExecutionScreens.captureFailure(refused);
+  }
+  JSONObject frame = new JSONObject(TaskBroker.read(new File(screen.directory(), "capture.json")));
+  screen.validateCapture(frame);
+  JSONObject observation = screen.json().put("frame", frame);
+  if (profileCheck != null && screen.screenKey.equals(profileCheck.opt("screenKey"))
+      && screen.generation.equals(profileCheck.opt("generation"))) {
+   observation.put("bookingProfileCheck", profileCheck.getString("bookingProfileCheck"));
+  }
+  File file = new File(screen.directory(), "screen.png");
+  try (InputStream in = new FileInputStream(file)) {
+   ByteArrayOutputStream out = new ByteArrayOutputStream();
+   byte[] bytes = new byte[4096];
+   int count;
+   while ((count = in.read(bytes)) != -1) {
+    out.write(bytes, 0, count);
+    if (out.size() > 3000000) throw new IOException("Screen image is too large");
+   }
+   return text(observation.toString()).put("contentItems", new JSONArray()
+     .put(new JSONObject().put("type", "inputText").put("text", observation.toString()))
+     .put(new JSONObject().put("type", "inputImage")
+       .put("imageUrl", "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))));
   }
  }
 }

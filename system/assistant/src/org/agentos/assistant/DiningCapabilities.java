@@ -12,6 +12,7 @@ final class DiningCapabilities {
                 .put("pollSendReceipt", true)
                 .put("pollObservation", true)
                 .put("booking", true)
+                .put("phoneFallback", true)
                 .put("reservationFeed", true)
                 .put("calendarFollowUp", true)
                 .put("rideFollowUp", true);

@@ -116,6 +116,11 @@ internal class AgentGatewayProtocol private constructor() {
                 when (input.opt("action")) {
                     "register" -> PanelProtocol.exact(args, setOf("intentId", "sourceThreadId", "sourceReply", "groupName", "question", "options"))
                     "status" -> PanelProtocol.exact(args, setOf("intentId"))
+                    "direct-send", "direct-inspect" -> {
+                        PanelProtocol.exact(args, setOf("intentId", "executionThreadId"))
+                        if (!args.has("executionThreadId")) throw IOException("INVALID_ARGUMENT")
+                        requireId(args, "executionThreadId")
+                    }
                     else -> throw IOException("UNSUPPORTED_DINING_ACTION")
                 }
                 return input

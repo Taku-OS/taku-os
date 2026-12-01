@@ -28,6 +28,7 @@ final class DiningPollBooking {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final long WATCH_LIFETIME_MS = 12 * 60 * 60 * 1_000L;
+    private static final int BOOKING_PREFILL_VERSION = 1;
     private static volatile Context owner;
     private static boolean recoveryScheduled;
 
@@ -136,6 +137,7 @@ final class DiningPollBooking {
                             try {
                                 watch = all.getJSONObject(id);
                                 if (!watch.optBoolean("active", true)) continue;
+                                DiningPhoneFallback.recover(context, watch);
                                 State state = state(watch);
                                 if (watch.optBoolean("dispatching")
                                         && state.phase() == Phase.STARTING) {
@@ -188,6 +190,7 @@ final class DiningPollBooking {
 
     static void restore(Context context) {
         Context app = context.getApplicationContext();
+        DiningBookingRideIsland.clearRetainedNotification(app);
         activate(app);
         execute(
                 () -> {
@@ -240,6 +243,11 @@ final class DiningPollBooking {
                     case "dining/poll/inspect",
                                     "dining/poll/verify-date",
                                     "dining/poll/begin-submit",
+                                    "dining/poll/observe-unavailable",
+                                    "dining/poll/reconcile-unavailable",
+                                    "dining/poll/verify-slot-date",
+                                    "dining/poll/phone-status",
+                                    "dining/poll/recover-unsubmitted",
                                     "dining/poll/reconcile",
                                     "dining/poll/reconcile-date" ->
                             Set.of("id");
@@ -249,12 +257,21 @@ final class DiningPollBooking {
         JSONObject watch = require(context, args.getString("id"));
         if (!watch.optBoolean("active", true) || !DiningPollSendObserver.handles(watch))
             throw new IOException("REQUEST_EXPIRED");
+        if (method.equals("dining/poll/recover-unsubmitted")) return restoreUnsubmitted(context, watch);
         DiningPollSendObserver.activate(context, watch.getString("id"));
         return switch (method) {
             case "dining/poll/respond" ->
-                    DiningPollSendObserver.respond(context, watch, args, false);
-            case "dining/poll/retry-confirmation" ->
-                    DiningPollSendObserver.respond(context, watch, args, true);
+                    args.getBoolean("accepted")
+                            ? confirmBooking(context, watch, args.getString("key"), "", null)
+                            : DiningPollSendObserver.respond(context, watch, args, false);
+            case "dining/poll/retry-confirmation" -> {
+                String key = args.getString("key");
+                DiningPollConfirmationState.validate(watch, key, true);
+                yield confirmBooking(
+                        context, watch, key,
+                        DiningPollConfirmationState.uiRevision(watch.getJSONObject("confirmation")),
+                        null);
+            }
             case "dining/poll/dismiss-confirmation" ->
                     DiningPollBookingConfirmation.dismiss(context, watch, args.getString("key"));
             case "dining/poll/inspect" -> DiningBookingRead.inspect(context, watch);
@@ -264,6 +281,13 @@ final class DiningPollBooking {
                     DiningBookingRead.forward(watch, "booking-verify-date");
             case "dining/poll/begin-submit" ->
                     DiningBookingRead.forward(watch, "booking-begin-submit");
+            case "dining/poll/observe-unavailable" ->
+                    DiningBookingRead.forward(watch, "booking-observe-unavailable");
+            case "dining/poll/reconcile-unavailable" ->
+                    DiningBookingRead.forward(watch, "booking-reconcile-unavailable");
+            case "dining/poll/verify-slot-date" ->
+                    DiningBookingRead.forward(watch, "booking-verify-slot-date");
+            case "dining/poll/phone-status" -> DiningPhoneFallback.status(context, watch);
             case "dining/poll/booking-form" -> {
                 BookingDetails details =
                         bookingDetailsTarget(
@@ -287,30 +311,72 @@ final class DiningPollBooking {
 
     record BookingDetails(String restaurant, String address, DiningPollSchedule schedule) {}
 
+    private static JSONObject restoreUnsubmitted(Context context, JSONObject watch) throws Exception {
+        Instant now = Instant.now();
+        JSONObject candidate = new JSONObject(watch.toString());
+        if (!current(watch, now.toEpochMilli())
+                || !DiningBookingRetry.restore(TaskRuntime.TASKS, candidate, now))
+            throw new IOException("BOOKING_RETRY_NOT_SAFE");
+        String id = watch.getString("id");
+        String thread = state(watch).meal().sourceThreadId();
+        if (!DiningBookingRetry.idleRuntime(NativeClient.state(thread)))
+            throw new IOException("BOOKING_RETRY_NOT_SAFE");
+
+        JSONObject latest;
+        // Exclude native callbacks while rechecking and persisting the booking ledger.
+        // The inner monitor is also held by claimCheckout before any final OpenTable click.
+        synchronized (DiningPollOperationLock.class) {
+            if (!DiningPollOperationLock.idle()) throw new IOException("POLL_OPERATION_BUSY");
+            synchronized (DiningPollBooking.class) {
+                latest = require(context, id);
+                if (!watch.getString("taskId").equals(latest.opt("taskId"))
+                        || !watch.getString("bookingRequestId").equals(latest.opt("bookingRequestId"))
+                        || !state(watch).booking().equals(state(latest).booking())
+                        || !current(latest, System.currentTimeMillis())
+                        || !DiningBookingRetry.restore(TaskRuntime.TASKS, latest, Instant.now()))
+                    throw new IOException("BOOKING_RETRY_NOT_SAFE");
+                save(context, latest);
+            }
+        }
+        DiningPollSendObserver.activate(context, id);
+        return latest;
+    }
+
     static BookingDetails bookingDetailsTarget(
             Context context, String id, String key, String revision) throws Exception {
-        JSONObject watch = require(context, id);
+        return bookingDetailsTarget(context, require(context, id), key, revision);
+    }
+
+    private static BookingDetails bookingDetailsTarget(
+            Context context, JSONObject watch, String key, String revision) throws Exception {
         DiningPollIslandModel.validateAction(watch, key, "details", revision);
+        if (!current(watch, System.currentTimeMillis())) throw new IOException("REQUEST_EXPIRED");
+        if (prefill(watch)) save(context, watch);
         State state = state(watch);
+        String address = DiningPollSendObserver.candidateAddress(watch, state);
         return new BookingDetails(
                 state.offer().restaurant().name(),
-                DiningPollSendObserver.candidateAddress(watch, state),
-                DiningPollSchedule.read(watch.optJSONObject("bookingSchedule"))
-                        .availableAt(Instant.now()));
+                address,
+                DiningPollSchedule.forWatch(watch, address).availableAt(Instant.now()));
     }
 
     static JSONObject submitBookingForm(
             Context context, String id, String key, String revision, JSONObject values)
             throws Exception {
-        JSONObject watch = require(context, id);
-        DiningPollIslandModel.validateAction(watch, key, "details", revision);
-        var known =
-                DiningPollSchedule.read(watch.optJSONObject("bookingSchedule"))
-                        .availableAt(Instant.now());
-        DiningPollSchedule schedule = DiningPollBookingForm.complete(known, values, Instant.now());
+        return confirmBooking(context, require(context, id), key, revision, values);
+    }
+
+    private static JSONObject confirmBooking(
+            Context context, JSONObject watch, String key, String revision, JSONObject values)
+            throws Exception {
+        BookingDetails target = bookingDetailsTarget(context, watch, key, revision);
+        if (values == null && !target.schedule().complete())
+            throw new IOException("MEAL_DETAILS_REQUIRED");
+        DiningPollSchedule schedule = DiningPollBookingForm.complete(
+                target.schedule(), values == null ? new JSONObject() : values, Instant.now());
         DiningPollSendObserver.bookWithDetails(
                 context, watch, key, !revision.isEmpty(), schedule.when(), schedule.people());
-        return require(context, id);
+        return require(context, watch.getString("id"));
     }
 
     private static JSONObject watch(Context context, JSONObject intent) throws Exception {
@@ -325,8 +391,10 @@ final class DiningPollBooking {
         }
         if (existing != null) {
             if (current(existing, System.currentTimeMillis())
-                    && existing.optBoolean("active", true))
+                    && existing.optBoolean("active", true)) {
+                if (prefill(existing)) save(context, existing);
                 DiningPollSendObserver.activate(context, existing.getString("id"));
+            }
             return existing;
         }
         String thread = intent.getString("sourceThreadId"), group = intent.getString("groupName");
@@ -360,18 +428,28 @@ final class DiningPollBooking {
                         .put("sendConfirmed", true);
         if (!current(watch, System.currentTimeMillis()))
             throw new IOException("POLL_WATCH_EXPIRED");
-        prefill(watch, intent);
+        prefill(watch);
         save(context, watch);
         DiningPollSendObserver.activate(context, id);
         return watch;
     }
 
-    private static void prefill(JSONObject watch, JSONObject intent) {
+    private static boolean prefill(JSONObject watch) {
+        if (watch.optInt("bookingPrefillVersion") == BOOKING_PREFILL_VERSION
+                || !watch.optBoolean("sendConfirmed")
+                || DiningPollConfirmationState.submitted(watch)) return false;
         try {
-            JSONObject result = NativeClient.exchange(DiningPollSendSource.readRequest(intent));
-            DiningPollSendSource.verify(intent, result);
-            JSONObject reply = result.getJSONObject("reply"), addresses = new JSONObject();
             State state = state(watch);
+            JSONObject source = watch.getJSONObject("sourceReply");
+            JSONObject registration = new JSONObject()
+                    .put("sourceThreadId", state.meal().sourceThreadId())
+                    .put("sourceReply", source)
+                    .put("options", new JSONArray(state.meal().restaurants().stream()
+                            .map(Restaurant::name).toList()));
+            JSONObject result =
+                    NativeClient.exchange(DiningPollSendSource.readRequest(registration));
+            DiningPollSendSource.verify(registration, result);
+            JSONObject reply = result.getJSONObject("reply"), addresses = new JSONObject();
             for (Restaurant option : state.meal().restaurants()) {
                 try {
                     addresses.put(
@@ -379,27 +457,23 @@ final class DiningPollBooking {
                             DiningPollReceiptTarget.candidateAddress(
                                     state.meal().sourceThreadId(),
                                     option.name(),
-                                    intent.getJSONObject("sourceReply"),
+                                    source,
                                     reply));
                 } catch (Exception missing) {
                     // A missing branch address cannot authorize an automatic checkout for that
                     // candidate.
                 }
             }
-            watch.put("bookingAddresses", addresses);
             JSONObject card = reply.getJSONObject("card").getJSONObject("request");
-            Instant now = Instant.now();
-            DiningPollSchedule schedule =
-                    DiningPollSchedule.prefill(card.optString("summary"), now);
-            if (schedule.complete() && addresses.length() == state.meal().restaurants().size()) {
-                watch.put("bookingSchedule", schedule.fields());
-                watch.put(
-                        "state",
-                        DiningPollBookingCodec.state(
-                                withSchedule(state, schedule.when(), schedule.people(), now)));
-            }
+            DiningPollSchedule schedule = DiningPollSchedule.read(watch.optJSONObject("bookingSchedule"))
+                    .merge(DiningPollSchedule.fromCard(card, Instant.now()));
+            watch.put("bookingAddresses", addresses)
+                    .put("bookingSchedule", schedule.fields())
+                    .put("bookingPrefillVersion", BOOKING_PREFILL_VERSION);
+            return true;
         } catch (Exception unavailable) {
             android.util.Log.w("TakuDining", "Optional booking details unavailable");
+            return false;
         }
     }
 

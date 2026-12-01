@@ -330,7 +330,10 @@ export function projectSession(value: unknown): SessionView {
   supersedeCards(blocks);
   const complete = root.historyComplete === true;
   const knownEmpty = root.knownEmpty === true && !blocks.length && !activeTurnId;
-  const queued = task.published === true && ['queued', 'running'].includes(string(task.state)) && !activeTurnId;
+  const taskTurnId = label(record(root.runtime).turnId);
+  const taskTurn = taskTurnId ? turns.find(turn => label(record(turn).id) === taskTurnId) : undefined;
+  const taskTurnFinished = Boolean(taskTurn) && itemStatus(record(taskTurn)) !== 'running';
+  const queued = task.published === true && ['queued', 'running'].includes(string(task.state)) && !activeTurnId && !taskTurnFinished;
   // The gateway only exposes task/request after matching request.conversationId to this thread.
   // Keep a failed TaskBroker submission separate from native turn/message history.
   const running = Boolean(activeTurnId) || blocks.some(b => b.active) || queued;

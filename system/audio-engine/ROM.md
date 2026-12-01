@@ -1,7 +1,7 @@
 # Audio Engine ROM delivery
 
 The userdebug/eng Taku product includes the platform-signed Audio Engine, its
-five approved privileged audio permissions, the assistant's existing
+privileged audio permissions, the assistant's existing
 `MODIFY_AUDIO_ROUTING` request, the CLI bridge, and English/Chinese Zipformer
 and multilingual Kokoro resources. Runtime microphone/notification permission
 prompts are unchanged. No credentials or cloud subscription are bundled.
@@ -59,7 +59,7 @@ non-signature APK entries must remain identical.
 
 `tests/rom-device.py --serial emulator-N --require-readonly --output PATH`
 checks an explicitly disposable `Taku_Audio_ROM_*` AVD: system APK path, every
-sealed asset, five engine privileges, init-started Broker, absence of private
+sealed asset, engine privileges, init-started Broker, absence of private
 models and a read-only system_ext without overlay mounts. Install only the test
 APK and run `org.agentos.audio.tests/.RomModelsProbe` to exercise real JNI,
 English/Chinese TTS and recognition against the bundled weights. The probe
@@ -77,6 +77,6 @@ The API 36 AOSP SDK fixture does not define the feature-flagged
 `BYPASS_CONCURRENT_RECORD_AUDIO_RESTRICTION` permission at runtime. For that
 fixture only, pass `--allow-unsupported-permissions` and instrumentation
 `-e allowUnsupportedPermissions true`. Reports list unsupported permissions
-and set `allFivePermissionsVerified=false`; a defined but denied permission
+and set `allPermissionsVerified=false`; a defined but denied permission
 still fails. Do not use this exception for target-ROM acceptance. The normal
-strict defaults require all five permissions.
+strict defaults require all listed permissions.

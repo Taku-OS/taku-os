@@ -88,12 +88,41 @@ final class DiningBookingRidePolicy {
                         .equals(intent.optString("uri"));
     }
 
+    static boolean observesCalendarVisit(JSONObject entry) {
+        return entry != null
+                && Set.of("waiting_details", "offered", "failed").contains(entry.optString("phase"));
+    }
+
     static boolean activeVisit(JSONObject entry, long now) {
         long openedAt = entry.optLong("calendarOpenedAt");
-        return !entry.optString("calendarDispatchCursor").isBlank()
+        return entry.opt("calendarDispatchCursor") instanceof String dispatch
+                && !dispatch.isBlank()
                 && openedAt > 0
                 && now >= openedAt
                 && now - openedAt <= VISIT_WINDOW_MS;
+    }
+
+    static boolean hasUnannouncedVisit(JSONObject entry, long now) {
+        return observesCalendarVisit(entry)
+                && activeVisit(entry, now)
+                && !entry.optString("calendarDispatchCursor")
+                        .equals(entry.optString("autoOfferDispatchCursor"));
+    }
+
+    static boolean homeIsIdle(JSONObject home) {
+        return home != null
+                && !home.optBoolean("working")
+                && !home.optBoolean("needsUser")
+                && !home.optBoolean("sending")
+                && home.isNull("question");
+    }
+
+    static boolean allowsAutomaticOffer(JSONObject home) {
+        if (!homeIsIdle(home)) return false;
+        JSONObject options = home.optJSONObject("options");
+        return "none".equals(home.optString("entry"))
+                && home.isNull("share")
+                && (options == null || !options.optBoolean("visible"));
     }
 
     static boolean observeDetails(JSONObject entry, Observation observation, long now)
@@ -251,21 +280,10 @@ final class DiningBookingRidePolicy {
     }
 
     static boolean needsPolling(JSONObject entry) {
-        if (entry == null) return false;
-        return Set.of(
-                        "waiting_details",
-                        "offered",
-                        "failed",
-                        "input_required",
-                        "collecting_input",
-                        "input_ready",
-                        "ended",
-                        "submitting",
-                        "queued",
-                        "running",
-                        "unknown",
-                        "awaiting_review")
-                .contains(entry.optString("phase"));
+        return entry != null
+                && (observesCalendarVisit(entry)
+                        || Set.of("submitting", "queued", "running", "unknown", "awaiting_review")
+                                .contains(entry.optString("phase")));
     }
 
     static void action(JSONObject entry, String key, String action) throws Exception {

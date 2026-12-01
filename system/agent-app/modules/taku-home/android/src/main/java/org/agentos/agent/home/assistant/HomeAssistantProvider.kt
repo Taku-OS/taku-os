@@ -73,6 +73,7 @@ class HomeAssistantProvider : ContentProvider() {
           "assistant/handoff" -> return@onMain session.handoff(p.threadId(), p.optionalString("turnId"), p.optionalString("taskId"),
             IslandHandoff.knownTurns(p.optJSONArray("knownTurnIds")?.let { list -> List(list.length()) { list.opt(it) } }))
           "assistant/reclaim" -> return@onMain JSONObject().put("reclaimed", session.reclaim(p.threadId()))
+          "assistant/return-candidates" -> return@onMain session.returnCandidates(p.threadId())
         }
         when (method) {
           "assistant/get" -> {}

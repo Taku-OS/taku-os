@@ -2,5 +2,6 @@
 <permissions>
     <privapp-permissions package="org.agentos.assistant">
         <permission name="android.permission.MODIFY_AUDIO_ROUTING"/>
+        <permission name="android.permission.CONTROL_INCALL_EXPERIENCE"/>
     </privapp-permissions>
 </permissions>

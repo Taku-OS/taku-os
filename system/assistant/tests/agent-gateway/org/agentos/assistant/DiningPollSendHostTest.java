@@ -10,6 +10,7 @@ import java.util.List;
 
 public final class DiningPollSendHostTest {
     private static final String THREAD = "00000000-0000-4000-8000-000000000001";
+    private static final String EXECUTION = "00000000-0000-4000-8000-000000000003";
     private static final String INTENT = "f132ee20-4133-42c9-8000-000000000002";
     private static final String HASH = "a".repeat(64);
     private static final String GROUP = "Dinner test group";
@@ -17,6 +18,7 @@ public final class DiningPollSendHostTest {
     public static void main(String[] args) throws Exception {
         completedReplyOwnsPollOptions();
         sendAttemptCanNeverBeReplayed();
+        directRetryKeepsTheRegisteredIntentAndOwner();
         cleanupFailureKeepsTheConfirmedReceipt();
         failedJournalCommitDoesNotExposeAnUndurableReceipt();
         verifiedGroupSearchRejectsAnOffscreenDuplicate();
@@ -146,6 +148,32 @@ public final class DiningPollSendHostTest {
                 "the recovery path cannot replay an attempted send");
     }
 
+    private static void directRetryKeepsTheRegisteredIntentAndOwner() throws Exception {
+        MemoryPreferences prefs = new MemoryPreferences();
+        JSONObject saved = DiningPollSendJournal.register(prefs, registration());
+        JSONObject inspected = DiningPollSendJournal.claimDirect(prefs, INTENT, EXECUTION, true);
+        check(!inspected.has("executionThreadId"), "an inspect does not claim an unsent poll");
+        rejects("POLL_EXECUTION_THREAD_CHANGED",
+                () -> DiningPollSendJournal.claimDirect(prefs, INTENT, THREAD, false));
+        JSONObject claimed = DiningPollSendJournal.claimDirect(prefs, INTENT, EXECUTION, false);
+        check(EXECUTION.equals(claimed.optString("executionThreadId")), "the native execution owns the intent");
+        check(saved.getString("contentHash").equals(claimed.getString("contentHash")), "the exact approved poll survives a retry");
+        rejects("POLL_EXECUTION_THREAD_CHANGED",
+                () -> DiningPollSendJournal.claimDirect(prefs, INTENT, INTENT, false));
+
+        JSONObject attempted = DiningPollSendState.beforeClick(claimed.put("status", "bound"), 500L);
+        DiningPollSendJournal.save(prefs, attempted);
+        JSONObject replay = DiningPollSendJournal.claimDirect(prefs, INTENT, EXECUTION, false);
+        check(!DiningPollSendState.mayClick(replay) && replay.getLong("sendAttemptedAt") == 500L,
+                "the direct path retains the original attempt and cannot replay it");
+
+        JSONObject request = new JSONObject().put("action", "direct-send")
+                .put("args", new JSONObject().put("intentId", INTENT).put("executionThreadId", EXECUTION));
+        AgentGatewayProtocol.request("diningPoll", request.toString());
+        request.getJSONObject("args").remove("executionThreadId");
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("diningPoll", request.toString()));
+    }
+
     private static void failedJournalCommitDoesNotExposeAnUndurableReceipt() throws Exception {
         MemoryPreferences prefs = new MemoryPreferences();
         JSONObject bound = DiningPollSendJournal.register(prefs, registration()).put("status", "bound");
@@ -241,6 +269,8 @@ public final class DiningPollSendHostTest {
                         "send-bind",
                         "send",
                         "send-inspect",
+                        "direct-send",
+                        "direct-inspect",
                         "send-native-v1")) {
             String route = "dining/poll/" + method;
             check(

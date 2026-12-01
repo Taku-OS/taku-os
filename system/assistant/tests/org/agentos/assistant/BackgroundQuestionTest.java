@@ -48,6 +48,32 @@ public final class BackgroundQuestionTest {
         SurfaceSpec fallback=BackgroundQuestion.fromPending("phone/confirmAction",params(),Locale.FRENCH).surface("fr",1);
         check(fallback.actions().get(1).label().equals("Edit details"),"English default for other locales");
 
+        JSONObject diningPhone=new JSONObject().put("threadId","actual-thread")
+            .put("diningPhone",true)
+            .put("arguments",new JSONObject()
+                .put("title","Call restaurant")
+                .put("summary","OpenTable is unavailable. Taku will call the restaurant once to request this reservation.")
+                .put("confirmLabel","Call restaurant")
+                .put("fields",new JSONArray()
+                    .put(new JSONObject().put("label","Restaurant").put("value","Example Bistro").put("style","field"))
+                    .put(new JSONObject().put("label","Address").put("value","123 Example Street").put("style","field"))
+                    .put(new JSONObject().put("label","Phone").put("value","+1 (212) 555-0100").put("style","field"))
+                    .put(new JSONObject().put("label","Guests").put("value","2").put("style","fact"))));
+        BackgroundQuestion phoneQuestion=BackgroundQuestion.fromPending("phone/confirmAction",diningPhone,Locale.ENGLISH);
+        SurfaceSpec phoneSurface=phoneQuestion.surface("ask-phone",3);
+        check(phoneSurface.placement().equals("top"),"Locked dining phone confirmation opens from top island");
+        check(phoneSurface.actions().size()==2,"Locked dining phone confirmation omits Edit details");
+        check(phoneSurface.actions().get(0).id().equals("answer-0") && phoneSurface.actions().get(0).label().equals("Call restaurant") && phoneSurface.actions().get(0).primary(),"Dining phone primary action");
+        check(phoneSurface.actions().get(1).id().equals("answer-2") && phoneSurface.actions().get(1).label().equals("Not now") && !phoneSurface.actions().get(1).primary(),"Dining phone secondary button");
+        check(phoneQuestion.response("answer-0",3,3).getString("decision").equals("confirm"),"Dining phone confirm maps to confirm");
+        check(phoneQuestion.response("answer-1",3,3)==null,"Omitted modify action cannot fire on locked phone card");
+        check(phoneQuestion.response("answer-2",3,3).getString("decision").equals("cancel"),"Dining phone cancel maps to cancel");
+        JSONObject strippedDiningPhone=new JSONObject(diningPhone.toString());
+        strippedDiningPhone.remove("diningPhone");
+        check(!BackgroundQuestion.isDiningPhone(strippedDiningPhone),"Titles and labels cannot mark an ordinary confirmation as a dining phone request");
+        SurfaceSpec strippedSurface=BackgroundQuestion.fromPending("phone/confirmAction",strippedDiningPhone,Locale.ENGLISH).surface("ask-phone-stripped",4);
+        check(strippedSurface.placement().equals("bottom") && strippedSurface.actions().size()==3,"Ordinary confirmation retains its edit button and bottom placement");
+
         JSONObject ask=new JSONObject().put("arguments",new JSONObject().put("question","Which time?").put("options",new JSONArray().put("19:00").put("20:00")));
         BackgroundQuestion choice=BackgroundQuestion.fromPending("phone/askUser",ask,Locale.ENGLISH);
         check(choice.surface("ask-user",1).placement().equals("bottom") && choice.surface("ask-user",1).initialState().equals("expanded"),"Questions remain expanded at bottom");

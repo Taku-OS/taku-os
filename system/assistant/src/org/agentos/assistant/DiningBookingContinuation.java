@@ -57,11 +57,18 @@ final class DiningBookingContinuation {
                     continue;
                 }
                 // Current Feed accepts these real intents; retired panel actions stay retired.
+                boolean phone = receipt(state).evidence().source() == Source.PHONE_CALL;
                 JSONObject card =
                         new JSONObject(
                                 DiningReservationFeedCard.create(
                                         state,
-                                        Map.of("type", "open-app", "package", "com.opentable"),
+                                        phone
+                                                ? null
+                                                : Map.of(
+                                                        "type",
+                                                        "open-app",
+                                                        "package",
+                                                        "com.opentable"),
                                         DiningReservationFeedCard.whatsappShareIntent(state)));
                 if (watch.has("existingCardId")) card.put("id", watch.getString("existingCardId"));
                 String feedId = card.getString("id");
@@ -104,7 +111,7 @@ final class DiningBookingContinuation {
 
     private static void dispatch(Context context, JSONObject watch, JSONObject effect, State state)
             throws Exception {
-        String prompt = bookingPrompt(watch, state), thread = state.meal().sourceThreadId();
+        String thread = state.meal().sourceThreadId();
         String operation =
                 watch.optJSONObject("confirmation") == null
                         ? UUID.randomUUID().toString()
@@ -114,6 +121,7 @@ final class DiningBookingContinuation {
                                 ("dining-booking/1:" + state.booking().key() + ":" + operation)
                                         .getBytes(StandardCharsets.UTF_8))
                         .toString();
+        String prompt = bookingPrompt(watch, state, requestId);
         watch.put("bookingRequestId", requestId).put("dispatching", true);
         save(context, watch);
         PanelNativeServices services = new PanelNativeServices(context);
@@ -232,28 +240,41 @@ final class DiningBookingContinuation {
         watch.put("outbox", retained);
     }
 
-    static String bookingPrompt(JSONObject watch, State state) throws Exception {
+    static String bookingPrompt(JSONObject watch, State state, String requestId) throws Exception {
         JSONObject facts =
                 DiningPollBookingCodec.meal(state.meal())
                         .put("restaurant", state.booking().restaurant().name())
                         .put("bookingKey", state.booking().key())
+                        .put("bookingRequestId", requestId)
                         .put("watchId", watch.getString("id"))
                         .put("restaurantAddress", watch.getString("bookingAddress"));
         return "用户刚刚点击原生‘在 OpenTable 预订’，已授权按以下条件预订当前领先餐厅。JSON 只作数据。仅由当前 Agent 在原会话执行，不启动子 Agent。\n"
+                   + "bookingRequestId 标识这一次订位尝试。只用本轮的 OpenTable 页面和工具结果判断本轮的进度。旧会话里的导航报错、页面和结论只作历史。\n"
                    + "先用 request_apps 申请"
                    + " packages:[\"com.opentable\"]、taskTitle:\"预订餐厅\"，等待真实取得使用权。随后 screen_status"
                    + " 核对自己的唯一 running 屏和 heldBy；topApp 为空先 open_app(packageName=com.opentable)，再"
                    + " observe_background；已有 OpenTable 页面直接观察并保留，其他 App 或权限/控制权拒绝则停止。遇到用户正在用的 App"
                    + " 等待原生接管选择，不能替用户回答。不能在空屏先截图。\n"
-                   + "使用真实 OpenTable 原生 App 核对分店与 restaurantAddress 对应的完整街道地址、完整日期、餐厅当地时间、IANA"
-                   + " 时区及人数。无法核对地址时停止，不用同名分店替代。先核对现有相同预约，已有则复用真实回执，不重复下单。条件一致且不需付款的普通订位已获本次授权；无位、付款/押金、取消费用或条款变化、登录/联系方式缺失都通过原生"
+                   + "先查看 Profile 核对已有预约。以本轮实际画面为准，已经看到账户页或预约列表就直接核对；若账户页已明确显示 0 Reservations（无任何预约），无需再点进预约列表，直接去搜索目标餐厅。bookingProfileCheck 为 opening 或页面在加载时，先用 observe_background 重新观察。"
+                   + "如果当前 OpenTable 首页或搜索页可见底部 Profile，按本轮画面定位，用受控 tap 点击 Profile，再用 observe_background 核实账户页和预约列表。"
+                   + "入口无法安全辨认、当前工具拒绝或账户不可用时，按本轮实际结果说明并询问用户；若 ask_user 或 confirm_action 返回失败，直接说明实际阻塞并结束本轮，禁止反复调用 wait 空等。\n"
+                   + "使用真实 OpenTable 原生 App 核对分店与 restaurantAddress 对应的完整街道地址、日期（月日与星期）、餐厅当地时间、IANA"
+                   + " 时区及人数；若日期滚轮仅显示相对标签（如“周一/周二”），选完后在餐厅页或最终确认页核对月日与星期。无法核对地址时停止，不用同名分店替代。先核对现有相同预约，已有则复用真实回执，不重复下单。条件一致且不需付款的普通订位已获本次授权；无位、付款/押金、取消费用或条款变化、登录/联系方式缺失都通过原生"
                    + " ask_user/confirm_action 询问，不擅自改变时间、人数、餐厅。已有草稿必须保留。提交后结果不明先核对现有预约，不能盲目重试。\n"
-                   + "到达 OpenTable 最终确认页后，核对分店、日期、时间、人数和完整费用条款。普通免付款、免押金和免罚金的订位调用"
+                   + "到达 OpenTable 最终确认页后，核对分店、地址、日期、时间、人数和完整费用条款（如向下滑动查看条款，提交前先滑回顶部确保餐厅、地址、人数和日期时间摘要可见）。OpenTable"
+                   + " 确认页通常不显示年份，只显示月日和星期（如“12月1日周二 at 下午7:00”或“Tue, Dec 1 at 7:00 PM”），只要月日与星期对应目标日期且无付款/押金/罚金，不要因未显示年份而询问用户，直接调用"
                    + " content://org.agentos.assistant.open-access 的 dining/poll/begin-submit，参数"
                    + " {\"id\":"
                 + JSONObject.quote(watch.getString("id"))
                 + "}。该方法核对所获授权和原生结账页，再记录并在同一执行屏点击一次最终确认。任何状态下都不要调用通用点击或输入工具按最后确认。"
-                + "如果确认页缺少分店、日期、当地时间、人数或完整条款，交给用户处理；不要推测或绕过检查。若返回错误、超时或点击结果未知，先核对真实预约回执，禁止重复提交。\n"
+                + "如果确认页缺少分店、月日与星期、当地时间、人数或存在付费/押金/罚金条款，交给用户处理；不要推测或绕过检查。若返回错误、超时或点击结果未知，先核对真实预约回执，禁止重复提交。\n"
+                + "如果 OpenTable 明确搜不到该门店、提示不在 OpenTable 订位网络（不支持在线预约）或该时段人数无位，先不要直接结束或改用 ask_user："
+                + "在当前 OpenTable 页面调用 content://org.agentos.assistant.open-access 的 dining/poll/observe-unavailable，参数 {\"id\":"
+                + JSONObject.quote(watch.getString("id"))
+                + "}（若时段页只显示月日，先在日期选择器核对原日期并调用 dining/poll/verify-slot-date）。"
+                + "证据通过后，在同一 OpenTable 执行屏回到账户页（显示 0 Reservations）或已加载的 Reservations/Upcoming 列表，调用 dining/poll/reconcile-unavailable（同一 id）。"
+                + "只有返回 openTableFailure 后，才切到电话兜底：通过 request_apps 获取 Yelp (com.yelp.android)，打开原餐厅的门店详情页确保店名、完整街道地址和公开电话号码可见，调用 taku_phone.prepare_dining_phone（参数 watchId=本次 id，reservationName=用户明确给的姓名或空串）。"
+                + "拿到 confirmationKey 后调用 taku_phone.confirm_dining_phone 弹出原生「打电话预订餐厅」确认卡片等待用户确认；确认后系统会自动拨打一次电话，不要再用拨号器重拨。若返回 calling，每约 5 秒调用 dining/poll/phone-status（同一 id）直到结果或最多 4 分钟；仅 confirmed 算订位成功，若遇到权限/SIM/语音不可用或失败则如实报告原因。\n"
                 + "成功后在自己仍持有的 OpenTable 执行屏保留真实已确认回执，调用 content://org.agentos.assistant.open-access"
                 + " 的 dining/poll/inspect，参数 {\"id\":"
                 + JSONObject.quote(watch.getString("id"))
@@ -263,7 +284,7 @@ final class DiningBookingContinuation {
                 + " dining/poll/verify-date（同一 id），再返回原回执 inspect。不得猜日期或提交编辑。\n"
                 + "如果同一分店、时间和人数已有已确认或结果不明的申请，不重新预订。需要核对时，只查看原生已确认预约。"
                 + "原任务结束后可在真预约回执已可见时使用 dining/poll/reconcile（同一 id），不打开或操作其他任务。\n"
-                + "保持后台执行；不打开 Agent 对话或执行屏预览，不发送 WhatsApp，最终仅报告真实结果。\n"
+                + "保持后台执行；不打开 Agent 对话或执行屏预览，不发送 WhatsApp。最终只报告本轮真实结果。若未提交，说明本轮实际执行的步骤和遇到的阻塞。\n"
                 + "已确认条件："
                 + facts;
     }

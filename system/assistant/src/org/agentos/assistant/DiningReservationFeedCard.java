@@ -22,12 +22,13 @@ final class DiningReservationFeedCard {
             Map<String, Object> editIntent,
             Map<String, Object> shareIntent) {
         DiningPollBookingFlow.Receipt receipt = DiningPollBookingFlow.receipt(state);
-        editIntent = intent(editIntent);
+        boolean phone = receipt.evidence().source() == DiningPollBookingFlow.Source.PHONE_CALL;
+        String app = phone ? "Phone call" : "OpenTable";
         shareIntent = intent(shareIntent);
         Map<String, Object> elements = new LinkedHashMap<>();
         elements.put(
                 "header",
-                node("AppHeader", map("title", "OpenTable", "trailing", "Reservation confirmed")));
+                node("AppHeader", map("title", app, "trailing", "Reservation confirmed")));
         elements.put(
                 "name",
                 node(
@@ -90,9 +91,17 @@ final class DiningReservationFeedCard {
                         map("gap", 12, "padding", 12, "align", "center"),
                         content.toArray(String[]::new)));
         elements.put("inset", node("Inset", map("fill", "content-100", "radius", 12), "content"));
-        elements.put("edit", button("Open OpenTable", "secondary", "edit"));
+        Map<String, Object> actions = new LinkedHashMap<>();
+        List<String> buttons = new ArrayList<>();
+        if (!phone) {
+            elements.put("edit", button("Open OpenTable", "secondary", "edit"));
+            actions.put("edit", map("label", "Open OpenTable", "intent", intent(editIntent)));
+            buttons.add("edit");
+        }
         elements.put("share", button("Share to group", "primary", "share"));
-        elements.put("buttons", node("Row", map("gap", 8), "edit", "share"));
+        actions.put("share", map("label", "Share to group", "intent", shareIntent));
+        buttons.add("share");
+        elements.put("buttons", node("Row", map("gap", 8), buttons.toArray(String[]::new)));
         elements.put("card", node("Column", map("gap", 12), "header", "inset", "buttons"));
         String id =
                 "dining.reservation."
@@ -104,7 +113,9 @@ final class DiningReservationFeedCard {
                 "id",
                 id,
                 "source",
-                map("id", "agent", "app", "OpenTable", "package", "com.opentable"),
+                phone
+                        ? map("id", "agent", "app", app)
+                        : map("id", "agent", "app", app, "package", "com.opentable"),
                 "layout",
                 map("span", "full", "surface", "card"),
                 "rank",
@@ -138,11 +149,7 @@ final class DiningReservationFeedCard {
                         "state",
                         map()),
                 "actions",
-                map(
-                        "edit",
-                        map("label", "Open OpenTable", "intent", editIntent),
-                        "share",
-                        map("label", "Share to group", "intent", shareIntent)));
+                Map.copyOf(actions));
     }
 
     /** A real WhatsApp preview may use this caption; creating it is not sending it. */

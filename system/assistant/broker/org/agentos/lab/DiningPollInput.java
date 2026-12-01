@@ -19,12 +19,14 @@ import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -37,13 +39,30 @@ final class DiningPollInput {
     private static final String PACKAGE = "com.whatsapp";
     private static final Pattern UUID_TEXT = Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}");
     private static final Set<String> ACTIONS = Set.of("bind", "send", "inspect");
+    private static final Set<String> DIRECT_ACTIONS = Set.of("direct-send", "direct-inspect");
     private static final Set<String> FIELDS = Set.of("op", "action", "intentId", "executionThreadId");
     private static final long CALLBACK_MS = 35_000;
+    private static final long DIRECT_CALLBACK_MS = 65_000;
     private static final int MAX_REPLY = 65_536;
+    private static final ReentrantLock DIRECT_SEND = new ReentrantLock();
 
     private DiningPollInput() {}
 
     record Request(String action, String intentId, String claimedThread) {}
+    record DirectRequest(String action, String intentId, String thread,
+            DiningPollObservationInput.Binding binding) {
+        String workerKey() { return thread + "\n" + intentId; }
+
+        void requireTarget(PhoneExecutionScreens.Screen screen, int task) throws IOException {
+            if (screen.legacy || screen.displayId <= 0)
+                throw error("DINING_POLL_SCREEN_UNAVAILABLE");
+            if (binding != null && (!binding.screenKey().equals(screen.screenKey)
+                    || !binding.generation().equals(screen.generation)
+                    || binding.displayId() != screen.displayId || binding.userId() != screen.userId
+                    || binding.taskId() != task))
+                throw error("DINING_POLL_TARGET_CHANGED");
+        }
+    }
     private record Owner(String requestId, String threadId, String turnId) {
         String workerKey() { return threadId + "\n" + turnId; }
     }
@@ -70,6 +89,7 @@ final class DiningPollInput {
     static JSONObject control(JSONObject input) throws Exception {
         String action = input.optString("action");
         if ("observe".equals(action)) return DiningPollObservationInput.control(input);
+        if (DIRECT_ACTIONS.contains(action)) return direct(directRequest(input));
         if (DiningBookingInput.handles(action)) return DiningBookingInput.control(input);
         if (DiningRideCalendarObservation.handles(action)) return DiningRideCalendarObservation.control(input);
         Request request = request(input);
@@ -113,6 +133,154 @@ final class DiningPollInput {
         } finally {
             unregister(owner);
         }
+    }
+
+    static DirectRequest directRequest(JSONObject input) throws Exception {
+        for (Iterator<String> keys = input.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            if (!FIELDS.contains(key) && !"binding".equals(key)) throw error("DINING_POLL_INPUT_INVALID");
+        }
+        if (!"diningPollInput".equals(input.opt("op")) || !(input.opt("action") instanceof String action)
+                || !DIRECT_ACTIONS.contains(action)
+                || !(input.opt("intentId") instanceof String intent) || !UUID_TEXT.matcher(intent).matches()
+                || !(input.opt("executionThreadId") instanceof String thread) || !UUID_TEXT.matcher(thread).matches()
+                || intent.equals(thread))
+            throw error("DINING_POLL_INPUT_INVALID");
+        if ("direct-inspect".equals(action) && !input.has("binding"))
+            throw error("DINING_POLL_TARGET_CHANGED");
+        return new DirectRequest(action, intent, thread, input.has("binding")
+                ? DiningPollObservationInput.decodeBinding(intent, thread, input.optJSONObject("binding")) : null);
+    }
+
+    private static JSONObject direct(DirectRequest request) throws Exception {
+        if (!DIRECT_SEND.tryLock()) throw error("DINING_POLL_INPUT_BUSY");
+        try {
+            try (CleanupWork.Held held = NativeBridge.lock()) {
+                NativeBridge.admissions.reserve(request.thread(), request.intentId());
+                try {
+                    requireDirectIdle(request);
+                    NativeBridge.phoneWorkers.computeIfAbsent(request.workerKey(), ignored -> new HashSet<>())
+                            .add(Thread.currentThread());
+                } catch (Exception failure) {
+                    NativeBridge.admissions.releaseReservation(request.thread(), request.intentId());
+                    throw failure;
+                }
+            }
+            try {
+                return directWithScreen(request);
+            } finally {
+                try (CleanupWork.Held held = NativeBridge.lock()) {
+                    NativeBridge.phoneWorkers.remove(request.workerKey());
+                    NativeBridge.admissions.releaseReservation(request.thread(), request.intentId());
+                }
+            }
+        } finally {
+            DIRECT_SEND.unlock();
+        }
+    }
+
+    private static void requireDirectIdle(DirectRequest request) throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        try (CleanupWork.Held held = NativeBridge.lock()) {
+            if (SessionRemovalRuntime.pending(request.thread()))
+                throw error("DINING_POLL_EXECUTION_CANCELLED");
+            if (!"full".equals(NativeBridge.phonePermissions.getOrDefault(request.thread(), "full")))
+                throw error("DINING_POLL_PERMISSION_REQUIRED");
+            JSONObject state = NativeBridge.state.get(request.thread());
+            JSONObject current = CodexAppServer.currentRequest;
+            if (request.thread().equals(CodexAppServer.activeThread)
+                    || current != null && request.thread().equals(current.optString("conversationId"))
+                    || state != null && !state.optString("activeTurnId").isEmpty()
+                    || NativeBridge.admissions.pending(request.thread()) != 0
+                    || NativeBridge.admissions.realtimeActive(request.thread())
+                    || NativeBridge.phoneWorkers.keySet().stream().anyMatch(key ->
+                            key.startsWith(request.thread() + "\n") && !key.equals(request.workerKey())))
+                throw error("DINING_POLL_INPUT_BUSY");
+        }
+    }
+
+    private static JSONObject directWithScreen(DirectRequest request) throws Exception {
+        DedicatedScreens registry = DedicatedScreensOnDevice.shared();
+        String thread = request.thread();
+        DiningPollObservationInput.Binding binding = request.binding();
+        AtomicBoolean callbackStarted = new AtomicBoolean();
+        boolean acquired = false;
+        boolean releaseScreen = false;
+        try {
+            PhoneExecutionScreens.Lease lease;
+            if (binding == null) {
+                requireAutomationAvailable();
+                JSONObject app = PhoneAppCatalog.requireLaunchable(PACKAGE);
+                JSONObject reserved = registry.requestNow(thread,
+                        Map.of(PACKAGE, app.optString("label", "WhatsApp")), "Send WhatsApp poll");
+                acquired = true;
+                lease = registry.exact(thread, reserved.getString("screenKey"), reserved.getString("generation"));
+            } else {
+                lease = registry.exact(thread, binding.screenKey(), binding.generation());
+            }
+            if (!lease.controlLock().tryLock()) throw error("DINING_POLL_INPUT_BUSY");
+            try {
+                if (binding == null) {
+                    registry.withScreen(thread, DedicatedScreens.Use.OPEN, PACKAGE, screen -> {
+                        ReentrantLock automation = PhoneTextInput.AUTOMATION_LOCK;
+                        if (!automation.tryLock(3, TimeUnit.SECONDS)) throw error("DINING_POLL_INPUT_BUSY");
+                        try {
+                            requireDirectScreen(request, registry, lease, screen);
+                            return PhoneNativeTools.openApp(screen, PACKAGE);
+                        } finally {
+                            automation.unlock();
+                        }
+                    });
+                }
+                JSONObject result = registry.withScreen(thread, DedicatedScreens.Use.ACT_HELD, PACKAGE, screen -> {
+                    ReentrantLock automation = PhoneTextInput.AUTOMATION_LOCK;
+                    if (!automation.tryLock(3, TimeUnit.SECONDS)) throw error("DINING_POLL_INPUT_BUSY");
+                    try {
+                        requireDirectScreen(request, registry, lease, screen);
+                        int task = visibleTask(taskInventory(), screen.displayId, screen.userId).getInt("taskId");
+                        request.requireTarget(screen, task);
+                        JSONObject argument = new JSONObject().put("screenKey", screen.screenKey)
+                                .put("generation", screen.generation).put("displayId", screen.displayId)
+                                .put("userId", screen.userId).put("taskId", task)
+                                .put("packageName", PACKAGE).put("legacy", false)
+                                .put("action", request.action()).put("intentId", request.intentId())
+                                .put("executionThreadId", thread)
+                                .put("turnId", binding == null ? request.intentId() : binding.turn());
+                        callbackStarted.set(true);
+                        JSONObject receipt = nativeCall(argument);
+                        if (!request.intentId().equals(receipt.opt("intentId")))
+                            throw error("DINING_POLL_NATIVE_REPLY_INVALID");
+                        return receipt;
+                    } finally {
+                        automation.unlock();
+                    }
+                });
+                String status = result.optString("status");
+                releaseScreen = result.optBoolean("cleanupConfirmed", true)
+                        && ("registered".equals(status)
+                                || "sent".equals(status) && result.optBoolean("sent"));
+                return result;
+            } finally {
+                lease.controlLock().unlock();
+            }
+        } finally {
+            // An unverified attempt or prepared editor keeps the exact screen for an explicit check.
+            if (releaseScreen || acquired && !callbackStarted.get()) registry.turnEnded(thread);
+        }
+    }
+
+    private static void requireDirectScreen(DirectRequest request, DedicatedScreens registry,
+            PhoneExecutionScreens.Lease lease, PhoneExecutionScreens.Screen screen) throws Exception {
+        requireDirectIdle(request);
+        requireAutomationAvailable();
+        if (lease != registry.exact(request.thread(), screen.screenKey, screen.generation)
+                || screen.legacy || screen.displayId <= 0)
+            throw error("DINING_POLL_SCREEN_UNAVAILABLE");
+        registry.validate(lease);
+        WorkspacePolicy.requireAppAllowed(PACKAGE);
+        if (screen.userId != PhoneAppCatalog.currentUser()) throw error("ANDROID_USER_CHANGED");
+        PhoneGestures.prepare(screen);
+        PhoneGestures.requireIdle(screen.displayId);
     }
 
     private static Owner register(Request request) throws Exception {
@@ -325,7 +493,9 @@ final class DiningPollInput {
             Thread reader = new Thread(output, "dining-poll-native-reply");
             reader.setDaemon(true);
             reader.start();
-            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CALLBACK_MS);
+            long timeout = DIRECT_ACTIONS.contains(argument.optString("action"))
+                    ? DIRECT_CALLBACK_MS : CALLBACK_MS;
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
             for (;;) {
                 if (Thread.interrupted()) {
                     interrupted = true;
@@ -374,7 +544,7 @@ final class DiningPollInput {
             Object intentId = argument.opt("intentId");
             String action = argument.optString("action");
             // A durable sent receipt can be displayed even while the input fence remains closed.
-            if (("send".equals(action) || "inspect".equals(action))
+            if (("send".equals(action) || "inspect".equals(action) || DIRECT_ACTIONS.contains(action))
                     && token.equals(envelope.opt("operationToken"))
                     && Boolean.TRUE.equals(envelope.opt("ok"))
                     && receipt != null

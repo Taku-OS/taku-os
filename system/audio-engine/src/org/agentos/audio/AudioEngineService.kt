@@ -14,10 +14,10 @@ class AudioEngineService : Service() {
     private val clients = mutableMapOf<IBinder, Pair<String,IBinder.DeathRecipient>>()
     private val runtime = AudioRuntime(clock={SystemClock.elapsedRealtime()}) { request ->
         when (request.purpose) {
-            "LIVE_TALK" -> when (request.profileId) {
+            "LIVE_TALK", "CALL_AGENT" -> when (request.profileId) {
                 AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request)
                 AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request)
-                else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
+                else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Unsupported voice provider")
             }
             "SPEAK" -> KokoroDriver(this, request)
             "MEDIA_TRANSLATE" -> MediaTranslationDriver(this, request)
@@ -70,6 +70,12 @@ class AudioEngineService : Service() {
     private fun liveProfile(snapshot: JSONObject?): String =
         snapshot?.optJSONObject("live")?.optString("profileId")?.takeIf { it in AudioProfiles.live } ?: AudioProfiles.LIVE_GROK
 
+    private fun callAgentProfile(snapshot: JSONObject?): String? =
+        AudioProfiles.callAgentProfile(
+            falConfigured = snapshot?.optJSONObject("fal")?.optBoolean("configured") == true,
+            geminiConfigured = geminiConfigured(snapshot),
+        )
+
     private fun geminiConfigured(snapshot: JSONObject?): Boolean =
         snapshot?.optJSONObject("live")?.optJSONObject("gemini")?.optBoolean("configured") == true
     private fun cancelPendingReads(binder: IBinder,code: String) {
@@ -82,6 +88,10 @@ class AudioEngineService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
     override fun onBind(intent: Intent): IBinder = endpoint.binder
     private fun trusted(uid: Int): Boolean = uid == 0 || uid == 2000 || uid == 1000 || packageManager.checkSignatures(uid,applicationInfo.uid) == PackageManager.SIGNATURE_MATCH
+    private fun callAgentCaller(uid: Int): Boolean = runCatching {
+        uid == packageManager.getPackageUid("org.agentos.assistant", 0) &&
+            packageManager.checkSignatures(uid, applicationInfo.uid) == PackageManager.SIGNATURE_MATCH
+    }.getOrDefault(false)
     private fun allowedConfig(uid: Int,snapshot: JSONObject?=config): Boolean {
         val c = snapshot ?: return false
         return c.optBoolean("enabled") && c.optBoolean("audioEnabled") && authorizedConsumer(uid,c)
@@ -125,7 +135,10 @@ class AudioEngineService : Service() {
                     }
                 }
             }
-            if(refreshed==null && (method=="audio.session.open" && params.optString("purpose","DICTATION") in setOf("DICTATION","LIVE_TALK") || method=="audio.capabilities" && (params.has("settingsScope") || params.optString("purpose")=="LIVE_TALK"))) {
+            val callAgent = params.optString("purpose") == "CALL_AGENT"
+            if (callAgent && method == "audio.session.open" && !callAgentCaller(uid))
+                throw AudioFailure("PERMISSION_DENIED", "Only the system Assistant may attach call audio")
+            if(refreshed==null && (method=="audio.session.open" && params.optString("purpose","DICTATION") in setOf("DICTATION","LIVE_TALK","CALL_AGENT") || method=="audio.capabilities" && (params.has("settingsScope") || params.optString("purpose") in setOf("LIVE_TALK","CALL_AGENT")))) {
                 refresh(message,owner)
                 return
             }
@@ -137,15 +150,19 @@ class AudioEngineService : Service() {
                     val legacy = method == "audio.legacy.acquire"
                     if (legacy && uid != 1000) throw AudioFailure("PERMISSION_DENIED","For existing native audio entry points only")
                     val mode=getSystemService(android.media.AudioManager::class.java).mode
-                    if(params.optString("purpose")!="CALL_TRANSLATE" && runtime.findRequest(owner,params.optString("requestKey"))==null && (mode==android.media.AudioManager.MODE_IN_CALL || mode==android.media.AudioManager.MODE_IN_COMMUNICATION))throw AudioFailure("RESOURCE_BUSY","A call is using audio resources")
+                    if(params.optString("purpose")!="CALL_TRANSLATE" && !callAgent && runtime.findRequest(owner,params.optString("requestKey"))==null && (mode==android.media.AudioManager.MODE_IN_CALL || mode==android.media.AudioManager.MODE_IN_COMMUNICATION))throw AudioFailure("RESOURCE_BUSY","A call is using audio resources")
                     val purpose=if(legacy) "LEGACY_REALTIME" else params.optString("purpose","DICTATION")
-                    val language=params.optString("language","zh-CN")
+                    val language=params.optString("language",if(callAgent)"en-US" else "zh-CN")
                     val call=purpose=="CALL_TRANSLATE"
                     val media=purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")
                     val targetLanguage=params.optString("targetLanguage","zh-CN")
-                    val liveProfile = if (purpose == "LIVE_TALK") {
+                    val liveProfile = if (purpose == "LIVE_TALK" || callAgent) {
                         val previous = runtime.findRequest(owner, params.optString("requestKey"))
-                        val profile = previous?.let { runtime.request(owner, it).profileId } ?: liveProfile(snapshot)
+                        val profile = previous?.let { runtime.request(owner, it).profileId }
+                            ?: if (callAgent) {
+                                callAgentProfile(snapshot) ?: throw AudioFailure("PROVIDER_NOT_CONFIGURED",
+                                    "Add a fal Key for Grok Voice in Taku Audio")
+                            } else liveProfile(snapshot)
                         if (params.has("profileId") && params.getString("profileId") != profile)
                             throw AudioFailure(if (previous == null) "UNSUPPORTED_PROFILE" else "REQUEST_CONFLICT", "Live Talk uses the selected provider")
                         profile
@@ -157,11 +174,17 @@ class AudioEngineService : Service() {
                     val needsFal = liveProfile == AudioProfiles.LIVE_GROK || media && (selectedProfile in AudioProfiles.fal || call && outgoingProfile in AudioProfiles.fal)
                     if(needsFal && snapshot?.optJSONObject("fal")?.optBoolean("configured")!=true)throw AudioFailure("PROVIDER_NOT_CONFIGURED","Add a fal Key in Taku Audio first")
                     if(liveProfile == AudioProfiles.LIVE_GEMINI && !geminiConfigured(snapshot))throw AudioFailure("PROVIDER_NOT_CONFIGURED","Add a Gemini Live key in Taku Audio first")
+                    if (callAgent && PstnCallMedia.missingPermissions(this).isNotEmpty())
+                        throw AudioFailure("CALL_AUDIO_PERMISSION_DENIED", "Android has not granted call audio permissions")
+                    if (callAgent && !PstnCallMedia.available(this))
+                        throw AudioFailure("CALL_AUDIO_UNAVAILABLE", "Android PSTN audio redirection is unavailable")
+                    if ((purpose == "DICTATION" || purpose == "LIVE_TALK" || callAgent) &&
+                        runtime.resources(owner).busy && runtime.findRequest(owner,params.optString("requestKey")) == null)
+                        throw AudioFailure("RESOURCE_BUSY", "Audio resources are in use")
                     val voice=if(purpose=="SPEAK" || media)params.optString("voiceId",if(purpose=="SPEAK" || hybrid)defaults?.optString("voiceId") ?: "" else "")else ""
                     val speed=if(purpose=="SPEAK" || hybrid)params.optDouble("speed",defaults?.optDouble("speed",1.0) ?: 1.0).toFloat()else 1f
                     if(purpose=="DICTATION" || purpose=="LIVE_TALK") {
                         if(checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED)throw AudioFailure("PERMISSION_DENIED","Allow the audio engine to use the microphone")
-                        if(runtime.resources(owner).busy && runtime.findRequest(owner,params.optString("requestKey"))==null)throw AudioFailure("RESOURCE_BUSY","Audio resources are in use")
                     }
                     val resolved=if(purpose=="DICTATION")dictationResolver.resolve(
                         if(params.has("settingsScope"))DictationSource.Scoped else DictationSource.Explicit(language,selectedProfile),
@@ -169,18 +192,21 @@ class AudioEngineService : Service() {
                     val request=resolved?.request ?: AudioRequest(purpose,language,selectedProfile,voice,speed,targetLanguage,params.optString("targetPackage",""),params.optString("output","CAPTIONS"),params.optString("originalAudio","KEEP"),outgoingProfile,
                         params.optString("outgoingVoiceId",if(outgoingProfile=="local-hybrid")snapshot?.optJSONObject("reading")?.optJSONObject(language)?.optString("voiceId") ?: "" else ""),
                         params.optDouble("outgoingSpeed",if(outgoingProfile=="local-hybrid")snapshot?.optJSONObject("reading")?.optJSONObject(language)?.optDouble("speed",1.0) ?: 1.0 else 1.0).toFloat(),params.optBoolean("interruptible",false),params.optBoolean("muted",false),
-                        params.optJSONArray("history")?.let{turns->List(turns.length()){index->turns.getJSONObject(index).let{LiveHistoryTurn(it.getString("role"),it.getString("text"))}}} ?: emptyList())
+                        params.optJSONArray("history")?.let{turns->List(turns.length()){index->turns.getJSONObject(index).let{LiveHistoryTurn(it.getString("role"),it.getString("text"))}}} ?: emptyList(),
+                        callInstructions=if(callAgent)params.getString("instructions") else "",
+                        callAttemptKey=if(callAgent)params.getString("requestKey") else "")
                     if(purpose=="SPEAK")VoiceCatalog.select(request.language,request.voiceId)
                     if(request.interruptible || purpose=="LIVE_TALK") {
                         if(checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED)throw AudioFailure("PERMISSION_DENIED","Allow the audio engine to use the microphone")
                         if(!android.media.audiofx.AcousticEchoCanceler.isAvailable())throw AudioFailure("AEC_UNAVAILABLE","This device has no echo cancellation. Use turn-taking mode")
                     }
-                    if(purpose=="SPEAK" || media || purpose=="LIVE_TALK")showPlaybackNotification(if(purpose=="LIVE_TALK")"Taku Live Talk" else if(call)"Taku is translating this call in both directions" else if(media)"Taku is translating video audio" else if(request.interruptible)"Taku is reading and listening for interruptions"else "Taku is reading",call || request.interruptible || purpose=="LIVE_TALK")
+                    val foreground = purpose=="SPEAK" || media || purpose=="LIVE_TALK" || callAgent
+                    if(foreground)showPlaybackNotification(if(callAgent)"Taku is speaking on the authorized restaurant call" else if(purpose=="LIVE_TALK")"Taku Live Talk" else if(call)"Taku is translating this call in both directions" else if(media)"Taku is translating video audio" else if(request.interruptible)"Taku is reading and listening for interruptions"else "Taku is reading",call || request.interruptible || purpose=="LIVE_TALK" || callAgent)
                     val id=try {runtime.open(owner,request,{ event -> main.post {
                         send(reply,event.json())
                         if(event.type=="Closed" && speechSession==event.sessionId){speechSession=null;stopForeground(STOP_FOREGROUND_REMOVE)}
                     } },params.optString("requestKey"),resolved?.metadata)}catch(e: Exception){if(speechSession==null)stopForeground(STOP_FOREGROUND_REMOVE);throw e}
-                    if((purpose=="SPEAK" || media || purpose=="LIVE_TALK") && runtime.status(owner,id).phase!=AudioPhase.Closed)speechSession=id
+                    if(foreground && runtime.status(owner,id).phase!=AudioPhase.Closed)speechSession=id
                     sessionInfo(owner,id).put("generation",id).put("phase",runtime.status(owner,id).phase.name)
                 }
                 "audio.session.append" -> {
@@ -238,7 +264,7 @@ class AudioEngineService : Service() {
     private fun sessionInfo(owner: String,id: String): JSONObject {
         val request=runtime.request(owner,id)
         return JSONObject().put("sessionId",id).put("purpose",request.purpose).put("language",request.language)
-            .put("profileId",request.profileId).put("processing",if(request.purpose=="LIVE_TALK")"CLOUD_AUDIO" else if(request.purpose=="LEGACY_REALTIME")"EXTERNAL_LEGACY" else if(request.purpose=="CALL_TRANSLATE")if(request.profileId in AudioProfiles.fal || request.outgoingProfileId in AudioProfiles.fal)"CLOUD_AUDIO" else "CLOUD_TEXT" else if(request.profileId=="local-hybrid")"CLOUD_TEXT" else if(request.purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE"))"CLOUD_AUDIO" else "LOCAL_ONLY")
+            .put("profileId",request.profileId).put("processing",if(request.purpose in setOf("LIVE_TALK","CALL_AGENT"))"CLOUD_AUDIO" else if(request.purpose=="LEGACY_REALTIME")"EXTERNAL_LEGACY" else if(request.purpose=="CALL_TRANSLATE")if(request.profileId in AudioProfiles.fal || request.outgoingProfileId in AudioProfiles.fal)"CLOUD_AUDIO" else "CLOUD_TEXT" else if(request.profileId=="local-hybrid")"CLOUD_TEXT" else if(request.purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE"))"CLOUD_AUDIO" else "LOCAL_ONLY")
             .put("voiceId",if(request.purpose=="SPEAK")VoiceCatalog.select(request.language,request.voiceId).id else if(request.profileId=="fal-grok")request.voiceId.ifBlank{"eve"} else if(request.profileId=="local-hybrid")VoiceCatalog.select(request.targetLanguage,request.voiceId).id else "").put("speed",request.speed).put("interruptible",request.interruptible)
             .put("outgoingProfileId",request.outgoingProfileId).put("outgoingProcessing",if(request.outgoingProfileId=="local-hybrid")"CLOUD_TEXT" else "CLOUD_AUDIO").put("outgoingVoiceId",if(request.outgoingProfileId=="fal-grok")request.outgoingVoiceId.ifBlank{"eve"}else if(request.outgoingProfileId=="local-hybrid")VoiceCatalog.select(request.language,request.outgoingVoiceId).id else "").put("outgoingSpeed",request.outgoingSpeed)
             .put("targetLanguage",request.targetLanguage).put("targetPackage",request.targetPackage).put("output",request.output).put("originalAudio",request.originalAudio)
@@ -254,6 +280,25 @@ class AudioEngineService : Service() {
         startForeground(100,notification,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or if(microphone)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
     }
     private fun capabilities(uid: Int,owner: String,filter: JSONObject,snapshot: JSONObject?=config): JSONObject {
+        if (filter.optString("purpose") == "CALL_AGENT") {
+            val profile = callAgentProfile(snapshot)
+            val missing = PstnCallMedia.missingPermissions(this)
+            val mode = getSystemService(android.media.AudioManager::class.java).mode
+            val reasons = buildList {
+                if (!callAgentCaller(uid)) add("PERMISSION_DENIED")
+                if (snapshot == null) add("CONFIG_UNAVAILABLE")
+                else if (!allowedConfig(uid, snapshot)) add("POLICY_DISABLED")
+                if (profile == null) add("PROVIDER_NOT_CONFIGURED")
+                if (missing.isNotEmpty()) add("CALL_AUDIO_PERMISSION_DENIED")
+                else if (!PstnCallMedia.available(this@AudioEngineService)) add("CALL_AUDIO_UNAVAILABLE")
+                if (runtime.resources(owner).busy) add("RESOURCE_BUSY")
+                if (mode != android.media.AudioManager.MODE_NORMAL) add("CALL_IN_PROGRESS")
+                if (filter.optString("language","en-US") !in listOf("en-US","zh-CN")) add("UNSUPPORTED_LANGUAGE")
+            }
+            return JSONObject().put("callAgent",JSONObject().put("available",reasons.isEmpty())
+                .put("profileId",profile ?: JSONObject.NULL).put("unavailableReasons",org.json.JSONArray(reasons))
+                .put("missingPermissions",org.json.JSONArray(missing)))
+        }
         val dictationView=dictationResolver.inspect(snapshot ?: JSONObject())
         val scoped=filter.has("settingsScope")
         val selectedPurpose=filter.optString("purpose",if(scoped)"DICTATION"else "")

@@ -33,6 +33,27 @@ final class PhoneNativeTools {
     }
     static void nextBlockingCall() { entered=new CountDownLatch(1);interrupted=new CountDownLatch(1); }
 }
+final class DiningPhoneInput {
+    static JSONObject prepared;
+    static final AtomicInteger approvals = new AtomicInteger();
+
+    static JSONObject takeOffer(JSONObject params) throws Exception {
+        if (prepared == null || !"one-time-fixture".equals(
+                params.getJSONObject("arguments").optString("confirmationKey"))) {
+            throw new IOException("DINING_PHONE_OFFER_EXPIRED");
+        }
+        JSONObject offer = prepared;
+        prepared = null;
+        return offer;
+    }
+
+    static JSONObject answer(JSONObject params) throws Exception {
+        boolean accepted = params.getBoolean("diningPhoneAccepted");
+        if (accepted) approvals.incrementAndGet();
+        return PhoneNativeTools.text(params.getJSONObject("diningPhoneTarget").getString("attempt"))
+                .put("accepted", accepted);
+    }
+}
 final class PhoneGestures {
     static volatile String badCancellation="";
     static final java.util.List<String> cancellations=new java.util.concurrent.CopyOnWriteArrayList<>();

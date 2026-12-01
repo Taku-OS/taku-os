@@ -41,7 +41,12 @@ final class DiningPollBookingFlow {
 
     enum Source {
         WHATSAPP_POLL_UI,
-        OPENTABLE_RECEIPT_UI
+        OPENTABLE_RECEIPT_UI,
+        PHONE_CALL;
+
+        boolean isBookingProof() {
+            return this == OPENTABLE_RECEIPT_UI || this == PHONE_CALL;
+        }
     }
 
     enum ReceiptStatus {
@@ -178,7 +183,7 @@ final class DiningPollBookingFlow {
                     || people < 1
                     || people > 99
                     || evidence == null
-                    || evidence.source() != Source.OPENTABLE_RECEIPT_UI) fail("RECEIPT_UNVERIFIED");
+                    || !evidence.source().isBookingProof()) fail("RECEIPT_UNVERIFIED");
             confirmationCode = optional(confirmationCode, 120);
             seating = optional(seating, 240);
             restaurantUrl = https(restaurantUrl);
@@ -372,8 +377,15 @@ final class DiningPollBookingFlow {
             State state, String decisionKey, ZonedDateTime when, int people, Instant now) {
         if (state.phase() != Phase.OFFERED
                 || state.offer() == null
-                || !state.offer().key().equals(decisionKey)
-                || state.meal().hasSchedule()) fail("REQUEST_EXPIRED");
+                || !state.offer().key().equals(decisionKey)) fail("REQUEST_EXPIRED");
+        if (state.meal().hasSchedule()) {
+            // Legacy watches can already have a schedule. Confirmation verifies the same
+            // details and must never replace them with a different appointment.
+            if (!state.meal().when().equals(when) || state.meal().people() != people)
+                fail("REQUEST_EXPIRED");
+            if (!when.toInstant().isAfter(now)) fail("MEAL_IN_PAST");
+            return state;
+        }
         return withSchedule(state, when, people, now);
     }
 
@@ -468,6 +480,8 @@ final class DiningPollBookingFlow {
             if (sameReceipt(state.receipt(), receipt)) return unchanged(state);
             fail("RECEIPT_CHANGED");
         }
+        if (receipt.evidence().source() == Source.PHONE_CALL && state.phase() != Phase.WORKING)
+            fail("INVALID_STATE");
         if (state.phase() != Phase.STARTING
                 && state.phase() != Phase.WORKING
                 && state.phase() != Phase.UNKNOWN) fail("INVALID_STATE");

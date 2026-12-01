@@ -94,6 +94,29 @@ final class DiningPollSend {
         return NativeClient.exchange(request);
     }
 
+    /** The user already approved the registered question, options and group. No model turn. */
+    static JSONObject direct(Context c, String action, JSONObject args) throws Exception {
+        if (Looper.myLooper() == Looper.getMainLooper()) throw failure("POLL_ASYNC_REQUIRED");
+        String id = DiningPollSendState.uuid(args, "intentId"),
+                thread = DiningPollSendState.uuid(args, "executionThreadId");
+        boolean inspect = "direct-inspect".equals(action);
+        JSONObject intent = DiningPollSendJournal.claimDirect(prefs(c), id, thread, inspect);
+        String status = intent.getString("status");
+        if ("sent".equals(status) || inspect && !"unknown".equals(status))
+            return publicState(intent);
+        JSONObject request = new JSONObject().put("op", "diningPollInput").put("action", action)
+                .put("intentId", id).put("executionThreadId", thread);
+        JSONObject binding = intent.optJSONObject("binding");
+        if (binding != null) request.put("binding", DiningPollSendState.directBinding(binding));
+        try {
+            return NativeClient.exchange(request);
+        } catch (Exception unavailable) {
+            String code = unavailable.getMessage();
+            if (code == null || !code.matches("[A-Z][A-Z0-9_]{1,179}")) code = "POLL_UNAVAILABLE";
+            return publicState(DiningPollSendJournal.afterFailure(prefs(c), id, code));
+        }
+    }
+
     /** Called by the broker while it holds the exact screen input lease. No broker IPC here. */
     static JSONObject nativeCall(Context c, JSONObject args) throws Exception {
         synchronized (NATIVE_OPERATIONS) {
@@ -106,48 +129,38 @@ final class DiningPollSend {
                 thread = DiningPollSendState.uuid(args, "executionThreadId"),
                 action = args.getString("action");
         if ("observe".equals(action)) return observe(c, args, require(c, id));
-        if (!List.of("bind", "send", "inspect").contains(action))
+        boolean direct = DiningPollSendState.directAction(action);
+        if (!direct && !List.of("bind", "send", "inspect").contains(action))
             throw failure("UNKNOWN_POLL_SEND_ACTION");
         JSONObject intent = require(c, id);
+        if (direct) {
+            DiningPollSendState.verifyDirectOwner(intent, thread);
+            if (!thread.equals(intent.optString("executionThreadId")))
+                throw failure("POLL_EXECUTION_THREAD_CHANGED");
+        }
         if ("sent".equals(intent.optString("status"))) return publicState(intent);
         if (!DiningPollSendState.usesQuestionCode(intent))
             throw failure("POLL_MESSAGE_IDENTITY_UNAVAILABLE");
         JSONObject screen = screen(args);
-        if (intent.has("binding"))
+        if (intent.has("binding")) {
             DiningPollSendState.sameExecutionScreen(intent.getJSONObject("binding"), screen);
+            if (direct && !intent.getJSONObject("binding").get("turnId").equals(screen.get("turnId")))
+                throw failure("POLL_EXECUTION_SCREEN_CHANGED");
+        } else if (direct && !id.equals(screen.getString("turnId"))) {
+            throw failure("POLL_EXECUTION_SCREEN_CHANGED");
+        }
         checkTask(c, screen);
         checkCancelled(screen);
+        String status = intent.getString("status");
         if (action.equals("bind")) {
-            String status = intent.getString("status");
-            if (status.equals("unknown")) return publicState(intent);
-            if (!status.equals("bound") && !status.equals("registered"))
-                throw failure("POLL_SEND_STATE_INVALID");
-            DiningPollSendAutomation.read(
-                    ui -> {
-                        if (status.equals("registered")) {
-                            JSONObject binding;
-                            try {
-                                binding = openEditor(c, ui, screen, intent);
-                            } catch (Exception unavailable) {
-                                logBindFailure(unavailable);
-                                throw unavailable;
-                            }
-                            intent.put("binding", binding)
-                                    .put("executionThreadId", thread)
-                                    .put("status", "bound")
-                                    .put("boundAt", System.currentTimeMillis());
-                            save(c, intent);
-                        }
-                        prepareForm(c, ui, screen, intent);
-                        return null;
-                    });
-            intent.put("prepared", true);
-            intent.remove("lastError");
-            save(c, intent);
+            if ("unknown".equals(status)) return publicState(intent);
+            bind(c, screen, intent, thread);
             return publicState(intent).put("editorOpened", true);
         }
+        if (action.equals("direct-send") && ("registered".equals(status) || DiningPollSendState.mayClick(intent)))
+            bind(c, screen, intent, thread);
         if (!intent.has("binding")) throw failure("POLL_EDITOR_TARGET_UNVERIFIED");
-        if (action.equals("inspect") || !DiningPollSendState.mayClick(intent))
+        if (action.equals("inspect") || action.equals("direct-inspect") || !DiningPollSendState.mayClick(intent))
             return reconcile(c, intent, screen);
         return DiningPollSendAutomation.read(
                 ui -> {
@@ -207,6 +220,32 @@ final class DiningPollSend {
                     }
                     return publicState(DiningPollSendJournal.afterFailure(prefs(c), id, error));
                 });
+    }
+
+    private static void bind(Context c, JSONObject screen, JSONObject intent, String thread)
+            throws Exception {
+        String status = intent.getString("status");
+        if (!status.equals("bound") && !status.equals("registered"))
+            throw failure("POLL_SEND_STATE_INVALID");
+        DiningPollSendAutomation.read(ui -> {
+            if (status.equals("registered")) {
+                JSONObject binding;
+                try {
+                    binding = openEditor(c, ui, screen, intent);
+                } catch (Exception unavailable) {
+                    logBindFailure(unavailable);
+                    throw unavailable;
+                }
+                intent.put("binding", binding).put("executionThreadId", thread)
+                        .put("status", "bound").put("boundAt", System.currentTimeMillis());
+                save(c, intent);
+            }
+            prepareForm(c, ui, screen, intent);
+            return null;
+        });
+        intent.put("prepared", true);
+        intent.remove("lastError");
+        save(c, intent);
     }
 
     /** Native code locations only: no query, group, message, intent or node contents. */
@@ -1466,6 +1505,20 @@ final class DiningPollSend {
             JSONObject intent = DiningPollSendJournal.afterFailure(prefs(context), id, code);
             if (DiningPollSendState.codedReceiptConfirmed(intent)) return publicState(intent);
         } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    static JSONObject recordDirectFailure(Context context, JSONObject args, String code) {
+        try {
+            String id = DiningPollSendState.uuid(args, "intentId"),
+                    thread = DiningPollSendState.uuid(args, "executionThreadId");
+            JSONObject intent = require(context, id);
+            DiningPollSendState.verifyDirectOwner(intent, thread);
+            if (thread.equals(intent.optString("executionThreadId")))
+                return publicState(DiningPollSendJournal.afterFailure(prefs(context), id, code));
+        } catch (Exception ignored) {
+            // An unowned or unreadable registration cannot receive a failure update.
         }
         return null;
     }

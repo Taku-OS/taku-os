@@ -225,6 +225,23 @@ public final class NativeTurnSkillsTest {
             check(TaskBroker.read(new File(task, "done")).equals("completed"), "legacy run still completes");
             check(rig.skill(thread).getString("bodySha256").equals(HarnessStore.hash(latest)), "legacy run refreshes before context preparation");
             check(rig.requests("skills/list").size() == 3, "legacy run adds no duplicate discovery RPC");
+            String diningInstructions = HarnessContext.read(thread).getJSONObject("current")
+                    .getJSONObject("replyContract").getString("instructions");
+            check(diningInstructions.contains("taku_phone.open_yelp_search")
+                            && diningInstructions.contains("original WhatsApp screenshot")
+                            && diningInstructions.contains("Observe the settled page"),
+                    "Primary reply guidance verifies Yelp results and uses the WhatsApp screenshot for context");
+            check(diningInstructions.contains("id \"rating\", label \"Yelp\"")
+                            && diningInstructions.contains("id \"cuisine\" and label \"Yelp\"")
+                            && diningInstructions.contains("the Yelp business link"),
+                    "Primary reply guidance places Yelp card labels and share evidence in companion rows");
+            check(diningInstructions.contains("first candidate's list companion collection")
+                            && diningInstructions.contains("\"booking-date\"")
+                            && diningInstructions.contains("\"booking-time\"")
+                            && diningInstructions.contains("\"booking-people\"")
+                            && diningInstructions.contains("\"booking-zone\"")
+                            && diningInstructions.contains("Omit only the missing or ambiguous field"),
+                    "Primary reply guidance preserves each known meal field through sharing");
         }
     }
     // No inference: cache skill metadata until forceReload, acknowledge context injection and turn RPCs.

@@ -43,6 +43,7 @@ internal class LiveAudioIo(
     private val stopped: AtomicBoolean,
     private val allowed: () -> Boolean,
     private val listener: Listener,
+    private val call: PstnCallMedia? = null,
 ) {
     interface Listener {
         fun emit(event: LiveAudioEvent)
@@ -82,6 +83,7 @@ internal class LiveAudioIo(
     private var queuedBytes = 0
     private var writtenFrames = 0L
     private var backlogSince = 0L
+    private val callPlayback = call?.let { CallPlaybackQueue() }
     private val captureBuffer = ByteArray(1280)
     var speaking = false
         private set
@@ -89,6 +91,8 @@ internal class LiveAudioIo(
     private var quietFrames = 0
     private var noiseRms = 100.0
     private var lastCapture = 0L
+    private var lastCallFrames = 0L
+    private var callUploadAfter = 0L
     private var lastHealthCheck = 0L
     var capturedFrames = 0L
         private set
@@ -113,6 +117,19 @@ internal class LiveAudioIo(
     }
 
     fun start() {
+        if (call != null) {
+            val (capture, track) = call.start()
+            recorder = capture
+            player = track
+            lock.withLock {
+                if (!allowed()) return
+                capture.startRecording()
+                if (capture.recordingState != AudioRecord.RECORDSTATE_RECORDING)
+                    throw AudioFailure("CAPTURE_FAILED", "PSTN downlink capture did not start")
+            }
+            resumeClock()
+            return
+        }
         if(!AcousticEchoCanceler.isAvailable()) throw AudioFailure("AEC_UNAVAILABLE", "This device cannot enable echo cancellation")
         oldMode = manager.mode; oldDevice = manager.communicationDevice
         if(oldMode == AudioManager.MODE_IN_CALL || oldMode == AudioManager.MODE_IN_COMMUNICATION)
@@ -160,6 +177,7 @@ internal class LiveAudioIo(
     /** Restarts the capture stall clock after the worker intentionally paused capture (reconnect). */
     fun resumeClock() {
         lastCapture = SystemClock.elapsedRealtime(); lastHealthCheck = lastCapture
+        lastCallFrames = lastCapture
     }
 
     fun resetVoice() { voicedFrames = 0; quietFrames = 0 }
@@ -169,10 +187,12 @@ internal class LiveAudioIo(
         val now = SystemClock.elapsedRealtime()
         if(now - lastCapture > 250) throw AudioFailure("QUEUE_BACKLOG", "Live capture processing stalled")
         lastCapture = now
+        if (call != null && now - lastCallFrames > 3000)
+            throw AudioFailure("CAPTURE_FAILED", "No PCM is available from the PSTN downlink")
         if(now - lastHealthCheck >= 1000) {
             lastHealthCheck = now
-            if(capture.activeRecordingConfiguration?.isClientSilenced == true) throw AudioFailure("CAPTURE_SILENCED", "Microphone capture was silenced")
-            if(echo?.enabled != true) throw AudioFailure("AEC_UNAVAILABLE", "Echo cancellation stopped")
+            if(capture.activeRecordingConfiguration?.isClientSilenced == true) throw AudioFailure("CAPTURE_SILENCED", "Audio capture was silenced")
+            if(call == null && echo?.enabled != true) throw AudioFailure("AEC_UNAVAILABLE", "Echo cancellation stopped")
         }
         repeat(5) {
             if(!allowed()) return
@@ -181,9 +201,11 @@ internal class LiveAudioIo(
                 capture.read(captureBuffer, 0, captureBuffer.size, AudioRecord.READ_NON_BLOCKING)
             }
             if(!allowed()) { stopNow(); return }
-            if(count < 0) throw AudioFailure("CAPTURE_FAILED", "Live microphone capture failed")
+            if(count < 0) throw AudioFailure("CAPTURE_FAILED", "Live audio capture failed")
             if(count == 0) return
+            lastCallFrames = now
             capturedFrames += count / 2
+            if (call != null && now < callUploadAfter) return@repeat
             detectSpeech(captureBuffer, count)
             if(allowed() && listener.upload(captureBuffer, count)) uploadedFrames += count / 2
         }
@@ -228,7 +250,11 @@ internal class LiveAudioIo(
         if(bytes.size % 2 != 0) throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Live PCM is not aligned")
         val track = player ?: throw AudioFailure("PLAYBACK_FAILED", "Live output is unavailable")
         val pending = queuedBytes + (writtenFrames - playedFrames(track)).coerceAtLeast(0) * 2
-        if(pending + bytes.size > 24000 * 2 * 8) throw AudioFailure("QUEUE_BACKLOG", "Live playback exceeds eight seconds")
+        if(callPlayback != null) {
+            callPlayback.checkEnqueue(pending, bytes.size)
+        } else if(pending + bytes.size > 24000 * 2 * 8) {
+            throw AudioFailure("QUEUE_BACKLOG", "Live playback exceeds eight seconds")
+        }
         if(bytes.isNotEmpty()) {
             queuedBytes += bytes.size; turn.pendingBytes += bytes.size
             pcm.addLast(PcmChunk(turn, bytes))
@@ -263,6 +289,11 @@ internal class LiveAudioIo(
             }
         }
         val played = playedFrames(track)
+        // Drain downlink during our own utterance and its short echo tail. Otherwise a
+        // reflected reservation request can be mistaken for a restaurant's confirmation.
+        if (call != null && (pcm.isNotEmpty() || writtenFrames > played)) {
+            callUploadAfter = SystemClock.elapsedRealtime() + 250
+        }
         while(outputs.isNotEmpty()) {
             val turn = outputs.peekFirst()
             if(!turn.complete || turn.pendingBytes != 0 || played < turn.endFrame) break
@@ -275,7 +306,9 @@ internal class LiveAudioIo(
         }
         val pending = queuedBytes + (writtenFrames - played).coerceAtLeast(0) * 2
         val now = SystemClock.elapsedRealtime()
-        if(pending > 24000 * 2 * 4) {
+        if(callPlayback != null) {
+            callPlayback.observe(pending, played, now)
+        } else if(pending > 24000 * 2 * 4) {
             if(backlogSince == 0L) backlogSince = now
             if(now - backlogSince > 5000) throw AudioFailure("QUEUE_BACKLOG", "Live playback backlog persists")
         } else backlogSince = 0
@@ -287,6 +320,7 @@ internal class LiveAudioIo(
         if(outputs.isNotEmpty()) Log.i("AudioLive", "playbackStop monotonicMs=${SystemClock.elapsedRealtime()} state=$state playedFrames=${track?.let { playedFrames(it) } ?: 0} queuedBytes=$queuedBytes")
         if(track != null) lock.withLock { track.pause(); track.flush() }
         pcm.clear(); queuedBytes = 0; writtenFrames = 0; backlogSince = 0
+        callPlayback?.reset()
         for(turn in outputs) {
             turn.pendingBytes = 0; turn.endFrame = 0
             if(!turn.interrupted) {
@@ -331,6 +365,7 @@ internal class LiveAudioIo(
             if(runCatching { manager.abandonAudioFocusRequest(focus) }.isFailure) restored = false
             focusOwned = false
         }
+        if (call?.close() == false) restored = false
         restored
     }
 }

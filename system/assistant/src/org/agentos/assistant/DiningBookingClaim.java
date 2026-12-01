@@ -17,7 +17,7 @@ final class DiningBookingClaim {
             if (user != other.user
                     || people != other.people
                     || !instant.equals(other.instant)
-                    || !DiningRestaurantIdentity.sameName(restaurant, other.restaurant))
+                    || !sameRestaurant(restaurant, other.restaurant))
                 return false;
             try {
                 DiningPollReceiptTarget.verifyAddress(address, other.address);
@@ -26,6 +26,12 @@ final class DiningBookingClaim {
                 return false;
             }
         }
+    }
+
+    private static boolean sameRestaurant(String expected, String observed) {
+        return DiningRestaurantIdentity.sameName(expected, observed)
+                || DiningRestaurantIdentity.branchExtension(expected, observed)
+                || DiningRestaurantIdentity.branchExtension(observed, expected);
     }
 
     static JSONObject reserve(
@@ -168,7 +174,9 @@ final class DiningBookingClaim {
             String observed = watch.optString("restaurantAddress", address);
             if (address.isBlank()) address = observed;
             DiningPollReceiptTarget.verifyAddress(address, observed);
-            if (!DiningRestaurantIdentity.sameName(restaurant, evidence.restaurantName())
+            if (!(DiningRestaurantIdentity.sameName(restaurant, evidence.restaurantName())
+                            || DiningRestaurantIdentity.branchExtension(
+                                    restaurant, evidence.restaurantName()))
                     || !state.meal().when().toInstant().equals(evidence.when().toInstant())
                     || state.meal().people() != evidence.people())
                 throw new IOException("BOOKING_RESERVATION_HISTORY_UNVERIFIED");

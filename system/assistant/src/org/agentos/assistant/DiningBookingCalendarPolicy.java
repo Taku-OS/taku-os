@@ -62,8 +62,12 @@ final class DiningBookingCalendarPolicy {
                 || !meal.optString("sourceThreadId").matches("[0-9a-fA-F-]{36}")
                 || receipt.getJSONObject("evidence").optString("id").isBlank()
                 || address(watch).isBlank()
-                || !"OPENTABLE_RECEIPT_UI"
-                        .equals(receipt.getJSONObject("evidence").optString("source")))
+                || !(DiningPollBookingFlow.Source.OPENTABLE_RECEIPT_UI
+                                .name()
+                                .equals(receipt.getJSONObject("evidence").optString("source"))
+                        || DiningPollBookingFlow.Source.PHONE_CALL
+                                .name()
+                                .equals(receipt.getJSONObject("evidence").optString("source"))))
             throw new IOException("DINING_CALENDAR_RECEIPT_UNVERIFIED");
         DiningPollBookingFlow.State decoded = DiningPollBookingCodec.state(state);
         if (!DiningRestaurantIdentity.sameName(
