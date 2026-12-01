@@ -41,7 +41,10 @@ VARIANTS = {False: 'dev', True: 'release-preview'}
 # The only product allowed to disable ADB authentication: a local Goldfish emulator.
 ADB_INSECURE_ALLOWED = {'image/emulator/lineage_taku_emu_arm64.mk': 'WITH_ADB_INSECURE := true'}
 EMULATOR_PRODUCT = 'image/emulator/lineage_taku_emu_arm64.mk'
-EMULATOR_PRODUCT_REFERENCES = {'image/emulator/AndroidProducts.mk'}
+EMULATOR_DIR = 'image/emulator/'
+EMULATOR_MAKEFILE = pathlib.PurePosixPath(EMULATOR_PRODUCT).name
+INCLUDE = re.compile(r'(^\s*-?s?include\b|\binherit-product(?:-if-exists)?\b|\bimport-products\b|PRODUCT_MAKEFILES)')
+EMULATOR_PATH = re.compile(r'(^|[/\s$(),])emulator/')
 
 BLOCK_BEGIN = '# BEGIN Taku release variant (image/release_variant.py apply-product; do not edit)'
 BLOCK_END = '# END Taku release variant'
@@ -54,16 +57,25 @@ SCANNED_NAMES = {'Makefile', 'Dockerfile'}
 SKIPPED_TOP_LEVEL = {'.git', 'node_modules', 'docs', 'evidence', 'tests', 'out'}
 SELF = 'image/release_variant.py'
 MAX_SCANNED_BYTES = 4 * 1024 * 1024
+
+
 def _assignment(name):
-    # Make/shell assignment, export, Python/JSON/YAML key; reading the value is allowed.
-    return re.compile(r'(\bexport\s+' + name + r'\b|\b' + name + r'\b[\'"]?\]?\s*(?:[:?+]?=|:(?!=)))')
+    # Make (=, :=, ::=, ?=, +=, !=, define, override), shell export/assignment and
+    # Python/JSON/YAML keys. Reading the value (ifdef, get_build_var) is allowed.
+    return re.compile(r'(\b(?:export|define|override|undefine)\s+' + name + r'\b'
+                      r'|\b' + name + r'\b[\'"]?\]?\s*(?:[:?+!]{0,2}=|:(?!=)))')
+
+
+def _property(name, values):
+    # `key=value` and the optional `key?=value` form of build.prop / PRODUCT_*_PROPERTIES.
+    return re.compile(r'\b' + re.escape(name) + r'\s*\??=\s*["\']?(?:' + values + r')\b', re.I)
 
 
 LEAK_PATTERNS = (
     ('WITH_ADB_INSECURE', _assignment('WITH_ADB_INSECURE')),
-    ('ro.adb.secure=0', re.compile(r'\bro\.adb\.secure\s*=\s*0\b')),
-    ('ro.debuggable=1', re.compile(r'\bro\.debuggable\s*=\s*1\b')),
-    ('ro.force.debuggable=1', re.compile(r'\bro\.force\.debuggable\s*=\s*1\b')),
+    ('ro.adb.secure=0', _property('ro.adb.secure', '0|false')),
+    ('ro.debuggable=1', _property('ro.debuggable', '1|true')),
+    ('ro.force.debuggable=1', _property('ro.force.debuggable', '1|true')),
     ('PRODUCT_NOT_DEBUGGABLE_IN_USERDEBUG', _assignment('PRODUCT_NOT_DEBUGGABLE_IN_USERDEBUG')),
 )
 
@@ -147,6 +159,15 @@ def check_build_vars(hardened, values):
                       + values['WITH_ADB_INSECURE'])
     if values.get('WITH_AVB') != 'true':
         errors.append('WITH_AVB must be true')
+    if values.get('BOARD_AVB_ENABLE') != 'true':
+        errors.append('BOARD_AVB_ENABLE must be true')
+    # The pinned zumapro BoardConfig adds `--flags 3` (verification disabled) unless WITH_AVB=true.
+    vbmeta_args = (values.get('BOARD_AVB_MAKE_VBMETA_IMAGE_ARGS') or '').split()
+    for index, arg in enumerate(vbmeta_args):
+        flags = arg.split('=', 1)[1] if arg.startswith('--flags=') else (
+            vbmeta_args[index + 1] if arg == '--flags' and index + 1 < len(vbmeta_args) else None)
+        if flags is not None and flags != '0':
+            errors.append('BOARD_AVB_MAKE_VBMETA_IMAGE_ARGS sets vbmeta --flags ' + flags)
     if values.get('TAKU_RELEASE_VARIANT') != VARIANTS[hardened]:
         errors.append('Top product release block (TAKU_RELEASE_VARIANT) differs from ' + VARIANTS[hardened])
     # add_json_bool: any non-empty value is exported as true.
@@ -162,27 +183,32 @@ def check_build_vars(hardened, values):
             'expectedRoDebuggable': '0' if hardened else '1'}
 
 
+MANAGED_PROPERTIES = ('ro.debuggable', 'ro.adb.secure', 'ro.force.debuggable', 'ro.secure')
 PROPERTY_FILES = re.compile(r'(^|/)(build\.prop|default\.prop|prop\.default)$')
 
 
 def verify_target_files(read, names, hardened, misc_info, vbmeta_flags):
     """Check generated properties and AVB state inside a target-files package."""
     expected_debuggable = '0' if hardened else '1'
+    # Every occurrence counts: init keeps the first value of a read-only ro.* property,
+    # and gen_build_prop/property files accept optional `key?=value` assignments.
     observed = {}
     for name in sorted(n for n in names if PROPERTY_FILES.search(n)):
-        for line in read(name).decode(errors='replace').splitlines():
+        for number, line in enumerate(read(name).decode(errors='replace').splitlines(), 1):
             if '=' not in line or line.lstrip().startswith('#'):
                 continue
             key, value = (part.strip() for part in line.split('=', 1))
-            if key in ('ro.debuggable', 'ro.adb.secure', 'ro.force.debuggable', 'ro.secure'):
-                observed.setdefault(key, {})[name] = value
+            key = key.removesuffix('?').strip()
+            if key in MANAGED_PROPERTIES:
+                observed.setdefault(key, {}).setdefault(name, []).append((number, value))
     errors = []
 
     def require(key, expected, where_required):
         found = observed.get(key, {})
-        for name, value in found.items():
-            if value != expected:
-                errors.append(f'{key}={value} in {name} (expected {expected})')
+        for name, values in found.items():
+            for number, value in values:
+                if value != expected:
+                    errors.append(f'{key}={value} in {name}:{number} (expected {expected})')
         if where_required and where_required not in found:
             errors.append(f'Missing {key} in {where_required}')
 
@@ -197,7 +223,8 @@ def verify_target_files(read, names, hardened, misc_info, vbmeta_flags):
     if errors:
         raise ValueError(f'{VARIANTS[hardened]} property gate failed: ' + '; '.join(errors))
     return {'variant': VARIANTS[hardened], 'releaseHardened': hardened,
-            'properties': {key: dict(sorted(value.items())) for key, value in sorted(observed.items())},
+            'properties': {key: {name: values[0][1] for name, values in sorted(files.items())}
+                           for key, files in sorted(observed.items())},
             'avbEnabled': True, 'vbmetaFlags': vbmeta_flags}
 
 
@@ -205,7 +232,7 @@ def _candidates(root):
     git = root / '.git'
     if git.exists():
         import subprocess
-        listed = subprocess.run(['git', 'ls-files', '-z'], cwd=root, capture_output=True, check=True).stdout
+        listed = subprocess.run(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=root, capture_output=True, check=True).stdout
         paths = [p for p in listed.decode().split('\0') if p]
     else:
         paths = [p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()]
@@ -240,10 +267,12 @@ def scan(root):
             for label, pattern in LEAK_PATTERNS:
                 if pattern.search(line):
                     violations.append(f'{relative}:{number}: {label}: {stripped}')
-            if EMULATOR_PRODUCT in line and relative not in EMULATOR_PRODUCT_REFERENCES:
+            if relative.startswith(EMULATOR_DIR):
+                continue
+            # Any spelling of the emulator makefile: image/emulator/..., $(LOCAL_DIR)/../emulator/...
+            if EMULATOR_MAKEFILE in line:
                 violations.append(f'{relative}:{number}: references the emulator-only product {EMULATOR_PRODUCT}')
-            if (re.search(r'\b(include|inherit-product)\b', line) and 'image/emulator/' in line
-                    and not relative.startswith('image/emulator/')):
+            elif INCLUDE.search(line) and EMULATOR_PATH.search(line):
                 violations.append(f'{relative}:{number}: pulls emulator configuration into another product')
     for relative in sorted(set(ADB_INSECURE_ALLOWED) - allowed_seen):
         if (root / relative).is_file():

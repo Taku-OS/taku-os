@@ -230,6 +230,11 @@ class ArtifactBoundary(unittest.TestCase):
             (True,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=1\n',
              {'VENDOR_BOOT/RAMDISK/prop.default':'ro.force.debuggable=1\n'},0,'ro.force.debuggable=1'),
             (True,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=1\n',None,1,'vbmeta flags must be 0'),
+            # init keeps the first ro.* value; optional `?=` assignments are properties too.
+            (True,'ro.secure=1\nro.debuggable=1\nro.debuggable=0\n','ro.adb.secure=1\n',None,0,'ro.debuggable=1 in SYSTEM/build.prop'),
+            (True,'ro.secure=1\nro.debuggable?=1\n','ro.adb.secure=1\n',None,0,'ro.debuggable=1 in SYSTEM/build.prop'),
+            (True,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=0\nro.adb.secure=1\n',None,0,'ro.adb.secure=0'),
+            (False,'ro.secure=1\nro.debuggable=1\n','ro.adb.secure?=0\nro.adb.secure=1\n',None,0,'ro.adb.secure=0'),
         ]
         for hardened,system,system_ext,extra,flags,message in cases:
             with self.subTest(message=message,hardened=hardened):

@@ -245,11 +245,13 @@ source vendor/lineage/vars/aosp_target_release
 lunch "lineage_tokay-${aosp_target_release}-userdebug"
 [ "$TARGET_BUILD_VARIANT" = userdebug ] || { echo 'Expected userdebug target' >&2; exit 1; }
 release_vars=()
-for name in TARGET_BUILD_VARIANT TAKU_RELEASE_VARIANT PRODUCT_NOT_DEBUGGABLE_IN_USERDEBUG WITH_ADB_INSECURE; do
+# Values as Kati resolved them (WITH_AVB included), not this script's own exports.
+for name in TARGET_BUILD_VARIANT TAKU_RELEASE_VARIANT PRODUCT_NOT_DEBUGGABLE_IN_USERDEBUG WITH_ADB_INSECURE \
+        WITH_AVB BOARD_AVB_ENABLE BOARD_AVB_MAKE_VBMETA_IMAGE_ARGS; do
     release_vars+=(--var "$name=$(get_build_var "$name")")
 done
 python3 /taku/image/release_variant.py check-build-vars --hardened "$TAKU_RELEASE_HARDENED" \
-    "${release_vars[@]}" --var "WITH_AVB=$WITH_AVB" --output /results/release-variant.json
+    "${release_vars[@]}" --output /results/release-variant.json
 phase compile
 # Android envsetup functions intentionally use optional, unset shell variables.
 # Binfmt's Rosetta interpreter can be outside the container mount namespace.

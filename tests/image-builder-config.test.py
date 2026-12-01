@@ -303,6 +303,40 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn(f'type=volume,source={config.VOLUME},target=/src', launch)
         self.assertEqual((snapshot / 'input-manifest.json').read_text(), json.dumps({'files': []}))
 
+    def test_invalid_release_variant_mutates_nothing_in_retry_resume_verify_or_rebuild(self):
+        cases = [
+            ('retry', {}, {'releaseHardened': True}, 'false'),
+            ('retry', {'resume': True}, {'releaseHardened': True}, 'false'),
+            ('retry', {'verify': True}, {'releaseHardened': False}, 'true'),
+            ('retry', {}, {}, 'true'),  # legacy candidate cannot be relabelled
+            ('rebuild', {}, {'releaseHardened': False}, 'yes'),
+        ]
+        info = {'Id': 'd' * 64, 'State': {'Running': False, 'ExitCode': 1}, 'HostConfig': {}}
+        for action, kwargs, recorded, env in cases:
+            with self.subTest(action=action, kwargs=kwargs, recorded=recorded, env=env):
+                self.lifecycle_fixture()
+                (self.out / 'run-input.json').write_text(json.dumps({'buildNumber': '20261019233845', **recorded}))
+                for name in builder.PER_RUN_OUTPUTS:
+                    (self.out / name).write_text('live evidence: ' + name)
+                before = {p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}
+                with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                        mock.patch.dict(builder.os.environ, {'TAKU_RELEASE_HARDENED': env}), \
+                        mock.patch.object(builder.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+                        mock.patch.object(builder.subprocess, 'check_output',
+                                          side_effect=[json.dumps([info]).encode(), 'b' * 40, b'']), \
+                        mock.patch.object(builder.subprocess, 'Popen'), \
+                        mock.patch.object(builder, 'export') as export, \
+                        mock.patch.object(builder, 'run') as commands, \
+                        mock.patch.object(builder, 'ensure_report_server'), \
+                        mock.patch.object(builder, 'state'):
+                    with self.assertRaises(SystemExit):
+                        getattr(builder, action)(**kwargs)
+                commands.assert_not_called()
+                export.assert_not_called()
+                self.assertFalse((self.out / 'attempts').exists())
+                self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}, before)
+                shutil.rmtree(self.out / 'snapshots', ignore_errors=True)
+
     def test_new_retry_and_rebuild_allocate_new_build_number(self):
         snapshot = self.lifecycle_fixture()
         expected = '20261020053000'

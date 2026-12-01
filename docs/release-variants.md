@@ -18,7 +18,8 @@ TAKU_RELEASE_HARDENED=true python3 scripts/pixel9-image.py start
 
 The controller records the choice as `releaseHardened` in `run-input.json` and passes
 it to the builder. `resume`, `verify` and `retry` keep the recorded value; an explicit
-`TAKU_RELEASE_HARDENED` that differs from it is rejected. `rebuild` starts a new
+`TAKU_RELEASE_HARDENED` that differs from it is rejected before the controller exports,
+archives, renames or deletes anything. Module previews use the same check. `rebuild` starts a new
 candidate and reads the switch again. Candidates recorded before this switch have no
 `releaseHardened` and keep their historical verification. Any value other than `true`,
 `false` or empty fails.
@@ -72,13 +73,16 @@ which variables `soong_ui` passes to Kati.
 | --- | --- | --- |
 | CI / `npm run check:images` | `tests/release-variant.test.py`: switch parsing, product-config semantics (GNU Make), block placement, build-var and property gates, repository leak scan | test output |
 | Integration (`build.sh`) | `release_variant.py scan /taku`: the input snapshot does not assign `WITH_ADB_INSECURE`, `PRODUCT_NOT_DEBUGGABLE_IN_USERDEBUG`, `ro.adb.secure=0`, `ro.debuggable=1` or `ro.force.debuggable=1` outside the emulator product, and no other product pulls in emulator configuration | build log |
-| After `lunch` | `release_variant.py check-build-vars`: `get_build_var` for `TARGET_BUILD_VARIANT=userdebug`, `WITH_ADB_INSECURE` empty, `WITH_AVB=true`, `TAKU_RELEASE_VARIANT`, and `PRODUCT_NOT_DEBUGGABLE_IN_USERDEBUG` (empty for dev, non-empty for release-preview). This also catches leaks from upstream device trees | `/results/release-variant.json` |
-| Artifact (`verify-artifacts.py`) | every `build.prop` / `prop.default` in target-files: `ro.debuggable` matches the variant and is present in `SYSTEM/build.prop`; `ro.adb.secure=1` (present in `SYSTEM_EXT/etc/build.prop`); `ro.secure=1`; `ro.force.debuggable=0`; `avb_enable=true`; release-preview root vbmeta flags `0` | `baseline-receipt.json` `releaseVariant`, `status.json` `releaseVariant` |
+| After `lunch` | `release_variant.py check-build-vars`: `get_build_var` for `TARGET_BUILD_VARIANT=userdebug`, `WITH_ADB_INSECURE` empty, `WITH_AVB=true` and `BOARD_AVB_ENABLE=true` as Kati resolved them, no non-zero `--flags` in `BOARD_AVB_MAKE_VBMETA_IMAGE_ARGS`, `TAKU_RELEASE_VARIANT`, and `PRODUCT_NOT_DEBUGGABLE_IN_USERDEBUG` (empty for dev, non-empty for release-preview). This also catches leaks from upstream device trees | `/results/release-variant.json` |
+| Artifact (`verify-artifacts.py`) | every occurrence (including duplicate lines, since init keeps the first `ro.*` value, and optional `key?=value` lines) in every `build.prop` / `prop.default` in target-files: `ro.debuggable` matches the variant and is present in `SYSTEM/build.prop`; `ro.adb.secure=1` (present in `SYSTEM_EXT/etc/build.prop`); `ro.secure=1`; `ro.force.debuggable=0`; `avb_enable=true`; release-preview root vbmeta flags `0` | `baseline-receipt.json` `releaseVariant`, `status.json` `releaseVariant` |
 
 The leak scan covers build configuration (`.mk`, shell, Python, JSON, YAML, `.bp`,
 `.rc`, `.prop`, `.xml`, patches) and skips `docs/`, `tests/` and `evidence/`, which
-may describe the flags. It flags assignments and exports, not reads such as
-`get_build_var WITH_ADB_INSECURE`. Run it locally with
+may describe the flags. It flags assignments in any Make or shell form (`=`, `:=`, `?=`, `+=`, `!=`,
+`define`, `override`, `export`) and `key=` / `key?=` properties, not reads such as
+`get_build_var WITH_ADB_INSECURE`. Any reference to `lineage_taku_emu_arm64.mk`, or an
+`include` / `inherit-product` of an `emulator/` path (absolute or `$(LOCAL_DIR)/../emulator/`),
+outside `image/emulator/` is rejected. In a git checkout, untracked files are scanned too. Run it locally with
 `python3 image/release_variant.py scan`.
 
 The only allowed `WITH_ADB_INSECURE` is the exact line

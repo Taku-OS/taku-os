@@ -569,15 +569,19 @@ def validate_carrier_candidate(snap):
     return runpy.run_path(str(snap/'image/carrier_defaults.py'))['declaration']()
 
 
+def check_release_variant(previous_run_input,inherit):
+    """Validate TAKU_RELEASE_HARDENED before any container, evidence or output changes."""
+    try:
+        return release_variant.controller_value(os.environ.get(release_variant.ENV),previous_run_input,inherit)
+    except ValueError as error:raise SystemExit(str(error))
+
+
 def start(resume=False,verify=False,incremental=False,snapshot_input=None,resources=None,kernel_cache_dir=None,retry_candidate=False):
     prepare_started=time.monotonic()
     # dev / release-preview: resume, verify and retry keep the recorded candidate's variant.
     inherit_variant=resume or verify or retry_candidate
-    try:
-        release_hardened=release_variant.controller_value(
-            os.environ.get(release_variant.ENV),
-            json.loads((OUT/'run-input.json').read_text()) if inherit_variant else None,inherit_variant)
-    except ValueError as error:raise SystemExit(str(error))
+    release_hardened=check_release_variant(
+        json.loads((OUT/'run-input.json').read_text()) if inherit_variant else None,inherit_variant)
     if subprocess.run(['docker','container','inspect',NAME],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
         raise SystemExit('Builder already exists. Inspect status/logs; do not overwrite its inputs.')
     if not resume and not verify and any((OUT/name).exists() or (OUT/name).is_symlink() for name in PER_RUN_OUTPUTS):
@@ -774,6 +778,7 @@ def updater_preview(base,profile):
     """Build only the reviewed system Updater, preserving current ROM evidence."""
     info=json.loads(subprocess.check_output(['docker','inspect',NAME]))[0]
     current=json.loads((OUT/'run-input.json').read_text())
+    check_release_variant(current,True)
     status=json.loads((OUT/'status.json').read_text())
     if (info['State']['Running'] or info['State']['ExitCode']!=0 or not status.get('romBuilt')
             or not status.get('artifactSignaturesVerified') or not status.get('artifactsExported')
@@ -838,6 +843,7 @@ def google_apps_preview(candidate,telephony=False):
     """
     info=json.loads(subprocess.check_output(['docker','inspect',NAME]))[0]
     current=json.loads((OUT/'run-input.json').read_text())
+    check_release_variant(current,True)
     status=json.loads((OUT/'status.json').read_text())
     if info['State']['Running'] or info['State']['ExitCode']!=0 or not all(status.get(k) for k in
             ('romBuilt','artifactSignaturesVerified','artifactsExported')):
@@ -927,6 +933,7 @@ def google_apps_preview(candidate,telephony=False):
 
 
 def rebuild(base=None,overlays=(),integration=None,snapshot_input=None):
+    check_release_variant(None,False)  # a new candidate; reject an invalid switch before export/archive/rename
     info=json.loads(subprocess.check_output(['docker','inspect',NAME]))[0]
     status=json.loads((OUT/'status.json').read_text())
     if info['State']['Running']:
@@ -948,6 +955,7 @@ def retry(resume=False,verify=False):
     if info['State']['ExitCode']==0:raise SystemExit('Successful builder retained; export/inspect its artifacts first.')
     candidate=None
     inputs=json.loads((OUT/'run-input.json').read_text())
+    check_release_variant(inputs,True)  # before archive_run_evidence and docker rename
     if inputs.get('carrierDefaults'):
         snap=pathlib.Path(inputs['snapshotPath'])
         manifest=json.loads((snap/'input-manifest.json').read_text())
