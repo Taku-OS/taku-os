@@ -197,20 +197,16 @@ public final class AgentActionProvider extends ContentProvider {
                 if (!AppPermissionCatalog.isManagedApp(context, consent.uid, consent.packageName)) {
                     throw new Failure("NOT_PERMITTED");
                 }
-                for (String step : AgentActionPolicy.scopeSteps(verdict.optString("mode", ""), origin)) {
-                    try {
-                        if (step.equals("setMode:manual")) {
-                            AppPermissionUiBridge.execute(context, "setAppPermissionMode",
-                                    new JSONObject().put("mode", "manual"), origin);
-                        } else {
-                            AppPermissionUiBridge.execute(context, "setAppPermissionScope", new JSONObject()
-                                    .put("packageName", consent.packageName)
-                                    .put("scope", AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE)
-                                    .put("allowed", true), origin);
-                        }
-                    } catch (Exception refused) {
-                        throw new Failure(code(refused));
-                    }
+                // Only this app's switch, never the mode: in Block mode it is the one exception the
+                // mode honours, and every other app's stored grant stays ineffective.
+                AgentActionPolicy.checkScopeGrant(verdict.optString("mode", ""), origin);
+                try {
+                    AppPermissionUiBridge.execute(context, "setAppPermissionScope", new JSONObject()
+                            .put("packageName", consent.packageName)
+                            .put("scope", AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE)
+                            .put("allowed", true), origin);
+                } catch (Exception refused) {
+                    throw new Failure(code(refused));
                 }
                 if (!AppPermissionProvider.isAllowedLocal(context, consent.uid, AppPermissionCatalog.SCOPE_TAKU_AGENT_INVOKE)) {
                     throw new Failure("CONSENT_FAILED");

@@ -311,8 +311,9 @@ For app developers: [lock-screen-notifications-developer-guide.md](lock-screen-n
   like an iPhone permission alert) asks over the lock screen, dimmed 32 % and modal: "Allow APP to use AI actions with Taku AI?" ("Turn
   on Taku AI for AI actions?" when only the switch is missing), then "This notification's content and
   APP's request go to your Taku AI text model. Taku only writes text; nothing is sent for you.", plus
-  a line when Allow also turns on Taku System Assistant and a line when it leaves Block mode for Ask &
-  manage manually. The alert uses the lock screen's tokens: surface white 92 % with 24 dp corners,
+  a line when Allow also turns on Taku System Assistant. Allow grants the scope to that app only and
+  never changes the App Permission Center's mode: in Block mode it is the one per-app exception Block
+  honours (other apps' stored grants stay inactive). The alert uses the lock screen's tokens: surface white 92 % with 24 dp corners,
   title Hanken Grotesk Medium 18 at ink 92 %, message 14 at ink 64 %, and two 48 dp pills side by side:
   Don't allow (black 8 %, secondary) and Allow (`#1B1B1B`, primary; false taps ignored); it enters
   from 108 % scale and transparent in 220 ms. Allow turns the card's box into the working glow at once, grants exactly the missing items

@@ -122,7 +122,7 @@ object TakuAiStrings {
         else -> if (zh(context)) "为 AI 操作开启 Taku AI？" else "Turn on Taku AI for AI actions?"
     }
 
-    fun consentBody(context: Context, app: CharSequence, needs: List<String>, permissionMode: String?): String {
+    fun consentBody(context: Context, app: CharSequence, needs: List<String>): String {
         val zh = zh(context)
         val lines = mutableListOf(
             if (zh) "这条通知的内容和「$app」的请求会发送到你的 Taku AI 文本模型。Taku 只生成文字，不会替你发送任何内容。"
@@ -130,8 +130,6 @@ object TakuAiStrings {
         )
         if (TakuLockscreenAi.NEED_AI in needs) lines += if (zh) "同时会在 Taku AI 中开启「Taku 系统助手」。"
             else "This also turns on Taku System Assistant in Taku AI."
-        if (TakuLockscreenAi.NEED_SCOPE in needs && permissionMode == "deny") lines += if (zh)
-            "应用权限将从「禁止第三方应用」切换为「手动授权」。" else "App permissions will switch from Block third-party apps to Ask & manage manually."
         return lines.joinToString("\n")
     }
 

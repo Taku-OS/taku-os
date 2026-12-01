@@ -54,6 +54,13 @@ public final class AppPermissionPolicy {
      * user's model and spends their model quota, so only the user grants it (or YOLO opens it).
      */
     static final Set<String> MANUAL_ONLY_SCOPES = Set.of(SCOPE_MEMORY_WRITE, SCOPE_TAKU_ROOT, SCOPE_TAKU_AGENT_INVOKE);
+    /**
+     * Block (deny) mode still honours the user's own per-app grant of these scopes (a manual grant),
+     * and nothing else: the lock-screen consent alert's Allow grants one app's AI actions without
+     * leaving Block mode or reviving any other stored grant. Agents cannot write such a grant while
+     * the mode is deny (`DENY_MODE_LOCKED`); revoking it stays open to everyone.
+     */
+    public static final Set<String> BLOCK_EXCEPTION_SCOPES = Set.of(SCOPE_TAKU_AGENT_INVOKE);
     static final int MAX_EVENTS = 40;
     static final long DEDUPE_WINDOW_MS = 10_000L;
 
@@ -221,8 +228,13 @@ public final class AppPermissionPolicy {
             JSONObject manual = grant != null && "manual".equals(grant.optString("source"))
                     ? grant.getJSONObject("scopes") : null;
             switch (mode) {
-                case MODE_DENY:
-                    return emptyScopes();
+                case MODE_DENY: {
+                    JSONObject blocked = emptyScopes();
+                    if (manual != null) {
+                        for (String scope : BLOCK_EXCEPTION_SCOPES) blocked.put(scope, manual.optBoolean(scope, false));
+                    }
+                    return blocked;
+                }
                 case MODE_MANUAL:
                     return manual != null ? new JSONObject(manual.toString()) : emptyScopes();
                 case MODE_AUTO:
@@ -409,6 +421,10 @@ public final class AppPermissionPolicy {
                 if (!ui) {
                     if (MODE_MANUAL.equals(mode)) throw new IOException("MANUAL_MODE_LOCKED");
                     if (SCOPE_TAKU_ROOT.equals(scope) && allowed) throw new IOException("PERMISSION_DENIED");
+                    // Block mode's only per-app exception is the user's own decision.
+                    if (MODE_DENY.equals(mode) && BLOCK_EXCEPTION_SCOPES.contains(scope) && allowed) {
+                        throw new IOException("DENY_MODE_LOCKED");
+                    }
                 }
                 JSONObject targetApp = findInstalledApp(installedApps, packageName);
                 if (targetApp == null) throw new IOException("APP_NOT_FOUND");
@@ -565,7 +581,8 @@ public final class AppPermissionPolicy {
             if (SCOPE_TAKU_ROOT.equals(scope) && MODE_YOLO.equals(mode) && allowRootInYolo) {
                 return "yolo:root";
             }
-            if (grant != null && "manual".equals(grant.optString("source")) && !MODE_DENY.equals(mode)) {
+            if (grant != null && "manual".equals(grant.optString("source"))
+                    && (!MODE_DENY.equals(mode) || BLOCK_EXCEPTION_SCOPES.contains(scope))) {
                 return allowed ? "manual:grant" : "manual:deny";
             }
             if (MODE_AUTO.equals(mode)) {

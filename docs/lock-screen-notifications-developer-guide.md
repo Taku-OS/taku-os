@@ -221,7 +221,10 @@ val summarize = Notification.Action.Builder(icon, "Summarize thread", openThread
   before the user decided. When the user taps one and only consent is missing (your app's scope, the
   Taku AI switch, or both), a centred alert asks over the lock screen, like an iPhone permission alert: "Allow *your app* to use AI actions with Taku AI?",
   with what is sent to the model, and **Don't allow** / **Allow**. Allow grants exactly what is
-  missing, through the same path as the App permissions screen, and the action runs at once; Don't
+  missing, through the same path as the App permissions screen, and the action runs at once. It grants
+  the scope to the requesting app only and never changes the App Permission Center's mode: in Block
+  mode (the default) your app's AI actions become the one exception the user made, and every other
+  app and scope stays blocked. Don't
   allow cancels it, and your actions stay out of the menu until the screen turns off again. If the
   user switched your app off in App permissions, your AI actions do not appear.
 - What consent cannot fix stays an error on the card: Taku AI paused by the user, or no model set up
@@ -234,7 +237,8 @@ val summarize = Notification.Action.Builder(icon, "Summarize thread", openThread
 ## 7. Testing on a Taku OS device or emulator
 
 ```sh
-# Grant your app the scope (outside manual mode), then lock the phone and authenticate.
+# Grant your app the scope (auto or YOLO mode; in Block or manual mode tap Allow on the lock screen),
+# then lock the phone and authenticate.
 adb shell content call --uri content://org.agentos.assistant.permissions --method setScope \
   --arg '{"packageName":"com.example.chat","scope":"taku.agent.invoke","allowed":true}'
 

@@ -382,7 +382,7 @@ constructor(
         closeMenu()
         dialog.show(run.key,
             TakuAiStrings.consentTitle(dialog.context, card.appLabel, run.needs),
-            TakuAiStrings.consentBody(dialog.context, card.appLabel, run.needs, run.permissionMode),
+            TakuAiStrings.consentBody(dialog.context, card.appLabel, run.needs),
         ) { allow ->
             if (!falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) ai.consent(run.key, allow, fromUser = true)
         }

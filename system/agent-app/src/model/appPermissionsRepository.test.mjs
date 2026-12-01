@@ -83,6 +83,9 @@ test('fixture policy matrix: deny blocks all, auto never grants memory write or 
   const manual = {source: 'manual', scopes: {...none, 'memory.read': true, 'taku.root': true}, autoReason: null, updatedAt: 0};
   const auto = {source: 'auto', scopes: {...none, 'memory.read': true, 'memory.write': true, 'taku.control': true, 'taku.root': true}, autoReason: 'x', updatedAt: 0};
   assert.deepEqual(fixtureEffectiveScopes('deny', true, manual), none);
+  assert.deepEqual(fixtureEffectiveScopes('deny', false, {...manual, scopes: {...manual.scopes, 'taku.agent.invoke': true}}),
+    {...none, 'taku.agent.invoke': true}, 'Block mode honours only the user\'s AI-actions exception');
+  assert.deepEqual(fixtureEffectiveScopes('deny', false, {...auto, scopes: {...auto.scopes, 'taku.agent.invoke': true}}), none, 'never an Agent decision');
   assert.deepEqual(fixtureEffectiveScopes('manual', false, manual), manual.scopes);
   assert.deepEqual(fixtureEffectiveScopes('manual', false, auto), none, 'manual mode ignores Agent decisions');
   assert.deepEqual(fixtureEffectiveScopes('auto', false, auto), {...none, 'memory.read': true, 'taku.control': true});

@@ -102,6 +102,24 @@ test('switch editability follows the global mode', () => {
   assert.equal(scopeEditable({mode: 'yolo', allowRootInYolo: true}, 'memory.write'), true);
 });
 
+test('Block mode shows the AI-actions exception and lets the user revoke it, nothing else', () => {
+  const deny = {mode: 'deny', allowRootInYolo: false};
+  const excepted = app('com.chat', {grantSource: 'manual',
+    scopes: scopes({'taku.agent.invoke': true, 'memory.read': true}), effectiveScopes: scopes({'taku.agent.invoke': true})});
+  assert.equal(scopeEditable(deny, 'taku.agent.invoke', excepted), true, 'the user can turn the exception off');
+  for (const scope of PERMISSION_SCOPES.filter(scope => scope !== 'taku.agent.invoke')) {
+    assert.equal(scopeEditable(deny, scope, excepted), false, `${scope} stays blocked`);
+  }
+  assert.equal(scopeEditable(deny, 'taku.agent.invoke', app('com.none')), false, 'Block mode grants nothing from here');
+  assert.equal(scopeNote(deny, excepted, 'taku.agent.invoke'), 'blockException');
+  assert.equal(scopeNote(deny, excepted, 'memory.read'), 'savedPaused', 'other stored grants are shown as inactive');
+  assert.deepEqual(accessSummary(excepted.effectiveScopes), {memory: 'none', control: false, agent: true, root: false});
+  assert.deepEqual(filterApps([excepted, app('com.none')], '', 'allowed').map(entry => entry.packageName), ['com.chat']);
+  const en = permissionTextFor('en'), zh = permissionTextFor('zh');
+  assert.ok(en('note.blockException').includes('blocked'));
+  assert.notEqual(en('note.blockException'), zh('note.blockException'));
+});
+
 test('scope notes explain every gap between the explicit choice and the enforced state', () => {
   const manual = {mode: 'manual', allowRootInYolo: false};
   const saved = app('com.a', {grantSource: 'manual', scopes: scopes({'memory.read': true})});
@@ -198,7 +216,7 @@ test('permission copy is complete in both languages and follows the Taku copy ru
   assert.equal(permissionTextFor('en').scope('taku.agent.invoke'), 'AI actions in notifications');
   assert.ok(permissionTextFor('en').scopeHint('taku.agent.invoke').includes('nothing is sent'));
   const keys = ['title', 'entrySubtitle', 'readFailed', 'refreshFailed', 'updateFailed', 'denyBanner', 'confirmRootBody', 'confirmRootAllBody', 'confirmYoloBody',
-    'rootForAll', 'rootForAllOn', 'note.savedPaused', 'note.byOpenAccess', 'resetToMode', 'search'];
+    'rootForAll', 'rootForAllOn', 'note.savedPaused', 'note.blockException', 'note.byOpenAccess', 'resetToMode', 'search'];
   for (const key of keys) {
     const english = en(key), chinese = zh(key);
     assert.doesNotMatch(english, /[–—]/, `${key}: no dashes in UI copy`);

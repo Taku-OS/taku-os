@@ -75,7 +75,11 @@ the App Permission Center scope **`taku.agent.invoke`** ("AI actions in notifica
 - Default mode is `deny`: no third-party app can run AI actions until the user allows it.
 - The simplest way: the first time the user taps one of the app's AI actions on the lock screen, the
   centred alert asks "Allow APP to use AI actions with Taku AI?" (section 4.1). **Allow** grants the scope to
-  that app only; **Don't allow** grants nothing.
+  that app only and never changes the App Permission Center's mode; **Don't allow** grants nothing.
+- Block (`deny`) mode stays Block: the user's own grant of `taku.agent.invoke` to one app is the only
+  per-app exception it honours. Every other scope, and every other app's stored grant, stays inactive.
+  App permissions shows the exception on that app (**AI actions in notifications** on) and the user can
+  turn it off there.
 - The user can also allow an app in **Taku AI → App permissions**: choose manual approval, open the app
   and turn on **AI actions in notifications**. A refused run is listed under **Recent requests** there,
   one tap from that switch. Turning the switch off there also keeps the app out of the lock screen's
@@ -89,7 +93,8 @@ The grant is readable and settable through the same interface the GUI uses:
 
 ```sh
 content call --uri content://org.agentos.assistant.permissions --method read --arg '{}'
-# Outside manual mode (manual mode reserves per-app changes for the GUI: MANUAL_MODE_LOCKED)
+# In auto or YOLO mode. Manual mode reserves per-app changes for the GUI (MANUAL_MODE_LOCKED); in Block
+# mode only the user grants this scope (DENY_MODE_LOCKED), while "allowed":false still revokes it.
 content call --uri content://org.agentos.assistant.permissions --method setScope \
   --arg '{"packageName":"com.example.chat","scope":"taku.agent.invoke","allowed":true}'
 ```
@@ -153,7 +158,8 @@ replaces `notification.app`. Poll `status` (for example every 500 ms) until the 
 ```
 
 - `scope`: the posting app lacks `taku.agent.invoke` and is an app the App Permission Center lists
-  (third-party, not platform-signed, one package per UID). `permissionMode` is the center's mode.
+  (third-party, not platform-signed, one package per UID). `permissionMode` is the center's mode,
+  for information: granting the scope never changes it.
 - `ai`: the Taku System Assistant switch under Taku AI apps (`taku_ai_app_org.agentos.assistant`) is off.
 
 ### 4.1 Consent on the lock screen
@@ -162,8 +168,7 @@ When `run` answers `CONSENT_REQUIRED`, the lock screen keeps the run on the card
 and asks inside the expanded card, where the answer would appear: "Allow Slack to use AI actions with
 Taku AI?" ("Turn on Taku AI for AI actions?" when only `ai` is missing), one line on what is sent (this
 notification's content and the app's request go to the user's Taku AI text model; nothing is sent for
-the user), a line when Allow also turns on the Taku System Assistant switch, and a line when Allow
-leaves Block mode. Buttons: **Don't allow** (secondary) and **Allow** (primary).
+the user), and a line when Allow also turns on the Taku System Assistant switch. Buttons: **Don't allow** (secondary) and **Allow** (primary).
 
 - **Allow** shows the working glow at once, calls `consent` with the run's `needs` and
   `"from":"user"`, then runs the same action again without another tap. The run is not asked again:
@@ -175,9 +180,10 @@ leaves Block mode. Buttons: **Don't allow** (secondary) and **Allow** (primary).
 
 `consent` grants exactly what is listed and still missing, through the stores their settings screens
 use: `scope` goes through the App Permission Center's `setScope` (the request the **App permissions**
-screen sends; the grant shows there as a manual grant of **AI actions in notifications**), and in
-Block (`deny`) mode first `setMode` `manual`, as that screen's **Allow manual approval** button does
-(grants saved earlier for other apps then apply again). `ai` goes through `manageSystemAi` `setApp`
+screen sends; the grant shows there as a manual grant of **AI actions in notifications**) for the
+requesting app only. It never changes the mode: in Block (`deny`) mode that grant is the one per-app
+exception Block honours, and grants saved earlier for other apps (or for this app's other scopes) stay
+inactive. `ai` goes through `manageSystemAi` `setApp`
 (Taku AI apps). The scope is written first; if it fails, nothing else changes.
 
 Whose decision it is: only SystemUI relaying the user's tap on **Allow** (`"from":"user"`) writes as

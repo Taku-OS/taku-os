@@ -224,9 +224,18 @@ export const filterCount = (apps: readonly ManagedAppEntry[], filter: AppFilter)
 
 type ModeState = Pick<AppPermissionsSnapshot, 'mode' | 'allowRootInYolo'>;
 
-/** Whether the screen may offer this per-app switch. Deny blocks all third-party access; global Root in YOLO owns Root. */
-export function scopeEditable(state: ModeState, scope: PermissionScope): boolean {
-  if (state.mode === 'deny') return false;
+/**
+ * The one per-app exception Block (deny) mode honours: the user's own grant of AI actions for one app,
+ * made by the lock-screen consent alert's Allow. Every other scope stays blocked in deny mode.
+ */
+export const BLOCK_EXCEPTION_SCOPES: readonly PermissionScope[] = ['taku.agent.invoke'];
+
+/**
+ * Whether the screen may offer this per-app switch. Deny blocks all third-party access except an active
+ * Block-mode exception, which the user can only turn off here; global Root in YOLO owns Root.
+ */
+export function scopeEditable(state: ModeState, scope: PermissionScope, entry?: Pick<ManagedAppEntry, 'effectiveScopes'>): boolean {
+  if (state.mode === 'deny') return BLOCK_EXCEPTION_SCOPES.includes(scope) && !!entry?.effectiveScopes[scope];
   return !(scope === 'taku.root' && state.mode === 'yolo' && state.allowRootInYolo);
 }
 
@@ -234,10 +243,11 @@ export function scopeEditable(state: ModeState, scope: PermissionScope): boolean
  * Why a switch shows what it shows, when the explicit choice and the enforced state differ.
  * Switches always render `effectiveScopes` (what is enforced now); this note explains the gap.
  */
-export type ScopeNote = 'rootForAll' | 'savedPaused' | 'byAgent' | 'byOpenAccess' | 'needsYou' | null;
+export type ScopeNote = 'rootForAll' | 'blockException' | 'savedPaused' | 'byAgent' | 'byOpenAccess' | 'needsYou' | null;
 export function scopeNote(state: ModeState, entry: ManagedAppEntry, scope: PermissionScope): ScopeNote {
   const explicit = entry.scopes[scope], effective = entry.effectiveScopes[scope], source = entry.grantSource;
   if (scope === 'taku.root' && state.mode === 'yolo' && state.allowRootInYolo) return 'rootForAll';
+  if (state.mode === 'deny' && effective && BLOCK_EXCEPTION_SCOPES.includes(scope)) return 'blockException';
   if (source !== 'default' && explicit && !effective) return 'savedPaused';
   if (effective && source === 'auto' && explicit) return 'byAgent';
   if (effective && !(source === 'manual' && explicit) && state.mode === 'yolo') return 'byOpenAccess';

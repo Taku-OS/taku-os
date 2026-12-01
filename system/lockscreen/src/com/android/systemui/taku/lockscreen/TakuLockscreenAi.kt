@@ -349,7 +349,7 @@ data class TakuAiRun(
     val id: String? = null,
     val generation: Int = 0,
     val needs: List<String> = emptyList(),
-    /** App Permission Center mode when [needs] has "scope": "deny" means Allow also leaves Block mode. */
+    /** App Permission Center mode when [needs] has "scope" (informational: Allow never changes the mode). */
     val permissionMode: String? = null,
     val reason: String? = null,
     /** The user (or an Agent) already allowed this run: it is not asked again. */

@@ -259,16 +259,15 @@ public final class AgentActionPolicyTest {
             check("cli".equals(AgentActionPolicy.consentOrigin(uid, true, true)), "uid " + uid + " is an Agent");
         }
 
-        // Scope writes by mode: the GUI's path for the user, the CLI locks for Agents.
-        check(AgentActionPolicy.scopeSteps("deny", "ui").equals(java.util.List.of("setMode:manual", "setScope")),
-                "from Block the user's Allow switches to manual approval, as the GUI");
-        for (String mode : new String[]{"manual", "auto", "yolo"}) {
-            check(AgentActionPolicy.scopeSteps(mode, "ui").equals(java.util.List.of("setScope")), "user in " + mode);
+        // Who may grant the scope, by mode: the user in every mode (one app's switch, never the mode),
+        // Agents only where the center lets them change per-app access.
+        for (String mode : new String[]{"deny", "manual", "auto", "yolo"}) {
+            check(failure(() -> AgentActionPolicy.checkScopeGrant(mode, "ui")) == null, "user in " + mode);
         }
-        check("USER_ONLY".equals(code(() -> AgentActionPolicy.scopeSteps("deny", "cli"))), "Agent cannot leave Block mode here");
-        check("USER_ONLY".equals(code(() -> AgentActionPolicy.scopeSteps("manual", "cli"))), "Agent cannot grant in manual mode");
-        check(AgentActionPolicy.scopeSteps("auto", "cli").equals(java.util.List.of("setScope")), "Agent in auto");
-        check(AgentActionPolicy.scopeSteps("yolo", "cli").equals(java.util.List.of("setScope")), "Agent in yolo");
-        check("CONSENT_FAILED".equals(code(() -> AgentActionPolicy.scopeSteps("", "ui"))), "unknown mode fails closed");
+        check("USER_ONLY".equals(code(() -> AgentActionPolicy.checkScopeGrant("deny", "cli"))), "Agent cannot grant in Block mode");
+        check("USER_ONLY".equals(code(() -> AgentActionPolicy.checkScopeGrant("manual", "cli"))), "Agent cannot grant in manual mode");
+        check(failure(() -> AgentActionPolicy.checkScopeGrant("auto", "cli")) == null, "Agent in auto");
+        check(failure(() -> AgentActionPolicy.checkScopeGrant("yolo", "cli")) == null, "Agent in yolo");
+        check("CONSENT_FAILED".equals(code(() -> AgentActionPolicy.checkScopeGrant("", "ui"))), "unknown mode fails closed");
     }
 }

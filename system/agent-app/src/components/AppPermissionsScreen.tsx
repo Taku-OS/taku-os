@@ -244,7 +244,7 @@ export function AppPermissionsScreen({repository, pollMs = DEFAULT_POLL_MS, now 
     else setConfirmation({kind: 'rootAll'});
   };
   const toggleScope = (app: ManagedAppEntry, scope: PermissionScope) => {
-    if (!snapshot || busy || !scopeEditable(snapshot, scope)) return;
+    if (!snapshot || busy || !scopeEditable(snapshot, scope, app)) return;
     const allowed = !app.effectiveScopes[scope];
     if (scope === 'taku.root' && allowed) setConfirmation({kind: 'root', packageName: app.packageName, label: app.label});
     else void run({kind: 'scope', packageName: app.packageName, scope, allowed});
@@ -389,7 +389,7 @@ export function AppPermissionsScreen({repository, pollMs = DEFAULT_POLL_MS, now 
   </>;
 
   const scopeRow = (app: ManagedAppEntry, scope: PermissionScope, index: number) => {
-    const editable = scopeEditable(snapshot, scope);
+    const editable = scopeEditable(snapshot, scope, app);
     const rowPending = pending?.kind === 'scope' && pending.packageName === app.packageName && pending.scope === scope;
     const value = rowPending ? pending.allowed : app.effectiveScopes[scope];
     const note = scopeNote(snapshot, app, scope);

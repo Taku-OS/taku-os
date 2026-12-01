@@ -34,7 +34,10 @@ Permissions`):
 - **`deny` (default)**: rejects all ungranted third-party app access across
   `memory.read`, `memory.write`, `taku.control`, `taku.root`, and
   `taku.agent.invoke` ([notification AI actions](notification-agent-actions.md)) (including the
-  `\0taku-godmode` and `\0taku-agent-native` local sockets).
+  `\0taku-godmode` and `\0taku-agent-native` local sockets). Its only per-app exception is
+  `taku.agent.invoke` from the user's own manual grant for that app (the lock-screen consent alert's
+  Allow or the App Permissions switch); Allow never changes the mode, other stored grants stay
+  inactive, and CLI callers cannot grant that exception (`DENY_MODE_LOCKED`).
 - **`manual`**: requires explicit user toggles in the App Permissions UI per
   `(packageName, certSha256)`; CLI callers cannot escalate out of `manual` mode
   or modify per-app grants (`MANUAL_MODE_LOCKED`).

@@ -61,11 +61,14 @@ export const fixtureEvents: PermissionAuditEvent[] = [
 
 const scopesFrom = (partial: Partial<ScopeGrantMap>): ScopeGrantMap => ({...emptyScopes(), ...partial});
 
-/** The policy matrix from the design: Deny blocks everything; Auto never grants memory.write, AI actions or Root by itself. */
+/**
+ * The policy matrix from the design: Deny blocks everything except the user's own AI-actions grant for an
+ * app (the Block-mode exception); Auto never grants memory.write, AI actions or Root by itself.
+ */
 export function fixtureEffectiveScopes(mode: PermissionMode, allowRootInYolo: boolean, grant: GrantRecord | undefined): ScopeGrantMap {
   const manual = grant?.source === 'manual' ? grant.scopes : null;
   switch (mode) {
-    case 'deny': return emptyScopes();
+    case 'deny': return {...emptyScopes(), 'taku.agent.invoke': manual?.['taku.agent.invoke'] ?? false};
     case 'manual': return manual ? {...manual} : emptyScopes();
     case 'auto':
       if (manual) return {...manual};

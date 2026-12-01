@@ -130,7 +130,7 @@ taku_call "$D" thread/usage '{"threadId":"THREAD_ID"}'
 ```
 
 App Permission Center `read` and `setMode` above use the same policy as Taku AI settings. In manual mode, per-app grants and mode escalation are reserved for its UI (`MANUAL_MODE_LOCKED`).
-Scopes are `memory.read`, `memory.write`, `taku.control`, `taku.root` and `taku.agent.invoke` (the app's notification buttons may run the Taku Agent; see [Notification AI actions](#notification-ai-actions)). Auto mode never grants `memory.write`, `taku.root` or `taku.agent.invoke` by itself. Outside manual mode `setScope` changes one app's grant (`taku.root` cannot be granted this way: `PERMISSION_DENIED`):
+Scopes are `memory.read`, `memory.write`, `taku.control`, `taku.root` and `taku.agent.invoke` (the app's notification buttons may run the Taku Agent; see [Notification AI actions](#notification-ai-actions)). Auto mode never grants `memory.write`, `taku.root` or `taku.agent.invoke` by itself. Block (`deny`) mode refuses every scope except one per-app exception: an app's own manual grant of `taku.agent.invoke`, which only the user makes (the lock-screen consent alert's Allow, or the App permissions screen). `read` shows it in `effectiveScopes` in deny mode; other stored grants stay inactive there. Outside manual mode `setScope` changes one app's grant (`taku.root` cannot be granted this way: `PERMISSION_DENIED`; `taku.agent.invoke` cannot be granted in deny mode: `DENY_MODE_LOCKED`; revoking with `"allowed":false` works in every mode except manual):
 
 ```sh
 taku_call "$Q" setScope '{"packageName":"com.example.chat","scope":"taku.agent.invoke","allowed":true}'
@@ -1123,7 +1123,8 @@ cmd statusbar lockscreen ai                     # {ok, menu:[{key, index, label,
 # state "consent": a centred alert asks "Allow APP to use AI actions with Taku AI?" (Don't allow / Allow);
 #  the card waits. `ai` shows it as consentDialog:{visible, key}.
 #  needs: "scope" = the app's taku.agent.invoke, "ai" = the Taku System Assistant switch in Taku AI.
-#  permissionMode "deny": Allow also switches App permissions to manual approval.
+#  permissionMode = the App Permission Center mode, informational: Allow never changes it (in "deny"
+#  the user's Allow grants only that app's taku.agent.invoke, the one exception Block mode honours).
 cmd statusbar lockscreen ai run 'KEY' INDEX      # a chip or the card's AI button: opens the card, runs the app's prompt
 cmd statusbar lockscreen ai tone 'KEY' shorter  # rewrite a ready reply draft: shorter | warmer | cooler
 cmd statusbar lockscreen ai send 'KEY' [TEXT]   # "Send reply": the draft (or TEXT) through the app's reply action
@@ -1289,8 +1290,9 @@ App Permission Center cannot grant this app), then `CONSENT_REQUIRED`
 `{"needs":["scope","ai"],"app":LABEL,"permissionMode":"deny"|"manual"|"auto"|"yolo"}` (`scope` = the
 app's `taku.agent.invoke`, `ai` = the assistant's Taku AI switch), then `BUSY`. On the lock screen the
 lock screen asks the user in a centred alert (Allow / Don't allow) and its Allow calls `consent` as the user. `consent` writes
-`scope` with the App Permission Center's own `setScope` (from `deny` mode first `setMode manual`, as
-the GUI's "Allow manual approval"), and `ai` with `manageSystemAi setApp`. As an Agent it follows the
+`scope` with the App Permission Center's own `setScope` for that app only (the App permissions
+switch; the mode never changes: in `deny` mode it is the one per-app exception Block honours, and
+other apps' stored grants stay inactive), and `ai` with `manageSystemAi setApp`. As an Agent it follows the
 center's Agent rules: `scope` in `deny` or `manual` mode is `USER_ONLY` (nothing changes; ask the user
 to tap Allow on the card); in `auto`/`yolo` it works like `$Q setScope`. Consent errors:
 `USER_ONLY`, `NOT_PERMITTED`, `PACKAGE_MISMATCH`, `MANUAL_MODE_LOCKED`, `APP_NOT_FOUND`,

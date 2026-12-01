@@ -638,23 +638,23 @@ public final class AgentActionPolicy {
     }
 
     /**
-     * The App Permission Center writes that grant {@link #SCOPE} in the current mode: from Block
-     * (deny) mode `setMode:manual` then `setScope`, as the GUI's "Allow manual approval" and then the
-     * app's switch; otherwise `setScope` alone. An Agent cannot grant in Block or Ask &amp; manage
-     * manually mode (`USER_ONLY`): those modes keep per-app decisions for the user.
+     * Whether {@code origin} may grant {@link #SCOPE} to one app in the current App Permission Center
+     * mode. The grant is always that app's `setScope` alone (the App permissions screen's switch): it
+     * never changes the mode. In Block (deny) mode the user's grant is the one per-app exception the
+     * mode honours, for this scope only, so other apps' stored grants stay ineffective. An Agent
+     * cannot grant in Block or Ask &amp; manage manually mode (`USER_ONLY`): those modes keep per-app
+     * decisions for the user.
      */
-    public static List<String> scopeSteps(String mode, String origin) throws Failure {
+    public static void checkScopeGrant(String mode, String origin) throws Failure {
         boolean user = ORIGIN_USER.equals(origin);
         switch (mode == null ? "" : mode) {
             case "deny":
-                if (!user) throw new Failure("USER_ONLY");
-                return List.of("setMode:manual", "setScope");
             case "manual":
                 if (!user) throw new Failure("USER_ONLY");
-                return List.of("setScope");
+                return;
             case "auto":
             case "yolo":
-                return List.of("setScope");
+                return;
             default:
                 throw new Failure("CONSENT_FAILED");
         }

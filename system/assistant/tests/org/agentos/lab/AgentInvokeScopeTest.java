@@ -85,33 +85,82 @@ public final class AgentInvokeScopeTest {
         check(!allowed(store, chat), "explicit denial overrides yolo");
         check(store.check(chat, "memory.read").getBoolean("allowed"), "other yolo scopes stay materialized");
 
-        // CLI (Agent/ADB) may grant outside manual mode, like the other non-root scopes.
-        store.setMode("deny", null, "ui", catalog);
+        // CLI (Agent/ADB) may grant in auto and YOLO mode, like the other non-root scopes, but never
+        // in Block mode, whose only per-app exception is the user's own grant of this scope.
+        store.setMode("auto", null, "ui", catalog);
         store.setScope("com.example.chat", SCOPE, true, "cli", catalog);
-        check(!allowed(store, chat), "deny mode still blocks a saved grant");
-        store.setMode("manual", null, "cli", catalog);
-        check(allowed(store, chat), "the saved grant applies in manual mode");
+        check(allowed(store, chat), "an Agent grants it in auto mode");
+        store.setMode("deny", null, "ui", catalog);
+        store.setScope("com.example.chat", SCOPE, false, "cli", catalog);
+        check(!allowed(store, chat), "an Agent may revoke it in Block mode");
+        try {
+            store.setScope("com.example.chat", SCOPE, true, "cli", catalog);
+            throw new AssertionError("CLI must not grant the Block-mode exception");
+        } catch (IOException expected) {
+            check("DENY_MODE_LOCKED".equals(expected.getMessage()), "DENY_MODE_LOCKED");
+        }
+        check(!allowed(store, chat), "the refused write changed nothing");
+        store.setScope("com.example.chat", "memory.read", true, "cli", catalog);
+        check(!store.check(chat, "memory.read").getBoolean("allowed"), "other scopes saved in Block mode stay inactive");
 
-        // The lock-screen card's Allow (AgentActionProvider.consent), from a fresh default-deny store:
-        // the steps AgentActionPolicy.scopeSteps names, with the user's origin, as the GUI writes them.
+        // The lock-screen card's Allow (AgentActionProvider.consent) in Block mode, the default: the
+        // requesting app's taku.agent.invoke alone, written as the App permissions switch writes it.
+        // The mode stays deny and other apps' stored grants stay ineffective.
         File consentFile = new File(dir, "consent.json");
         AppPermissionPolicy.Store fresh = new AppPermissionPolicy.Store(consentFile,
                 (a, scope) -> new AppPermissionPolicy.AutoVerdict(false, false, "unused"));
+        JSONObject shop = app("com.example.shop", "dd44", true);
+        JSONArray both = new JSONArray().put(chat).put(shop);
+        // Earlier the user allowed the shop several things in manual mode, then chose Block.
+        fresh.setMode("manual", null, "ui", both);
+        for (String scope : new String[]{"memory.read", "memory.write", "taku.control"}) {
+            fresh.setScope("com.example.shop", scope, true, "ui", both);
+        }
+        fresh.setMode("deny", null, "ui", both);
+        check(!fresh.check(shop, "memory.read").getBoolean("allowed"), "Block mode pauses the shop's grants");
         JSONObject before = fresh.check(chat, SCOPE);
         check(!before.getBoolean("allowed") && "deny".equals(before.getString("mode")) && "mode:deny".equals(before.getString("by")),
                 "the verdict tells the card the mode (deny: not a user decision, the card may ask)");
-        for (String step : org.agentos.assistant.AgentActionPolicy.scopeSteps(before.getString("mode"), "ui")) {
-            if (step.equals("setMode:manual")) fresh.setMode("manual", null, "ui", catalog);
-            else fresh.setScope("com.example.chat", SCOPE, true, "ui", catalog);
-        }
+        org.agentos.assistant.AgentActionPolicy.checkScopeGrant(before.getString("mode"), "ui");
+        fresh.setScope("com.example.chat", SCOPE, true, "ui", both);
         JSONObject after = fresh.check(chat, SCOPE);
         check(after.getBoolean("allowed") && "manual:grant".equals(after.getString("by")), "Allow grants exactly the scope");
-        JSONObject consented = entry(fresh.snapshot(catalog, ""), "com.example.chat").getJSONObject("effectiveScopes");
+        JSONObject state = fresh.snapshot(both, "");
+        check("deny".equals(state.getString("mode")), "the mode stays deny");
+        JSONObject consented = entry(state, "com.example.chat").getJSONObject("effectiveScopes");
         check(consented.getBoolean(SCOPE) && !consented.getBoolean("memory.read") && !consented.getBoolean("taku.control")
                 && !consented.getBoolean("memory.write") && !consented.getBoolean("taku.root"), "and nothing else; the GUI shows it");
-        fresh.setScope("com.example.chat", SCOPE, false, "ui", catalog);
+        JSONObject other = entry(state, "com.example.shop").getJSONObject("effectiveScopes");
+        check(!other.getBoolean("memory.read") && !other.getBoolean("memory.write") && !other.getBoolean("taku.control"),
+                "another app's stored grants stay ineffective");
+        for (String scope : new String[]{"memory.read", "memory.write", "taku.control"}) {
+            check(!fresh.check(shop, scope).getBoolean("allowed"), "Block still refuses the shop's " + scope);
+        }
+        check(!allowed(fresh, shop), "and the other app has no AI actions");
+        try {
+            org.agentos.assistant.AgentActionPolicy.checkScopeGrant("deny", "cli");
+            throw new AssertionError("an Agent's Allow must not grant in Block mode");
+        } catch (org.agentos.assistant.AgentActionPolicy.Failure expected) {
+            check("USER_ONLY".equals(expected.code), "USER_ONLY");
+        }
+        try {
+            fresh.setScope("com.example.shop", SCOPE, true, "cli", both);
+            throw new AssertionError("the store refuses an Agent's Block-mode exception too");
+        } catch (IOException expected) {
+            check("DENY_MODE_LOCKED".equals(expected.getMessage()), "DENY_MODE_LOCKED for the store");
+        }
+        // A grant of this scope the user made before choosing Block is the same exception: shown and revocable.
+        fresh.setMode("manual", null, "ui", both);
+        fresh.setScope("com.example.shop", SCOPE, true, "ui", both);
+        fresh.setMode("deny", null, "ui", both);
+        check(allowed(fresh, shop) && !fresh.check(shop, "taku.control").getBoolean("allowed"),
+                "an earlier AI-actions grant stays the shop's only exception in Block mode");
+        fresh.setScope("com.example.shop", SCOPE, false, "ui", both);
+        check(!allowed(fresh, shop), "and the user can revoke it there");
+        fresh.setScope("com.example.chat", SCOPE, false, "ui", both);
         check("manual:deny".equals(fresh.check(chat, SCOPE).getString("by")),
                 "a switch the user turned off reads manual:deny (the lock-screen menu hides that app)");
+        check("deny".equals(fresh.snapshot(both, "").getString("mode")), "revoking leaves the mode alone too");
 
         // Grants saved before the scope existed stay valid and read it as false.
         File legacyFile = new File(dir, "legacy.json");

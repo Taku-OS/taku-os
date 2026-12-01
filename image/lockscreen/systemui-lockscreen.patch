@@ -594,7 +594,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuAiGlow.kt
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,153 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.animation.ValueAnimator
@@ -719,7 +719,7 @@
 +        else -> if (zh(context)) "为 AI 操作开启 Taku AI？" else "Turn on Taku AI for AI actions?"
 +    }
 +
-+    fun consentBody(context: Context, app: CharSequence, needs: List<String>, permissionMode: String?): String {
++    fun consentBody(context: Context, app: CharSequence, needs: List<String>): String {
 +        val zh = zh(context)
 +        val lines = mutableListOf(
 +            if (zh) "这条通知的内容和「$app」的请求会发送到你的 Taku AI 文本模型。Taku 只生成文字，不会替你发送任何内容。"
@@ -727,8 +727,6 @@
 +        )
 +        if (TakuLockscreenAi.NEED_AI in needs) lines += if (zh) "同时会在 Taku AI 中开启「Taku 系统助手」。"
 +            else "This also turns on Taku System Assistant in Taku AI."
-+        if (TakuLockscreenAi.NEED_SCOPE in needs && permissionMode == "deny") lines += if (zh)
-+            "应用权限将从「禁止第三方应用」切换为「手动授权」。" else "App permissions will switch from Block third-party apps to Ask & manage manually."
 +        return lines.joinToString("\n")
 +    }
 +
@@ -1567,7 +1565,7 @@
 +        closeMenu()
 +        dialog.show(run.key,
 +            TakuAiStrings.consentTitle(dialog.context, card.appLabel, run.needs),
-+            TakuAiStrings.consentBody(dialog.context, card.appLabel, run.needs, run.permissionMode),
++            TakuAiStrings.consentBody(dialog.context, card.appLabel, run.needs),
 +        ) { allow ->
 +            if (!falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) ai.consent(run.key, allow, fromUser = true)
 +        }
@@ -4042,7 +4040,7 @@
 +    val id: String? = null,
 +    val generation: Int = 0,
 +    val needs: List<String> = emptyList(),
-+    /** App Permission Center mode when [needs] has "scope": "deny" means Allow also leaves Block mode. */
++    /** App Permission Center mode when [needs] has "scope" (informational: Allow never changes the mode). */
 +    val permissionMode: String? = null,
 +    val reason: String? = null,
 +    /** The user (or an Agent) already allowed this run: it is not asked again. */
