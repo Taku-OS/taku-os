@@ -408,6 +408,16 @@ def first_unlock_suite(device, checks):
                      device.shell('pidof com.android.systemui') == systemui_pid)
         checks.check('reopened PIN still requires authentication',
                      not device.lockscreen('state')['state'].get('authenticated'))
+        pin = (device.lockscreen('state')['state'].get('bouncer') or {}).get('pin') or {}
+        checks.check('PIN dots match the PIN length', pin.get('length') == len(PIN), pin)
+        # A wrong PIN of full length confirms itself (no enter key), fails, and leaves an empty entry.
+        device.shell('input text ' + '0' * len(PIN))
+        time.sleep(2)
+        after = device.lockscreen('state')['state']
+        checks.check('wrong PIN auto-confirms, is rejected and clears the dots',
+                     after.get('keyguardShowing') and not after.get('authenticated')
+                     and ((after.get('bouncer') or {}).get('pin') or {}).get('entered') == 0, after.get('bouncer'))
+        print(f"INFO screenshot {device.screenshot('bouncer-after-wrong-pin')}")
         device.shell('input text 0')
         device.shell('input keyevent KEYCODE_DEL')
         device.shell(f'input text {PIN}')

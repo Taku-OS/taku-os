@@ -1063,9 +1063,12 @@ cmd statusbar lockscreen collapse              # drag down: tall clock, newest i
 #  the lock screen shows (also while locked), the key of its pinned card, and the capsule and card
 #  as drawn (null when not drawn). Operate it with `cmd statusbar island ...` (taku-island skill).
 #  Its notification is not listed by `lockscreen notifications`.
-# bouncer:{visible, styled, input:"pin"|"pattern"|"password"|null, glassControls, wallpaper} = the
+# bouncer:{visible, styled, input:"pin"|"pattern"|"password"|null, glassControls, wallpaper, pin} = the
 #  unlock screen (PIN/pattern/password) in the Taku style. Which input shows follows the device's
 #  screen lock (`locksettings`). Read-only; an Agent cannot enter the credential.
+#  pin:{length, entered} (PIN screen only, else null): length = dots shown, the PIN's length, null when
+#  Android has not stored it; entered = digits typed. With a known length the PIN is checked as soon as
+#  the last digit is typed (there is no enter key); a wrong PIN clears entered back to 0.
 # wallpaper:{source:"lock"|"shared"|"default"|"live"|null, opacity} = where the lock screen's picture
 #  comes from (null before it loads) and the layer's opacity: 1 from the moment the screen wakes,
 #  0 on the always-on display. Read-only.

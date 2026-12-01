@@ -54,8 +54,11 @@ class TakuLockscreenBackgroundDrawable(
     data class Style(val blurDp: Float, val overlayTop: Int, val overlayBottom: Int, val bar: Boolean) {
         companion object {
             val LOCK_SCREEN = Style(PAGE_BLUR_DP, OVERLAY_TOP, OVERLAY_BOTTOM, bar = true)
-            /** The unlock screen: the wallpaper stays recognisable under a subtle dark overlay. */
-            val BOUNCER = Style(12f, Color.argb(0.36f, 0f, 0f, 0f), Color.argb(0.36f, 0f, 0f, 0f), bar = false)
+            /**
+             * The unlock screen, as on an iPhone: the lock screen's own wallpaper, sharp, under a subtle
+             * flat black overlay. No blur: the glass keys blur and refract what is behind each of them.
+             */
+            val BOUNCER = Style(0f, Color.argb(BOUNCER_DIM, 0f, 0f, 0f), Color.argb(BOUNCER_DIM, 0f, 0f, 0f), bar = false)
         }
     }
     private val metrics = context.resources.displayMetrics
@@ -254,7 +257,10 @@ class TakuLockscreenBackgroundDrawable(
         val h = bounds.height()
 
         blurred.setPosition(0, 0, w, h)
-        blurred.setRenderEffect(RenderEffect.createBlurEffect(dp(style.blurDp), dp(style.blurDp), Shader.TileMode.CLAMP))
+        blurred.setRenderEffect(
+            if (style.blurDp > 0f) RenderEffect.createBlurEffect(dp(style.blurDp), dp(style.blurDp), Shader.TileMode.CLAMP)
+            else null
+        )
         blurred.beginRecording().also { recording ->
             wallpaper?.let { recording.drawBitmap(it, centerCrop(it, w, h), bitmapPaint) }
         }
@@ -328,6 +334,8 @@ class TakuLockscreenBackgroundDrawable(
         private val OVERLAY_TOP = Color.argb(0.48f, 0f, 0f, 0f)
         private val OVERLAY_BOTTOM = Color.argb(0.08f, 0f, 0f, 0f)
         const val PAGE_BLUR_DP = 24f
+        /** The unlock screen's black overlay. */
+        const val BOUNCER_DIM = 0.25f
         const val BAR_BLUR_DP = 12f
         const val BAR_HEIGHT_DP = 176f
         const val DISPERSION = 0.4f

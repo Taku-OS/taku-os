@@ -316,15 +316,29 @@ authenticated, the island card also while locked.
 - iPhone-like unlock screen over the Taku lock wallpaper. The input is Android's choice from the
   configured screen lock: PIN (also SIM PIN), pattern or password.
 - Background: the same lock wallpaper as the lock screen (`TakuLockscreenBackgroundDrawable`,
-  `Style.BOUNCER`), blurred 12 dp under a flat black overlay at 36 %. No bottom bar. It fades in with
+  `Style.BOUNCER`, same source order as 4.1), sharp, under a flat black overlay at 25 %, as on an
+  iPhone. No blur (the keys frost what is behind each of them) and no bottom bar. It fades in with
   the bouncer's expansion and out with the unlock, revealing the screen below. The stock bouncer
   surface colour and blur are underneath it and no longer visible.
-- Liquid glass (`TakuGlass`): each control shows the wallpaper behind it through a lens (3 dp blur,
-  magnified toward the rim, slight colour dispersion), under white at 10 % (32 % while pressed) and a
-  1 dp rim fading from white 60 % (top left) to 14 % (bottom right). With a live wallpaper, or off the
-  hardware renderer, only the fill and rim are drawn.
+- Liquid glass (`TakuGlass`), modelled on the iPhone keypad: each circle is a convex lens over the
+  wallpaper behind it, frosted 6 dp. The middle shows it evenly 1.25× larger (samples at 0.8 of the
+  distance); only the outer 22 % of the radius bends, pulling in content from up to 1.2× the radius
+  with a 2 % colour split. The lens node is padded past the circle so the rim samples real pixels.
+  Over it: white at 14 % (50 % while pressed) and a 1 dp rim from white 55 % (top left) to 18 %
+  (bottom right). The password field's rounded rectangle is frosted only. With a live wallpaper, or off
+  the hardware renderer, only the fill and rim are drawn. (The first lens compressed samples toward
+  the rim over the whole disc, which looked warped.)
   - PIN: every digit key is a glass circle; digits in Space Grotesk, letters in Hanken Grotesk Medium
-    at 80 % white. Delete and Enter are plain white glyphs. The PIN dots are white.
+    at 80 % white.
+  - PIN entry (`TakuPinEntry`), as on an iPhone: no field, border, delete or enter glyph. A row of
+    hollow white dots (13 dp, 1.5 dp ring, 24 dp apart), one per digit of the user's PIN
+    (`LockPatternUtils.getPinLength`, 4 or more), filling as digits are typed. Typing the last digit
+    confirms at once (it taps the hidden stock enter key); a wrong PIN shakes the row (450 ms, damped
+    18 dp) and the stock controller clears it. The delete key is a "Delete" label (its own localized
+    content description) shown only while digits are typed. The stock `PasswordTextView` stays in place,
+    drawn transparent, so TalkBack, input locking during a check, failure counting and lockout are
+    stock. If the PIN length is unknown (a PIN saved before Android stored lengths), the dots appear as
+    digits are typed and the enter key is an "OK" label.
   - Pattern: a glass circle (up to 64 dp, 80 % of its cell) under each of the 9 dots; dots white, the
     path white at 70 %, a wrong pattern soft red (`#FF6B6B`).
   - Password: the field is a glass rounded rectangle (24 dp corners), white text, hint at 80 %. The

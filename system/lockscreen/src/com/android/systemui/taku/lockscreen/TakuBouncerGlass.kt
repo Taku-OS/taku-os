@@ -49,20 +49,23 @@ class TakuGlass(private val backdrop: () -> Backdrop?) {
         val density = view.resources.displayMetrics.density
         val source = backdrop()
         if (source != null && canvas.isHardwareAccelerated) {
-            val w = rect.width().toInt().coerceAtLeast(1)
-            val h = rect.height().toInt().coerceAtLeast(1)
+            // The node reaches past the shape: the rim refracts content from just outside it.
+            val radius = minOf(rect.width(), rect.height()) / 2f
+            val pad = (radius * (REACH - 1f) + BLUR_DP * density * 2f).toInt() + 1
+            val w = rect.width().toInt().coerceAtLeast(1) + 2 * pad
+            val h = rect.height().toInt().coerceAtLeast(1) + 2 * pad
             val lens = lenses.getOrPut(slot) { Lens(RenderNode("TakuGlass$slot")) }
             if (lens.width != w || lens.height != h) {
                 lens.width = w
                 lens.height = h
                 lens.node.setPosition(0, 0, w, h)
-                lens.node.setRenderEffect(effect(w, h, BLUR_DP * density))
+                lens.node.setRenderEffect(effect(w, h, radius, circle = corner == null, blur = BLUR_DP * density))
             }
             // Where this shape sits over the backdrop, wherever the bouncer has moved it.
             view.getLocationInWindow(hostAt)
             source.host.getLocationInWindow(backdropAt)
-            val x = hostAt[0] - backdropAt[0] + rect.left
-            val y = hostAt[1] - backdropAt[1] + rect.top
+            val x = hostAt[0] - backdropAt[0] + rect.left - pad
+            val y = hostAt[1] - backdropAt[1] + rect.top - pad
             lens.node.beginRecording(w, h).also { recording ->
                 recording.translate(-x, -y)
                 recording.drawRenderNode(source.page)
@@ -70,7 +73,7 @@ class TakuGlass(private val backdrop: () -> Backdrop?) {
             lens.node.endRecording()
             canvas.save()
             canvas.clipPath(path)
-            canvas.translate(rect.left, rect.top)
+            canvas.translate(rect.left - pad, rect.top - pad)
             canvas.drawRenderNode(lens.node)
             canvas.restore()
         }
@@ -81,12 +84,19 @@ class TakuGlass(private val backdrop: () -> Backdrop?) {
         canvas.drawPath(path, rim)
     }
 
-    /** Blur first, then the lens: createChainEffect applies the inner effect first. */
-    private fun effect(width: Int, height: Int, blur: Float): RenderEffect {
+    /**
+     * Blur first, then the lens (createChainEffect applies the inner effect first). A circle (key, pattern
+     * dot) is a convex lens; a rounded rectangle (password field) is frosted only, since a radial lens
+     * would bend a wide field unevenly.
+     */
+    private fun effect(width: Int, height: Int, radius: Float, circle: Boolean, blur: Float): RenderEffect {
         val lens = RuntimeShader(LENS).apply {
             setFloatUniform("size", width.toFloat(), height.toFloat())
-            setFloatUniform("strength", LENS_STRENGTH)
-            setFloatUniform("dispersion", LENS_DISPERSION)
+            setFloatUniform("radius", radius)
+            setFloatUniform("zoom", if (circle) ZOOM else 1f)
+            setFloatUniform("reach", if (circle) REACH else 1f)
+            setFloatUniform("rim", RIM_BAND)
+            setFloatUniform("dispersion", if (circle) LENS_DISPERSION else 0f)
         }
         return RenderEffect.createChainEffect(
             RenderEffect.createRuntimeShaderEffect(lens, "content"),
@@ -95,35 +105,45 @@ class TakuGlass(private val backdrop: () -> Backdrop?) {
     }
 
     companion object {
-        /** Faint white glass; brighter while pressed. */
-        val FILL = Color.argb(0.10f, 1f, 1f, 1f)
-        val PRESSED_FILL = Color.argb(0.32f, 1f, 1f, 1f)
+        /** Frosted white glass, like the iPhone keypad; bright while pressed. */
+        val FILL = Color.argb(0.14f, 1f, 1f, 1f)
+        val PRESSED_FILL = Color.argb(0.50f, 1f, 1f, 1f)
         /** Rim: light from the top left, fading toward the bottom right. */
-        val RIM_LIGHT = Color.argb(0.60f, 1f, 1f, 1f)
-        val RIM_DARK = Color.argb(0.14f, 1f, 1f, 1f)
+        val RIM_LIGHT = Color.argb(0.55f, 1f, 1f, 1f)
+        val RIM_DARK = Color.argb(0.18f, 1f, 1f, 1f)
         const val RIM_DP = 1f
-        const val BLUR_DP = 3f
-        const val LENS_STRENGTH = 0.28f
-        const val LENS_DISPERSION = 0.012f
+        /** Frost: what is behind a key is soft, not sharp. */
+        const val BLUR_DP = 6f
+        /** The middle of a key shows what is behind it 1.25× larger (samples at 0.8 of the distance). */
+        const val ZOOM = 0.8f
+        /** At the very rim, samples come from 1.2× the radius: the edge bends in what is just outside. */
+        const val REACH = 1.2f
+        /** The refracting rim band: the outer 22 % of the radius. Inside it the zoom is even. */
+        const val RIM_BAND = 0.22f
+        const val LENS_DISPERSION = 0.02f
 
         /**
-         * Magnifies toward the rim (the edge samples move inward, as through a thick lens) and splits
-         * the channels slightly along the radius there.
+         * A convex glass disc: an even magnification over the middle, and only in a thin band at the rim
+         * the light bends, pulling in content from just outside the disc with a slight colour split.
+         * (The previous lens compressed toward the rim over the whole disc, which looked warped.)
          */
         const val LENS = """
             uniform shader content;
             uniform float2 size;
-            uniform float strength;
+            uniform float radius;
+            uniform float zoom;
+            uniform float reach;
+            uniform float rim;
             uniform float dispersion;
 
             half4 main(float2 p) {
                 float2 c = size * 0.5;
-                float2 d = (p - c) / c;
-                float l = clamp(length(d), 0.0, 1.0);
-                float edge = l * l * l;
-                float2 q = c + (p - c) * (1.0 - strength * edge);
-                float2 dir = l > 0.0 ? normalize(p - c) : float2(0.0);
-                float shift = dispersion * min(size.x, size.y) * edge;
+                float2 v = p - c;
+                float d = length(v);
+                float band = smoothstep(1.0 - rim, 1.0, d / max(radius, 1.0));
+                float2 q = c + v * mix(zoom, reach, band * band);
+                float2 dir = d > 0.0 ? v / d : float2(0.0);
+                float shift = dispersion * radius * band;
                 half4 cr = content.eval(q + dir * shift);
                 half4 cg = content.eval(q);
                 half4 cb = content.eval(q - dir * shift);

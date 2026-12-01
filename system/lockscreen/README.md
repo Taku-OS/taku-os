@@ -118,9 +118,10 @@ Not built into SystemUI or run on an emulator.
 
 ## Unlock screen (bouncer)
 
-`TakuBouncerSection` restyles the stock primary bouncer: the Taku lock wallpaper under a 36 % dark
-overlay (`TakuLockscreenBackgroundDrawable.Style.BOUNCER`) and liquid-glass PIN keys, pattern dots
-and password field (`TakuGlass`). The bouncer's logic, layout and post-unlock path are stock. No
+`TakuBouncerSection` restyles the stock primary bouncer: the lock screen's wallpaper, sharp, under a
+25 % black overlay (`TakuLockscreenBackgroundDrawable.Style.BOUNCER`), liquid-glass PIN keys, pattern
+dots and password field (`TakuGlass`), and iPhone-style PIN dots that confirm on the last digit and
+shake on a wrong PIN (`TakuPinEntry`). The bouncer's logic, layout and post-unlock path are stock. No
 upstream hook: the bouncer container is in the lock screen's window, so the section inserts the
 background under the security container and restyles it before each frame. Spec section 4.9. Not
 built into SystemUI or run on an emulator.

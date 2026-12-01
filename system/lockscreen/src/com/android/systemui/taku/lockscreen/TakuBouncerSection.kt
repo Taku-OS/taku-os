@@ -12,6 +12,7 @@ import android.widget.EditText
 import android.widget.TextView
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
+import com.android.internal.widget.LockPatternUtils
 import com.android.internal.widget.LockPatternView
 import com.android.keyguard.EmergencyButton
 import com.android.keyguard.NumPadButton
@@ -52,6 +53,7 @@ class TakuBouncerSection
 @Inject
 constructor(
     private val userTracker: UserTracker,
+    lockPatternUtils: LockPatternUtils,
     @Background private val backgroundExecutor: Executor,
 ) : KeyguardSection() {
     private var container: ViewGroup? = null
@@ -66,6 +68,11 @@ constructor(
     private var lastSecurityY = Float.NaN
     private var lastBackdrop = false
     private var input: String? = null
+    /** The iPhone-style PIN dots and auto-confirm ([TakuPinEntry]). */
+    private val pin = TakuPinEntry(lockPatternUtils, { userTracker.userId }, backgroundExecutor)
+    private var entry: PasswordTextView? = null
+    private var enterKey: NumPadButton? = null
+    private var deleteKey: NumPadButton? = null
 
     private val frame = ViewTreeObserver.OnPreDrawListener {
         container?.let(::sync)
@@ -112,6 +119,7 @@ constructor(
         container = null
         glassViews.clear()
         input = null
+        pin.reset()
     }
 
     /** The security container: the bouncer container's child that is not our background. */
@@ -121,10 +129,18 @@ constructor(
     private fun sync(group: ViewGroup) {
         val security = security(group) ?: return
         backgroundView?.alpha = if (group.visibility == View.VISIBLE) security.alpha else 0f
-        if (group.visibility != View.VISIBLE) return
+        if (group.visibility != View.VISIBLE) {
+            pin.reset()
+            return
+        }
         glassViews.clear()
         input = null
+        entry = null
+        enterKey = null
+        deleteKey = null
         style(security)
+        val pinEntry = entry
+        if (input == "pin" && pinEntry != null) pin.sync(pinEntry, enterKey, deleteKey) else pin.reset()
         // The lens shows the wallpaper behind each shape: while the bouncer slides in, redraw them.
         // The wallpaper arriving later changes what they show too.
         val backdrop = drawable?.backdrop() != null
@@ -156,7 +172,11 @@ constructor(
                 return
             }
             is NumPadButton -> {
-                // Delete and enter are plain white glyphs, like the text buttons under an iPhone keypad.
+                when (view.id) {
+                    R.id.key_enter -> enterKey = view
+                    R.id.delete_button -> deleteKey = view
+                }
+                // Delete and enter are plain white labels ([TakuPinEntry]), like the iPhone's text buttons.
                 // NumPadButton's appear/disabled animations call background.mutate().setAlpha().
                 // Keep a transparent drawable, including after upstream reloads the button style.
                 val background = view.background
@@ -166,7 +186,12 @@ constructor(
                 once(view) { setRenderEffect(WHITE) }
                 return
             }
-            is PasswordTextView -> { once(view) { setRenderEffect(WHITE) }; return }
+            is PasswordTextView -> {
+                // No field or border: [TakuPinEntry] draws the dots over it.
+                entry = view
+                once(view) { setRenderEffect(TakuPinEntry.INVISIBLE) }
+                return
+            }
             is LockPatternView -> {
                 input = "pattern"
                 once(view) {
@@ -204,7 +229,7 @@ constructor(
                 return
             }
         }
-        if (view is PinShapeInput) { once(view) { setRenderEffect(WHITE) }; return }
+        if (view is PinShapeInput) { once(view) { setRenderEffect(TakuPinEntry.INVISIBLE) }; return }
         if (view is ViewGroup) for (index in 0 until view.childCount) style(view.getChildAt(index))
     }
 
@@ -223,6 +248,7 @@ constructor(
             .put("input", if (visible) input ?: JSONObject.NULL else JSONObject.NULL)
             .put("glassControls", if (visible) glassViews.size else 0)
             .put("wallpaper", drawable?.backdrop() != null)
+            .put("pin", if (visible && input == "pin") pin.stateJson() else JSONObject.NULL)
     }
 
     private companion object {
