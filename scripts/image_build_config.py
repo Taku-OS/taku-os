@@ -6,7 +6,19 @@ import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'image/build-config.json').read_text())
-SOURCE_LOCK = json.loads((ROOT / 'image/source-lock.json').read_text())
+DEVICE = os.environ.get('TAKU_BUILD_DEVICE', 'tokay')
+if DEVICE not in ('tokay', 'caiman'):
+    raise ValueError('Unsupported image device: ' + DEVICE)
+SOURCE_LOCK_NAME = 'source-lock.json' if DEVICE == 'tokay' else 'source-lock-caiman.json'
+SOURCE_LOCK = json.loads((ROOT / 'image' / SOURCE_LOCK_NAME).read_text())
+if SOURCE_LOCK['target'] != 'lineage_' + DEVICE:
+    raise ValueError('Source lock target differs from requested device')
+if DEVICE == 'caiman':
+    profile = CONFIG['devices'][DEVICE]
+    keys = {'outputDirectory', 'container', 'sourceVolume', 'statusReport'}
+    if set(profile) != keys or any(profile[key] == CONFIG[key] for key in keys):
+        raise ValueError('caiman requires separate output and Docker resources')
+    CONFIG.update(profile)
 
 
 def validate_go_runtime(config):
@@ -24,13 +36,13 @@ validate_go_runtime(CONFIG)
 
 def project_path(key, prefix):
     path = pathlib.PurePosixPath(CONFIG[key])
-    if path.is_absolute() or '..' in path.parts or path.parts[0] != prefix:
+    if path.is_absolute() or '..' in path.parts or len(path.parts) < 2 or path.parts[0] != prefix:
         raise ValueError('Invalid builder path: ' + key)
     return ROOT / path
 
 
 OUT = project_path('outputDirectory', 'out')
-REPORT = project_path('statusReport', 'docs')
+REPORT = project_path('statusReport', 'docs' if DEVICE == 'tokay' else 'out')
 NAME = CONFIG['container']
 VOLUME = CONFIG['sourceVolume']
 REFERENCE = CONFIG['referenceVolume']

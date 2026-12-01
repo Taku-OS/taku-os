@@ -14,5 +14,13 @@
   "ninjaJobs": 8,
   "soongGoMemoryLimitGiB": 24,
   "soongGoMaxProcs": 4,
-  "r8SerialGc": true
+  "r8SerialGc": true,
+  "devices": {
+    "caiman": {
+      "outputDirectory": "out/pixel9pro-android17",
+      "container": "taku-pixel9pro-android17-build",
+      "sourceVolume": "taku-pixel9pro-lineage24-source",
+      "statusReport": "out/pixel9pro-android17/build-state.json"
+    }
+  }
 }

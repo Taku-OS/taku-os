@@ -37,11 +37,14 @@ sBbmg2OAUNLEMO6nwmocSdN2ClirfxqCzJOLSDE4QyS9BAH6EhY6UFcOaE0=
 -----END CERTIFICATE-----
 '''
 class ArtifactBoundary(unittest.TestCase):
-    def fixture(self,device='tokay',omit=None,google=False,system_device=None,vendor_device=None,variant='userdebug',stale_agent=False,release='17',sdk='37',ota_sdk='37',build_incremental=BUILD_NUMBER,omit_identity=None,ota_changes=None,run_input=True,product_incremental=None,certificate=None,vbmeta_flags=0):
+    def fixture(self,device='tokay',omit=None,google=False,system_device=None,vendor_device=None,variant='userdebug',stale_agent=False,release='17',sdk='37',ota_sdk='37',build_incremental=BUILD_NUMBER,omit_identity=None,ota_changes=None,run_input=True,product_incremental=None,certificate=None,vbmeta_flags=0,build_device=None):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         base=pathlib.Path(temp.name);product=base/'product';results=base/'results';results.mkdir()
         if run_input:
             (results/'run-input.json').write_text(json.dumps({'buildNumber':BUILD_NUMBER,'snapshotDigest':'a'*64,'sourceCommit':'b'*40}))
+        if build_device:
+            path=results/'run-input.json'
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), device=build_device)))
         folder=product/'obj/PACKAGING/target_files_intermediates';folder.mkdir(parents=True)
         with zipfile.ZipFile(folder/'target.zip','w') as z:
             system_props='ro.product.system.device='+(system_device or device)+'\nro.build.type='+variant+'\n'
@@ -127,6 +130,15 @@ class ArtifactBoundary(unittest.TestCase):
         self.assertNotEqual(result.returncode,0)
         self.assertIn('ROM is missing the pinned TakuAgent UI',result.stderr)
         self.assertFalse((results/'baseline-receipt.json').exists())
+
+    def test_caiman_requires_matching_product_vendor_and_ota(self):
+        result, output = self.invoke(device='caiman', build_device='caiman', system_device='generic')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((output/'status.json').read_text())['target'], 'caiman')
+        result, _ = self.invoke(device='caiman', build_device='caiman', ota_changes={'pre-device':'tokay'})
+        self.assertIn('Wrong OTA device', result.stderr)
+        result, _ = self.invoke(device='caiman', build_device='caiman', vendor_device='tokay')
+        self.assertIn('Wrong target device', result.stderr)
 
     def test_wrong_device_is_rejected(self):
         p,r=self.invoke(device='marble');self.assertNotEqual(p.returncode,0);self.assertFalse((r/'status.json').exists())
