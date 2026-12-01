@@ -4,6 +4,8 @@ Versioned, user-facing records. Source-project versions are distinct from ROM re
 
 ## Unreleased
 
+- Restore a failed spoken menu request into the shared input draft, so Edit contains the transcription after a busy rejection or expired photo. Existing user drafts remain intact; a busy menu can still be retried with its photo after the current turn ends.
+
 - Keep bundled white Feed glyphs visible on light cards, including the FEED LAB illustration and header sparkle (BUG-0064).
 
 - Drop deleted Magpie routing groups from composer choices and sends even when the runtime still caches them; affected conversations fall back to the current assistant route (BUG-0053).
