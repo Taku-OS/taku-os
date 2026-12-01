@@ -282,7 +282,7 @@ export function validateFeedSpec(spec: unknown, state: unknown = {}, actionIds?:
     const add = (message: string) => { if (issues.length < 32) issues.push({element: id, message}); };
     // The renderer drops fields it does not know, so a misspelt binding would leave a dead control (BUG-0065).
     for (const field of Object.keys(element)) if (!ELEMENT_FIELDS.has(field)) add(`unsupported field ${field}${field === 'events' ? `; ${BINDING_HINT}` : ''}`);
-    for (const event of REQUIRED_EVENTS[element.type] ?? []) if (!isObject(element.on) || element.on[event] === undefined) add(`${element.type} needs on.${event}; ${BINDING_HINT}`);
+    for (const event of REQUIRED_EVENTS[element.type] ?? []) if (!isObject(element.on) || !hasAction(element.on[event])) add(`${element.type} needs on.${event}; ${BINDING_HINT}`);
     if (element.visible !== undefined && (!VisibilityConditionStrictSchema.safeParse(element.visible).success || conditionUsesItemScope(element.visible as Parameters<typeof conditionUsesItemScope>[0]) && context.repeatBasePath == null)) add('invalid visibility condition');
     const inspect = (value: unknown, shape: z.ZodType, references?: (resolved: unknown) => void, parameters = false) => {
       const error = expressionError(value, context);
@@ -337,6 +337,10 @@ export function validateFeedSpec(spec: unknown, state: unknown = {}, actionIds?:
 const ELEMENT_FIELDS = new Set(['type', 'props', 'children', 'visible', 'on', 'repeat']);
 /** Controls that do nothing without their binding. */
 const REQUIRED_EVENTS: Record<string, readonly string[]> = {Button: ['press'], IconButton: ['press']};
+/** A binding that runs something: one action, or a non-empty list of them. `[]` or `{}` leaves the control dead. */
+const hasAction = (binding: unknown): boolean => Array.isArray(binding)
+  ? binding.length > 0 && binding.every(hasAction)
+  : isObject(binding) && typeof binding.action === 'string' && binding.action.length > 0;
 const BINDING_HINT = 'bind it as on:{press:{action:"dispatch",params:{actionId:"<id>"}}}';
 
 /** Every literal actionId a dispatch binding can produce (both branches of a $cond). */

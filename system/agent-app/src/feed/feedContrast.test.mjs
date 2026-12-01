@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {backdropFor, readableTone, readableIconAsset} from './feedContrast.ts';
-import {validateFeedSpec} from './feedCatalog.ts';
+import {ICONS, validateFeedSpec} from './feedCatalog.ts';
 import {tones} from './feedTokens.ts';
 
 // BUG-0064: the reported FEED LAB card, unchanged.
@@ -79,6 +79,10 @@ test('the reported white sparkle and bundled white glyphs remain visible on a li
     const src = `asset:feed/icons/${name}-white.svg`;
     assert.equal(readableIconAsset(src, 'light'), `asset:feed/icons/${name}-dark.svg`);
     for (const backdrop of ['dark', 'photo']) assert.equal(readableIconAsset(src, backdrop), src);
+  }
+  // Icon nodes name glyphs; every white one in the catalog has a dark variant for the light card.
+  for (const [name, file] of Object.entries(ICONS)) if (/-white\.svg$/.test(file)) {
+    assert.match(readableIconAsset(`asset:feed/${file}`, 'light'), /-dark\.svg$/, name);
   }
   for (const src of ['asset:feed/icons/heart.svg', 'https://example.com/photo.png', 'asset:feed/app/logo.svg']) {
     assert.equal(readableIconAsset(src, 'light'), src, 'app artwork is not recoloured');

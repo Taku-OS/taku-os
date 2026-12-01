@@ -31,6 +31,11 @@ function SpecText(props: React.ComponentProps<typeof FeedText>) {
 function SpecImage(props: React.ComponentProps<typeof FeedImage>) {
   return <FeedImage {...props} src={readableIconAsset(props.src, useContext(FeedBackdrop))}/>;
 }
+/** A bundled white glyph (sparkle, lightning, play) is drawn in its dark variant on a light backdrop. */
+function SpecIcon({src, size, label}: {src?: string; size: number; label?: string}) {
+  const backdrop = useContext(FeedBackdrop);
+  return src ? <Asset src={readableIconAsset(src, backdrop)} width={size} height={size} fit="contain" label={label}/> : null;
+}
 function SpecHeader(props: React.ComponentProps<typeof FeedHeader>) {
   return <FeedHeader {...props} backdrop={useContext(FeedBackdrop)}/>;
 }
@@ -309,10 +314,7 @@ const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
   Spacer: ({props}) => <View style={props.flex != null ? {flex: props.flex} : {width: props.size ?? 8, height: props.size ?? 8}}/>,
   Text: ({props}) => <SpecText {...props}/>,
   Value: ({props}) => <SpecValue text={props.text} size={props.size} tone={props.tone}/>,
-  Icon: ({props}) => {
-    const src = props.src ?? (props.name ? iconRef(props.name) : undefined);
-    return src ? <Asset src={src} width={props.size ?? 16} height={props.size ?? 16} fit="contain" label={props.label}/> : null;
-  },
+  Icon: ({props}) => <SpecIcon src={props.src ?? (props.name ? iconRef(props.name) : undefined)} size={props.size ?? 16} label={props.label}/>,
   AppHeader: ({props}) => <SpecHeader {...props}/>,
   CornerTag: ({props}) => <FeedCornerTag {...props}/>,
   Inset: ({props, children}) => <FeedInset fill={props.fill} radius={props.radius}>

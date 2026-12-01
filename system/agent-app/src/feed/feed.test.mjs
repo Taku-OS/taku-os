@@ -202,6 +202,11 @@ test('elements use only supported fields and buttons need their press binding (B
   assert.ok(misspelt.some(issue => /unsupported field events; bind it as on:\{press/.test(issue.message)), JSON.stringify(misspelt));
   assert.ok(misspelt.some(issue => /Button needs on\.press/.test(issue.message)), JSON.stringify(misspelt));
   assert.ok(validateFeedSpec(spec({}), {}, actions).some(issue => /Button needs on\.press/.test(issue.message)));
+  // Bindings that run nothing leave the button dead as well.
+  for (const press of [[], {}, [{}], {action: ''}, [dispatch, {}]]) {
+    assert.ok(validateFeedSpec(spec({on: {press}}), {}, actions).some(issue => /Button needs on\.press/.test(issue.message)), JSON.stringify(press));
+  }
+  assert.deepEqual(validateFeedSpec(spec({on: {press: [dispatch]}}), {}, actions), [], 'a non-empty action list is a binding');
   for (const field of ['watch', 'slots']) {
     assert.ok(validateFeedSpec(spec({on: {press: dispatch}, [field]: {}}), {}, actions).some(issue => issue.message === `unsupported field ${field}`), field);
   }
