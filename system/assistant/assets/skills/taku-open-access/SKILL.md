@@ -1279,7 +1279,9 @@ taku_call "$U" status '{"id":"RUN_ID"}'
 # {ok,id,state:"running"|"done"|"failed"|"canceled",result:TEXT|null,error:CODE|null}
 # Only a done run in reply mode; tone shorter|warmer|cooler; draft = current (possibly edited) text:
 taku_call "$U" rewrite '{"id":"RUN_ID","tone":"shorter","draft":"Sure, see you at 7 in room B!"}'
-# Stop waiting for a run or discard its result (always ok; the run reads canceled):
+# Stop waiting for a run or discard its result (always ok; the run reads canceled). A canceled run stops
+# counting toward the 2 at once, but its model call runs on (up to 60 s, answer dropped) and holds a System
+# AI slot: a retry meanwhile may end with run error BUSY. Retry after a short wait if so.
 taku_call "$U" cancel '{"id":"RUN_ID"}'
 # Grant what CONSENT_REQUIRED named (only what is still missing). "from" defaults to "agent"; only
 # SystemUI relaying the user's tap counts as "user". {ok,granted:["scope","ai"],origin:"agent"}
@@ -1310,7 +1312,8 @@ to tap Allow on the card); in `auto`/`yolo` it works like `$Q setScope`. Consent
 Errors (`{"ok":false,"error":CODE}`): `INVALID_ARGUMENT`, `UNKNOWN_METHOD`, `PROMPT_REQUIRED`,
 `PROMPT_TOO_LONG`, `DATA_TOO_LARGE`, `INVALID_RESULT`, `PACKAGE_MISMATCH` (uid does not own package),
 `CONSENT_REQUIRED` (above), `NOT_PERMITTED` (no `taku.agent.invoke`, not grantable), `USER_LOCKED`,
-`AGENT_UNAVAILABLE` (with `reason`, above), `BUSY` (2 runs in flight),
+`AGENT_UNAVAILABLE` (with `reason`, above), `BUSY` (2 runs in flight, canceled ones excluded, or 4
+model calls including canceled ones still waiting),
 `NOT_FOUND` (unknown or expired id), rewrite `INVALID_TONE`, `DRAFT_REQUIRED`, `DRAFT_TOO_LONG`,
 `NOT_REPLY`, `NOT_DONE`, and `OPERATION_FAILED`. A run's `error` is `AGENT_FAILED`, `TIMEOUT`,
 `EMPTY_RESULT` or `BUSY` (System AI rate limited).

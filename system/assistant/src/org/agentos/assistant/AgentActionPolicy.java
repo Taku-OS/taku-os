@@ -30,6 +30,11 @@ public final class AgentActionPolicy {
     /** Must stay at or below the broker's SystemAi.AGENT_ACTION_PROMPT_LIMIT. */
     public static final int MAX_MODEL_PROMPT = 32_000;
     public static final int MAX_CONCURRENT = 2;
+    /**
+     * Worker threads: the {@link #MAX_CONCURRENT} runs in flight plus canceled runs whose model call has
+     * not returned yet (it is not interrupted; its late answer is dropped).
+     */
+    public static final int MAX_WORKERS = 2 * MAX_CONCURRENT;
     public static final long RETENTION_MS = 10 * 60_000L;
 
     public static final String RESULT_REPLY = "reply";
@@ -366,6 +371,7 @@ public final class AgentActionPolicy {
         public final Request request;
         final long created;
         long ended = -1;
+        /** Its worker has not returned yet (true also for a canceled run until the model call ends). */
         boolean active = true;
         String state = STATE_RUNNING, text, error;
 
@@ -378,9 +384,10 @@ public final class AgentActionPolicy {
     }
 
     /**
-     * Run table: at most {@link #MAX_CONCURRENT} model calls in flight, results kept for
-     * {@link #RETENTION_MS} after a run ends (and a run that never ends is dropped after the same
-     * time). Nothing is persisted or logged.
+     * Run table: at most {@link #MAX_CONCURRENT} runs in flight, results kept for {@link #RETENTION_MS}
+     * after a run ends (and a run that never ends is dropped after the same time). A canceled run no
+     * longer counts toward that limit, so cancel and retry works at once; its worker still waits for
+     * the model call, so at most {@link #MAX_WORKERS} workers are busy. Nothing is persisted or logged.
      */
     public static final class Runs {
         private final LongSupplier clock;
@@ -402,7 +409,14 @@ public final class AgentActionPolicy {
             }
         }
 
+        /** Runs still waiting for their answer; a canceled one is not. */
         private int inFlight() {
+            int count = 0;
+            for (Run run : runs.values()) if (run.active && STATE_RUNNING.equals(run.state)) count++;
+            return count;
+        }
+
+        private int workers() {
             int count = 0;
             for (Run run : runs.values()) if (run.active) count++;
             return count;
@@ -410,7 +424,7 @@ public final class AgentActionPolicy {
 
         public synchronized Run start(String id, String result, Request request) throws Failure {
             prune();
-            if (inFlight() >= MAX_CONCURRENT) throw new Failure("BUSY");
+            if (inFlight() >= MAX_CONCURRENT || workers() >= MAX_WORKERS) throw new Failure("BUSY");
             Run run = new Run(id, result, request, clock.getAsLong());
             runs.put(id, run);
             return run;
@@ -445,8 +459,10 @@ public final class AgentActionPolicy {
         }
 
         /**
-         * Stops waiting for a running run, or discards a finished result the user dismissed.
-         * Unknown or expired ids are already gone: cancel is idempotent.
+         * Stops waiting for a running run, or discards a finished result the user dismissed. A canceled
+         * run frees its place among the {@link #MAX_CONCURRENT} at once; its model call is not
+         * interrupted and its late answer is dropped ({@link #complete}). Unknown or expired ids are
+         * already gone: cancel is idempotent.
          */
         public synchronized Run cancel(String id) {
             Run run = get(id);

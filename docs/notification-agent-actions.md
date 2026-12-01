@@ -209,6 +209,10 @@ content call --uri content://org.agentos.assistant.agent-actions --method consen
 `rewrite` repeats the grant and agent checks and works only on a `done` run whose mode is `reply`
 (also a previous rewrite). `cancel` stops waiting for a run (the model call finishes in the
 background and its answer is dropped) or discards a finished result; the run then reads `canceled`.
+A canceled run no longer counts toward the 2 runs in flight, so cancel and retry is not `BUSY`. Its
+model call is not interrupted: until it returns (at most 60 s) it still holds one of System AI's own
+generation slots, so a retry started meanwhile can end with the run error `BUSY` (System AI rate
+limited). At most 4 model calls, canceled or not, wait at once; beyond that `run` answers `BUSY`.
 
 Results live only in the assistant's memory, for 10 minutes after the run ends, and are not written to
 receipts, task files or logs. Taku AI usage records keep the consumer, model, duration and status,
@@ -228,7 +232,7 @@ Errors:
 | `AGENT_UNAVAILABLE` | Not a consent. `reason`: `paused` (Taku AI is paused as a whole), `no_model` (no route bound to App text processing), `unavailable` (System AI unreachable, or the bound model is gone or unusable). |
 | `USER_ONLY` | `consent` by an Agent for `scope` while the App Permission Center is in Block or Ask & manage manually mode. Nothing changed. |
 | `MANUAL_MODE_LOCKED`, `APP_NOT_FOUND`, `PERMISSION_DENIED`, `CONSENT_FAILED` | `consent`: the App Permission Center or Taku AI settings refused or failed the write; `CONSENT_FAILED` also when the grant did not take effect. |
-| `BUSY` | Two runs are already in flight. Also a run's `error` when System AI is rate limited. |
+| `BUSY` | Two runs are already in flight (canceled runs do not count), or four model calls including canceled ones still wait. Also a run's `error` when System AI is rate limited, for example while a canceled run's call still holds its slot. |
 | `NOT_FOUND` | `status`/`rewrite` ID unknown or expired. |
 | `INVALID_TONE`, `DRAFT_REQUIRED`, `DRAFT_TOO_LONG`, `NOT_REPLY`, `NOT_DONE` | `rewrite`: tone not in the set, empty or over-4,000-character draft, source run not in `reply` mode, or not `done`. |
 | `AGENT_FAILED`, `TIMEOUT`, `EMPTY_RESULT` | Run `error`: the model call failed, timed out, or returned nothing usable. |

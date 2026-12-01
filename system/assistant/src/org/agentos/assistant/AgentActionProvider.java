@@ -42,7 +42,8 @@ public final class AgentActionProvider extends ContentProvider {
     /** "App text processing" in Taku AI: the route a run uses. */
     private static final String TEXT_SCENE = "org.agentos.assistant.text";
     private static final AgentActionPolicy.Runs RUNS = new AgentActionPolicy.Runs(SystemClock::elapsedRealtime);
-    private static final ExecutorService WORKER = Executors.newFixedThreadPool(AgentActionPolicy.MAX_CONCURRENT, r -> {
+    // Never queues: the run table admits at most MAX_WORKERS unfinished runs (in flight or canceled).
+    private static final ExecutorService WORKER = Executors.newFixedThreadPool(AgentActionPolicy.MAX_WORKERS, r -> {
         Thread thread = new Thread(r, "agent-action");
         thread.setDaemon(true);
         return thread;
@@ -124,7 +125,9 @@ public final class AgentActionProvider extends ContentProvider {
     }
 
     private static String cancel(String arg) throws Exception {
-        // The model call is not interrupted: its answer is dropped when it arrives.
+        // The run stops counting toward MAX_CONCURRENT at once. The model call is not interrupted (the
+        // broker has no cancel for it): its answer is dropped when it arrives, and until then it holds
+        // one of System AI's own generation slots, so a retry may fail with the run error BUSY.
         RUNS.cancel(AgentActionPolicy.parseId(arg));
         return new JSONObject().put("ok", true).toString();
     }

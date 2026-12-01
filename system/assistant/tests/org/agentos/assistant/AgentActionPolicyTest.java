@@ -171,6 +171,34 @@ public final class AgentActionPolicyTest {
         check(runs.get("r4") == null, "result gone after ten minutes");
         check(runs.get("r1") == null && runs.get("r2") == null, "older runs expired too");
 
+        // Cancel and retry: a canceled run frees its slot at once; its late answer is still dropped, and
+        // its worker (still waiting for the model) is bounded separately.
+        AgentActionPolicy.Runs busy = new AgentActionPolicy.Runs(now::get);
+        AgentActionPolicy.Run a = busy.start("a", "reply", request);
+        AgentActionPolicy.Run b = busy.start("b", "show", show);
+        check("BUSY".equals(code(() -> busy.start("c", "show", show))), "two in flight");
+        busy.cancel("a");
+        AgentActionPolicy.Run retry = busy.start("c", "reply", request);
+        check(retry != null && "running".equals(busy.status(retry).getString("state")), "cancel then retry is not BUSY");
+        busy.complete(a, "late answer", null);
+        check("canceled".equals(busy.status(busy.get("a")).getString("state")) && busy.status(busy.get("a")).isNull("result"),
+                "the canceled run's late answer is still dropped");
+        check("BUSY".equals(code(() -> busy.start("d", "show", show))), "b and the retry are in flight");
+        busy.cancel("b");
+        busy.cancel("c");
+        AgentActionPolicy.Run d = busy.start("d", "show", show);
+        busy.cancel("d");
+        check(AgentActionPolicy.MAX_WORKERS == 4, "worker bound");
+        // b, c and d still wait for their model calls; one more worker is free.
+        AgentActionPolicy.Run e = busy.start("e", "show", show);
+        check("BUSY".equals(code(() -> busy.start("f", "show", show))),
+                "never more than MAX_WORKERS model calls waiting, canceled or not");
+        busy.complete(b, null, "TIMEOUT");
+        check("canceled".equals(busy.status(busy.get("b")).getString("state")), "a canceled run keeps its state");
+        check(busy.start("f", "show", show) != null, "a returning worker frees its place");
+        busy.complete(e, "answer", null);
+        check("done".equals(busy.status(busy.get("e")).getString("state")), "uncanceled runs finish normally");
+
         consent();
         System.out.println("AgentActionPolicyTest passed");
     }
