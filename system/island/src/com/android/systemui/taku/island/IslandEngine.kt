@@ -98,13 +98,34 @@ class IslandEngine @Inject constructor(
         // and per-notification sensitivity, none of which is an island event of its own.
         lockscreenUsers.addNotificationStateChangedListener(
             NotificationLockscreenUserManager.NotificationStateChangedListener { if (keyguard.isShowing) changed() })
+        // Coalesced: no recompute without notification-backed activities, never a second one while one
+        // waits, and no render unless their exposure changed ([IslandLockScreenRefresh]).
         pipeline.addOnAfterRenderListListener {
-            if (keyguard.isShowing) { handler.removeCallbacks(lockScreenRefresh); handler.post(lockScreenRefresh) }
+            if (lockScreenGate.request(keyguard.isShowing, hasNotificationActivities())) handler.post(lockScreenRefresh)
         }
         refresh()
     }
 
-    private val lockScreenRefresh = Runnable { changed() }
+    private val lockScreenGate = IslandLockScreenRefresh()
+    private val lockScreenRefresh = Runnable {
+        val signature = lockScreenSignature()
+        if (lockScreenGate.run(signature)) {
+            changed()
+            lockScreenGate.rendered(signature)
+        }
+    }
+
+    /** Visible activities that come from a posted notification (SystemUI's own sources have none). */
+    private fun notificationActivities() = visible().filter { pipeline.getEntry(it.key) != null }
+
+    private fun hasNotificationActivities() = visible().any { pipeline.getEntry(it.key) != null }
+
+    /** The lock-screen exposure of every notification-backed activity: what a pipeline render can change. */
+    private fun lockScreenSignature(): String = buildString {
+        if (!keyguard.isShowing) return@buildString
+        append(keyguard.canDismissLockScreen()).append('|')
+        for (item in notificationActivities()) append(item.key).append('=').append(lockScreenExposure(item.data)).append(';')
+    }
 
     fun attachPresentation(value: IslandPresentation) {
         presentation = value
@@ -244,6 +265,7 @@ class IslandEngine @Inject constructor(
     private fun admitted(key: String) = Looper.myLooper() == handler.looper && store.admit(key)
 
     private fun changed() {
+        lockScreenGate.invalidate()
         trackedKeys = store.keys()
         val active = visible()
         presentation?.render(active)

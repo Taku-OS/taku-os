@@ -12,6 +12,8 @@ task_java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
 "$task_java" -cp "$output" IslandLockScreenPolicyTest
 "$task_javac" --release 17 -d "$output" src/com/android/systemui/taku/island/IslandAccessPolicy.java tests/IslandAccessPolicyTest.java
 "$task_java" -cp "$output" IslandAccessPolicyTest
+"$task_javac" --release 17 -d "$output" src/com/android/systemui/taku/island/IslandLockScreenRefresh.java tests/IslandLockScreenRefreshTest.java
+"$task_java" -cp "$output" IslandLockScreenRefreshTest
 json_jar="$output/json-20240303.jar"
 python3 - "$json_jar" <<'PY'
 import hashlib, os, sys, time, urllib.error, urllib.request

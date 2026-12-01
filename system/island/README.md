@@ -61,6 +61,10 @@ pinned above the notification cards. The lock screen draws them with this packag
 - `IslandLockScreenPolicy` (host-tested) decides `HIDDEN`, `GLYPH` or `FULL` per activity from the
   keyguard, the notification's visibility and the user's lock-screen notification settings, and which
   actions run while locked (controller, call, alarm and media actions).
+- Notification pipeline renders while the keyguard shows can change that exposure (sensitivity,
+  redaction). `IslandLockScreenRefresh` (host-tested) keeps them cheap: nothing without
+  notification-backed activities, at most one recompute pending, and the island renders only when
+  the exposure signature of those activities changed.
 - `IslandPresenter.lockScreen` is what the lock screen draws: the selected activity, whether it is
   reduced to its glyph, and the pinned card. Cards are pinned by default; the user folds one until
   the keyguard goes or a new alert. `expand`, `collapse`, `next` act on it while the keyguard shows.
