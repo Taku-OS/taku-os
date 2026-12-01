@@ -23,6 +23,14 @@ public final class AndroidServer {
         return uid >= 10000 && permissionProvider.test(uid);
     }
 
+    /**
+     * REA's root frida-server is safe only behind the ROM launcher's loopback firewall. After an
+     * upgrade the registry still holds the older manifest that runs the pack's own `rea-mcp`, and
+     * God Mode loads it before boot provisioning can switch REA off or replace the manifest; it
+     * is never started that way.
+     */
+    static final Map<String,String> ROM_LAUNCHERS = Map.of("org.taku.rea", "/system_ext/bin/taku-rea-mcp");
+
     private static final long DENIAL_CACHE_MS = 5_000;
     private static final Map<Integer, Long> recentDenials = new ConcurrentHashMap<>();
 
@@ -110,7 +118,7 @@ public final class AndroidServer {
         try (LocalServerSocket server = new LocalServerSocket(socketName)) {
             CompletableFuture<PluginManager> manager = new CompletableFuture<>();
             Thread loader = new Thread(() -> {
-                try { manager.complete(new PluginManager(Paths.get(root), new AndroidPluginLoader())); }
+                try { manager.complete(new PluginManager(Paths.get(root), new AndroidPluginLoader(), ROM_LAUNCHERS)); }
                 catch (Throwable error) {
                     System.err.println("God Mode failed to load: " + error);
                     System.exit(1);

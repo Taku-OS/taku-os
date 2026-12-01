@@ -109,6 +109,9 @@ if [ -d "$provider" ] && [ -x "$cli" ]; then
     done
     # REA is off unless the user or Agent turns it on
     # (`taku-plugin godmode enable org.taku.rea`); boot never enables it.
+    # God Mode starts here at the same time and loads the registered copy first; it refuses to
+    # start REA from any manifest but the ROM launcher's (AndroidServer.ROM_LAUNCHERS), so an
+    # older registration can't launch the unguarded root frida-server before this runs.
     # Builds before this change enabled it on every boot, so switch it off once. The marker is
     # written only after the switch-off succeeded; a failure exits non-zero and is retried.
     if printf '%s' "$out" | grep -q '"id":"org.taku.rea"'; then
