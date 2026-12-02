@@ -319,16 +319,41 @@ class PipelineTest(unittest.TestCase):
             with archive(before) as changed:
                 with self.assertRaisesRegex(ValueError, "certificate mismatch"):
                     signing.verify(original, changed, expected, lambda *a: "Signer #1 certificate SHA-256 digest: " + "b" * 64, Path(temp))
+                verified = signing.verify(original, changed, expected,
+                    lambda *a: "V3.0 Signer: certificate SHA-256 digest: " + "a" * 64, Path(temp))
+                self.assertEqual(verified[0]["certificateSha256"], "a" * 64)
 
     def test_unknown_signing_records_rejected(self):
         files = {"META/apkcerts.txt": 'name="a.apk" certificate="a" private_key="a"\nname="a.apk" certificate="b" private_key="b"'}
         with archive(files) as target, self.assertRaisesRegex(ValueError, "duplicate signing"):
             signing.records(target, "apkcerts.txt")
 
+    def test_commands_find_java_from_explicit_java_home(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            java = root / "jdk/bin/java"
+            java.parent.mkdir(parents=True)
+            java.write_text('#!/bin/sh\nprintf "selected-java\\n"\n')
+            java.chmod(0o755)
+            args = SimpleNamespace(otatools=root, source_root=root)
+            with patch.dict(os.environ, {"JAVA_HOME": str(root / "jdk")}):
+                run = pipeline.Commands(args, root)
+                self.assertEqual(run.command(["java", "-version"]), "selected-java\n")
+
+    def test_same_apk_can_be_installed_in_multiple_partitions(self):
+        record = 'name="Gms.apk" certificate="PRESIGNED" private_key=""'
+        files = {"META/apkcerts.txt": record + ' partition="system"\n' + record + ' partition="product"'}
+        with archive(files) as target:
+            self.assertEqual(set(signing.records(target, "apkcerts.txt")), {"Gms.apk"})
+        original = {"SYSTEM/app/Gms.apk": b"apk", "PRODUCT/app/Gms.apk": b"apk"}
+        with tempfile.TemporaryDirectory() as temp, archive(original) as before, archive({"SYSTEM/app/Gms.apk": b"apk"}) as after:
+            with self.assertRaisesRegex(ValueError, "changed package paths"):
+                signing.verify(before, after, {"Gms.apk": {"certificate": None}}, lambda *a: "", Path(temp))
+
     def test_product_signing_maps_both_partition_keys_and_apex_payload(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            for name in ("platform.x509.pem", "platform.pk8", "media.x509.pem", "media.pk8", "apex.pem"):
+            for name in ("platform.x509.pem", "platform.pk8", "media.x509.pem", "media.pk8", "apex.pem", "avb.pem"):
                 (root / name).write_text("fixture, not a private key")
             files = {
                 "META/apkcerts.txt": '\n'.join([
@@ -337,8 +362,14 @@ class PipelineTest(unittest.TestCase):
                     'name="TakuAgent.apk" certificate="PRESIGNED" private_key=""',
                 ]),
                 "META/apexkeys.txt": 'name="a.apex" private_key="source.pem" container_certificate="vendor/keys/platform.x509.pem"',
+                "META/otakeys.txt": 'system/keys/platform.x509.pem',
+                "META/misc_info.txt": 'default_system_dev_certificate=system/keys/platform\nextra_recovery_keys=extra/ota\n' + '\n'.join(
+                    f"avb_{part}_algorithm=SHA256_RSA2048" for part in {"vbmeta", *PACK["avb"]["rootChains"]}),
             }
-            plan = {"schema": "taku.mixed-signing/1", "productLine": "tokay", "apexPayloadKeys": {"a.apex": "apex.pem"}}
+            plan = {"schema": "taku.mixed-signing/1", "productLine": "tokay", "apexPayloadKeys": {"a.apex": "apex.pem"},
+                    "keyMappings": {"extra/ota": "platform"},
+                    "avbKeys": {p: {"key": "avb.pem", "algorithm": "SHA256_RSA2048"}
+                                for p in {"vbmeta", *PACK["avb"]["rootChains"]}}}
             resolution = {"keyDir": str(root), "platformCertificateSha256": "a" * 64}
             with patch.object(signing.signing_keys, "resolve", return_value=resolution), patch.object(
                 signing.signing_keys, "certificate_sha256", side_effect=lambda p: "a" * 64 if Path(p).name == "platform.x509.pem" else "b" * 64
@@ -346,15 +377,27 @@ class PipelineTest(unittest.TestCase):
                 args, expected, _ = signing.prepare(target, PACK, plan, "release")
                 self.assertIn("system/keys/platform=" + str(root / "platform"), args)
                 self.assertIn("vendor/keys/platform=" + str(root / "platform"), args)
+                self.assertIn("extra/ota=" + str(root / "platform"), args)
                 self.assertIn("a.apex=" + str(root / "apex.pem"), args)
+                self.assertIn("a.apex=" + str(root / "platform"), args)
+                self.assertIn("--avb_vbmeta_key", args)
+                self.assertIn(str(root / "avb.pem"), args)
                 self.assertEqual(expected["TakuAssistant.apk"], expected["VendorApp.apk"])
                 self.assertIsNone(expected["TakuAgent.apk"]["certificate"])
                 with self.assertRaisesRegex(ValueError, "unmapped APEX"):
                     signing.prepare(target, PACK, plan | {"apexPayloadKeys": {}}, "release")
                 with self.assertRaisesRegex(ValueError, "platform mapping crosses"):
-                    signing.prepare(target, PACK, plan | {"keyMappings": {"system/keys/platform": "media"}}, "release")
+                    signing.prepare(target, PACK, plan | {"keyMappings": plan["keyMappings"] | {"system/keys/platform": "media"}}, "release")
                 with self.assertRaisesRegex(ValueError, "wrong signing product"):
                     signing.prepare(target, PACK, plan | {"productLine": "mt6897"}, "release")
+                with self.assertRaisesRegex(ValueError, "unmapped AVB"):
+                    signing.prepare(target, PACK, plan | {"avbKeys": {}}, "release")
+                wrong = plan["avbKeys"] | {"vbmeta": {"key": "avb.pem", "algorithm": "NONE"}}
+                with self.assertRaisesRegex(ValueError, "invalid AVB signing algorithm"):
+                    signing.prepare(target, PACK, plan | {"avbKeys": wrong}, "release")
+                outside = plan["avbKeys"] | {"vbmeta": {"key": "../outside.pem", "algorithm": "SHA256_RSA2048"}}
+                with self.assertRaisesRegex(ValueError, "missing product-line signing key"):
+                    signing.prepare(target, PACK, plan | {"avbKeys": outside}, "release")
 
     def test_post_sign_hardware_cannot_change(self):
         with archive(fixture()) as original, archive(fixture() | {"SYSTEM_DLKM/lib/modules/test.ko": b"changed"}) as signed:
@@ -388,16 +431,18 @@ class PipelineTest(unittest.TestCase):
             self.assertEqual(len(result["commands"]), 1)
             self.assertEqual(result["commands"][0]["exitCode"], 8)
 
-    def run_fake_pipeline(self, root, failure=None):
+    def run_fake_pipeline(self, root, failure=None, disable_ublk=False):
         source = root / "input.zip"
         files = fixture() | {"SYSTEM/app/Presigned.apk": b"presigned apk"}
+        if disable_ublk:
+            files["META/dynamic_partitions_info.txt"] += "\ndisable_ublk=true"
         with archive(files) as target:
             source.write_bytes(target.fp.getvalue())
         cap = capture_fixture() | {"schema": "taku.mixed-board/1", "targetFilesSha256": contract.sha256(source)}
         (root / "contract.json").write_text(json.dumps(cap))
         (root / "sign.json").write_text(json.dumps({"bootloaderPublicKeySha256": hashlib.sha256(b"root").hexdigest()}))
         (root / "bin").mkdir()
-        script = '''import os,sys,shutil,zipfile
+        script = '''import os,sys,shutil,zipfile,struct
 from pathlib import Path
 tool=Path(sys.argv[0]).name
 if tool == os.environ.get('FAKE_FAIL_TOOL'): sys.exit(17)
@@ -405,9 +450,14 @@ if tool == 'merge_target_files':
     shutil.copyfile(sys.argv[sys.argv.index('--framework-target-files')+1], sys.argv[-1])
 elif tool == 'sign_target_files_apks': shutil.copyfile(sys.argv[-2], sys.argv[-1])
 elif tool == 'ota_from_target_files':
+    with zipfile.ZipFile(sys.argv[-2]) as src:
+        names = src.read('META/ab_partitions.txt').split()
+    if os.environ.get('FAKE_FAIL_TOOL') == 'incomplete_payload': names = names[:-1]
+    body = b''.join(bytes([106,len(n)+2,10,len(n)])+n for n in names)
+    if '--disable_ublk' in sys.argv: body += bytes([122,2,64,1])
     with zipfile.ZipFile(sys.argv[-1],'w') as z:
         z.writestr('META-INF/com/android/metadata','ota-type=AB\\n')
-        z.writestr('payload.bin',b'fake payload')
+        z.writestr('payload.bin',b'CrAU'+struct.pack('>QQI',2,len(body),0)+body)
         z.writestr('payload_properties.txt','fake')
 elif tool == 'img_from_target_files':
     with zipfile.ZipFile(sys.argv[-2]) as src, zipfile.ZipFile(sys.argv[-1],'w') as z:
@@ -460,6 +510,17 @@ else: print('COMPATIBLE')
                 result = json.loads(next(root.glob(".mixed-build-*/report.json")).read_text())
                 self.assertEqual(result["commands"][-1]["exitCode"], 17)
                 self.assertEqual(result["status"], "failed")
+
+    def test_ota_compatibility_option_is_separate_from_partition_geometry(self):
+        original = fixture()
+        adjusted = original | {"META/dynamic_partitions_info.txt": original["META/dynamic_partitions_info.txt"] + "\ndisable_ublk=true"}
+        with archive(original) as framework, archive(adjusted) as vendor:
+            self.assertEqual(contract.normalized_layout(framework), contract.normalized_layout(vendor))
+        with tempfile.TemporaryDirectory() as temp:
+            result = self.run_fake_pipeline(Path(temp), disable_ublk=True)
+            self.assertTrue(result["packages"]["disableUblk"])
+        with tempfile.TemporaryDirectory() as temp, self.assertRaisesRegex(ValueError, "payload partition inventory"):
+            self.run_fake_pipeline(Path(temp), failure="incomplete_payload")
 
     def test_wrong_avb_root_pin_rejected_before_crypto(self):
         files = fixture()

@@ -57,6 +57,7 @@ def inspect(path):
                 raise ValueError("Truncated payload manifest")
         partitions = []
         partial = False
+        disable_ublk = False
         for number, wire, value in fields(manifest):
             if number == 13 and wire == 2:
                 name = None
@@ -71,10 +72,14 @@ def inspect(path):
                 partitions.append({"name": name, "version": timestamp})
             elif number == 16 and wire == 0:
                 partial = bool(value)
+            elif number == 15 and wire == 2:
+                for subnumber, subwire, subvalue in fields(value):
+                    if subnumber == 8 and subwire == 0:
+                        disable_ublk = bool(subvalue)
         metadata = archive.read("META-INF/com/android/metadata").decode()
     return {"payloadVersion": version, "manifestBytes": length,
             "metadataSignatureBytes": signature_length, "partialUpdate": partial,
-            "partitions": partitions, "otaMetadata": metadata}
+            "partitions": partitions, "otaMetadata": metadata, "disableUblk": disable_ublk}
 
 
 if __name__ == "__main__":

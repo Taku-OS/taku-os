@@ -24,7 +24,12 @@ def records(archive, name):
             mixed.require(key not in fields, "duplicate signing field: " + key)
             fields[key] = value
         key = fields["name"]
-        mixed.require(key not in result, "duplicate signing record: " + key)
+        if key in result:
+            # Android may install the same APK in system and product. Its signing
+            # identity must agree across both records; partition is not a key.
+            identity = lambda value: {k: v for k, v in value.items() if k != "partition"}
+            mixed.require(identity(result[key]) == identity(fields), "duplicate signing record: " + key)
+            continue
         result[key] = fields
     return result
 
@@ -34,6 +39,40 @@ def key_file(key_dir, relative, suffix=""):
     mixed.require(path.is_relative_to(key_dir) and path.is_file(),
                   "missing product-line signing key: " + relative + suffix)
     return path
+
+
+def avb_arguments(archive, pack, plan, variant, key_dir):
+    """Never silently inherit source-tree AVB test keys during release signing."""
+    info = mixed.properties(archive, "misc_info.txt")
+    required = {"vbmeta", *pack["avb"]["rootChains"]}
+    required |= {key[4:-9] for key, value in info.items()
+                 if key.startswith("avb_") and key.endswith("_key_path") and value}
+    mappings = plan.get("avbKeys", {})
+    mixed.require(isinstance(mappings, dict) and set(mappings) <= required,
+                  "unknown AVB signing partition")
+    if variant == "release":
+        mixed.require(set(mappings) == required, "unmapped AVB signing keys: " +
+                      ", ".join(sorted(required - set(mappings))))
+    standard = {"vbmeta", "boot", "init_boot", "dtbo", "recovery", "system",
+                "system_other", "vendor", "vbmeta_system", "vbmeta_vendor"}
+    custom = set(info.get("avb_custom_images_partition_list", "").split())
+    args = []
+    for partition, spec in sorted(mappings.items()):
+        mixed.require(partition in standard | custom, "unsupported AVB signing partition: " + partition)
+        algorithm = spec["algorithm"]
+        mixed.require(re.fullmatch(r"SHA(?:256|512)_RSA(?:2048|4096|8192)", algorithm),
+                      "invalid AVB signing algorithm: " + partition)
+        # Key rotation must not silently alter the device's Board contract.
+        mixed.require(algorithm == info.get("avb_" + partition + "_algorithm"),
+                      "AVB signing algorithm differs from Board contract: " + partition)
+        path = key_file(key_dir, spec["key"])
+        if partition in standard:
+            args += ["--avb_" + partition + "_key", str(path),
+                     "--avb_" + partition + "_algorithm", algorithm]
+        else:
+            args += ["--avb_extra_custom_image_key", partition + "=" + str(path),
+                     "--avb_extra_custom_image_algorithm", partition + "=" + algorithm]
+    return args
 
 
 def prepare(archive, pack, plan, variant):
@@ -57,6 +96,12 @@ def prepare(archive, pack, plan, variant):
         certs.add(record["certificate"])
     for record in apex.values():
         certs.add(record["container_certificate"])
+    misc = mixed.properties(archive, "misc_info.txt")
+    certs.update(mixed.read_small(archive, "META/otakeys.txt").decode().split())
+    for field in ("extra_ota_keys", "extra_recovery_keys"):
+        certs.update(key + ".x509.pem" for key in misc.get(field, "").split())
+    mixed.require(misc.get("default_system_dev_certificate"), "missing default OTA signing key")
+    certs.add(misc["default_system_dev_certificate"] + ".x509.pem")
     key_map = {}
     public = set(signing_keys.load()["publicTestCertificateSha256"])
     for cert in sorted(certs - SPECIAL):
@@ -101,9 +146,13 @@ def prepare(archive, pack, plan, variant):
             continue
         mixed.require(name in payloads, "unmapped APEX payload key: " + name)
         payload_path = key_file(key_dir, payloads[name])
+        # Some pinned releasetools pass the APK-name map to GetApexKeys rather
+        # than the certificate map. Explicit container overrides work in both.
+        args += ["-e", name + "=" + key_map[cert][0]]
         args += ["--extra_apex_payload_key", name + "=" + str(payload_path)]
         expected[name] = {"certificate": key_map[cert][1], "payloadKey": str(payload_path)}
     mixed.require(expected, "empty APK/APEX signing inventory")
+    args += avb_arguments(archive, pack, plan, variant, key_dir)
     return args, expected, resolved
 
 
@@ -114,10 +163,13 @@ def copy_entry(archive, name, destination):
 
 def verify(before, after, expected, run, scratch):
     checked, seen = [], set()
+    packages = lambda archive: {n for n in archive.namelist()
+                                if n.endswith((".apk", ".apk.gz", ".apex", ".capex"))}
+    mixed.require(packages(before) == packages(after), "signing changed package paths")
 
     def verify_certificate(file, certificate, name):
         output = run("apksigner", "verify", "--verbose", "--print-certs", file)
-        actual = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)", output)
+        actual = re.findall(r"(?:Signer #\d+|V\d+(?:\.\d+)? Signer(?: #\d+)?):? certificate SHA-256 digest: ([0-9a-fA-F]+)", output)
         mixed.require(actual and set(x.lower() for x in actual) == {certificate},
                       "APK/APEX certificate mismatch: " + name)
 

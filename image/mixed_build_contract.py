@@ -68,6 +68,10 @@ def load_capture(path, target):
 
 def normalized_layout(archive):
     layout = mixed.properties(archive, "dynamic_partitions_info.txt")
+    # ota_from_target_files adds this payload transport option after the build.
+    # It is preserved separately when generating the OTA, not partition geometry.
+    if "disable_ublk" in layout:
+        mixed.require(layout.pop("disable_ublk") in ("true", "false"), "invalid disable_ublk option")
     mixed.require(layout.get("use_dynamic_partitions") == "true", "dynamic partitions disabled")
     for field in ("dynamic_partition_list", "super_partition_groups", "super_partition_size"):
         mixed.require(layout.get(field), "missing dynamic layout field: " + field)

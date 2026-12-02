@@ -30,7 +30,7 @@ POLICY_REBUILDS = {
 
 def audit_merged(merged, framework, vendor, pack):
     report, owners, layout, misc = mixed.audit(merged, pack)
-    mixed.require(layout == contract.normalized_layout(vendor), "merged dynamic layout changed")
+    mixed.require(contract.normalized_layout(merged) == contract.normalized_layout(vendor), "merged dynamic layout changed")
     expected_ab = mixed.read_small(vendor, "META/ab_partitions.txt").decode().split()
     mixed.require(report["ab_partitions"] == sorted(expected_ab), "merged A/B inventory changed")
     framework_misc = mixed.properties(framework, "misc_info.txt")
@@ -67,7 +67,13 @@ class Commands:
         self.args, self.root, self.records = args, root, []
         self.bin = args.otatools.resolve() / "bin"
         self.env = dict(os.environ)
-        self.env["PATH"] = str(self.bin) + os.pathsep + os.defpath
+        search = [str(self.bin)]
+        if self.env.get("JAVA_HOME"):
+            java_bin = Path(self.env["JAVA_HOME"]) / "bin"
+            mixed.require(java_bin.is_absolute() and os.access(java_bin / "java", os.X_OK),
+                          "JAVA_HOME must contain an executable bin/java")
+            search.append(str(java_bin))
+        self.env["PATH"] = os.pathsep.join([*search, os.defpath])
         self.env["TMPDIR"] = str(root / "tmp")
         (root / "tmp").mkdir()
         (root / "logs").mkdir()
@@ -174,7 +180,7 @@ def verify_frozen_hardware(signed, vendor, pack):
     return checked
 
 
-def validate_packages(signed, ota_path, fastboot_path):
+def validate_packages(signed, ota_path, fastboot_path, disable_ublk=False):
     with zipfile.ZipFile(ota_path) as ota:
         meta = dict(line.split("=", 1) for line in mixed.read_small(ota, "META-INF/com/android/metadata").decode().splitlines())
         mixed.require(meta.get("ota-type") == "AB" and not any(k.startswith("pre-build") for k in meta),
@@ -196,7 +202,16 @@ def validate_packages(signed, ota_path, fastboot_path):
             mixed.require(name in fastboot.namelist() and mixed.digest(fastboot, name) == mixed.digest(signed, source),
                           "fastboot image missing/different: " + name)
             checked.append(part)
-    return {"otaType": "AB", "fullOta": True, "verifiedFastbootPartitions": checked}
+    spec = importlib.util.spec_from_file_location("mixed_payload", Path(__file__).with_name("inspect-ota-payload.py"))
+    inspector = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(inspector)
+    payload = inspector.inspect(ota_path)
+    parts = [part["name"] for part in payload["partitions"]]
+    mixed.require(not payload["partialUpdate"] and len(parts) == len(set(parts)) and set(parts) == set(ab),
+                  "full OTA payload partition inventory differs from target-files")
+    mixed.require(not disable_ublk or payload["disableUblk"], "OTA lost Vendor Base disable_ublk compatibility")
+    return {"otaType": "AB", "fullOta": True, "verifiedFastbootPartitions": checked,
+            "payloadPartitions": parts, "disableUblk": payload["disableUblk"]}
 
 
 @contextmanager
@@ -220,6 +235,7 @@ def pipeline(args):
     plan = json.loads(args.signing_plan.read_text())
     with zipfile.ZipFile(args.framework) as framework, zipfile.ZipFile(args.vendor) as vendor:
         board = contract.check(framework, vendor, fcap, vcap, pack)
+        disable_ublk = mixed.properties(vendor, "dynamic_partitions_info.txt").get("disable_ublk") == "true"
         if args.dry_run:
             return {"boardContracts": board, "mergeCommand": mixed.merge_command(args, args.output / "merged.zip", pack),
                     "executed": False, "remainingGates": ["merge/sepolicy", "VINTF", "signing", "AVB", "OTA/fastboot"]}
@@ -258,12 +274,13 @@ def pipeline(args):
                         key_dir = args.source_root / key_dir
                     ota_key = key_dir / ("releasekey" if args.signing_variant == "release" else "testkey")
                     ota, fastboot = root / "full-ota.zip", root / "fastboot.zip"
-                    run("ota_from_target_files", "-k", ota_key, signed_path, ota)
+                    ota_options = ["--disable_ublk"] if disable_ublk else []
+                    run("ota_from_target_files", *ota_options, "-k", ota_key, signed_path, ota)
                     run("img_from_target_files", signed_path, fastboot)
                     output = run("check_ota_package_signature", str(ota_key) + ".x509.pem", ota)
                     mixed.require("Whole package signature VERIFIED" in output and "Payload signatures VERIFIED" in output,
                                   "OTA signature checker did not verify both signature layers")
-                    report["packages"] = validate_packages(signed, ota, fastboot)
+                    report["packages"] = validate_packages(signed, ota, fastboot, disable_ublk)
             mixed.require(contract.sha256(args.framework) == fcap["targetFilesSha256"]
                           and contract.sha256(args.vendor) == vcap["targetFilesSha256"], "input changed while building")
             report["artifacts"] = {name: {"sha256": contract.sha256(root / name), "bytes": (root / name).stat().st_size}

@@ -39,6 +39,11 @@ Before invoking a merge tool, all five contracts must pass:
 | SELinux | Captured platform/Board versions, actual Vendor split version and framework mapping files |
 | Page size | Resolved maximum page size and Bionic page-size configuration; equal and at least 16 KB |
 
+`disable_ublk`, which upstream OTA packaging can add after a build, is an OTA
+transport compatibility option rather than partition geometry. The pipeline
+preserves a Vendor Base requirement to disable UBLK in its generated payload and
+checks the payload flag, full partition inventory and non-partial update status.
+
 Unknown/missing values fail closed. If Boards differ, build device-specific
 framework target-files using the shared `image/core/taku-core.mk` and
 `image/core/integrate.py`. There is no force option. These configuration checks
@@ -58,24 +63,43 @@ outside this repository. Supply a local JSON plan of this shape:
   "productLine": "tokay",
   "bootloaderPublicKeySha256": "<64 lowercase hex digits from the trusted AVB public key>",
   "keyMappings": {"vendor/example/security/platform": "platform"},
-  "apexPayloadKeys": {"com.android.example.apex": "apex/com.android.example.pem"}
+  "apexPayloadKeys": {"com.android.example.apex": "apex/com.android.example.pem"},
+  "avbKeys": {
+    "vbmeta": {"key": "avb/vbmeta.pem", "algorithm": "SHA256_RSA4096"},
+    "boot": {"key": "avb/boot.pem", "algorithm": "SHA256_RSA2048"},
+    "init_boot": {"key": "avb/init_boot.pem", "algorithm": "SHA256_RSA2048"},
+    "vbmeta_system": {"key": "avb/vbmeta_system.pem", "algorithm": "SHA256_RSA2048"},
+    "vbmeta_vendor": {"key": "avb/vbmeta_vendor.pem", "algorithm": "SHA256_RSA2048"}
+  }
 }
 ```
 
 This illustrates the schema; it is not usable signing material. Destinations
 resolve inside the product-line key directory. Include every non-presigned
-APEX payload key and every nonstandard APK/APEX container certificate mapping.
+APEX payload key and every nonstandard APK/APEX container certificate mapping,
+including OTA and extra recovery certificates.
+Release signing also requires explicit AVB keys for the root, every chain node,
+and every additional signing key declared by the archive. Algorithms must match
+the Board contract; missing mappings fail rather than inheriting source-tree keys.
 Standard platform/shared/media/networkstack/releasekey names map to that
 directory; testkey/devkey map to releasekey in release mode. Unknown keys and
 EXTERNAL records stop signing. Core platform/presigned module boundaries are
 enforced. PRESIGNED packages must stay byte-identical. Actual system and vendor
 APK certificates and APEX container/payload signatures are checked after signing.
+Repeated APK names in different partitions are allowed only when their signing
+records agree. Signing must preserve the complete set of package paths.
 
 The root AVB pin must match Vendor B and the intended bootloader trust. The
 pipeline preserves root trust and rejects rollback decreases; it does not
 provision a bootloader key or rotate an installed device's OTA trust. The first
 transition from test OTA keys to independent keys needs an appropriate initial
 installation. Generating a full OTA does not authorize that transition.
+
+For an explicitly authorized isolated-key experiment starting from a public-key
+development candidate, qualify and freeze a separate Vendor Base under the test
+keys before this pipeline. Retain the original candidate unchanged and record
+both hashes, the qualification commands and the new public root pin. This is a
+new test trust domain, not evidence that an existing bootloader accepts its key.
 
 Development-only `--signing-variant dev` uses the AOSP key directory relative
 to `--source-root`, still requiring explicit APEX mappings. It does not satisfy
@@ -84,7 +108,8 @@ independent release-signing acceptance. Signing is non-interactive.
 ## Linux execution
 
 Use matching pinned Linux otatools and their runtime dependencies (including
-Java). Required bin tools: merge_target_files, check_target_files_vintf,
+Java; set `JAVA_HOME` to the matching JDK). The sanitized tool search path includes
+that JDK's `bin` directory. Required bin tools: merge_target_files, check_target_files_vintf,
 checkvintf, sign_target_files_apks, avbtool, apksigner, ota_from_target_files,
 img_from_target_files, check_ota_package_signature.
 
