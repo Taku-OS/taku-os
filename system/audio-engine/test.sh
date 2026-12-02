@@ -17,7 +17,7 @@ trap 'rm -rf "$TESTS"' EXIT
 "$JDK/bin/java" -cp $TESTS/runtime.jar org.agentos.audio.FalDictationRealtimeTestKt
 # MOSS-Live wire format uses org.json; host runs pin the same JSON jar as the assistant host tests.
 JSON_JAR=$(python3 scripts/pinned_json_jar.py)
-"$KOTLINC" system/audio-engine/src/org/agentos/audio/RecordingPolicy.kt system/audio-engine/src/org/agentos/audio/RecordingSession.kt system/audio-engine/tests/RecordingPolicyTest.kt -include-runtime -jvm-target 17 -d $TESTS/recording-policy.jar
+"$KOTLINC" system/audio-engine/src/org/agentos/audio/RecordingPolicy.kt system/audio-engine/src/org/agentos/audio/RecordingSession.kt system/audio-engine/tests/RecordingPolicyTest.kt system/audio-engine/tests/RecordingRunControllerTest.kt -include-runtime -jvm-target 17 -d $TESTS/recording-policy.jar
 "$JDK/bin/java" -cp $TESTS/recording-policy.jar org.agentos.audio.RecordingPolicyTestKt
 # Execute the real recording dispatch and index against fake lock-state and capture controls.
 "$KOTLINC" system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/RecordingPolicy.kt system/audio-engine/src/org/agentos/audio/RecordingIndex.kt system/audio-engine/src/org/agentos/audio/RecordingAccess.kt system/audio-engine/tests/recording-access/*.kt -classpath $JSON_JAR -include-runtime -jvm-target 17 -nowarn -d $TESTS/recording-access.jar
