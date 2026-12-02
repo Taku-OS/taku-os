@@ -21,6 +21,7 @@ Inspect any earlier applied patches before retrying after a later failure.
 | Shared Core | `image/core/taku-core.mk`, `image/core/integrate.py` | Common runtime and platform patches; no device, kernel, vendor or OTA selection |
 | Pixel 9 | `image/devices/tokay/product.mk`, `build.sh` | Pinned caimito product/vendor inputs, kernel, carrier defaults, personal proxy opt-in, Pixel OTA and artifact verification |
 | Goldfish ARM64 | `image/devices/emu64a/product.mk`, `BoardConfig.mk`, `build.sh` | Goldfish board, audio setup, screen dimensions, emulator images and disabled OTA feed |
+| Vanilla GSI | `image/gsi/lineage_taku_gsi_arm64.mk`, `build.sh` | Upstream `lineage_gsi_arm64`, merged `system.img`, no Google apps, no OTA feed, DSU package |
 
 `image/build.sh` dispatches `TAKU_DEVICE_PACK` or `devicePack` in
 `image/build-config.json`. The checked-in default is `tokay`. Unknown names and
@@ -34,7 +35,8 @@ New GSI or ODM device packs inherit Core and invoke the same integrator. They
 provide their own product/board, manifests, signing and artifact contracts, and
 must not call the Pixel pack's builder or reuse its kernel/OTA verifier. A Vanilla
 product explicitly sets `TAKU_INCLUDE_GOOGLE_APPS := false` before Core inheritance.
-This change does not create a GSI product or generalize Mixed Build.
+The public Vanilla GSI is `image/gsi/` (`lineage_taku_gsi_arm64`, device pack
+`gsi_arm64`); see [its README](../gsi/README.md).
 
 Frozen historical snapshots keep their own controllers and product bytes. Create
 a new complete snapshot for this layout; a controller-only repair cannot migrate
