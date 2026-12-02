@@ -51,8 +51,10 @@ public class SocketPolicyTest {
         if (Plugins.isCallerAuthorized(9999, ignored -> {
             throw new AssertionError("Non-app Plugins caller queried provider");
         })) throw new AssertionError("Unexpected system caller");
-        if (!Plugins.isCallerAuthorized(10000, uid -> uid == 10000)) {
-            throw new AssertionError("Plugins denied granted app");
+        for (int grantedUid : new int[]{10000, 110042}) {
+            if (!Plugins.isCallerAuthorized(grantedUid, uid -> uid == grantedUid)) {
+                throw new AssertionError("Plugins denied granted app " + grantedUid);
+            }
         }
         System.out.println("Display and Plugins socket policy tests passed");
     }
@@ -62,7 +64,7 @@ public class SocketPolicyTest {
 
 fun main() {
     for (uid in listOf(0, 2000)) check(isCallerAuthorized(uid)) { "Audio denied UID $uid" }
-    for (uid in listOf(-1, 1000, 1001, 10000)) check(!isCallerAuthorized(uid)) {
+    for (uid in listOf(-1, 1000, 1001, 9999, 10000, 110042)) check(!isCallerAuthorized(uid)) {
         "Audio allowed UID $uid"
     }
     println("AudioSocket policy tests passed")
