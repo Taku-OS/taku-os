@@ -49,7 +49,12 @@ def audit_merged(merged, framework, vendor, pack):
                 continue
             mixed.require(owners.get(name) == side, "merged package lost input: " + name)
             if name not in rebuilt:
-                mixed.require(mixed.digest(merged, name) == mixed.digest(source, name),
+                # Releasetools sorts this key/value file during merge. Preserve
+                # every selected action/value, while allowing only reordering.
+                unchanged = (mixed.properties(merged, "postinstall_config.txt") ==
+                             mixed.properties(source, "postinstall_config.txt")) if name == "META/postinstall_config.txt" else (
+                                 mixed.digest(merged, name) == mixed.digest(source, name))
+                mixed.require(unchanged,
                               "frozen input SHA-256 mismatch: " + name)
                 verified += 1
     for name, owner in owners.items():

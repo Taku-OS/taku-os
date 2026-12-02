@@ -72,6 +72,10 @@ def normalized_layout(archive):
     # It is preserved separately when generating the OTA, not partition geometry.
     if "disable_ublk" in layout:
         mixed.require(layout.pop("disable_ublk") in ("true", "false"), "invalid disable_ublk option")
+    # common.MergeDynamicPartitionInfoDicts materializes version 2 when either
+    # input omits this key. Compare that explicit upstream default, not spelling.
+    layout.setdefault("vabc_cow_version", "2")
+    mixed.require(layout["vabc_cow_version"] in ("2", "3"), "unsupported VABC COW version")
     mixed.require(layout.get("use_dynamic_partitions") == "true", "dynamic partitions disabled")
     for field in ("dynamic_partition_list", "super_partition_groups", "super_partition_size"):
         mixed.require(layout.get(field), "missing dynamic layout field: " + field)

@@ -234,6 +234,15 @@ class BoardContractTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, message):
                 self.check(vc=cap)
 
+    def test_upstream_cow_default_is_equivalent_but_versions_must_match(self):
+        files = fixture()
+        files["META/dynamic_partitions_info.txt"] += "\nvabc_cow_version=2\n"
+        self.assertEqual(self.check(f=files)["dynamicLayout"]["vabc_cow_version"], "2")
+        files["META/dynamic_partitions_info.txt"] = files["META/dynamic_partitions_info.txt"].replace(
+            "vabc_cow_version=2", "vabc_cow_version=3")
+        with self.assertRaisesRegex(ValueError, "dynamic layout"):
+            self.check(f=files)
+
     def test_missing_fs_not_silently_equal(self):
         files = fixture()
         files["META/misc_info.txt"] = files["META/misc_info.txt"].replace("system_fs_type=erofs", "other_fs_type=erofs")
@@ -307,6 +316,15 @@ class PipelineTest(unittest.TestCase):
             pipeline.check_vintf(target, "archive.zip", lambda *args: "")
         with archive(fixture()) as target, self.assertRaisesRegex(ValueError, "skipped"):
             pipeline.check_vintf(target, "archive.zip", lambda *args: "Skipping checks")
+
+    def test_merge_can_sort_postinstall_but_not_change_actions(self):
+        files = fixture() | {"META/postinstall_config.txt": "RUN_POSTINSTALL_system=true\nPOSTINSTALL_PATH_system=bin/install\n"}
+        reordered = "POSTINSTALL_PATH_system=bin/install\nRUN_POSTINSTALL_system=true\n"
+        with archive(files) as source, archive(files | {"META/postinstall_config.txt": reordered}) as merged:
+            pipeline.audit_merged(merged, source, source, PACK)
+        with archive(files) as source, archive(files | {"META/postinstall_config.txt": reordered.replace("bin/install", "bin/other")}) as merged:
+            with self.assertRaisesRegex(ValueError, "postinstall_config"):
+                pipeline.audit_merged(merged, source, source, PACK)
 
     def test_presigned_bytes_and_certificate_mismatch(self):
         before = {"VENDOR/app/Sample.apk": b"presigned"}

@@ -43,6 +43,8 @@ Before invoking a merge tool, all five contracts must pass:
 transport compatibility option rather than partition geometry. The pipeline
 preserves a Vendor Base requirement to disable UBLK in its generated payload and
 checks the payload flag, full partition inventory and non-partial update status.
+An omitted `vabc_cow_version` is compared as version 2, matching the pinned
+upstream merge tool's default. Explicit version differences still fail.
 
 Unknown/missing values fail closed. If Boards differ, build device-specific
 framework target-files using the shared `image/core/taku-core.mk` and
@@ -135,6 +137,8 @@ not execute or attest any release gate. Normal execution performs:
    Vendor/ODM precompiled policy caches and corresponding regenerated images
    are exempt from source-byte preservation before signing; other selected
    members, including kernel modules and firmware, must match their input.
+   The postinstall configuration may be reordered by releasetools, but its
+   complete action/value map must match the selected input.
 2. check_target_files_vintf, requiring vintf_enforce=true to prevent a skipped
    check from counting as success.
 3. sign_target_files_apks -o with explicit mappings, actual APK/APEX signature
