@@ -104,13 +104,13 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "0b515a012b2d72e4bf9555198c41aa6ba49d58243b149bacd266b52db278a651",
-      "bytes": 34719483
+      "sha256": "ed32eed60e0b831afdc6d0254b30eaa569c0a66d969bfc25aa4b43310023e71e",
+      "bytes": 34776827
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "2b8443b4f1d2bc68382faba07122e954de00803de47f4108c03de2e00887ce08",
-      "bytes": 1806658
+      "sha256": "5509145c395458d3c2d0f3b847acf299ac53ccfc591cac3e8d0585520b84cdf5",
+      "bytes": 1863187
     },
     {
       "path": "system/audio-engine/prebuilt/models/asr/README.md",
@@ -2069,11 +2069,11 @@
     "assets/licenses/onnxruntime-LICENSE": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "classes.dex": "4f4d34493f84ce5dc664af34102abaac0a4a6513e8ea1b081cd959b151f1d329",
-    "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
-    "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f",
+    "classes.dex": "ddd89f9560175a046d2e991be8ff75296bee1a6c9430b5353b5d3f9ac202d21f",
+    "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
-    "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d"
+    "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f",
+    "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1"
   },
   "credentialsIncluded": false,
   "models": "Bundled read-only system_ext ASR en/zh and Kokoro; no first-boot data copy"
