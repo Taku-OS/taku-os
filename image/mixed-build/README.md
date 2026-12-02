@@ -41,8 +41,8 @@ Before invoking a merge tool, all five contracts must pass:
 
 `disable_ublk`, which upstream OTA packaging can add after a build, is an OTA
 transport compatibility option rather than partition geometry. The pipeline
-preserves a Vendor Base requirement to disable UBLK in its generated payload and
-checks the actual snapshot mode, full partition inventory and non-partial update
+honors a Vendor Base requirement to avoid UBLK and checks the actual snapshot
+mode, full partition inventory and non-partial update
 status. For VABC/userspace snapshots the payload must retain `disable_ublk`;
 for kernel snapshots, upstream omits that inapplicable flag. A payload may not
 silently change the snapshot mode declared in target-files.
@@ -171,10 +171,18 @@ bootloader acceptance, split-policy loading or real A/B upgrade/rollback. Those
 require physical-device observations bound to the delivered artifact hashes.
 This tool does not flash, create keys, start cloud machines or publish releases.
 
-Current validation is synthetic archive/unit testing. A real A′/frozen-B run of
-the independent-key pipeline remains pending builder access, matching artifacts,
-build captures and signing inputs. PR #83's old test-key results do not validate
-this pipeline. Run the offline regression suite with:
+On 2026-12-02, the complete Linux pipeline passed for tokay Framework build
+`20261202142000` plus a separately qualified, frozen Vendor candidate, using
+isolated independent test keys. The run covered real SELinux rebuild, VINTF,
+APK/APEX re-signing and signature checks, AVB verification, full OTA and fastboot
+generation, and both OTA signature layers. Its payload uses kernel snapshots
+(`snapshotEnabled=true`, `vabcEnabled=false`); UBLK is inapplicable in that mode.
+PR #120 records the input/output hashes and validation scope. The framework used
+the shared Core with optional Google Apps disabled. This host validation does
+not establish production signing trust or physical-device acceptance.
+
+The offline regression suite contains 35 tests and is included in the passing
+`npm run verify` run. Run it separately with:
 
 ```sh
 python3 -B image/test_mixed_build.py
