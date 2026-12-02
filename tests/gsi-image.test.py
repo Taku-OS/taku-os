@@ -344,6 +344,14 @@ class CuttlefishReportTest(unittest.TestCase):
         self.assertTrue(all(c['scope'] == 'generic' for c in results['baseline']))
         self.assertTrue(CF['summarize'](results)['passed'])
 
+    def test_product_probe_reads_the_product_partition(self):
+        # A GSI's /system/build.prop carries ro.product.system.name=generic_system.
+        self.assertEqual(CF['PROBES']['productName'], 'getprop ro.product.product.name')
+        obs = healthy('taku')
+        obs['productName'] = 'generic_system\n'
+        checks = {c['id']: c['passed'] for c in CF['evaluate']('taku', obs)}
+        self.assertFalse(checks['product'])
+
     def test_failures_are_reported_per_check(self):
         for variant, key, value, check in (
             ('taku', 'services', 'taku_broker=stopped\n', 'coreServices'),

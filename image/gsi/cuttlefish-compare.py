@@ -36,7 +36,7 @@ USERDATA_BYTES = 8 * 1024 ** 3
 PROBES = {
     'bootCompleted': 'getprop sys.boot_completed',
     'gsiRunning': 'getprop ro.gsid.image_running',
-    'productName': 'getprop ro.product.system.name',
+    'productName': 'getprop ro.product.product.name',  # system.name is generic_system on a GSI
     'selinux': 'getenforce',
     'debuggable': 'getprop ro.debuggable',
     'adbSecure': 'getprop ro.adb.secure',
