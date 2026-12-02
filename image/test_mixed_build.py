@@ -328,6 +328,17 @@ class PipelineTest(unittest.TestCase):
         with archive(files) as target, self.assertRaisesRegex(ValueError, "duplicate signing"):
             signing.records(target, "apkcerts.txt")
 
+    def test_buildable_inventory_is_not_installed_inventory(self):
+        files = {"SYSTEM/app/Installed.apk": b"presigned"}
+        expected = {"Installed.apk": {"certificate": None},
+                    "UninstalledTest.apk": {"certificate": "a" * 64}}
+        with tempfile.TemporaryDirectory() as temp, archive(files) as before, archive(files) as after:
+            checked = signing.verify(before, after, expected, lambda *a: "", Path(temp))
+            self.assertEqual([r["path"] for r in checked], list(files))
+            with self.assertRaisesRegex(ValueError, "unregistered"):
+                signing.verify(before, after, {"UninstalledTest.apk": expected["UninstalledTest.apk"]},
+                               lambda *a: "", Path(temp))
+
     def test_commands_find_java_from_explicit_java_home(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

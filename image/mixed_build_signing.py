@@ -209,6 +209,8 @@ def verify(before, after, expected, run, scratch):
             run("avbtool", "verify_image", "--image", scratch / "apex_payload.img", "--key", spec["payloadKey"])
         checked.append({"path": name, "certificateSha256": spec["certificate"],
                         "apexPayloadVerified": "payloadKey" in spec})
-    mixed.require(seen == set(expected), "signing inventory contains missing packages: " +
-                  ", ".join(sorted(set(expected) - seen)))
+    # apkcerts.txt describes all buildable modules, including thousands of test
+    # APKs that are not installed. The archive path comparison above detects
+    # removed packages; every package actually present must have a known key.
+    mixed.require(seen, "signed archive contains no packages")
     return checked
