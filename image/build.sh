@@ -40,6 +40,8 @@ finish() {
     if [ "$code" -ne 0 ]; then phase "failed-exit-$code"; fi
 }
 trap finish EXIT
+# dev (false, default) or release-preview (true); a recorded candidate keeps its variant.
+TAKU_RELEASE_HARDENED=$(python3 /taku/image/release_variant.py resolve --run-input /results/run-input.json)
 export GIT_TERMINAL_PROMPT=0
 git config --global user.name 'Taku Image Builder'
 git config --global user.email 'taku-image@example.invalid'
@@ -63,6 +65,8 @@ integrate_home_policy() {
 
 integrate_taku() {
     phase integrate
+    # Only the local emulator product may disable ADB authentication or force debugging.
+    python3 /taku/image/release_variant.py scan /taku
     if [ -f /taku/image/carrier-defaults/manifest.json ]; then
         python3 /taku/image/carrier_defaults.py apply --source-root /src --results /results
     fi
@@ -218,6 +222,7 @@ export BUILD_NUMBER=$(python3 -c "import json; print(json.load(open('/results/ru
 # The pinned Google BoardConfig uses --flags 3 unless WITH_AVB is enabled.
 # Keep the bootloader's real vbmeta measurement for source-bound OTA acceptance.
 # userdebug/root capabilities remain configured independently by the product.
+# Both dev and release-preview require it (docs/release-variants.md).
 export WITH_AVB=true
 jobs=$(python3 -c "import json; print(json.load(open('/taku/image/build-config.json'))['ninjaJobs'])")
 # Use Soong's supported C++ Ninja executor for both bootstrap and compilation.
@@ -230,11 +235,23 @@ unset SOONG_UI_NINJA_ARGS
 # Avoid Lineage lunch fetching a second, floating kernel source tree.
 export SKIP_KERNEL_BUILD=true
 timing aosp_build
+# Written into the top product node after its last inherit-product (every mode, so a
+# resumed candidate cannot keep another variant's product configuration).
+python3 /taku/image/release_variant.py apply-product device/google/caimito/lineage_tokay.mk \
+    --hardened "$TAKU_RELEASE_HARDENED"
 set +u
 source build/envsetup.sh
 source vendor/lineage/vars/aosp_target_release
 lunch "lineage_tokay-${aosp_target_release}-userdebug"
 [ "$TARGET_BUILD_VARIANT" = userdebug ] || { echo 'Expected userdebug target' >&2; exit 1; }
+release_vars=()
+# Values as Kati resolved them (WITH_AVB included), not this script's own exports.
+for name in TARGET_BUILD_VARIANT TAKU_RELEASE_VARIANT PRODUCT_NOT_DEBUGGABLE_IN_USERDEBUG WITH_ADB_INSECURE \
+        WITH_AVB BOARD_AVB_ENABLE BOARD_AVB_MAKE_VBMETA_IMAGE_ARGS; do
+    release_vars+=(--var "$name=$(get_build_var "$name")")
+done
+python3 /taku/image/release_variant.py check-build-vars --hardened "$TAKU_RELEASE_HARDENED" \
+    "${release_vars[@]}" --output /results/release-variant.json
 phase compile
 # Android envsetup functions intentionally use optional, unset shell variables.
 # Binfmt's Rosetta interpreter can be outside the container mount namespace.

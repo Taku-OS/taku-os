@@ -198,6 +198,55 @@ class ArtifactBoundary(unittest.TestCase):
                 p,r=self.invoke(vbmeta_flags=flags)
                 self.assertNotEqual(p.returncode,0);self.assertIn('cannot measure OTA baseline',p.stderr)
                 self.assertFalse((r/'baseline-receipt.json').exists())
+    def variant_fixture(self,hardened,system='',system_ext='ro.adb.secure=1\n',extra=None,vbmeta_flags=0):
+        product,results=self.fixture(vbmeta_flags=vbmeta_flags)
+        path=results/'run-input.json';inputs=json.loads(path.read_text());inputs['releaseHardened']=hardened
+        path.write_text(json.dumps(inputs))
+        target=next((product/'obj/PACKAGING/target_files_intermediates').glob('*.zip'))
+        with zipfile.ZipFile(target) as archive:contents={name:archive.read(name) for name in archive.namelist()}
+        contents['SYSTEM/build.prop']+=system.encode()
+        contents['SYSTEM_EXT/etc/build.prop']=system_ext.encode()
+        for name,data in (extra or {}).items():contents[name]=data.encode()
+        with zipfile.ZipFile(target,'w') as archive:
+            for name,data in contents.items():archive.writestr(name,data)
+        result=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
+        return result,results
+    def test_release_variants_bind_generated_debuggable_properties(self):
+        for hardened,debuggable in ((False,'1'),(True,'0')):
+            with self.subTest(hardened=hardened):
+                p,r=self.variant_fixture(hardened,'ro.secure=1\nro.debuggable='+debuggable+'\nro.force.debuggable=0\n')
+                self.assertEqual(p.returncode,0,p.stderr)
+                receipt=json.loads((r/'baseline-receipt.json').read_text())
+                self.assertEqual(receipt['releaseVariant']['variant'],'release-preview' if hardened else 'dev')
+                self.assertEqual(receipt['releaseVariant']['properties']['ro.debuggable'],{'SYSTEM/build.prop':debuggable})
+                self.assertEqual(json.loads((r/'status.json').read_text())['releaseVariant'],receipt['releaseVariant']['variant'])
+    def test_release_variant_rejects_debuggable_or_insecure_images(self):
+        cases=[
+            (True,'ro.secure=1\nro.debuggable=1\n','ro.adb.secure=1\n',None,0,'ro.debuggable=1 in SYSTEM/build.prop'),
+            (False,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=1\n',None,0,'ro.debuggable=0 in SYSTEM/build.prop'),
+            (True,'ro.secure=1\n','ro.adb.secure=1\n',None,0,'Missing ro.debuggable'),
+            (True,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=0\n',None,0,'ro.adb.secure=0'),
+            (False,'ro.secure=1\nro.debuggable=1\n','ro.adb.secure=0\n',None,0,'ro.adb.secure=0'),
+            (True,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=1\n',
+             {'VENDOR_BOOT/RAMDISK/prop.default':'ro.force.debuggable=1\n'},0,'ro.force.debuggable=1'),
+            (True,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=1\n',None,1,'vbmeta flags must be 0'),
+            # init keeps the first ro.* value; optional `?=` assignments are properties too.
+            (True,'ro.secure=1\nro.debuggable=1\nro.debuggable=0\n','ro.adb.secure=1\n',None,0,'ro.debuggable=1 in SYSTEM/build.prop'),
+            (True,'ro.secure=1\nro.debuggable?=1\n','ro.adb.secure=1\n',None,0,'ro.debuggable=1 in SYSTEM/build.prop'),
+            (True,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=0\nro.adb.secure=1\n',None,0,'ro.adb.secure=0'),
+            (False,'ro.secure=1\nro.debuggable=1\n','ro.adb.secure?=0\nro.adb.secure=1\n',None,0,'ro.adb.secure=0'),
+        ]
+        for hardened,system,system_ext,extra,flags,message in cases:
+            with self.subTest(message=message,hardened=hardened):
+                p,r=self.variant_fixture(hardened,system,system_ext,extra,flags)
+                self.assertNotEqual(p.returncode,0);self.assertIn(message,p.stderr)
+                self.assertFalse((r/'baseline-receipt.json').exists())
+    def test_invalid_recorded_release_variant_is_rejected(self):
+        product,results=self.fixture()
+        path=results/'run-input.json';inputs=json.loads(path.read_text());inputs['releaseHardened']='true'
+        path.write_text(json.dumps(inputs))
+        p=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
+        self.assertNotEqual(p.returncode,0);self.assertIn('Invalid run-input releaseHardened',p.stderr)
     def test_verity_flag_is_separate_from_boot_verification(self):
         p,r=self.invoke(vbmeta_flags=1);self.assertEqual(p.returncode,0,p.stderr)
         self.assertEqual(json.loads((r/'baseline-receipt.json').read_text())['signingEvidence']['vbmetaFlags'],1)

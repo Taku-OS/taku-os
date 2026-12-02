@@ -5,6 +5,11 @@ cd /src
 export GIT_OPTIONAL_LOCKS=0
 test "$(git -C frameworks/base rev-parse HEAD)" = 7f6de40b6429462d47ba9ba351b99943269c8067
 test -f /taku/emulator-input.json
+# WITH_ADB_INSECURE is allowed only here, so this product can never be release-preview.
+if [ "${TAKU_RELEASE_HARDENED:-false}" != "false" ]; then
+    echo "The emulator is a dev-only product; TAKU_RELEASE_HARDENED must be false" >&2
+    exit 1
+fi
 include_google_apps="${TAKU_INCLUDE_GOOGLE_APPS:-true}"
 if [ "$include_google_apps" != "true" ] && [ "$include_google_apps" != "false" ]; then
     echo "Invalid TAKU_INCLUDE_GOOGLE_APPS=$include_google_apps (expected true or false)" >&2
