@@ -1001,12 +1001,22 @@ the key there, then repeat `live-start`. If the engine refuses the open request
 before naming a provider, Live Talk asks Taku Audio's settings read which key is
 missing. In that case `setup` arrives in a later snapshot with a higher
 `sequence`. A reconnect or stop discards the answer.
-Other errors include `NETWORK_FAILED`, `RESOURCE_BUSY`, and `AEC_UNAVAILABLE`.
+Other errors include `NETWORK_FAILED` and `RESOURCE_BUSY`.
+
+Missing echo cancellation no longer ends Live Talk. `result.liveTalk.duplex` is
+`full-duplex` or `turn-taking`. In `turn-taking` the microphone stays open but the
+engine ignores it while a reply plays and for 400 ms after, so speak after Taku
+finishes; barge-in is not available. `result.liveTalk.degradedReason` says why:
+`AEC_UNAVAILABLE` (the device has no AEC), `AEC_ENABLE_FAILED` (AEC could not be
+enabled for this session) or `AEC_STOPPED` (AEC stopped mid-session; the session
+switches without reconnecting). It is null in `full-duplex`. The chat shows the
+same notice. `assistant/live-get` returns only `liveTalk` and `liveTalkDisclosure`,
+the exact object the Live Talk panel renders.
 
 `assistant/get` and Live Talk actions return the same `result.liveTalk` shown by the GUI.
 It is null before the first session. Read `sessionId`, `threadId`, `sequence`, `generation`,
 `lifecycle`, `provider`, `muted`, `capturing`, `speech`, `playback`, `input`, `output`,
-`levels`, `task`, `error`, and `setup`. `provider` is the effective `fal-grok` or
+`levels`, `task`, `error`, `setup`, `duplex`, and `degradedReason`. `provider` is the effective `fal-grok` or
 `gemini-live` returned by the Audio Engine. It is null until the engine
 accepts the open request for that connection. `liveTalkDisclosure` names the
 provider while that connection is in use and explains the selection otherwise.

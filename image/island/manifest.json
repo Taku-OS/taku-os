@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "b83f82edb5fb9dc2a9c6c6f6aad8d6eec1cfc9fbb280d02ea2d64ac18a237de0",
+  "patchSha256": "75955191d5843076eac2ea7cf038e3d5e273dd6c7348df777ae287636f20ad90",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -85,6 +85,12 @@
       "source": "system/island/src/com/android/systemui/taku/island/IslandContentConnection.kt"
     },
     {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandCutoutLayout.java",
+      "beforeSha256": null,
+      "afterSha256": "ac701a292d43eb1301affb8ce89fd5fade8edca3d6597ec813062e6bb1e739b2",
+      "source": "system/island/src/com/android/systemui/taku/island/IslandCutoutLayout.java"
+    },
+    {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandEngine.kt",
       "beforeSha256": null,
       "afterSha256": "753448387fc4e5f4f5b1510d84453d59a920e2983d966ccefb4a74007456049f",
@@ -141,7 +147,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandPresenter.kt",
       "beforeSha256": null,
-      "afterSha256": "761d47cb3b9dfd2b6ca4560e811a3927409e97d91614f53390315bedf451a38d",
+      "afterSha256": "d7caf5f65936d338e530aab71a9d5421d224bb8fa812d45c7f8534336a3cf89d",
       "source": "system/island/src/com/android/systemui/taku/island/IslandPresenter.kt"
     },
     {
