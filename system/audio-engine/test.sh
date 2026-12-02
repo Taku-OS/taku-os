@@ -17,6 +17,11 @@ trap 'rm -rf "$TESTS"' EXIT
 "$JDK/bin/java" -cp $TESTS/runtime.jar org.agentos.audio.FalDictationRealtimeTestKt
 # MOSS-Live wire format uses org.json; host runs pin the same JSON jar as the assistant host tests.
 JSON_JAR=$(python3 scripts/pinned_json_jar.py)
+"$KOTLINC" system/audio-engine/src/org/agentos/audio/RecordingPolicy.kt system/audio-engine/src/org/agentos/audio/RecordingSession.kt system/audio-engine/tests/RecordingPolicyTest.kt -include-runtime -jvm-target 17 -d $TESTS/recording-policy.jar
+"$JDK/bin/java" -cp $TESTS/recording-policy.jar org.agentos.audio.RecordingPolicyTestKt
+# MOSS-Live wire format uses org.json; host runs pin the same JSON jar as the assistant host tests.
+"$KOTLINC" system/audio-engine/src/org/agentos/audio/RecordingPolicy.kt system/audio-engine/src/org/agentos/audio/RecordingIndex.kt system/audio-engine/tests/RecordingIndexTest.kt -classpath $JSON_JAR -include-runtime -jvm-target 17 -d $TESTS/recording-index.jar
+"$JDK/bin/java" -cp $TESTS/recording-index.jar:$JSON_JAR org.agentos.audio.RecordingIndexTestKt
 "$KOTLINC" system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt system/audio-engine/src/org/agentos/audio/AudioParameters.kt system/audio-engine/client/org/agentos/audio/AudioOpenParams.kt system/audio-engine/tests/MossWireProtocolTest.kt system/audio-engine/tests/AudioParametersLiveTest.kt -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -d $TESTS/moss.jar
 "$JDK/bin/java" -cp $TESTS/moss.jar:"$JSON_JAR" org.agentos.audio.MossWireProtocolTestKt
 "$JDK/bin/java" -cp $TESTS/moss.jar:"$JSON_JAR" org.agentos.audio.AudioParametersLiveTestKt
