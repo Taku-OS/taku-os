@@ -33,7 +33,13 @@ internal object TaskDetails {
 
     @JvmStatic
     @Throws(IOException::class)
-    fun read(filesDir: File, taskId: String): JSONObject {
+    fun read(filesDir: File, taskId: String): JSONObject = read(filesDir, taskId, true)
+
+    @JvmStatic
+    @Throws(IOException::class)
+    fun readSummary(filesDir: File, taskId: String): JSONObject = read(filesDir, taskId, false)
+
+    private fun read(filesDir: File, taskId: String, full: Boolean): JSONObject {
         val directory = taskDirectory(filesDir, taskId)
         val request = readRecord(File(directory, "request.json"), taskId)
         val state = readState(directory, taskId)
@@ -41,6 +47,7 @@ internal object TaskDetails {
             .put("state", state.optString("state"))
             .put("prompt", request.optString("displayPrompt", state.optString("prompt")))
             .put("message", state.optString("message"))
+        if (!full) return result
         val thread = request.optString("conversationId").takeIf(AgentGatewayProtocol::isUuid)
         if (thread != null) {
             result.put("threadId", thread)

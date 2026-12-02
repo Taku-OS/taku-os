@@ -26,7 +26,7 @@ internal class LiveTalkDelivery {
     return onHistory(scope, threadId, taskId)
   }
   suspend fun historyText(scope: String, threadId: String?, taskId: String?, allowed: () -> Boolean): String =
-    history(scope, threadId, taskId, allowed).toString()
+    LiveHistoryContext.queryText(scope, history(scope, threadId, taskId, allowed))
   suspend fun recentHistory(threadId: String, allowed: () -> Boolean): List<Pair<String, String>> =
     LiveHistoryContext.recent(history("session", threadId, null, allowed))
   suspend fun reconcileArchived(thread: String, session: String): LiveRequest? = null

@@ -301,7 +301,7 @@ Pending requests use `/assistant-management?section=requests`. List returns `{th
 
 `requests/submit.values` maps IDs to strings (including booleans and numbers in text form); approvals without fields use `{}`. Secret fields can instead be `{fieldId:value}` JSON in a file descriptor under `extras["credential"]`. Duplicate sources return `KEY_SOURCE_AMBIGUOUS`; missing/unknown/wrongly typed values return `INVALID_ARGUMENT`. Cancel declines. `requests/respond` takes `{threadId,key,response}` for native payloads: normal question answer, `{text}` for tool result, or `{decision:"accept"}` for native approvals. Third-party apps cannot read or answer secret requests (`SECURE_INPUT_REQUIRED`). Attestation needs an upstream token; Taku cannot issue one. Wrong thread, stale key or replay returns `REQUEST_EXPIRED`; unconfirmed delivery returns `REQUEST_RESPONSE_FAILED`.
 
-`readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` plus `threadId` when bound to a conversation, `turnId` when the task record confirms an exact turn, and for completed tasks `reply,resultAvailable` (or `resultAvailable:false,resultCode:RESULT_UNAVAILABLE|RESULT_TOO_LARGE`); result files are read whole up to 4 MiB. Errors: `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it.
+`readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}`; trusted callers additionally receive `threadId` when bound to a conversation, `turnId` when the task record confirms an exact turn, and for completed tasks `reply,resultAvailable` (or `resultAvailable:false,resultCode:RESULT_UNAVAILABLE|RESULT_TOO_LARGE`); result files are read whole up to 4 MiB. Errors: `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it.
 
 ## Screen suggestions
 
@@ -1037,12 +1037,12 @@ For Live Talk history, use the same Agent Gateway sources that back the chat GUI
 `readSession` and `readTaskDetail` (see above); no new private-data bypass is introduced on
 `assistant/live-get`. The MOSS provider can query these through its read-only tool:
 `taku_agent(action="history",scope="threads")` for recent threads and status;
-`scope="session",threadId` for a conversation (omit threadId for current);
+`scope="session",threadId` for a conversation (omit threadId for current), newest readable turns first;
 `scope="task",taskId` for the exact saved task result and available execution steps.
-`state:"history"` carries `page:{cursor,offset,content,hasMore,nextOffset}`. Start at offset 0;
+`state:"history"` carries `page:{cursor,offset,totalLength,content,hasMore,nextOffset}`. Start at offset 0;
 if hasMore, call history with the returned cursor and nextOffset. Each content fragment is at most
 1,600 UTF-16 units, in order, of the same JSON snapshot; concatenate before interpreting the full
-result. A new query replaces the cursor; lock, mute, cold standby, reconnect or close expires it.
+result. Up to three snapshots share an 8 Mi character budget; starting a new query can evict the oldest. Lock, mute, cold standby, reconnect or close expires them.
 `HISTORY_UNAVAILABLE` means invalid/expired query or unavailable source; `UNLOCK_REQUIRED` means
 unlock before asking again. When upstream history or steps are unavailable, respect
 historyStatus/historyComplete, stepsAvailable and resultAvailable rather than inventing them.

@@ -51,7 +51,7 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
   }
 
   suspend fun historyText(scope: String, threadId: String?, taskId: String?, allowed: () -> Boolean): String = withContext(worker) {
-    history(scope, threadId, taskId, allowed).toString()
+    LiveHistoryContext.queryText(scope, history(scope, threadId, taskId, allowed))
   }
 
   suspend fun recentHistory(threadId: String, allowed: () -> Boolean): List<Pair<String, String>> = withContext(worker) {

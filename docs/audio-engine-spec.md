@@ -337,24 +337,23 @@ if already available at open, but do not support late silent context, cross-thre
 
 The read-only MOSS `taku_agent(action="history")` tool accepts:
 - `scope="threads"`: `listThreads` (recent thread IDs, titles/previews, native status).
-- `scope="session"`, optional `threadId` (defaults to current): `readSession(refresh=true)` with visible
-  turns/items, task state, native pending requests and upstream history completeness metadata.
+- `scope="session"`, optional `threadId` (defaults to current): `readSession(refresh=true)` with readable user/assistant turns newest first (raw execution items omitted), task state, native pending requests and upstream history completeness metadata. Use task scope for exact execution details.
 - `scope="task"`, required decimal-string `taskId`: `readTaskDetail` (state, prompt, message, full
   available result, original thread/turn binding); if that exact turn is available from
   `readSession`, attach it with execution items, otherwise `stepsAvailable:false`.
 
-A new query uses offset zero; replies have `state:"history"`, `page:{cursor,offset,content,hasMore,nextOffset}`.
+A new query uses offset zero; replies have `state:"history"`, `page:{cursor,offset,totalLength,content,hasMore,nextOffset}`.
 Concatenate `content` (JSON text fragments, at most 1,600 UTF-16 units each, without splitting
 surrogate pairs); follow `cursor` and `nextOffset` until `hasMore:false`, or fetch more on demand.
-One immutable snapshot per Live session (at most 8 Mi characters); any new query replaces it,
+Up to three immutable snapshots per Live session share an 8 Mi character budget; oldest snapshots are evicted first,
 and mute/cold standby/disconnect/close/lock invalidates it. Invalid/expired cursors, unavailable
 gateway data or invalid args return `HISTORY_UNAVAILABLE`. A locked phone returns
 `UNLOCK_REQUIRED`, status counts only, and no private historical context is sent. Async reads
 are guarded by the owning session, connection permit/generation, call ID and physical lock state.
 The provider driver guards private context (`audio.live.context` optional boolean `privateData`)
 and private tool replies again before uploading. Already-uploaded provider data cannot be
-retracted; a new MOSS attach while locked does not resume the prior private session.
-The task record's result has a 4 MiB read budget; `resultAvailable:false` with
+retracted; a new MOSS attach while locked does not resume the prior private session. Current Live dialogue withheld at locked wake is replayed as private context only after unlocking.
+Task detail puts the report before execution steps. The full task-detail projection is limited to trusted callers; ordinary granted third-party apps retain the original summary. The task record's result has a 4 MiB read budget; `resultAvailable:false` with
 `RESULT_UNAVAILABLE` or `RESULT_TOO_LARGE` explicitly denotes unavailable content rather than
 a silently truncated result. Native gateway transport may impose its own response size limit.
 

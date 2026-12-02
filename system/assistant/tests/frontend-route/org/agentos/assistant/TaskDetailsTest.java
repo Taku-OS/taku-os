@@ -50,6 +50,8 @@ public final class TaskDetailsTest {
             if (!thread.equals(detail.getString("threadId")) || !"exact-turn".equals(detail.getString("turnId"))
                     || !detail.getBoolean("resultAvailable") || !full.equals(detail.getString("reply")))
                 throw new AssertionError("Exact task history must retain full result and binding");
+            if (TaskDetails.readSummary(root.toFile(), id).length() != 4)
+                throw new AssertionError("Untrusted scoped callers must retain the old summary projection");
             Files.writeString(task.resolve("runtime-info.json"), new JSONObject().put("taskId", "wrong-task")
                     .put("threadId", thread).put("turnId", "foreign-turn").toString());
             if (TaskDetails.read(root.toFile(), id).has("turnId"))

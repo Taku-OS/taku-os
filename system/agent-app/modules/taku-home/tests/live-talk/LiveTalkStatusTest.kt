@@ -5,6 +5,7 @@ import android.content.Context
 import kotlinx.coroutines.*
 import org.agentos.audio.AudioClient
 import org.json.JSONObject
+import org.json.JSONArray
 import kotlin.coroutines.*
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 
@@ -214,6 +215,20 @@ fun main() = runBlocking {
   check(!gone.getBoolean("stepsAvailable") && !gone.has("turn"))
   println("PASS: authoritative task history binds execution steps to exact task thread and turn")
 
+  val turns = JSONArray()
+  for (i in 0 until 200) turns.put(JSONObject().put("id", "turn-$i").put("status", "completed")
+    .put("items", JSONArray().put(JSONObject().put("type", "commandExecution").put("output", "logs".repeat(5000)))
+      .put(JSONObject().put("type", "userMessage").put("content", JSONArray().put(JSONObject().put("type", "text").put("text", "question-$i"))))))
+  val snapshot = LiveHistoryContext()
+  val longThread = JSONObject().put("thread", JSONObject().put("id", "long-thread").put("turns", turns))
+  val newest = snapshot.start(LiveHistoryContext.queryText("session", longThread))
+  check(newest.getString("content").contains("question-199") && !newest.getString("content").contains("logs"))
+  val taskFirst = snapshot.start(LiveHistoryContext.queryText("task", JSONObject()
+    .put("turn", JSONObject().put("items", "huge steps".repeat(500))).put("reply", "REPORT_START").put("state", "completed")))
+  check(taskFirst.getString("content").contains("REPORT_START"))
+  check(snapshot.page(newest.getString("cursor"), newest.getInt("nextOffset")).getInt("totalLength") == newest.getInt("totalLength"))
+  println("PASS: newest readable turns precede raw steps, task report precedes execution detail, overlapping cursors survive")
+
   // History uses fixed snapshots and paginates the entire authoritative JSON, including Unicode.
   val historyBody = ("Long detail \\ \" 😃\n").repeat(500) + "END_OF_REPORT"
   val historyJson = JSONObject().put("taskId", "100").put("reply", historyBody)
@@ -281,6 +296,20 @@ fun main() = runBlocking {
     check(lockedReads == 1 && AudioClient.latest.calls.any { it.method == "audio.live.context" && it.params.toString().contains("Private earlier result") })
     println("PASS: opening while locked does not read or upload private history; unlocking loads it")
   } finally { org.agentos.agent.home.ScreenState.isUsable = true; lockedStart.close() }
+
+  val lockReplay = StatusFixture()
+  try {
+    input("before-lock", "Remember the current live conversation")
+    org.agentos.agent.home.ScreenState.isUsable = false
+    lockReplay.talk.refreshLock()
+    event(JSONObject().put("kind", "Standby").put("state", "cold_standby"))
+    event(JSONObject().put("kind", "Mic").put("muted", false))
+    check(AudioClient.latest.calls.none { it.method == "audio.live.context" && it.params.toString().contains("Remember the current live conversation") })
+    org.agentos.agent.home.ScreenState.isUsable = true
+    lockReplay.talk.refreshLock()
+    check(AudioClient.latest.calls.any { it.method == "audio.live.context" && it.params.toString().contains("Remember the current live conversation") })
+    println("PASS: current Live history omitted while locked is restored after unlocking")
+  } finally { org.agentos.agent.home.ScreenState.isUsable = true; lockReplay.close() }
 
   val withheld = StatusFixture()
   try {
