@@ -33,6 +33,7 @@ MODULES = {
     'services': ('framework', 'system_server'),
     'Launcher3QuickStep': ('process', 'com.android.launcher3'),
 }
+LAUNCHER_WAKE = 'content call --uri content://com.android.launcher3.taku.recents --method list'
 SERIAL = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.:\[\]-]*')
 SSH_TARGET = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.@-]*')
 
@@ -74,6 +75,17 @@ def container_script(module, jobs, machine):
         raise ValueError('l2_select.py must not contain the heredoc terminator')
     return f'''set -euo pipefail
 cd /src
+# Same lock as image/build.sh: full builds and previews must never share out/ with L2.
+exec 9>.taku-builder.lock
+flock -n 9 || {{ echo 'Another builder owns this generated checkout' >&2; exit 1; }}
+fifo_guard=
+cleanup() {{
+    if [ -n "$fifo_guard" ]; then kill "$fifo_guard" 2>/dev/null || true; wait "$fifo_guard" 2>/dev/null || true; fi
+}}
+trap cleanup EXIT
+# Keep the exported environment identical to image/build.sh so Soong/Kati do not
+# re-read product configuration and invalidate the full build's incremental state.
+export BUILD_USERNAME=taku BUILD_HOSTNAME=pixel9-builder WITH_AVB=true
 export SOONG_NINJA=ninja SKIP_KERNEL_BUILD=true GODEBUG=asyncpreemptoff=1
 export GOMEMLIMIT={machine['soongGoMemoryLimitGiB']}GiB GOMAXPROCS={machine['soongGoMaxProcs']}
 export TAKU_R8_SERIAL_GC={int(machine['r8SerialGc'])}
@@ -86,6 +98,7 @@ set -u
 [ "$TARGET_BUILD_VARIANT" = userdebug ] || {{ echo 'Expected userdebug target' >&2; exit 1; }}
 if [ -f /taku/image/ninja-fifo-guard.py ]; then
     python3 /taku/image/ninja-fifo-guard.py "$PWD/out/.ninja_fifo" "$$" > /export-guard.log 2>&1 &
+    fifo_guard=$!
 fi
 marker=$(mktemp /tmp/l2-marker.XXXXXX)
 started=$(date +%s.%N)
@@ -131,10 +144,13 @@ def build(args, builder, machine, image, name):
     run(command, input=container_script(args.module, machine['ninjaJobs'], machine), capture=False)
 
 
-def fetch(builder, staging):
+def fetch(builder, staging, module):
     staging.mkdir(parents=True, exist_ok=True)
     run(['rsync', '-az', '--delete', '--stats', builder.rsync_source(), str(staging) + '/'], capture=False)
     manifest = json.loads((staging / 'l2-manifest.json').read_text())
+    if manifest.get('schema') != 'taku.l2-export/1' or manifest.get('module') != module:
+        raise ValueError(f"Builder export belongs to module {manifest.get('module')!r}, not {module!r}; "
+                         'rebuild without --skip-build or use a per-module --export-dir')
     expected = {item['path'] for item in manifest['files']}
     present = {p.relative_to(staging).as_posix() for p in staging.rglob('*')
                if p.is_file() and p.name != 'l2-manifest.json'}
@@ -218,8 +234,9 @@ def restart(device, module, timeout):
         if before:
             device.shell('kill ' + ' '.join(before))
         if process == 'com.android.launcher3':
-            device.shell('am start -a android.intent.action.MAIN -c android.intent.category.HOME',
-                         check=False)
+            # Taku's default HOME is org.agentos.agent, so a HOME intent would not start
+            # Launcher3. Its read-only recents provider brings the Quickstep process back.
+            device.shell(LAUNCHER_WAKE, check=False)
         device.wait(lambda: device.pid(process) not in ([], before), timeout, process + ' restart')
     return device.pid(process)
 
@@ -254,14 +271,12 @@ def main(argv=None):
     if not re.fullmatch(r'/[A-Za-z0-9_./-]+', args.export_dir) or '..' in args.export_dir:
         parser.error('export dir must be an absolute plain path')
 
-    if args.machine_profile:
-        os.environ['TAKU_BUILD_MACHINE'] = args.machine_profile
     import image_build_config as config
-    machine = {key: config.CONFIG[key] for key in config.MACHINE_KEYS}
+    profile, machine = config.load_machine(args.machine_profile)
     builder = Builder(args.builder, args.docker, args.export_dir)
     staging = args.staging.resolve() / args.module
     if args.dry_run:
-        print(f'machine profile {config.MACHINE}: ninjaJobs={machine["ninjaJobs"]}')
+        print(f'machine profile {profile}: ninjaJobs={machine["ninjaJobs"]}')
         if not args.skip_build:
             print('build:  ' + shlex.join(builder.docker_cmd('run', '--rm', '-i', '--name', L2_CONTAINER,
                                                              '<mounts of ' + config.NAME + '>', config.IMAGE,
@@ -280,10 +295,10 @@ def main(argv=None):
         build(args, builder, machine, config.IMAGE, config.NAME)
     timings['build'] = time.monotonic() - phase
     phase = time.monotonic()
-    manifest = fetch(builder, staging)
+    manifest = fetch(builder, staging, args.module)
     timings['fetch'] = time.monotonic() - phase
     report = {'schema': 'taku.l2-timing/1', 'module': args.module, 'serial': args.serial,
-              'machineProfile': config.MACHINE, 'builder': args.builder,
+              'machineProfile': profile, 'builder': args.builder,
               'files': manifest['files'], 'containerBuildSeconds': manifest.get('buildSeconds')}
     if not manifest['files']:
         print('[l2] module produced no changed install files; device left untouched')

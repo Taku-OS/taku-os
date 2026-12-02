@@ -22,6 +22,13 @@ a machine profile therefore never changes a snapshot digest, a kernel cache key 
 product build identity. `scripts/image_build_config.py` rejects resource keys in
 `build-config.json`, unknown keys and limits that do not fit.
 
+`retry`, `resume`, `verify` and `rebuild` normally keep the previous container's CPU/memory
+limits. If `TAKU_BUILD_MACHINE` is set, the chosen profile's limits replace them. Either way the
+controller checks that `ninjaJobs`/`soongGoMaxProcs` fit the CPUs and `soongGoMemoryLimitGiB`
+stays below the container memory before starting. A mismatch stops with a message naming the
+profile. Updater, Google-apps and telephony previews record the same complete settings in their
+own `run-input.json`.
+
 Retries of an older snapshot keep working: their sealed `build.sh` still reads the old
 `build-config.json` inside that snapshot.
 

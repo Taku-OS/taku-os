@@ -83,6 +83,41 @@ class BuilderIsolation(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     config.validate_go_runtime({**config.CONFIG, key: value})
 
+    def test_container_limits_and_recorded_settings_cannot_disagree(self):
+        cloud = json.loads((ROOT / 'tooling/build-machines/cloud-c3d-standard-60.json').read_text())
+        cloud_config = {**config.CONFIG, **{k: cloud[k] for k in config.MACHINE_KEYS},
+                        'machineProfile': 'cloud-c3d-standard-60'}
+        old_container = {'NanoCpus': 8_000_000_000, 'Memory': 36 * 1024**3, 'MemorySwap': 40 * 1024**3}
+        env = {k: v for k, v in os.environ.items() if k != 'TAKU_BUILD_MACHINE'}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(builder, 'CONFIG', cloud_config):
+            with self.assertRaisesRegex(SystemExit, 'does not fit the inherited container limits'):
+                builder.container_resources(old_container)
+        with mock.patch.dict(os.environ, {**env, 'TAKU_BUILD_MACHINE': 'cloud-c3d-standard-60'}, clear=True), \
+                mock.patch.object(builder, 'CONFIG', cloud_config):
+            cpus, memory, swap, settings = builder.container_resources(old_container)
+        self.assertEqual((cpus, memory), (56, 200 * 1024**3))
+        self.assertEqual(settings['ninjaJobs'], 56)
+        with mock.patch.dict(os.environ, env, clear=True):
+            cpus, memory, swap, settings = builder.container_resources(
+                {'NanoCpus': 10_000_000_000, 'Memory': 36 * 1024**3, 'MemorySwap': 40 * 1024**3})
+        self.assertEqual(cpus, 10)
+        self.assertEqual(set(settings), {'machineProfile', 'ninjaJobs', 'r8SerialGc',
+                                         'soongGoMemoryLimitGiB', 'soongGoMaxProcs'})
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(SystemExit, 'soongGoMemoryLimitGiB 24 >= 20 GiB'):
+                builder.container_resources({'NanoCpus': 8_000_000_000, 'Memory': 20 * 1024**3,
+                                             'MemorySwap': 20 * 1024**3})
+
+    def test_previews_record_complete_machine_settings(self):
+        source = (ROOT / 'scripts/pixel9-image.py').read_text()
+        for function in ('def updater_preview', 'def google_apps_preview'):
+            body = source[source.index(function):]
+            body = body[:body.index('\ndef ', 1)]
+            with self.subTest(function=function):
+                self.assertIn("container_resources(info['HostConfig'])", body)
+                self.assertLess(body.index('inputs.update(machine'), body.index("(results/'run-input.json').write_text"))
+                self.assertNotIn("CONFIG['cpuQuota']", body)
+
     def test_start_mounts_opt_in_cache_with_inspected_toolchain_identity(self):
         snapshot = self.out / 'snapshot'
         (snapshot / 'image').mkdir(parents=True)
@@ -630,6 +665,18 @@ class ConfigFailureGates(unittest.TestCase):
         self.assertEqual(cloud['CONFIG']['schema'], 'taku.image-builder/2')
         for key in ('container', 'sourceVolume', 'builderImage', 'outputDirectory'):
             self.assertEqual(default['CONFIG'][key], cloud['CONFIG'][key])
+
+    def test_missing_or_non_string_default_profile_is_a_value_error(self):
+        for value in (None, 7):
+            with self.subTest(value=value):
+                data = dict(config.PRODUCT_CONFIG)
+                if value is None:
+                    del data['defaultMachineProfile']
+                else:
+                    data['defaultMachineProfile'] = value
+                (self.root / 'image/build-config.json').write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, 'Invalid build machine profile name'):
+                    self.load()
 
     def test_unknown_or_unsafe_machine_profile_is_rejected(self):
         self.reject({}, 'Unknown build machine profile', machine='does-not-exist')

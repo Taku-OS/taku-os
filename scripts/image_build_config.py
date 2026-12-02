@@ -53,8 +53,8 @@ def validate_machine(machine):
 
 
 def load_machine(name=None):
-    name = name or os.environ.get('TAKU_BUILD_MACHINE') or PRODUCT_CONFIG['defaultMachineProfile']
-    if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', name):
+    name = name or os.environ.get('TAKU_BUILD_MACHINE') or PRODUCT_CONFIG.get('defaultMachineProfile')
+    if not isinstance(name, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]*', name):
         raise ValueError('Invalid build machine profile name')
     path = MACHINES / (name + '.json')
     if not path.is_file():

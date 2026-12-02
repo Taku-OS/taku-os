@@ -78,9 +78,14 @@ def export(module, marker, product_out, target, build_seconds=None):
     product_out, target, marker = Path(product_out), Path(target), Path(marker)
     selected = changed(candidates(module, product_out), product_out, marker)
     target.mkdir(parents=True, exist_ok=True)
+    managed = set(SYNC_PARTITIONS) | {'l2-manifest.json'}
+    unmanaged = sorted(child.name for child in target.iterdir() if child.name not in managed)
+    if unmanaged:
+        # Never delete unknown files in a host directory; fetch() mirrors this tree exactly.
+        raise ValueError('Export directory holds files L2 does not manage: ' + ', '.join(unmanaged)
+                         + '; use an empty dedicated --export-dir')
     for child in target.iterdir():
-        if child.name in SYNC_PARTITIONS or child.name == 'l2-manifest.json':
-            shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
+        shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
     files = []
     for relative in selected:
         source, destination = product_out / relative, target / relative

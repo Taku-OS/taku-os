@@ -340,7 +340,8 @@ class Derived(unittest.TestCase):
         before_inputs,before_status=inputs.read_bytes(),status.read_bytes()
         for name in ['resolved-manifest.xml','resolved-kernel-manifest.xml','kernel-artifacts.json','build-workarounds.json']:
             (self.out/name).write_text('fixture checkpoint')
-        info={'State':{'Running':False,'ExitCode':0},'HostConfig':{'NanoCpus':4_000_000_000,'Memory':8*1024**3,'MemorySwap':10*1024**3}}
+        # Parent limits must fit the recorded machine settings (ninjaJobs, Soong Go memory).
+        info={'State':{'Running':False,'ExitCode':0},'HostConfig':{'NanoCpus':8_000_000_000,'Memory':36*1024**3,'MemorySwap':40*1024**3}}
         raw_apk=b'fixture APK, not Android acceptance'
         def docker(command,**kwargs):
             command=list(command)
@@ -362,6 +363,9 @@ class Derived(unittest.TestCase):
         self.assertEqual(observed['snapshotParentDigest'],self.base)
         self.assertEqual(observed['snapshotOverlayPaths'],sorted(IMAGE.UPDATER_OVERLAYS))
         self.assertEqual(observed['buildNumber'],'fixture-D')
+        for key in ('machineProfile','ninjaJobs','r8SerialGc','soongGoMemoryLimitGiB','soongGoMaxProcs'):
+            self.assertEqual(observed[key],IMAGE.CONFIG[key])
+        self.assertEqual((observed['cpuQuota'],observed['memoryGiB']),(8,36))
         self.assertEqual(inputs.read_bytes(),before_inputs)
         self.assertEqual(status.read_bytes(),before_status)
 

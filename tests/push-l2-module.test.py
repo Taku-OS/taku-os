@@ -72,6 +72,18 @@ class SelectTest(Workspace):
         self.assertFalse((export / 'system').exists(), 'previous export must be cleared')
         self.assertEqual(json.loads((export / 'l2-manifest.json').read_text())['buildSeconds'], 12.5)
 
+    def test_refuses_to_clear_an_export_dir_with_unmanaged_files(self):
+        self.module_info({'services': {'installed': [f'{PRODUCT}/system/framework/services.jar']}})
+        self.write('system/framework/services.jar', 'jar')
+        marker = self.root / 'marker'
+        marker.touch()
+        export = self.root / 'export'
+        export.mkdir()
+        (export / 'notes.txt').write_text('keep me')
+        with self.assertRaisesRegex(ValueError, 'does not manage: notes.txt'):
+            select.export('services', marker, self.product, export)
+        self.assertEqual((export / 'notes.txt').read_text(), 'keep me')
+
     def test_unchanged_module_exports_nothing(self):
         self.module_info({'services': {'installed': [f'{PRODUCT}/system/framework/services.jar']}})
         self.write('system/framework/services.jar', 'jar', age=3600)
@@ -100,6 +112,13 @@ class ContainerTest(unittest.TestCase):
         self.assertIn('export TAKU_R8_SERIAL_GC=1', script)
         self.assertIn('GOMEMLIMIT=24GiB', script)
         self.assertIn(select.__doc__.splitlines()[0], script)
+        lock = script.index('exec 9>.taku-builder.lock')
+        self.assertLess(script.index('cd /src'), lock)
+        self.assertLess(lock, script.index('flock -n 9'))
+        self.assertLess(script.index('flock -n 9'), script.index('m -j56'))
+        self.assertIn('export BUILD_USERNAME=taku BUILD_HOSTNAME=pixel9-builder WITH_AVB=true', script)
+        self.assertIn('fifo_guard=$!', script)
+        self.assertIn('trap cleanup EXIT', script)
         subprocess.run(['bash', '-n'], input=script, text=True, check=True)
 
     def inspect(self, running=False, mounts=None):
@@ -153,13 +172,23 @@ class FetchTest(unittest.TestCase):
         (staging / 'system').mkdir(parents=True)
         (staging / 'system/previous-run').write_text('stale')
         builder = l2.Builder('local', 'docker', str(self.export))
-        manifest = l2.fetch(builder, staging)
+        manifest = l2.fetch(builder, staging, 'SystemUI')
         self.assertEqual([f['path'] for f in manifest['files']],
                          ['system_ext/priv-app/SystemUI/SystemUI.apk'])
         self.assertFalse((staging / 'system/previous-run').exists())
         (self.export / 'system_ext/priv-app/SystemUI/SystemUI.apk').write_text('tampered')
         with self.assertRaisesRegex(ValueError, 'checksum'):
-            l2.fetch(builder, staging)
+            l2.fetch(builder, staging, 'SystemUI')
+
+    def test_export_from_another_module_is_never_synced(self):
+        builder = l2.Builder('local', 'docker', str(self.export))
+        with self.assertRaisesRegex(ValueError, "belongs to module 'SystemUI', not 'services'"):
+            l2.fetch(builder, self.root / 'staging', 'services')
+        manifest = json.loads((self.export / 'l2-manifest.json').read_text())
+        manifest['schema'] = 'other/1'
+        (self.export / 'l2-manifest.json').write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, 'belongs to module'):
+            l2.fetch(builder, self.root / 'staging', 'SystemUI')
 
 
 class FakeDevice:
@@ -192,6 +221,9 @@ class FakeDevice:
                     self.pids[name] = [str(int(pids[0]) + 1)]
         if command == 'start':
             self.pids['system_server'] = ['51']
+        if command == l2.LAUNCHER_WAKE:
+            self.pids['com.android.launcher3'] = [str(int(self.pids['com.android.launcher3'][0]) + 1)]
+            return 'Result: Bundle[{result={"tasks":[]}}]'
         if command == 'pm path android':
             return 'package:/system/framework/framework-res.apk'
         return ''
@@ -230,7 +262,10 @@ class DeviceFlowTest(unittest.TestCase):
         self.assertEqual(sync_call, (('sync', 'system_ext'), {'ANDROID_PRODUCT_OUT': '/staging/SystemUI'}))
         self.assertEqual(l2.restart(device, 'SystemUI', 5), ['101'])
         self.assertEqual(l2.restart(device, 'services', 5), ['51'])
-        self.assertEqual(l2.restart(device, 'Launcher3QuickStep', 5), ['201'])
+        self.assertEqual(l2.restart(device, 'Launcher3QuickStep', 5), ['202'])
+        commands = [c[0][1] for c in device.calls if c[0][0] == 'shell']
+        self.assertIn(l2.LAUNCHER_WAKE, commands)
+        self.assertFalse(any('category.HOME' in c for c in commands))
 
     def test_restart_times_out_when_process_does_not_come_back(self):
         device = FakeDevice()
@@ -249,6 +284,11 @@ class CliTest(unittest.TestCase):
             result = self.invoke(module, '--serial', 'emulator-5554', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('rsync -az', result.stdout)
+        env = {**os.environ, 'TAKU_BUILD_MACHINE': 'macmini-m4-pro-64g'}
+        result = subprocess.run([sys.executable, ROOT / 'scripts/push-l2-module.py', 'SystemUI',
+                                 '--serial', 'x', '--machine-profile', 'cloud-c3d-standard-60', '--dry-run'],
+                                capture_output=True, text=True, env=env)
+        self.assertIn('machine profile cloud-c3d-standard-60: ninjaJobs=56', result.stdout, result.stderr)
         for args in [('SystemUI',), ('Settings', '--serial', 'x'),
                      ('SystemUI', '--serial=--help'),
                      ('SystemUI', '--serial', 'x', '--builder', 'host;rm -rf /'),
