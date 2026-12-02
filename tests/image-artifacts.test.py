@@ -92,7 +92,8 @@ class ArtifactBoundary(unittest.TestCase):
                 entry = 'SYSTEM_EXT/etc/taku/app-kit/' + name
                 if entry != omit:
                     z.write(ROOT / 'tooling/app-kit' / name, entry)
-            z.writestr('SYSTEM/etc/resolv.conf','nameserver 127.0.0.1\n')
+            if omit != 'resolver':
+                z.writestr('SYSTEM_EXT/etc/resolv.conf','nameserver 127.0.0.1\n')
             if google:z.writestr('PRODUCT/priv-app/NexusLauncher/NexusLauncher.apk',b'forbidden package fixture')
         with zipfile.ZipFile(product/'test-ota.zip','w') as z:
             metadata={'pre-device':device,'ota-type':'AB','post-build':BUILD_FINGERPRINT,
@@ -116,6 +117,22 @@ class ArtifactBoundary(unittest.TestCase):
             result,_=self.invoke(omit=omit)
             self.assertNotEqual(result.returncode,0,omit)
             self.assertIn(message,result.stderr+result.stdout,omit)
+
+    def test_resolver_cannot_leak_back_into_system(self):
+        product, results = self.fixture()
+        target = next((product/'obj/PACKAGING/target_files_intermediates').glob('*.zip'))
+        with zipfile.ZipFile(target, 'a') as archive:
+            archive.writestr('SYSTEM/etc/resolv.conf', 'nameserver 127.0.0.1\n')
+        result = subprocess.run([sys.executable, str(ROOT/'image/verify-artifacts.py'),
+                                 str(product), str(results)], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('must not be installed in system', result.stderr)
+        self.assertFalse((results/'baseline-receipt.json').exists())
+
+    def test_system_ext_resolver_config_is_required(self):
+        result, results = self.invoke(omit='resolver')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((results/'baseline-receipt.json').exists())
 
     def test_assistant_default_permissions_are_part_of_the_image(self):
         entry='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'

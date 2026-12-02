@@ -184,7 +184,10 @@ with zipfile.ZipFile(packages[0]) as archive:
                 if ('Lorg/agentos/lab/'+runtime_class+';').encode() not in dex:
                     raise SystemExit('Missing current Agent runtime class: '+runtime_class)
     except (zipfile.BadZipFile,KeyError) as error:raise SystemExit('Current Agent package contents missing: '+str(error))
-    if b'nameserver 127.0.0.1' not in archive.read('SYSTEM/etc/resolv.conf'):
+    if 'SYSTEM/etc/resolv.conf' in names:
+        raise SystemExit('Core resolver configuration must not be installed in system')
+    if ('SYSTEM_EXT/etc/resolv.conf' not in names
+            or b'nameserver 127.0.0.1' not in archive.read('SYSTEM_EXT/etc/resolv.conf')):
         raise SystemExit('Missing loopback resolver configuration')
     if run_input.get('integrationProfile') in ('updater-canary','taku-branding-v1'):
         branded=run_input['integrationProfile']=='taku-branding-v1'

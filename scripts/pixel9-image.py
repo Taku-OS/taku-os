@@ -218,6 +218,13 @@ def _derive_snapshot(base,overlays,additions=(),profile=None,content_overrides=N
         if (name not in records and name not in additions) or p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(ROOT.resolve()):raise SystemExit('Invalid repair overlay: '+name)
         source=content_overrides.get(name,p)
         sources[name]=source;records[name]={'path':name,'sha256':hashlib.sha256(source).hexdigest() if isinstance(source,bytes) else digest(source)}
+    build=sources.get('image/build.sh')
+    build_bytes=build if isinstance(build,bytes) else build.read_bytes() if build else b''
+    if b'TAKU_DEVICE_PACK' in build_bytes:
+        required={'image/build-config.json','image/core/taku-core.mk','image/core/integrate.py',
+                  'image/devices/tokay/build.sh','image/devices/tokay/product.mk'}
+        if not required.issubset(sources):
+            raise SystemExit('Core/device-pack migration requires a complete new snapshot, not a controller-only repair')
     entries=[records[name] for name in sorted(records)]
     key=hashlib.sha256(json.dumps(entries,sort_keys=True).encode()).hexdigest();dest=OUT/'snapshots'/key
     if not dest.exists():
@@ -467,7 +474,7 @@ def integration_snapshot(base,profile):
         marker=b'$(call inherit-product, vendor/taku/image/product-branding.mk)\n'
         uri=('PRODUCT_SYSTEM_EXT_PROPERTIES += lineage.updater.uri='+helper['BASE']['URI']+'\n').encode()
         if product.count(uri)!=1 or b'product-branding.mk' in product:raise SystemExit('Unexpected parent product integration')
-        if (ROOT/'image/taku-core.mk').read_bytes().count(marker)!=1:raise SystemExit('Missing exact working branding integration')
+        if (ROOT/'image/core/taku-core.mk').read_bytes().count(marker)!=1:raise SystemExit('Missing exact working branding integration')
         product=marker+b'\n'+product
         # Inherit the accepted canary's runtime, including its build entrypoint.
         # A newer developer build.sh can require IME/AI inputs absent from E.
@@ -491,7 +498,7 @@ def integration_snapshot(base,profile):
     product=(OUT/'snapshots'/base/'image/taku.mk').read_bytes()
     uri_property=('lineage.updater.uri='+contract['uri']+'\n').encode()
     uri_line=b'PRODUCT_SYSTEM_EXT_PROPERTIES += '+uri_property
-    current_product=(ROOT/'image/taku.mk').read_bytes()
+    current_product=(ROOT/'image/devices/tokay/product.mk').read_bytes()
     if current_product.count(b'_taku_device_system_ext_properties := '+uri_property)!=1:
         raise SystemExit('Working product does not contain the exact Updater URI')
     if b'lineage.updater.uri' in product:
