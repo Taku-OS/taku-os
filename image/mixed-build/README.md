@@ -1,67 +1,149 @@
-# tokay mixed builds
+# Device-scoped Mixed Build
 
-The three lists under `tokay/` are inputs to LineageOS releasetools.
-Keep the framework filesystem trees and their prebuilt images together.
-Vendor owns both `pvmfw` and `system_dlkm`, including their images.
-The regenerated `vbmeta_system` still describes `system_dlkm`.
-Releasetools merges the shared META files and postinstall settings, and
-regenerates derived images and related metadata.
+`image/mixed_build.py` combines separately built Framework A with frozen Vendor
+Base B. Device rules now live in `image/devices/<device>/mixed-build/`: a
+`device.json`, two ownership lists and framework misc-info keys. The supplied
+pack is `tokay`; another device needs its own reviewed pack.
 
-Audit a complete tokay target-files ZIP on any host with Python 3.10 or later.
+A must retain separate SYSTEM, SYSTEM_EXT and PRODUCT trees and images. Partial
+framework ZIPs are supported with complete Board/layout metadata. A merged
+GSI/DSU system image is not a framework input. For tokay, pvmfw and system_dlkm
+remain vendor-owned, even though vbmeta_system describes system_dlkm.
+
+## Capture each input's build configuration
+
+In each input's original Android source environment, after the matching lunch
+and successful target-files build, capture the resolved variables:
 
 ```sh
-python3 image/mixed_build.py audit lineage_tokay-target_files.zip
+build/soong/soong_ui.bash --dumpvars-mode \
+  --vars='TARGET_PRODUCT TARGET_ARCH PLATFORM_SEPOLICY_VERSION BOARD_SEPOLICY_VERS TARGET_MAX_PAGE_SIZE_SUPPORTED TARGET_NO_BIONIC_PAGE_SIZE_MACRO' \
+  > board-vars.txt
+python3 /path/to/taku-os/image/mixed_build.py capture-contract \
+  --target-files /artifacts/A.zip --build-vars board-vars.txt \
+  --output /artifacts/A.board.json
 ```
 
-The audit reports non-directory members by owner and counts directories
-separately. It reads metadata and sparse-image headers directly from the ZIP.
-AVB checks cover descriptor membership, chained vbmeta public-key agreement
-and rollback index locations. Use the release signing checks for cryptographic
-signature verification and device acceptance.
+Repeat for B. Do not capture today's variables for an older B. The output is a
+trusted builder attestation bound to the archive and variable-file SHA-256s;
+hashing cannot prove a hand-edited variable file came from that build. Retain
+the build log. No private key enters this capture. Existing outputs are refused.
 
-On Linux, unpack the matching otatools bundle and pass its root directory.
+Before invoking a merge tool, all five contracts must pass:
 
-```sh
-python3 image/mixed_build.py merge --framework A.zip --vendor A.zip \
-  --otatools /path/to/otatools --output AA.zip --dry-run
+| Contract | Evidence |
+| --- | --- |
+| Filesystem | Per-system-partition misc-info fs type; both must be ext4 or erofs and equal |
+| vbmeta_system | Membership, algorithm, rollback location and AVB options; signing key paths may differ |
+| Partition layout | Separate framework trees/images, complete dynamic group lists/capacities and consistent misc-info copies |
+| SELinux | Captured platform/Board versions, actual Vendor split version and framework mapping files |
+| Page size | Resolved maximum page size and Bionic page-size configuration; equal and at least 16 KB |
+
+Unknown/missing values fail closed. If Boards differ, build device-specific
+framework target-files using the shared `image/core/taku-core.mk` and
+`image/core/integrate.py`. There is no force option. These configuration checks
+supplement the Core ELF alignment verifier, not replace it.
+
+## Signing inputs
+
+The default signing variant is `release`. It resolves the product line's key
+directory through `image/core/signing-keys.json`, e.g.
+`TAKU_RELEASE_KEY_DIR_TOKAY`. The existing resolver rejects public test
+certificates and shared platform keys across configured lines. Keep all keys
+outside this repository. Supply a local JSON plan of this shape:
+
+```json
+{
+  "schema": "taku.mixed-signing/1",
+  "productLine": "tokay",
+  "bootloaderPublicKeySha256": "<64 lowercase hex digits from the trusted AVB public key>",
+  "keyMappings": {"vendor/example/security/platform": "platform"},
+  "apexPayloadKeys": {"com.android.example.apex": "apex/com.android.example.pem"}
+}
 ```
 
-Remove `--dry-run` to execute the merge. The wrapper audits both complete
-inputs and checks the output, including SHA-256 for Vendor images in IMAGES,
-PREBUILT_IMAGES and RADIO. Use the updated framework build as `--framework`
-for the follow-up A′/A run. The output directory must exist and have space
-for a staging ZIP. The output path must be unused.
+This illustrates the schema; it is not usable signing material. Destinations
+resolve inside the product-line key directory. Include every non-presigned
+APEX payload key and every nonstandard APK/APEX container certificate mapping.
+Standard platform/shared/media/networkstack/releasekey names map to that
+directory; testkey/devkey map to releasekey in release mode. Unknown keys and
+EXTERNAL records stop signing. Core platform/presigned module boundaries are
+enforced. PRESIGNED packages must stay byte-identical. Actual system and vendor
+APK certificates and APEX container/payload signatures are checked after signing.
 
-### LineageOS tools and the tokay build variant
+The root AVB pin must match Vendor B and the intended bootloader trust. The
+pipeline preserves root trust and rejects rollback decreases; it does not
+provision a bootloader key or rotate an installed device's OTA trust. The first
+transition from test OTA keys to independent keys needs an appropriate initial
+installation. Generating a full OTA does not authorize that transition.
 
-Some tokay preview builds use the `userdebug` policy variant and set the
-runtime property `ro.debuggable=0`. A releasetools build that reads only
-`ro.debuggable` runs the Treble labeling test in `user` mode and rejects the
-debug-only domains compiled into that policy.
+Development-only `--signing-variant dev` uses the AOSP key directory relative
+to `--source-root`, still requiring explicit APEX mappings. It does not satisfy
+independent release-signing acceptance. Signing is non-interactive.
 
-On an isolated LineageOS build checkout with this
-[releasetools behavior](https://github.com/LineageOS/android_build/blob/lineage-23.2/tools/releasetools/merge/merge_compatibility_checks.py)
-(Apache-2.0),
-apply [the build-type patch](lineage-treble-build-type.patch) to `build/make`
-and rebuild `merge_target_files` using the matching source and host tools.
+## Linux execution
+
+Use matching pinned Linux otatools and their runtime dependencies (including
+Java). Required bin tools: merge_target_files, check_target_files_vintf,
+checkvintf, sign_target_files_apks, avbtool, apksigner, ota_from_target_files,
+img_from_target_files, check_ota_package_signature.
+
+For upstream tools that select Treble labeling mode from ro.debuggable alone,
+retain [lineage-treble-build-type.patch](lineage-treble-build-type.patch): apply
+it in the isolated build/make checkout and rebuild merge_target_files. It
+selects the actual userdebug policy variant even when ro.debuggable=0.
 
 ```sh
-git -C build/make apply /path/to/taku-os/image/mixed-build/lineage-treble-build-type.patch
-# After initializing the Android build environment and selecting the product:
-m merge_target_files
+python3 image/mixed_build.py audit --device tokay /artifacts/B.zip
+python3 image/mixed_build.py merge --device tokay \
+  --framework /artifacts/A.zip --framework-contract /artifacts/A.board.json \
+  --vendor /artifacts/B.zip --vendor-contract /artifacts/B.board.json \
+  --otatools /src/out/host/linux-x86 --source-root /src \
+  --signing-plan /secure/tokay-mixed-signing.json \
+  --output /artifacts/tokay-mixed
 ```
 
-Use the Linux host output (`out/host/linux-x86`) or an otatools bundle containing
-the rebuilt executable. Pass `--source-root /path/to/android` when the
-archive uses signing keys with paths relative to the Android checkout. The change selects the labeling test mode from the
-system build type, retaining the runtime property fallback for inputs without
-a build type. It leaves the image properties and SELinux policy intact.
+`--dry-run` checks Board contracts and prints the merge command only. It does
+not execute or attest any release gate. Normal execution performs:
 
-Generate test packages from the verified merged target-files ZIP with the
-matching Linux tools. The signing key paths for these development builds are
-relative to the Android source checkout.
+1. merge_target_files --rebuild-sepolicy and ownership/layout checks. Only
+   Vendor/ODM precompiled policy caches and corresponding regenerated images
+   are exempt from source-byte preservation before signing; other selected
+   members, including kernel modules and firmware, must match their input.
+2. check_target_files_vintf, requiring vintf_enforce=true to prevent a skipped
+   check from counting as success.
+3. sign_target_files_apks -o with explicit mappings, actual APK/APEX signature
+   verification, complete signed-archive audit and a second VINTF check.
+4. avbtool cryptographic verification of every signed AVB node, matching chain
+   keys/locations, zero flags, root trust and Vendor B rollback floors.
+5. Full A/B OTA and fastboot update ZIP generation, both OTA signature-layer
+   checks, and byte comparisons of fastboot OS images against signed target-files.
+   RADIO firmware remains in target-files, not an invented firmware flash script.
+
+Input hashes are rechecked before publication. Tools must all exit successfully.
+
+## Delivery and acceptance
+
+The unused output path is atomically created as a symlink to a private sibling
+`.mixed-build-*/delivery` directory with target-files.zip, full-ota.zip,
+fastboot.zip, report.json and logs/. Keep that sibling directory; resolve the
+symlink when archiving the delivery. Reports include input/tool/artifact hashes,
+command exits and signing checks. Signing scratch files are not exposed through
+the delivery path. Failed attempts retain their report/logs at the printed
+scratch path and never create the output link. Existing destinations are refused.
+Allow space for unpacked inputs, signing scratch and all outputs; cleanup of
+failed attempts is an operator action.
+
+`physicalDeviceVerified` remains false. Host AVB compatibility does not prove
+bootloader acceptance, split-policy loading or real A/B upgrade/rollback. Those
+require physical-device observations bound to the delivered artifact hashes.
+This tool does not flash, create keys, start cloud machines or publish releases.
+
+Current validation is synthetic archive/unit testing. A real A′/frozen-B run of
+the independent-key pipeline remains pending builder access, matching artifacts,
+build captures and signing inputs. PR #83's old test-key results do not validate
+this pipeline. Run the offline regression suite with:
 
 ```sh
-ota_from_target_files AA.zip AA-full-ota.zip
-img_from_target_files AA.zip AA-fastboot.zip
+python3 -B image/test_mixed_build.py
 ```
