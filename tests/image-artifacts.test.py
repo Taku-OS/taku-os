@@ -61,7 +61,7 @@ class ArtifactBoundary(unittest.TestCase):
             z.writestr('VENDOR/build.prop','ro.product.vendor.device='+(vendor_device or device)+'\n')
             z.writestr('META/misc_info.txt','ab_update=true\ndefault_system_dev_certificate=build/make/target/product/security/testkey\navb_enable=true\navb_vbmeta_algorithm=SHA256_RSA4096\n')
             z.writestr('META/ab_partitions.txt','boot\nsystem\nsystem_ext\nproduct\nvendor\n')
-            z.writestr('META/apkcerts.txt','name="TakuAssistant.apk" certificate="platform.x509.pem"\n')
+            z.writestr('META/apkcerts.txt',''.join('name="'+m+'.apk" certificate="platform.x509.pem"\n' for m in ('TakuAssistant','TakuNotebook','TakuGestureOverlay')))
             if certificate is not None:
                 memory=io.BytesIO()
                 with zipfile.ZipFile(memory,'w') as nested:nested.writestr('testkey.x509.pem',certificate)

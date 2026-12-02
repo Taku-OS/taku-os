@@ -31,7 +31,8 @@ CONFIG = pathlib.Path(__file__).resolve().with_name('core-artifacts.json')
 PAGE = 16384
 EM_AARCH64 = 183
 APK_SIG_BLOCK_MAGIC = b'APK Sig Block 42'
-APK_SIGNATURE_SCHEMES = (0xf05368c0, 0x7109871a, 0x1b93ad61)  # v3, v2, then v3.1 (rotated key)
+# v3.1 carries the current (rotated) signer and takes precedence on Android 13+.
+APK_SIGNATURE_SCHEMES = (0x1b93ad61, 0xf05368c0, 0x7109871a)  # v3.1, v3, v2
 
 
 class CoreViolation(Exception):
@@ -62,11 +63,15 @@ def elf_alignment(raw):
     problems = []
     loads = 0
     for index in range(count):
-        kind, _, p_offset, p_vaddr, _, _, _, p_align = struct.unpack_from('<IIQQQQQQ', raw, offset + index * size)
+        kind, _, p_offset, p_vaddr, _, p_filesz, _, p_align = struct.unpack_from('<IIQQQQQQ', raw, offset + index * size)
         if kind != 1:
             continue
         loads += 1
-        if p_align < PAGE or p_align & (p_align - 1):
+        if p_offset + p_filesz > len(raw):
+            problems.append('LOAD[%d] extends past the end of the file' % index)
+        elif p_align & (p_align - 1):
+            problems.append('LOAD[%d] p_align=0x%x is not a power of two' % (index, p_align))
+        elif p_align < PAGE:
             problems.append('LOAD[%d] p_align=0x%x < 0x%x' % (index, p_align, PAGE))
         elif p_offset % p_align != p_vaddr % p_align:
             problems.append('LOAD[%d] offset/vaddr not congruent modulo p_align' % index)
@@ -121,6 +126,10 @@ def scan_native(name, raw, findings, depth=0):
             # A truncated runtime archive would hide its executables from this gate.
             findings['violations'].append(name + ': unreadable gzip stream')
             return
+        if raw[:4] == b'\x7fELF' or raw[:4] == b'PK\x03\x04':
+            # A gzip-compressed bare executable or archive is still shipped code.
+            scan_native(name + '!/', raw, findings, depth + 1)
+            return
         if raw[257:262] != b'ustar':
             return
     if raw[257:262] == b'ustar':
@@ -156,16 +165,23 @@ def _lp(buf, pos):
 
 
 def apk_signer_certificate(raw):
-    """First signer certificate (DER) from an APK v2/v3 signing block, or None."""
+    """First signer certificate (DER) from an APK v3.1/v3/v2 signing block, or None."""
+    try:
+        return _apk_signer_certificate(raw)
+    except struct.error as error:
+        raise CoreViolation('Corrupt APK signing block: ' + str(error))
+
+
+def _apk_signer_certificate(raw):
     eocd = raw.rfind(b'PK\x05\x06', max(0, len(raw) - 65557))
-    if eocd < 0:
+    if eocd < 0 or eocd + 22 > len(raw):
         return None
     central = struct.unpack_from('<I', raw, eocd + 16)[0]
-    if central < 32 or raw[central - 16:central] != APK_SIG_BLOCK_MAGIC:
+    if central < 32 or central > eocd or raw[central - 16:central] != APK_SIG_BLOCK_MAGIC:
         return None
     block_size = struct.unpack_from('<Q', raw, central - 24)[0]
     block_start = central - block_size - 8
-    if block_start < 0:
+    if block_start < 0 or block_size < 24 or struct.unpack_from('<Q', raw, block_start)[0] != block_size:
         raise CoreViolation('Invalid APK signing block size')
     pairs = raw[block_start + 8:central - 24]
     values = {}
@@ -211,7 +227,9 @@ def verify_signatures(archive, names, config, expected_platform_sha256=None):
         if module not in apks:
             continue  # Presence is the module gate's job; optional modules may be absent.
         certificate = declared.get(module + '.apk')
-        if certificate == 'PRESIGNED' or (certificate and not certificate.endswith('platform.x509.pem')):
+        # When the build declares certificates, every Core platform APK must be
+        # declared with the platform key; omission is not an exemption.
+        if declared and not (certificate or '').endswith('platform.x509.pem'):
             raise CoreViolation('Core platform module is not declared with the platform key: '
                                 + module + ' -> ' + str(certificate))
         for entry in apks[module]:
@@ -226,8 +244,13 @@ def verify_signatures(archive, names, config, expected_platform_sha256=None):
             continue
         if declared.get(module + '.apk', 'PRESIGNED') != 'PRESIGNED':
             raise CoreViolation('Presigned module was re-signed by the image key: ' + module)
-        der = apk_signer_certificate(archive.read(apks[module][0]))
-        presigned[module] = hashlib.sha256(der).hexdigest() if der else None
+        for entry in apks[module]:
+            der = apk_signer_certificate(archive.read(entry))
+            if der is None:
+                raise CoreViolation('Presigned module has no v2/v3 APK signature: ' + entry)
+            fingerprint = hashlib.sha256(der).hexdigest()
+            if presigned.setdefault(module, fingerprint) != fingerprint:
+                raise CoreViolation('Presigned module copies are signed by different keys: ' + module)
     fingerprints = set(platform.values())
     if len(fingerprints) > 1:
         raise CoreViolation('Core platform modules are signed by different keys: ' + json.dumps(platform, sort_keys=True))
@@ -300,8 +323,9 @@ class ProductTree:
         self.paths = {}
         for partition, directory in self.PARTITIONS.items():
             base = self.product / directory
-            if partition == 'SYSTEM_EXT' and not base.is_dir():
-                base = self.product / 'system/system_ext'
+            if partition in ('SYSTEM_EXT', 'PRODUCT') and not base.is_dir():
+                # Merged layouts (GSI) nest these partitions under system/.
+                base = self.product / 'system' / directory
             if base.is_dir():
                 for path in base.rglob('*'):
                     if path.is_file() and not path.is_symlink():

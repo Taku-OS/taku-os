@@ -41,13 +41,20 @@ def _lp(data):
     return struct.pack('<I', len(data)) + data
 
 
-def signing_block(der):
-    signed_data = _lp(b'') + _lp(_lp(der)) + _lp(b'')
-    signer = _lp(signed_data) + _lp(b'') + _lp(b'fixture-public-key')
-    value = _lp(_lp(signer))
-    pair = struct.pack('<QI', len(value) + 4, V2_BLOCK_ID) + value
-    size = len(pair) + 8 + 16
-    return struct.pack('<Q', size) + pair + struct.pack('<Q', size) + b'APK Sig Block 42'
+V3_BLOCK_ID = 0xf05368c0
+V31_BLOCK_ID = 0x1b93ad61
+
+
+def signing_block(der, schemes=None):
+    """schemes: list of (block id, DER certificate); defaults to one v2 signer."""
+    pairs = b''
+    for block_id, certificate in schemes or [(V2_BLOCK_ID, der)]:
+        signed_data = _lp(b'') + _lp(_lp(certificate)) + _lp(b'')
+        signer = _lp(signed_data) + _lp(b'') + _lp(b'fixture-public-key')
+        value = _lp(_lp(signer))
+        pairs += struct.pack('<QI', len(value) + 4, block_id) + value
+    size = len(pairs) + 8 + 16
+    return struct.pack('<Q', size) + pairs + struct.pack('<Q', size) + b'APK Sig Block 42'
 
 
 def as_zip(content):
@@ -59,13 +66,16 @@ def as_zip(content):
     return memory.getvalue()
 
 
-def sign(content, certificate_pem):
-    """Insert a v2 signing block holding certificate_pem before the central directory."""
+def sign(content, certificate_pem, schemes=None):
+    """Insert a signing block before the central directory.
+
+    schemes: optional list of (block id, PEM) for multi-scheme APKs.
+    """
     raw = as_zip(content)
     der = ssl.PEM_cert_to_DER_cert(certificate_pem)
     eocd = raw.rfind(b'PK\x05\x06')
     central = struct.unpack_from('<I', raw, eocd + 16)[0]
-    block = signing_block(der)
+    block = signing_block(der, [(i, ssl.PEM_cert_to_DER_cert(p)) for i, p in schemes] if schemes else None)
     eocd_bytes = bytearray(raw[eocd:])
     struct.pack_into('<I', eocd_bytes, 16, central + len(block))
     return raw[:central] + block + raw[central:eocd] + bytes(eocd_bytes)

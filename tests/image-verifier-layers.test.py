@@ -44,7 +44,7 @@ def elf(align=16384, machine=183, loads=1):
     body = b''
     for index in range(loads):
         body += struct.pack('<IIQQQQQQ', 1, 5, 0, index * 0x100000, 0, 0x200, 0x200, align)
-    return bytes(header) + body + b'\0' * 256
+    return bytes(header) + body + b'\0' * 0x200
 
 
 def apk(entries, align_stored=True):
@@ -111,6 +111,17 @@ class PageAlignment(unittest.TestCase):
         violations = self.report('codex.tar.gz', tarball([('codex', elf(4096))]))['violations']
         self.assertEqual(len(violations), 1)
         self.assertIn('codex.tar.gz!/codex', violations[0])
+
+    def test_gzip_compressed_bare_executable_is_checked(self):
+        violations = self.report('tool.gz', gzip.compress(elf(4096)))['violations']
+        self.assertEqual(len(violations), 1, violations)
+        self.assertIn('p_align=0x1000', violations[0])
+
+    def test_segment_bounds_and_power_of_two_are_reported_separately(self):
+        raw = bytearray(elf(16384))
+        struct.pack_into('<Q', raw, 64 + 32, 1 << 20)  # p_filesz past EOF
+        self.assertIn('past the end of the file', self.report('a.so', bytes(raw))['violations'][0])
+        self.assertIn('not a power of two', self.report('b.so', elf(0x6000))['violations'][0])
 
     def test_truncated_runtime_archive_cannot_hide_executables(self):
         raw = tarball([('codex', elf(4096) + os.urandom(4096))])
@@ -192,12 +203,28 @@ class FullImageGate(unittest.TestCase):
         self.assertNotEqual(process.returncode, 0)
         self.assertIn('signed by different keys', process.stderr)
 
-    def test_unsigned_platform_module_is_rejected(self):
+    def test_platform_module_missing_from_apkcerts_is_rejected(self):
         def inject(archive):
-            archive.writestr('SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk', b'unsigned')
+            archive.writestr('SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk',
+                             apk_signing_fixture.sign(b'memory', TEST_CERTIFICATE))
         process, _ = self.run_verifier(inject)
         self.assertNotEqual(process.returncode, 0)
-        self.assertIn('no v2/v3 APK signature', process.stderr)
+        self.assertIn('not declared with the platform key: TakuMemory', process.stderr)
+
+    def test_injected_4kb_input_method_library_fails_the_image(self):
+        def inject(archive):
+            archive.writestr('SYSTEM_EXT/lib64/taku-inputmethod/libFcitx5Config.so', elf(4096))
+        process, _ = self.run_verifier(inject)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertIn('SYSTEM_EXT/lib64/taku-inputmethod/libFcitx5Config.so', process.stderr)
+        self.assertIn('not 16 KB page aligned', process.stderr)
+
+    def test_core_input_method_library_in_vendor_is_a_leak(self):
+        def inject(archive):
+            archive.writestr('VENDOR/lib64/taku-inputmethod/libFcitx5Config.so', elf())
+        process, _ = self.run_verifier(inject)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertIn('VENDOR/lib64/taku-inputmethod/libFcitx5Config.so', process.stderr)
 
     def test_presigned_input_method_keeps_its_own_key(self):
         other = apk_signing_fixture.OTHER_CERTIFICATE
@@ -233,6 +260,52 @@ class SignatureRules(unittest.TestCase):
         with self.assertRaisesRegex(CoreViolation, 'Presigned module was re-signed'):
             CORE['verify_signatures'](archive, set(archive.namelist()), CORE['load_config']())
 
+    def test_unsigned_platform_module_is_rejected(self):
+        archive = self.archive({'SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk': b'unsigned'},
+                               'name="TakuMemory.apk" certificate="platform.x509.pem"\n')
+        with self.assertRaisesRegex(CoreViolation, 'no v2/v3 APK signature'):
+            CORE['verify_signatures'](archive, set(archive.namelist()), CORE['load_config']())
+
+    def test_platform_module_with_empty_declared_certificate_is_rejected(self):
+        archive = self.archive({'SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk':
+                                apk_signing_fixture.sign(b'a', TEST_CERTIFICATE)},
+                               'name="TakuAssistant.apk" certificate="" private_key=""\n')
+        with self.assertRaisesRegex(CoreViolation, 'not declared with the platform key'):
+            CORE['verify_signatures'](archive, set(archive.namelist()), CORE['load_config']())
+
+    def test_unsigned_presigned_module_is_rejected(self):
+        archive = self.archive({'SYSTEM_EXT/app/TakuAgent/TakuAgent.apk': b'unsigned'})
+        with self.assertRaisesRegex(CoreViolation, 'Presigned module has no v2/v3 APK signature'):
+            CORE['verify_signatures'](archive, set(archive.namelist()), CORE['load_config']())
+
+    def test_presigned_copies_with_different_signers_are_rejected(self):
+        archive = self.archive({
+            'SYSTEM_EXT/app/TakuInputMethod/TakuInputMethod.apk': apk_signing_fixture.sign(b'a', TEST_CERTIFICATE),
+            'PRODUCT/app/TakuInputMethod/TakuInputMethod.apk':
+                apk_signing_fixture.sign(b'b', apk_signing_fixture.OTHER_CERTIFICATE)})
+        with self.assertRaisesRegex(CoreViolation, 'Presigned module copies are signed by different keys'):
+            CORE['verify_signatures'](archive, set(archive.namelist()), CORE['load_config']())
+
+    def test_v31_rotated_signer_takes_precedence(self):
+        import hashlib
+        import ssl
+        raw = apk_signing_fixture.sign(b'rotated', TEST_CERTIFICATE, schemes=[
+            (apk_signing_fixture.V2_BLOCK_ID, TEST_CERTIFICATE),
+            (apk_signing_fixture.V3_BLOCK_ID, TEST_CERTIFICATE),
+            (apk_signing_fixture.V31_BLOCK_ID, apk_signing_fixture.OTHER_CERTIFICATE)])
+        self.assertEqual(CORE['apk_signer_certificate'](raw),
+                         ssl.PEM_cert_to_DER_cert(apk_signing_fixture.OTHER_CERTIFICATE))
+
+    def test_corrupt_signing_block_is_a_violation_not_a_crash(self):
+        raw = bytearray(apk_signing_fixture.sign(b'a', TEST_CERTIFICATE))
+        magic = raw.find(b'APK Sig Block 42')
+        raw[magic - 8:magic] = struct.pack('<Q', 10 ** 6)  # trailing size disagrees with leading size
+        with self.assertRaisesRegex(CoreViolation, 'Invalid APK signing block size'):
+            CORE['apk_signer_certificate'](bytes(raw))
+        truncated = apk_signing_fixture.sign(b'a', TEST_CERTIFICATE)
+        eocd = truncated.rfind(b'PK\x05\x06')
+        self.assertIsNone(CORE['apk_signer_certificate'](truncated[:eocd + 10]))
+
     def test_expected_product_line_platform_key_is_enforced(self):
         archive = self.archive({'SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk':
                                 apk_signing_fixture.sign(b'a', TEST_CERTIFICATE)})
@@ -245,7 +318,7 @@ class SourceLeakGate(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         path = pathlib.Path(temp.name, name)
-        path.parent.mkdir(parents=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         return pathlib.Path(temp.name)
 
@@ -253,7 +326,14 @@ class SourceLeakGate(unittest.TestCase):
         self.assertEqual(CORE['source_leaks'](CORE['load_config']()), [])
 
     def test_device_names_and_vendor_paths_are_rejected(self):
-        for text in ['PRODUCT_PACKAGES += tokay-only-module\n',
+        for text in ['$(call inherit-product, device/oem/lineage_tokay.mk)\n',
+                     'PRODUCT_PACKAGES += taku_tokay_overlay\n',
+                     'PRODUCT_PACKAGES += lineage_mt6897_hal\n',
+                     'PRODUCT_PACKAGES += libmediatek_audio\n',
+                     'PRODUCT_PACKAGES += taku_odm_config\n',
+                     'include vendor/taku/image/devices/emu64a/product.mk\n',
+                     '$(call inherit-product, device/oem/generic/product.mk)\n',
+'PRODUCT_PACKAGES += tokay-only-module\n',
                      '$(call inherit-product, device/google/zumapro/device.mk)\n',
                      'PRODUCT_COPY_FILES += a:$(TARGET_COPY_OUT_VENDOR)/etc/a\n',
                      '$(call inherit-product, vendor/google_devices/tokay/proprietary/device-vendor.mk)\n',
@@ -269,10 +349,88 @@ class SourceLeakGate(unittest.TestCase):
                 'PRODUCT_PRODUCT_PROPERTIES += ro.boot.vendor.overlay.theme=x\n')
         self.assertEqual(CORE['source_leaks'](CORE['load_config'](), self.root_with(text)), [])
 
+    def test_core_module_blueprints_are_scanned(self):
+        for name in ('Android.bp', 'system/memory/Android.bp', 'image/gestures/overlay/Android.bp'):
+            for text in ('android_app {\n    name: "X",\n    vendor: true,\n}\n',
+                         'android_app {\n    name: "X",\n    device_specific: true,\n}\n',
+                         'android_app {\n    name: "taku_tokay_x",\n}\n'):
+                with self.subTest(name=name, text=text):
+                    leaks = CORE['source_leaks'](CORE['load_config'](), self.root_with(text, name))
+                    self.assertEqual(len(leaks), 1, leaks)
+
     def test_blueprint_under_image_core_is_scanned(self):
         leaks = CORE['source_leaks'](CORE['load_config'](),
                                      self.root_with('cc_prebuilt_binary {\n    vendor: true,\n}\n', 'image/core/x/Android.bp'))
         self.assertEqual(len(leaks), 1, leaks)
+
+
+def blueprint_install_paths():
+    """(module, partition-relative install path) for every installed Core Android.bp module."""
+    def props(body):
+        values = dict(re.findall(r'^\s{4}(\w+):\s*"([^"]*)"', body, re.M))
+        values.update(re.findall(r'^\s{4}(\w+):\s*(true|false)', body, re.M))
+        for key, items in re.findall(r'^\s{4}(\w+):\s*\[([^\]]*)\]', body, re.M):
+            values[key] = re.findall(r'"([^"]+)"', items)
+        return values
+    modules = {}
+    for path in ROOT.rglob('Android.bp'):
+        relative = path.relative_to(ROOT).as_posix()
+        if relative.startswith(('tests/', 'out/')) or '/node_modules/' in relative or '/out/' in relative:
+            continue
+        for kind, body in re.findall(r'\n(\w+) \{(.*?)\n\}', '\n' + path.read_text(), re.S):
+            values = props(body)
+            values['kind'] = kind
+            modules[values['name']] = values
+    for module in modules.values():
+        for default in module.get('defaults', []):
+            for key, value in modules[default].items():
+                if key not in ('name', 'kind'):
+                    module.setdefault(key, value)
+
+    def join(*parts):
+        return '/'.join(part for part in parts if part)
+    for name, m in modules.items():
+        kind = m['kind']
+        if kind in ('android_app', 'android_app_import'):
+            yield name, join('priv-app' if m.get('privileged') == 'true' else 'app', name, name + '.apk')
+        elif kind == 'runtime_resource_overlay':
+            yield name, join('overlay', name, name + '.apk')
+        elif kind == 'java_library' and m.get('installable') != 'false':
+            yield name, join('framework', name + '.jar')
+        elif kind == 'sh_binary':
+            yield name, join('bin', m.get('sub_dir'), m.get('filename', name))
+        elif kind == 'cc_prebuilt_binary':
+            yield name, join('bin', m.get('relative_install_path'), m.get('stem', name))
+        elif kind == 'cc_prebuilt_library_shared':
+            yield name, join('lib64', m.get('relative_install_path'), m.get('stem', name) + '.so')
+        elif kind == 'prebuilt_etc':
+            yield name, join('etc', m.get('sub_dir'), m.get('filename', name))
+            for rc in m.get('init_rc', []):
+                yield name, join('etc/init', rc.rsplit('/', 1)[-1])
+        elif kind == 'install_symlink':
+            yield name, m['installed_location']
+        elif kind not in ('java_import', 'android_library_import', 'filegroup', 'cc_defaults', 'java_library'):
+            raise AssertionError('Unmodelled Android.bp module type ' + kind + ': ' + name)
+
+
+class CoreInventory(unittest.TestCase):
+    """Every module Core installs is inside the 16 KB scan and the vendor/odm leak gate."""
+
+    def test_every_installed_core_module_is_a_core_entry(self):
+        config = CORE['load_config']()
+        paths = list(blueprint_install_paths())
+        self.assertGreater(len(paths), 60)
+        device_only = {'TakuPersonalProxy'}
+        missing = [(name, path) for name, path in paths
+                   if name not in device_only and not CORE['is_core_entry'](path, config)]
+        self.assertEqual(missing, [])
+        for name, path in paths:
+            if name in device_only:
+                self.assertFalse(CORE['is_core_entry'](path, config), path)
+        for path in ('lib64/taku-inputmethod/libFcitx5Config.so', 'bin/taku-inputmethod/libscel2org5.so',
+                     'bin/codex', 'etc/sysconfig/taku-arrival-location-policy',
+                     'etc/permissions/org.agentos.memory.xml', 'etc/taku-audio/models/model.onnx'):
+            self.assertTrue(CORE['is_core_entry'](path, config), path)
 
 
 class EmulatorLayer(unittest.TestCase):
@@ -309,6 +467,15 @@ class EmulatorLayer(unittest.TestCase):
         self.assertEqual(report['device'], 'taku_emu64a')
         self.assertEqual(report['core']['pageAlignment']['arm64Elf'], 1)
         self.assertIsNotNone(report['core']['signatures']['platformCertificateSha256'])
+
+    def test_merged_system_layout_is_read(self):
+        product = self.product()
+        (product / 'system').mkdir(exist_ok=True)
+        shutil.move(str(product / 'product'), str(product / 'system/product'))
+        shutil.move(str(product / 'system_ext'), str(product / 'system/system_ext'))
+        tree = CORE['ProductTree'](product)
+        self.assertIn('PRODUCT/etc/build.prop', tree.namelist())
+        self.assertIn('SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk', tree.namelist())
 
     def test_emulator_rejects_wrong_device_and_real_ota(self):
         with self.assertRaisesRegex(SystemExit, 'Wrong emulator device'):
@@ -375,6 +542,19 @@ class SigningKeyBoundary(unittest.TestCase):
         directory = self.key_dir(TEST_CERTIFICATE)
         with self.assertRaisesRegex(signing_keys.SigningBoundaryError, 'public AOSP test key'):
             signing_keys.resolve('gsi', 'release', environ={'TAKU_RELEASE_KEY_DIR_GSI': str(directory)})
+
+    def test_release_rejects_public_test_key_in_any_key_slot(self):
+        other = apk_signing_fixture.OTHER_CERTIFICATE
+        directory = self.key_dir(other)
+        (directory / 'releasekey.x509.pem').write_text(TEST_CERTIFICATE)  # AOSP testkey
+        with self.assertRaisesRegex(signing_keys.SigningBoundaryError, 'release releasekey key is a public AOSP test key'):
+            signing_keys.resolve('tokay', 'release', environ={'TAKU_RELEASE_KEY_DIR_TOKAY': str(directory)})
+
+    def test_corrupt_release_certificate_is_a_boundary_error(self):
+        directory = self.key_dir(apk_signing_fixture.OTHER_CERTIFICATE)
+        (directory / 'media.x509.pem').write_text('not a certificate')
+        with self.assertRaisesRegex(signing_keys.SigningBoundaryError, 'Unreadable certificate'):
+            signing_keys.resolve('tokay', 'release', environ={'TAKU_RELEASE_KEY_DIR_TOKAY': str(directory)})
 
     def test_release_lines_cannot_share_a_platform_key(self):
         other = apk_signing_fixture.OTHER_CERTIFICATE

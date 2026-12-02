@@ -58,7 +58,14 @@
     "etc/default-permissions/taku-*",
     "etc/permissions/privapp-permissions-org.agentos*",
     "fonts/taku/*",
-    "media/taku/*"
+    "media/taku/*",
+    "lib64/taku-*",
+    "lib/taku-*",
+    "bin/codex",
+    "etc/OpenAI-*",
+    "etc/sysconfig/taku-*",
+    "etc/permissions/org.agentos*",
+    "overlay/AgentOSLab*"
   ],
   "coreEntryExcludes": [
     "app/TakuPersonalProxy/*"
@@ -88,6 +95,11 @@
   ],
   "coreLeak": {
     "sources": [
+      "Android.bp",
+      "system/**/Android.bp",
+      "image/gestures/**/*.bp",
+      "image/browser/**/*.bp",
+      "image/google-services/**/*.bp",
       "image/taku-core.mk",
       "image/product-branding.mk",
       "image/google-services.mk",
@@ -101,22 +113,22 @@
       "ro\\.boot\\.vendor\\.overlay\\.theme"
     ],
     "forbiddenPatterns": [
-      "\\btokay\\b",
-      "\\bcaimito\\b",
-      "\\bzumapro\\b",
-      "\\bzuma\\b",
-      "\\bmt6897\\b",
-      "\\bmediatek\\b",
-      "device/google/",
-      "device/mediatek/",
+      "tokay",
+      "caimito",
+      "zumapro",
+      "mt6897",
+      "mediatek",
+      "(?<![a-z0-9])zuma(?![a-z0-9])",
+      "(?<![a-z0-9])odm(?![a-z0-9])",
+      "image/devices/",
+      "device/[\\w.-]+/",
       "vendor/[\\w.-]+/",
       "TARGET_COPY_OUT_(VENDOR|ODM|VENDOR_DLKM|ODM_DLKM)\\b",
       "\\b(vendor|odm|soc|device)_specific\\s*:\\s*true",
       "\\bproprietary\\s*:\\s*true",
       "\\bvendor\\s*:\\s*true",
       "PRODUCT_(VENDOR|ODM)_PROPERTIES",
-      "\\bBOARD_VENDOR",
-      "\\bodm\\b"
+      "\\bBOARD_VENDOR"
     ]
   }
 }

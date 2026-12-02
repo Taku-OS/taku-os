@@ -41,7 +41,10 @@ def load(path=CONFIG):
 
 
 def certificate_sha256(pem_path):
-    der = ssl.PEM_cert_to_DER_cert(pathlib.Path(pem_path).read_text())
+    try:
+        der = ssl.PEM_cert_to_DER_cert(pathlib.Path(pem_path).read_text())
+    except (OSError, UnicodeError, ValueError) as error:
+        raise SigningBoundaryError('Unreadable certificate ' + str(pem_path) + ': ' + str(error))
     return hashlib.sha256(der).hexdigest()
 
 
@@ -83,9 +86,10 @@ def resolve(product_line, variant, config=None, environ=None):
     for name in config['releaseKeyNames']:
         require((key_dir / (name + '.x509.pem')).is_file() and (key_dir / (name + '.pk8')).is_file(),
                 'Release key directory lacks ' + name + '.x509.pem/.pk8: ' + str(key_dir))
+    for name in config['releaseKeyNames']:
+        require(certificate_sha256(key_dir / (name + '.x509.pem')) not in config['publicTestCertificateSha256'],
+                product_line + ' release ' + name + ' key is a public AOSP test key')
     fingerprint = certificate_sha256(key_dir / 'platform.x509.pem')
-    require(fingerprint not in config['publicTestCertificateSha256'],
-            product_line + ' release platform key is a public AOSP test key')
     pinned = line['releasePlatformCertificateSha256']
     require(pinned is None or pinned == fingerprint,
             product_line + ' release platform key differs from its pinned certificate')
