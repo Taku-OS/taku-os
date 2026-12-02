@@ -129,6 +129,12 @@ class AudioHomeActivity : Activity() {
         wakeStatus = ui.text("", 12).apply { id = ui.id("audio_wake_status") }
         ui.add(wake, wakeStatus, top = 4)
 
+        ui.section(root, "Recordings")
+        val recordings = ui.card(root)
+        ui.action(recordings, "Local recording and history — off by default", "audio_recording") {
+            startActivity(Intent(this, RecordingActivity::class.java))
+        }
+
         ui.section(root, ui.s("audio_home_features_section"))
         val features = ui.card(root)
         ui.navigation(features, ui.s("audio_home_dictation"), ui.s("audio_home_dictation_summary"), "audio_dictation") { openPage("dictation") }

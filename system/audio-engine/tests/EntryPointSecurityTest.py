@@ -95,6 +95,12 @@ class EntryPointSecurityTest(unittest.TestCase):
         self.assertIn('android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE', requested)
         self.assertIn('android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE', privileged)
 
+    def test_recording_requires_local_service_and_confirmation(self):
+        service = self.component('service', '.RecordingService')
+        self.assertEqual(service.get(ANDROID + 'exported'), 'false')
+        self.assertEqual(service.get(ANDROID + 'foregroundServiceType'), 'microphone')
+        self.assertEqual(self.component('activity', '.RecordingActivity').get(ANDROID + 'exported'), 'false')
+
     def test_capture_bridges_are_not_an_unprotected_promotion_entry(self):
         self.assertEqual(self.component('activity', '.LiveProjectionActivity').get(ANDROID + 'exported'), 'false')
 

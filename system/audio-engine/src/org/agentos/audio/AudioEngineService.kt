@@ -406,13 +406,16 @@ class AudioEngineService : Service(), LiveVideoHost {
         // For a client that did not cue its own entry.
         if(startCue)StartCue.play(this,"request")
         if(purpose=="SPEAK" || media || purpose=="LIVE_TALK")showPlaybackNotification(if(purpose=="LIVE_TALK")"Taku Live Talk" else if(call)"Taku is translating this call in both directions" else if(media)"Taku is translating video audio" else if(request.interruptible)"Taku is reading and listening for interruptions"else "Taku is reading",call || request.interruptible || purpose=="LIVE_TALK")
+        RecordingCapture.setBusy(this, true)
         val id=try {runtime.open(owner,request,{ event -> main.post {
+            if(event.type=="Closed") RecordingCapture.setBusy(this, runtime.resources(owner).busy)
             deliver(event)
             if(event.type=="Closed" && openSessions.remove(event.sessionId))wake?.sessionsChanged(openSessions.isNotEmpty())
             // Another client's pending promotion keeps the foreground until it is claimed, refused or times out.
             if(event.type=="Closed" && speechSession==event.sessionId){speechSession=null;if(promotions.isEmpty)endForeground()}
             else if(speechSession==event.sessionId)event.live?.let(::liveNotification)
-        } },requestKey,metadata)}catch(e: Exception){if(speechSession==null && promotions.isEmpty)endForeground();throw e}
+        } },requestKey,metadata)}catch(e: Exception){RecordingCapture.setBusy(this, runtime.resources(owner).busy);if(speechSession==null && promotions.isEmpty)endForeground();throw e}
+        RecordingCapture.setBusy(this, runtime.resources(owner).busy)
         if((purpose=="SPEAK" || media || purpose=="LIVE_TALK") && runtime.status(owner,id).phase!=AudioPhase.Closed)speechSession=id
         // Any engine session (Live, dictation, reading, translation) takes the microphone from wake listening.
         // A Live call that claimed the wake capture keeps that recorder until its own microphone starts.
@@ -730,7 +733,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         releaseVoice(binder)
         clients.remove(binder)?.let { (owner,death) -> runtime.disconnect(owner); binder.unlinkToDeath(death,0) }
     }
-    override fun onDestroy() { destroying=true;wake?.let { wake=null;WakeRuntime.controller=null;it.disarm() };promotions.clear();endForeground();unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); clients.keys.toList().forEach(::disconnect)
+    override fun onDestroy() { destroying=true;wake?.let { wake=null;WakeRuntime.controller=null;it.disarm() };promotions.clear();endForeground();unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); RecordingCapture.setBusy(this, runtime.resources("").busy); clients.keys.toList().forEach(::disconnect)
         if(liveHttpCreated) { liveHttp.dispatcher.executorService.shutdown(); liveHttp.connectionPool.evictAll() }
         super.onDestroy() }
 }
