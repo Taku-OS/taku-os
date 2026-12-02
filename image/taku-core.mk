@@ -16,6 +16,8 @@ PRODUCT_PACKAGES_DEBUG += \
     TakuSurfaces \
     TakuArrival \
     TakuNotebook \
+    TakuSurf \
+    TakuSurfBrowserOverlay \
     TakuMemory \
     TakuInputMethod \
     TakuAssistant \
@@ -30,6 +32,7 @@ PRODUCT_PACKAGES_DEBUG += \
     taku-adb \
     taku-rea-pack \
     taku-rea-provision \
+    taku-rea-mcp \
     taku-rea-pack-config \
     TakuGodMode \
     agentos-virtual-display \
