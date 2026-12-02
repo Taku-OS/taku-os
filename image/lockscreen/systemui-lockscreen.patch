@@ -3214,13 +3214,13 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuKeyguardBlueprint.kt
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,363 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.graphics.Bitmap
 +import android.graphics.Color
-+import android.graphics.drawable.Drawable
 +import android.view.View
++import android.view.ViewGroup
 +import android.view.ViewTreeObserver
 +import androidx.constraintlayout.widget.ConstraintLayout
 +import androidx.constraintlayout.widget.ConstraintSet
@@ -3271,7 +3271,7 @@
 +) : KeyguardBlueprint {
 +    override val id: String = ID
 +
-+    // Z-order follows this list. The background is the root's background drawable; the cards sit
++    // The wallpaper sits below the notification panel (including its status bar); the cards sit
 +    // under every stock view (shortcuts, lock icon, indication text keep their touches); the Taku button
 +    // is on top. The AI edge glow covers the cards and stock views, under the Taku button, its menu and
 +    // the island strip. The stock-date section adds no view and must apply after the smartspace section.
@@ -3288,10 +3288,11 @@
 +}
 +
 +/**
-+ * Installs [TakuLockscreenBackgroundDrawable] as the keyguard root's background (under every keyguard
-+ * view). It fades out as the device goes to sleep, so the always-on display stays black, and is fully
-+ * there the moment the device wakes ([TakuLockscreenPolicy.INSTANT_WAKE]). A background drawable
-+ * instead of a child view, so it does not count as a visible view at y = 0 for the burn-in correction
++ * Installs [TakuLockscreenBackgroundDrawable] below the notification panel and keyguard root.
++ * The status bar lives in the panel, so an opaque root background would cover it.
++ * It fades out as the device goes to sleep, so the always-on display stays black, and is fully
++ * there the moment the device wakes ([TakuLockscreenPolicy.INSTANT_WAKE]). A sibling
++ * instead of a root child, so it does not count as a visible view at y = 0 for the burn-in correction
 + * that would push the large clock down.
 + */
 +@SysUISingleton
@@ -3304,16 +3305,45 @@
 +    @Background private val backgroundExecutor: Executor,
 +) : KeyguardSection() {
 +    private var drawable: TakuLockscreenBackgroundDrawable? = null
-+    private var previous: Drawable? = null
-+    private var backgroundHost: ConstraintLayout? = null
++    private var root: ConstraintLayout? = null
++    private var backgroundHost: View? = null
++    private var showing = false
 +    private var binding: DisposableHandle? = null
++    private val sync = ViewTreeObserver.OnPreDrawListener {
++        syncHost()
++        true
++    }
++
++    /** Underlay insertion anchor, outside the root's burn-in layout. */
++    fun backgroundView(): View? = backgroundHost
++
++    private fun syncHost() {
++        val layer = root ?: return
++        val host = backgroundHost ?: return
++        val parent = layer.parent as? ViewGroup ?: return
++        if (host.parent == null) {
++            var panel = parent.findViewById<View>(R.id.notification_panel)
++            while (panel != null && panel.parent !== parent) panel = panel.parent as? View
++            val anchor = panel ?: layer
++            parent.addView(host, parent.indexOfChild(anchor).coerceAtLeast(0),
++                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
++        }
++        host.visibility = if (showing) layer.visibility else View.INVISIBLE
++        host.alpha = layer.alpha
++        host.translationY = layer.translationY
++    }
 +
 +    override fun addViews(constraintLayout: ConstraintLayout) {
-+        if (drawable != null && constraintLayout.background === drawable) return
-+        backgroundHost = constraintLayout
-+        previous = constraintLayout.background
++        if (root === constraintLayout && drawable != null) return
++        root = constraintLayout
 +        drawable = TakuLockscreenBackgroundDrawable(constraintLayout.context, { userTracker.userId }, backgroundExecutor)
-+        constraintLayout.background = drawable
++        backgroundHost = View(constraintLayout.context).apply {
++            background = drawable
++            visibility = View.INVISIBLE
++            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++        }
++        constraintLayout.viewTreeObserver.addOnPreDrawListener(sync)
++        syncHost()
 +    }
 +
 +    override fun bindData(constraintLayout: ConstraintLayout) {
@@ -3324,10 +3354,15 @@
 +            repeatOnLifecycle(Lifecycle.State.STARTED) {
 +                // Awake (from the moment the screen starts to wake): opaque, so the wallpaper shows at
 +                // once. Going to sleep: 1 − doze amount, so it fades into a black always-on display.
-+                combine(powerInteractor.isAwake, keyguardInteractor.dozeAmount) { awake, amount ->
-+                        if (awake && TakuLockscreenPolicy.INSTANT_WAKE) 1f else 1f - amount
++                combine(powerInteractor.isAwake, keyguardInteractor.dozeAmount,
++                    keyguardInteractor.isKeyguardShowing) { awake, amount, visible ->
++                        visible to if (awake && TakuLockscreenPolicy.INSTANT_WAKE) 1f else 1f - amount
 +                    }
-+                    .collect { opacity -> background.alpha = (opacity * 255).toInt().coerceIn(0, 255) }
++                    .collect { (visible, opacity) ->
++                        showing = visible
++                        background.alpha = (opacity * 255).toInt().coerceIn(0, 255)
++                        syncHost()
++                    }
 +            }
 +        }
 +    }
@@ -3342,6 +3377,7 @@
 +    /** The unlock slide lifted the layer [offset] px; [beneath] is what shows under it. Main thread. */
 +    fun setSlide(offset: Float, beneath: Bitmap?) {
 +        drawable?.setSlide(offset, beneath)
++        backgroundHost?.translationY = -offset
 +    }
 +
 +    fun stateJson(): JSONObject = JSONObject()
@@ -3355,10 +3391,12 @@
 +        binding?.dispose()
 +        binding = null
 +        drawable?.detach()
-+        if (constraintLayout.background === drawable) constraintLayout.background = previous
++        constraintLayout.viewTreeObserver.removeOnPreDrawListener(sync)
++        backgroundHost?.let { (it.parent as? ViewGroup)?.removeView(it) }
 +        drawable = null
-+        previous = null
 +        backgroundHost = null
++        root = null
++        showing = false
 +    }
 +}
 +
@@ -6746,7 +6784,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationListView.kt
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,467 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
@@ -6845,7 +6883,7 @@
 +                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 +        }
 +
-+    /** Recorded children, drawn once clipped above the bar and once through the bar effect. */
++    /** One viewport tree with progressively stronger blur toward the bottom. */
 +    private val bar = RenderNode("TakuNotificationListBar")
 +    private var barEffectSize = 0L
 +
@@ -7029,9 +7067,8 @@
 +     *   up fans them out to their places in the column;
 +     * - open, near the top: an item passing under the status bar shrinks a little and fades out, so the
 +     *   content leaves the screen smoothly instead of being cut;
-+     * - open, near the bottom: items whose top is below [BOTTOM_LINE_DP] are pulled up under the item
-+     *   above them (keeping [COMPRESS] of their distance), a little smaller, at most [BOTTOM_EDGES] edges
-+     *   deep: a stack that spreads apart as scrolling brings them up.
++     * - open, near the bottom: preserve the column spacing; progressive blur carries cards under
++     *   the shortcuts. Compressing whole groups here overlaps a preceding expanded group's text.
 +     * All of it is translation, scale and alpha; the column keeps its layout and scroll range.
 +     */
 +    private fun applyProgress() {
@@ -7044,7 +7081,6 @@
 +        val eased = progress
 +        val restBottom = stackTop(first) + first.height
 +        val topEdge = (rootWindowInsets?.getInsets(WindowInsets.Type.statusBars())?.top ?: 0).toFloat()
-+        val bottomLine = (height - dp(BOTTOM_LINE_DP)).toFloat()
 +        val step = dp(STACK_OFFSET_DP).toFloat()
 +        shown.forEachIndexed { index, item ->
 +            // Collapsed: bottom-aligned behind the first item, each a little lower and smaller.
@@ -7054,7 +7090,7 @@
 +
 +            // Open: where it is on screen, then the top fade and the bottom stack.
 +            val screenTop = column.top + item.top - scrollY.toFloat()
-+            var openY = 0f
++            val openY = 0f
 +            var openScale = 1f
 +            var openAlpha = 1f
 +            if (screenTop < topEdge && item.height > 0) {
@@ -7062,13 +7098,7 @@
 +                openScale = 1f - TOP_SHRINK * gone
 +                openAlpha = 1f - gone
 +            }
-+            if (bottomLine > topEdge && screenTop > bottomLine) {
-+                val below = screenTop - bottomLine
-+                val pulled = below * COMPRESS
-+                openY = pulled - below
-+                openScale = 1f - (pulled / step * STACK_SCALE_STEP).coerceAtMost(MAX_BOTTOM_SHRINK)
-+                openAlpha = (1f - (pulled - step * BOTTOM_EDGES) / step).coerceIn(0f, 1f)
-+            }
++
 +
 +            item.pivotX = item.width / 2f
 +            item.pivotY = item.height.toFloat()
@@ -7205,13 +7235,8 @@
 +        const val STACK_BOTTOM_DP = TakuLockscreenBackgroundDrawable.BAR_HEIGHT_DP +
 +            TakuNotificationGroupView.GAP_DP
 +        const val CARD_EXPAND_MS = 300L
-+        /** Open, items whose top is below this line (above the bottom) bunch up into a stack. */
++        /** Scroll padding keeps the last card clear of the shortcut bar. */
 +        const val BOTTOM_LINE_DP = 200f
-+        /** In that stack, items keep this share of their distance below the line. */
-+        const val COMPRESS = 0.12f
-+        /** At most this many edges peek out of the bottom stack; deeper items fade. */
-+        const val BOTTOM_EDGES = 3
-+        const val MAX_BOTTOM_SHRINK = 0.15f
 +        /** An item passing under the status bar shrinks by up to this much while it fades. */
 +        const val TOP_SHRINK = 0.08f
 +        /** Each item behind it sits this much lower and 5 % smaller, at most two deep. */
@@ -8186,7 +8211,7 @@
 +        val parent = layer.parent as? ViewGroup ?: return
 +        val view = beneath ?: BeneathView(layer.context).also { beneath = it }
 +        view.bitmap = homeBackground
-+        parent.addView(view, parent.indexOfChild(layer),
++        parent.addView(view, parent.indexOfChild(backgroundSection.backgroundView() ?: layer),
 +            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 +    }
 +

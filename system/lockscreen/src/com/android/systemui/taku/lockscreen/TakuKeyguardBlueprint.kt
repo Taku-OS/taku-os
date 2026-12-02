@@ -2,8 +2,8 @@ package com.android.systemui.taku.lockscreen
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.drawable.Drawable
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
@@ -54,7 +54,7 @@ constructor(
 ) : KeyguardBlueprint {
     override val id: String = ID
 
-    // Z-order follows this list. The background is the root's background drawable; the cards sit
+    // The wallpaper sits below the notification panel (including its status bar); the cards sit
     // under every stock view (shortcuts, lock icon, indication text keep their touches); the Taku button
     // is on top. The AI edge glow covers the cards and stock views, under the Taku button, its menu and
     // the island strip. The stock-date section adds no view and must apply after the smartspace section.
@@ -71,10 +71,11 @@ constructor(
 }
 
 /**
- * Installs [TakuLockscreenBackgroundDrawable] as the keyguard root's background (under every keyguard
- * view). It fades out as the device goes to sleep, so the always-on display stays black, and is fully
- * there the moment the device wakes ([TakuLockscreenPolicy.INSTANT_WAKE]). A background drawable
- * instead of a child view, so it does not count as a visible view at y = 0 for the burn-in correction
+ * Installs [TakuLockscreenBackgroundDrawable] below the notification panel and keyguard root.
+ * The status bar lives in the panel, so an opaque root background would cover it.
+ * It fades out as the device goes to sleep, so the always-on display stays black, and is fully
+ * there the moment the device wakes ([TakuLockscreenPolicy.INSTANT_WAKE]). A sibling
+ * instead of a root child, so it does not count as a visible view at y = 0 for the burn-in correction
  * that would push the large clock down.
  */
 @SysUISingleton
@@ -87,16 +88,45 @@ constructor(
     @Background private val backgroundExecutor: Executor,
 ) : KeyguardSection() {
     private var drawable: TakuLockscreenBackgroundDrawable? = null
-    private var previous: Drawable? = null
-    private var backgroundHost: ConstraintLayout? = null
+    private var root: ConstraintLayout? = null
+    private var backgroundHost: View? = null
+    private var showing = false
     private var binding: DisposableHandle? = null
+    private val sync = ViewTreeObserver.OnPreDrawListener {
+        syncHost()
+        true
+    }
+
+    /** Underlay insertion anchor, outside the root's burn-in layout. */
+    fun backgroundView(): View? = backgroundHost
+
+    private fun syncHost() {
+        val layer = root ?: return
+        val host = backgroundHost ?: return
+        val parent = layer.parent as? ViewGroup ?: return
+        if (host.parent == null) {
+            var panel = parent.findViewById<View>(R.id.notification_panel)
+            while (panel != null && panel.parent !== parent) panel = panel.parent as? View
+            val anchor = panel ?: layer
+            parent.addView(host, parent.indexOfChild(anchor).coerceAtLeast(0),
+                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        host.visibility = if (showing) layer.visibility else View.INVISIBLE
+        host.alpha = layer.alpha
+        host.translationY = layer.translationY
+    }
 
     override fun addViews(constraintLayout: ConstraintLayout) {
-        if (drawable != null && constraintLayout.background === drawable) return
-        backgroundHost = constraintLayout
-        previous = constraintLayout.background
+        if (root === constraintLayout && drawable != null) return
+        root = constraintLayout
         drawable = TakuLockscreenBackgroundDrawable(constraintLayout.context, { userTracker.userId }, backgroundExecutor)
-        constraintLayout.background = drawable
+        backgroundHost = View(constraintLayout.context).apply {
+            background = drawable
+            visibility = View.INVISIBLE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        constraintLayout.viewTreeObserver.addOnPreDrawListener(sync)
+        syncHost()
     }
 
     override fun bindData(constraintLayout: ConstraintLayout) {
@@ -107,10 +137,15 @@ constructor(
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 // Awake (from the moment the screen starts to wake): opaque, so the wallpaper shows at
                 // once. Going to sleep: 1 − doze amount, so it fades into a black always-on display.
-                combine(powerInteractor.isAwake, keyguardInteractor.dozeAmount) { awake, amount ->
-                        if (awake && TakuLockscreenPolicy.INSTANT_WAKE) 1f else 1f - amount
+                combine(powerInteractor.isAwake, keyguardInteractor.dozeAmount,
+                    keyguardInteractor.isKeyguardShowing) { awake, amount, visible ->
+                        visible to if (awake && TakuLockscreenPolicy.INSTANT_WAKE) 1f else 1f - amount
                     }
-                    .collect { opacity -> background.alpha = (opacity * 255).toInt().coerceIn(0, 255) }
+                    .collect { (visible, opacity) ->
+                        showing = visible
+                        background.alpha = (opacity * 255).toInt().coerceIn(0, 255)
+                        syncHost()
+                    }
             }
         }
     }
@@ -125,6 +160,7 @@ constructor(
     /** The unlock slide lifted the layer [offset] px; [beneath] is what shows under it. Main thread. */
     fun setSlide(offset: Float, beneath: Bitmap?) {
         drawable?.setSlide(offset, beneath)
+        backgroundHost?.translationY = -offset
     }
 
     fun stateJson(): JSONObject = JSONObject()
@@ -138,10 +174,12 @@ constructor(
         binding?.dispose()
         binding = null
         drawable?.detach()
-        if (constraintLayout.background === drawable) constraintLayout.background = previous
+        constraintLayout.viewTreeObserver.removeOnPreDrawListener(sync)
+        backgroundHost?.let { (it.parent as? ViewGroup)?.removeView(it) }
         drawable = null
-        previous = null
         backgroundHost = null
+        root = null
+        showing = false
     }
 }
 

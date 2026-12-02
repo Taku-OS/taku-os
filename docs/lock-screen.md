@@ -117,7 +117,9 @@ Same pattern as the Dynamic Island (`system/island`, `image/island`):
   A live wallpaper stays uncovered (`source:"live"`); the built-in default is decoded fresh as well.
 - Bottom bar (`979:451`): 176 dp tall, blur 12, with the "Taku · Edge Refraction" shader (dispersion 0.4,
   flare 0.4). The Figma WGSL is ported line for line to AGSL and applied as a `RenderEffect` runtime shader.
-- Drawn as the keyguard root's background drawable, not as a child view. SystemUI's burn-in model
+- Drawn on a non-interactive sibling below the notification panel and keyguard root, above the
+  behind/notification scrims. The panel's status bar stays visible. The sibling follows the root's
+  visibility, alpha and unlock translation and disappears when keyguard stops showing. SystemUI's burn-in model
   (`AodBurnInViewModel`) moves the large clock down by `topInset - minViewY` whenever a visible
   keyguard child starts above the status-bar inset. A full-screen child at y = 0, or the stock date at
   the top, would push the tall clock below its 76 dp position.
@@ -288,10 +290,10 @@ Same pattern as the Dynamic Island (`system/island`, `image/island`):
   the first card is never cut by the list's edge. Scrolling the open list moves the date and clock up by
   the same amount until they leave the screen (`TakuClockFaceView.scrollOffset`, drawn shifted: the stock
   burn-in layer owns the clock's translation). An item passing under the status bar shrinks up to 8 %
-  and fades out with the share of it that is past the edge. Items whose top is more than 200 dp above the
-  bottom keep 12 % of their distance below that line, a little smaller, so they bunch into a stack under
-  the item above (at most 3 edges deep, deeper ones fade) and spread apart as scrolling brings them up.
-  Earlier items are drawn on top. All of it is translation, scale and alpha on the column's items.
+  and fades out with the share of it that is past the edge. At the bottom, expanded items keep their
+  normal spacing and pass through the progressive blur into the shortcut bar. Whole groups are not
+  compressed upward: that would overlap the last card of a preceding expanded group. Collapsing the
+  list still gathers its items into the bottom stack.
 
 #### 4.5.2 AI shortcuts (Figma 979:746, 979:783, 979:1033)
 

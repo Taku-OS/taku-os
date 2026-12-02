@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-lockscreen.patch",
-  "patchSha256": "2bab2681aaec0e2af39fbd506845841bb4b4cf449cc71650e5edc612aad3431a",
+  "patchSha256": "ee6a340335c7922f023bab1b02cc6fcd810cd4375de93347fe5da62d54dc8eb1",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -208,7 +208,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuKeyguardBlueprint.kt",
       "beforeSha256": null,
-      "afterSha256": "294c638c400b8d3de5ff9db6a7c1165d43cb6ca156fd5659d1233d3f8132db1f",
+      "afterSha256": "a285d1a4a4774fcec71411eb5e5a0af240d80f2306e2aef6c291a7d8cc33eb05",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuKeyguardBlueprint.kt"
     },
     {
@@ -292,7 +292,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationListView.kt",
       "beforeSha256": null,
-      "afterSha256": "b62dda78f8de49498b8dcd2d1c5ca1821ba0624f974a7ea16e3801fbfd3a6621",
+      "afterSha256": "03c872f8f82798a813066fd12a7d5ea6d843b1cfb1aafa7553a2b56a35e1e429",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuNotificationListView.kt"
     },
     {
@@ -346,7 +346,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuUnlockSlide.kt",
       "beforeSha256": null,
-      "afterSha256": "cec933e156b7b23864909078adeeb5ec47daa40876ce271c8573da58cc9f1554",
+      "afterSha256": "ab2907af46eddebd6c535ac1abb9af1c67711290fcaa3f4b758d4fa98da5e7fa",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuUnlockSlide.kt"
     }
   ]

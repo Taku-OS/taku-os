@@ -137,7 +137,7 @@ constructor(
         val parent = layer.parent as? ViewGroup ?: return
         val view = beneath ?: BeneathView(layer.context).also { beneath = it }
         view.bitmap = homeBackground
-        parent.addView(view, parent.indexOfChild(layer),
+        parent.addView(view, parent.indexOfChild(backgroundSection.backgroundView() ?: layer),
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 

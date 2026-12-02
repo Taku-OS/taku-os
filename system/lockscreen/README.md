@@ -12,8 +12,8 @@ emergency call and accessibility all stay upstream code.
   Taku clock, which draws its own date, is current.
   The interactor selects it for every single-shade lock screen, and the repository starts on it.
   Split shade keeps the stock blueprint.
-- `TakuLockscreenBackgroundDrawable`, the keyguard root's background drawable (a child view at y = 0
-  would trigger the burn-in shift of the large clock), draws the lock wallpaper again, blurred 24 dp under the Figma gradient,
+- `TakuLockscreenBackgroundDrawable`, on a sibling below the notification panel and keyguard root
+  (preserving the status bar without triggering the large clock's burn-in shift), draws the lock wallpaper again, blurred 24 dp under the Figma gradient,
   plus the 176 dp bottom bar with a further 12 dp blur and the "Edge Refraction" shader ported to AGSL.
   The picture is the lock screen's own: a lock-only wallpaper, else a wallpaper set for Home and lock
   together, else the Taku default (`ro.config.lock_wallpaper`), never the framework's default home

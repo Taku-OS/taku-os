@@ -88,7 +88,7 @@ object R { object id { const val date_smartspace_view = 201; const val date_smar
  const val weather_smartspace_view = 203; const val weather_smartspace_view_large = 204 } }
 ''',
     'SysuiR.kt': '''package com.android.systemui.res
-object R { object id { const val start_button = 101; const val device_entry_icon_fg = 104; const val keyguard_carrier_text = 105; const val keyguard_slice_view = 106; const val system_icons_container = 107; const val keyguard_bouncer_container = 108; const val digit_text = 109; const val klondike_text = 110; const val key_enter = 111; const val delete_button = 112 }; object string { const val controls_open_app = 102 }; object drawable { const val ic_apps_expressive = 103 } }
+object R { object id { const val start_button = 101; const val device_entry_icon_fg = 104; const val keyguard_carrier_text = 105; const val keyguard_slice_view = 106; const val system_icons_container = 107; const val keyguard_bouncer_container = 108; const val digit_text = 109; const val klondike_text = 110; const val key_enter = 111; const val delete_button = 112; const val notification_panel = 113 }; object string { const val controls_open_app = 102 }; object drawable { const val ic_apps_expressive = 103 } }
 ''',
     'DeviceEntry.kt': '''package com.android.systemui.keyguard.ui.view
 class DeviceEntryIconView { enum class IconType { LOCK, UNLOCK, FINGERPRINT, NONE } }

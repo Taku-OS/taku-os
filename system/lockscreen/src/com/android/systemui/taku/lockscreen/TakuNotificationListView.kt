@@ -96,7 +96,7 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
 
-    /** Recorded children, drawn once clipped above the bar and once through the bar effect. */
+    /** One viewport tree with progressively stronger blur toward the bottom. */
     private val bar = RenderNode("TakuNotificationListBar")
     private var barEffectSize = 0L
 
@@ -280,9 +280,8 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
      *   up fans them out to their places in the column;
      * - open, near the top: an item passing under the status bar shrinks a little and fades out, so the
      *   content leaves the screen smoothly instead of being cut;
-     * - open, near the bottom: items whose top is below [BOTTOM_LINE_DP] are pulled up under the item
-     *   above them (keeping [COMPRESS] of their distance), a little smaller, at most [BOTTOM_EDGES] edges
-     *   deep: a stack that spreads apart as scrolling brings them up.
+     * - open, near the bottom: preserve the column spacing; progressive blur carries cards under
+     *   the shortcuts. Compressing whole groups here overlaps a preceding expanded group's text.
      * All of it is translation, scale and alpha; the column keeps its layout and scroll range.
      */
     private fun applyProgress() {
@@ -295,7 +294,6 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
         val eased = progress
         val restBottom = stackTop(first) + first.height
         val topEdge = (rootWindowInsets?.getInsets(WindowInsets.Type.statusBars())?.top ?: 0).toFloat()
-        val bottomLine = (height - dp(BOTTOM_LINE_DP)).toFloat()
         val step = dp(STACK_OFFSET_DP).toFloat()
         shown.forEachIndexed { index, item ->
             // Collapsed: bottom-aligned behind the first item, each a little lower and smaller.
@@ -305,7 +303,7 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
 
             // Open: where it is on screen, then the top fade and the bottom stack.
             val screenTop = column.top + item.top - scrollY.toFloat()
-            var openY = 0f
+            val openY = 0f
             var openScale = 1f
             var openAlpha = 1f
             if (screenTop < topEdge && item.height > 0) {
@@ -313,13 +311,7 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
                 openScale = 1f - TOP_SHRINK * gone
                 openAlpha = 1f - gone
             }
-            if (bottomLine > topEdge && screenTop > bottomLine) {
-                val below = screenTop - bottomLine
-                val pulled = below * COMPRESS
-                openY = pulled - below
-                openScale = 1f - (pulled / step * STACK_SCALE_STEP).coerceAtMost(MAX_BOTTOM_SHRINK)
-                openAlpha = (1f - (pulled - step * BOTTOM_EDGES) / step).coerceIn(0f, 1f)
-            }
+
 
             item.pivotX = item.width / 2f
             item.pivotY = item.height.toFloat()
@@ -456,13 +448,8 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
         const val STACK_BOTTOM_DP = TakuLockscreenBackgroundDrawable.BAR_HEIGHT_DP +
             TakuNotificationGroupView.GAP_DP
         const val CARD_EXPAND_MS = 300L
-        /** Open, items whose top is below this line (above the bottom) bunch up into a stack. */
+        /** Scroll padding keeps the last card clear of the shortcut bar. */
         const val BOTTOM_LINE_DP = 200f
-        /** In that stack, items keep this share of their distance below the line. */
-        const val COMPRESS = 0.12f
-        /** At most this many edges peek out of the bottom stack; deeper items fade. */
-        const val BOTTOM_EDGES = 3
-        const val MAX_BOTTOM_SHRINK = 0.15f
         /** An item passing under the status bar shrinks by up to this much while it fades. */
         const val TOP_SHRINK = 0.08f
         /** Each item behind it sits this much lower and 5 % smaller, at most two deep. */
