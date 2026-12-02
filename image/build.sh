@@ -180,11 +180,22 @@ timing prepare
 integrate_taku
 fi
 
-export TAKU_R8_SERIAL_GC=$(python3 -c "import json; print(int(json.load(open('/taku/image/build-config.json'))['r8SerialGc']))")
+# Machine resources come from this run's host-selected profile (run-input.json),
+# not from the sealed product snapshot; see tooling/build-machines/.
+run_input_value() {
+    python3 - "$1" <<'PY'
+import json, sys
+value = json.load(open('/results/run-input.json')).get(sys.argv[1])
+if value is None:
+    sys.exit('run-input.json lacks machine setting ' + sys.argv[1])
+print(int(value) if isinstance(value, bool) else value)
+PY
+}
+TAKU_R8_SERIAL_GC=$(run_input_value r8SerialGc); export TAKU_R8_SERIAL_GC
 # The workaround carries these into Soong's isolated bootstrap environment;
 # shell exports alone do not reach soong_build.
-export GOMEMLIMIT=$(python3 -c "import json; print(str(json.load(open('/taku/image/build-config.json'))['soongGoMemoryLimitGiB'])+'GiB')")
-export GOMAXPROCS=$(python3 -c "import json; print(json.load(open('/taku/image/build-config.json'))['soongGoMaxProcs'])")
+GOMEMLIMIT=$(run_input_value soongGoMemoryLimitGiB)GiB; export GOMEMLIMIT
+GOMAXPROCS=$(run_input_value soongGoMaxProcs); export GOMAXPROCS
 # Pass this exact host compatibility setting through both isolated Go builders
 # and the main Ninja filter. Arbitrary GODEBUG settings remain filtered.
 export GODEBUG=asyncpreemptoff=1
@@ -224,7 +235,7 @@ export BUILD_NUMBER=$(python3 -c "import json; print(json.load(open('/results/ru
 # userdebug/root capabilities remain configured independently by the product.
 # Both dev and release-preview require it (docs/release-variants.md).
 export WITH_AVB=true
-jobs=$(python3 -c "import json; print(json.load(open('/taku/image/build-config.json'))['ninjaJobs'])")
+jobs=$(run_input_value ninjaJobs)
 # Use Soong's supported C++ Ninja executor for both bootstrap and compilation.
 # The long-running Go Siso process trapped in Rosetta's signal handling, and
 # The reviewed workaround retains only the fixed Go compatibility setting.

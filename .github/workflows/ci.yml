@@ -124,6 +124,11 @@ jobs:
         run: |
           unzip -l system/plugins/out/taku-godmode-host.jar | grep 'classes.dex'
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify system/plugins/out/TakuGodMode.apk
+      - name: L3 push builds the plugins APK at the installed versionCode
+        run: |
+          TAKU_GODMODE_VERSION_CODE=37 bash system/plugins/build-android.sh
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging system/plugins/out/TakuGodMode.apk | grep -F "versionCode='37'"
+          ! TAKU_GODMODE_VERSION_CODE=0 bash system/plugins/build-android.sh
   local-sockets:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

@@ -83,6 +83,41 @@ class BuilderIsolation(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     config.validate_go_runtime({**config.CONFIG, key: value})
 
+    def test_container_limits_and_recorded_settings_cannot_disagree(self):
+        cloud = json.loads((ROOT / 'tooling/build-machines/cloud-c3d-standard-60.json').read_text())
+        cloud_config = {**config.CONFIG, **{k: cloud[k] for k in config.MACHINE_KEYS},
+                        'machineProfile': 'cloud-c3d-standard-60'}
+        old_container = {'NanoCpus': 8_000_000_000, 'Memory': 36 * 1024**3, 'MemorySwap': 40 * 1024**3}
+        env = {k: v for k, v in os.environ.items() if k != 'TAKU_BUILD_MACHINE'}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(builder, 'CONFIG', cloud_config):
+            with self.assertRaisesRegex(SystemExit, 'does not fit the inherited container limits'):
+                builder.container_resources(old_container)
+        with mock.patch.dict(os.environ, {**env, 'TAKU_BUILD_MACHINE': 'cloud-c3d-standard-60'}, clear=True), \
+                mock.patch.object(builder, 'CONFIG', cloud_config):
+            cpus, memory, swap, settings = builder.container_resources(old_container)
+        self.assertEqual((cpus, memory), (56, 200 * 1024**3))
+        self.assertEqual(settings['ninjaJobs'], 56)
+        with mock.patch.dict(os.environ, env, clear=True):
+            cpus, memory, swap, settings = builder.container_resources(
+                {'NanoCpus': 10_000_000_000, 'Memory': 36 * 1024**3, 'MemorySwap': 40 * 1024**3})
+        self.assertEqual(cpus, 10)
+        self.assertEqual(set(settings), {'machineProfile', 'ninjaJobs', 'r8SerialGc',
+                                         'soongGoMemoryLimitGiB', 'soongGoMaxProcs'})
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(SystemExit, 'soongGoMemoryLimitGiB 24 >= 20 GiB'):
+                builder.container_resources({'NanoCpus': 8_000_000_000, 'Memory': 20 * 1024**3,
+                                             'MemorySwap': 20 * 1024**3})
+
+    def test_previews_record_complete_machine_settings(self):
+        source = (ROOT / 'scripts/pixel9-image.py').read_text()
+        for function in ('def updater_preview', 'def google_apps_preview'):
+            body = source[source.index(function):]
+            body = body[:body.index('\ndef ', 1)]
+            with self.subTest(function=function):
+                self.assertIn("container_resources(info['HostConfig'])", body)
+                self.assertLess(body.index('inputs.update(machine'), body.index("(results/'run-input.json').write_text"))
+                self.assertNotIn("CONFIG['cpuQuota']", body)
+
     def test_start_mounts_opt_in_cache_with_inspected_toolchain_identity(self):
         snapshot = self.out / 'snapshot'
         (snapshot / 'image').mkdir(parents=True)
@@ -126,7 +161,10 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn(f'type=bind,source={snapshot},target=/taku,readonly', mounts)
         self.assertIn(f'type=bind,source={self.out},target=/results', mounts)
         self.assertEqual(self.old_status.read_text(), 'preserved Android 16 evidence')
-        self.assertTrue((self.out / 'run-input.json').is_file())
+        inputs = json.loads((self.out / 'run-input.json').read_text())
+        for key in ('ninjaJobs', 'r8SerialGc', 'soongGoMemoryLimitGiB', 'soongGoMaxProcs'):
+            self.assertEqual(inputs[key], config.CONFIG[key])
+        self.assertEqual(inputs['machineProfile'], config.MACHINE)
 
     def test_google_mount_is_frozen_read_only_and_has_no_host_path_in_receipt(self):
         self.out.mkdir(parents=True)
@@ -165,6 +203,7 @@ class BuilderIsolation(unittest.TestCase):
             'tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java': 'package org.agentos.runtime;',
             'scripts/audio-build-fixture.sh': 'audio compiler input',
             'scripts/image_build_config.py': 'host only',
+            'tooling/build-machines/fixture-host.json': 'host resources only',
             'docs/user-notes.md': 'unrelated work',
             'system/agent-app/scripts/export-reply-contract.ts': (
                 'const fs=require("node:fs"),p=require("node:path");'
@@ -195,6 +234,7 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn('system/audio-engine/prebuilt/models/fixture.onnx', paths)
         self.assertIn('tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java', paths)
         self.assertNotIn('scripts/image_build_config.py', paths)
+        self.assertNotIn('tooling/build-machines/fixture-host.json', paths)
         self.assertNotIn('docs/user-notes.md', paths)
         for record in records:
             self.assertEqual(builder.digest(snapshot / record['path']), record['sha256'])
@@ -659,13 +699,74 @@ class ConfigFailureGates(unittest.TestCase):
         self.script = self.root / 'scripts/image_build_config.py'
         shutil.copy2(ROOT / 'scripts/image_build_config.py', self.script)
         shutil.copy2(ROOT / 'image/source-lock.json', self.root / 'image/source-lock.json')
+        shutil.copytree(ROOT / 'tooling/build-machines', self.root / 'tooling/build-machines')
 
-    def reject(self, changes, message):
-        data = dict(config.CONFIG)
+    def write_product(self, changes):
+        data = dict(config.PRODUCT_CONFIG)
         data.update(changes)
         (self.root / 'image/build-config.json').write_text(json.dumps(data))
+
+    def write_machine(self, name, changes):
+        data = dict(config.MACHINE_CONFIG)
+        data.update(changes)
+        (self.root / 'tooling/build-machines' / (name + '.json')).write_text(json.dumps(data))
+
+    def load(self, machine=None):
+        env = {k: v for k, v in os.environ.items() if k != 'TAKU_BUILD_MACHINE'}
+        if machine is not None:
+            env['TAKU_BUILD_MACHINE'] = machine
+        with mock.patch.dict(os.environ, env, clear=True):
+            return runpy.run_path(str(self.script))
+
+    def reject(self, changes, message, machine=None):
+        self.write_product(changes)
         with self.assertRaisesRegex(ValueError, message):
-            runpy.run_path(str(self.script))
+            self.load(machine)
+
+    def test_machine_resources_are_rejected_in_product_config(self):
+        for key in ('cpuQuota', 'ninjaJobs', 'r8SerialGc', 'memoryGiB'):
+            with self.subTest(key=key):
+                self.reject({key: config.CONFIG[key]}, 'belong in tooling/build-machines')
+
+    def test_machine_profile_selects_resources_without_changing_product_identity(self):
+        self.write_product({})
+        default = self.load()
+        cloud = self.load('cloud-c3d-standard-60')
+        self.assertEqual(default['MACHINE'], 'macmini-m4-pro-64g')
+        self.assertEqual(default['CONFIG']['ninjaJobs'], 8)
+        self.assertIs(default['CONFIG']['r8SerialGc'], True)
+        self.assertEqual(cloud['MACHINE'], 'cloud-c3d-standard-60')
+        self.assertGreater(cloud['CONFIG']['ninjaJobs'], default['CONFIG']['ninjaJobs'])
+        self.assertIs(cloud['CONFIG']['r8SerialGc'], False)
+        self.assertEqual(cloud['CONFIG']['schema'], 'taku.image-builder/2')
+        for key in ('container', 'sourceVolume', 'builderImage', 'outputDirectory'):
+            self.assertEqual(default['CONFIG'][key], cloud['CONFIG'][key])
+
+    def test_missing_or_non_string_default_profile_is_a_value_error(self):
+        for value in (None, 7):
+            with self.subTest(value=value):
+                data = dict(config.PRODUCT_CONFIG)
+                if value is None:
+                    del data['defaultMachineProfile']
+                else:
+                    data['defaultMachineProfile'] = value
+                (self.root / 'image/build-config.json').write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, 'Invalid build machine profile name'):
+                    self.load()
+
+    def test_unknown_or_unsafe_machine_profile_is_rejected(self):
+        self.reject({}, 'Unknown build machine profile', machine='does-not-exist')
+        self.reject({}, 'Invalid build machine profile name', machine='../image/build-config')
+        for changes, message in [
+                ({'ninjaJobs': config.CONFIG['cpuQuota'] + 1}, 'Ninja jobs'),
+                ({'memoryAndSwapGiB': config.CONFIG['memoryGiB'] - 1}, 'Memory plus swap'),
+                ({'r8SerialGc': 1}, 'boolean for r8SerialGc'),
+                ({'cpuQuota': 0}, 'positive integer for cpuQuota'),
+                ({'extraKnob': 1}, 'Unknown build machine keys'),
+                ({'soongGoMemoryLimitGiB': config.CONFIG['memoryGiB']}, 'Soong Go memory')]:
+            with self.subTest(changes=changes):
+                self.write_machine('fixture-machine', changes)
+                self.reject({}, message, machine='fixture-machine')
 
     def test_source_and_both_cache_volumes_must_be_distinct(self):
         for changes in [{'sourceVolume': config.REFERENCE}, {'sourceVolume': config.PREVIOUS},
