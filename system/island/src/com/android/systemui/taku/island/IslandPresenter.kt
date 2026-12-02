@@ -317,7 +317,9 @@ class IslandPresenter @Inject constructor(
         val cameraRadius = if (kind == IslandCutoutLayout.CENTER_HOLE) camera?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f else 0f
         val cameraY = if (kind == IslandCutoutLayout.CENTER_HOLE) camera?.let { it.centerY() - location[1] } ?: (view.height / 2f)
             else view.height / 2f
-        pill.configure(view.height.coerceAtLeast(dp(16)), cameraRadius)
+        // A notch is the camera: drawing a second, design camera beside it would only cost width
+        // the slot right of a wide notch does not have, so that capsule is cameraless.
+        pill.configure(view.height.coerceAtLeast(dp(16)), cameraRadius, kind == IslandCutoutLayout.NOTCH)
         val cameraLeft = pill.cameraOffset()
         val cameraX = IslandCutoutLayout.cameraX(kind, view.width, cutout.left - location[0], cutout.right - location[0],
             camera?.let { it.centerX() - location[0] } ?: Float.NaN, cameraLeft, dp(8))

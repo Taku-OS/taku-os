@@ -79,13 +79,15 @@ case "${1:-}" in
    *'"aecAvailable":false'*) cap liveTalk degraded AEC_UNAVAILABLE audio-engine 'turn-taking: the microphone listens only between replies';;
    *) cap liveTalk unavailable AUDIO_ENGINE_UNAVAILABLE audio-engine 'Taku Audio did not answer';;
   esac
-  # Cameras: the camera service's own count; a logical multi-camera means lens switching works.
+  # Cameras: the camera service's own count. Lens switching needs a logical multi-camera; two
+  # separate devices (typically one rear, one front) only allow switching between faces.
   cameras=$(dumpsys media.camera 2>/dev/null || true)
   count=$(printf '%s\n' "$cameras" | sed -n 's/^ *Number of normal camera devices: *\([0-9][0-9]*\).*/\1/p' | head -n 1)
   [ -n "$count" ] || count=$(printf '%s\n' "$cameras" | sed -n 's/^ *Number of camera devices: *\([0-9][0-9]*\).*/\1/p' | head -n 1)
   logical=$(printf '%s\n' "$cameras" | grep -c 'LOGICAL_MULTI_CAMERA' || true)
   if [ -z "$count" ]; then cap camera.multi unavailable CAMERA_SERVICE_UNREADABLE media.camera 'dumpsys media.camera returned no device count'
-  elif [ "$count" -ge 2 ]; then cap camera.multi available '' media.camera "cameras=$count logicalMultiCameraEntries=$logical"
+  elif [ "$count" -ge 2 ] && [ "$logical" -gt 0 ]; then cap camera.multi available '' media.camera "cameras=$count logicalMultiCameraEntries=$logical"
+  elif [ "$count" -ge 2 ]; then cap camera.multi degraded NO_LOGICAL_MULTI_CAMERA media.camera "cameras=$count logicalMultiCameraEntries=0"
   elif [ "$count" = 1 ]; then cap camera.multi degraded SINGLE_CAMERA media.camera 'cameras=1'
   else cap camera.multi unavailable NO_CAMERA media.camera 'cameras=0'; fi
   # Calls and VoLTE: platform features plus SIM state. IMS registration is not readable from shell.
@@ -127,12 +129,19 @@ case "${1:-}" in
   case "$width" in ''|*[!0-9]*) cap displayCutout degraded DISPLAY_UNREADABLE window-manager 'wm size unreadable';;
    *)
     set -- $top
-    if [ "$rotation" = 90 ] || [ "$rotation" = 270 ]; then kind=landscape
+    # Landscape means wider than tall as currently shown (Configuration.ORIENTATION_LANDSCAPE in
+    # IslandPresenter): wm size is the natural size, so a quarter turn swaps it. This also covers
+    # devices whose natural orientation is landscape.
+    case "$height" in ''|*[!0-9]*) height=$width;; esac
+    case "$rotation" in 90|270) shown=$height; tall=$width;; *) shown=$width; tall=$height;; esac
+    if [ "$shown" -gt "$tall" ]; then kind=landscape
     elif [ $# -lt 4 ] || [ "$3" -le "$1" ] || [ "$4" -le "$2" ]; then kind=none
     else
      mid=$(( ($1 + $3) / 2 )); w=$(( $3 - $1 )); h=$(( $4 - $2 ))
      dens=$(wm density 2>/dev/null | sed -n 's/^Override density: *//p'); [ -n "$dens" ] || dens=$(wm density 2>/dev/null | sed -n 's/^Physical density: *//p')
      hole=$(( 64 * ${dens:-160} / 160 ))
+     # dumpsys display reports the cutout in natural orientation (measured on the API 36
+     # emulator at rotation 90), so it is classified against the natural width.
      if [ "$mid" -lt $(( width / 3 )) ] || [ "$mid" -gt $(( width * 2 / 3 )) ]; then kind=corner-hole
      elif [ "$w" -le "$hole" ] && [ "$w" -le $(( h * 3 / 2 )) ]; then kind=center-hole
      else kind=notch; fi

@@ -196,7 +196,7 @@ internal class LiveAudioIo(
             if(count == 0) return
             capturedFrames += count / 2
             // Turn-taking drains the microphone during replies but never treats them as user speech.
-            if(!duplex.listens(outputs.isNotEmpty() || queuedBytes > 0, now)) return@repeat
+            if(!duplex.listens(outputs.isNotEmpty() || queuedBytes > 0, now) { resetVoice(); if(speaking) setSpeech(false) }) return@repeat
             detectSpeech(captureBuffer, count)
             if(allowed() && listener.upload(captureBuffer, count)) uploadedFrames += count / 2
         }

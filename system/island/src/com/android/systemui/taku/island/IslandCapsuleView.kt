@@ -43,6 +43,9 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
     /** The camera cutout's radius in pixels (12 dp without a physical centre cutout). */
     var cameraRadius = 12 * density
         private set
+    /** Beside a notch: no camera circle is drawn and the disc and pill form one capsule. */
+    var cameraless = false
+        private set
     /** Vertical offset of the camera centre from the view's middle when the bar clamps it. */
     var centerShift = 0f
         set(value) { if (field != value) { field = value; invalidate() } }
@@ -125,19 +128,24 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
 
     /**
      * Fits the capsule to the bar: [barHeight] below 32 dp scales every dimension, and
-     * [cutoutRadius] (pixels, 0 without a centred physical cutout) sizes the camera circle.
+     * [cutoutRadius] (pixels, 0 without a centred physical cutout) sizes the camera circle, and
+     * [withoutCamera] (beside a notch) leaves the camera out entirely.
      */
-    fun configure(barHeight: Int, cutoutRadius: Float) {
+    fun configure(barHeight: Int, cutoutRadius: Float, withoutCamera: Boolean = false) {
         unit = density * minOf(1f, barHeight / (32 * density)).coerceAtLeast(.5f)
         cameraRadius = if (cutoutRadius > 0) cutoutRadius else 12 * unit
+        if (cameraless != withoutCamera) { cameraless = withoutCamera; invalidate() }
         textPaint.textSize = 12f * resources.displayMetrics.scaledDensity * unit / density
     }
 
-    /** Main disc centre, camera centre and pill start, from the view's left edge (pixels). */
+    /**
+     * Main disc centre, anchor (camera centre, or disc centre when [cameraless]) and pill start,
+     * from the view's left edge (pixels). Shared with host tests through [IslandCapsuleGeometry].
+     */
     private fun discX() = lead + 16 * unit
-    fun cameraOffset(): Int = (40 * unit + cameraRadius).toInt()
-    private fun cameraX() = lead + 40 * unit + cameraRadius
-    private fun pillStart() = cameraX() + cameraRadius + 8 * unit
+    fun cameraOffset(): Int = IslandCapsuleGeometry.anchorOffset(unit, cameraRadius, cameraless).toInt()
+    private fun cameraX() = lead + IslandCapsuleGeometry.anchorOffset(unit, cameraRadius, cameraless)
+    private fun pillStart() = lead + IslandCapsuleGeometry.pillStart(unit, cameraRadius, cameraless)
     /** Width the waiting circle and its gap add on the left. */
     fun leadWidth(): Int = (36 * unit).toInt()
 
@@ -250,7 +258,7 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
     fun layoutWidth(activity: IslandActivity, maximum: Int, withSecondary: Boolean): Int {
         secondary = withSecondary
         lead = if (withSecondary) leadWidth().toFloat() else 0f
-        val base = kotlin.math.ceil(cameraX() + cameraRadius).toInt()
+        val base = kotlin.math.ceil(lead + IslandCapsuleGeometry.minimumEnd(unit, cameraRadius, cameraless)).toInt()
         shownText = ""
         pillGlyphShown = false
         if (maximum < base) return 0
@@ -388,10 +396,15 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
         paint.color = Color.BLACK
         paint.style = Paint.Style.FILL
         val r = 16 * unit
-        canvas.drawCircle(disc, cy, r, paint)
-        canvas.drawCircle(camera, cy, cameraRadius, paint)
-        drawNeck(canvas, disc, r, camera, cameraRadius, cy)
-        if (hasPill) {
+        if (cameraless) {
+            // Beside a notch: one rounded capsule from the disc to the pill's end (a circle alone).
+            canvas.drawRoundRect(lead, cy - r, if (hasPill) width.toFloat() else lead + 2 * r, cy + r, r, r, paint)
+        } else {
+            canvas.drawCircle(disc, cy, r, paint)
+            canvas.drawCircle(camera, cy, cameraRadius, paint)
+            drawNeck(canvas, disc, r, camera, cameraRadius, cy)
+        }
+        if (hasPill && !cameraless) {
             canvas.drawRoundRect(pill, cy - r, width.toFloat(), cy + r, r, r, paint)
             // The pill's rounded end is a 16 dp circle centred 16 dp inside its start.
             drawNeck(canvas, pill + r, r, camera, cameraRadius, cy)
@@ -508,7 +521,7 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
         .put("pillGlyph", if (pillGlyphShown) item?.let { pillGlyph(it) }?.let { it.optString("animated").ifEmpty { it.optString("type") } } ?: JSONObject.NULL else JSONObject.NULL)
         .put("animatingIcons", iconLoops.size)
         .put("secondaryPosition", if (secondary) "left" else JSONObject.NULL)
-        .put("cameraRadiusDp", cameraRadius / density).put("scale", unit / density)
+        .put("cameraRadiusDp", if (cameraless) 0f else cameraRadius / density).put("cameraless", cameraless).put("scale", unit / density)
         .put("geometry", geometryState())
         .put("disc", item?.let { discSlot(it)?.let { slot -> slot.optString("animated").ifEmpty { slot.optString("type") } } ?: "dot" } ?: JSONObject.NULL)
 

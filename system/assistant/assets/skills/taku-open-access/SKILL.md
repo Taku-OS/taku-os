@@ -395,6 +395,42 @@ values from older images are preserved because their origin is unknown; inspect 
 an unwanted legacy value explicitly. When setting the same URL manually, remove the marker
 as shown above to release automatic ownership.
 
+## Device capabilities
+
+Read what this phone can do before relying on hardware: Live Talk barge-in, lens switching,
+calls, background screens, root runtime, 16 KB pages or the Island cutout layout.
+
+```sh
+sh /system_ext/bin/taku-device device.capabilities
+taku_call "$V" capabilities
+```
+
+`taku-device device.capabilities` returns `{"ok":true,"result":{"schema":"taku.device-capabilities/1","capabilities":[...]}}`.
+Each entry is `{id,status,reason,source,detail}`. `status` is `available`, `degraded` (works with a
+limitation) or `unavailable`; `reason` is a stable code, null only when available; `detail` is
+human-readable and may change. Ids and reasons:
+
+| id | Reasons |
+|---|---|
+| `aec` | `AEC_UNAVAILABLE`, `AUDIO_ENGINE_UNAVAILABLE` |
+| `liveTalk` | `AEC_UNAVAILABLE` (degraded: turn-taking), `AUDIO_ENGINE_UNAVAILABLE` |
+| `camera.multi` | `NO_LOGICAL_MULTI_CAMERA` (separate front/rear only), `SINGLE_CAMERA`, `NO_CAMERA`, `CAMERA_SERVICE_UNREADABLE` |
+| `telephony` | `NO_TELEPHONY_FEATURE`, `NO_SIM` |
+| `volte` | `NO_TELEPHONY_FEATURE`, `NO_IMS_FEATURE`, `NO_SIM` (IMS registration is not checked) |
+| `virtualDisplay` | `NO_SECONDARY_DISPLAY_FEATURE` |
+| `rootRuntime` | `RUNTIME_NOT_INSTALLED`, `RUNTIME_NOT_RUNNING` |
+| `pageSize16k` | `BOOTED_WITH_4K_PAGES`, `KERNEL_PAGE_SIZE_4K` |
+| `displayCutout` | `DISPLAY_UNREADABLE`; `detail` starts with `kind=none`, `center-hole`, `corner-hole`, `notch` or `landscape` |
+
+The probe is read-only and reads no unique identifiers. Its AEC and Live Talk rows come from
+`$V` method `capabilities` (no argument, no extras), which returns
+`{"ok":true,"result":{"schema":"taku.audio-capabilities/1","aecAvailable":true,"liveTalkDuplex":"full-duplex","liveTalkDegradedReason":null}}`.
+That is the same check Live Talk and the Taku Audio status screen use. It is read-only: no
+settings, keys or session data. Shell, system, root and platform-signed callers read it directly;
+other apps need `taku.control` or get `PERMISSION_DENIED`. A running session's actual mode
+(including `AEC_STOPPED` mid-session) is `result.liveTalk.duplex` and `degradedReason` from
+`assistant/live-get`. The Island's laid-out shape is `cutout` in its state.
+
 ## Taku Audio settings
 
 ```sh

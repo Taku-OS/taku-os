@@ -94,6 +94,10 @@ test('stock or partial devices report precise reasons', () => {
   assert.deepEqual([noSim.telephony.reason, noSim.volte.reason], ['NO_SIM', 'NO_SIM']);
   assert.equal(byId(run({FAKE_BROKER: 'stopped'})).rootRuntime.reason, 'RUNTIME_NOT_RUNNING');
   assert.equal(byId(run({FAKE_PAGE: '16384'})).pageSize16k.status, 'available');
+  // Two separate cameras (one rear, one front) without a logical multi-camera cannot switch lenses.
+  const twoFaces = byId(run({FAKE_CAMERA: 'Number of camera devices: 2\\nNumber of normal camera devices: 2'}))['camera.multi'];
+  assert.deepEqual([twoFaces.status, twoFaces.reason], ['degraded', 'NO_LOGICAL_MULTI_CAMERA']);
+  assert.match(twoFaces.detail, /cameras=2 logicalMultiCameraEntries=0/);
 });
 
 test('cutout kinds match the Island layout classes', () => {
@@ -105,6 +109,10 @@ test('cutout kinds match the Island layout classes', () => {
   assert.equal(kind(rect(40, 0, 150, 120)), 'kind=corner-hole');
   assert.equal(kind(rect(360, 0, 720, 150)), 'kind=notch');
   assert.equal(kind(rect(489, 0, 591, 136), {FAKE_ROTATION: '90'}), 'kind=landscape');
+  assert.equal(kind(rect(489, 0, 591, 136), {FAKE_ROTATION: '270'}), 'kind=landscape');
+  // A tablet whose natural orientation is landscape is landscape at rotation 0 and not at 90.
+  assert.equal(kind(rect(1230, 0, 1330, 120), {FAKE_SIZE: '2560x1600', FAKE_ROTATION: '0'}), 'kind=landscape');
+  assert.notEqual(kind(rect(1230, 0, 1330, 120), {FAKE_SIZE: '2560x1600', FAKE_ROTATION: '90'}), 'kind=landscape');
 });
 
 test('the on-phone CLI wraps the same result', () => {

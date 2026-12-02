@@ -14,7 +14,10 @@ public final class IslandCutoutLayout {
     public static final String CENTER_HOLE = "center-hole";
     /** A hole (or any cutout) outside the middle third: the capsule centers and leaves it alone. */
     public static final String CORNER_HOLE = "corner-hole";
-    /** A wide or edge-connected center cutout: the capsule starts to the right of it. */
+    /**
+     * A wide or edge-connected center cutout: a cameraless capsule (disc and pill, no drawn
+     * camera) starts to the right of it.
+     */
     public static final String NOTCH = "notch";
     /** Landscape: the cutout is on a side edge, cards never open, the capsule centers. */
     public static final String LANDSCAPE = "landscape";
@@ -38,8 +41,9 @@ public final class IslandCutoutLayout {
     }
 
     /**
-     * The x of the capsule's camera circle. For a notch the whole capsule (lead disc, camera
-     * circle and pill) starts {@code gap} to the right of the notch so nothing is drawn under it.
+     * The x of the capsule's anchor ({@code cameraLeftWidth} right of its left edge). For a notch
+     * the whole cameraless capsule starts {@code gap} to the right of the notch so nothing is drawn
+     * under it.
      */
     public static int cameraX(String kind, int barWidth, int left, int right, float cameraCenterX,
             int cameraLeftWidth, int gap) {

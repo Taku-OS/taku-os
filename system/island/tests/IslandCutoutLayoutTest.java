@@ -2,10 +2,48 @@
 import com.android.systemui.taku.island.IslandCapsuleGeometry;
 import com.android.systemui.taku.island.IslandCutoutLayout;
 
-/** Five status-bar shapes: no cutout, center hole, corner hole, wide notch and landscape. */
+/**
+ * Five status-bar shapes (no cutout, center hole, corner hole, notch and landscape) and the
+ * emulator's measured cutouts: each is classified and its capsule laid out visibly and clear.
+ */
 public final class IslandCutoutLayoutTest {
     private static void check(boolean value, String message) {
         if (!value) throw new AssertionError(message);
+    }
+
+    /** 420 dpi on a bar at least 32 dp tall; IslandPresenter's dp(8) notch gap and dp(12) side gap. */
+    private static final float UNIT = 2.625f;
+    private static final int LEFT = 64, CLOCK = 143, END = 92, GAP = 31, NOTCH_GAP = 21;
+
+    /**
+     * Lays the capsule out as IslandPresenter does for {@code kind} and checks that it is visible
+     * (budget at least the smallest drawable capsule), clear of the cutout unless it wraps a center
+     * hole, inside the space left by the clock and the fixed end icons, and that the centered slot
+     * it reserves still leaves both status-bar sides their room.
+     */
+    private static void placed(String name, String kind, int bar, int cutLeft, int cutRight, float cameraCenter) {
+        boolean cameraless = IslandCutoutLayout.NOTCH.equals(kind);
+        float r = IslandCutoutLayout.CENTER_HOLE.equals(kind) ? 26f : 12 * UNIT;
+        int anchor = (int) IslandCapsuleGeometry.anchorOffset(UNIT, r, cameraless);
+        int x = IslandCutoutLayout.cameraX(kind, bar, cutLeft, cutRight, cameraCenter, anchor, NOTCH_GAP);
+        int right = bar - LEFT, side = Math.max(CLOCK, END) + GAP;
+        int budget = IslandCapsuleGeometry.maximumWidth(LEFT, right, x, anchor, CLOCK, END, 0, GAP);
+        int base = (int) Math.ceil(IslandCapsuleGeometry.minimumEnd(UNIT, r, cameraless));
+        check(budget >= base, name + ": capsule must be visible, budget " + budget + " < " + base);
+        int start = x - anchor;
+        for (int width : new int[] {base, budget}) {
+            if (!IslandCutoutLayout.CENTER_HOLE.equals(kind)) {
+                check(!IslandCutoutLayout.overlaps(start, start + width, cutLeft, cutRight),
+                        name + ": " + width + " px capsule at " + start + " covers the cutout");
+            }
+            check(start >= LEFT + side && start + width <= right - side,
+                    name + ": " + width + " px capsule at " + start + " crosses the clock or end icons");
+            int slot = Math.max(IslandCapsuleGeometry.reservationWidth(LEFT, right, x, anchor, width), cutRight - cutLeft);
+            check((right - LEFT - slot) / 2 >= side, name + ": reserved " + slot + " px squeezes the status bar sides");
+        }
+        if (cameraless) {
+            check(IslandCapsuleGeometry.pillStart(UNIT, r, true) == base, name + ": the pill continues the disc");
+        }
     }
 
     public static void main(String[] args) {
@@ -38,9 +76,6 @@ public final class IslandCutoutLayoutTest {
         check(IslandCutoutLayout.NOTCH.equals(notch), "wide center cutout is a notch: " + notch);
         int notchX = IslandCutoutLayout.cameraX(notch, bar, 360, 720, Float.NaN, lead, gap);
         check(notchX - lead >= 720 + gap, "the whole capsule starts right of the notch");
-        int budget = IslandCapsuleGeometry.maximumWidth(64, 1016, notchX, lead, 143, 92, 0, 33);
-        check(budget == 0 || !IslandCutoutLayout.overlaps(notchX - lead, notchX - lead + budget, 360, 720),
-                "the capsule budget beside a notch never reaches under it");
         // A notch-shaped box (too wide for a hole) is never wrapped even if a path intersects it.
         check(IslandCutoutLayout.NOTCH.equals(IslandCutoutLayout.kind(bar, 300, 0, 780, 120, false, maxHole, false)),
                 "boxes wider than a hole are notches");
@@ -69,12 +104,24 @@ public final class IslandCutoutLayoutTest {
             int[] m = measured[i];
             String k = IslandCutoutLayout.kind(bar, m[0], m[1], m[2], m[3], m[4] == 1, maxHole, false);
             check(expected[i].equals(k), "emulator shape " + i + " is " + k);
-            int x = IslandCutoutLayout.cameraX(k, bar, m[0], m[2], m[4] == 1 ? (m[0] + m[2]) / 2f : Float.NaN, lead, gap);
-            if (!IslandCutoutLayout.CENTER_HOLE.equals(k)) {
-                int width = IslandCapsuleGeometry.maximumWidth(64, 1016, x, lead, 143, 92, 0, 33);
-                check(!IslandCutoutLayout.overlaps(x - lead, x - lead + width, m[0], m[2]),
-                        "emulator shape " + i + " capsule stays clear of the cutout");
-            }
+            placed("emulator shape " + i, k, bar, m[0], m[2], m[4] == 1 ? (m[0] + m[2]) / 2f : Float.NaN);
+        }
+
+        // Every shape, laid out the way IslandPresenter does it, is visible and clear.
+        placed("no cutout", none, bar, 0, 0, Float.NaN);
+        placed("center hole", center, bar, 489, 591, 540.5f);
+        placed("top-left hole", corner, bar, 40, 150, 95f);
+        placed("wide notch", notch, bar, 360, 720, Float.NaN);
+        placed("landscape", landscape, 2424, 0, 0, Float.NaN);
+        // The emulator's tall and double notches are too wide for the design camera beside them;
+        // only the cameraless capsule fits, so a notch must never fall back to it.
+        for (int[] n : new int[][] {{414, 666}, {351, 729}, {360, 720}}) {
+            float r = 12 * UNIT;
+            int anchor = (int) IslandCapsuleGeometry.anchorOffset(UNIT, r, false);
+            int x = IslandCutoutLayout.cameraX(IslandCutoutLayout.NOTCH, bar, n[0], n[1], Float.NaN, anchor, NOTCH_GAP);
+            check(IslandCapsuleGeometry.maximumWidth(LEFT, bar - LEFT, x, anchor, CLOCK, END, 0, GAP)
+                    < Math.ceil(IslandCapsuleGeometry.minimumEnd(UNIT, r, false)),
+                    "the design camera does not fit beside notch " + n[0] + "-" + n[1] + "; the test would not cover the fix");
         }
 
         check(IslandCutoutLayout.NONE.equals(IslandCutoutLayout.kind(0, 489, 0, 591, 136, true, maxHole, false)),

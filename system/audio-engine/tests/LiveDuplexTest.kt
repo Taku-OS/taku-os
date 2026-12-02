@@ -16,6 +16,16 @@ fun main() {
     check(!duplex.listens(replyPending = false, now = 2000 + LiveDuplex.TAIL_MS - 1)) { "speaker tail is dropped" }
     check(duplex.listens(replyPending = false, now = 2000 + LiveDuplex.TAIL_MS)) { "listens again after the tail" }
 
+    // Entering a reply clears half-detected speech; listening never does.
+    duplex.begin(aecAvailable = false)
+    var drops = 0
+    check(duplex.listens(replyPending = false, now = 10_000) { drops++ } && drops == 0) { "open capture keeps VAD state" }
+    check(!duplex.listens(replyPending = true, now = 10_020) { drops++ } && drops == 1) { "reply start drops speaking/voiced frames" }
+    check(!duplex.listens(replyPending = false, now = 10_040) { drops++ } && drops == 2) { "tail keeps VAD state cleared" }
+    check(duplex.listens(replyPending = false, now = 10_020 + LiveDuplex.TAIL_MS) { drops++ } && drops == 2) { "first frame after the tail starts clean" }
+    duplex.begin(aecAvailable = true)
+    check(duplex.listens(replyPending = true, now = 11_000) { drops++ } && drops == 2) { "full duplex keeps barge-in VAD" }
+
     // AEC stops mid-session: degrade exactly once and keep the first reason.
     duplex.begin(aecAvailable = true)
     check(duplex.degrade(LiveDuplex.AEC_STOPPED))

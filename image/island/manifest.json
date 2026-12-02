@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "75955191d5843076eac2ea7cf038e3d5e273dd6c7348df777ae287636f20ad90",
+  "patchSha256": "79d840622d04eabf998f7bc8410cd3d4393a77a9185b1d2ceec8c3294cc75f47",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -57,13 +57,13 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandCapsuleGeometry.java",
       "beforeSha256": null,
-      "afterSha256": "4ff6b414eca9cddbb8ab742488328cd614d88b32f1871b69e160328145be28cd",
+      "afterSha256": "629dd6c2d169d482970b94078968ebcf8fe028413eeba3d2812948fb0ec6d03a",
       "source": "system/island/src/com/android/systemui/taku/island/IslandCapsuleGeometry.java"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandCapsuleView.kt",
       "beforeSha256": null,
-      "afterSha256": "3a4bf781dc6abb4ce6b073a118a6e6a89c7fe6c88e1301a8afe75bcbe39fbc7e",
+      "afterSha256": "e90ff8333f9f16e88b27cc5a6de4e2d6d599ce1c14f0d41f67de53b76b7c4a0a",
       "source": "system/island/src/com/android/systemui/taku/island/IslandCapsuleView.kt"
     },
     {
@@ -87,7 +87,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandCutoutLayout.java",
       "beforeSha256": null,
-      "afterSha256": "ac701a292d43eb1301affb8ce89fd5fade8edca3d6597ec813062e6bb1e739b2",
+      "afterSha256": "975f49438edff99db9a3dfabfc909af19240c33b02bde04bddbbb91e876cf37d",
       "source": "system/island/src/com/android/systemui/taku/island/IslandCutoutLayout.java"
     },
     {
@@ -147,7 +147,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandPresenter.kt",
       "beforeSha256": null,
-      "afterSha256": "d7caf5f65936d338e530aab71a9d5421d224bb8fa812d45c7f8534336a3cf89d",
+      "afterSha256": "d6eff6c8643a7417a675a72b960c8959cd443e34370040e4cd0ba73a49415d6a",
       "source": "system/island/src/com/android/systemui/taku/island/IslandPresenter.kt"
     },
     {

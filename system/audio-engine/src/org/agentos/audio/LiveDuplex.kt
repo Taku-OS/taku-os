@@ -28,11 +28,17 @@ internal class LiveDuplex {
         return true
     }
 
-    /** Whether captured audio may be uploaded and checked for speech at [now]. */
-    fun listens(replyPending: Boolean, now: Long): Boolean {
+    /**
+     * Whether captured audio may be uploaded and checked for speech at [now]. While it may not,
+     * [drop] runs so speech detected before the reply neither stays "speaking" through it nor
+     * fires on the first frame after the tail.
+     */
+    fun listens(replyPending: Boolean, now: Long, drop: () -> Unit = {}): Boolean {
         if(mode == FULL) return true
-        if(replyPending) { replyAt = now; return false }
-        return replyAt == Long.MIN_VALUE || now - replyAt >= TAIL_MS
+        if(replyPending) replyAt = now
+        val open = !replyPending && (replyAt == Long.MIN_VALUE || now - replyAt >= TAIL_MS)
+        if(!open) drop()
+        return open
     }
 
     fun event() = LiveAudioEvent.Duplex(mode, reason)

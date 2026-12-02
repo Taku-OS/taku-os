@@ -495,7 +495,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandCapsuleGeometry.java
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,83 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
 +
@@ -515,6 +515,30 @@
 +        int left = cameraX - cameraLeftWidth;
 +        if (radius <= 0 || left < center - radius || cameraX > center + radius) return 0;
 +        return Math.max(0, center + radius - left);
++    }
++
++    /*
++     * Horizontal layout of the capsule from its main disc's left edge, in pixels. With the design
++     * camera the 32 dp disc, a camera circle of radius r centred 40 dp + r in, and the pill 8 dp
++     * after the camera. Beside a notch there is no camera to wrap (the notch is the camera), so the
++     * capsule is "cameraless": the disc and pill form one rounded capsule and the anchor is the
++     * disc centre. That keeps the minimum footprint at the 32 dp disc, which still fits in the
++     * slot between a wide notch and the status icons.
++     */
++
++    /** Anchor (camera centre, or disc centre when cameraless) from the disc's left edge. */
++    public static float anchorOffset(float unit, float cameraRadius, boolean cameraless) {
++        return cameraless ? 16 * unit : 40 * unit + cameraRadius;
++    }
++
++    /** Smallest drawn width: the disc and camera, or only the disc when cameraless. */
++    public static float minimumEnd(float unit, float cameraRadius, boolean cameraless) {
++        return cameraless ? 32 * unit : 40 * unit + 2 * cameraRadius;
++    }
++
++    /** Where the pill starts; its text begins 8 dp later. */
++    public static float pillStart(float unit, float cameraRadius, boolean cameraless) {
++        return cameraless ? 32 * unit : 40 * unit + 2 * cameraRadius + 8 * unit;
 +    }
 +
 +    /** Handle length of the authored MetaballShape1 curves as a fraction of the circle radius. */
@@ -557,7 +581,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandCapsuleView.kt
-@@ -0,0 +1,538 @@
+@@ -0,0 +1,551 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -602,6 +626,9 @@
 +        private set
 +    /** The camera cutout's radius in pixels (12 dp without a physical centre cutout). */
 +    var cameraRadius = 12 * density
++        private set
++    /** Beside a notch: no camera circle is drawn and the disc and pill form one capsule. */
++    var cameraless = false
 +        private set
 +    /** Vertical offset of the camera centre from the view's middle when the bar clamps it. */
 +    var centerShift = 0f
@@ -685,19 +712,24 @@
 +
 +    /**
 +     * Fits the capsule to the bar: [barHeight] below 32 dp scales every dimension, and
-+     * [cutoutRadius] (pixels, 0 without a centred physical cutout) sizes the camera circle.
++     * [cutoutRadius] (pixels, 0 without a centred physical cutout) sizes the camera circle, and
++     * [withoutCamera] (beside a notch) leaves the camera out entirely.
 +     */
-+    fun configure(barHeight: Int, cutoutRadius: Float) {
++    fun configure(barHeight: Int, cutoutRadius: Float, withoutCamera: Boolean = false) {
 +        unit = density * minOf(1f, barHeight / (32 * density)).coerceAtLeast(.5f)
 +        cameraRadius = if (cutoutRadius > 0) cutoutRadius else 12 * unit
++        if (cameraless != withoutCamera) { cameraless = withoutCamera; invalidate() }
 +        textPaint.textSize = 12f * resources.displayMetrics.scaledDensity * unit / density
 +    }
 +
-+    /** Main disc centre, camera centre and pill start, from the view's left edge (pixels). */
++    /**
++     * Main disc centre, anchor (camera centre, or disc centre when [cameraless]) and pill start,
++     * from the view's left edge (pixels). Shared with host tests through [IslandCapsuleGeometry].
++     */
 +    private fun discX() = lead + 16 * unit
-+    fun cameraOffset(): Int = (40 * unit + cameraRadius).toInt()
-+    private fun cameraX() = lead + 40 * unit + cameraRadius
-+    private fun pillStart() = cameraX() + cameraRadius + 8 * unit
++    fun cameraOffset(): Int = IslandCapsuleGeometry.anchorOffset(unit, cameraRadius, cameraless).toInt()
++    private fun cameraX() = lead + IslandCapsuleGeometry.anchorOffset(unit, cameraRadius, cameraless)
++    private fun pillStart() = lead + IslandCapsuleGeometry.pillStart(unit, cameraRadius, cameraless)
 +    /** Width the waiting circle and its gap add on the left. */
 +    fun leadWidth(): Int = (36 * unit).toInt()
 +
@@ -810,7 +842,7 @@
 +    fun layoutWidth(activity: IslandActivity, maximum: Int, withSecondary: Boolean): Int {
 +        secondary = withSecondary
 +        lead = if (withSecondary) leadWidth().toFloat() else 0f
-+        val base = kotlin.math.ceil(cameraX() + cameraRadius).toInt()
++        val base = kotlin.math.ceil(lead + IslandCapsuleGeometry.minimumEnd(unit, cameraRadius, cameraless)).toInt()
 +        shownText = ""
 +        pillGlyphShown = false
 +        if (maximum < base) return 0
@@ -948,10 +980,15 @@
 +        paint.color = Color.BLACK
 +        paint.style = Paint.Style.FILL
 +        val r = 16 * unit
-+        canvas.drawCircle(disc, cy, r, paint)
-+        canvas.drawCircle(camera, cy, cameraRadius, paint)
-+        drawNeck(canvas, disc, r, camera, cameraRadius, cy)
-+        if (hasPill) {
++        if (cameraless) {
++            // Beside a notch: one rounded capsule from the disc to the pill's end (a circle alone).
++            canvas.drawRoundRect(lead, cy - r, if (hasPill) width.toFloat() else lead + 2 * r, cy + r, r, r, paint)
++        } else {
++            canvas.drawCircle(disc, cy, r, paint)
++            canvas.drawCircle(camera, cy, cameraRadius, paint)
++            drawNeck(canvas, disc, r, camera, cameraRadius, cy)
++        }
++        if (hasPill && !cameraless) {
 +            canvas.drawRoundRect(pill, cy - r, width.toFloat(), cy + r, r, r, paint)
 +            // The pill's rounded end is a 16 dp circle centred 16 dp inside its start.
 +            drawNeck(canvas, pill + r, r, camera, cameraRadius, cy)
@@ -1068,7 +1105,7 @@
 +        .put("pillGlyph", if (pillGlyphShown) item?.let { pillGlyph(it) }?.let { it.optString("animated").ifEmpty { it.optString("type") } } ?: JSONObject.NULL else JSONObject.NULL)
 +        .put("animatingIcons", iconLoops.size)
 +        .put("secondaryPosition", if (secondary) "left" else JSONObject.NULL)
-+        .put("cameraRadiusDp", cameraRadius / density).put("scale", unit / density)
++        .put("cameraRadiusDp", if (cameraless) 0f else cameraRadius / density).put("cameraless", cameraless).put("scale", unit / density)
 +        .put("geometry", geometryState())
 +        .put("disc", item?.let { discSlot(it)?.let { slot -> slot.optString("animated").ifEmpty { slot.optString("type") } } ?: "dot" } ?: JSONObject.NULL)
 +
@@ -1578,7 +1615,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandCutoutLayout.java
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,64 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
 +
@@ -1595,7 +1632,10 @@
 +    public static final String CENTER_HOLE = "center-hole";
 +    /** A hole (or any cutout) outside the middle third: the capsule centers and leaves it alone. */
 +    public static final String CORNER_HOLE = "corner-hole";
-+    /** A wide or edge-connected center cutout: the capsule starts to the right of it. */
++    /**
++     * A wide or edge-connected center cutout: a cameraless capsule (disc and pill, no drawn
++     * camera) starts to the right of it.
++     */
 +    public static final String NOTCH = "notch";
 +    /** Landscape: the cutout is on a side edge, cards never open, the capsule centers. */
 +    public static final String LANDSCAPE = "landscape";
@@ -1619,8 +1659,9 @@
 +    }
 +
 +    /**
-+     * The x of the capsule's camera circle. For a notch the whole capsule (lead disc, camera
-+     * circle and pill) starts {@code gap} to the right of the notch so nothing is drawn under it.
++     * The x of the capsule's anchor ({@code cameraLeftWidth} right of its left edge). For a notch
++     * the whole cameraless capsule starts {@code gap} to the right of the notch so nothing is drawn
++     * under it.
 +     */
 +    public static int cameraX(String kind, int barWidth, int left, int right, float cameraCenterX,
 +            int cameraLeftWidth, int gap) {
@@ -3036,7 +3077,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandPresenter.kt
-@@ -0,0 +1,410 @@
+@@ -0,0 +1,412 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -3356,7 +3397,9 @@
 +        val cameraRadius = if (kind == IslandCutoutLayout.CENTER_HOLE) camera?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f else 0f
 +        val cameraY = if (kind == IslandCutoutLayout.CENTER_HOLE) camera?.let { it.centerY() - location[1] } ?: (view.height / 2f)
 +            else view.height / 2f
-+        pill.configure(view.height.coerceAtLeast(dp(16)), cameraRadius)
++        // A notch is the camera: drawing a second, design camera beside it would only cost width
++        // the slot right of a wide notch does not have, so that capsule is cameraless.
++        pill.configure(view.height.coerceAtLeast(dp(16)), cameraRadius, kind == IslandCutoutLayout.NOTCH)
 +        val cameraLeft = pill.cameraOffset()
 +        val cameraX = IslandCutoutLayout.cameraX(kind, view.width, cutout.left - location[0], cutout.right - location[0],
 +            camera?.let { it.centerX() - location[0] } ?: Float.NaN, cameraLeft, dp(8))
