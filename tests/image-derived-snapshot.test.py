@@ -31,7 +31,10 @@ class Derived(unittest.TestCase):
             path = self.work / name
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, path)
-        shutil.copy2(ROOT / 'image/taku-core.mk', self.work / 'image/taku-core.mk')
+        for name in ('image/core/taku-core.mk', 'image/devices/tokay/product.mk'):
+            target = self.work / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target)
         # A frozen E-style build has no newer IME/AI release inputs. Later WIP
         # in the developer's entrypoint must never replace this runtime.
         (self.work/'image/build.sh').write_text(
@@ -112,6 +115,13 @@ class Derived(unittest.TestCase):
             IMAGE.integration_snapshot(self.base, "all-wip")
         with self.assertRaisesRegex(SystemExit, "Invalid repair overlay"):
             IMAGE.repair_snapshot(self.base, ["image/check-incremental.py"])
+
+    def test_dispatcher_cannot_replace_a_frozen_controller_without_its_pack(self):
+        shutil.copy2(ROOT/'image/build.sh', self.work/'image/build.sh')
+        before = set((self.out/'snapshots').iterdir())
+        with self.assertRaisesRegex(SystemExit, 'complete new snapshot'):
+            IMAGE.repair_snapshot(self.base, ['image/build.sh'])
+        self.assertEqual(before, set((self.out/'snapshots').iterdir()))
 
     def test_memory_privapp_repair_is_exact_and_excludes_other_runtime_work(self):
         files = {**self.files, 'system/memory/Android.bp':
