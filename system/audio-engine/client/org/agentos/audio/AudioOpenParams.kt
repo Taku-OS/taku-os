@@ -9,7 +9,7 @@ fun audioOpenParams(request: AudioRequest): JSONObject = JSONObject().put("purpo
     if(request.interruptible)put("interruptible",true)
     if(request.purpose=="LIVE_TALK") {
         put("muted",request.muted)
-        if(request.history.isNotEmpty())put("history",JSONArray().apply{request.history.forEach{put(JSONObject().put("role",it.role).put("text",it.text))}})
+        if(request.history.isNotEmpty())put("history",JSONArray().apply{request.history.forEach{put(JSONObject().put("role",it.role).put("text",it.text).put("privateData",it.privateData))}})
         // The video source chosen earlier in the conversation; absent applies the engine default.
         request.video?.let{put("video",it)}
     }

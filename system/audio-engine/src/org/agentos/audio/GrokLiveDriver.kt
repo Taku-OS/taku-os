@@ -472,6 +472,11 @@ internal class GrokLiveDriver(private val context: Context, request: AudioReques
                 if(sendText(command.text, id = turn.id)) requestResponse(turn.id)
             }
             is LiveAudioCommand.Result -> {
+                if(command.privateData && (context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ||
+                    !context.getSystemService(android.os.PowerManager::class.java).isInteractive)) {
+                    emit(LiveAudioEvent.TaskResult(command.offerId, false))
+                    return
+                }
                 val sent = idle() && command.afterInput == lastConfirmedInput &&
                     sendText("Trusted Taku Agent result. Summarize briefly without starting another task:\n${command.text}") &&
                     requestResponse(null)

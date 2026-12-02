@@ -2,6 +2,7 @@
 package org.agentos.audio
 
 import org.json.JSONObject
+import org.json.JSONArray
 
 private fun accepts(method: String, params: JSONObject) = AudioParameters.validate(method, params)
 private fun rejects(label: String, method: String, params: JSONObject) {
@@ -26,6 +27,13 @@ fun main() {
     for(mode in listOf("hot", "cold", "wake")) accepts("audio.live.standby", JSONObject().put("sessionId", id).put("mode", mode))
     rejects("unknown standby mode", "audio.live.standby", JSONObject().put("sessionId", id).put("mode", "sleep"))
     accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("profileId", "moss-live"))
+    val publicTurn = JSONObject().put("role", "user").put("text", "hello").put("privateData", false)
+    val historyParams = JSONObject().put("purpose", "LIVE_TALK").put("history", JSONArray().put(publicTurn))
+    accepts("audio.session.open", historyParams)
+    rejects("nonboolean history privacy", "audio.session.open", historyParams.put("history", JSONArray().put(publicTurn.put("privateData", "false"))))
+    val resultParams = JSONObject().put("sessionId", id).put("offerId", "offer").put("afterInput", "").put("text", "result").put("privateData", false)
+    accepts("audio.live.result", resultParams)
+    rejects("nonboolean result privacy", "audio.live.result", resultParams.put("privateData", "false"))
     // CON373-R1-M1: a model-requested standby carries the tool call it answers.
     accepts("audio.live.standby", JSONObject().put("sessionId", id).put("mode", "hot").put("callId", "call-1"))
     rejects("blank standby callId", "audio.live.standby", JSONObject().put("sessionId", id).put("mode", "cold").put("callId", ""))

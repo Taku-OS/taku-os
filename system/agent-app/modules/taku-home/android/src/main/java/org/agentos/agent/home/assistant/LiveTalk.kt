@@ -203,12 +203,15 @@ internal class LiveTalk(
     var historySent = false
     var lockedHistoryOmitted = false
     var initialHistoryInOpen = false
+    // Any later turn can draw on already injected private context until the engine starts clean.
+    var privateContext = false
     var queryPermit = Permit()
     val seenInputs = HashSet<String>()
     /** (input, action, task, option) already handled; a provider repeating a call for the same input is refused. */
     val inputActions = HashSet<String>()
     val calls = HashSet<String>()
-    val history = ArrayDeque<Pair<String, String>>()
+    // role, confirmed text, privateData
+    val history = ArrayDeque<Triple<String, String, Boolean>>()
   }
 
   private var session: Session? = null
@@ -268,8 +271,12 @@ internal class LiveTalk(
         if (s.client !== client) return
         s.lockedHistoryOmitted = locked()
         s.initialHistoryInOpen = !s.lockedHistoryOmitted && s.historyLoaded
-        val restored = if (s.lockedHistoryOmitted) emptyList() else LiveHistoryContext.bounded(s.initialHistory + s.history)
-        val history = JSONArray(restored.map { (role, text) -> JSONObject().put("role", role).put("text", text) })
+        val candidates = (if (s.lockedHistoryOmitted) emptyList() else s.initialHistory.map { (role, text) -> Triple(role, text, true) }) +
+          s.history.filter { !s.lockedHistoryOmitted || !it.third }
+        var remaining = 12_000
+        val restored = candidates.takeLast(24).asReversed().takeWhile { remaining -= it.second.length; remaining >= 0 }.asReversed()
+        s.privateContext = restored.any { it.third }
+        val history = JSONArray(restored.map { (role, text, privateData) -> JSONObject().put("role", role).put("text", text).put("privateData", privateData) })
         s.openMuted = s.view.muted
         // A replacement connection restores the conversation's video choice before any capture starts.
         s.openId = send(s, "audio.session.open", JSONObject().put("purpose", "LIVE_TALK")
@@ -451,6 +458,16 @@ internal class LiveTalk(
   }
 
   private fun send(s: Session, method: String, args: JSONObject): String? = try {
+    if ((method == "audio.live.context" || method == "audio.live.result") && args.optBoolean("privateData") ||
+      method == "audio.live.tool" && JSONObject(args.getString("result")).optBoolean("privateData")) {
+      s.privateContext = true
+      // The current request may itself reference the private data that the tool is about to return.
+      val last = s.history.lastOrNull()
+      if (method == "audio.live.tool" && last?.first == "user" && !last.third) {
+        s.history.removeLast()
+        s.history.addLast(Triple(last.first, last.second, true))
+      }
+    }
     s.client?.call(method, args)
   } catch (_: Exception) {
     disconnect(s, "ENGINE_UNAVAILABLE")
@@ -549,8 +566,6 @@ internal class LiveTalk(
     if (kind == "Standby") {
       val standby = value.getString("state")
       if (standby == "cold_standby") {
-        s.lockedHistoryOmitted = true
-        s.initialHistoryInOpen = false
         s.historySent = false
         s.historical.clear()
         s.queryPermit.valid = false
@@ -562,6 +577,7 @@ internal class LiveTalk(
     }
     if (kind == "Connection") {
       val phase = value.optString("phase").ifBlank { "connecting" }
+      if (phase == "connecting" && s.everConnected) s.historySent = false
       val rtt = value.opt("rttMs").let { if (it is Number) it.toInt() else null }
       val quality = value.optString("quality").ifBlank { "unknown" }
       val queued = value.optLong("uploadQueueBytes", 0L)
@@ -602,6 +618,13 @@ internal class LiveTalk(
       if (muted == s.view.muted) {
         s.connected = !muted
         if (!muted) {
+          if (value.has("privateContext")) {
+            s.privateContext = value.getBoolean("privateContext")
+            if (value.optBoolean("privateHistoryOmitted")) {
+              s.lockedHistoryOmitted = true
+              s.historySent = false
+            }
+          }
           s.everConnected = true
           s.reconnecting = false
           s.connectedAt = android.os.SystemClock.elapsedRealtime()
@@ -699,7 +722,7 @@ internal class LiveTalk(
 
   private fun remember(s: Session, role: String, text: String) {
     if (text.isBlank() || text.length > 12_000) return
-    s.history.addLast(role to text)
+    s.history.addLast(Triple(role, text, s.privateContext))
     while (s.history.size > 24 || s.history.sumOf { it.second.length } > 12_000) s.history.removeFirst()
   }
 
@@ -1201,8 +1224,6 @@ internal class LiveTalk(
     noteLock(s)
     if (locked) {
       s.historical.clear()
-      s.initialHistoryInOpen = false
-      s.historySent = false
     } else {
       preload(s)
       replayContext(s)
@@ -1248,8 +1269,8 @@ internal class LiveTalk(
     val taskNotes = (s.completed + s.background + listOfNotNull(s.task)).joinToString("\n") {
       "${it.receipt?.taskId ?: "unconfirmed"}: ${it.state}"
     }
-    val earlier = LiveHistoryContext.bounded((if (s.initialHistoryInOpen) emptyList() else s.initialHistory) +
-      (if (s.lockedHistoryOmitted) s.history.toList() else emptyList())).joinToString("\n") { (role, text) -> "$role: $text" }
+    val earlier = LiveHistoryContext.bounded((if (s.initialHistoryInOpen && !s.lockedHistoryOmitted) emptyList() else s.initialHistory) +
+      (if (s.lockedHistoryOmitted) s.history.filter { it.third }.map { it.first to it.second } else emptyList())).joinToString("\n") { (role, text) -> "$role: $text" }
     val notes = mutableListOf<String>()
     // Context commands are limited to 4,000 characters. Recover the bounded transcript in
     // ordered, surrogate-safe chunks rather than silently dropping everything but its tail.
@@ -1263,7 +1284,7 @@ internal class LiveTalk(
     if (taskNotes.isNotBlank()) notes.add("Delegated task references (query history scope=task):\n" + taskNotes.take(1300))
     if (notes.all { !locked() && send(s, "audio.live.context", JSONObject().put("sessionId", engine).put("text", it).put("privateData", true)) != null }) {
       s.historySent = s.historyLoaded
-      if (s.historySent) s.lockedHistoryOmitted = false
+      s.lockedHistoryOmitted = false
     }
   }
 
@@ -1496,7 +1517,7 @@ internal class LiveTalk(
     val result = if (locked) (if (task.state == "needs_user") LOCKED_QUESTION_NOTICE else LOCKED_NOTICE) else task.result ?: return
     val offerId = UUID.randomUUID().toString()
     val ipcId = send(s, "audio.live.result", JSONObject().put("sessionId", engine).put("offerId", offerId)
-      .put("afterInput", s.afterInput).put("text", result)) ?: return
+      .put("afterInput", s.afterInput).put("text", result).put("privateData", !locked)) ?: return
     s.announcement = Announcement(offerId, ipcId, task, task.outcomeKey, private = !locked)
   }
 

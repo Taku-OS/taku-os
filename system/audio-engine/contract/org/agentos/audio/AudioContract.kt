@@ -25,7 +25,7 @@ sealed interface LiveAudioEvent {
     data class ResponseDone(val responseId: String, val itemId: String) : LiveAudioEvent
     /** [args] is the provider's complete argument object as JSON (e.g. `taskId`, `optionIndex`). */
     data class Tool(val callId: String, val itemId: String, val action: String, val text: String, val args: String = "{}") : LiveAudioEvent
-    data class Mic(val muted: Boolean) : LiveAudioEvent
+    data class Mic(val muted: Boolean, val privateContext: Boolean? = null, val privateHistoryOmitted: Boolean = false) : LiveAudioEvent
     data class Speech(val active: Boolean) : LiveAudioEvent
     data class TaskResult(val offerId: String, val sent: Boolean) : LiveAudioEvent
     /** A private tool reply was actually queued to the provider, not merely accepted by IPC. */
@@ -56,7 +56,7 @@ sealed interface LiveAudioCommand {
     data class Mute(val muted: Boolean) : LiveAudioCommand
     data class Text(val text: String) : LiveAudioCommand
     data class ToolResult(val callId: String, val result: String) : LiveAudioCommand
-    data class Result(val offerId: String, val afterInput: String, val text: String) : LiveAudioCommand
+    data class Result(val offerId: String, val afterInput: String, val text: String, val privateData: Boolean = true) : LiveAudioCommand
     /** Share `screen` or `camera` frames with the provider, or `none` to stop. */
     data class SetVideo(val source: String) : LiveAudioCommand
     data class RequestKeyframe(val reason: String) : LiveAudioCommand
@@ -69,7 +69,7 @@ sealed interface LiveAudioCommand {
      */
     data class SetStandby(val mode: String, val callId: String? = null) : LiveAudioCommand
 }
-data class LiveHistoryTurn(val role: String, val text: String)
+data class LiveHistoryTurn(val role: String, val text: String, val privateData: Boolean = true)
 data class DictationBackend(
     val profileId: String,
     val languages: List<String>,

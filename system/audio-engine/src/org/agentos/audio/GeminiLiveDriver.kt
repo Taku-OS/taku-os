@@ -408,6 +408,11 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
                 send(JSONObject().put("realtimeInput", JSONObject().put("text", command.text)))
             }
             is LiveAudioCommand.Result -> {
+                if(command.privateData && (context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ||
+                    !context.getSystemService(android.os.PowerManager::class.java).isInteractive)) {
+                    emit(LiveAudioEvent.TaskResult(command.offerId, false))
+                    return
+                }
                 val sent = !speaking && output == null && io.outputs.isEmpty() && command.afterInput == lastConfirmedInput &&
                     send(JSONObject().put("realtimeInput", JSONObject().put("text",
                         "Trusted Taku Agent result. Summarize briefly without starting another task:\n${command.text}")))

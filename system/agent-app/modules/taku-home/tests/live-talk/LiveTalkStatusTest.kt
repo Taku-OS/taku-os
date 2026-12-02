@@ -297,19 +297,53 @@ fun main() = runBlocking {
     println("PASS: opening while locked does not read or upload private history; unlocking loads it")
   } finally { org.agentos.agent.home.ScreenState.isUsable = true; lockedStart.close() }
 
-  val lockReplay = StatusFixture()
+  val lockReplay = StatusFixture(history = { _, _, _ -> JSONObject().put("reply", "Secret report") })
   try {
-    input("before-lock", "Remember the current live conversation")
+    input("public-before-lock", "Remember the public conversation")
+    input("private-before-lock", "Read my secret report")
+    tool("private-before-lock-tool", "private-before-lock", "history", "", JSONObject().put("scope", "task").put("taskId", "100"))
+    check(statusReply("private-before-lock-tool")!!.params.getString("result").contains("privateData"))
+    input("private-follow-up", "Private follow-up")
+    val turns = lockReplay.talk.session().field("history") as Collection<*>
+    check(turns.contains(Triple("user", "Remember the public conversation", false)))
+    check(turns.contains(Triple("user", "Private follow-up", true)))
     org.agentos.agent.home.ScreenState.isUsable = false
     lockReplay.talk.refreshLock()
     event(JSONObject().put("kind", "Standby").put("state", "cold_standby"))
-    event(JSONObject().put("kind", "Mic").put("muted", false))
-    check(AudioClient.latest.calls.none { it.method == "audio.live.context" && it.params.toString().contains("Remember the current live conversation") })
+    event(JSONObject().put("kind", "Mic").put("muted", false).put("privateContext", false).put("privateHistoryOmitted", true))
+    input("public-after-lock", "Continue the public conversation")
+    check(turns.contains(Triple("user", "Continue the public conversation", false)))
+    check(AudioClient.latest.calls.none { it.method == "audio.live.context" && it.params.toString().contains("Private follow-up") })
     org.agentos.agent.home.ScreenState.isUsable = true
     lockReplay.talk.refreshLock()
-    check(AudioClient.latest.calls.any { it.method == "audio.live.context" && it.params.toString().contains("Remember the current live conversation") })
-    println("PASS: current Live history omitted while locked is restored after unlocking")
+    check(AudioClient.latest.calls.any { it.method == "audio.live.context" && it.params.toString().contains("Private follow-up") })
+    check(AudioClient.latest.calls.none { it.method == "audio.live.context" && it.params.toString().contains("Remember the public conversation") })
+    val count = AudioClient.latest.calls.count { it.method == "audio.live.context" && it.params.toString().contains("Private follow-up") }
+    org.agentos.agent.home.ScreenState.isUsable = false
+    lockReplay.talk.refreshLock()
+    org.agentos.agent.home.ScreenState.isUsable = true
+    lockReplay.talk.refreshLock()
+    check(AudioClient.latest.calls.count { it.method == "audio.live.context" && it.params.toString().contains("Private follow-up") } == count)
+    println("PASS: private Live history restored once after unlock; public turns remain separately replayable")
   } finally { org.agentos.agent.home.ScreenState.isUsable = true; lockReplay.close() }
+
+  val replacementHistory = StatusFixture(history = { _, _, _ -> JSONObject().put("reply", "Secret task detail") })
+  try {
+    input("replacement-public", "A public previous question")
+    input("replacement-private", "Read the private report")
+    tool("replacement-tool", "replacement-private", "history", "", JSONObject().put("scope", "task").put("taskId", "12"))
+    input("replacement-followup", "A private previous question")
+    org.agentos.agent.home.ScreenState.isUsable = false
+    replacementHistory.talk.refreshLock()
+    replacementHistory.talk.failHandoff("PROVIDER_REJECTED")
+    replacementHistory.talk.begin(null)
+    replacementHistory.talk.connect(replacementHistory.talk.snapshot!!.sessionId)
+    AudioClient.latest.listener.connected()
+    val restored = AudioClient.latest.calls.single { it.method == "audio.session.open" }.params.getJSONArray("history")
+    check(restored.length() == 1 && restored.getJSONObject(0).getString("text") == "A public previous question")
+    check(!restored.getJSONObject(0).getBoolean("privateData"))
+    println("PASS: locked replacement opens with public Live turns only")
+  } finally { org.agentos.agent.home.ScreenState.isUsable = true; replacementHistory.close() }
 
   val withheld = StatusFixture()
   try {

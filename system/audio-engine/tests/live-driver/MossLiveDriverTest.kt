@@ -91,12 +91,14 @@ fun main() {
   val secret = "private history text"
   history.live(LiveAudioCommand.ToolResult("history-call", JSONObject().put("state","history").put("privateData",true).put("message",secret).toString()))
   history.live(LiveAudioCommand.ContextNote(secret, true))
+  history.live(LiveAudioCommand.Result("private-offer", "", secret, true))
   android.app.KeyguardManager.locked = true
   try {
     history.drain()
     check(history.sent().none { it.toString().contains(secret) })
     check(history.sent().outputsFor("history-call").single().toString().contains("UNLOCK_REQUIRED"))
     check(historyEvents.filterIsInstance<LiveAudioEvent.PrivateToolResult>().single().sent == false)
+    check(historyEvents.filterIsInstance<LiveAudioEvent.TaskResult>().single { it.offerId == "private-offer" }.sent == false)
   } finally { android.app.KeyguardManager.locked = false }
   println("PASS: history arguments survive routing; lock after IPC acceptance withholds private tool/context and receipts failure")
 
@@ -140,6 +142,34 @@ fun main() {
     check(withdraw.get("standbyState") == "hot_standby") { "old cold receipt overrode newer hot: ${withdraw.get("standbyState")}" }
   }
   println("PASS R2-m1: a newer hot request (GUI or model) withdraws the pending cold; late ACK/deadline stay hot")
+
+  // CON-411: a locked reconnect carries only public turns. A clean provider ID may be reused.
+  val privacy = readyDriver()
+  privacy.invoke("remember", "user", "Public conversation marker")
+  privacy.live(LiveAudioCommand.ContextNote("Private context marker", true)); privacy.drain()
+  privacy.invoke("remember", "model", "Private reply marker")
+  privacy.set("providerSession", "private-provider-id")
+  val handshake = privacy.javaClass.declaredClasses.single { it.simpleName == "Handshake" }.enumConstants
+  val attaching = handshake.single { (it as Enum<*>).name == "Attaching" }
+  val open = privacy.javaClass.declaredClasses.single { it.simpleName == "Work" }.declaredClasses.single { it.simpleName == "Open" }
+  val ctor = open.declaredConstructors.single().apply { isAccessible = true }
+  val currentGeneration = (privacy.get("generation") as java.util.concurrent.atomic.AtomicLong).get()
+  android.app.KeyguardManager.locked = true
+  try {
+    privacy.set("handshake", attaching)
+    privacy.invoke("handle", ctor.newInstance(currentGeneration, WebSocket()))
+    check(privacy.get("attachRequested") == null)
+    privacy.invoke("handleEvent", MossWireProtocol.Event.SessionAttached("clean-provider-id"))
+    privacy.invoke("handleEvent", MossWireProtocol.Event.MediaConfigured(48000, null, null))
+    val update = privacy.sent().single { it.optString("action") == "session.update" }.toString()
+    check(update.contains("Public conversation marker"))
+    check(!update.contains("Private reply marker") && !update.contains("Private context marker"))
+    check(privacy.get("providerPrivate") == false && privacy.get("privateHistoryOmitted") == true)
+    privacy.set("handshake", attaching)
+    privacy.invoke("handle", ctor.newInstance(currentGeneration, WebSocket()))
+    check(privacy.get("attachRequested") == "clean-provider-id")
+  } finally { android.app.KeyguardManager.locked = false }
+  println("PASS CON-411: locked reconnect isolates private history and resumes clean provider session")
 
   // M1 cold without confirmation: the deadline still completes it; user speech meanwhile cancels it.
   val late = readyDriver()

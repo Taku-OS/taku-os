@@ -1050,6 +1050,7 @@ Live Talk automatically preloads a bounded recent history while unlocked and res
 references on reconnect/cold wake. `status` lists active tasks and the latest 20 already reported
 terminal tasks; a taskId selects one. Status and proactive spoken updates are summaries, not full
 history; request details explicitly. While locked, status gives counts only and history is denied.
+Locked MOSS wake/reconnect preserves non-private current Live turns, but never resumes a provider session containing private context. Private chat history and turns influenced by private data are restored only after unlock.
 These history tool actions and late context updates are MOSS-only; Grok/Gemini do not expose them.
 
 `live-set-mic` requires a nonempty `sessionId` and a JSON boolean `muted`. A repeated

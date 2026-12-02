@@ -15,7 +15,7 @@ object AudioParameters {
             "audio.session.finish","audio.session.close","audio.session.status" -> setOf("sessionId")
             "audio.live.mute" -> setOf("sessionId","muted")
             "audio.live.text" -> setOf("sessionId","text")
-            "audio.live.result" -> setOf("sessionId","offerId","afterInput","text")
+            "audio.live.result" -> setOf("sessionId","offerId","afterInput","text","privateData")
             "audio.live.tool" -> setOf("sessionId","callId","result")
             "audio.live.video" -> setOf("sessionId","source")
             "audio.live.keyframe" -> setOf("sessionId","reason")
@@ -43,7 +43,8 @@ object AudioParameters {
                 var length=0
                 for(i in 0 until history.length()) {
                     val turn=history.optJSONObject(i) ?: invalid("History turns must be objects")
-                    if(turn.keys().asSequence().any{it !in setOf("role","text")} || string(turn,"role","") !in listOf("user","model"))invalid("History turns require a user or model role")
+                    if(turn.keys().asSequence().any{it !in setOf("role","text","privateData")} || string(turn,"role","") !in listOf("user","model"))invalid("History turns require a user or model role")
+                    if(turn.has("privateData") && turn.opt("privateData") !is Boolean)invalid("History privacy flag must be boolean")
                     val text=string(turn,"text","")
                     if(text.isBlank())invalid("History text must not be blank")
                     length+=text.length
@@ -123,6 +124,7 @@ object AudioParameters {
                     if(params.has("privateData") && params.opt("privateData") !is Boolean)invalid("Invalid private context flag")
                 }
                 "audio.live.result" -> {
+                    if(params.has("privateData") && params.opt("privateData") !is Boolean)invalid("Result privacy flag must be boolean")
                     val offerId=string(params,"offerId", "")
                     val afterInput=string(params,"afterInput", "")
                     val text=string(params,"text", "")

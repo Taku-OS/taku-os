@@ -77,6 +77,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private var handshake = Handshake.Attaching
     /** Provider session kept across mute, reconnect and network loss so the conversation resumes. */
     private var providerSession: String? = null
+    // Once private data enters a provider session, subsequent turns may reference it.
+    private var providerPrivate = false
+    private var privateHistoryOmitted = false
     private var attachRequested: String? = null
     private var connectionGeneration = 0L
     private var connectDeadline = 0L
@@ -334,7 +337,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         when(item) {
             is Work.Open -> if(item.generation == generation.get()) {
                 socket = item.socket
-                if(deviceLocked()) providerSession = null
+                if(deviceLocked() && providerPrivate) { providerSession = null; providerPrivate = false }
                 attachRequested = providerSession
                 handshakeSentAt = SystemClock.elapsedRealtime()
                 if(!stopped.get()) sink.live(LiveAudioEvent.Connection("handshaking"))
@@ -425,6 +428,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 // A rejected resume yields a fresh session: replay the confirmed conversation as context.
                 val resumed = attachRequested != null && event.sessionId == attachRequested
                 providerSession = event.sessionId
+                if(!resumed) providerPrivate = false
                 handshake = Handshake.Mode
                 send(MossWireProtocol.mediaMode())
                 handshake = Handshake.Configuring
@@ -438,11 +442,27 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 videoCodec = event.videoCodec
                 Log.i("AudioLive", "provider=moss-live mediaConfigured rate=$outputRate codec=${videoCodec ?: "none"} playback=${event.playback.ifBlank { "none" }}")
                 handshake = Handshake.Updating
-                send(MossWireProtocol.sessionUpdate(if(deviceLocked()) emptyList() else history.toList()))
+                // Lock can change during the asynchronous attach handshake.
+                if(deviceLocked() && providerPrivate) {
+                    providerSession = null; attachRequested = null; providerPrivate = false
+                    socket?.cancel(); socket = null
+                    openConnection()
+                    return
+                }
+                privateHistoryOmitted = deviceLocked()
+                val restored = if(privateHistoryOmitted) history.filterNot { it.privateData } else history.toList()
+                if(restored.any { it.privateData }) providerPrivate = true
+                send(MossWireProtocol.sessionUpdate(restored))
             }
             is MossWireProtocol.Event.SessionUpdated -> {
                 if(handshake != Handshake.Updating) return
                 if(event.error != null) throw AudioFailure("PROVIDER_REJECTED", "Live provider rejected the session")
+                if(deviceLocked() && providerPrivate) {
+                    providerSession = null; attachRequested = null; providerPrivate = false
+                    socket?.cancel(); socket = null
+                    openConnection()
+                    return
+                }
                 handshake = Handshake.Ready
                 ready()
             }
@@ -451,7 +471,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                     // The saved provider session cannot be resumed; open a fresh one that replays the
                     // confirmed conversation in its instructions.
                     Log.i("AudioLive", "provider=moss-live resume rejected code=${event.code}")
-                    providerSession = null; attachRequested = null
+                    providerSession = null; attachRequested = null; providerPrivate = false
                     socket?.cancel(); socket = null
                     openConnection()
                     return
@@ -520,7 +540,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         }
         audio.resumeClock()
         if(!announced) { announced = true; sink.ready() }
-        sink.live(LiveAudioEvent.Mic(false))
+        sink.live(LiveAudioEvent.Mic(false, providerPrivate, privateHistoryOmitted))
         emitConnection("connected")
         Log.i("AudioLive", "provider=moss-live ready monotonicMs=${SystemClock.elapsedRealtime()} outputRate=$outputRate")
     }
@@ -731,11 +751,13 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 // Persist the entire bounded task summary via session.thinking.append first for follow-up turns,
                 // then prompt an ultra-short one-sentence spoken announcement that finishes cleanly inside 2.0 s.
                 val audio = io
-                val readyToAnnounce = audio != null && !audio.speaking && output == null && audio.outputs.isEmpty()
+                val readyToAnnounce = audio != null && !audio.speaking && output == null && audio.outputs.isEmpty() &&
+                    (!command.privateData || !deviceLocked())
+                if(readyToAnnounce && command.privateData) providerPrivate = true
                 val sent = readyToAnnounce &&
                     MossWireProtocol.thinkingParts("Trusted Taku Agent task result (authoritative data for follow-up questions):\n${command.text}")
-                        .all { send(it) } &&
-                    send(MossWireProtocol.taskResultCommentary(command.text))
+                        .all { (!command.privateData || !deviceLocked()) && send(it) } &&
+                    (!command.privateData || !deviceLocked()) && send(MossWireProtocol.taskResultCommentary(command.text))
                 if(sent) input = null
                 Log.i("AudioLive", "provider=moss-live taskResult sent=$sent speaking=${audio?.speaking == true} hasOutput=${output != null} outputs=${audio?.outputs?.size ?: -1}")
                 emit(LiveAudioEvent.TaskResult(command.offerId, sent))
@@ -749,6 +771,13 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                     JSONObject().put("state", "blocked").put("code", "UNLOCK_REQUIRED").put("message", "Unlock the phone to read private details.")
                 else result
                 safe.remove("privateData")
+                if(privateData && !withheld) {
+                    providerPrivate = true
+                    history.lastOrNull()?.takeIf { it.role == "user" && !it.privateData }?.let {
+                        history.removeLast()
+                        history.addLast(it.copy(privateData = true))
+                    }
+                }
                 val sent = send(MossWireProtocol.toolOutput(call.id, safe))
                 if(privateData) emit(LiveAudioEvent.PrivateToolResult(call.id, sent && !withheld))
             }
@@ -756,7 +785,13 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             is LiveAudioCommand.RequestKeyframe -> if(videoSending) video.requestKeyframe()
             is LiveAudioCommand.ContextNote -> {
                 Log.i("AudioLive", "provider=moss-live contextNote len=${command.text.length}")
-                MossWireProtocol.thinkingParts(command.text).all { (!command.privateData || !deviceLocked()) && send(it) }
+                MossWireProtocol.thinkingParts(command.text).all {
+                    if(command.privateData && deviceLocked()) false
+                    else {
+                        if(command.privateData) providerPrivate = true
+                        send(it)
+                    }
+                }
             }
             is LiveAudioCommand.SetStandby -> setStandby(command.mode)
             is LiveAudioCommand.Mute -> Unit
@@ -1032,7 +1067,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     }
     private fun remember(role: String, text: String) {
         if(text.isBlank()) return
-        history.addLast(LiveHistoryTurn(role, text)); historyChars += text.length
+        history.addLast(LiveHistoryTurn(role, text, providerPrivate)); historyChars += text.length
         while(history.size > 24 || historyChars > 12000) historyChars -= history.removeFirst().text.length
     }
     private fun finalizeInput() {

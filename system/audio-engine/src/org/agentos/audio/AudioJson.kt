@@ -30,7 +30,7 @@ private fun LiveAudioEvent.json(): JSONObject = JSONObject().apply {
         is LiveAudioEvent.Playback -> put("kind","Playback").put("responseId",event.responseId).put("state",event.state)
         is LiveAudioEvent.ResponseDone -> put("kind","ResponseDone").put("responseId",event.responseId).put("itemId",event.itemId)
         is LiveAudioEvent.Tool -> put("kind","Tool").put("callId",event.callId).put("itemId",event.itemId).put("action",event.action).put("text",event.text).put("args",event.args)
-        is LiveAudioEvent.Mic -> put("kind","Mic").put("muted",event.muted)
+        is LiveAudioEvent.Mic -> put("kind","Mic").put("muted",event.muted).apply { event.privateContext?.let { put("privateContext",it); put("privateHistoryOmitted",event.privateHistoryOmitted) } }
         is LiveAudioEvent.Speech -> put("kind","Speech").put("active",event.active)
         is LiveAudioEvent.PrivateToolResult -> put("kind","PrivateToolResult").put("callId",event.callId).put("sent",event.sent)
         is LiveAudioEvent.TaskResult -> put("kind","TaskResult").put("offerId",event.offerId).put("sent",event.sent)
