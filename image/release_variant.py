@@ -56,6 +56,9 @@ SCANNED_SUFFIXES = {'.mk', '.sh', '.bash', '.py', '.bp', '.json', '.yml', '.yaml
 SCANNED_NAMES = {'Makefile', 'Dockerfile'}
 SKIPPED_TOP_LEVEL = {'.git', 'node_modules', 'docs', 'evidence', 'tests', 'out'}
 SELF = 'image/release_variant.py'
+# Sealed input manifests at the snapshot root list every input path with its digest
+# (including the emulator product). They are not build configuration.
+SEALED_INPUT_MANIFESTS = {'emulator-input.json', 'input-manifest.json'}
 MAX_SCANNED_BYTES = 4 * 1024 * 1024
 
 
@@ -238,7 +241,8 @@ def _candidates(root):
         paths = [p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()]
     for relative in sorted(paths):
         parts = relative.split('/')
-        if parts[0] in SKIPPED_TOP_LEVEL or 'node_modules' in parts or relative == SELF:
+        if (parts[0] in SKIPPED_TOP_LEVEL or 'node_modules' in parts or relative == SELF
+                or relative in SEALED_INPUT_MANIFESTS):
             continue
         name = parts[-1]
         if name not in SCANNED_NAMES and pathlib.PurePosixPath(name).suffix not in SCANNED_SUFFIXES:

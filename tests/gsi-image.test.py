@@ -103,6 +103,18 @@ class BuildScriptTest(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn('WITH_ADB_INSECURE=', self.script)
 
+    def test_scan_accepts_the_sealed_input_manifest(self):
+        # build.sh scans /taku, whose root emulator-input.json lists every sealed path,
+        # including the emulator product; the same text elsewhere is still rejected.
+        listing = json.dumps({'files': [{'path': 'image/emulator/lineage_taku_emu_arm64.mk', 'sha256': '0' * 64}]})
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'emulator-input.json').write_text(listing)
+            self.assertEqual(RELEASE['scan'](root), [])
+            (root / 'image').mkdir()
+            (root / 'image/emulator-input.json').write_text(listing)
+            self.assertTrue(any(v.startswith('image/emulator-input.json') for v in RELEASE['scan'](root)))
+
     def test_device_pack_dispatch(self):
         entry = (ROOT / 'image/devices/gsi_arm64/build.sh').read_text()
         self.assertIn('exec bash /taku/image/gsi/build.sh "$@"', entry)
