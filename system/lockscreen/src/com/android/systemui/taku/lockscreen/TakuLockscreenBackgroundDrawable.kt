@@ -188,7 +188,10 @@ class TakuLockscreenBackgroundDrawable(
             gradientPaint.alpha = opacity
             canvas.drawRect(0f, 0f, bounds.width().toFloat(), bounds.height().toFloat(), gradientPaint)
         } else {
-            if (dirty) rebuild()
+            // HWUI discards external display lists when the window sleeps or trims resources.
+            // Bounds and wallpaper can be unchanged, so dirty alone cannot detect that loss.
+            if (dirty || !page.hasDisplayList() || !bar.hasDisplayList() && style.bar ||
+                !blurred.hasDisplayList()) rebuild()
             val alpha = opacity / 255f
             page.setAlpha(alpha)
             bar.setAlpha(alpha)
@@ -365,7 +368,7 @@ class TakuLockscreenBackgroundDrawable(
             }
             return RenderEffect.createChainEffect(
                 RenderEffect.createRuntimeShaderEffect(refraction, "content"),
-                TakuProgressiveBlur.effect(width, height, blurRadius, top, bandHeight),
+                TakuProgressiveBlur.effect(width, height, blurRadius, top, bandHeight, dense = true),
             )
         }
 

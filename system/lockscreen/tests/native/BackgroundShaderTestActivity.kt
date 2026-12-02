@@ -3,6 +3,7 @@ package org.taku.test.clockmotion
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.RenderNode
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -26,6 +27,15 @@ class BackgroundShaderTestActivity : Activity() {
         val root = FrameLayout(this).apply { background = drawable }
         setContentView(root)
         root.postDelayed({
+            // Hardware resources can be discarded while the screen sleeps without changing bounds.
+            // Keep dirty=false to exercise recovery from an otherwise unchanged drawable.
+            for (name in listOf("bar", "page", "blurred")) {
+                val node = drawable.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(drawable) as RenderNode
+                node.discardDisplayList()
+            }
+            drawable.invalidateSelf()
+        }, 700)
+        root.postDelayed({
             val pixels = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
             PixelCopy.request(window, pixels, { result ->
                 val report = runCatching {
@@ -45,7 +55,7 @@ class BackgroundShaderTestActivity : Activity() {
                     check(abs(Color.red(a)-Color.red(b)) <= 3 && abs(Color.blue(a)-Color.blue(b)) <= 3) {
                         "Hard bottom-band seam: $a / $b"
                     }
-                    "PASS hardware wallpaper overlay at 3 heights and continuous bottom-band boundary"
+                    "PASS hardware wallpaper overlay at 3 heights and continuous bottom-band boundary after hardware cache discard"
                 }.getOrElse { "FAIL ${it.message}" }
                 File(filesDir, "background-result.txt").writeText(report)
             }, Handler(Looper.getMainLooper()))
