@@ -65,6 +65,12 @@ class ProductTest(unittest.TestCase):
         self.assertIn('$(LOCAL_DIR)/lineage_taku_gsi_arm64.mk', products)
         self.assertIn('lineage_taku_gsi_arm64-userdebug', products)
 
+    def test_marks_the_build_as_a_lineage_gsi(self):
+        # gsi_release.mk only matches lineage_gsi_%; our product name does not.
+        code = '\n'.join(l for l in GSI_MK.read_text().splitlines() if not l.lstrip().startswith('#'))
+        self.assertNotRegex('lineage_taku_gsi_arm64', r'^lineage_gsi_')
+        self.assertLess(code.index('lineage_gsi_arm64.mk'), code.index('BUILDING_LINEAGE_GSI := true'))
+
     def test_dev_release_block_applies_after_last_inherit(self):
         updated = RELEASE['apply_product'](GSI_MK.read_text(), False)
         tail = updated[updated.rindex('inherit-product'):]

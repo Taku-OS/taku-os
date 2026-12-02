@@ -14,6 +14,11 @@ $(call inherit-product, vendor/taku/image/core/taku-core.mk)
 # system/system_ext and system/product, which gsi_release.mk allow-lists.
 PRODUCT_ENFORCE_ARTIFACT_PATH_REQUIREMENTS :=
 
+# gsi_release.mk sets this only when TARGET_PRODUCT matches lineage_gsi_%. Without it
+# Soong also enables AOSP's aosp_system_image (build/make/target/product/gsi/Android.bp),
+# whose AOSP apps (Calendar, ...) Lineage does not ship, and analysis fails.
+BUILDING_LINEAGE_GSI := true
+
 PRODUCT_NAME := lineage_taku_gsi_arm64
 # BoardConfig lookup: the GSI must keep the generic ARM64 board.
 PRODUCT_DEVICE := generic_arm64
