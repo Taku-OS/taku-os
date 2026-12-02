@@ -19,7 +19,7 @@ object AudioParameters {
             "audio.live.tool" -> setOf("sessionId","callId","result")
             "audio.live.video" -> setOf("sessionId","source")
             "audio.live.keyframe" -> setOf("sessionId","reason")
-            "audio.live.context" -> setOf("sessionId","text")
+            "audio.live.context" -> setOf("sessionId","text","privateData")
             "audio.live.snapshot" -> setOf("sessionId")
             "audio.live.standby" -> setOf("sessionId","mode","callId")
             else -> throw AudioFailure("METHOD_NOT_FOUND","Audio method is not implemented")
@@ -120,6 +120,7 @@ object AudioParameters {
                 "audio.live.context" -> {
                     val text=string(params,"text","")
                     if(text.isBlank() || text.length>4000)invalid("Live context must contain 1–4000 characters")
+                    if(params.has("privateData") && params.opt("privateData") !is Boolean)invalid("Invalid private context flag")
                 }
                 "audio.live.result" -> {
                     val offerId=string(params,"offerId", "")

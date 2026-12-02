@@ -40,6 +40,23 @@ public final class TaskDetailsTest {
             if (!"Prepare a ride to dinner".equals(TaskDetails.read(root.toFile(), id).getString("prompt")))
                 throw new AssertionError("Managed task detail exposed the internal execution prompt");
 
+            Files.writeString(request, original.put("conversationId", thread).toString());
+            Files.writeString(task.resolve("runtime-info.json"), new JSONObject().put("taskId", id)
+                    .put("threadId", thread).put("turnId", "exact-turn").toString());
+            Files.writeString(state, receipt.put("state", "completed").toString());
+            String full = "Detailed text 😃".repeat(2000) + "END_OF_REPORT";
+            Files.writeString(task.resolve("result.txt"), full);
+            detail = TaskDetails.read(root.toFile(), id);
+            if (!thread.equals(detail.getString("threadId")) || !"exact-turn".equals(detail.getString("turnId"))
+                    || !detail.getBoolean("resultAvailable") || !full.equals(detail.getString("reply")))
+                throw new AssertionError("Exact task history must retain full result and binding");
+            if (TaskDetails.readSummary(root.toFile(), id).length() != 4)
+                throw new AssertionError("Untrusted scoped callers must retain the old summary projection");
+            Files.writeString(task.resolve("runtime-info.json"), new JSONObject().put("taskId", "wrong-task")
+                    .put("threadId", thread).put("turnId", "foreign-turn").toString());
+            if (TaskDetails.read(root.toFile(), id).has("turnId"))
+                throw new AssertionError("A mismatched task must not expose an unrelated turn");
+
             Files.writeString(request, original.put("conversationId", "f891f77d-019c48e1-8935-75ee445126c1-").toString());
             if (TaskDetails.notificationThread(root.toFile(), id) != null)
                 throw new AssertionError("Invalid thread ID was accepted");

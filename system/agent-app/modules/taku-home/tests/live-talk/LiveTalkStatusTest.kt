@@ -5,6 +5,7 @@ import android.content.Context
 import kotlinx.coroutines.*
 import org.agentos.audio.AudioClient
 import org.json.JSONObject
+import org.json.JSONArray
 import kotlin.coroutines.*
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 
@@ -29,17 +30,18 @@ private fun status(id: String, state: String = "running", progress: String = "Se
     .put("terminal", state == "completed").put("needsUser", state == "needs_user").put("progress", progress)
     .put("reply", if (state == "completed") "Found three coffee shops" else "")
 private fun results() = AudioClient.latest.calls.filter { it.method == "audio.live.result" }
-private class StatusFixture(profile: String = "moss-live") {
+private class StatusFixture(profile: String = "moss-live", threadId: String? = null, history: (suspend (String, String?, String?) -> JSONObject)? = null, startLocked: Boolean = false) {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val delivery = LiveTalkDelivery()
   val states = mutableMapOf<String, JSONObject>()
   val talk = LiveTalk(Context(), scope, delivery, {}, {})
   init {
     android.media.AudioManager.currentMode = android.media.AudioManager.RINGER_MODE_VIBRATE
-    org.agentos.agent.home.ScreenState.isUsable = true
+    org.agentos.agent.home.ScreenState.isUsable = !startLocked
+    history?.let { delivery.onHistory = it }
     delivery.onSubmit = { val id = "t-${delivery.submitted.size}"; states[id] = status(id); LiveReceipt("accepted", id) }
     delivery.onTask = { _, _, id -> states.getValue(id) }
-    talk.begin(null); talk.connect(talk.snapshot!!.sessionId)
+    talk.begin(threadId); talk.connect(talk.snapshot!!.sessionId)
     val client = AudioClient.latest
     client.listener.connected()
     val call = client.calls.last { it.method == "audio.session.open" }
@@ -103,6 +105,7 @@ fun main() = runBlocking {
     fresh.talk.step("observe")
     check(results().isEmpty()) { "announced while the status reply was unconfirmed" }
     AudioClient.latest.listener.event(JSONObject().put("type", "response").put("id", freshReply.id).put("ok", true).put("result", JSONObject()).toString())
+    event(JSONObject().put("kind", "PrivateToolResult").put("callId", "fresh-status").put("sent", true))
     fresh.talk.step("observe")
     check(results().isEmpty()) { "announced again after the status reply was accepted" }
     println("PASS: current-connection status returns the fresh result; once accepted it is not announced again")
@@ -191,5 +194,155 @@ fun main() = runBlocking {
     check(results().single().params.getString("text") == "Refused reply result") { "refused status swallowed the result" }
     println("PASS R9-M1: a refused status reply keeps its result unreported, and it is announced")
   } finally { refused.close() }
+  // Real history projection is tested separately from the suspendable delivery fixture.
+  val authorityCalls = mutableListOf<String>()
+  val exact = LiveHistoryContext.read("task", null, "100") { method, args ->
+    authorityCalls.add(method)
+    when (method) {
+      "readTaskDetail" -> JSONObject().put("taskId", args.getString("taskId")).put("threadId", "owner-thread").put("turnId", "old-turn")
+      else -> {
+        check(args.getString("threadId") == "owner-thread")
+        JSONObject("""{"thread":{"id":"owner-thread","turns":[{"id":"old-turn","items":[{"type":"commandExecution","output":"complete steps"}]},{"id":"new-turn","items":[{"output":"other task"}]}]}}""")
+      }
+    }
+  }
+  check(authorityCalls == listOf("readTaskDetail", "readSession"))
+  check(exact.getBoolean("stepsAvailable") && exact.getJSONObject("turn").getString("id") == "old-turn" && !exact.toString().contains("other task"))
+  val gone = LiveHistoryContext.read("task", null, "100") { method, _ ->
+    if (method == "readTaskDetail") JSONObject().put("threadId", "owner-thread").put("turnId", "old-turn")
+    else JSONObject("""{"thread":{"id":"different-thread","turns":[{"id":"old-turn"}]}}""")
+  }
+  check(!gone.getBoolean("stepsAvailable") && !gone.has("turn"))
+  println("PASS: authoritative task history binds execution steps to exact task thread and turn")
+
+  val turns = JSONArray()
+  for (i in 0 until 200) turns.put(JSONObject().put("id", "turn-$i").put("status", "completed")
+    .put("items", JSONArray().put(JSONObject().put("type", "commandExecution").put("output", "logs".repeat(5000)))
+      .put(JSONObject().put("type", "userMessage").put("content", JSONArray().put(JSONObject().put("type", "text").put("text", "question-$i"))))))
+  val snapshot = LiveHistoryContext()
+  val longThread = JSONObject().put("thread", JSONObject().put("id", "long-thread").put("turns", turns))
+  val newest = snapshot.start(LiveHistoryContext.queryText("session", longThread))
+  check(newest.getString("content").contains("question-199") && !newest.getString("content").contains("logs"))
+  val taskFirst = snapshot.start(LiveHistoryContext.queryText("task", JSONObject()
+    .put("turn", JSONObject().put("items", "huge steps".repeat(500))).put("reply", "REPORT_START").put("state", "completed")))
+  check(taskFirst.getString("content").contains("REPORT_START"))
+  check(snapshot.page(newest.getString("cursor"), newest.getInt("nextOffset")).getInt("totalLength") == newest.getInt("totalLength"))
+  println("PASS: newest readable turns precede raw steps, task report precedes execution detail, overlapping cursors survive")
+
+  // History uses fixed snapshots and paginates the entire authoritative JSON, including Unicode.
+  val historyBody = ("Long detail \\ \" 😃\n").repeat(500) + "END_OF_REPORT"
+  val historyJson = JSONObject().put("taskId", "100").put("reply", historyBody)
+  val reads = mutableListOf<Triple<String, String?, String?>>()
+  val historical = StatusFixture(threadId = "thread-origin", history = { kind, thread, task ->
+    reads.add(Triple(kind, thread, task))
+    if (kind == "session") JSONObject("""{"thread":{"turns":[{"items":[{"type":"userMessage","content":[{"type":"text","text":"Earlier user message"}]},{"type":"agentMessage","text":"Earlier agent result"}]}]}}""")
+    else historyJson
+  })
+  try {
+    check(AudioClient.latest.calls.any { it.method == "audio.session.open" && it.params.getJSONArray("history").toString().contains("Earlier user message") })
+    input("history-input", "Read a prior task")
+    tool("history-first", "history-input", "history", "", JSONObject().put("scope", "task").put("taskId", "100"))
+    var page = JSONObject(statusReply("history-first")!!.params.getString("result")).getJSONObject("page")
+    val complete = StringBuilder(page.getString("content"))
+    var n = 0
+    while (page.getBoolean("hasMore")) {
+      val nextCall = "history-page-${++n}"
+      tool(nextCall, "history-input", "history", "", JSONObject().put("cursor", page.getString("cursor")).put("offset", page.getInt("nextOffset")))
+      val reply = statusReply(nextCall)!!.params.getString("result")
+      check(reply.length <= 12000)
+      page = JSONObject(reply).getJSONObject("page")
+      complete.append(page.getString("content"))
+    }
+    check(JSONObject(complete.toString()).getString("reply") == historyBody)
+    check(reads.count { it.first == "task" } == 1)
+    tool("history-threads", "history-input", "history", "", JSONObject().put("scope", "threads"))
+    tool("history-other", "history-input", "history", "", JSONObject().put("scope", "session").put("threadId", "thread-other"))
+    check(reads.any { it.first == "threads" } && reads.any { it.first == "session" && it.second == "thread-other" })
+
+    val wait = CompletableDeferred<JSONObject>()
+    historical.delivery.onHistory = { _, _, _ -> wait.await() }
+    tool("history-lock-race", "history-input", "history", "", JSONObject().put("scope", "task").put("taskId", "100"))
+    org.agentos.agent.home.ScreenState.isUsable = false
+    historical.talk.refreshLock()
+    wait.complete(historyJson)
+    check(JSONObject(statusReply("history-lock-race")!!.params.getString("result")).getString("code") == "UNLOCK_REQUIRED")
+    tool("history-locked", "history-input", "history", "", JSONObject().put("scope", "threads"))
+    check(JSONObject(statusReply("history-locked")!!.params.getString("result")).getString("code") == "UNLOCK_REQUIRED")
+    org.agentos.agent.home.ScreenState.isUsable = true
+    historical.talk.refreshLock()
+    val waiting = CompletableDeferred<JSONObject>()
+    historical.delivery.onHistory = { _, _, _ -> waiting.await() }
+    tool("history-stale", "history-input", "history", "", JSONObject().put("scope", "task").put("taskId", "100"))
+    historical.talk.setMuted(true)
+    event(JSONObject().put("kind", "Mic").put("muted", true))
+    historical.talk.setMuted(false)
+    event(JSONObject().put("kind", "Mic").put("muted", false))
+    waiting.complete(historyJson)
+    check(statusReply("history-stale") == null)
+    println("PASS: historical preload, stable Unicode pagination, cross-thread reads and lock/reconnect races")
+  } finally { org.agentos.agent.home.ScreenState.isUsable = true; historical.close() }
+
+  var lockedReads = 0
+  val lockedStart = StatusFixture(threadId = "thread-private", history = { _, _, _ ->
+    lockedReads++
+    JSONObject("""{"thread":{"turns":[{"items":[{"type":"agentMessage","text":"Private earlier result"}]}]}}""")
+  }, startLocked = true)
+  try {
+    check(lockedReads == 0)
+    check(AudioClient.latest.calls.single { it.method == "audio.session.open" }.params.getJSONArray("history").length() == 0)
+    check(AudioClient.latest.calls.none { it.method == "audio.live.context" && it.params.toString().contains("Private earlier result") })
+    org.agentos.agent.home.ScreenState.isUsable = true
+    lockedStart.talk.refreshLock()
+    check(lockedReads == 1 && AudioClient.latest.calls.any { it.method == "audio.live.context" && it.params.toString().contains("Private earlier result") })
+    println("PASS: opening while locked does not read or upload private history; unlocking loads it")
+  } finally { org.agentos.agent.home.ScreenState.isUsable = true; lockedStart.close() }
+
+  val lockReplay = StatusFixture()
+  try {
+    input("before-lock", "Remember the current live conversation")
+    org.agentos.agent.home.ScreenState.isUsable = false
+    lockReplay.talk.refreshLock()
+    event(JSONObject().put("kind", "Standby").put("state", "cold_standby"))
+    event(JSONObject().put("kind", "Mic").put("muted", false))
+    check(AudioClient.latest.calls.none { it.method == "audio.live.context" && it.params.toString().contains("Remember the current live conversation") })
+    org.agentos.agent.home.ScreenState.isUsable = true
+    lockReplay.talk.refreshLock()
+    check(AudioClient.latest.calls.any { it.method == "audio.live.context" && it.params.toString().contains("Remember the current live conversation") })
+    println("PASS: current Live history omitted while locked is restored after unlocking")
+  } finally { org.agentos.agent.home.ScreenState.isUsable = true; lockReplay.close() }
+
+  val withheld = StatusFixture()
+  try {
+    withheld.submit("withheld-a"); withheld.talk.step("observe")
+    withheld.states["t-1"] = terminalResult("Withheld private status result")
+    tool("withheld-status", "withheld-a", "status", "")
+    val reply = statusReply("withheld-status")!!
+    AudioClient.latest.listener.event(JSONObject().put("type", "response").put("id", reply.id).put("ok", true).put("result", JSONObject()).toString())
+    org.agentos.agent.home.ScreenState.isUsable = false; withheld.talk.refreshLock()
+    event(JSONObject().put("kind", "PrivateToolResult").put("callId", "withheld-status").put("sent", false))
+    check(results().last().params.getString("text") == LiveTalk.LOCKED_NOTICE)
+    ack()
+    org.agentos.agent.home.ScreenState.isUsable = true; withheld.talk.refreshLock(); withheld.talk.step("observe")
+    check(results().last().params.getString("text") == "Withheld private status result")
+    println("PASS: IPC acceptance without private provider delivery never marks result reported")
+  } finally { org.agentos.agent.home.ScreenState.isUsable = true; withheld.close() }
+
+  val archived = StatusFixture()
+  try {
+    archived.submit("archive-a"); archived.talk.step("observe")
+    archived.states["t-1"] = terminalResult("First completed task")
+    tool("archive-status", "archive-a", "status", "")
+    val reply = statusReply("archive-status")!!
+    AudioClient.latest.listener.event(JSONObject().put("type", "response").put("id", reply.id).put("ok", true).put("result", JSONObject()).toString())
+    event(JSONObject().put("kind", "PrivateToolResult").put("callId", "archive-status").put("sent", true))
+    archived.submit("archive-b"); archived.talk.step("observe")
+    tool("archive-old", "archive-b", "status", "", JSONObject().put("taskId", "t-1"))
+    check(statusReply("archive-old")!!.params.getString("result").contains("First completed task"))
+    event(JSONObject().put("kind", "Standby").put("state", "cold_standby"))
+    event(JSONObject().put("kind", "Mic").put("muted", false))
+    check(AudioClient.latest.calls.last { it.method == "audio.live.context" }.params.optString("text").contains("t-1: completed"))
+    println("PASS: completed task archived for scoped status and restored after cold wake")
+  } finally { archived.close() }
+
   println("PASS LiveTalkStatusTest: status replies follow the connection, count as reported only when accepted, and carry whole results")
 }

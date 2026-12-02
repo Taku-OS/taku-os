@@ -28,6 +28,8 @@ sealed interface LiveAudioEvent {
     data class Mic(val muted: Boolean) : LiveAudioEvent
     data class Speech(val active: Boolean) : LiveAudioEvent
     data class TaskResult(val offerId: String, val sent: Boolean) : LiveAudioEvent
+    /** A private tool reply was actually queued to the provider, not merely accepted by IPC. */
+    data class PrivateToolResult(val callId: String, val sent: Boolean) : LiveAudioEvent
     /**
      * Video sharing state. [source] is `none`, `screen` or `camera`; [masked] means frames are
      * withheld for privacy (locked device or `FLAG_SECURE`); [phase] is `off`, `switching`,
@@ -59,7 +61,7 @@ sealed interface LiveAudioCommand {
     data class SetVideo(val source: String) : LiveAudioCommand
     data class RequestKeyframe(val reason: String) : LiveAudioCommand
     /** Context for the model that must not prompt a reply (background task progress). */
-    data class ContextNote(val text: String) : LiveAudioCommand
+    data class ContextNote(val text: String, val privateData: Boolean = false) : LiveAudioCommand
     /**
      * `hot` or `cold` enters that standby now; `wake` returns to active. With [callId] the request
      * answers that provider tool call: the driver sends the receipt itself, before the transition,

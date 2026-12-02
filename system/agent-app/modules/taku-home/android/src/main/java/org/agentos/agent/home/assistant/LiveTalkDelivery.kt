@@ -37,6 +37,27 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
   private val pendingKey = "pending-requests"
   @Volatile private var pruned = false
 
+  /** Read the same authority as the conversation UI, never changing its selected thread. */
+  suspend fun history(scope: String, threadId: String?, taskId: String?, allowed: () -> Boolean): JSONObject = withContext(worker) {
+    fun read(method: String, args: JSONObject = JSONObject()): JSONObject {
+      if (!allowed()) throw GatewayException("INPUT_REVOKED", "History request expired")
+      return gateway.call(method, args).also {
+        if (!allowed()) throw GatewayException("INPUT_REVOKED", "History request expired")
+      }
+    }
+    LiveHistoryContext.read(scope, threadId, taskId, ::read).also {
+      if (!allowed()) throw GatewayException("INPUT_REVOKED", "History request expired")
+    }
+  }
+
+  suspend fun historyText(scope: String, threadId: String?, taskId: String?, allowed: () -> Boolean): String = withContext(worker) {
+    LiveHistoryContext.queryText(scope, history(scope, threadId, taskId, allowed))
+  }
+
+  suspend fun recentHistory(threadId: String, allowed: () -> Boolean): List<Pair<String, String>> = withContext(worker) {
+    LiveHistoryContext.recent(history("session", threadId, null, allowed))
+  }
+
   suspend fun createThread(): String = withContext(worker) { HomeComposer.createThread(gateway) }
 
   suspend fun reconcileArchived(threadId: String, sessionId: String): LiveRequest? = withContext(worker) {

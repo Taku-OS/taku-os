@@ -334,6 +334,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         when(item) {
             is Work.Open -> if(item.generation == generation.get()) {
                 socket = item.socket
+                if(deviceLocked()) providerSession = null
                 attachRequested = providerSession
                 handshakeSentAt = SystemClock.elapsedRealtime()
                 if(!stopped.get()) sink.live(LiveAudioEvent.Connection("handshaking"))
@@ -437,7 +438,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 videoCodec = event.videoCodec
                 Log.i("AudioLive", "provider=moss-live mediaConfigured rate=$outputRate codec=${videoCodec ?: "none"} playback=${event.playback.ifBlank { "none" }}")
                 handshake = Handshake.Updating
-                send(MossWireProtocol.sessionUpdate(history.toList()))
+                send(MossWireProtocol.sessionUpdate(if(deviceLocked()) emptyList() else history.toList()))
             }
             is MossWireProtocol.Event.SessionUpdated -> {
                 if(handshake != Handshake.Updating) return
@@ -698,6 +699,12 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         args.opt("optionIndex")?.let { if(it is Number && it.toDouble() == it.toInt().toDouble() && it.toInt() in 0..31) forwarded.put("optionIndex", it.toInt()) }
         args.opt("videoSource")?.let { if(it is String && it in MossWireProtocol.VIDEO_SOURCES) forwarded.put("videoSource", it) }
         args.opt("standbyMode")?.let { if(it is String && it in MossWireProtocol.STANDBY_MODES) forwarded.put("standbyMode", it) }
+        if(action == "history") {
+            for(key in listOf("scope", "threadId", "cursor")) {
+                args.opt(key)?.let { if(it is String && it.length <= 128) forwarded.put(key, it) }
+            }
+            args.opt("offset")?.let { if(it is Number && it.toDouble() == it.toInt().toDouble() && it.toInt() >= 0) forwarded.put("offset", it.toInt()) }
+        }
         calls[event.callId] = ToolCall(event.callId, turn.id, action, text, forwarded.toString())
         deliverTools()
     }
@@ -721,7 +728,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 // Server-driven turn-taking: announce at any quiet gap, not only right after the confirming input.
                 // Upstream api.mosi.cn omits turn_id/chunk_id on session.commentary.append replies and enforces a
                 // hard 2.0 s unacked-audio ceiling (playback_timeout after 15 s) even under playback="server".
-                // Persist the full authoritative result via session.thinking.append first for follow-up turns,
+                // Persist the entire bounded task summary via session.thinking.append first for follow-up turns,
                 // then prompt an ultra-short one-sentence spoken announcement that finishes cleanly inside 2.0 s.
                 val audio = io
                 val readyToAnnounce = audio != null && !audio.speaking && output == null && audio.outputs.isEmpty()
@@ -735,13 +742,21 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             }
             is LiveAudioCommand.ToolResult -> calls[command.callId]?.let { call ->
                 call.sent = true
-                send(MossWireProtocol.toolOutput(call.id, JSONObject(command.result)))
+                val result = JSONObject(command.result)
+                val privateData = result.optBoolean("privateData")
+                val withheld = privateData && deviceLocked()
+                val safe = if(withheld)
+                    JSONObject().put("state", "blocked").put("code", "UNLOCK_REQUIRED").put("message", "Unlock the phone to read private details.")
+                else result
+                safe.remove("privateData")
+                val sent = send(MossWireProtocol.toolOutput(call.id, safe))
+                if(privateData) emit(LiveAudioEvent.PrivateToolResult(call.id, sent && !withheld))
             }
             is LiveAudioCommand.SetVideo -> setVideo(command.source)
             is LiveAudioCommand.RequestKeyframe -> if(videoSending) video.requestKeyframe()
             is LiveAudioCommand.ContextNote -> {
                 Log.i("AudioLive", "provider=moss-live contextNote len=${command.text.length}")
-                send(MossWireProtocol.thinking(command.text))
+                MossWireProtocol.thinkingParts(command.text).all { (!command.privateData || !deviceLocked()) && send(it) }
             }
             is LiveAudioCommand.SetStandby -> setStandby(command.mode)
             is LiveAudioCommand.Mute -> Unit

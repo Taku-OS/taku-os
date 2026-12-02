@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** One lease and one worker own capture, playback and the provider conversation. */
-internal class GeminiLiveDriver(context: Context, request: AudioRequest) : AudioDriver {
+internal class GeminiLiveDriver(private val context: Context, request: AudioRequest) : AudioDriver {
     private sealed interface Work {
         data class Open(val generation: Long, val socket: WebSocket) : Work
         data class Message(val generation: Long, val json: String) : Work
@@ -295,7 +295,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         }
         if(message.has("setupComplete")) {
             if(connected) return
-            if(history.isNotEmpty()) send(JSONObject().put("clientContent", JSONObject().put("turnComplete", false)
+            if(!(context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked || !context.getSystemService(android.os.PowerManager::class.java).isInteractive) && history.isNotEmpty()) send(JSONObject().put("clientContent", JSONObject().put("turnComplete", false)
                 .put("turns", JSONArray().apply { history.forEach { turn ->
                     put(JSONObject().put("role", turn.role).put("parts", JSONArray().put(JSONObject().put("text", turn.text))))
                 } })))
