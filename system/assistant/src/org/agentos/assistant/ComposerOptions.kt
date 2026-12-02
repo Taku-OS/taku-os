@@ -79,7 +79,7 @@ internal object ComposerOptions {
             synchronized(monitor) {
                 // Mode, route and the global model all move with the generation, so a request is
                 // never built from one connection's preferences and another's catalog.
-                if (generation != connectionGeneration) throw ConnectionChanged()
+                if (connectionUncertain || generation != connectionGeneration) throw ConnectionChanged()
                 captureSubmission(prefs, thread, request)
                 // A conversation's model the catalog lacks is only replaced for this send
                 // ([resolve]). It is dropped, so the conversation follows the current selection
@@ -127,6 +127,7 @@ internal object ComposerOptions {
     fun prepareSubmission(context: Context): SubmissionOptions = synchronized(connectionLock) {
         // Route, catalog and generation are one snapshot: a switch waits for it, and a send
         // prepared before a switch is refused by [SubmissionOptions.apply].
+        if (connectionUncertain) readConnection(context)
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
         val route = assistantRoute(context, prefs)?.also { followRoute(prefs, it) }
         var catalog = currentCatalog(context, prefs)
@@ -245,19 +246,30 @@ internal object ComposerOptions {
     fun switchConnection(context: Context, mode: String, model: String): JSONObject = synchronized(connectionLock) {
         if (mode !in setOf("openai", "magpie") || (mode == "magpie") != model.isNotBlank() || model.length > 256)
             invalid()
-        val selected = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "select")
-            .put("mode", mode).put("model", model))
-        synchronized(monitor) { connectionGeneration++; cachedCatalog = null }
-        syncConnection(context, selected, resetModel = true)
-        selected
+        synchronized(monitor) {
+            // Broker changes mode before select returns. Exclude send reservation throughout
+            // that RPC and preference commit, not just while changing the local generation.
+            // Invalidate first: a lost reply may still mean that the remote switch took effect.
+            connectionGeneration++
+            cachedCatalog = null
+            connectionUncertain = true
+            val selected = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "select")
+                .put("mode", mode).put("model", model))
+            syncConnection(context, selected, resetModel = true)
+            connectionUncertain = false
+            selected
+        }
     }
 
     @JvmStatic
     @Throws(Exception::class)
     fun readConnection(context: Context): JSONObject = synchronized(connectionLock) {
-        val state = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "read"))
-        syncConnection(context, state, resetModel = false)
-        state
+        synchronized(monitor) {
+            val state = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "read"))
+            syncConnection(context, state, resetModel = false)
+            connectionUncertain = false
+            state
+        }
     }
 
     private fun syncConnection(context: Context, state: JSONObject, resetModel: Boolean) = synchronized(monitor) {
@@ -296,6 +308,7 @@ internal object ComposerOptions {
 
     private fun access(context: Context, thread: String?, options: JSONObject?): JSONObject = synchronized(connectionLock) {
         val patch = options?.let(::parsePatch)
+        if (connectionUncertain) readConnection(context)
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
         val route = assistantRoute(context, prefs)
         if (route != null) followRoute(prefs, route)
@@ -308,6 +321,8 @@ internal object ComposerOptions {
 
     private class CachedCatalog(val models: String, val readAt: Long, val generation: Long)
     @Volatile private var cachedCatalog: CachedCatalog? = null
+    // Guarded by monitor for sends and connectionLock for preparation/settings access.
+    @Volatile private var connectionUncertain = false
 
     /**
      * Advances, under [monitor], whenever the connection mode or the assistant's route changes.
