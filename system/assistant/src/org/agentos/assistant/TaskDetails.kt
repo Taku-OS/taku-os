@@ -39,7 +39,7 @@ internal object TaskDetails {
         val state = readState(directory, taskId)
         val result = JSONObject().put("taskId", taskId)
             .put("state", state.optString("state"))
-            .put("prompt", state.optString("prompt"))
+            .put("prompt", request.optString("displayPrompt", state.optString("prompt")))
             .put("message", state.optString("message"))
         val thread = request.optString("conversationId").takeIf(AgentGatewayProtocol::isUuid)
         if (thread != null) {
