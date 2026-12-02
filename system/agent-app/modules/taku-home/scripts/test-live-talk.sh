@@ -21,6 +21,7 @@ test -f "$COROUTINES" || { echo "Missing $COROUTINES (bundled with the Kotlin co
 compile_jvm "$OUT/classes" "$OUT/json-20240303.jar:$COROUTINES" \
   "$MODULE"/tests/live-talk/fakes/*.kt \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveTalk.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveHistoryContext.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveVoiceAnswer.kt" \
   "$MODULE/tests/live-talk/LiveTalkTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkReportingTest.kt" \

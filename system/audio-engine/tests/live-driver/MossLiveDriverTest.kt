@@ -76,6 +76,30 @@ fun main() {
   check(receipt.get("standbyState") == "hot_standby") { "tool receipt woke hot standby" }
   println("PASS M1: GUI hot standby followed by an ordinary tool receipt stays in hot standby")
 
+  val history = readyDriver()
+  val historyEvents = mutableListOf<LiveAudioEvent>()
+  history.set("sink", object : AudioDriver.Sink {
+    override fun ready() {}; override fun text(text: String, final: Boolean) {}
+    override fun completed() {}; override fun failed(code: String) { error(code) }; override fun released(restored: Boolean) {}
+    override fun live(event: LiveAudioEvent) { historyEvents.add(event) }
+  })
+  history.invoke("conversation", MossWireProtocol.Event.InputTranscript("input-history", "previous task", true))
+  history.invoke("conversation", MossWireProtocol.Event.ToolCall("history-call", "taku_agent",
+    """{"action":"history","scope":"task","taskId":"11","cursor":"cursor-example","offset":1600}"""))
+  val forwarded = historyEvents.filterIsInstance<LiveAudioEvent.Tool>().single { it.callId == "history-call" }
+  check(JSONObject(forwarded.args).getString("scope") == "task" && JSONObject(forwarded.args).getInt("offset") == 1600)
+  val secret = "private history text"
+  history.live(LiveAudioCommand.ToolResult("history-call", JSONObject().put("state","history").put("privateData",true).put("message",secret).toString()))
+  history.live(LiveAudioCommand.ContextNote(secret, true))
+  android.app.KeyguardManager.locked = true
+  try {
+    history.drain()
+    check(history.sent().none { it.toString().contains(secret) })
+    check(history.sent().outputsFor("history-call").single().toString().contains("UNLOCK_REQUIRED"))
+    check(historyEvents.filterIsInstance<LiveAudioEvent.PrivateToolResult>().single().sent == false)
+  } finally { android.app.KeyguardManager.locked = false }
+  println("PASS: history arguments survive routing; lock after IPC acceptance withholds private tool/context and receipts failure")
+
   // M1 cold: receipt sent, hot at once, cold only after the provider confirms the receipt.
   val cold = readyDriver()
   cold.standbyCall("cold-call", "cold")

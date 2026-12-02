@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDriver {
+internal class GrokLiveDriver(private val context: Context, request: AudioRequest) : AudioDriver {
     private sealed interface Work {
         data class Open(val generation: Long, val socket: WebSocket) : Work
         data class Message(val generation: Long, val json: String?, val binary: ByteString?) : Work {
@@ -300,8 +300,9 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
                     if(format.optString("type") != "audio/pcm" || format.optInt("rate") != rate)
                         throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Grok returned an unsupported PCM format")
                 }
-                historyAcks = history.size
-                for(turn in history) if(!sendText(turn.text, if(turn.role == "model") "assistant" else "user")) return
+                val restore = if(context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked || !context.getSystemService(android.os.PowerManager::class.java).isInteractive) emptyList() else history.toList()
+                historyAcks = restore.size
+                for(turn in restore) if(!sendText(turn.text, if(turn.role == "model") "assistant" else "user")) return
                 if(historyAcks == 0) ready()
             }
             "conversation.item.added" -> if(!connected && historyAcks > 0) {
