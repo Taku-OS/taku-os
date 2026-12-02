@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -33,6 +34,18 @@ final class PhoneNativeTools {
     }
     static void nextBlockingCall() { entered=new CountDownLatch(1);interrupted=new CountDownLatch(1); }
 }
+final class PhoneSurf {
+    static final class Action { final boolean write = false; }
+    record Request(Action action) {}
+    record Prepared(Request request) {}
+    static Prepared prepare(JSONObject params) { throw new AssertionError("Surf requires Android"); }
+    static JSONObject execute(Prepared prepared, boolean approved) { throw new AssertionError("Surf requires Android"); }
+    static JSONObject failure(Exception error) throws Exception { return PhoneNativeTools.failure(error.getMessage()); }
+    static JSONObject toolResult(JSONObject result) throws Exception { return PhoneNativeTools.failure(result.getString("message")); }
+    static JSONObject error(String code, String message) { return new JSONObject().put("code", code).put("message", message); }
+    static void turnEnded(String thread, String turn) {}
+}
+
 final class PhoneGestures {
     static volatile String badCancellation="";
     static final java.util.List<String> cancellations=new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -190,12 +203,6 @@ final class ByokProviders {
     JSONObject control(JSONObject input) {throw new AssertionError("BYOK is outside this routing test");}
 }
 
-final class TakuProxyRelay {
-    static JSONObject control(JSONObject input) {
-        throw new AssertionError("Taku Account is outside this routing test");
-    }
-}
-
 final class TurnProcesses {
     static final String OWNER_ENV="TAKU_TEST_OWNER";
     TurnProcesses(String instance) {}
@@ -235,3 +242,11 @@ final class AgentSkills {
     static JSONArray selected(String thread) {return new JSONArray();}
 }
 final class SkillUninstall {static void recover(CodexAppServer server) {}}
+final class NotebookBridge {
+    static volatile BiConsumer<JSONArray, Boolean> refreshHook;
+
+    static void refreshReferenceGrants(JSONArray turns, boolean newestFirst) {
+        BiConsumer<JSONArray, Boolean> hook = refreshHook;
+        if (hook != null) hook.accept(turns, newestFirst);
+    }
+}
