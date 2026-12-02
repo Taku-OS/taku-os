@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
-"""Verify a completed Pixel 9 build; never equate archive presence with boot."""
+"""Verify a completed Pixel 9 build; never equate archive presence with boot.
+
+Runs the two verifier layers: image/core/verify-core-artifacts.py (Core modules,
+platform signatures, 16 KB alignment, no device leakage, sizes) and
+image/devices/tokay/verify-device-artifacts.py (tokay identity, partitions, OTA
+device), then binds the build identity and OTA baseline into the receipt.
+"""
 import datetime,hashlib,io,json,pathlib,runpy,ssl,struct,sys,tempfile,zipfile
+REPOSITORY=pathlib.Path(__file__).resolve().parents[1]
+device_gate=runpy.run_path(str(REPOSITORY/'image/devices/tokay/verify-device-artifacts.py'),run_name='tokay_device_gate')
+core_gate=runpy.run_path(str(REPOSITORY/'image/core/verify-core-artifacts.py'),run_name='core_gate')
 EXPECTED_ANDROID_RELEASE='17'
 EXPECTED_ANDROID_SDK='37'
 product=pathlib.Path(sys.argv[1]);results=pathlib.Path(sys.argv[2])
@@ -21,6 +30,8 @@ google_services_integration=None
 google_apps_integration=None
 carrier_defaults_integration=None
 agent_ui_integration=None
+core_integration=None
+device_integration=None
 with zipfile.ZipFile(packages[0]) as archive:
     names=set(archive.namelist())
     audio_root=pathlib.Path(__file__).resolve().parents[1]/'system/audio-engine'
@@ -37,12 +48,7 @@ with zipfile.ZipFile(packages[0]) as archive:
     system=properties('SYSTEM/build.prop')
     product_props=properties('PRODUCT/etc/build.prop')
     vendor=properties('VENDOR/build.prop')
-    # Lineage's reusable system partition identifies itself as generic. Device
-    # identity is defined by the product/vendor partitions and OTA pre-device.
-    if (system.get('ro.product.system.device') not in ('generic','tokay')
-            or product_props.get('ro.product.product.device')!='tokay'
-            or vendor.get('ro.product.vendor.device')!='tokay'):
-        raise SystemExit('Wrong target device')
+    device_gate['verify_identity'](system,product_props,vendor)
     if system.get('ro.build.type')!='userdebug' or product_props.get('ro.product.build.type')!='userdebug':
         raise SystemExit('Wrong target build variant')
     # This is the ROM platform contract, independent of the Agent APK's targetSdk.
@@ -96,9 +102,7 @@ with zipfile.ZipFile(packages[0]) as archive:
                         'archive':entry,'certificate':certificate,'derSha256':hashlib.sha256(der).hexdigest()})
         except (zipfile.BadZipFile,UnicodeError,ValueError) as error:
             raise SystemExit('Invalid target-files OTA certificate evidence: '+str(error))
-    required=['IMAGES/'+p+'.img' for p in ['boot','init_boot','vendor_boot','vendor_kernel_boot','dtbo','system','system_ext','product','vendor','vendor_dlkm','system_dlkm','vbmeta']]
-    missing=[p for p in required if p not in names]
-    if missing:raise SystemExit('Missing images: '+str(missing))
+    device_integration=device_gate['verify_archive'](archive)
     with archive.open('IMAGES/vbmeta.img') as image:vbmeta_header=image.read(256)
     if len(vbmeta_header)!=256 or vbmeta_header[:4]!=b'AVB0':
         raise SystemExit('Invalid root vbmeta header')
@@ -106,23 +110,20 @@ with zipfile.ZipFile(packages[0]) as archive:
     if vbmeta_flags & ~1:
         raise SystemExit('Root vbmeta disables boot verification or has unsupported flags; cannot measure OTA baseline')
     signing_evidence['vbmetaFlags']=vbmeta_flags
-    for suffix in ['/TakuAssistant.apk','/agentos-task-broker.jar','/agentos-virtual-display.jar','/agentos-resolver-bridge.jar','/phone-display','/taku-device','/device-probe.sh','/taku-runtime-start','/codex/codex.tar.gz','/bin/magpie','/bin/magpie-runtime','/etc/init/taku-magpie.rc','/etc/magpie-LICENSE']:
-        if not any(n.endswith(suffix) for n in names):raise SystemExit('Missing Taku integration: '+suffix)
-    for entry in (
-        'SYSTEM_EXT/etc/default-permissions/taku-assistant.xml',
-        'SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk',
-        'SYSTEM_EXT/etc/default-permissions/taku-notebook.xml',
-    ):
-        if entry not in names:
-            raise SystemExit('Missing Taku integration: '+entry)
-    # Gesture navigation (one bottom handle) is the default mode; TakuGestureOverlay moves the
-    # assistant from the corner swipe to the handle's double tap (image/taku-core.mk).
-    if 'com.android.internal.systemui.navbar.gestural' not in product_props.get('ro.boot.vendor.overlay.theme','').split(';'):
-        raise SystemExit('Gesture navigation is not the default navigation mode')
-    for suffix in ['/NavigationBarModeGesturalOverlay.apk','/TakuGestureOverlay.apk']:
-        if not any(n.endswith(suffix) for n in names):raise SystemExit('Missing navigation integration: '+suffix)
+    # Core modules (including gesture navigation as the default mode), platform
+    # signer consistency, 16 KB alignment, device leakage and sizes. The platform
+    # key is the one in this build tree; release keys are bound per product line
+    # by image/core/signing_keys.py after signing.
+    platform_certificate=pathlib.Path.cwd()/'build/make/target/product/security/platform.x509.pem'
+    expected_platform=None
+    if platform_certificate.is_file():
+        expected_platform=hashlib.sha256(ssl.PEM_cert_to_DER_cert(platform_certificate.read_text())).hexdigest()
+    try:
+        core_integration=core_gate['verify_archive'](archive,expected_platform_sha256=expected_platform)
+    except core_gate['CoreViolation'] as error:
+        raise SystemExit(str(error))
     # Package presence alone does not prove that this source snapshot's Agent was built.
-    repository=pathlib.Path(__file__).resolve().parents[1]
+    repository=REPOSITORY
     # Historical baselines did not contain the independent Home APK. New frozen
     # inputs declare it explicitly; omission from either the image or run-input
     # must not silently fall back to the old native home.
@@ -232,7 +233,7 @@ for p in ota:
     with zipfile.ZipFile(p) as archive:
         if archive.testzip():raise SystemExit('OTA archive failed CRC')
         metadata=dict(line.split('=',1) for line in archive.read('META-INF/com/android/metadata').decode().splitlines() if '=' in line)
-        if metadata.get('pre-device')!='tokay':raise SystemExit('Wrong OTA device')
+        device_gate['verify_ota_metadata'](metadata)
         if metadata.get('post-sdk-level')!=EXPECTED_ANDROID_SDK:
             raise SystemExit('Wrong OTA Android platform: expected post-sdk-level='+EXPECTED_ANDROID_SDK+
                              ', got '+str(metadata.get('post-sdk-level')))
@@ -281,6 +282,8 @@ if google_services_integration:receipt['googleServicesIntegration']=google_servi
 if google_apps_integration:receipt['googleAppsIntegration']=google_apps_integration
 if carrier_defaults_integration:receipt['carrierDefaultsIntegration']=carrier_defaults_integration
 if agent_ui_integration:receipt['agentUiIntegration']=agent_ui_integration
+receipt['coreVerification']=core_integration
+receipt['deviceVerification']=device_integration
 receipt_path=results/'baseline-receipt.json'
 receipt_bytes=(json.dumps(receipt,indent=2)+'\n').encode()
 temporary=receipt_path.with_suffix('.tmp');temporary.write_bytes(receipt_bytes);temporary.replace(receipt_path)
