@@ -18,6 +18,7 @@ Failure: `{"protocol":"taku/0.1","type":"response","id":"req-1","ok":false,"erro
 | `system.info` | `{}` | model/manufacturer/androidRelease/apiLevel/securityPatch/abi/buildType/selinux/callerUid strings | getprop, getenforce, id. Does not read unique device identifiers |
 | `displays.status` | `{}` | displayIds:number[]; background:{displayId,active} or null | cmd display. `active` requires that the dynamic ID still exists |
 | `tasks.status` | `{}` | tasks:{id,state}[]; source/includesPrompts/includesResults | The existing task service `state.json`. Needs root or system UID and a readable filesystem path |
+| `device.capabilities` | `{}` | `schema:"taku.device-capabilities/1"`; capabilities:{id,status,reason,source,detail}[] | See [device capabilities](device-capabilities.md). `status` is `available`, `degraded` or `unavailable`; `reason` is a stable code or null |
 
 No current method accepts extra parameters. The SDK schema defines only the transport shape, and `core` validates business parameters. Android version support depends on the capability list and tested devices. These shell probes have been tested only on API 36 userdebug, so do not assume they behave the same on any stock phone.
 
