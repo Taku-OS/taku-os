@@ -41,7 +41,7 @@ VARIANTS = {False: 'dev', True: 'release-preview'}
 # The only product allowed to disable ADB authentication: a local Goldfish emulator.
 ADB_INSECURE_ALLOWED = {'image/emulator/lineage_taku_emu_arm64.mk': 'WITH_ADB_INSECURE := true'}
 EMULATOR_PRODUCT = 'image/emulator/lineage_taku_emu_arm64.mk'
-EMULATOR_DIR = 'image/emulator/'
+EMULATOR_DIRS = ('image/emulator/', 'image/devices/emu64a/')
 EMULATOR_MAKEFILE = pathlib.PurePosixPath(EMULATOR_PRODUCT).name
 INCLUDE = re.compile(r'(^\s*-?s?include\b|\binherit-product(?:-if-exists)?\b|\bimport-products\b|PRODUCT_MAKEFILES)')
 EMULATOR_PATH = re.compile(r'(^|[/\s$(),])emulator/')
@@ -267,7 +267,7 @@ def scan(root):
             for label, pattern in LEAK_PATTERNS:
                 if pattern.search(line):
                     violations.append(f'{relative}:{number}: {label}: {stripped}')
-            if relative.startswith(EMULATOR_DIR):
+            if relative.startswith(EMULATOR_DIRS):
                 continue
             # Any spelling of the emulator makefile: image/emulator/..., $(LOCAL_DIR)/../emulator/...
             if EMULATOR_MAKEFILE in line:

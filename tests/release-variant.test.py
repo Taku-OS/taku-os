@@ -339,7 +339,7 @@ class LeakScanTest(unittest.TestCase):
 
 class BuildEntryTest(unittest.TestCase):
     def test_build_script_wires_the_gates(self):
-        build = (ROOT / 'image/build.sh').read_text()
+        build = (ROOT / 'image/devices/tokay/build.sh').read_text()
         apply = build.index('release_variant.py apply-product device/google/caimito/lineage_tokay.mk')
         lunch = build.index('lunch "lineage_tokay-')
         check = build.index('release_variant.py check-build-vars')
@@ -356,7 +356,7 @@ class BuildEntryTest(unittest.TestCase):
         self.assertNotIn('--var "WITH_AVB=$WITH_AVB"', build)
 
     def test_emulator_refuses_release_preview(self):
-        script = (ROOT / 'image/emulator/build.sh').read_text()
+        script = (ROOT / 'image/devices/emu64a/build.sh').read_text()
         guard = script.index('TAKU_RELEASE_HARDENED:-false')
         self.assertLess(guard, script.index('lunch '))
 

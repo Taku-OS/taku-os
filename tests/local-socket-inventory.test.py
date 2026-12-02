@@ -8,14 +8,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 # Counts are construction sites, not endpoints: Display also serves per-slot names.
 # Every entry must name the executable regression and appear in the audit document.
+# Each entry maps source file -> (regression test, constructor site count).
+# Broker servers each bind once in bindEarly() and keep a fallback constructor in start().
 REGISTRY = {
-    "system/display/src/org/agentos/lab/VirtualDisplayHost.java": "tests/local-socket-policy.test.py",
-    "system/audio-engine/src/org/agentos/audio/AudioSocket.kt": "tests/local-socket-policy.test.py",
-    "system/plugins/android/org/taku/plugins/host/AndroidServer.java": "tests/local-socket-policy.test.py",
-    "system/assistant/broker/org/agentos/lab/NativeBridge.java": "system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeSocketTest.java",
-    "system/assistant/broker/org/agentos/lab/AccountBridge.java": "system/assistant/tests/local-sockets/org/agentos/lab/AccountBridgeSocketTest.java",
-    "system/assistant/broker/org/agentos/lab/AudioConfigBridge.java": "system/assistant/tests/local-sockets/org/agentos/lab/AudioConfigBridgeSocketTest.java",
-    "system/assistant/src/org/agentos/assistant/TakuAccountTokenServer.java": "system/assistant/tests/local-sockets/org/agentos/assistant/AccountTokenSocketTest.java",
+    "system/display/src/org/agentos/lab/VirtualDisplayHost.java": ("tests/local-socket-policy.test.py", 1),
+    "system/audio-engine/src/org/agentos/audio/AudioSocket.kt": ("tests/local-socket-policy.test.py", 1),
+    "system/plugins/android/org/taku/plugins/host/AndroidServer.java": ("tests/local-socket-policy.test.py", 1),
+    "system/assistant/broker/org/agentos/lab/NativeBridge.java": ("system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeSocketTest.java", 2),
+    "system/assistant/broker/org/agentos/lab/AccountBridge.java": ("system/assistant/tests/local-sockets/org/agentos/lab/AccountBridgeSocketTest.java", 2),
+    "system/assistant/broker/org/agentos/lab/AudioConfigBridge.java": ("system/assistant/tests/local-sockets/org/agentos/lab/AudioConfigBridgeSocketTest.java", 2),
+    "system/assistant/src/org/agentos/assistant/TakuAccountTokenServer.java": ("system/assistant/tests/local-sockets/org/agentos/assistant/AccountTokenSocketTest.java", 1),
 }
 # This exact test double defines the type, but never binds a real socket. Do not
 # exclude test directories wholesale: new servers there still need review.
@@ -59,11 +61,12 @@ class LocalSocketInventoryTest(unittest.TestCase):
         ).decode().split("\0")
         sources = {path: (ROOT / path).read_text() for path in set(paths)
                    if path.endswith((".java", ".kt")) and (ROOT / path).is_file()}
-        self.assertEqual(inventory(sources), {**dict.fromkeys(REGISTRY, 1), LISTENER_TEST: 0},
+        expected = {**{src: count for src, (_, count) in REGISTRY.items()}, LISTENER_TEST: 0}
+        self.assertEqual(inventory(sources), expected,
                          "LocalServerSocket inventory changed: audit each site, add allow/deny tests, "
                          "then update REGISTRY and docs/local-socket-security.md")
         audit = (ROOT / "docs/local-socket-security.md").read_text()
-        for source, test in REGISTRY.items():
+        for source, (test, _) in REGISTRY.items():
             with self.subTest(source=source):
                 self.assertIn(f"`{source}`", audit)
                 self.assertIn(f"`{test}`", audit)
