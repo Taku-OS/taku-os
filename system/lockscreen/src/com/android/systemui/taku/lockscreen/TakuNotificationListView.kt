@@ -14,7 +14,7 @@ import android.widget.ScrollView
 import kotlin.math.abs
 
 /**
- * The lock screen's notification list (Figma 979:641): one flat column of items, 16 dp apart,
+ * The lock screen's notification list: one flat column of notification groups, 8 dp apart,
  * scrolling under the bottom bar. The part under the bar is drawn through the same blur and edge
  * refraction as [TakuLockscreenBackgroundDrawable]'s bar, so items pass beneath it as in the design.
  *
@@ -144,7 +144,12 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
                 ))
             }
             (view.layoutParams as LinearLayout.LayoutParams).let { params ->
-                val margin = if (index > 0 || pinned?.visibility == View.VISIBLE) dp(16f) else 0
+                // The group includes its peeking edges. Keep only a compact gap after that edge.
+                val margin = when {
+                    index > 0 -> dp(TakuNotificationGroupView.GAP_DP)
+                    pinned?.visibility == View.VISIBLE -> dp(16f)
+                    else -> 0
+                }
                 if (params.topMargin != margin) {
                     params.topMargin = margin
                     view.layoutParams = params
@@ -460,8 +465,9 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
     private fun dp(value: Float) = (value * density).toInt()
 
     companion object {
-        /** The collapsed first item's bottom, above the screen's bottom: just over the shortcuts. */
-        const val STACK_BOTTOM_DP = 112f
+        /** Keep the complete collapsed stack above the glass bar, even without an extra count row. */
+        const val STACK_BOTTOM_DP = TakuLockscreenBackgroundDrawable.BAR_HEIGHT_DP +
+            TakuNotificationGroupView.GAP_DP
         const val CARD_EXPAND_MS = 300L
         /** Open, items whose top is below this line (above the bottom) bunch up into a stack. */
         const val BOTTOM_LINE_DP = 200f

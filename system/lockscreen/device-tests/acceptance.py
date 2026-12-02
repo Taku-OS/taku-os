@@ -350,7 +350,7 @@ def expand_suite(device, checks):
 
 
 def groups_suite(device, checks):
-    """One app's notifications form one group: at most 10, three visual layers plus +N."""
+    """One app's notifications form one group: at most 10, three surfaces and an in-card total."""
     disabled = device.shell('locksettings get-disabled', check=False)
     tags = [f'{TEST_TAG}_group_{i}' for i in range(12)]
     try:
@@ -365,7 +365,7 @@ def groups_suite(device, checks):
             group = shell[0]
             limit = 3
             checks.check('group keeps the newest 10', group['count'] == 10, group)
-            checks.check('collapsed stack size and +N', group['stackVisible'] == limit
+            checks.check('collapsed stack size and hidden metadata', group['stackVisible'] == limit
                          and group['hidden'] == group['count'] - limit, group)
             print(f"INFO screenshot {device.screenshot('group-collapsed-three-layers')}")
             opened = device.lockscreen('group', group['key'], 'expand')

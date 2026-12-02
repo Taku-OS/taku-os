@@ -276,9 +276,12 @@ Same pattern as the Dynamic Island (`system/island`, `image/island`):
   The native lockscreen glass rim separates the layers, with the design's top-left light and rear
   intensity 0.24 (front 1); the rim stays inside each rounded surface.
   The list fills the viewport even with a short column, keeping its bottom-positioned stack visible.
-  With more than one, the front card's picture carries a white badge with the group's count;
-  a `+N` pill under the stack counts the rest. Opening or dismissing the front card (its own tap and
-  swipe) brings the next one forward, animated (320 ms). A tap on the peeking cards or the pill opens the
+  With more than one, the front card's picture carries a white badge with the group's total count,
+  inside the card. There is no separate count or reserved row below the stack. Consecutive groups
+  have an 8 dp gap after the last visible edge, matching the spacing between expanded cards.
+  Agent `groups[].hidden` remains the number beyond the three visible surfaces, not a second UI badge.
+  Opening or dismissing the front card (its own tap and swipe) brings the next one forward, animated
+  (320 ms). A tap on the peeking cards opens the
   group as a column with a "Collapse" label (the framework's string) that closes it; collapsing the list
   closes every group.
 - Scrolling: the list spans the whole screen and its content starts 32 dp under the compact clock, so
@@ -384,7 +387,7 @@ authenticated, the island card also while locked.
 
 | State | Clock | Items |
 | --- | --- | --- |
-| Collapsed (whenever the lock screen appears) | Tall | The first item rests with its bottom 112 dp above the screen's bottom, just over the shortcuts. The others are hidden behind it. |
+| Collapsed (whenever the lock screen appears) | Tall | The complete first stack rests 8 dp above the 176 dp bottom glass bar (184 dp above the screen's bottom), keeping its text clear. The others are hidden behind it. |
 | Dragging up | Compact (switches when the drag starts) | The stack fans out: each item moves from behind the first to its place in the column; the hidden ones are fully shown at 35 % open. Behind the first item they sit 8 dp lower and 5 % smaller per step, at most two deep. |
 | Expanded | Compact | The plain column under the compact clock, scrollable. |
 

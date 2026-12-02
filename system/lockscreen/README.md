@@ -120,12 +120,14 @@ from the app's RemoteViews (`TakuRemoteViews`). Agents: `card KEY expand|collaps
 
 ## App groups and scrolling
 
-`TakuNotificationGroups` groups the cards by app (newest 10 each; a stack of 3, or 5 for the top group,
-then `+N`), drawn by `TakuNotificationGroupView` (count badge, front card forward on open or dismiss,
+`TakuNotificationGroups` groups the cards by app (newest 10 each; up to 3 visible surfaces),
+drawn by `TakuNotificationGroupView` (total count badge inside the front card, no external count row,
+front card forward on open or dismiss,
 tap the stack to open the group). `TakuNotificationListView` spans the screen: scrolling carries the
-compact clock up and out, fades items under the status bar and bunches the ones near the bottom into a
+compact clock up and out, spaces consecutive groups 8 dp after the last peeking edge,
+fades items under the status bar and bunches the ones near the bottom into a
 stack that spreads as they come up. Agents: `notifications` → `groups`, `group GROUP expand|collapse`.
-Spec 4.5.0. Not built into SystemUI or run on an emulator.
+Spec 4.5.0. The group metadata retains `hidden` for agent reads; the GUI shows only the total count.
 
 ## Collapsed and expanded notifications
 

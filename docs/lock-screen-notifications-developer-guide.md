@@ -60,7 +60,9 @@ this.
 - Collapsed, every group shows up to 3 layers: the newest notification in front and up to two faint
   card backs below it (8 dp lower and inset 12 dp per side). Only the front card shows content;
   opening the group reveals each notification. A badge on the front card's picture shows the
-  group's count, and `+N` counts the ones not shown.
+  group's total count inside the card. There is no external `+N` label or spacer row; consecutive
+  groups sit 8 dp apart, measured from the last peeking edge. Agent `groups[].hidden` still reports
+  the number beyond the visible surfaces.
 - Opening or dismissing the front notification brings the next one forward. A tap on the stack opens
   the whole group.
 

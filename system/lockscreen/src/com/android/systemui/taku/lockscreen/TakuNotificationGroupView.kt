@@ -22,9 +22,9 @@ import kotlin.math.abs
  * Collapsed: the newest card in front; the next [TakuNotificationGroup.stackVisible] − 1 cards peek
  * out below it, each [PEEK_DP] lower and inset [PEEK_INSET_DP] on each side (Figma 979:544).
  * Only their surface is drawn while stacked; content appears when the group opens. With more than one
- * notification, the front card's picture carries a badge with the group's count, and a `+N` pill under
- * the stack counts the ones that do not show. Opening or dismissing the front card (its own tap and
- * swipe) brings the next one forward. A tap on the peeking cards or the pill opens the group.
+ * notification, the front card's picture carries the group's total count, inside the card.
+ * Opening or dismissing the front card (its own tap and swipe) brings the next one forward.
+ * A tap on the peeking cards opens the group; nothing is drawn or reserved below the stack.
  *
  * Expanded: every card of the group (at most [TakuNotificationGroups.MAX_PER_GROUP]) as a column,
  * with a "Collapse" label above that closes it again.
@@ -58,14 +58,6 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
         typeface = TakuLockscreenFonts.hankenGroteskMedium
         textSize = 12f * resources.displayMetrics.scaledDensity
     }
-    private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PILL_FILL }
-    private val pillText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textAlign = Paint.Align.CENTER
-        typeface = TakuLockscreenFonts.hankenGroteskMedium
-        textSize = 13f * resources.displayMetrics.scaledDensity
-    }
-    private val pill = RectF()
     private val pictureRect = Rect()
     private val surfacePath = Path()
     private val surfaceBounds = RectF()
@@ -156,8 +148,7 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
             ordered.isEmpty() || g == null -> 0
             expanded -> showLess.measuredHeight + dp(GAP_DP).toInt() +
                 ordered.sumOf { it.measuredHeight } + dp(GAP_DP).toInt() * (ordered.size - 1)
-            else -> front + dp(PEEK_DP).toInt() * (g.stackVisible - 1) +
-                (if (g.hidden > 0) dp(PILL_ROW_DP).toInt() else 0)
+            else -> front + dp(PEEK_DP).toInt() * (g.stackVisible - 1)
         }
         setMeasuredDimension(width, height)
     }
@@ -290,7 +281,7 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
         canvas.drawRoundRect(surfaceBounds, radius, radius, rimPaint)
     }
 
-    // region Badge and +N
+    // region In-card count badge
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
@@ -298,7 +289,6 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
         if (expanded) return
         val front = ordered().firstOrNull() ?: return
         if (g.count > 1) drawBadge(canvas, front, g.count)
-        if (g.hidden > 0) drawPill(canvas, g.hidden)
     }
 
     /** The count on the front card's picture, top right, as on an iPhone. */
@@ -318,26 +308,15 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
         canvas.drawText(label, cx, cy - (badgeText.ascent() + badgeText.descent()) / 2f, badgeText)
     }
 
-    private fun drawPill(canvas: Canvas, hidden: Int) {
-        val label = "+$hidden"
-        val w = pillText.measureText(label) + dp(20f)
-        val h = dp(22f)
-        val right = width - dp(8f)
-        val bottom = height.toFloat()
-        pill.set(right - w, bottom - h, right, bottom)
-        canvas.drawRoundRect(pill, h / 2f, h / 2f, pillPaint)
-        canvas.drawText(label, pill.centerX(), pill.centerY() - (pillText.ascent() + pillText.descent()) / 2f, pillText)
-    }
-
     // endregion
 
-    // region Touch: the peek and the pill open the group
+    // region Touch: the peek opens the group
 
     private var downY = 0f
     private var downX = 0f
     private var tapping = false
 
-    /** Collapsed, below the front card: the peeking cards and the pill. */
+    /** Collapsed, below the front card: the peeking cards. */
     private fun inPeek(y: Float): Boolean {
         if (expanded) return false
         val front = ordered().firstOrNull() ?: return false
@@ -379,7 +358,6 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
         const val PEEK_DP = 8f
         const val PEEK_INSET_DP = 12f
         const val GAP_DP = 8f
-        const val PILL_ROW_DP = 28f
         const val BADGE_RADIUS_DP = 11f
         const val MOVE_MS = 320L
         private val EASE = PathInterpolator(0.2f, 0f, 0f, 1f)

@@ -6232,7 +6232,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationGroupView.kt
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,370 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
@@ -6257,9 +6257,9 @@
 + * Collapsed: the newest card in front; the next [TakuNotificationGroup.stackVisible] − 1 cards peek
 + * out below it, each [PEEK_DP] lower and inset [PEEK_INSET_DP] on each side (Figma 979:544).
 + * Only their surface is drawn while stacked; content appears when the group opens. With more than one
-+ * notification, the front card's picture carries a badge with the group's count, and a `+N` pill under
-+ * the stack counts the ones that do not show. Opening or dismissing the front card (its own tap and
-+ * swipe) brings the next one forward. A tap on the peeking cards or the pill opens the group.
++ * notification, the front card's picture carries the group's total count, inside the card.
++ * Opening or dismissing the front card (its own tap and swipe) brings the next one forward.
++ * A tap on the peeking cards opens the group; nothing is drawn or reserved below the stack.
 + *
 + * Expanded: every card of the group (at most [TakuNotificationGroups.MAX_PER_GROUP]) as a column,
 + * with a "Collapse" label above that closes it again.
@@ -6293,14 +6293,6 @@
 +        typeface = TakuLockscreenFonts.hankenGroteskMedium
 +        textSize = 12f * resources.displayMetrics.scaledDensity
 +    }
-+    private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PILL_FILL }
-+    private val pillText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-+        color = Color.WHITE
-+        textAlign = Paint.Align.CENTER
-+        typeface = TakuLockscreenFonts.hankenGroteskMedium
-+        textSize = 13f * resources.displayMetrics.scaledDensity
-+    }
-+    private val pill = RectF()
 +    private val pictureRect = Rect()
 +    private val surfacePath = Path()
 +    private val surfaceBounds = RectF()
@@ -6391,8 +6383,7 @@
 +            ordered.isEmpty() || g == null -> 0
 +            expanded -> showLess.measuredHeight + dp(GAP_DP).toInt() +
 +                ordered.sumOf { it.measuredHeight } + dp(GAP_DP).toInt() * (ordered.size - 1)
-+            else -> front + dp(PEEK_DP).toInt() * (g.stackVisible - 1) +
-+                (if (g.hidden > 0) dp(PILL_ROW_DP).toInt() else 0)
++            else -> front + dp(PEEK_DP).toInt() * (g.stackVisible - 1)
 +        }
 +        setMeasuredDimension(width, height)
 +    }
@@ -6525,7 +6516,7 @@
 +        canvas.drawRoundRect(surfaceBounds, radius, radius, rimPaint)
 +    }
 +
-+    // region Badge and +N
++    // region In-card count badge
 +
 +    override fun dispatchDraw(canvas: Canvas) {
 +        super.dispatchDraw(canvas)
@@ -6533,7 +6524,6 @@
 +        if (expanded) return
 +        val front = ordered().firstOrNull() ?: return
 +        if (g.count > 1) drawBadge(canvas, front, g.count)
-+        if (g.hidden > 0) drawPill(canvas, g.hidden)
 +    }
 +
 +    /** The count on the front card's picture, top right, as on an iPhone. */
@@ -6553,26 +6543,15 @@
 +        canvas.drawText(label, cx, cy - (badgeText.ascent() + badgeText.descent()) / 2f, badgeText)
 +    }
 +
-+    private fun drawPill(canvas: Canvas, hidden: Int) {
-+        val label = "+$hidden"
-+        val w = pillText.measureText(label) + dp(20f)
-+        val h = dp(22f)
-+        val right = width - dp(8f)
-+        val bottom = height.toFloat()
-+        pill.set(right - w, bottom - h, right, bottom)
-+        canvas.drawRoundRect(pill, h / 2f, h / 2f, pillPaint)
-+        canvas.drawText(label, pill.centerX(), pill.centerY() - (pillText.ascent() + pillText.descent()) / 2f, pillText)
-+    }
-+
 +    // endregion
 +
-+    // region Touch: the peek and the pill open the group
++    // region Touch: the peek opens the group
 +
 +    private var downY = 0f
 +    private var downX = 0f
 +    private var tapping = false
 +
-+    /** Collapsed, below the front card: the peeking cards and the pill. */
++    /** Collapsed, below the front card: the peeking cards. */
 +    private fun inPeek(y: Float): Boolean {
 +        if (expanded) return false
 +        val front = ordered().firstOrNull() ?: return false
@@ -6614,7 +6593,6 @@
 +        const val PEEK_DP = 8f
 +        const val PEEK_INSET_DP = 12f
 +        const val GAP_DP = 8f
-+        const val PILL_ROW_DP = 28f
 +        const val BADGE_RADIUS_DP = 11f
 +        const val MOVE_MS = 320L
 +        private val EASE = PathInterpolator(0.2f, 0f, 0f, 1f)
@@ -6627,7 +6605,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationGroups.kt
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,66 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import org.json.JSONArray
@@ -6642,7 +6620,7 @@
 + *   oldest leaves the group (it stays in the shade and in the app; only the lock screen drops it);
 + * - groups are ordered by their newest notification;
 + * - collapsed, a group shows [STACK_VISIBLE] notifications as a stack (the newest in front, the next
-+ *   two surfaces peeking below it, as in Figma 979:544); the rest are counted as `+N`.
++ *   two surfaces peeking below it, as in Figma 979:544); the front card's badge shows the total count.
 + *   Opening or dismissing the front one brings the next one forward.
 + */
 +data class TakuNotificationGroup(
@@ -6652,10 +6630,11 @@
 +    val appLabel: CharSequence,
 +    /** Newest first, at most [TakuNotificationGroups.MAX_PER_GROUP]. */
 +    val cards: List<TakuNotificationCard>,
-+    /** How many show in the collapsed stack; the rest are `+N`. */
++    /** How many surfaces show in the collapsed stack. */
 +    val stackVisible: Int,
 +) {
 +    val count: Int get() = cards.size
++    /** Agent metadata for cards beyond the visible surfaces; not a separate on-screen count. */
 +    val hidden: Int get() = (count - stackVisible).coerceAtLeast(0)
 +}
 +
@@ -6695,7 +6674,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationListView.kt
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,493 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
@@ -6712,7 +6691,7 @@
 +import kotlin.math.abs
 +
 +/**
-+ * The lock screen's notification list (Figma 979:641): one flat column of items, 16 dp apart,
++ * The lock screen's notification list: one flat column of notification groups, 8 dp apart,
 + * scrolling under the bottom bar. The part under the bar is drawn through the same blur and edge
 + * refraction as [TakuLockscreenBackgroundDrawable]'s bar, so items pass beneath it as in the design.
 + *
@@ -6842,7 +6821,12 @@
 +                ))
 +            }
 +            (view.layoutParams as LinearLayout.LayoutParams).let { params ->
-+                val margin = if (index > 0 || pinned?.visibility == View.VISIBLE) dp(16f) else 0
++                // The group includes its peeking edges. Keep only a compact gap after that edge.
++                val margin = when {
++                    index > 0 -> dp(TakuNotificationGroupView.GAP_DP)
++                    pinned?.visibility == View.VISIBLE -> dp(16f)
++                    else -> 0
++                }
 +                if (params.topMargin != margin) {
 +                    params.topMargin = margin
 +                    view.layoutParams = params
@@ -7158,8 +7142,9 @@
 +    private fun dp(value: Float) = (value * density).toInt()
 +
 +    companion object {
-+        /** The collapsed first item's bottom, above the screen's bottom: just over the shortcuts. */
-+        const val STACK_BOTTOM_DP = 112f
++        /** Keep the complete collapsed stack above the glass bar, even without an extra count row. */
++        const val STACK_BOTTOM_DP = TakuLockscreenBackgroundDrawable.BAR_HEIGHT_DP +
++            TakuNotificationGroupView.GAP_DP
 +        const val CARD_EXPAND_MS = 300L
 +        /** Open, items whose top is below this line (above the bottom) bunch up into a stack. */
 +        const val BOTTOM_LINE_DP = 200f
