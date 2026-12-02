@@ -460,9 +460,12 @@ class PipelineTest(unittest.TestCase):
             self.assertEqual(len(result["commands"]), 1)
             self.assertEqual(result["commands"][0]["exitCode"], 8)
 
-    def run_fake_pipeline(self, root, failure=None, disable_ublk=False):
+    def run_fake_pipeline(self, root, failure=None, disable_ublk=False, vabc=False):
         source = root / "input.zip"
         files = fixture() | {"SYSTEM/app/Presigned.apk": b"presigned apk"}
+        files["META/dynamic_partitions_info.txt"] += "\nvirtual_ab=true"
+        if vabc:
+            files["META/dynamic_partitions_info.txt"] += "\nvirtual_ab_compression=true"
         if disable_ublk:
             files["META/dynamic_partitions_info.txt"] += "\ndisable_ublk=true"
         with archive(files) as target:
@@ -481,9 +484,14 @@ elif tool == 'sign_target_files_apks': shutil.copyfile(sys.argv[-2], sys.argv[-1
 elif tool == 'ota_from_target_files':
     with zipfile.ZipFile(sys.argv[-2]) as src:
         names = src.read('META/ab_partitions.txt').split()
+        dynamic = dict(line.split('=',1) for line in src.read('META/dynamic_partitions_info.txt').decode().splitlines() if '=' in line)
     if os.environ.get('FAKE_FAIL_TOOL') == 'incomplete_payload': names = names[:-1]
     body = b''.join(bytes([106,len(n)+2,10,len(n)])+n for n in names)
-    if '--disable_ublk' in sys.argv: body += bytes([122,2,64,1])
+    metadata = bytes([16,1])
+    if dynamic.get('virtual_ab_compression') == 'true' and os.environ.get('FAKE_FAIL_TOOL') != 'lost_vabc':
+        metadata += bytes([24,1])
+        if '--disable_ublk' in sys.argv and os.environ.get('FAKE_FAIL_TOOL') != 'lost_ublk': metadata += bytes([64,1])
+    body += bytes([122,len(metadata)]) + metadata
     with zipfile.ZipFile(sys.argv[-1],'w') as z:
         z.writestr('META-INF/com/android/metadata','ota-type=AB\\n')
         z.writestr('payload.bin',b'CrAU'+struct.pack('>QQI',2,len(body),0)+body)
@@ -546,10 +554,22 @@ else: print('COMPATIBLE')
         with archive(original) as framework, archive(adjusted) as vendor:
             self.assertEqual(contract.normalized_layout(framework), contract.normalized_layout(vendor))
         with tempfile.TemporaryDirectory() as temp:
-            result = self.run_fake_pipeline(Path(temp), disable_ublk=True)
+            result = self.run_fake_pipeline(Path(temp), disable_ublk=True, vabc=True)
             self.assertTrue(result["packages"]["disableUblk"])
+        with tempfile.TemporaryDirectory() as temp:
+            result = self.run_fake_pipeline(Path(temp), disable_ublk=True)
+            self.assertTrue(result["packages"]["snapshotEnabled"])
+            self.assertFalse(result["packages"]["vabcEnabled"])
+            self.assertFalse(result["packages"]["disableUblk"])
         with tempfile.TemporaryDirectory() as temp, self.assertRaisesRegex(ValueError, "payload partition inventory"):
             self.run_fake_pipeline(Path(temp), failure="incomplete_payload")
+
+    def test_vabc_requires_ublk_flag_and_cannot_be_silently_disabled(self):
+        for failure, message in (("lost_ublk", "disable_ublk compatibility"), ("lost_vabc", "snapshot mode")):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                with self.assertRaisesRegex(ValueError, message):
+                    self.run_fake_pipeline(Path(temp), failure=failure, disable_ublk=True, vabc=True)
+                self.assertFalse((Path(temp) / "delivery").exists())
 
     def test_wrong_avb_root_pin_rejected_before_crypto(self):
         files = fixture()

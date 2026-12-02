@@ -42,7 +42,10 @@ Before invoking a merge tool, all five contracts must pass:
 `disable_ublk`, which upstream OTA packaging can add after a build, is an OTA
 transport compatibility option rather than partition geometry. The pipeline
 preserves a Vendor Base requirement to disable UBLK in its generated payload and
-checks the payload flag, full partition inventory and non-partial update status.
+checks the actual snapshot mode, full partition inventory and non-partial update
+status. For VABC/userspace snapshots the payload must retain `disable_ublk`;
+for kernel snapshots, upstream omits that inapplicable flag. A payload may not
+silently change the snapshot mode declared in target-files.
 An omitted `vabc_cow_version` is compared as version 2, matching the pinned
 upstream merge tool's default. Explicit version differences still fail.
 

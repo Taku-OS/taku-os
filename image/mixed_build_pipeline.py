@@ -214,9 +214,17 @@ def validate_packages(signed, ota_path, fastboot_path, disable_ublk=False):
     parts = [part["name"] for part in payload["partitions"]]
     mixed.require(not payload["partialUpdate"] and len(parts) == len(set(parts)) and set(parts) == set(ab),
                   "full OTA payload partition inventory differs from target-files")
-    mixed.require(not disable_ublk or payload["disableUblk"], "OTA lost Vendor Base disable_ublk compatibility")
+    dynamic = mixed.properties(signed, "dynamic_partitions_info.txt")
+    mixed.require(payload["snapshotEnabled"] == (dynamic.get("virtual_ab") == "true")
+                  and payload["vabcEnabled"] == (dynamic.get("virtual_ab_compression") == "true"),
+                  "OTA snapshot mode differs from target-files")
+    # delta_generator emits disable_ublk only for VABC. Kernel snapshots do not
+    # use either userspace backend (UBLK/dm-user); don't require an inert flag.
+    mixed.require(not disable_ublk or not payload["vabcEnabled"] or payload["disableUblk"],
+                  "OTA lost Vendor Base disable_ublk compatibility")
     return {"otaType": "AB", "fullOta": True, "verifiedFastbootPartitions": checked,
-            "payloadPartitions": parts, "disableUblk": payload["disableUblk"]}
+            "payloadPartitions": parts, "disableUblk": payload["disableUblk"],
+            "snapshotEnabled": payload["snapshotEnabled"], "vabcEnabled": payload["vabcEnabled"]}
 
 
 @contextmanager
