@@ -261,11 +261,19 @@ def _derive_snapshot(base,overlays,additions=(),profile=None,content_overrides=N
     return dest,key
 
 
+# image/verify-artifacts.py runs these Core/tokay verifier layers; a repaired
+# verifier carries them, even onto a base snapshot that predates the layering.
+LAYERED_VERIFIER=('image/core/verify-core-artifacts.py','image/core/core-artifacts.json',
+                  'image/devices/tokay/verify-device-artifacts.py')
+
+
 def repair_snapshot(base,overlays):
     """Derive immutable build-controller repairs without importing unrelated WIP."""
-    allowed={'Android.bp','image/build.sh','image/resume-check.py','image/check-incremental.py','image/verify-artifacts.py','image/ninja-fifo-guard.py'}
+    allowed={'Android.bp','image/build.sh','image/resume-check.py','image/check-incremental.py','image/verify-artifacts.py','image/ninja-fifo-guard.py',*LAYERED_VERIFIER}
     if not overlays or any(name not in allowed for name in overlays):raise SystemExit('Only explicit build-controller repair overlays are supported')
-    return _derive_snapshot(base,overlays)
+    if 'image/verify-artifacts.py' in overlays:
+        overlays=[*overlays,*(name for name in LAYERED_VERIFIER if name not in overlays)]
+    return _derive_snapshot(base,overlays,additions=LAYERED_VERIFIER)
 
 
 def integration_snapshot(base,profile):

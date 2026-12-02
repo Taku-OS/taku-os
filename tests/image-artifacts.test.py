@@ -2,6 +2,8 @@
 """Package contract tests, not simulated phone acceptance."""
 import hashlib,io,json,pathlib,struct,subprocess,sys,tempfile,unittest,zipfile
 ROOT=pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'tests'))
+import apk_signing_fixture
 BUILD_NUMBER='20261020010000'
 BUILD_TIMESTAMP='1792458000'
 # Pixel products retain a stock fingerprint independently of our build number.
@@ -37,7 +39,7 @@ sBbmg2OAUNLEMO6nwmocSdN2ClirfxqCzJOLSDE4QyS9BAH6EhY6UFcOaE0=
 -----END CERTIFICATE-----
 '''
 class ArtifactBoundary(unittest.TestCase):
-    def fixture(self,device='tokay',omit=None,google=False,system_device=None,vendor_device=None,variant='userdebug',stale_agent=False,release='17',sdk='37',ota_sdk='37',build_incremental=BUILD_NUMBER,omit_identity=None,ota_changes=None,run_input=True,product_incremental=None,certificate=None,vbmeta_flags=0):
+    def fixture(self,device='tokay',omit=None,google=False,system_device=None,vendor_device=None,variant='userdebug',stale_agent=False,release='17',sdk='37',ota_sdk='37',build_incremental=BUILD_NUMBER,omit_identity=None,ota_changes=None,run_input=True,product_incremental=None,certificate=None,vbmeta_flags=0,signers=None):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         base=pathlib.Path(temp.name);product=base/'product';results=base/'results';results.mkdir()
         if run_input:
@@ -59,7 +61,7 @@ class ArtifactBoundary(unittest.TestCase):
             z.writestr('VENDOR/build.prop','ro.product.vendor.device='+(vendor_device or device)+'\n')
             z.writestr('META/misc_info.txt','ab_update=true\ndefault_system_dev_certificate=build/make/target/product/security/testkey\navb_enable=true\navb_vbmeta_algorithm=SHA256_RSA4096\n')
             z.writestr('META/ab_partitions.txt','boot\nsystem\nsystem_ext\nproduct\nvendor\n')
-            z.writestr('META/apkcerts.txt','name="TakuAssistant.apk" certificate="platform.x509.pem"\n')
+            z.writestr('META/apkcerts.txt',''.join('name="'+m+'.apk" certificate="platform.x509.pem"\n' for m in ('TakuAssistant','TakuNotebook','TakuGestureOverlay')))
             if certificate is not None:
                 memory=io.BytesIO()
                 with zipfile.ZipFile(memory,'w') as nested:nested.writestr('testkey.x509.pem',certificate)
@@ -95,6 +97,10 @@ class ArtifactBoundary(unittest.TestCase):
             if omit != 'resolver':
                 z.writestr('SYSTEM_EXT/etc/resolv.conf','nameserver 127.0.0.1\n')
             if google:z.writestr('PRODUCT/priv-app/NexusLauncher/NexusLauncher.apk',b'forbidden package fixture')
+        # Core platform modules share the image platform key (image/core/core-artifacts.json).
+        platform_signers={name:AOSP_TEST_CERTIFICATE for name in ('TakuAssistant','TakuNotebook','TakuGestureOverlay')}
+        platform_signers.update(signers or {})
+        apk_signing_fixture.sign_archive_apks(folder/'target.zip',platform_signers)
         with zipfile.ZipFile(product/'test-ota.zip','w') as z:
             metadata={'pre-device':device,'ota-type':'AB','post-build':BUILD_FINGERPRINT,
                       'post-build-incremental':BUILD_NUMBER,'post-timestamp':BUILD_TIMESTAMP,

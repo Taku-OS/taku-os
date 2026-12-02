@@ -55,7 +55,7 @@ m -j"${TAKU_EMULATOR_JOBS:-24}" droid apksigner
 product=out/target/product/taku_emu64a
 if [ -f /taku/system/taku-surf/Android.bp ]; then
     test -s "$product/system_ext/app/TakuSurf/TakuSurf.apk"
-    test -s "$product/system_ext/overlay/TakuSurfBrowserOverlay/TakuSurfBrowserOverlay.apk"
+    test -s "$product/system_ext/overlay/TakuSurfBrowserOverlay.apk"
 fi
 python3 /taku/image/emulator/prepare-audio.py --product "$product" > /results/emulator-audio.json
 python3 /taku/image/verify-island-artifacts.py --product "$product" \
@@ -63,7 +63,11 @@ python3 /taku/image/verify-island-artifacts.py --product "$product" \
 python3 /taku/system/ai/verify-rom.py --assistant-pair \
     "$product/system_ext/priv-app/TakuAssistant/TakuAssistant.apk" "$product/system_ext/app/TakuAgent/TakuAgent.apk" \
     --aapt2 out/host/linux-x86/bin/aapt2 --output /results/assistant-pair.json
-extra_tar_files=(assistant-pair.json emulator-audio.json)
+# Same Core gate as the phones (modules, platform signer, 16 KB ELF alignment,
+# no vendor/odm leakage) plus the emulator device layer.
+python3 /taku/image/devices/emu64a/verify-device-artifacts.py --product "$product" \
+    --output /results/device-artifacts.json
+extra_tar_files=(assistant-pair.json emulator-audio.json device-artifacts.json)
 if [ "$include_google_apps" = "true" ]; then
     python3 /taku/image/emulator/verify-default-apps.py --product "$product" \
         --tools out/host/linux-x86/bin --output /results/default-apps.json
