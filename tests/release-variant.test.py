@@ -103,6 +103,17 @@ class ProductConfigTest(unittest.TestCase):
 
 
 class SwitchTest(unittest.TestCase):
+    def test_scan_accepts_only_root_sealed_input_manifests(self):
+        listing = json.dumps({'files': [{'path': 'image/emulator/lineage_taku_emu_arm64.mk'}]})
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            for name in ('emulator-input.json', 'input-manifest.json'):
+                (root / name).write_text(listing)
+            self.assertEqual(RV['scan'](root), [])
+            (root / 'image').mkdir()
+            (root / 'image/emulator-input.json').write_text(listing)
+            self.assertTrue(any(v.startswith('image/emulator-input.json') for v in RV['scan'](root)))
+
     def test_parse(self):
         for value, expected in ((None, False), ('', False), ('false', False), ('true', True)):
             self.assertIs(RV['parse'](value), expected)
