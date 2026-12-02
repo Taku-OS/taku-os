@@ -108,8 +108,13 @@ with zipfile.ZipFile(packages[0]) as archive:
     signing_evidence['vbmetaFlags']=vbmeta_flags
     for suffix in ['/TakuAssistant.apk','/agentos-task-broker.jar','/agentos-virtual-display.jar','/agentos-resolver-bridge.jar','/phone-display','/taku-device','/device-probe.sh','/taku-runtime-start','/codex/codex.tar.gz','/bin/magpie','/bin/magpie-runtime','/etc/init/taku-magpie.rc','/etc/magpie-LICENSE']:
         if not any(n.endswith(suffix) for n in names):raise SystemExit('Missing Taku integration: '+suffix)
-    for entry in ['SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk','SYSTEM_EXT/etc/default-permissions/taku-notebook.xml']:
-        if entry not in names:raise SystemExit('Missing Taku integration: '+entry)
+    for entry in (
+        'SYSTEM_EXT/etc/default-permissions/taku-assistant.xml',
+        'SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk',
+        'SYSTEM_EXT/etc/default-permissions/taku-notebook.xml',
+    ):
+        if entry not in names:
+            raise SystemExit('Missing Taku integration: '+entry)
     # Gesture navigation (one bottom handle) is the default mode; TakuGestureOverlay moves the
     # assistant from the corner swipe to the handle's double tap (image/taku-core.mk).
     if 'com.android.internal.systemui.navbar.gestural' not in product_props.get('ro.boot.vendor.overlay.theme','').split(';'):
@@ -125,6 +130,15 @@ with zipfile.ZipFile(packages[0]) as archive:
     agent_ui_declared=(input_manifest.is_file() and any(
         item['path']=='system/agent-app/out/TakuAgent.apk'
         for item in json.loads(input_manifest.read_text())['files']))
+    surf_entries=('SYSTEM_EXT/app/TakuSurf/TakuSurf.apk',
+                  'SYSTEM_EXT/overlay/TakuSurfBrowserOverlay/TakuSurfBrowserOverlay.apk')
+    surf_declared=input_manifest.is_file() and any(
+        item['path']=='system/taku-surf/Android.bp'
+        for item in json.loads(input_manifest.read_text())['files'])
+    if surf_declared or any(entry in names for entry in surf_entries):
+        for entry in surf_entries:
+            if entry not in names or not archive.getinfo(entry).file_size:
+                raise SystemExit('Missing Taku Surf integration: '+entry)
     if agent_ui_declared or run_input.get('agentUi') or 'SYSTEM_EXT/app/TakuAgent/TakuAgent.apk' in names:
         ui_gate=runpy.run_path(str(repository/'image/agent_ui.py'))
         agent_ui_integration=ui_gate['verify_archive'](
