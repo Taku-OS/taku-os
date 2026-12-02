@@ -51,6 +51,34 @@ def read_properties(path):
     return values
 
 
+# Every occurrence counts: init keeps the first value of a read-only ro.* property and
+# loads system/build.prop and prop.default before system_ext, so a stray value in any
+# file can win. Same rule as image/release_variant.py verify_target_files.
+SECURITY_PROPERTIES = {'ro.debuggable': '1', 'ro.adb.secure': '1', 'ro.secure': '1', 'ro.force.debuggable': '0'}
+REQUIRED_SECURITY = {'ro.debuggable': 'build.prop', 'ro.secure': None, 'ro.adb.secure': 'system_ext/etc/build.prop'}
+PROPERTY_FILE = re.compile(r'(^|/)(build\.prop|default\.prop|prop\.default)$')
+
+
+def security_properties(system):
+    """Check each managed security property in every property file under system/."""
+    found = {}
+    for path in sorted(p for p in system.rglob('*') if p.is_file() and PROPERTY_FILE.search(p.name)):
+        rel = path.relative_to(system).as_posix()
+        for number, line in enumerate(path.read_text(errors='replace').splitlines(), 1):
+            if '=' not in line or line.lstrip().startswith('#'):
+                continue
+            key, value = (part.strip() for part in line.split('=', 1))
+            key = key.removesuffix('?').strip()
+            if key in SECURITY_PROPERTIES:
+                require(value == SECURITY_PROPERTIES[key], '%s=%s in system/%s:%d (expected %s)'
+                        % (key, value, rel, number, SECURITY_PROPERTIES[key]))
+                found.setdefault(key, []).append(rel)
+    for key, where in REQUIRED_SECURITY.items():
+        require(key in found and (where is None or where in found[key]),
+                'Missing %s%s' % (key, '' if where is None else ' in system/' + where))
+    return {key: sorted(set(files)) for key, files in sorted(found.items())}
+
+
 def device_path(product, path):
     """Map an on-device absolute path onto the merged GSI product tree."""
     parts = pathlib.PurePosixPath(path).parts
@@ -126,11 +154,8 @@ def verify_product(product, debugfs=None, raw_image=None, with_core=True, core_c
     require(product_props.get('ro.product.product.device') == DEVICE, 'Wrong GSI device')
     require(ext_props.get('ro.taku.image.target') == 'gsi', 'GSI is not marked ro.taku.image.target=gsi')
     require(ext_props.get('lineage.updater.uri') == NO_OTA_URI, 'GSI must not consume a real OTA feed')
-    require(system_props.get('ro.debuggable') == '1', 'GSI dev preview must be debuggable (ro.debuggable is not 1)')
-    require(ext_props.get('ro.adb.secure') == '1', 'GSI must keep ADB authentication (ro.adb.secure=1)')
-    require(system_props.get('ro.secure', '1') == '1', 'GSI must keep ro.secure=1')
+    security = security_properties(system)
     for props in (system_props, ext_props, product_props):
-        require(props.get('ro.force.debuggable', '0') == '0', 'ro.force.debuggable is set')
         require(props.get('ro.taku.image.distribution') != 'internal-test-only',
                 'Vanilla GSI carries the internal-test-only distribution marker')
     google = sorted(p.relative_to(product).as_posix() for p in system.rglob('*')
@@ -140,6 +165,7 @@ def verify_product(product, debugfs=None, raw_image=None, with_core=True, core_c
     report = {'schema': 'taku.gsi-verification/1', 'product': PRODUCT_NAME, 'device': DEVICE,
               'layout': 'merged-system', 'systemImageBytes': system_image.stat().st_size,
               'properties': {'ro.debuggable': '1', 'ro.adb.secure': '1', 'lineage.updater.uri': NO_OTA_URI},
+              'securityProperties': security,
               'initReferences': init_references(product), 'deviceVerified': False}
     if debugfs:
         report['rootSymlinks'] = image_symlinks(raw_image or system_image, debugfs)

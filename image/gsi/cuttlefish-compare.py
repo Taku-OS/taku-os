@@ -43,8 +43,11 @@ PROBES = {
     'takuTarget': 'getprop ro.taku.image.target',
     'pageSize': 'getconf PAGE_SIZE',
     'vintf': 'vintf 2>&1 | grep -i "compatible?" | tail -n 1',
-    'avcDenials': 'dmesg 2>/dev/null | grep -c "avc:  denied" ; true',
-    'takuAvcDenials': 'dmesg 2>/dev/null | grep "avc:  denied" | grep -c "taku\\|agentos" ; true',
+    # logd keeps audit records readable by the shell UID; a failed read must not count as zero.
+    'avcDenials': 'out=$(logcat -d -b all 2>&1) || { echo AVC_READ_FAILED; exit 0; }; '
+                  'printf "%s\\n" "$out" | grep -c "avc:  denied"',
+    'takuAvcDenials': 'out=$(logcat -d -b all 2>&1) || { echo AVC_READ_FAILED; exit 0; }; '
+                      'printf "%s\\n" "$out" | grep "avc:  denied" | grep -c "taku\\|agentos"',
     'fatal': 'logcat -d -b crash 2>/dev/null | grep -cE "FATAL EXCEPTION|UnsatisfiedLinkError" ; true',
     'rootLinks': 'readlink /system_ext; readlink /product',
     'services': 'for s in ' + ' '.join(TAKU_SERVICES) + '; do echo "$s=$(getprop init.svc.$s)"; done',
@@ -94,15 +97,20 @@ def evaluate(variant, obs):
     packages = pairs(obs.get('packages', ''))
     check('takuPackages', 'taku', all(packages.get(p, '').startswith('package:') for p in TAKU_PACKAGES), packages)
     check('homeIsAgent', 'taku', 'org.agentos.agent' in obs.get('homeRole', ''), obs.get('homeRole'))
-    check('assistantRole', 'taku', 'org.agentos.assistant' in obs.get('assistantRole', ''), obs.get('assistantRole'))
+    # Taku's ASSISTANT holder is the Agent (SystemAssistantService); org.agentos.assistant must not hold it.
+    check('assistantRole', 'taku', obs.get('assistantRole', '').split() == ['org.agentos.agent'],
+          obs.get('assistantRole'))
     check('inputMethod', 'taku', IME in obs.get('ime', '').split(), obs.get('ime'))
     check('offlineVoiceModels', 'taku', (number(obs.get('voiceModels')) or 0) > 0, obs.get('voiceModels'))
     check('virtualDisplayFeature', 'taku', obs.get('virtualDisplay', '').strip() == 'true', obs.get('virtualDisplay'))
+    # core/taku-device.sh wraps the probe result in a taku/0.1 response envelope.
     try:
         probe = json.loads(obs.get('deviceProbe') or '')
-        ok = probe.get('schema') == 'taku.device-capabilities/1' and probe.get('capabilities')
     except ValueError:
-        probe, ok = obs.get('deviceProbe'), False
+        probe = obs.get('deviceProbe')
+    result = probe.get('result') if isinstance(probe, dict) and probe.get('ok') is True else None
+    ok = (isinstance(result, dict) and result.get('schema') == 'taku.device-capabilities/1'
+          and bool(result.get('capabilities')))
     check('deviceProbe', 'taku', ok, probe)
     return checks
 
@@ -139,12 +147,18 @@ class Host:
     def shell(self, command):
         return self.adb('shell', command, check=False, timeout=180)
 
-    def wait_boot(self):
+    def boot_id(self):
+        return self.shell('cat /proc/sys/kernel/random/boot_id').strip()
+
+    def wait_boot(self, previous_boot_id=None):
+        """Wait for sys.boot_completed; with previous_boot_id, only on a new boot."""
         self.adb('wait-for-device', timeout=BOOT_TIMEOUT)
         deadline = time.monotonic() + BOOT_TIMEOUT
         while time.monotonic() < deadline:
-            if self.shell('getprop sys.boot_completed').strip() == '1':
-                return
+            current = self.boot_id()
+            new_boot = previous_boot_id is None or (current and current != previous_boot_id)
+            if new_boot and self.shell('getprop sys.boot_completed').strip() == '1':
+                return current
             time.sleep(5)
         raise RuntimeError('Cuttlefish did not finish booting')
 
@@ -163,8 +177,16 @@ class Host:
             self.adb('shell', 'gsi_tool', 'install', '--gsi-size', str(image.stat().st_size),
                      '--userdata-size', str(USERDATA_BYTES), '--wipe', stdin=stream, timeout=1800)
         self.adb('shell', 'gsi_tool', 'enable')
+        before = self.boot_id()
+        if not before:
+            raise RuntimeError('Cannot read boot_id before the DSU reboot')
         self.adb('reboot')
-        self.wait_boot()
+        self.adb('wait-for-disconnect', check=False, timeout=180)
+        # The old adbd may still answer with boot_completed=1: require a new boot.
+        self.wait_boot(previous_boot_id=before)
+        # adbd restarts unprivileged after reboot; root works only on a debuggable image.
+        self.adb('root', check=False)
+        self.adb('wait-for-device', timeout=BOOT_TIMEOUT)
 
 
 def observe(host):

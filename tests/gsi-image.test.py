@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -218,10 +219,10 @@ class VerifierTest(unittest.TestCase):
 
     def test_property_gates(self):
         for path, text, message in (
-            ('system/build.prop', 'ro.secure=1\nro.debuggable=0\n', 'must be debuggable'),
-            ('system/build.prop', 'ro.secure=0\nro.debuggable=1\n', 'ro.secure=1'),
+            ('system/build.prop', 'ro.secure=1\nro.debuggable=0\n', 'ro.debuggable=0 in system/build.prop'),
+            ('system/build.prop', 'ro.secure=0\nro.debuggable=1\n', 'ro.secure=0 in system/build.prop'),
             ('system/system_ext/etc/build.prop', 'ro.taku.image.target=gsi\nro.adb.secure=0\n'
-             'lineage.updater.uri=http://127.0.0.1:9/gsi-no-ota\n', 'ADB authentication'),
+             'lineage.updater.uri=http://127.0.0.1:9/gsi-no-ota\n', 'ro.adb.secure=0 in system/system_ext'),
             ('system/system_ext/etc/build.prop', 'ro.taku.image.target=gsi\nro.adb.secure=1\n'
              'lineage.updater.uri=https://worker.taku.ai/os-update/v1/canary/{device}\n', 'OTA feed'),
             ('system/product/etc/build.prop', 'ro.product.product.name=lineage_taku_gsi_arm64\n'
@@ -232,6 +233,30 @@ class VerifierTest(unittest.TestCase):
                 self.tree.put(path, text)
                 self.fails(message)
                 self.tree.put(path, original)
+
+    def test_security_properties_count_in_every_property_file(self):
+        report = self.verify()
+        self.assertEqual(report['securityProperties']['ro.adb.secure'], ['system_ext/etc/build.prop'])
+        for path, text, message in (
+            ('system/build.prop', 'ro.secure=1\nro.debuggable=1\nro.adb.secure=0\n', 'ro.adb.secure=0 in system/build.prop'),
+            ('system/etc/prop.default', 'ro.adb.secure=0\n', 'ro.adb.secure=0 in system/etc/prop.default'),
+            ('system/product/etc/build.prop', 'ro.product.product.name=lineage_taku_gsi_arm64\n'
+             'ro.product.product.device=generic_arm64\nro.debuggable=0\n', 'ro.debuggable=0'),
+            ('system/system_ext/etc/build.prop', 'ro.taku.image.target=gsi\nro.adb.secure=1\nro.secure?=0\n'
+             'lineage.updater.uri=http://127.0.0.1:9/gsi-no-ota\n', 'ro.secure=0'),
+            ('system/etc/prop.default', 'ro.force.debuggable=1\n', 'ro.force.debuggable=1'),
+        ):
+            with self.subTest(path=path, message=message):
+                target = self.root / path
+                original = target.read_text() if target.is_file() else None
+                self.tree.put(path, text)
+                self.fails(message)
+                if original is None:
+                    target.unlink()
+                else:
+                    self.tree.put(path, original)
+        self.tree.put('system/build.prop', 'ro.debuggable=1\n')
+        self.fails('Missing ro.secure')
 
     def test_google_and_internal_payload_fail(self):
         self.tree.put('system/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk')
@@ -321,6 +346,16 @@ class DsuPackageTest(unittest.TestCase):
             DSU['package'](self.image, self.dir / 'o4', '1')
 
 
+def device_response(ok=True, result=None):
+    # Same envelope as core/taku-device.sh.
+    if result is None:
+        result = {'schema': 'taku.device-capabilities/1',
+                  'capabilities': [{'id': 'aec', 'status': 'unavailable', 'reason': 'AEC_UNAVAILABLE'}]}
+    body = {'protocol': 'taku/0.1', 'type': 'response', 'id': 'device-cli', 'ok': ok}
+    body['result' if ok else 'error'] = result
+    return json.dumps(body)
+
+
 def healthy(variant):
     obs = {'bootCompleted': '1\n', 'gsiRunning': '1\n', 'selinux': 'Enforcing\n',
            'vintf': 'Device manifest <==> framework compatibility matrix? compatible? true\n',
@@ -330,10 +365,9 @@ def healthy(variant):
             'productName': 'lineage_taku_gsi_arm64', 'takuTarget': 'gsi', 'debuggable': '1', 'adbSecure': '1',
             'takuAvcDenials': '0', 'services': ''.join('%s=running\n' % s for s in CF['TAKU_SERVICES']),
             'packages': ''.join('%s=package:/system_ext/app/x.apk\n' % p for p in CF['TAKU_PACKAGES']),
-            'homeRole': 'org.agentos.agent\n', 'assistantRole': 'org.agentos.assistant\n',
+            'homeRole': 'org.agentos.agent\n', 'assistantRole': 'org.agentos.agent\n',
             'ime': CF['IME'] + '\n', 'voiceModels': '12\n', 'virtualDisplay': 'true\n',
-            'deviceProbe': json.dumps({'schema': 'taku.device-capabilities/1',
-                                       'capabilities': [{'id': 'aec', 'status': 'unavailable'}]}),
+            'deviceProbe': device_response(),
         })
     return obs
 
@@ -370,6 +404,80 @@ class CuttlefishReportTest(unittest.TestCase):
                 report = CF['summarize']({variant: CF['evaluate'](variant, obs),
                                           other: CF['evaluate'](other, healthy(other))})
                 self.assertFalse(report['passed'])
+
+    def test_device_probe_envelope(self):
+        script = (ROOT / 'core/taku-device.sh').read_text()
+        self.assertIn('"protocol":"taku/0.1","type":"response","id":"device-cli","ok":true,"result":%s', script)
+        bare = json.dumps({'schema': 'taku.device-capabilities/1', 'capabilities': [{'id': 'aec'}]})
+        for value in (device_response(ok=False, result={'code': 'X'}), bare,
+                      device_response(result={'schema': 'taku.device-capabilities/1', 'capabilities': []}),
+                      device_response(result={'schema': 'other', 'capabilities': [{'id': 'aec'}]}), ''):
+            with self.subTest(value=value):
+                obs = healthy('taku')
+                obs['deviceProbe'] = value
+                checks = {c['id']: c['passed'] for c in CF['evaluate']('taku', obs)}
+                self.assertFalse(checks['deviceProbe'])
+
+    def test_assistant_role_must_be_the_agent(self):
+        # Same holder the HOME/ASSISTANT policy enforces on devices.
+        self.assertIn("android.app.role.ASSISTANT org.agentos.agent", (ROOT / 'image/runtime/start').read_text())
+        for value in ('org.agentos.assistant\n', '\n', 'org.agentos.agent\norg.agentos.assistant\n'):
+            with self.subTest(value=value):
+                obs = healthy('taku')
+                obs['assistantRole'] = value
+                checks = {c['id']: c['passed'] for c in CF['evaluate']('taku', obs)}
+                self.assertFalse(checks['assistantRole'])
+
+    def test_unreadable_audit_log_is_not_zero_denials(self):
+        for probe in ('avcDenials', 'takuAvcDenials'):
+            self.assertIn('AVC_READ_FAILED', CF['PROBES'][probe])
+            self.assertNotIn('2>/dev/null', CF['PROBES'][probe])
+        obs = healthy('taku')
+        obs['avcDenials'] = obs['takuAvcDenials'] = 'AVC_READ_FAILED\n'
+        checks = {c['id']: c['passed'] for c in CF['evaluate']('taku', obs)}
+        self.assertFalse(checks['avcDenialsRecorded'])
+        self.assertFalse(checks['noTakuAvcDenials'])
+
+    @unittest.skipUnless(shutil.which('sh') and shutil.which('grep'), 'POSIX shell required')
+    def test_avc_probe_reports_a_failed_log_read(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tool = Path(temp) / 'logcat'
+            for body, expected in (('echo "logcat: permission denied" >&2; exit 1', 'AVC_READ_FAILED'),
+                                   ('echo "avc:  denied { read } scontext=u:r:taku_x:s0"; echo ok', '1')):
+                tool.write_text('#!/bin/sh\n' + body + '\n')
+                tool.chmod(0o755)
+                out = subprocess.run(['sh', '-c', CF['PROBES']['avcDenials']], capture_output=True, text=True,
+                                     env={'PATH': temp + ':/usr/bin:/bin'}).stdout.strip()
+                self.assertEqual(out, expected)
+
+    def test_dsu_reboot_waits_for_a_new_boot_and_regains_root(self):
+        class FakeHost(CF['Host']):
+            def __init__(self):
+                self.calls, self.boot = [], 'old'
+                self.completed_reads = 0
+
+            def adb(self, *args, **kwargs):
+                self.calls.append(args)
+                return ''
+
+            def shell(self, command):
+                if 'boot_id' in command:
+                    # The old adbd keeps answering for a while after `adb reboot`.
+                    reads = sum(1 for c in self.calls if c == ('boot_id',))
+                    self.calls.append(('boot_id',))
+                    return ('old' if reads < 3 else 'new') + '\n'
+                return '1\n'
+
+        host = FakeHost()
+        with tempfile.TemporaryDirectory() as temp, unittest.mock.patch.object(CF['time'], 'sleep'):
+            image = Path(temp) / 'system.img'
+            image.write_bytes(b'x' * 4096)
+            host.install_dsu(image)
+        adb = [c for c in host.calls if c != ('boot_id',)]
+        reboot = adb.index(('reboot',))
+        self.assertEqual(adb[reboot + 1], ('wait-for-disconnect',))
+        self.assertEqual(adb[-2:], [('root',), ('wait-for-device',)])
+        self.assertGreaterEqual(sum(1 for c in host.calls if c == ('boot_id',)), 4)
 
     def test_refuses_non_arm64_kvm_host(self):
         if CF['platform'].machine() in ('aarch64', 'arm64'):

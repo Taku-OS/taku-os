@@ -78,5 +78,5 @@ python3 image/gsi/cuttlefish-compare.py --cvd-host /abs/cvd-host_package \
   --output /abs/cf-compare
 ```
 
-Not yet done: no GSI has been built from this product and the harness has not run on a
-Cuttlefish host. Its decisions are unit-tested with recorded observation shapes only.
+Status: the GSI and its DSU set have been built and pass every offline gate above. The
+harness has not run on a Cuttlefish host yet; its decisions and boot handling are unit-tested only.
