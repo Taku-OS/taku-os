@@ -57,8 +57,9 @@ this.
 
 - A group holds your **10 newest** notifications. When you post an 11th, the oldest leaves the group
   on the lock screen. It stays in the notification shade and in your app.
-- Collapsed, a group shows up to 3 notifications as a stack (the topmost group shows up to 5): the
-  newest in front, the next ones peeking below it. A badge on the front card's picture shows the
+- Collapsed, every group shows up to 3 layers: the newest notification in front and up to two faint
+  card backs below it (8 dp lower and inset 12 dp per side). Only the front card shows content;
+  opening the group reveals each notification. A badge on the front card's picture shows the
   group's count, and `+N` counts the ones not shown.
 - Opening or dismissing the front notification brings the next one forward. A tap on the stack opens
   the whole group.

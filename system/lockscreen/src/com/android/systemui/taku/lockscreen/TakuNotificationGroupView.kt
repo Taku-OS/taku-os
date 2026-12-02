@@ -3,9 +3,12 @@ package com.android.systemui.taku.lockscreen
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -17,7 +20,8 @@ import kotlin.math.abs
  * One app's notifications ([TakuNotificationGroup]) on the lock screen, like an iPhone group.
  *
  * Collapsed: the newest card in front; the next [TakuNotificationGroup.stackVisible] − 1 cards peek
- * out below it, each [PEEK_DP] lower and [PEEK_SCALE_STEP] smaller, drawn behind it. With more than one
+ * out below it, each [PEEK_DP] lower and inset [PEEK_INSET_DP] on each side (Figma 979:544).
+ * Only their surface is drawn while stacked; content appears when the group opens. With more than one
  * notification, the front card's picture carries a badge with the group's count, and a `+N` pill under
  * the stack counts the ones that do not show. Opening or dismissing the front card (its own tap and
  * swipe) brings the next one forward. A tap on the peeking cards or the pill opens the group.
@@ -63,6 +67,10 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
     }
     private val pill = RectF()
     private val pictureRect = Rect()
+    private val surfacePath = Path()
+    private val surfaceBounds = RectF()
+    private val peekPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PEEK_FILL }
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
     /** Open as a column. The list remembers it per group while the lock screen shows. */
     var expanded = false
@@ -190,21 +198,25 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
         } else {
             val step = minOf(index, g.stackVisible - 1).coerceAtLeast(1)
             ty = frontHeight + dp(PEEK_DP) * step - card.measuredHeight
-            scale = 1f - PEEK_SCALE_STEP * step
+            scale = (1f - dp(PEEK_INSET_DP) * 2f * step / card.measuredWidth.coerceAtLeast(1))
+                .coerceAtLeast(0f)
             alpha = if (index < g.stackVisible) 1f else 0f
         }
         card.pivotX = card.measuredWidth / 2f
         card.pivotY = card.measuredHeight.toFloat()
         // Hidden cards take no touches; peeking ones are opened through the group (onInterceptTouchEvent).
         card.visibility = if (alpha > 0f) VISIBLE else INVISIBLE
+        card.importantForAccessibility = if (expanded || index == 0) IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         if (pendingAnimation && card.isLaidOut && card.card != null) {
-            card.animate().translationY(ty).scaleX(scale).scaleY(scale).alpha(alpha)
+            card.animate().translationY(ty).scaleX(scale).scaleY(1f).alpha(alpha)
+                .setUpdateListener { invalidate() }
                 .setDuration(MOVE_MS).setInterpolator(EASE).start()
         } else {
             card.animate().cancel()
             card.translationY = ty
             card.scaleX = scale
-            card.scaleY = scale
+            card.scaleY = 1f
             card.alpha = alpha
         }
     }
@@ -221,6 +233,62 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
     }
 
     // endregion
+
+    /**
+     * Glass surfaces must not composite another notification's text through the front card.
+     * Exclude nearer rounded surfaces before drawing a rear card, including during the transition.
+     * In the resting stack the rear layers are just surface/300 shells, not mini notifications.
+     * Use parent coordinates so the corner radius stays 24 dp as the width changes.
+     */
+    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+        val ordered = ordered()
+        val index = ordered.indexOf(child)
+        if (index < 0) return super.drawChild(canvas, child, drawingTime)
+        val checkpoint = canvas.save()
+        try {
+            for (nearer in ordered.take(index)) {
+                if (nearer.visibility != VISIBLE || nearer.alpha == 0f) continue
+                outline(nearer)
+                canvas.clipOutPath(surfacePath)
+            }
+            if (!expanded && index > 0) {
+                outline(child)
+                peekPaint.alpha = (255f * 0.16f * child.alpha).toInt()
+                canvas.drawPath(surfacePath, peekPaint)
+                drawRim(canvas, child, 0.24f)
+                return false
+            }
+            val animating = super.drawChild(canvas, child, drawingTime)
+            outline(child)
+            drawRim(canvas, child, 1f)
+            return animating
+        } finally {
+            canvas.restoreToCount(checkpoint)
+        }
+    }
+
+    private fun outline(view: View) {
+        surfaceBounds.set(0f, 0f, view.width.toFloat(), view.height.toFloat())
+        view.matrix.mapRect(surfaceBounds)
+        surfaceBounds.offset(view.left.toFloat(), view.top.toFloat())
+        surfacePath.rewind()
+        surfacePath.addRoundRect(surfaceBounds, dp(24f), dp(24f), Path.Direction.CW)
+    }
+
+    /** Figma's glass light is top-left (315 degrees), intensity 1 on the front and .24 behind.
+     * Reuse the native lockscreen glass rim; keep it inside the surface so adjacent layers stay crisp.
+     */
+    private fun drawRim(canvas: Canvas, view: View, intensity: Float) {
+        val stroke = dp(TakuGlass.RIM_DP)
+        surfaceBounds.inset(stroke / 2f, stroke / 2f)
+        rimPaint.strokeWidth = stroke
+        rimPaint.alpha = (255f * intensity * view.alpha).toInt()
+        rimPaint.shader = LinearGradient(surfaceBounds.left, surfaceBounds.top,
+            surfaceBounds.right, surfaceBounds.bottom, TakuGlass.RIM_LIGHT, TakuGlass.RIM_DARK,
+            Shader.TileMode.CLAMP)
+        val radius = (dp(24f) - stroke / 2f).coerceAtLeast(0f)
+        canvas.drawRoundRect(surfaceBounds, radius, radius, rimPaint)
+    }
 
     // region Badge and +N
 
@@ -308,14 +376,15 @@ class TakuNotificationGroupView(context: Context) : ViewGroup(context) {
     private fun dp(value: Float) = value * density
 
     companion object {
-        const val PEEK_DP = 10f
-        const val PEEK_SCALE_STEP = 0.05f
+        const val PEEK_DP = 8f
+        const val PEEK_INSET_DP = 12f
         const val GAP_DP = 8f
         const val PILL_ROW_DP = 28f
         const val BADGE_RADIUS_DP = 11f
         const val MOVE_MS = 320L
         private val EASE = PathInterpolator(0.2f, 0f, 0f, 1f)
         private val PILL_FILL = Color.argb(0.24f, 1f, 1f, 1f)
+        private val PEEK_FILL = Color.argb(0.16f, 1f, 1f, 1f)
         private val BADGE_INK = Color.rgb(0x1B, 0x1B, 0x1B)
         /** "Collapse", the framework's own string for closing an expanded notification. */
         private val SHOW_LESS = com.android.internal.R.string.expand_button_content_description_expanded

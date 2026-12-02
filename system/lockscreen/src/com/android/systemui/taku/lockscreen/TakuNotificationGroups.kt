@@ -12,7 +12,7 @@ import org.json.JSONObject
  *   oldest leaves the group (it stays in the shade and in the app; only the lock screen drops it);
  * - groups are ordered by their newest notification;
  * - collapsed, a group shows [STACK_VISIBLE] notifications as a stack (the newest in front, the next
- *   ones peeking below it), the topmost group [TOP_STACK_VISIBLE]; the rest are counted as `+N`.
+ *   two surfaces peeking below it, as in Figma 979:544); the rest are counted as `+N`.
  *   Opening or dismissing the front one brings the next one forward.
  */
 data class TakuNotificationGroup(
@@ -32,7 +32,6 @@ data class TakuNotificationGroup(
 object TakuNotificationGroups {
     const val MAX_PER_GROUP = 10
     const val STACK_VISIBLE = 3
-    const val TOP_STACK_VISIBLE = 5
 
     /** [cards] are newest first, as [TakuLockscreenNotifications.cards] gives them. */
     fun group(cards: List<TakuNotificationCard>): List<TakuNotificationGroup> {
@@ -41,10 +40,9 @@ object TakuNotificationGroups {
             val list = byApp.getOrPut(keyOf(card)) { ArrayList() }
             if (list.size < MAX_PER_GROUP) list += card
         }
-        return byApp.entries.mapIndexed { index, (key, members) ->
-            val limit = if (index == 0) TOP_STACK_VISIBLE else STACK_VISIBLE
+        return byApp.entries.map { (key, members) ->
             TakuNotificationGroup(key, members[0].packageName, members[0].appLabel, members,
-                stackVisible = minOf(members.size, limit))
+                stackVisible = minOf(members.size, STACK_VISIBLE))
         }
     }
 

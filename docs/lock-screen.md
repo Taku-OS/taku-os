@@ -268,9 +268,15 @@ Same pattern as the Dynamic Island (`system/island`, `image/island`):
   their newest notification. A group holds at most 10: when a new notification arrives in a full group,
   the oldest leaves the group. That is the lock screen only; the notification stays in the shade and the
   app, and delivery is unchanged.
-- A collapsed group (`TakuNotificationGroupView`) shows up to 3 notifications, the topmost group up to 5:
-  the newest card in front, the next ones peeking out below it, each 10 dp lower and 5 % smaller, drawn
-  behind it. With more than one, the front card's picture carries a white badge with the group's count;
+- A collapsed group (`TakuNotificationGroupView`) shows up to 3 layers, including the topmost group
+  (Figma 979:544): the newest card in front, then two surface-only backs, each 8 dp lower and inset
+  12 dp per side, with the same height and 24 dp corners. The front uses surface/700 (64 % white);
+  the backs use surface/300 (16 % white). Rear content is not drawn while stacked, and nearer rounded
+  surfaces clip the layers behind them, including during expansion, so text never bleeds through.
+  The native lockscreen glass rim separates the layers, with the design's top-left light and rear
+  intensity 0.24 (front 1); the rim stays inside each rounded surface.
+  The list fills the viewport even with a short column, keeping its bottom-positioned stack visible.
+  With more than one, the front card's picture carries a white badge with the group's count;
   a `+N` pill under the stack counts the rest. Opening or dismissing the front card (its own tap and
   swipe) brings the next one forward, animated (320 ms). A tap on the peeking cards or the pill opens the
   group as a column with a "Collapse" label (the framework's string) that closes it; collapsing the list

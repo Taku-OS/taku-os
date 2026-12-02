@@ -49,6 +49,8 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
         val side = dp(16f)
         setPadding(side, 0, side, dp(BOTTOM_LINE_DP))
         clipChildren = false
+        // Padding reserves scroll space; translated stacks are allowed to draw into that space.
+        clipToPadding = false
     }
     private val groups = LinkedHashMap<String, TakuNotificationGroupView>()
     /** Groups the user opened; forgotten when the list collapses. */
@@ -108,7 +110,9 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
     init {
         isVerticalScrollBarEnabled = false
         overScrollMode = OVER_SCROLL_NEVER
-        isFillViewport = false
+        // Collapsed groups translate toward the bottom of the viewport. A short column must still
+        // cover that area, otherwise ScrollView clips the stack outside the column's measured bounds.
+        isFillViewport = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         addView(column, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }

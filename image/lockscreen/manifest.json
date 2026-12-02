@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-lockscreen.patch",
-  "patchSha256": "7f1488f4ce13ea2a0a5af4bee205f6a06b7e405e832dc8c8c21a06d299ab481d",
+  "patchSha256": "e23b6a8bea386c11fba27a52a18481ba6d95e550a54007e1d7a9b74326da0738",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -274,19 +274,19 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationGroupView.kt",
       "beforeSha256": null,
-      "afterSha256": "c45caf2df4f7edbd341accb916404acef92ad98cd2682991fa3d94e5d0675fe1",
+      "afterSha256": "1c69189b7514ed193b77d329bb68c23ddf5508cf6c399686afd3ccfb0290bd63",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuNotificationGroupView.kt"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationGroups.kt",
       "beforeSha256": null,
-      "afterSha256": "e7a1bc640892c08fb10b30dfbca1abb65947a149f6186ccdec04c78e693bf086",
+      "afterSha256": "84f5f2ccc7859f21737c359a8fad45dd47199547e9a7d4e1310679ff4acb85b8",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuNotificationGroups.kt"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationListView.kt",
       "beforeSha256": null,
-      "afterSha256": "1ca50e957f8222ce25537a5bee414f012481bc7584e4d43d1dd51f58117f8e33",
+      "afterSha256": "1b5f943645954833a5be61119914d6e0e1f921730e279b6e635cf56348a6902c",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuNotificationListView.kt"
     },
     {
