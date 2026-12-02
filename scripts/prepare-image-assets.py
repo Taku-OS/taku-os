@@ -52,6 +52,12 @@ for item in lock['assets']:
         temporary.unlink(missing_ok=True)
     print('Fetched and verified asset:', item['path'])
 
+# The preinstalled FlClash keeps its upstream signature; stage its JNI for a read-only install.
+flclash = ROOT / 'adapters/network-client/prepare-rom.py'
+if flclash.is_file() and any(item['path'].startswith('adapters/network-client/downloads/') and
+                             (not args.asset or item['path'] in args.asset) for item in lock['assets']):
+    subprocess.run([sys.executable, str(flclash)], check=True)
+
 if not args.asset:
     subprocess.run([sys.executable, str(ROOT / 'scripts/prepare-markdown.py')], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(['node', str(ROOT / 'system/agent-app/scripts/export-reply-contract.ts')], check=True)

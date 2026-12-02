@@ -73,6 +73,9 @@ integrate_taku() {
         python3 /taku/image/google_apps.py --source /src/vendor/taku-google-apps
     fi
     python3 /taku/system/inputmethod/prepare-rom.py --verify-only
+    if [ -f /taku/adapters/network-client/rom-jni-lock.json ]; then
+        python3 /taku/adapters/network-client/prepare-rom.py --verify-only
+    fi
     if [ -f /taku/system/audio-engine/rom-input-lock.json ]; then
         python3 /taku/system/audio-engine/prepare-rom.py
     fi

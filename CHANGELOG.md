@@ -4,6 +4,8 @@ Versioned, user-facing records. Source-project versions are distinct from ROM re
 
 ## Unreleased
 
+- Fix the preinstalled FlClash proxy crashing on every launch after a clean Android 17 flash or data wipe. Its native libraries now ship read-only beside the app instead of being copied to a writable location that Android 17 refuses to load.
+
 - Restore a failed spoken menu request into the shared input draft, so Edit contains the transcription after a busy rejection or expired photo. Existing user drafts remain intact; a busy menu can still be retried with its photo after the current turn ends.
 
 - Preserve explicitly independent display power groups on Android 17. Desktop timeout grouping no longer puts background workspaces back into the main screen group (BUG-0034).
