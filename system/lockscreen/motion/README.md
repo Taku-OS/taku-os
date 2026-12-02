@@ -3,6 +3,14 @@
 The runtime is Kotlin `Path` / `Canvas` and Android `Transition` / `ValueAnimator`.
 No JavaScript engine, WebView, SVG parser or per-frame font conversion is shipped.
 
+The normal-height endpoint uses cached **actual Space Grotesk Regular** glyph paths at
+120 px with -3% tracking. During the final fifth of the height morph, weighted coverage
+settles from the authored curves to the font, retaining its square terminals and open four.
+The approved tall 2 shoulder and horizontal 7 terminal are unchanged. A glyph-local glass
+shader adds a translucent face and a 0.65 dp directional inner bevel; coverage is clipped
+to the glyph so the highlights cannot thicken strokes or close counters. RenderEffect
+uniforms are set before its immutable snapshot is created.
+
 Source: the designer's `taku-animation-handoff-10-15` handoff,
 `effects/clock-height-morph/glyphs.ts` and `demos/13-LockScreenHero/timeline.ts`.
 `designer-0930.json` records the original contour arrays and source SHA-256.

@@ -88,10 +88,12 @@ constructor(
 ) : KeyguardSection() {
     private var drawable: TakuLockscreenBackgroundDrawable? = null
     private var previous: Drawable? = null
+    private var backgroundHost: ConstraintLayout? = null
     private var binding: DisposableHandle? = null
 
     override fun addViews(constraintLayout: ConstraintLayout) {
         if (drawable != null && constraintLayout.background === drawable) return
+        backgroundHost = constraintLayout
         previous = constraintLayout.background
         drawable = TakuLockscreenBackgroundDrawable(constraintLayout.context, { userTracker.userId }, backgroundExecutor)
         constraintLayout.background = drawable
@@ -128,6 +130,9 @@ constructor(
     fun stateJson(): JSONObject = JSONObject()
         .put("source", drawable?.source?.id ?: JSONObject.NULL)
         .put("opacity", drawable?.let { it.alpha / 255.0 } ?: JSONObject.NULL)
+        .put("installed", drawable != null && backgroundHost?.background === drawable)
+        .put("bounds", drawable?.bounds?.toShortString() ?: JSONObject.NULL)
+        .put("hostAlpha", backgroundHost?.alpha ?: JSONObject.NULL)
 
     override fun removeViews(constraintLayout: ConstraintLayout) {
         binding?.dispose()
@@ -136,6 +141,7 @@ constructor(
         if (constraintLayout.background === drawable) constraintLayout.background = previous
         drawable = null
         previous = null
+        backgroundHost = null
     }
 }
 

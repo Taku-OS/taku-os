@@ -258,7 +258,7 @@ class TakuLockscreenBackgroundDrawable(
 
         blurred.setPosition(0, 0, w, h)
         blurred.setRenderEffect(
-            if (style.blurDp > 0f) RenderEffect.createBlurEffect(dp(style.blurDp), dp(style.blurDp), Shader.TileMode.CLAMP)
+            if (style.blurDp > 0f) TakuProgressiveBlur.effect(w, h, dp(style.blurDp))
             else null
         )
         blurred.beginRecording().also { recording ->
@@ -358,7 +358,7 @@ class TakuLockscreenBackgroundDrawable(
             }
             return RenderEffect.createChainEffect(
                 RenderEffect.createRuntimeShaderEffect(refraction, "content"),
-                RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.CLAMP),
+                TakuProgressiveBlur.effect(width, height, blurRadius),
             )
         }
 

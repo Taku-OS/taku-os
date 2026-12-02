@@ -2473,6 +2473,61 @@
 +    private fun withAlpha(color: Int, alpha: Float) = Color.argb((alpha * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
 +}
 --- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuClockGlass.kt
+@@ -0,0 +1,52 @@
++package com.android.systemui.taku.lockscreen
++
++import android.graphics.Color
++import android.graphics.RenderEffect
++import android.graphics.RenderNode
++import android.graphics.RuntimeShader
++
++/** Glyph-local glass: translucent face and directional inner bevel; never an outer glow.
++ * Figma 979:599 uses white at .64 with Glass. Coverage comes from the exact glyph mask,
++ * so highlights cannot expand a digit, close its counters or change its stroke width.
++ */
++internal class TakuClockGlass {
++    var color: Int = Color.WHITE
++    private val shader = RuntimeShader(SOURCE)
++    private var lastDensity = Float.NaN
++    private var lastOpacity = Float.NaN
++    private var lastHeight = Float.NaN
++    private var lastColor = 0
++
++    fun apply(node: RenderNode, density: Float, opacity: Float, height: Float) {
++        if (lastDensity == density && lastOpacity == opacity && lastHeight == height && lastColor == color) return
++        lastDensity = density
++        lastOpacity = opacity
++        lastHeight = height
++        lastColor = color
++        shader.setFloatUniform("edge", 0.65f * density)
++        shader.setFloatUniform("opacity", opacity)
++        shader.setFloatUniform("height", height.coerceAtLeast(1f))
++        shader.setFloatUniform("tint", Color.red(color)/255f, Color.green(color)/255f, Color.blue(color)/255f)
++        // RenderEffect snapshots uniforms; publish only after setting them.
++        node.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "glyph"))
++    }
++
++    companion object {
++        private const val SOURCE = """
++            uniform shader glyph;
++            uniform float edge;
++            uniform float opacity;
++            uniform float height;
++            uniform float3 tint;
++            half4 main(float2 p) {
++                float a = float(glyph.eval(p).a);
++                float light = max(0.0, a - float(glyph.eval(p-float2(edge, edge)).a));
++                float shade = max(0.0, a - float(glyph.eval(p+float2(edge, edge)).a));
++                float face = opacity - 0.065*sin(clamp(p.y/height, 0.0, 1.0)*3.14159265);
++                float alpha = clamp(a*face + light*0.30 + shade*0.10, 0.0, a);
++                float3 rgb = clamp(tint*(1.0 - 0.38*shade), 0.0, 1.0);
++                return half4(half3(rgb*alpha), half(alpha));
++            }
++        """
++    }
++}
+--- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuClockGlyphs.kt
 @@ -0,0 +1,78 @@
 +package com.android.systemui.taku.lockscreen
@@ -3158,7 +3213,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuKeyguardBlueprint.kt
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,325 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.graphics.Bitmap
@@ -3249,10 +3304,12 @@
 +) : KeyguardSection() {
 +    private var drawable: TakuLockscreenBackgroundDrawable? = null
 +    private var previous: Drawable? = null
++    private var backgroundHost: ConstraintLayout? = null
 +    private var binding: DisposableHandle? = null
 +
 +    override fun addViews(constraintLayout: ConstraintLayout) {
 +        if (drawable != null && constraintLayout.background === drawable) return
++        backgroundHost = constraintLayout
 +        previous = constraintLayout.background
 +        drawable = TakuLockscreenBackgroundDrawable(constraintLayout.context, { userTracker.userId }, backgroundExecutor)
 +        constraintLayout.background = drawable
@@ -3289,6 +3346,9 @@
 +    fun stateJson(): JSONObject = JSONObject()
 +        .put("source", drawable?.source?.id ?: JSONObject.NULL)
 +        .put("opacity", drawable?.let { it.alpha / 255.0 } ?: JSONObject.NULL)
++        .put("installed", drawable != null && backgroundHost?.background === drawable)
++        .put("bounds", drawable?.bounds?.toShortString() ?: JSONObject.NULL)
++        .put("hostAlpha", backgroundHost?.alpha ?: JSONObject.NULL)
 +
 +    override fun removeViews(constraintLayout: ConstraintLayout) {
 +        binding?.dispose()
@@ -3297,6 +3357,7 @@
 +        if (constraintLayout.background === drawable) constraintLayout.background = previous
 +        drawable = null
 +        previous = null
++        backgroundHost = null
 +    }
 +}
 +
@@ -4318,7 +4379,7 @@
 +
 +        blurred.setPosition(0, 0, w, h)
 +        blurred.setRenderEffect(
-+            if (style.blurDp > 0f) RenderEffect.createBlurEffect(dp(style.blurDp), dp(style.blurDp), Shader.TileMode.CLAMP)
++            if (style.blurDp > 0f) TakuProgressiveBlur.effect(w, h, dp(style.blurDp))
 +            else null
 +        )
 +        blurred.beginRecording().also { recording ->
@@ -4418,7 +4479,7 @@
 +            }
 +            return RenderEffect.createChainEffect(
 +                RenderEffect.createRuntimeShaderEffect(refraction, "content"),
-+                RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.CLAMP),
++                TakuProgressiveBlur.effect(width, height, blurRadius),
 +            )
 +        }
 +
@@ -7555,6 +7616,47 @@
 +    }
 +}
 --- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuProgressiveBlur.kt
+@@ -0,0 +1,38 @@
++package com.android.systemui.taku.lockscreen
++
++import android.graphics.RenderEffect
++import android.graphics.RuntimeShader
++
++/** Two separable, bounded Gaussian passes. Radius starts at zero at the top of the region.
++ * Unlike a sharp/blurred slice join, both image value and radius are continuous at that edge.
++ * Effects are created on size changes only; the content remains a live RenderNode.
++ */
++internal object TakuProgressiveBlur {
++    fun effect(width: Int, height: Int, radius: Float): RenderEffect {
++        fun pass(x: Float, y: Float): RenderEffect {
++            val shader = RuntimeShader(SOURCE).apply {
++                setFloatUniform("size", width.toFloat(), height.toFloat())
++                setFloatUniform("axis", x, y)
++                setFloatUniform("radius", radius)
++            }
++            return RenderEffect.createRuntimeShaderEffect(shader, "content")
++        }
++        return RenderEffect.createChainEffect(pass(0f, 1f), pass(1f, 0f))
++    }
++    private const val SOURCE = """
++        uniform shader content;
++        uniform float2 size;
++        uniform float2 axis;
++        uniform float radius;
++        half4 sampleAt(float2 p) { return content.eval(clamp(p, float2(0.5), size-float2(0.5))); }
++        half4 main(float2 p) {
++            float t = smoothstep(0.0, 1.0, p.y / max(size.y, 1.0));
++            float2 d = axis * radius * t * 0.5;
++            return sampleAt(p)*0.204164 +
++                (sampleAt(p-d)+sampleAt(p+d))*0.180174 +
++                (sampleAt(p-2.0*d)+sampleAt(p+2.0*d))*0.123832 +
++                (sampleAt(p-3.0*d)+sampleAt(p+3.0*d))*0.066282 +
++                (sampleAt(p-4.0*d)+sampleAt(p+4.0*d))*0.027630;
++        }
++    """
++}
+--- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuRemoteViews.kt
 @@ -0,0 +1,57 @@
 +package com.android.systemui.taku.lockscreen
@@ -7843,10 +7945,13 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuTallClockView.kt
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,95 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
++import android.graphics.BlendMode
++import android.graphics.Matrix
++import android.graphics.RenderNode
 +import android.graphics.Canvas
 +import android.graphics.Color
 +import android.graphics.Paint
@@ -7858,6 +7963,17 @@
 +    private val density = resources.displayMetrics.density
 +    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.WHITE }
 +    private val path = Path()
++    private val mask = RenderNode("TakuClockGlyphMask")
++    private val glass = TakuClockGlass()
++    private val fontPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        typeface = TakuLockscreenFonts.spaceGrotesk
++        textSize = 120f
++    }
++    // Font extraction is cached once, not performed on animation frames.
++    private val compactPaths = "0123456789:".associateWith { char ->
++        Path().also { fontPaint.getTextPath(char.toString(), 0, 1, 0f, 84f, it) }
++    }
++    private val transform = Matrix()
 +    var progress: Float = if (compact) 1f else 0f
 +        set(value) { field = value; invalidate() }
 +
@@ -7870,7 +7986,7 @@
 +            invalidate()
 +        }
 +
-+    fun setColor(color: Int) { fill.color = color; invalidate() }
++    fun setColor(color: Int) { glass.color = color; invalidate() }
 +
 +    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
 +        // Reserve both endpoints' width so narrow 12-hour times don't clip mid-morph.
@@ -7886,18 +8002,43 @@
 +        // Uniform fit for narrow screens. Never use scaleY to create the elongated numbers.
 +        val scale = minOf(density, (width-paddingLeft-paddingRight)/reservedWidth)
 +        if (scale <= 0f) return
++        val k = progress.coerceIn(0f, 1f)
++        // The authored tall outlines remain unchanged. During the last fifth of the morph,
++        // settle optically onto the real font, including its square terminals and open four.
++        // Add weighted coverage in one mask so overlapping outlines do not brighten the face.
++        val blend = ((k - 0.8f) / 0.2f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
 +        val contentWidth = TakuClockGlyphs.width(time, progress)
-+        fill.alpha = ((0.5888f + (0.64f-0.5888f)*progress.coerceIn(0f,1f))*255).toInt()
-+        canvas.save()
-+        canvas.translate(paddingLeft+(width-paddingLeft-paddingRight-contentWidth*scale)/2f,
-+            paddingTop.toFloat() + 1.68f*progress*scale)
-+        canvas.scale(scale, scale)
++        val x = paddingLeft+(width-paddingLeft-paddingRight-contentWidth*scale)/2f
++        val y = paddingTop.toFloat() + 1.68f*k*scale
++        mask.setPosition(0, 0, width, height)
++        val recording = if (canvas.isHardwareAccelerated) mask.beginRecording(width, height) else canvas
++        recording.save()
++        recording.translate(x, y)
++        recording.scale(scale, scale)
++        fill.blendMode = if (canvas.isHardwareAccelerated) BlendMode.PLUS else BlendMode.SRC_OVER
 +        for (character in time) {
-+            TakuClockGlyphs.path(character, progress, path)
-+            canvas.drawPath(path, fill)
-+            canvas.translate(TakuClockGlyphs.advance(character, progress), 0f)
++            if (blend < 1f) {
++                TakuClockGlyphs.path(character, progress, path)
++                fill.alpha = ((1f-blend)*255).toInt()
++                recording.drawPath(path, fill)
++            }
++            if (blend > 0f) {
++                // Keep baseline aligned with the height morph while settling onto the typeface.
++                transform.setScale(1f, (TakuClockGlyphs.CELL_HEIGHT +
++                    (TakuClockGlyphs.COMPACT_HEIGHT-TakuClockGlyphs.CELL_HEIGHT)*k) / TakuClockGlyphs.COMPACT_HEIGHT)
++                compactPaths[character]?.transform(transform, path)
++                fill.alpha = (blend*255).toInt()
++                recording.drawPath(path, fill)
++            }
++            recording.translate(TakuClockGlyphs.advance(character, progress), 0f)
 +        }
-+        canvas.restore()
++        fill.blendMode = null
++        recording.restore()
++        if (canvas.isHardwareAccelerated) {
++            mask.endRecording()
++            glass.apply(mask, density, (0.5888f + (0.64f-0.5888f)*k), height.toFloat())
++            canvas.drawRenderNode(mask)
++        }
 +    }
 +}
 --- /dev/null

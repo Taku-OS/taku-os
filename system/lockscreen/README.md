@@ -249,3 +249,13 @@ python3 system/lockscreen/typecheck.py --kotlinc KOTLINC --android-jar ANDROID_J
   Check by hand: the capsule sits on the camera, the shackle opens, the open padlock carries over to
   the status bar after a PIN unlock, the stock padlock is gone but TalkBack still finds the device
   entry icon, and a long carrier text stops before the disc.
+
+### Visual acceptance fixture
+
+`device-tests/fixture/README.md` describes an independently signed third-party demo for sender
+photos, installed app icons, app-owned expanded RemoteViews and real notification AI actions.
+The background and notification bottom band use progressive Gaussian blur (zero radius at
+the top of the region), followed by the existing edge refraction. The lockscreen background
+keeps the Figma black overlay at 48% top / 8% bottom. `cmd statusbar lockscreen state` also
+reports `wallpaper.installed`, `bounds`, and `hostAlpha`, distinguishing a loaded image from
+a drawable actually attached to the current keyguard root.
