@@ -68,7 +68,7 @@ def elf_fixture(executable=False):
 
 class MergedBuildGate(unittest.TestCase):
     def test_runtime_report_is_not_overwritten_by_standalone_gate(self):
-        source = (ROOT / 'image/build.sh').read_text()
+        source = (ROOT / 'image/devices/tokay/build.sh').read_text()
         function = source[source.index('verify_artifacts() {'):source.index('if [[ "${1:-}" = "--verify-only" ]]')]
         for restricted in (False, True):
             with self.subTest(runtimeIntegration=restricted), tempfile.TemporaryDirectory() as folder:

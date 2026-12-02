@@ -14,5 +14,6 @@
   "ninjaJobs": 8,
   "soongGoMemoryLimitGiB": 24,
   "soongGoMaxProcs": 4,
-  "r8SerialGc": true
+  "r8SerialGc": true,
+  "devicePack": "tokay"
 }
