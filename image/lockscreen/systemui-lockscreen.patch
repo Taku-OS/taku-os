@@ -2474,7 +2474,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuClockGlass.kt
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,53 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.graphics.Color
@@ -2517,6 +2517,7 @@
 +            uniform float3 tint;
 +            half4 main(float2 p) {
 +                float a = float(glyph.eval(p).a);
++                if (a <= 0.0) return half4(0.0);
 +                float light = max(0.0, a - float(glyph.eval(p-float2(edge, edge)).a));
 +                float shade = max(0.0, a - float(glyph.eval(p+float2(edge, edge)).a));
 +                float face = opacity - 0.065*sin(clamp(p.y/height, 0.0, 1.0)*3.14159265);
@@ -4118,7 +4119,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenBackgroundDrawable.kt
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,401 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.app.WallpaperColors
@@ -4313,14 +4314,11 @@
 +            val alpha = opacity / 255f
 +            page.setAlpha(alpha)
 +            bar.setAlpha(alpha)
-+            canvas.drawRenderNode(page)
-+            if (style.bar) {
-+                canvas.save()
-+                canvas.translate(0f, (bounds.height() - barHeight()).toFloat())
-+                canvas.drawRenderNode(bar)
-+                canvas.restore()
-+                if (slideOffset > 0f) drawRim(canvas)
-+            }
++            // One full-page output tree. Drawing page both here and again as a descendant
++            // of a filtered bar makes HWUI reuse/cull its layer at the bar's smaller bounds.
++            // That used to drop the main wallpaper and its dark gradient entirely.
++            canvas.drawRenderNode(if (style.bar) bar else page)
++            if (style.bar && slideOffset > 0f) drawRim(canvas)
 +        }
 +        canvas.restore()
 +    }
@@ -4398,36 +4396,45 @@
 +        recordBar()
 +    }
 +
-+    /** The bottom band: the page's slice, and while lifted what is under the layer, blurred and refracted. */
++    /** Independent full-page recording: never reuse [page] inside a second filtered tree. */
 +    private fun recordBar() {
 +        if (!style.bar || bounds.isEmpty) return
 +        val w = bounds.width()
 +        val h = bounds.height()
-+        val barHeight = barHeight()
-+        bar.setPosition(0, 0, w, barHeight)
-+        val size = (w.toLong() shl 32) or barHeight.toLong()
++        val top = h - barHeight()
++        bar.setPosition(0, 0, w, h)
++        val size = (w.toLong() shl 32) or h.toLong()
 +        if (size != barEffectSize || dirtyEffect) {
-+            // A RuntimeShader compiles its source: only when the size changes, not on every slide frame.
-+            bar.setRenderEffect(barEffect(w, barHeight, dp(BAR_BLUR_DP)))
++            val bandEffect = barEffect(w, h, dp(BAR_BLUR_DP), top.toFloat(), barHeight().toFloat())
++            bar.setRenderEffect(if (style.blurDp > 0f) RenderEffect.createChainEffect(bandEffect,
++                TakuProgressiveBlur.effect(w, h, dp(style.blurDp))) else bandEffect)
 +            barEffectSize = size
 +            dirtyEffect = false
 +        }
++        fun paintPage(recording: Canvas) {
++            wallpaper?.let { recording.drawBitmap(it, centerCrop(it, w, h), bitmapPaint) }
++            gradientPaint.alpha = 255
++            recording.drawRect(0f, 0f, w.toFloat(), h.toFloat(), gradientPaint)
++        }
 +        val see = seeThrough()
 +        val under = beneath
-+        bar.beginRecording().also { recording ->
-+            recording.translate(0f, -(h - barHeight).toFloat())
++        bar.beginRecording(w, h).also { recording ->
 +            if (see > 0f && under != null) {
-+                // Under the lifted layer at this height: Home's background at its place on screen.
++                recording.save()
++                recording.clipRect(0, 0, w, top)
++                paintPage(recording)
++                recording.restore()
++                recording.save()
++                recording.clipRect(0, top, w, h)
 +                recording.save()
 +                recording.translate(0f, slideOffset)
 +                recording.drawBitmap(under, centerCrop(under, w, h), bitmapPaint)
 +                recording.restore()
-+                recording.saveLayerAlpha(0f, (h - barHeight).toFloat(), w.toFloat(), h.toFloat(), ((1f - see) * 255).toInt())
-+                recording.drawRenderNode(page)
++                recording.saveLayerAlpha(0f, top.toFloat(), w.toFloat(), h.toFloat(), ((1f-see)*255).toInt())
++                paintPage(recording)
 +                recording.restore()
-+            } else {
-+                recording.drawRenderNode(page)
-+            }
++                recording.restore()
++            } else paintPage(recording)
 +        }
 +        bar.endRecording()
 +    }
@@ -4471,15 +4478,16 @@
 +         * slice (createChainEffect applies the inner effect first). Shared with the notification list,
 +         * so cards scrolling under the bar get the same treatment as the wallpaper.
 +         */
-+        fun barEffect(width: Int, height: Int, blurRadius: Float): RenderEffect {
++        fun barEffect(width: Int, height: Int, blurRadius: Float, top: Float = 0f, bandHeight: Float = height.toFloat()): RenderEffect {
 +            val refraction = RuntimeShader(EDGE_REFRACTION).apply {
-+                setFloatUniform("size", width.toFloat(), height.toFloat())
++                setFloatUniform("size", width.toFloat(), bandHeight)
++                setFloatUniform("top", top)
 +                setFloatUniform("dispersion", DISPERSION)
 +                setFloatUniform("flare", FLARE)
 +            }
 +            return RenderEffect.createChainEffect(
 +                RenderEffect.createRuntimeShaderEffect(refraction, "content"),
-+                TakuProgressiveBlur.effect(width, height, blurRadius),
++                TakuProgressiveBlur.effect(width, height, blurRadius, top, bandHeight),
 +            )
 +        }
 +
@@ -4491,13 +4499,15 @@
 +        const val EDGE_REFRACTION = """
 +            uniform shader content;
 +            uniform float2 size;
++            uniform float top;
 +            uniform float dispersion;
 +            uniform float flare;
 +
-+            float2 toPixels(float2 uv) { return float2((1.0 - uv.y) * size.x, uv.x * size.y); }
++            float2 toPixels(float2 uv) { return float2((1.0 - uv.y) * size.x, top + uv.x * size.y); }
 +
 +            half4 main(float2 p) {
-+                float2 uv = float2(p.y / size.y, 1.0 - p.x / size.x);
++                if (p.y < top) return content.eval(p);
++                float2 uv = float2((p.y-top) / size.y, 1.0 - p.x / size.x);
 +                float t = smoothstep(0.0, 1.0, uv.x);
 +                float stretch = 1.0 + flare * t * t;
 +                float2 q = float2(uv.x, 0.5 + (uv.y - 0.5) / stretch);
@@ -5656,7 +5666,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationCardView.kt
-@@ -0,0 +1,634 @@
+@@ -0,0 +1,635 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.animation.Animator
@@ -5877,7 +5887,8 @@
 +            // A conversation: its latest messages, sender above each.
 +            details?.messages?.isNotEmpty() == true -> details.messages.forEach { item ->
 +                val row = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-+                item.sender?.let { row.addView(text(it, TakuLockscreenFonts.hankenGroteskMedium, 14f, 1.42f, INK_900)) }
++                item.sender?.takeIf { details.messages.size > 1 || it != (details.bigTitle ?: card.title) }
++                    ?.let { row.addView(text(it, TakuLockscreenFonts.hankenGroteskMedium, 14f, 1.42f, INK_900)) }
 +                item.text?.let { row.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800, maxLines = 3)) }
 +                message.addView(row, LinearLayout.LayoutParams(below))
 +            }
@@ -5920,7 +5931,7 @@
 +        if (card.actions.isNotEmpty() && aiRun == null) {
 +            val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
 +            card.actions.forEachIndexed { position, action ->
-+                val primary = action.agent != null || (position == card.actions.lastIndex && card.actions.none { it.agent != null })
++                val primary = position == card.actions.lastIndex
 +                buttons.addView(button(card.key, action, primary),
 +                    LinearLayout.LayoutParams(0, dp(40f).toInt(), 1f).apply {
 +                        if (position > 0) marginStart = dp(8f).toInt()
@@ -6735,7 +6746,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationListView.kt
-@@ -0,0 +1,493 @@
+@@ -0,0 +1,480 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.content.Context
@@ -6835,7 +6846,6 @@
 +        }
 +
 +    /** Recorded children, drawn once clipped above the bar and once through the bar effect. */
-+    private val content = RenderNode("TakuNotificationList")
 +    private val bar = RenderNode("TakuNotificationListBar")
 +    private var barEffectSize = 0L
 +
@@ -6954,38 +6964,26 @@
 +        val h = height
 +        if (!canvas.isHardwareAccelerated || w == 0 || h == 0) return super.dispatchDraw(canvas)
 +        val barHeight = dp(TakuLockscreenBackgroundDrawable.BAR_HEIGHT_DP).coerceAtMost(h)
-+        // The canvas is already translated by -scrollY: these are content coordinates.
-+        val barTop = scrollY + h - barHeight
-+        val contentHeight = maxOf(column.bottom, scrollY + h)
-+
-+        content.setPosition(0, 0, w, contentHeight)
-+        val recording = content.beginRecording(w, contentHeight)
-+        super.dispatchDraw(recording)
-+        content.endRecording()
-+
-+        canvas.save()
-+        canvas.clipRect(0, scrollY, w, barTop)
-+        canvas.drawRenderNode(content)
-+        canvas.restore()
-+
-+        val size = (w.toLong() shl 32) or barHeight.toLong()
++        // Record one viewport tree. Sharing the same content node between sharp and filtered
++        // parents can cull cached layers to the bottom slice; it also gives blur a hard clip edge.
++        val size = (w.toLong() shl 32) or h.toLong()
 +        if (size != barEffectSize) {
 +            barEffectSize = size
-+            bar.setRenderEffect(barEffect(w, barHeight))
++            bar.setRenderEffect(TakuLockscreenBackgroundDrawable.barEffect(w, h,
++                dp(TakuLockscreenBackgroundDrawable.BAR_BLUR_DP).toFloat(),
++                (h-barHeight).toFloat(), barHeight.toFloat()))
 +        }
-+        bar.setPosition(0, 0, w, barHeight)
-+        val barRecording = bar.beginRecording(w, barHeight)
-+        barRecording.translate(0f, -barTop.toFloat())
-+        barRecording.drawRenderNode(content)
++        bar.setPosition(0, 0, w, h)
++        val recording = bar.beginRecording(w, h)
++        recording.translate(0f, -scrollY.toFloat())
++        super.dispatchDraw(recording)
 +        bar.endRecording()
++        // The incoming canvas is already scrolled; place the recorded viewport back on screen.
 +        canvas.save()
-+        canvas.translate(0f, barTop.toFloat())
++        canvas.translate(0f, scrollY.toFloat())
 +        canvas.drawRenderNode(bar)
 +        canvas.restore()
 +    }
-+
-+    private fun barEffect(w: Int, barHeight: Int): RenderEffect =
-+        TakuLockscreenBackgroundDrawable.barEffect(w, barHeight, dp(TakuLockscreenBackgroundDrawable.BAR_BLUR_DP).toFloat())
 +
 +    // endregion
 +
@@ -7617,7 +7615,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuProgressiveBlur.kt
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,43 @@
 +package com.android.systemui.taku.lockscreen
 +
 +import android.graphics.RenderEffect
@@ -7628,12 +7626,14 @@
 + * Effects are created on size changes only; the content remains a live RenderNode.
 + */
 +internal object TakuProgressiveBlur {
-+    fun effect(width: Int, height: Int, radius: Float): RenderEffect {
++    fun effect(width: Int, height: Int, radius: Float, start: Float = 0f, span: Float = height.toFloat()): RenderEffect {
 +        fun pass(x: Float, y: Float): RenderEffect {
 +            val shader = RuntimeShader(SOURCE).apply {
 +                setFloatUniform("size", width.toFloat(), height.toFloat())
 +                setFloatUniform("axis", x, y)
 +                setFloatUniform("radius", radius)
++                setFloatUniform("start", start)
++                setFloatUniform("span", span)
 +            }
 +            return RenderEffect.createRuntimeShaderEffect(shader, "content")
 +        }
@@ -7644,9 +7644,12 @@
 +        uniform float2 size;
 +        uniform float2 axis;
 +        uniform float radius;
++        uniform float start;
++        uniform float span;
 +        half4 sampleAt(float2 p) { return content.eval(clamp(p, float2(0.5), size-float2(0.5))); }
 +        half4 main(float2 p) {
-+            float t = smoothstep(0.0, 1.0, p.y / max(size.y, 1.0));
++            if (p.y <= start) return content.eval(p);
++            float t = smoothstep(0.0, 1.0, (p.y-start) / max(span, 1.0));
 +            float2 d = axis * radius * t * 0.5;
 +            return sampleAt(p)*0.204164 +
 +                (sampleAt(p-d)+sampleAt(p+d))*0.180174 +
@@ -8004,7 +8007,7 @@
 +        if (scale <= 0f) return
 +        val k = progress.coerceIn(0f, 1f)
 +        // The authored tall outlines remain unchanged. During the last fifth of the morph,
-+        // settle optically onto the real font, including its square terminals and open four.
++        // settle optically onto the real font, including its square terminals and original contours.
 +        // Add weighted coverage in one mask so overlapping outlines do not brighten the face.
 +        val blend = ((k - 0.8f) / 0.2f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
 +        val contentWidth = TakuClockGlyphs.width(time, progress)

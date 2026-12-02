@@ -97,7 +97,6 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
         }
 
     /** Recorded children, drawn once clipped above the bar and once through the bar effect. */
-    private val content = RenderNode("TakuNotificationList")
     private val bar = RenderNode("TakuNotificationListBar")
     private var barEffectSize = 0L
 
@@ -216,38 +215,26 @@ class TakuNotificationListView(context: Context, private val expansion: TakuLock
         val h = height
         if (!canvas.isHardwareAccelerated || w == 0 || h == 0) return super.dispatchDraw(canvas)
         val barHeight = dp(TakuLockscreenBackgroundDrawable.BAR_HEIGHT_DP).coerceAtMost(h)
-        // The canvas is already translated by -scrollY: these are content coordinates.
-        val barTop = scrollY + h - barHeight
-        val contentHeight = maxOf(column.bottom, scrollY + h)
-
-        content.setPosition(0, 0, w, contentHeight)
-        val recording = content.beginRecording(w, contentHeight)
-        super.dispatchDraw(recording)
-        content.endRecording()
-
-        canvas.save()
-        canvas.clipRect(0, scrollY, w, barTop)
-        canvas.drawRenderNode(content)
-        canvas.restore()
-
-        val size = (w.toLong() shl 32) or barHeight.toLong()
+        // Record one viewport tree. Sharing the same content node between sharp and filtered
+        // parents can cull cached layers to the bottom slice; it also gives blur a hard clip edge.
+        val size = (w.toLong() shl 32) or h.toLong()
         if (size != barEffectSize) {
             barEffectSize = size
-            bar.setRenderEffect(barEffect(w, barHeight))
+            bar.setRenderEffect(TakuLockscreenBackgroundDrawable.barEffect(w, h,
+                dp(TakuLockscreenBackgroundDrawable.BAR_BLUR_DP).toFloat(),
+                (h-barHeight).toFloat(), barHeight.toFloat()))
         }
-        bar.setPosition(0, 0, w, barHeight)
-        val barRecording = bar.beginRecording(w, barHeight)
-        barRecording.translate(0f, -barTop.toFloat())
-        barRecording.drawRenderNode(content)
+        bar.setPosition(0, 0, w, h)
+        val recording = bar.beginRecording(w, h)
+        recording.translate(0f, -scrollY.toFloat())
+        super.dispatchDraw(recording)
         bar.endRecording()
+        // The incoming canvas is already scrolled; place the recorded viewport back on screen.
         canvas.save()
-        canvas.translate(0f, barTop.toFloat())
+        canvas.translate(0f, scrollY.toFloat())
         canvas.drawRenderNode(bar)
         canvas.restore()
     }
-
-    private fun barEffect(w: Int, barHeight: Int): RenderEffect =
-        TakuLockscreenBackgroundDrawable.barEffect(w, barHeight, dp(TakuLockscreenBackgroundDrawable.BAR_BLUR_DP).toFloat())
 
     // endregion
 

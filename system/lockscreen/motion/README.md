@@ -5,7 +5,7 @@ No JavaScript engine, WebView, SVG parser or per-frame font conversion is shippe
 
 The normal-height endpoint uses cached **actual Space Grotesk Regular** glyph paths at
 120 px with -3% tracking. During the final fifth of the height morph, weighted coverage
-settles from the authored curves to the font, retaining its square terminals and open four.
+settles from the authored curves to the font, retaining its square terminals and original contours.
 The approved tall 2 shoulder and horizontal 7 terminal are unchanged. A glyph-local glass
 shader adds a translucent face and a 0.65 dp directional inner bevel; coverage is clipped
 to the glyph so the highlights cannot thicken strokes or close counters. RenderEffect
@@ -74,3 +74,11 @@ at 21 progress values (315 samples, tolerance 0.65 px), plus 105 samples of seve
 horizontal terminal, and checks two-digit hours
 for all 24 hours in both 12- and 24-hour mode. Visual comparison remains necessary
 alongside geometry and raster checks.
+
+`BackgroundShaderTestActivity` uses PixelCopy on the actual hardware output to check the
+wallpaper overlay at three heights and continuity across the 176 dp bottom band. It injects
+a uniform bitmap into the test instance only and never changes the device wallpaper. The
+result is in `run-as org.taku.test.clockmotion cat files/background-result.txt`. This catches
+the old bug where a cached full-page node reused inside a filtered bottom slice was culled,
+leaving the entire wallpaper overlay absent. Compile the production background/progressive
+blur sources with the harness and its `StandaloneSystemUi.kt` wiring substitutes.

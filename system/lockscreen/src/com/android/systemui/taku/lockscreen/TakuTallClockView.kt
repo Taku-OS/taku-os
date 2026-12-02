@@ -56,7 +56,7 @@ class TakuTallClockView(context: Context, private val compact: Boolean = false) 
         if (scale <= 0f) return
         val k = progress.coerceIn(0f, 1f)
         // The authored tall outlines remain unchanged. During the last fifth of the morph,
-        // settle optically onto the real font, including its square terminals and open four.
+        // settle optically onto the real font, including its square terminals and original contours.
         // Add weighted coverage in one mask so overlapping outlines do not brighten the face.
         val blend = ((k - 0.8f) / 0.2f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         val contentWidth = TakuClockGlyphs.width(time, progress)

@@ -192,14 +192,11 @@ class TakuLockscreenBackgroundDrawable(
             val alpha = opacity / 255f
             page.setAlpha(alpha)
             bar.setAlpha(alpha)
-            canvas.drawRenderNode(page)
-            if (style.bar) {
-                canvas.save()
-                canvas.translate(0f, (bounds.height() - barHeight()).toFloat())
-                canvas.drawRenderNode(bar)
-                canvas.restore()
-                if (slideOffset > 0f) drawRim(canvas)
-            }
+            // One full-page output tree. Drawing page both here and again as a descendant
+            // of a filtered bar makes HWUI reuse/cull its layer at the bar's smaller bounds.
+            // That used to drop the main wallpaper and its dark gradient entirely.
+            canvas.drawRenderNode(if (style.bar) bar else page)
+            if (style.bar && slideOffset > 0f) drawRim(canvas)
         }
         canvas.restore()
     }
@@ -277,36 +274,45 @@ class TakuLockscreenBackgroundDrawable(
         recordBar()
     }
 
-    /** The bottom band: the page's slice, and while lifted what is under the layer, blurred and refracted. */
+    /** Independent full-page recording: never reuse [page] inside a second filtered tree. */
     private fun recordBar() {
         if (!style.bar || bounds.isEmpty) return
         val w = bounds.width()
         val h = bounds.height()
-        val barHeight = barHeight()
-        bar.setPosition(0, 0, w, barHeight)
-        val size = (w.toLong() shl 32) or barHeight.toLong()
+        val top = h - barHeight()
+        bar.setPosition(0, 0, w, h)
+        val size = (w.toLong() shl 32) or h.toLong()
         if (size != barEffectSize || dirtyEffect) {
-            // A RuntimeShader compiles its source: only when the size changes, not on every slide frame.
-            bar.setRenderEffect(barEffect(w, barHeight, dp(BAR_BLUR_DP)))
+            val bandEffect = barEffect(w, h, dp(BAR_BLUR_DP), top.toFloat(), barHeight().toFloat())
+            bar.setRenderEffect(if (style.blurDp > 0f) RenderEffect.createChainEffect(bandEffect,
+                TakuProgressiveBlur.effect(w, h, dp(style.blurDp))) else bandEffect)
             barEffectSize = size
             dirtyEffect = false
         }
+        fun paintPage(recording: Canvas) {
+            wallpaper?.let { recording.drawBitmap(it, centerCrop(it, w, h), bitmapPaint) }
+            gradientPaint.alpha = 255
+            recording.drawRect(0f, 0f, w.toFloat(), h.toFloat(), gradientPaint)
+        }
         val see = seeThrough()
         val under = beneath
-        bar.beginRecording().also { recording ->
-            recording.translate(0f, -(h - barHeight).toFloat())
+        bar.beginRecording(w, h).also { recording ->
             if (see > 0f && under != null) {
-                // Under the lifted layer at this height: Home's background at its place on screen.
+                recording.save()
+                recording.clipRect(0, 0, w, top)
+                paintPage(recording)
+                recording.restore()
+                recording.save()
+                recording.clipRect(0, top, w, h)
                 recording.save()
                 recording.translate(0f, slideOffset)
                 recording.drawBitmap(under, centerCrop(under, w, h), bitmapPaint)
                 recording.restore()
-                recording.saveLayerAlpha(0f, (h - barHeight).toFloat(), w.toFloat(), h.toFloat(), ((1f - see) * 255).toInt())
-                recording.drawRenderNode(page)
+                recording.saveLayerAlpha(0f, top.toFloat(), w.toFloat(), h.toFloat(), ((1f-see)*255).toInt())
+                paintPage(recording)
                 recording.restore()
-            } else {
-                recording.drawRenderNode(page)
-            }
+                recording.restore()
+            } else paintPage(recording)
         }
         bar.endRecording()
     }
@@ -350,15 +356,16 @@ class TakuLockscreenBackgroundDrawable(
          * slice (createChainEffect applies the inner effect first). Shared with the notification list,
          * so cards scrolling under the bar get the same treatment as the wallpaper.
          */
-        fun barEffect(width: Int, height: Int, blurRadius: Float): RenderEffect {
+        fun barEffect(width: Int, height: Int, blurRadius: Float, top: Float = 0f, bandHeight: Float = height.toFloat()): RenderEffect {
             val refraction = RuntimeShader(EDGE_REFRACTION).apply {
-                setFloatUniform("size", width.toFloat(), height.toFloat())
+                setFloatUniform("size", width.toFloat(), bandHeight)
+                setFloatUniform("top", top)
                 setFloatUniform("dispersion", DISPERSION)
                 setFloatUniform("flare", FLARE)
             }
             return RenderEffect.createChainEffect(
                 RenderEffect.createRuntimeShaderEffect(refraction, "content"),
-                TakuProgressiveBlur.effect(width, height, blurRadius),
+                TakuProgressiveBlur.effect(width, height, blurRadius, top, bandHeight),
             )
         }
 
@@ -370,13 +377,15 @@ class TakuLockscreenBackgroundDrawable(
         const val EDGE_REFRACTION = """
             uniform shader content;
             uniform float2 size;
+            uniform float top;
             uniform float dispersion;
             uniform float flare;
 
-            float2 toPixels(float2 uv) { return float2((1.0 - uv.y) * size.x, uv.x * size.y); }
+            float2 toPixels(float2 uv) { return float2((1.0 - uv.y) * size.x, top + uv.x * size.y); }
 
             half4 main(float2 p) {
-                float2 uv = float2(p.y / size.y, 1.0 - p.x / size.x);
+                if (p.y < top) return content.eval(p);
+                float2 uv = float2((p.y-top) / size.y, 1.0 - p.x / size.x);
                 float t = smoothstep(0.0, 1.0, uv.x);
                 float stretch = 1.0 + flare * t * t;
                 float2 q = float2(uv.x, 0.5 + (uv.y - 0.5) / stretch);

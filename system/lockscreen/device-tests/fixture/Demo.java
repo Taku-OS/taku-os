@@ -28,7 +28,7 @@ public class Demo extends Activity {
     Notification.Action ai(String label, String result, String prompt) {
         Bundle extras = new Bundle();
         extras.putString(PREFIX+"AGENT_PROMPT", prompt);
-        extras.putString(PREFIX+"AGENT_DATA", "{\"thread\":\"demo-product\",\"context\":\"Synthetic acceptance data only\"}");
+        extras.putString(PREFIX+"AGENT_DATA", "{\"thread\":\"demo-product\",\"context\":\"Synthetic acceptance data only\",\"event\":\"Design review, Thursday 10:00\"}");
         extras.putString(PREFIX+"AGENT_RESULT", result);
         Notification.Action.Builder action = new Notification.Action.Builder(null, label, localAction(label, result.equals("reply"))).addExtras(extras);
         if (result.equals("reply")) action.addRemoteInput(new RemoteInput.Builder("reply_text").setLabel("Reply").build());

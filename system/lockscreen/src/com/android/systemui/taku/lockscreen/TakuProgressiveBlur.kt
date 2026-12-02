@@ -8,12 +8,14 @@ import android.graphics.RuntimeShader
  * Effects are created on size changes only; the content remains a live RenderNode.
  */
 internal object TakuProgressiveBlur {
-    fun effect(width: Int, height: Int, radius: Float): RenderEffect {
+    fun effect(width: Int, height: Int, radius: Float, start: Float = 0f, span: Float = height.toFloat()): RenderEffect {
         fun pass(x: Float, y: Float): RenderEffect {
             val shader = RuntimeShader(SOURCE).apply {
                 setFloatUniform("size", width.toFloat(), height.toFloat())
                 setFloatUniform("axis", x, y)
                 setFloatUniform("radius", radius)
+                setFloatUniform("start", start)
+                setFloatUniform("span", span)
             }
             return RenderEffect.createRuntimeShaderEffect(shader, "content")
         }
@@ -24,9 +26,12 @@ internal object TakuProgressiveBlur {
         uniform float2 size;
         uniform float2 axis;
         uniform float radius;
+        uniform float start;
+        uniform float span;
         half4 sampleAt(float2 p) { return content.eval(clamp(p, float2(0.5), size-float2(0.5))); }
         half4 main(float2 p) {
-            float t = smoothstep(0.0, 1.0, p.y / max(size.y, 1.0));
+            if (p.y <= start) return content.eval(p);
+            float t = smoothstep(0.0, 1.0, (p.y-start) / max(span, 1.0));
             float2 d = axis * radius * t * 0.5;
             return sampleAt(p)*0.204164 +
                 (sampleAt(p-d)+sampleAt(p+d))*0.180174 +

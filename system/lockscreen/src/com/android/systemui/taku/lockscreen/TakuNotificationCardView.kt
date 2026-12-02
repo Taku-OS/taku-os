@@ -218,7 +218,8 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
             // A conversation: its latest messages, sender above each.
             details?.messages?.isNotEmpty() == true -> details.messages.forEach { item ->
                 val row = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-                item.sender?.let { row.addView(text(it, TakuLockscreenFonts.hankenGroteskMedium, 14f, 1.42f, INK_900)) }
+                item.sender?.takeIf { details.messages.size > 1 || it != (details.bigTitle ?: card.title) }
+                    ?.let { row.addView(text(it, TakuLockscreenFonts.hankenGroteskMedium, 14f, 1.42f, INK_900)) }
                 item.text?.let { row.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800, maxLines = 3)) }
                 message.addView(row, LinearLayout.LayoutParams(below))
             }
@@ -261,7 +262,7 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
         if (card.actions.isNotEmpty() && aiRun == null) {
             val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
             card.actions.forEachIndexed { position, action ->
-                val primary = action.agent != null || (position == card.actions.lastIndex && card.actions.none { it.agent != null })
+                val primary = position == card.actions.lastIndex
                 buttons.addView(button(card.key, action, primary),
                     LinearLayout.LayoutParams(0, dp(40f).toInt(), 1f).apply {
                         if (position > 0) marginStart = dp(8f).toInt()

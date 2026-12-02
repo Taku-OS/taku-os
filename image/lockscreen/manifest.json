@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-lockscreen.patch",
-  "patchSha256": "bc1ab95d00c6bb24cbc45b567fc11472c7d6fcf5fb613bb9e46843749885c84e",
+  "patchSha256": "2bab2681aaec0e2af39fbd506845841bb4b4cf449cc71650e5edc612aad3431a",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -160,7 +160,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuClockGlass.kt",
       "beforeSha256": null,
-      "afterSha256": "61140ae51f1652579971c9ed292fe80f871f73f269c60f83c83d2aa604a62f1a",
+      "afterSha256": "5d8b5ef8c9c61fd7592475dd976781bc072f3d77d52b20719b0cade6b58c31bb",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuClockGlass.kt"
     },
     {
@@ -226,7 +226,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenBackgroundDrawable.kt",
       "beforeSha256": null,
-      "afterSha256": "a924b5940d8789fd9426e5714e3a609ef3950d5aa5b57c3756f75472f0cc05f0",
+      "afterSha256": "9ef087dbb9487676fcc457122b675dfd201e841286d8b3ced8ddc5d2a2376263",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuLockscreenBackgroundDrawable.kt"
     },
     {
@@ -274,7 +274,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationCardView.kt",
       "beforeSha256": null,
-      "afterSha256": "bfd6d383bfa45e4c015a4365b786adcb4afd624cc6a55ba0d5117acadd79414e",
+      "afterSha256": "4fb166d8a557fe531601b1f0793c3e9e01a7d39cfc423dad327e6eb11c94c3a7",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuNotificationCardView.kt"
     },
     {
@@ -292,7 +292,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuNotificationListView.kt",
       "beforeSha256": null,
-      "afterSha256": "5018fd07828f22ce8fb6adcdb46c686af079855aa4d1a1409ac0ce61835a2c7c",
+      "afterSha256": "b62dda78f8de49498b8dcd2d1c5ca1821ba0624f974a7ea16e3801fbfd3a6621",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuNotificationListView.kt"
     },
     {
@@ -310,7 +310,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuProgressiveBlur.kt",
       "beforeSha256": null,
-      "afterSha256": "1b8958058eeff06c469681eabfa7f3aab6b521af27b0b250bd5bac5a32aeab45",
+      "afterSha256": "5fbd766751c514731d1114191df474108bd264156833e2c51fb585b6188c3e73",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuProgressiveBlur.kt"
     },
     {
@@ -340,7 +340,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuTallClockView.kt",
       "beforeSha256": null,
-      "afterSha256": "78c05aa510b229cea322a94ce0418c7d0b9371b518e28b7a1d1fcfaed25229b7",
+      "afterSha256": "ca7c0449e0aba3752e2e890e363abbd34ebf37c52fcef8dfaea139162b38015d",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuTallClockView.kt"
     },
     {

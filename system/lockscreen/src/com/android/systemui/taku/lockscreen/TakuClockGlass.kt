@@ -40,6 +40,7 @@ internal class TakuClockGlass {
             uniform float3 tint;
             half4 main(float2 p) {
                 float a = float(glyph.eval(p).a);
+                if (a <= 0.0) return half4(0.0);
                 float light = max(0.0, a - float(glyph.eval(p-float2(edge, edge)).a));
                 float shade = max(0.0, a - float(glyph.eval(p+float2(edge, edge)).a));
                 float face = opacity - 0.065*sin(clamp(p.y/height, 0.0, 1.0)*3.14159265);
