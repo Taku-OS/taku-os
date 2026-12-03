@@ -1,0 +1,30 @@
+{
+  "audio": { "pcm_hex": "0100ff7f0080", "frame_hex": "000100ff7f0080" },
+  "video": {
+    "capture_samples": 4294967301,
+    "key": true,
+    "payload_hex": "0000000167",
+    "frame_hex": "050500000001000000010000000167"
+  },
+  "hub": [
+    { "name": "hello", "json": { "type": "hello", "protocol": 1, "output_sample_rate": 24000, "video": { "codec": "h264", "fps": 2, "bitrate_kbps": 400, "keyframe_interval_ms": 10000, "max_long_side": 720 } } },
+    { "name": "hello_audio_only", "json": { "type": "hello", "protocol": 1, "output_sample_rate": 48000, "video": null } },
+    { "name": "mic", "json": { "type": "mic", "enabled": true } },
+    { "name": "video", "json": { "type": "video", "enabled": false } },
+    { "name": "keyframe", "json": { "type": "keyframe" } },
+    { "name": "playback_begin", "json": { "type": "playback.begin", "turn": "r1/t1" } },
+    { "name": "playback_chunk", "json": { "type": "playback.chunk", "turn": "r1/t1", "chunk": "c1", "bytes": 960 } },
+    { "name": "playback_end", "json": { "type": "playback.end", "turn": "r1/t1" } },
+    { "name": "playback_stop", "json": { "type": "playback.stop", "turn": "r1/t1" } },
+    { "name": "ping", "json": { "type": "ping", "t": 1234 } }
+  ],
+  "board": [
+    { "name": "ready", "json": { "type": "ready", "protocol": 1, "device": "uno-q", "input_sample_rate": 16000, "aec": false, "camera": true, "video_codecs": ["h264"] } },
+    { "name": "video_state", "json": { "type": "video.state", "enabled": false, "reason": "CAMERA_UNAVAILABLE" } },
+    { "name": "chunk_played", "json": { "type": "playback.chunk.played", "turn": "r1/t1", "chunk": "c1" } },
+    { "name": "playback_done", "json": { "type": "playback.done", "turn": "r1/t1" } },
+    { "name": "playback_stopped", "json": { "type": "playback.stopped", "turn": "r1/t1", "played_ms": 120 } },
+    { "name": "pong", "json": { "type": "pong", "t": 1234 } },
+    { "name": "error", "json": { "type": "error", "code": "CAPTURE_FAILED", "message": "microphone" } }
+  ]
+}

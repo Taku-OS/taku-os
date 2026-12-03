@@ -34,6 +34,10 @@ PY
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossWireProtocolTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.AudioParametersLiveTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.StandbyVadBufferTestKt
+# Peripheral link (external camera/microphone/speaker board): wire format against the vectors shared with tooling/live-peripheral.
+"$KOTLINC" system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt system/audio-engine/src/org/agentos/audio/LivePeripheralProtocol.kt system/audio-engine/tests/LivePeripheralProtocolTest.kt -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/peripheral.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/peripheral.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.LivePeripheralProtocolTestKt
+python3 -B -m unittest discover -s tooling/live-peripheral -p 'test_*.py'
 # MossLiveDriver control flow against Android/socket/media fakes (CON-373 R1 regressions).
 "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver/MossLiveDriverTest.kt \
   system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
