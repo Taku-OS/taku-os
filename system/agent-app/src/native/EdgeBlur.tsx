@@ -15,15 +15,24 @@ export type EdgeBlurProps = ViewProps & {
   fade?: boolean;
   /** A uniform blur (σ dp) over everything, e.g. under a long-press menu; 0 for none. */
   uniformSigma?: number;
+  /**
+   * The backdrop of a glass card floating over the children (dp, in this view's coordinates): inside
+   * its rounded rect the children show only as a Gaussian blur of σ `sigma`.
+   */
+  glass?: GlassBackdrop | null;
 };
 
-const NativeEdgeBlur: React.ComponentType<EdgeBlurProps> | null =
-  Platform.OS === 'android' ? requireNativeView<EdgeBlurProps>('TakuAgent', 'EdgeBlurView') : null;
+export type GlassBackdrop = {x: number; y: number; width: number; height: number; radius: number; sigma: number};
 
-export function EdgeBlur(props: EdgeBlurProps) {
+type NativeProps = Omit<EdgeBlurProps, 'glass'> & {glass: number[] | null};
+
+const NativeEdgeBlur: React.ComponentType<NativeProps> | null =
+  Platform.OS === 'android' ? requireNativeView<NativeProps>('TakuAgent', 'EdgeBlurView') : null;
+
+export function EdgeBlur({glass, ...props}: EdgeBlurProps) {
   if (!NativeEdgeBlur) {
     const {topSharp: _a, topFull: _b, bottomSharp: _c, bottomFull: _d, sigma: _e, fade: _f, uniformSigma: _g, ...rest} = props;
     return <View {...rest}/>;
   }
-  return <NativeEdgeBlur {...props}/>;
+  return <NativeEdgeBlur {...props} glass={glass ? [glass.x, glass.y, glass.width, glass.height, glass.radius, glass.sigma] : null}/>;
 }

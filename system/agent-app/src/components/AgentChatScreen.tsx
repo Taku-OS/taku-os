@@ -51,7 +51,7 @@ import {sheetSpace, type ImeGeometry} from '../model/sheetGeometry';
 import {emptyPreview, PREVIEW_FRESH_MS, PREVIEW_LOAD_TIMEOUT_MS, PREVIEW_REFRESH_MS, previewReducer} from '../model/preview';
 import {rowDemand, sameBand, visibleBand, type CardDemand, type RowBand} from '../chat/cardDemand';
 import {createChatScrollState, createScrollIntent, nextScrollIntent, distanceFromBottom, findPinnedTurn, findSentUser, knownUsers, type KnownUsers, PIN_SETTLE_MS, pinnedSpacerHeight, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
-import {AttachMenu, PluginChip, PluginSuggestions, type AttachChoice} from '../chat/ComposerMenus';
+import {ATTACH_MENU_RADIUS, AttachMenu, PluginChip, PluginSuggestions, type AttachChoice} from '../chat/ComposerMenus';
 import {ChromeIcon} from '../chat/ChromeIcon';
 import {insertMentionTrigger, mentionAt, removeMention} from '../chat/pluginMention';
 import type {ComposerAttachment, ComposerPlugin, ComposerRecovery} from '../hooks/composerDraft';
@@ -674,6 +674,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const hasDraft = !!props.draft.trim() || props.attachments.length > 0;
   // The "+" menu (1-1) belongs to the conversation it was opened in.
   const [attachMenu, setAttachMenu] = useState<string | null>(null);
+  // Where the open "+" card sits, so the conversation behind it frosts (Figma GLASS) instead of reading through.
+  const [attachFrame, setAttachFrame] = useState<{x: number; y: number; width: number; height: number} | null>(null);
+  const attachOpen = attachMenu === props.draftSessionId;
   const [inputFocused, setInputFocused] = useState(false);
   const [caretAt, setCaretAt] = useState<{threadId: string; caret: number} | null>(null);
   // A mention the user dismissed with Back stays closed until its `@` changes.
@@ -884,7 +887,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {/* The conversation runs under the title row and the composer; both edges blur and fade. Under
         the Task row it is gone by the capsules' lower edge, so a message never shows through them. */}
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : 8)} topFull={stripShown ? contentTop - 8 : 0}
-      bottomSharp={composerTop - 32} bottomFull={composerTop + 16} sigma={chatBlur.edgeSigma} fade uniformSigma={replyMenu ? chatBlur.menuSigma : 0}>
+      bottomSharp={composerTop - 32} bottomFull={composerTop + 16} sigma={chatBlur.edgeSigma} fade uniformSigma={replyMenu ? chatBlur.menuSigma : 0}
+      glass={attachOpen && !voice && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma} : null}>
     <FlatList key={viewKey} ref={scroll} data={visibleBlocks} keyExtractor={block => block.id} style={styles.flex}
       contentContainerStyle={[styles.messages,
         {paddingTop: listTopPadding, paddingBottom: hostHeight - composerTop + chatMetrics.itemGap}]}
@@ -1068,7 +1072,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       bottom={composerBottom + composerBox + 8} exclude={props.plugins.map(plugin => plugin.id)} repository={props.pluginRepository}
       onPick={plugin => pickPlugin(plugin.id)}/>}
     {attachMenu === props.draftSessionId && <AttachMenu language={language} bottom={composerBottom + composerBox + 8}
-      attachmentLimit={props.attachments.length >= 8} onChoose={chooseAttachment} onClose={() => setAttachMenu(null)}/>}
+      attachmentLimit={props.attachments.length >= 8} onChoose={chooseAttachment} onClose={() => setAttachMenu(null)} onFrame={setAttachFrame}/>}
     </>}
     {replyMenu?.threadId === props.draftSessionId && <ReplyMenu target={replyMenu} language={language} top={contentTop} bottom={composerTop} screenWidth={dimensions.width}
       panel={menuCard ? {pinned: menuCard.pinned, pin: () => panelAction(pinCardToPanels, 'pinned'),

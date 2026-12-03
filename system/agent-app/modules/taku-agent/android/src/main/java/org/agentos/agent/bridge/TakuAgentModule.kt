@@ -705,6 +705,7 @@ class TakuAgentModule : Module() {
       Prop("sigma") { view: EdgeBlurView, value: Float -> view.sigma = value }
       Prop("fade") { view: EdgeBlurView, value: Boolean -> view.fade = value }
       Prop("uniformSigma") { view: EdgeBlurView, value: Float -> view.uniformSigma = value }
+      Prop("glass") { view: EdgeBlurView, value: List<Float>? -> view.glass = value }
       OnViewDidUpdateProps { view: EdgeBlurView -> view.update() }
     }
 

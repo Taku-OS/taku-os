@@ -1,8 +1,10 @@
 package org.agentos.agent.bridge
 
 import android.content.Context
+import android.graphics.BlendMode
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
+import android.graphics.Shader
 import android.os.Build
 import androidx.annotation.RequiresApi
 import expo.modules.kotlin.AppContext
@@ -22,6 +24,10 @@ import expo.modules.kotlin.views.ExpoView
  * at [topFull] (above it); the bottom zone is sharp at [bottomSharp] and full at [bottomFull]
  * (below it). A negative sharp edge turns that zone off. Android 13+ (RuntimeShader); older
  * versions draw the children unchanged.
+ *
+ * [glass] is the backdrop of a floating glass card (the composer's "+" menu, Figma GLASS frost):
+ * inside that rounded rect the children are replaced by their Gaussian blur, sampled from beyond
+ * the card's edge as a real backdrop would be; outside it nothing changes.
  */
 class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var topSharp = -1f; var topFull = 0f
@@ -32,6 +38,8 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
   var fade = true
   /** A uniform blur (σ dp) everywhere on top of the edge zones, e.g. under a long-press menu. */
   var uniformSigma = 0f
+  /** The glass card's backdrop: x, y, width, height, corner radius, σ, all dp; null for none. */
+  var glass: List<Float>? = null
 
   private var applied: List<Float>? = null
 
@@ -40,7 +48,7 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
   fun update() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || width <= 0 || height <= 0) return
     val d = resources.displayMetrics.density
-    val key = listOf(width.toFloat(), height.toFloat(), topSharp, topFull, bottomSharp, bottomFull, sigma, if (fade) 1f else 0f, uniformSigma, d)
+    val key = listOf(width.toFloat(), height.toFloat(), topSharp, topFull, bottomSharp, bottomFull, sigma, if (fade) 1f else 0f, uniformSigma, d) + glass.orEmpty()
     if (key == applied) return
     applied = key
     setRenderEffect(effect(d))
@@ -48,6 +56,26 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
 
   @RequiresApi(Build.VERSION_CODES.TIRAMISU)
   private fun effect(d: Float): RenderEffect? {
+    val edges = edgeEffect(d)
+    val card = glass?.takeIf { it.size == 6 && it[2] > 0f && it[3] > 0f && it[5] > 0f } ?: return edges
+    // RenderEffect's blur takes a radius, σ = 0.57735 r + 0.5 (as the window backdrop converts it).
+    val radius = ((card[5] * d - 0.5f) / 0.57735f).coerceAtLeast(0f)
+    val blurred = if (edges == null) RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
+      else RenderEffect.createBlurEffect(radius, radius, edges, Shader.TileMode.CLAMP)
+    fun mask(inside: Boolean, input: RenderEffect?): RenderEffect {
+      val masked = RenderEffect.createRuntimeShaderEffect(RuntimeShader(GLASS_MASK).apply {
+        setFloatUniform("rect", card[0] * d, card[1] * d, card[2] * d, card[3] * d)
+        setFloatUniform("radius", minOf(card[4], card[2] / 2f, card[3] / 2f) * d)
+        setFloatUniform("inside", if (inside) 1f else 0f)
+      }, "content")
+      return input?.let { RenderEffect.createChainEffect(masked, it) } ?: masked
+    }
+    // Premultiplied colours under complementary masks: their sum is the blur inside, the rest outside.
+    return RenderEffect.createBlendModeEffect(mask(false, edges), mask(true, blurred), BlendMode.PLUS)
+  }
+
+  @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+  private fun edgeEffect(d: Float): RenderEffect? {
     if (topSharp < 0f && bottomSharp < 0f && uniformSigma <= 0f) return null
     fun pass(dx: Float, dy: Float, share: Float, withFade: Boolean) = RenderEffect.createRuntimeShaderEffect(RuntimeShader(SHADER).apply {
       setFloatUniform("size", width.toFloat(), height.toFloat())
@@ -77,6 +105,20 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
   private companion object {
     /** σ share per round (0.2² + 0.4² + 0.894² ≈ 1); each round's tap step ≤ the σ before it. */
     val ROUNDS = floatArrayOf(0.2f, 0.4f, 0.894f)
+    /** Keeps the content inside (or outside) a rounded rect, with a one-pixel anti-aliased edge. */
+    const val GLASS_MASK = """
+      uniform shader content;
+      uniform float4 rect;
+      uniform float radius;
+      uniform float inside;
+      half4 main(float2 p) {
+        float2 half_size = rect.zw * 0.5;
+        float2 q = abs(p - (rect.xy + half_size)) - half_size + radius;
+        float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+        float m = clamp(0.5 - dist, 0.0, 1.0);
+        return content.eval(p) * half(inside > 0.5 ? m : 1.0 - m);
+      }
+    """
     /** σ follows a smoothstep from each sharp edge to its full edge; the fade (1 − t²) trails it. */
     const val SHADER = """
       uniform shader content;

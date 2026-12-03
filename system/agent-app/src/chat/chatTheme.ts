@@ -141,17 +141,18 @@ export const themedStyles = themed;
 
 /**
  * 2-1 blur σ (dp; Figma blur R = 2σ) for the active background: the chat window's system backdrop
- * blur, the only blur over what lies behind the chat, the list's progressive edge blur and the
- * list blur under the long-press menu (0-3 Overlay, backdrop-blur 4).
+ * blur, the only blur over what lies behind the chat, the list's progressive edge blur, the
+ * list blur under the long-press menu (0-3 Overlay, backdrop-blur 4) and the conversation behind
+ * the composer's "+" menu (1-1 1725:2101, GLASS frost 24).
  */
 export const chatBlur = live(() => blurs[active]);
-const blurs: Record<ChatAppearance, {backdropSigma: number; edgeSigma: number; menuSigma: number}> = {
+const blurs: Record<ChatAppearance, {backdropSigma: number; edgeSigma: number; menuSigma: number; glassSigma: number}> = {
   // Dark: the "backdrop blur" layer's GLASS frost of 24 ("Single Chat Flow" 1-0 1725:1971, side
   // task 1725:5440), σ 12. What lies behind stays faintly legible under the 92 % tint; σ 16
   // averaged it into an even, solid-looking black.
-  dark: {backdropSigma: 12, edgeSigma: 12, menuSigma: 4},
+  dark: {backdropSigma: 12, edgeSigma: 12, menuSigma: 4, glassSigma: 12},
   // Light: the earlier light chat's Backdrop Blur/3xl (R128), a frosted white.
-  light: {backdropSigma: 64, edgeSigma: 12, menuSigma: 4},
+  light: {backdropSigma: 64, edgeSigma: 12, menuSigma: 4, glassSigma: 12},
 };
 
 /**
