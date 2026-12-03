@@ -64,10 +64,12 @@ def export(archive, output, folder=None):
     with tempfile.TemporaryDirectory(prefix='taku-emu-export.') as temp:
         root = Path(temp)
         extract(archive, root)
+        receipt = json.loads((root / 'images.json').read_text())
+        if receipt.get('abi') == 'x86_64' and not (root / 'images/VerifiedBootParams.textproto').is_file():
+            raise ValueError('Missing required archive member: images/VerifiedBootParams.textproto')
         digest, abi = START['verify_images'](root)
         if abi != 'x86_64':
             raise ValueError(f'Expected an x86_64 image receipt for Windows, got {abi}')
-        receipt = json.loads((root / 'images.json').read_text())
         folder = folder or 'Taku-Emulator-x86_64-' + digest[:12]
         entries = sorted(p for p in root.rglob('*') if p.is_file())
         sums = ''.join(f'{sha256(p)}  {p.relative_to(root).as_posix()}\n' for p in entries)

@@ -32,7 +32,13 @@ def verify_images(directory):
         raise ValueError('Expected an ARM64 or x86_64 Taku emulator build receipt')
     required = {'system-qemu.img', 'vendor-qemu.img', 'ramdisk-qemu.img', 'kernel-ranchu',
                 'userdata.img', 'encryptionkey.img', 'advancedFeatures.ini', 'kernel_cmdline.txt', 'build.prop'}
-    if {r['path'] for r in data['files']} != required or len(data['files']) != len(required):
+    paths = {r['path'] for r in data['files']}
+    boot_params = 'VerifiedBootParams.textproto'
+    if data['abi'] == 'x86_64' and boot_params not in paths:
+        raise ValueError('Missing required emulator image in images.json: ' + boot_params)
+    if boot_params in paths:
+        required.add(boot_params)
+    if paths != required or len(data['files']) != len(required):
         raise ValueError('Unexpected or missing emulator image files')
     for record in data['files']:
         p = directory / 'images' / record['path']

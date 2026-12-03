@@ -94,8 +94,11 @@ if [ "$include_google_apps" = "true" ]; then
 fi
 mkdir -p /results/images
 for name in system-qemu.img vendor-qemu.img ramdisk-qemu.img kernel-ranchu userdata.img encryptionkey.img \
-    advancedFeatures.ini kernel_cmdline.txt; do
-    test -f "$product/$name"
+    advancedFeatures.ini kernel_cmdline.txt VerifiedBootParams.textproto; do
+    if [ ! -f "$product/$name" ]; then
+        echo "Missing required emulator image file: $product/$name" >&2
+        exit 1
+    fi
     cp --sparse=always "$product/$name" /results/images/
 done
 cp "$product/system/build.prop" /results/images/build.prop

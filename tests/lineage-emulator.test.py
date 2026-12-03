@@ -23,6 +23,10 @@ FILES = ('system-qemu.img', 'vendor-qemu.img', 'ramdisk-qemu.img', 'kernel-ranch
          'userdata.img', 'encryptionkey.img', 'advancedFeatures.ini', 'kernel_cmdline.txt', 'build.prop')
 
 
+BOOT_PARAMS = 'VerifiedBootParams.textproto'
+BOOT_PARAMS_BYTES = b'# verified boot parameters\r\n'
+
+
 class EmulatorIsolation(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -85,6 +89,12 @@ class EmulatorIsolation(unittest.TestCase):
     def write_receipt(self, abi):
         receipt = json.loads((self.root / 'images.json').read_text())
         receipt['abi'] = abi
+        if abi == 'x86_64':
+            (self.root / 'images' / BOOT_PARAMS).write_bytes(BOOT_PARAMS_BYTES)
+            receipt['files'].append({
+                'path': BOOT_PARAMS, 'bytes': len(BOOT_PARAMS_BYTES),
+                'sha256': hashlib.sha256(BOOT_PARAMS_BYTES).hexdigest(),
+            })
         (self.root / 'images.json').write_text(json.dumps(receipt))
 
     def test_x86_64_receipt_creates_x86_64_avd(self):
@@ -162,13 +172,21 @@ class WindowsExport(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempdir(self))
 
-    def archive(self, abi='x86_64', extra=None):
+    def archive(self, abi='x86_64', extra=None, *, include_boot_params=True, record_boot_params=True):
         records = []
         with tarfile.open(self.root / 'images.tar.gz', 'w:gz') as tar:
             for name in FILES:
                 raw = name.encode()
                 records.append({'path': name, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()})
                 self.add(tar, 'images/' + name, raw)
+            if abi == 'x86_64':
+                if include_boot_params:
+                    self.add(tar, 'images/' + BOOT_PARAMS, BOOT_PARAMS_BYTES)
+                if record_boot_params:
+                    records.append({
+                        'path': BOOT_PARAMS, 'bytes': len(BOOT_PARAMS_BYTES),
+                        'sha256': hashlib.sha256(BOOT_PARAMS_BYTES).hexdigest(),
+                    })
             receipt = {'schema': 'taku.emulator-images/1', 'abi': abi, 'product': 'lineage_taku_emu_x86_64',
                        'omittedArm64OnlyModules': ['TakuAudioEngine'], 'files': records}
             self.add(tar, 'images.json', json.dumps(receipt).encode())
@@ -193,6 +211,7 @@ class WindowsExport(unittest.TestCase):
             for name in ('start.py', 'Start-Taku.ps1', 'Start-Taku.cmd', 'README.txt', 'SHA256SUMS',
                          'images.json', 'island-artifacts.json', 'images/system-qemu.img'):
                 self.assertIn(f'{folder}/{name}', names)
+            self.assertEqual(archive.read(f'{folder}/images/{BOOT_PARAMS}'), BOOT_PARAMS_BYTES)
             script = archive.read(f'{folder}/Start-Taku.ps1')
             self.assertIn(b'\r\n', script)
             self.assertNotIn(b'\r\r', script)
@@ -201,6 +220,18 @@ class WindowsExport(unittest.TestCase):
         digest, abi = CODE['verify_images'](self.root / 'out' / folder)
         self.assertEqual((digest[:12], abi), (result['receiptSha256'][:12], 'x86_64'))
         self.assertFalse((self.root / 'taku.zip.partial').exists())
+
+    def test_missing_boot_params_rejected(self):
+        output = self.root / 'taku.zip'
+        for options, error in (
+            ({'include_boot_params': False}, 'archive member: images/VerifiedBootParams'),
+            ({'record_boot_params': False}, 'in images.json: VerifiedBootParams'),
+        ):
+            with self.subTest(options=options):
+                with self.assertRaisesRegex(ValueError, error):
+                    self.EXPORT['export'](self.archive(**options), output)
+                self.assertFalse(output.exists())
+                self.assertFalse(output.with_suffix('.zip.partial').exists())
 
     def test_arm64_archive_refused(self):
         with self.assertRaisesRegex(ValueError, 'x86_64'):
