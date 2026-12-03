@@ -152,13 +152,14 @@ export const themedStyles = themed;
  * the composer's "+" menu (1-1 1725:2101, GLASS frost 24).
  */
 export const chatBlur = live(() => blurs[active]);
-const blurs: Record<ChatAppearance, {backdropSigma: number; edgeSigma: number; menuSigma: number; glassSigma: number}> = {
+const blurs: Record<ChatAppearance, {backdropSigma: number; edgeSigma: number; chromeSigma: number; menuSigma: number; glassSigma: number}> = {
   // Dark: the "backdrop blur" layer's GLASS frost of 24 ("Single Chat Flow" 1-0 1725:1971, side
   // task 1725:5440), σ 12. What lies behind stays faintly legible under the 92 % tint; σ 16
   // averaged it into an even, solid-looking black.
-  dark: {backdropSigma: 12, edgeSigma: 12, menuSigma: 4, glassSigma: 12},
+  // 1725:5516 / 5684: progressive R48 at the chrome, distinct from body frost R24.
+  dark: {backdropSigma: 12, edgeSigma: 12, chromeSigma: 24, menuSigma: 4, glassSigma: 12},
   // Light: the earlier light chat's Backdrop Blur/3xl (R128), a frosted white.
-  light: {backdropSigma: 64, edgeSigma: 12, menuSigma: 4, glassSigma: 12},
+  light: {backdropSigma: 64, edgeSigma: 12, chromeSigma: 12, menuSigma: 4, glassSigma: 12},
 };
 
 /**

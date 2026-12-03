@@ -24,6 +24,7 @@ import {WorkingDots} from '../chat/WorkingDots';
 import {workStatusText, workStep} from '../chat/workStatus';
 import {gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
+import {ChatBackdropChrome} from '../chat/ChatBackdropChrome';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
 import {cardPanelActions, openPinnedCard, pinCardToPanels, unpinCard} from '../hooks/useGenUi';
 import {cardId} from '../model/genuiStore';
@@ -429,6 +430,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const headerBottom = insets.top + chatMetrics.header;
   const composerBottom = (keyboardVisible ? 16 : insets.bottom + 16) + space.bottom;
   const composerTop = hostHeight - composerBottom - composerBox;
+  const darkGlass = getChatAppearance() === 'dark';
   const scroll = useRef<FlatList<ChatMessageBlock>>(null);
   const [scrollState, setScrollState] = useState<ChatScrollState>(() => createChatScrollState());
   const scrollStateRef = useRef<ChatScrollState>(scrollState);
@@ -897,8 +899,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       style={liveLightStyle(dimensions.width)}/>}
     {/* The conversation runs under the title row and the composer; both edges blur and fade. Under
         the Task row it is gone by the capsules' lower edge, so a message never shows through them. */}
-    <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : 8)} topFull={stripShown ? contentTop - 8 : 0}
-      bottomSharp={composerTop - 32} bottomFull={composerTop + 16} sigma={chatBlur.edgeSigma} fade uniformSigma={replyMenu ? chatBlur.menuSigma : 0}
+    <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : darkGlass ? 0 : 8)} topFull={stripShown ? contentTop - 8 : darkGlass ? insets.top : 0}
+      bottomSharp={darkGlass ? composerTop : composerTop - 32} bottomFull={darkGlass ? hostHeight - space.bottom : composerTop + 16}
+      sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu ? chatBlur.menuSigma : 0}
       glass={attachOpen && !voice && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma} : null}>
     <FlatList key={viewKey} ref={scroll} data={visibleBlocks} keyExtractor={block => block.id} style={styles.flex}
       contentContainerStyle={[styles.messages,
@@ -990,13 +993,15 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
       </View>}/>
     </EdgeBlur>
+    <ChatBackdropChrome width={dimensions.width} height={hostHeight} statusBar={insets.top}
+      composerTop={composerTop} keyboardBottom={space.bottom}/>
     {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on TAKU and on a Task alike (TAKU is the sidebar's first row), centred title, collapse to the island. */}
     <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
       <Text testID="chat-title" accessibilityRole="header" numberOfLines={1} style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title]}>{pageTitle}</Text>
       <Pressable testID="open-history" accessibilityRole="button" accessibilityLabel={ct('openMenu')} accessibilityState={{expanded: sidebarOpen}} onPress={openSidebar} hitSlop={4}
-        style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="burgerTitle" size={18}/></Pressable>
+        style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20} fine={darkGlass}/><ChromeIcon name="burgerTitle" size={18}/></Pressable>
       <Pressable testID="collapse-chat" accessibilityRole="button" accessibilityLabel={ct('collapseToIsland')} onPress={collapseChat} hitSlop={4}
-        style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse" size={18}/></Pressable>
+        style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20} fine={darkGlass}/><ChromeIcon name="collapse" size={18}/></Pressable>
     </View>
     {stripShown && <TaskStrip language={language} top={headerBottom} onOpen={selectTaskThread}
       tasks={capsules.map(item => ({id: item.thread.id, title: item.thread.title || ct('task'), status: item.status}))}/>}
