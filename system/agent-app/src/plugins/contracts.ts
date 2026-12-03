@@ -6,9 +6,15 @@ export type PluginSummary = {
   description: string; category: string; tags: string[]; capabilities: string[]; permissions: string[]; recommended?: boolean;
   installed: boolean; enabled?: boolean; runtimeStatus?: string; error?: string; updatedAt?: string;
 };
-export type PluginDetails = PluginSummary & {manifest: Record<string, unknown>; tools: string[]; skills: string[]; hooks: string[]; license: string; fingerprint?: string};
+export type PluginDetails = PluginSummary & {
+  manifest: Record<string, unknown>; tools: string[]; skills: string[]; hooks: string[]; license: string; fingerprint?: string;
+  /** Where a catalog entry is published (the community repository's record), and its package checksum. */
+  sourceName?: string; sourceUrl?: string; sha256?: string;
+};
 export type PluginUpdate = {pluginId: string; name: string; installedVersion: string; candidateVersion: string; sourceChanged: boolean; fingerprintChanged: boolean};
 export type PluginSource = {id: string; name: string; url: string; trust: PluginTrust; lastSync?: string; error?: string};
+/** The category of community repository entries; the market lists them in their own last section. */
+export const COMMUNITY_CATEGORY = 'community';
 export type Catalog = {items: PluginSummary[]; offline: boolean};
 
 export interface PluginRepository {

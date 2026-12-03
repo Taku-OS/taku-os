@@ -374,7 +374,7 @@ internal class AgentGatewayProtocol private constructor() {
                 throw IOException("INVALID_SETTINGS_PAGE")
             if (action == "pluginManager") {
                 val operation = text(input, "operation", 64)
-                if (!java.util.Set.of("ping", "list", "show", "install", "remove", "enable", "disable", "reload",
+                if (!java.util.Set.of("ping", "list", "market", "show", "install", "remove", "enable", "disable", "reload",
                         "tools", "tool", "checks", "run-check", "call-tool", "evidence", "local").contains(operation))
                     throw IOException("UNSUPPORTED_PLUGIN_OPERATION")
                 if (input.has("argument") && text(input, "argument", 4096).isEmpty()) throw IOException("INVALID_argument")

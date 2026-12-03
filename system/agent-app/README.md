@@ -131,17 +131,18 @@ repository, not the fixture or `unavailableRepository`. Its current scope is:
 | --- | --- |
 | Installed list and details | Read the God Mode manager through `list` and `show`; display its enabled state, runtime state, manifest and registrations |
 | Install, enable, disable, reload and remove | Forward to the same manager; installation takes a host-readable package path, while the UI's file picker remains unavailable |
-| Catalog and updates | Catalog checks manager availability then returns an empty list; updates returns an empty list without checking remote versions. Neither is evidence that all community plugins are installed or up to date |
-| Sources | Returns only `God Mode / local`; remote add/sync are unavailable. Non-HTTPS source URLs are rejected; the built-in local source cannot be removed |
+| Catalog | God Mode `market`: every plugin the community repository `Taku-OS/taku-os-plugins` publishes, at its newest index record, listed under Community with its declared capabilities, permissions and source. Entries are never shown as installed and have no install button: they are Codex-format packages, installed with `taku-plugin` as the repository README describes. An unreachable repository shows a notice; a cached listing shows as stale |
+| Updates | Returns an empty list without checking remote versions; not evidence that plugins are up to date |
+| Sources | Returns `God Mode / local` and the community repository; adding or syncing other sources is unavailable. Non-HTTPS source URLs are rejected; the built-in local source cannot be removed |
 | Import and rollback | Native directory/ZIP selection and this UI's rollback operation return `UNAVAILABLE`, even though the God Mode CLI supports rollback |
 
 Each mutation returns `{ok:true,value}` or `{ok:false,code,message}`; after
 success the UI rereads the manager. Connection failures remain explicit and do
-not substitute fixture state. Future remote catalogs must carry real source
-identity and installation state; verification must come from checked source
-evidence, not a community repository name. `Taku-OS/taku-os-plugins` is not yet
-configured as a source in this adapter, and its repository URL is not itself an
-index URL.
+not substitute fixture state. The community catalog carries its source identity
+(repository, commit and index record path) and package SHA-256, but not
+verification: entries show as Community, not verified.
+
+Agents read the same listing with `taku-plugin godmode market [refresh]`.
 
 Agent commands such as `taku-plugin godmode list`, `show ID`, `install PATH`,
 `enable ID`, `disable ID`, `reload ID` and `remove ID` access this same manager.

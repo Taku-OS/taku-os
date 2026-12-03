@@ -1,7 +1,7 @@
 /**
  * Plugin Market overview (Figma 4-1, node 1725:4288): the Installed strip, then plugins by section
- * (Popular for recommended catalog entries, then each category), and the search field pinned at
- * the bottom. Installed rows open a menu (4-1-2): Details, Chat with Taku,
+ * (Popular for recommended catalog entries, then each category, then the community repository's
+ * plugins not installed here), and the search field pinned at the bottom. Installed rows open a menu (4-1-2): Details, Chat with Taku,
  * Manage, Uninstall; the rest install with +.
  */
 import React, {useEffect, useRef, useState} from 'react';
@@ -55,7 +55,7 @@ export function PluginsScreen() {
   const openDetails = (plugin: PluginSummary) => router.push({pathname: '/plugin', params: {pluginId: plugin.id}});
   const openMenu = (plugin: PluginSummary) => anchors.current[plugin.id]?.measureInWindow((x, y, width, height) => setMenu({plugin, x, y, width, height}));
   const toggle = (key: string) => setExpanded(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
-  const sections = marketSections(list.installed, list.catalog, query, t('popular'));
+  const sections = marketSections(list.installed, list.catalog, query, t('popular'), t('communityPlugins'));
   const strip = installedStrip(list.installed);
   const headerBottom = insets.top + 64;
   // Figma 4-1 Bottom: the 48 dp search field 16 dp above the gesture bar (or the keyboard).
@@ -63,7 +63,7 @@ export function PluginsScreen() {
   const searchTop = height - searchBottom - 48;
   const row = (plugin: PluginSummary) => <PluginRow key={plugin.id} plugin={plugin} language={language} onPress={() => openDetails(plugin)}
     moreRef={view => { anchors.current[plugin.id] = view; }} onMore={() => openMenu(plugin)}
-    onInstall={() => { void actions.install(plugin); }}/>;
+    onInstall={plugin.trust === 'community' ? undefined : () => { void actions.install(plugin); }}/>;
   const status = list.loading && !list.installed.length ? <ActivityIndicator color={chatColors.textTertiary} style={styles.status}/>
     : list.error ? <Text style={[chatType.bodyMd(language === 'zh'), styles.error, styles.status]}>{t('pluginsLoadFailed')}</Text>
     : !sections.length ? <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.status]}>{query.trim() ? t('noMatchingPlugins') : t('pluginsNone')}</Text> : null;
@@ -100,6 +100,9 @@ export function PluginsScreen() {
           </View>;
         })}
         {status}
+        {!list.loading && !!list.catalogError && <Text style={[chatType.bodySm(language === 'zh'), styles.tertiary, styles.status]}>
+          {list.catalogError === 'stale' ? t('communityStale') : t('communityLoadFailed')}
+        </Text>}
       </ScrollView>
     </EdgeBlur>
     {!!actions.notice && <Pressable accessibilityRole="button" onPress={actions.clearNotice} style={[styles.notice, {top: headerBottom}]}>

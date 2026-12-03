@@ -10,16 +10,20 @@ import type {PluginDetails, PluginRepository, PluginSummary} from './contracts';
 let shared: PluginRepository | null = null;
 export const pluginRepository = (): PluginRepository => shared ??= createNativePluginRepository((action, params) => callAgent(action, params));
 
-export type PluginList = {installed: PluginSummary[]; catalog: PluginSummary[]; loading: boolean; error: string; refresh: () => Promise<void>};
+export type PluginList = {
+  installed: PluginSummary[]; catalog: PluginSummary[]; loading: boolean; error: string;
+  /** Why the community listing is missing (an error code), or `stale` when it is the last one read. */
+  catalogError: string; refresh: () => Promise<void>;
+};
 
-/** Installed plugins and the catalog (empty until a remote source is wired), reloaded on [refresh]. */
+/** Installed plugins and the community repository's catalog, reloaded on [refresh]. */
 export function usePluginList(repository: PluginRepository = pluginRepository()): PluginList {
-  const [state, setState] = useState({installed: [] as PluginSummary[], catalog: [] as PluginSummary[], loading: true, error: ''});
+  const [state, setState] = useState({installed: [] as PluginSummary[], catalog: [] as PluginSummary[], loading: true, error: '', catalogError: ''});
   const refresh = useCallback(async () => {
     setState(current => ({...current, loading: true}));
     const [installed, catalog] = await Promise.all([repository.listInstalled(), repository.listCatalog()]);
     setState({installed: installed.ok ? installed.value : [], catalog: catalog.ok ? catalog.value.items : [], loading: false,
-      error: installed.ok ? '' : installed.code});
+      error: installed.ok ? '' : installed.code, catalogError: !catalog.ok ? catalog.code : catalog.value.offline ? 'stale' : ''});
   }, [repository]);
   // Loads from the native plugin manager (external system) on mount.
   // eslint-disable-next-line react-hooks/set-state-in-effect

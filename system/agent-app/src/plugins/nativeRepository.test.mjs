@@ -28,6 +28,43 @@ test('manager records map into the marketplace contract', async () => {
   assert.deepEqual(seen.map(([, params]) => params.operation), ['list', 'show', 'enable']);
 });
 
+const listing = {
+  source: {id: 'community', name: 'Taku-OS/taku-os-plugins', url: 'https://github.com/Taku-OS/taku-os-plugins'},
+  revision: 'abc123', stale: false,
+  plugins: [
+    {name: 'taku-hello-world', version: '1.0.1', description: 'Greets', author: 'Taku OS', capabilities: ['return a local greeting'], permissions: [],
+      index: 'index/taku-hello-world/1.0.1.json', sha256: 'f'.repeat(64)},
+    {name: 'Not.A.Name', version: '1.0.0'},
+  ],
+};
+
+test('the community repository listing becomes catalog entries with details, never installed', async () => {
+  const seen = [];
+  const repository = createNativePluginRepository(async (_action, params) => {
+    seen.push(params);
+    if (params.operation === 'market') return {ok: true, result: listing};
+    return {ok: false, error: {code: 'NOT_FOUND', message: 'unknown'}};
+  });
+  const catalog = await repository.listCatalog();
+  assert.deepEqual(catalog.value.items.map(item => [item.id, item.installed, item.trust, item.category, item.author]), [
+    ['taku-hello-world', false, 'community', 'community', 'Taku OS'],
+  ]);
+  assert.equal(catalog.value.offline, false);
+  const details = await repository.getDetails('taku-hello-world');
+  assert.equal(details.value.sourceUrl, 'https://github.com/Taku-OS/taku-os-plugins/blob/abc123/index/taku-hello-world/1.0.1.json');
+  assert.deepEqual(details.value.capabilities, ['return a local greeting']);
+  assert.equal((await repository.install('taku-hello-world')).code, 'UNAVAILABLE');
+  assert.deepEqual(seen.map(params => params.operation), ['market']);
+  assert.equal((await repository.getDetails('missing-plugin')).code, 'NOT_FOUND');
+});
+
+test('an unreachable repository keeps its error code; a stale listing reads as offline', async () => {
+  const down = createNativePluginRepository(async () => ({ok: false, error: {code: 'OFFLINE', message: 'network down'}}));
+  assert.equal((await down.listCatalog()).code, 'OFFLINE');
+  const stale = createNativePluginRepository(async () => ({ok: true, result: {...listing, stale: true}}));
+  assert.equal((await stale.listCatalog()).value.offline, true);
+});
+
 test('manager errors and unavailable transport preserve stable error codes', async () => {
   const repository = createNativePluginRepository(async (_action, params) => {
     if (params.operation === 'list') return {ok: false, error: {code: 'USAGE', message: 'bad operation'}};

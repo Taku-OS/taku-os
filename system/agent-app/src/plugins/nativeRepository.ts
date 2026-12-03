@@ -8,6 +8,7 @@ import type {
   PluginSummary,
   PluginUpdate,
 } from './contracts';
+import {COMMUNITY_CATEGORY} from './contracts.ts';
 
 type JsonValue = null | boolean | number | string | JsonValue[] | {[key: string]: JsonValue};
 type ManagerEnvelope = {ok: true; result?: JsonValue} | {ok: false; error?: {code?: string; message?: string}};
@@ -23,6 +24,12 @@ type ManagerRecord = {
   };
   generation?: string;
 };
+/** One plugin of God Mode's `market` listing: the community repository's newest record for it. */
+type MarketPlugin = {
+  name?: string; version?: string; description?: string; author?: string | null; capabilities?: unknown; permissions?: unknown;
+  index?: string; package?: string; packageUrl?: string | null; sha256?: string | null;
+};
+type MarketListing = {source?: {id?: string; name?: string; url?: string}; revision?: string; stale?: boolean; error?: string; plugins?: MarketPlugin[]};
 type CallPluginManager = (action: 'pluginManager', params: Record<string, unknown>) => Promise<ManagerEnvelope>;
 
 const localSource: PluginSource = {
@@ -31,6 +38,19 @@ const localSource: PluginSource = {
   url: 'local',
   trust: 'local',
 };
+
+const communitySource: PluginSource = {
+  id: 'community',
+  name: 'Taku-OS/taku-os-plugins',
+  url: 'https://github.com/Taku-OS/taku-os-plugins',
+  trust: 'community',
+};
+
+/**
+ * God Mode ids are reverse-domain names (Manifest.java: `[a-z][a-z0-9]*(\.[a-z][a-z0-9-]*)+`);
+ * community plugin names (`^[a-z0-9][a-z0-9-]{0,63}$`) never hold a dot.
+ */
+export const isCommunityPluginId = (id: string) => /^[a-z0-9][a-z0-9-]{0,63}$/.test(id);
 
 function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
@@ -58,6 +78,36 @@ function summary(record: ManagerRecord): PluginSummary {
     enabled: record.enabled === true,
     runtimeStatus: typeof record.state === 'string' ? record.state : undefined,
     error: typeof record.error === 'string' ? record.error : undefined,
+  };
+}
+
+function communityDetails(plugin: MarketPlugin, listing: MarketListing): PluginDetails | null {
+  const name = typeof plugin.name === 'string' ? plugin.name : '';
+  if (!isCommunityPluginId(name)) return null;
+  const source = object(listing.source);
+  const repository = typeof source.url === 'string' ? source.url : communitySource.url;
+  return {
+    id: name,
+    name,
+    author: typeof plugin.author === 'string' ? plugin.author : '',
+    version: typeof plugin.version === 'string' ? plugin.version : 'unknown',
+    sourceId: communitySource.id,
+    trust: 'community',
+    description: typeof plugin.description === 'string' ? plugin.description : '',
+    category: COMMUNITY_CATEGORY,
+    tags: [],
+    capabilities: strings(plugin.capabilities),
+    permissions: strings(plugin.permissions),
+    installed: false,
+    manifest: {},
+    tools: [],
+    skills: [],
+    hooks: [],
+    license: '',
+    sourceName: typeof source.name === 'string' ? source.name : communitySource.name,
+    sourceUrl: typeof listing.revision === 'string' && typeof plugin.index === 'string'
+      ? `${repository}/blob/${listing.revision}/${plugin.index}` : repository,
+    sha256: typeof plugin.sha256 === 'string' ? plugin.sha256 : undefined,
   };
 }
 
@@ -93,6 +143,24 @@ export function createNativePluginRepository(call: CallPluginManager): PluginRep
   const invoke = (operation: string, argument?: string, extra: Record<string, unknown> = {}) =>
     call('pluginManager', {...extra, operation, ...(argument === undefined ? {} : {argument})});
 
+  /** God Mode's `market` op: the community repository's plugins, none of them installed by listing. */
+  let lastMarket: PluginDetails[] = [];
+  const listMarket = async (): Promise<PluginOperationResult<{items: PluginDetails[]; offline: boolean}>> => {
+    try {
+      const response = await invoke('market');
+      if (!response.ok) return failure(response.error);
+      const listing = object(response.result) as MarketListing;
+      const items = (Array.isArray(listing.plugins) ? listing.plugins : []).flatMap(plugin => {
+        const entry = communityDetails(object(plugin) as MarketPlugin, listing);
+        return entry ? [entry] : [];
+      });
+      lastMarket = items;
+      return {ok: true, value: {items, offline: listing.stale === true}};
+    } catch (error) {
+      return failure({code: 'UNAVAILABLE', message: String(error)});
+    }
+  };
+
   const listRecords = async (): Promise<PluginOperationResult<ManagerRecord[]>> => {
     try {
       const response = await invoke('list');
@@ -109,14 +177,24 @@ export function createNativePluginRepository(call: CallPluginManager): PluginRep
       const result = await listRecords();
       return result.ok ? {ok: true, value: result.value.map(summary)} : result;
     },
+    /** Every plugin the community repository publishes, read through God Mode's `market` op. */
     async listCatalog(): Promise<PluginOperationResult<Catalog>> {
-      const result = await listRecords();
-      return result.ok ? {ok: true, value: {items: [], offline: false}} : result;
+      const result = await listMarket();
+      return result.ok ? {ok: true, value: {items: result.value.items.map(({manifest: _m, tools: _t, skills: _s, hooks: _h, license: _l, ...item}) => item), offline: result.value.offline}} : result;
     },
     async listUpdates(): Promise<PluginOperationResult<PluginUpdate[]>> {
       return {ok: true, value: []};
     },
     async getDetails(id) {
+      if (isCommunityPluginId(id)) {
+        let entry = lastMarket.find(item => item.id === id);
+        if (!entry) {
+          const result = await listMarket();
+          if (!result.ok) return result;
+          entry = result.value.items.find(item => item.id === id);
+        }
+        return entry ? {ok: true, value: entry} : failure<PluginDetails>({code: 'NOT_FOUND', message: id});
+      }
       try {
         const response = await invoke('show', id);
         if (!response.ok) return failure<PluginDetails>(response.error);
@@ -126,6 +204,7 @@ export function createNativePluginRepository(call: CallPluginManager): PluginRep
       }
     },
     async install(id) {
+      if (isCommunityPluginId(id)) return {ok: false, code: 'UNAVAILABLE', message: 'Community plugins are listed here but installed with taku-plugin for now'};
       try { return unpack(await invoke('install', id)); }
       catch (error) { return failure({code: 'UNAVAILABLE', message: String(error)}); }
     },
@@ -149,7 +228,7 @@ export function createNativePluginRepository(call: CallPluginManager): PluginRep
       return {ok: false, code: 'UNAVAILABLE', message: 'Version rollback is not exposed by this manager version'};
     },
     async listSources() {
-      return {ok: true, value: [localSource]};
+      return {ok: true, value: [localSource, communitySource]};
     },
     async addSource(sourceUrl) {
       if (!/^https:\/\//i.test(sourceUrl)) return {ok: false, code: 'INVALID_ARGUMENT', message: 'Only HTTPS indexes are supported'};
