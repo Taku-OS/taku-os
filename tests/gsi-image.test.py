@@ -543,8 +543,10 @@ class CuttlefishHostTest(unittest.TestCase):
         return CF['Host'](Path('/host'), Path('/images'), Path('/out'), '127.0.0.1:6520', io.StringIO(), **kwargs)
 
     def test_launch_isolates_usb_and_preserves_upstream_defaults(self):
-        for options in ({}, {'vm_manager': 'qemu_cli'}, {'userdata_format': 'f2fs'},
-                        {'vm_manager': 'qemu_cli', 'userdata_format': 'ext4', 'boot_timeout': 1200}):
+        for options in ({}, {'vm_manager': 'qemu_cli', 'data_image_mb': 12288},
+                        {'userdata_format': 'f2fs', 'data_image_mb': 12288},
+                        {'vm_manager': 'qemu_cli', 'userdata_format': 'ext4', 'boot_timeout': 1200,
+                         'data_image_mb': 12288}):
             with self.subTest(options=options):
                 host = self.host(**options)
                 with unittest.mock.patch.object(host, 'run') as run, unittest.mock.patch.object(host, 'wait_boot') as wait:
@@ -557,8 +559,47 @@ class CuttlefishHostTest(unittest.TestCase):
                     self.assertEqual(flags, ['--%s=%s' % (name, options[name])] if name in options else [])
                 policies = [v for v in command if str(v).startswith('--data_policy=')]
                 self.assertEqual(policies, ['--data_policy=always_create'] if 'userdata_format' in options else [])
+                sizes = [v for v in command if str(v).startswith('--blank_data_image_mb=')]
+                self.assertEqual(sizes, ['--blank_data_image_mb=12288'] if 'userdata_format' in options else [])
                 self.assertEqual(run.call_args.kwargs['timeout'], options.get('boot_timeout', CF['BOOT_TIMEOUT']))
                 wait.assert_called_once_with()
+
+    def test_format_requires_a_valid_precomputed_size_before_launch(self):
+        for size in (None, 0, -1, 2147483648):
+            with self.subTest(size=size):
+                host = self.host(userdata_format='ext4', data_image_mb=size)
+                with unittest.mock.patch.object(host, 'run') as run, self.assertRaisesRegex(ValueError, 'data_image_mb'):
+                    host.launch()
+                run.assert_not_called()
+
+    def test_data_image_sizing_rounds_up_and_rejects_integer_overflow(self):
+        for image_bytes, expected in ((4096, 3073), (1024 ** 2, 3073), (1024 ** 2 + 4096, 3074)):
+            self.assertEqual(CF['data_image_size_mb'](image_bytes, 1024), expected)
+        self.assertEqual(CF['data_image_size_mb'](1024 ** 2, 2147481598), 2147483647)
+        for image_bytes, userdata in ((4096, 2147481599), (2147483647 * 1024 ** 2, 1)):
+            with self.assertRaisesRegex(ValueError, 'stock data image size.*supported range'):
+                CF['data_image_size_mb'](image_bytes, userdata)
+
+    def test_new_wait_does_not_reuse_state_from_before_reboot(self):
+        for wait in ('wait_device', 'wait_boot'):
+            for old_state in ('device', 'unauthorized'):
+                with self.subTest(wait=wait, old_state=old_state):
+                    host = self.host(boot_timeout=12)
+                    host.last_adb_state = old_state
+                    now = [0.0]
+
+                    def run(args, **kwargs):
+                        self.assertEqual(args[1:], ['connect', host.serial])
+                        now[0] += kwargs['timeout']
+                        raise subprocess.TimeoutExpired(args, kwargs['timeout'])
+
+                    with unittest.mock.patch.object(host, 'run', side_effect=run), \
+                            unittest.mock.patch.object(CF['time'], 'monotonic', side_effect=lambda: now[0]), \
+                            unittest.mock.patch.object(CF['time'], 'sleep', side_effect=lambda t: now.__setitem__(0, now[0] + t)):
+                        with self.assertRaisesRegex(RuntimeError, 'last ADB state: unknown') as error:
+                            getattr(host, wait)()
+                    self.assertNotIn('unauthorized', str(error.exception))
+                    self.assertEqual(now[0], 12)
 
     def test_tcp_connect_retries_after_transport_disappears(self):
         host = self.host(boot_timeout=100)
@@ -928,7 +969,8 @@ class CuttlefishCliTest(unittest.TestCase):
                     self.assertEqual(CF['main'](self.argv + extra), 0)
                 self.assertEqual(factory.call_count, 2)
                 for call in factory.call_args_list:
-                    self.assertEqual(call.kwargs, dict(expected, adb_vendor_keys=None))
+                    size = 3073 if expected['userdata_format'] else None
+                    self.assertEqual(call.kwargs, dict(expected, adb_vendor_keys=None, data_image_mb=size))
                 self.assertEqual([c.args[0] for c in host.install_dsu.call_args_list], [self.baseline, self.taku])
                 self.assertTrue(json.loads((self.output / 'report.json').read_text())['passed'])
                 shutil.rmtree(self.output)
@@ -948,6 +990,83 @@ class CuttlefishCliTest(unittest.TestCase):
                     self.assertEqual(error.exception.code, 2)
                     scope['run_variant'].assert_not_called()
                     self.assertFalse(self.output.exists())
+
+    def test_userdata_format_launches_with_sized_disk_through_real_subprocess(self):
+        # The real CLI, run_variant, Host.launch and Host.run must reach a launcher
+        # that enforces upstream's always_create => explicit positive size contract.
+        fake_ext4(self.taku, 1024 ** 2 + 4096)
+        (self.root / 'bin').mkdir()
+        launcher = self.root / 'bin/launch_cvd'
+        launcher.write_text('#!' + sys.executable + '\n' + '''
+import json, pathlib, sys
+root = pathlib.Path(__file__).resolve().parent.parent
+flags = dict(arg[2:].split('=', 1) for arg in sys.argv[1:] if arg.startswith('--') and '=' in arg)
+if flags.get('data_policy') == 'always_create':
+    size = flags.get('blank_data_image_mb', '')
+    if not size.isdecimal() or int(size) <= 0:
+        sys.exit('Expected positive --blank_data_image_mb for image creation')
+    image_bytes = max((root / name).stat().st_size for name in ('baseline.img', 'taku.img'))
+    if int(size) * 1024 ** 2 < image_bytes + 1024 * 1024 ** 2:
+        sys.exit('Stock data image cannot hold the GSI and DSU userdata')
+else:
+    assert not {'data_policy', 'blank_data_image_mb', 'userdata_format'}.intersection(flags), flags
+with (root / 'launches.jsonl').open('a') as log:
+    log.write(json.dumps(flags) + '\\n')
+''')
+        launcher.chmod(0o755)
+        for bad in (None, '0', '-1', 'not-a-number', '1024'):
+            args = [str(launcher), '--data_policy=always_create']
+            if bad is not None:
+                args.append('--blank_data_image_mb=' + bad)
+            rejected = subprocess.run(args, capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0, bad)
+        for filesystem in (None, 'ext4', 'f2fs'):
+            if filesystem == 'f2fs':
+                fake_ext4(self.baseline, 1024 ** 2 + 4096)
+                fake_ext4(self.taku)
+            with self.subTest(filesystem=filesystem), \
+                    unittest.mock.patch.object(CF['Host'], 'wait_boot'), \
+                    unittest.mock.patch.object(CF['Host'], 'install_dsu'), \
+                    unittest.mock.patch.object(CF['Host'], 'stop'), \
+                    unittest.mock.patch.object(CF['Host'], 'shell', return_value=''), \
+                    unittest.mock.patch.dict(CF['run_variant'].__globals__,
+                                            observe=unittest.mock.Mock(side_effect=[healthy('baseline'), healthy('taku')])):
+                extra = ['--userdata-format', filesystem] if filesystem else []
+                output = self.root / ('out-' + str(filesystem))
+                self.assertEqual(CF['main'](self.argv + ['--userdata-size-mb', '1024', '--output', str(output)] + extra), 0)
+                launches = [json.loads(line) for line in (self.root / 'launches.jsonl').read_text().splitlines()]
+                for flags in launches[-2:]:
+                    if filesystem:
+                        self.assertEqual(flags['userdata_format'], filesystem)
+                        self.assertEqual(flags['data_policy'], 'always_create')
+                        self.assertEqual(int(flags['blank_data_image_mb']), 2 + 1024 + 2048)
+                    else:
+                        self.assertNotIn('data_policy', flags)
+                        self.assertNotIn('blank_data_image_mb', flags)
+        self.assertEqual(len(launches), 6)
+
+    def test_empty_cli_key_is_rejected_before_launch_even_with_valid_default(self):
+        default = self.root / '.android/adbkey'
+        default.parent.mkdir()
+        default.write_text('synthetic-default-key')
+        with unittest.mock.patch.dict(CF['main'].__globals__, run_variant=unittest.mock.Mock(return_value=[])) as scope:
+            with self.assertRaises(SystemExit) as error:
+                CF['main'](self.argv + ['--adb-vendor-keys', ''])
+            self.assertEqual(error.exception.code, 2)
+            scope['run_variant'].assert_not_called()
+        self.assertFalse(self.output.exists())
+        self.assertIn('ADB_VENDOR_KEYS', sys.stderr.getvalue())
+
+    def test_formatted_data_image_overflow_fails_before_output_or_variants(self):
+        for userdata in ('2147481599', '2147483647'):
+            with self.subTest(userdata=userdata), \
+                    unittest.mock.patch.dict(CF['main'].__globals__, run_variant=unittest.mock.Mock()) as scope:
+                with self.assertRaises(SystemExit) as error:
+                    CF['main'](self.argv + ['--userdata-format', 'ext4', '--userdata-size-mb', userdata])
+                self.assertEqual(error.exception.code, 2)
+                scope['run_variant'].assert_not_called()
+                self.assertFalse(self.output.exists())
+                self.assertIn('--userdata-format: required stock data image size', sys.stderr.getvalue())
 
     def test_key_paths_are_validated_before_either_vm_or_output(self):
         for source in ('cli', 'env', 'default'):

@@ -31,6 +31,8 @@ VOICE_MODELS = '/system_ext/etc/taku-audio/models'
 ROOT_LINKS = {'/system_ext': '/system/system_ext', '/product': '/system/product'}
 BOOT_TIMEOUT = 900
 USERDATA_BYTES = 8 * 1024 ** 3
+DATA_IMAGE_HEADROOM_MB = 2048
+MAX_DATA_IMAGE_MB = 2 ** 31 - 1  # launch_cvd/CreateBlankImage use a signed int in MiB.
 
 # Shell probes: name -> command. Every probe is read-only.
 PROBES = {
@@ -125,6 +127,15 @@ def summarize(results):
 
 # --- Host side --------------------------------------------------------------
 
+def data_image_size_mb(system_bytes, userdata_size_mb):
+    """Reserve room for one installed GSI, DSU userdata and stock filesystem use."""
+    size = (system_bytes + 1024 ** 2 - 1) // 1024 ** 2 + userdata_size_mb + DATA_IMAGE_HEADROOM_MB
+    if not 0 < size <= MAX_DATA_IMAGE_MB:
+        raise ValueError('required stock data image size %s MiB exceeds the supported range 1..%s' % (
+            size, MAX_DATA_IMAGE_MB))
+    return size
+
+
 def resolve_adb_vendor_keys(paths=None):
     """Preserve caller keys before HOME is isolated; never read/log key contents."""
     inherited = os.environ.get('ADB_VENDOR_KEYS', '')
@@ -148,12 +159,13 @@ def resolve_adb_vendor_keys(paths=None):
 class Host:
     def __init__(self, cvd_host, cf_images, workdir, serial, log, *,
                  userdata_size_mb=USERDATA_BYTES // 1024 ** 2, boot_timeout=BOOT_TIMEOUT,
-                 vm_manager=None, userdata_format=None, adb_vendor_keys=None):
+                 vm_manager=None, userdata_format=None, adb_vendor_keys=None, data_image_mb=None):
         self.cvd_host, self.cf_images, self.workdir = cvd_host, cf_images, workdir
         self.serial, self.log = serial, log
         self.userdata_bytes = userdata_size_mb * 1024 ** 2
         self.boot_timeout = boot_timeout
         self.vm_manager, self.userdata_format = vm_manager, userdata_format
+        self.data_image_mb = data_image_mb
         keys = resolve_adb_vendor_keys(adb_vendor_keys)
         self.env = dict(os.environ, HOME=str(workdir), ANDROID_HOST_OUT=str(cvd_host),
                         ANDROID_PRODUCT_OUT=str(cf_images))
@@ -211,6 +223,7 @@ class Host:
     def wait_device(self, deadline=None):
         """TCP transports may disappear after reboot or an adbd root restart."""
         if deadline is None:
+            self.last_adb_state = 'unknown'
             deadline = time.monotonic() + self.boot_timeout
         while True:
             self.remaining(deadline)
@@ -230,6 +243,7 @@ class Host:
 
     def wait_boot(self, previous_boot_id=None):
         """Wait for sys.boot_completed; with previous_boot_id, only on a new boot."""
+        self.last_adb_state = 'unknown'
         deadline = time.monotonic() + self.boot_timeout
         while True:
             self.wait_device(deadline)
@@ -251,7 +265,9 @@ class Host:
             if value is not None:
                 command.append('--%s=%s' % (name, value))
         if self.userdata_format is not None:
-            command.append('--data_policy=always_create')
+            if self.data_image_mb is None or not 0 < self.data_image_mb <= MAX_DATA_IMAGE_MB:
+                raise ValueError('formatting stock userdata requires a positive data_image_mb within the supported range')
+            command.extend(['--data_policy=always_create', '--blank_data_image_mb=%s' % self.data_image_mb])
         self.run(command, timeout=self.boot_timeout)
         self.wait_boot()
 
@@ -299,7 +315,7 @@ def run_variant(name, image, args):
         host = Host(args.cvd_host, args.cf_images, out, args.serial, log,
                     userdata_size_mb=args.userdata_size_mb, boot_timeout=args.boot_timeout,
                     vm_manager=args.vm_manager, userdata_format=args.userdata_format,
-                    adb_vendor_keys=args.adb_vendor_keys)
+                    adb_vendor_keys=args.adb_vendor_keys, data_image_mb=args.data_image_mb)
         started = time.monotonic()
         try:
             host.launch()
@@ -353,9 +369,9 @@ def main(argv=None):
     parser.add_argument('--vm-manager', choices=('crosvm', 'qemu_cli', 'gem5'),
                         help='override launch_cvd --vm_manager only when specified')
     parser.add_argument('--userdata-format', choices=('ext4', 'f2fs'),
-                        help='set stock launch_cvd --userdata_format and --data_policy=always_create')
-    parser.add_argument('--adb-vendor-keys', type=pathlib.Path, nargs='+', action='extend',
-                        help='private key files/directories, merged with ADB_VENDOR_KEYS; repeatable')
+                        help='recreate stock data with this format, sized for the larger GSI + DSU userdata + 2048 MiB')
+    parser.add_argument('--adb-vendor-keys', nargs='+', action='extend',
+                        help='private key files or directories of *.adb_key files; merged with ADB_VENDOR_KEYS; repeatable')
     parser.add_argument('--output', type=pathlib.Path, required=True)
     args = parser.parse_args(argv)
     if platform.machine() not in ('aarch64', 'arm64') or not os.access('/dev/kvm', os.R_OK | os.W_OK):
@@ -369,6 +385,13 @@ def main(argv=None):
             validate_raw_ext4(getattr(args, name))
         except (OSError, ValueError) as error:
             parser.error('--%s: %s' % (name, error))
+    args.data_image_mb = None
+    if args.userdata_format is not None:
+        try:
+            args.data_image_mb = data_image_size_mb(max(args.baseline.stat().st_size, args.taku.stat().st_size),
+                                                    args.userdata_size_mb)
+        except (OSError, ValueError) as error:
+            parser.error('--userdata-format: %s' % error)
     args.output.mkdir(parents=True, exist_ok=False)
     results = {name: run_variant(name, image.resolve(), args)
                for name, image in (('baseline', args.baseline), ('taku', args.taku))}

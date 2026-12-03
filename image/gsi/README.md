@@ -89,26 +89,46 @@ Optional host settings preserve the original defaults when omitted:
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `--userdata-size-mb N` | `8192` | DSU userdata in MiB, converted to bytes for `gsi_tool install --userdata-size`; does not resize the stock CVD data disk |
+| `--userdata-size-mb N` | `8192` | DSU userdata in MiB, converted to bytes for `gsi_tool install --userdata-size`; also included in the stock data disk calculation when `--userdata-format` is supplied |
 | `--boot-timeout N` | `900` | Seconds for launch and each boot/transport wait; connection retries share the boot deadline |
 | `--vm-manager NAME` | host package default | Passes `--vm_manager=NAME` to `launch_cvd` only when supplied; `crosvm`, `qemu_cli`, or `gem5` |
-| `--userdata-format FORMAT` | host package default | Passes `--userdata_format=FORMAT` together with `--data_policy=always_create`; `ext4` or `f2fs`, recreating the stock CVD data filesystem so the requested format takes effect. Neither flag is added when omitted |
-| `--adb-vendor-keys PATH [PATH ...]` | inherited `ADB_VENDOR_KEYS`, otherwise the caller's `$HOME/.android/adbkey` if present | Private key files or directories; repeatable, merged with inherited paths and passed to both variants via `ADB_VENDOR_KEYS` |
+| `--userdata-format FORMAT` | host package default | Passes `--userdata_format=FORMAT`, `--data_policy=always_create` and a calculated `--blank_data_image_mb=N`; `ext4` or `f2fs`, recreating the stock CVD data filesystem. All three flags are omitted when this option is absent |
+| `--adb-vendor-keys PATH [PATH ...]` | inherited `ADB_VENDOR_KEYS`, otherwise the caller's `$HOME/.android/adbkey` if present | Private key files or directories containing `*.adb_key` files; repeatable, merged with inherited paths and passed to both variants via `ADB_VENDOR_KEYS` |
 
 Numeric options must be positive integers no greater than 2147483647. For example,
 append `--userdata-size-mb 1024 --boot-timeout 1800 --vm-manager qemu_cli --userdata-format ext4`
-for a 1 GiB DSU userdata image and a longer boot window. The stock data partition must have
-space for both the raw system image and the DSU userdata allocation.
+for a 1 GiB DSU userdata image and a longer boot window. With an explicit format, both
+variants get the same stock disk size in MiB:
+
+```text
+N = ceil(max(baseline raw image bytes, Taku raw image bytes) / 1048576)
+    + --userdata-size-mb + 2048
+```
+
+The extra 2048 MiB leaves room for stock Android data and filesystem overhead. Preflight
+rejects a total above 2147483647 MiB before creating output or launching either VM.
+For example, a largest raw image of 5 GiB and DSU userdata of 1 GiB produces
+`--blank_data_image_mb=8192`. The size is required by the upstream
+[Cuttlefish image-creation contract](https://android.googlesource.com/device/google/cuttlefish/+/refs/heads/main/host/libs/config/data_image.cpp).
+Without `--userdata-format`, the host package retains its stock data policy and size;
+ensure that disk can hold the raw GSI plus DSU userdata. The harness does not check host
+free space or guarantee filesystem capacity beyond this sizing allowance.
 
 ADB authentication remains enabled (`ro.adb.secure=1`); no insecure-ADB build option is
 introduced. Each variant gets an isolated `HOME`, but the harness preserves the caller's
 default `.android/adbkey` via `ADB_VENDOR_KEYS` when neither explicit nor inherited keys
 are supplied. CLI paths are added to the inherited colon-separated list, resolved to
 absolute paths and deduplicated. All selected paths must exist and be readable before
-either VM starts; directories must also be searchable. Invalid paths fail preflight,
-before the output directory is created. The harness does not copy, modify or log key contents.
+either VM starts; directories must also be searchable. Invalid paths, empty CLI paths and
+empty components in a nonempty `ADB_VENDOR_KEYS` fail preflight, before the output directory
+is created. The harness does not copy, modify or log key contents.
 For example, append `--adb-vendor-keys /abs/trusted-adbkey /abs/adb-key-directory`;
 see the upstream [ADB environment reference](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md).
+The [ADB key loader](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/client/auth.cpp)
+loads only direct child files whose names end in `.adb_key` from a directory; it does
+not recursively search. Passing `~/.android` will not load its usual `adbkey` file: pass
+`~/.android/adbkey` explicitly instead. Preflight validates the directory's permissions,
+not whether it contains a matching, valid key.
 
 Supplying a private key does **not** grant trust on the device. Its matching public key
 must already be trusted by both the stock and DSU images, or explicitly authorized on
