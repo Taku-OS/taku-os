@@ -1,6 +1,7 @@
 /(system_ext|system/system_ext)/bin/taku-netguard                    u:object_r:taku_netguard_exec:s0
 /(system_ext|system/system_ext)/bin/taku-runtime-start               u:object_r:taku_runtime_exec:s0
 /(system_ext|system/system_ext)/bin/magpie                           u:object_r:taku_magpie_exec:s0
+/(system_ext|system/system_ext)/bin/taku-magpie-gate                 u:object_r:taku_magpie_exec:s0
 /(system_ext|system/system_ext)/bin/codex                            u:object_r:taku_codex_exec:s0
 /(system_ext|system/system_ext)/bin/codex-aarch64-unknown-linux-musl u:object_r:taku_codex_exec:s0
 /(system_ext|system/system_ext)/bin/codex-code-mode-host             u:object_r:taku_codex_exec:s0

@@ -60,7 +60,7 @@
   - **验收**：从 Codex worker 子进程尝试读取凭据文件在 Enforcing 下返回 `EACCES`；正常 Agent 对话、工具调用、MCP/技能执行不受影响。
 
 - [ ] **C2（P1-5b）. 收窄 `system_app.te` 对 `taku_data_file` 的访问范围**
-  - **现状**：[image/sepolicy/system_app.te](../image/sepolicy/system_app.te#L1-L2) 允许系统内**所有** `system_app` 读写 `taku_data_file`，扩大了被攻破的非 Taku 系统 App 的爆炸半径。
+  - **现状**：原 `image/sepolicy/system_app.te` 允许系统内**所有** `system_app` 读写 `taku_data_file`，扩大了被攻破的非 Taku 系统 App 的爆炸半径（已由 [taku_system_app.te](../image/sepolicy/taku_system_app.te) 与 [seapp_contexts](../image/sepolicy/seapp_contexts) 替代）。
   - **目标**：通过 `seapp_contexts` 为需要访问 `/data/local/agentos/runtime` 的 Taku 系统 App 定义专用域（如 `taku_system_app`），并收回通用 `system_app` 对 `taku_data_file` 的读写权限。
   - **验收**：非 Taku 的 AOSP/Lineage `system_app` 无法列举或读写 `/data/local/agentos/*`；Taku 附件上传、任务详情读取正常。
 

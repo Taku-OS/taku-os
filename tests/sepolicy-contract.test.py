@@ -127,6 +127,14 @@ class SepolicyContractTests(unittest.TestCase):
         for d in ('/data/local/agentos/magpie', '/data/local/agentos/ai/credentials', '/data/local/agentos/private'):
             self.assertIn(f'mkdir {d} 0700 system system', runtime_rc[:restore_idx])
 
+        self.assertRegex(
+            fc,
+            r'/\(system_ext\|system/system_ext\)/bin/taku-magpie-gate\s+u:object_r:taku_magpie_exec:s0',
+        )
+        magpie_rc = (ROOT / 'adapters/magpie-runtime/taku-magpie.rc').read_text(encoding='utf-8')
+        self.assertRegex(magpie_rc, r'service taku_magpie\b[\s\S]*?\bgroup 2950 system inet\b')
+        self.assertIn('rm /data/local/agentos/magpie/gateway.key', magpie_rc)
+
 
 if __name__ == '__main__':
     unittest.main()
