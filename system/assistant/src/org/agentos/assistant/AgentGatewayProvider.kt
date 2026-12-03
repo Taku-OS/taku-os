@@ -587,6 +587,9 @@ class AgentGatewayProvider : ContentProvider() {
                     lease.getString("generation"))
             } else if (parts.size == 2 && parts[0] == "attachment") {
                 bytes = ComposerAttachments.thumbnail(context!!, uri.getQueryParameter("threadId").orEmpty(), parts[1])
+            } else if (parts.size == 2 && parts[0] == "sent") {
+                // An image already sent in a conversation (issue #131 F04): its thumbnail, or the image to view.
+                bytes = ComposerAttachments.sentImage(context!!, parts[1], uri.getQueryParameter("size") == "thumb")
             } else throw IOException("UNKNOWN_RESOURCE")
             return openPipeHelper(uri, getType(uri), null, bytes) { output, _, _, _, data ->
                 try {
@@ -733,7 +736,7 @@ class AgentGatewayProvider : ContentProvider() {
 
     override fun getType(uri: Uri): String {
         val path = uri.path!!
-        return if (path.startsWith("/preview/") || path.startsWith("/attachment/")) "image/jpeg"
+        return if (path.startsWith("/preview/") || path.startsWith("/attachment/") || path.startsWith("/sent/")) "image/jpeg"
             else if (path.startsWith("/audio/")) "audio/mp4"
             else if (path.startsWith("/events/") || path.startsWith("/matter-events/") || path.startsWith("/audio-transcript/")) "application/x-ndjson"
             else "application/json"

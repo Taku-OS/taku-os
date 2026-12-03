@@ -61,8 +61,56 @@ final class ThreadActivity {
             try { records = FILE.isFile() ? new JSONObject(TaskBroker.read(FILE)).optJSONObject("threads") : null; }
             catch (Exception unreadable) { records = null; }
             if (records == null) records = new JSONObject();
+            if (repair(records)) save();
         }
         return records;
+    }
+
+    /**
+     * Records written by earlier builds (issue #131): a latest request that still carries a runtime
+     * note (a quote, an @plugin, a Panel's context, an attachment path) loses the note; a reply that
+     * is the reply protocol rather than its readable text is dropped and rebuilt from the
+     * conversation the next time the list is read ({@link #replyPending}). Returns whether anything changed.
+     */
+    static boolean repair(JSONObject all) {
+        boolean changed = false;
+        for (Iterator<String> it = all.keys(); it.hasNext(); ) {
+            JSONObject one = all.optJSONObject(it.next());
+            if (one == null) continue;
+            String request = one.optString("lastUserText", null);
+            if (request != null) {
+                String kept = withoutNotes(request);
+                if (!kept.equals(request)) {
+                    changed = true;
+                    if (kept.isEmpty()) one.remove("lastUserText");
+                    else try { one.put("lastUserText", kept); } catch (Exception ignored) { }
+                }
+            }
+            String reply = one.optString("lastReplyText", null);
+            if (reply != null && isProtocol(reply)) {
+                one.remove("lastReplyText");
+                try { one.put("replyPending", true); } catch (Exception ignored) { }
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    /** Where the runtime's own notes begin in text joined from a user message's parts. */
+    private static final java.util.regex.Pattern NOTE_START = java.util.regex.Pattern.compile(
+            "(^|\\s)(The user's message replies to |The user attached the plugin \"|The user is editing the pinned panel |User-selected attachment: |用户选择的附件：)");
+
+    /** [text] up to the first runtime note in it (a latest request saved before notes were left out). */
+    static String withoutNotes(String text) {
+        java.util.regex.Matcher note = NOTE_START.matcher(text);
+        return note.find() ? text.substring(0, note.start()).trim() : text;
+    }
+
+    /** The reply protocol's own text (`@taku.reply/1` and its JSON), never something to show. */
+    static boolean isProtocol(String text) {
+        String start = text.trim();
+        if (start.startsWith("```")) start = start.substring(3).trim();
+        return start.startsWith("@taku.reply") || start.startsWith("{\"catalogVersion\"") || start.contains("\"catalogVersion\"");
     }
 
     private static JSONObject record(String thread) throws Exception {
@@ -151,7 +199,17 @@ final class ThreadActivity {
         if (item == null || !"agentMessage".equals(item.optString("type"))) return "";
         String phase = item.isNull("phase") ? "" : item.optString("phase");
         if (!phase.isEmpty() && !"final_answer".equals(phase)) return "";
-        String text = item.optString("text").replaceAll("(?m)^taku-menu-app:\\S+\\s*$", "")
+        return readable(item.optString("text"));
+    }
+
+    /**
+     * A reply as the list shows it: its Markdown marks and app receipts left out, and nothing at all
+     * for the reply protocol's raw text (`@taku.reply/1` with its card JSON), whose readable text the
+     * chat's reply pipeline supplies instead.
+     */
+    static String readable(String raw) {
+        if (raw == null || isProtocol(raw)) return "";
+        String text = raw.replaceAll("(?m)^taku-menu-app:\\S+\\s*$", "")
                 .replaceAll("(?m)^\\s{0,3}(#{1,6}|[-*+]|\\d+[.)]|>)\\s+", "")
                 // Emphasis and code marks only, in pairs around words: report_2026_q4.csv and a*b stay as they are.
                 .replaceAll("\\*\\*(\\S(?:[^*\\n]*?\\S)?)\\*\\*", "$1")
@@ -167,6 +225,11 @@ final class ThreadActivity {
      * title of its own (one the user or an agent set); only an unnamed one gets a generated title.
      */
     static void event(String method, JSONObject params, boolean named, long now) {
+        event(method, params, named, now, null);
+    }
+
+    /** As above; for turn/completed, [reply] is that turn's readable reply text (AgentViews.readableTurn). */
+    static void event(String method, JSONObject params, boolean named, long now, String reply) {
         String thread = params.optString("threadId");
         if (!thread.matches("[a-f0-9-]{36}") || MemoryGen.owns(thread)) return;
         String first = null;
@@ -174,9 +237,9 @@ final class ThreadActivity {
             try {
                 if ("item/completed".equals(method)) {
                     JSONObject item = params.optJSONObject("item");
-                    String reply = replyText(item);
-                    if (!reply.isEmpty()) {
-                        record(thread).put("lastReplyText", TurnStep.clip(reply, MAX_TEXT));
+                    String answer = replyText(item);
+                    if (!answer.isEmpty()) {
+                        record(thread).put("lastReplyText", TurnStep.clip(answer, MAX_TEXT));
                         save();
                         return;
                     }
@@ -194,7 +257,9 @@ final class ThreadActivity {
                     JSONObject turn = params.optJSONObject("turn");
                     String status = turn == null ? "" : turn.optString("status");
                     if (!"completed".equals(status) && !"failed".equals(status)) return;
-                    record(thread).put("lastReplyAt", now);
+                    JSONObject one = record(thread).put("lastReplyAt", now);
+                    String answer = readable(reply);
+                    if (!answer.isEmpty()) { one.put("lastReplyText", TurnStep.clip(answer, MAX_TEXT)); one.remove("replyPending"); }
                     save();
                 } else return;
             } catch (Exception ignored) {
@@ -202,6 +267,22 @@ final class ThreadActivity {
             }
         }
         if (first != null) requestTitle(thread, first);
+    }
+
+    /** Whether [thread]'s reply was dropped as unreadable and waits to be rebuilt from the conversation. */
+    static synchronized boolean replyPending(String thread) {
+        JSONObject one = records().optJSONObject(thread);
+        return one != null && one.optBoolean("replyPending");
+    }
+
+    /** The rebuilt reply for [thread] (AgentViews.latestReadable), or none: either way it is no longer pending. */
+    static synchronized void restoreReply(String thread, String reply) {
+        JSONObject one = records().optJSONObject(thread);
+        if (one == null) return;
+        one.remove("replyPending");
+        String answer = readable(reply);
+        try { if (!answer.isEmpty()) one.put("lastReplyText", TurnStep.clip(answer, MAX_TEXT)); } catch (Exception ignored) { }
+        save();
     }
 
     /** Marks [thread] read now; returns its row fields. */

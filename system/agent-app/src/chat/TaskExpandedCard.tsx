@@ -67,7 +67,7 @@ export function TaskExpandedCard({language, top, title, step, plan, preview, sto
     <View style={styles.actions}>
       <Pressable testID="task-expanded-stop" accessibilityRole="button" accessibilityState={{busy: stopping, disabled: stopping}} disabled={stopping}
         onPress={onStop} style={({pressed}) => [styles.stop, (pressed || stopping) && styles.pressed]}>
-        <Text style={[chatType.bodyLgMedium(language === 'zh'), styles.secondary]}>{app('stop')}</Text>
+        <Text style={[chatType.bodyLgMedium(language === 'zh'), styles.secondary]}>{t('stop')}</Text>
       </Pressable>
       <View style={styles.trailing}>
         <Pressable testID="task-expanded-enter" accessibilityRole="button" onPress={onEnter} style={({pressed}) => [styles.pill, pressed && styles.pressed]}>
@@ -86,8 +86,9 @@ const STEP_STATE = {completed: 'stepCompleted', inProgress: 'stepRunning', pendi
 
 /** The card's own words (1-1 1725:2780 / 1725:2783), and how a screen reader names each plan step. */
 const WORDS = {
-  en: {enterTask: 'Enter task', askTaku: 'Ask Taku', stepCompleted: 'done', stepRunning: 'in progress', stepPending: 'to do'},
-  zh: {enterTask: '进入任务', askTaku: '问 Taku', stepCompleted: '已完成', stepRunning: '进行中', stepPending: '待办'},
+  // 1725:2778: the short "Stop" (the chat's general "Stop this turn" made the pill twice the design's width).
+  en: {stop: 'Stop', enterTask: 'Enter task', askTaku: 'Ask Taku', stepCompleted: 'done', stepRunning: 'in progress', stepPending: 'to do'},
+  zh: {stop: '停止', enterTask: '进入任务', askTaku: '问 Taku', stepCompleted: '已完成', stepRunning: '进行中', stepPending: '待办'},
 } as const;
 
 /** The running step's 16 dp ring (1725:2897), turning once a second. */

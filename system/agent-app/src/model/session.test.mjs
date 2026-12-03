@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot} from './session.ts';
+import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot, sentImageId} from './session.ts';
 import {retainSessionBlocks} from './sessionStream.ts';
 
 // Run with the project's tsx test runner (or Node 22.18+ type stripping).
@@ -497,4 +497,25 @@ test('thread rows carry the latest request, activity time, unread and working fr
   const [plain] = projectThreads({data: [{id: 'b', preview: 'Hello', updatedAt: 1_790_000_000, status: {type: 'idle'}}]});
   assert.deepEqual([plain.lastUserText, plain.lastReplyText, plain.activityAt, plain.unread, plain.working], ['', '', 1_790_000_000_000, false, false]);
   assert.equal(projectThreads({data: [{id: 'c', preview: 'x', lastReplyText: 'The layout is ready'}]})[0].lastReplyText, 'The layout is ready');
+});
+
+test('a sent image keeps its stored file ID, never its private path, so the chat can show it again (#131 F04)', () => {
+  const id = '0f0e0d0c-0b0a-4908-8706-050403020100';
+  const result = projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [{id: 'u', type: 'userMessage', content: [
+    {type: 'text', text: 'What is this?'},
+    {type: 'localImage', path: `/data/user/0/org.agentos.assistant/files/composer-attachments/${id}`},
+    {type: 'localImage', path: '/sdcard/elsewhere.png'},
+    {type: 'image', url: 'data:image/png;base64,AAAA'},
+  ]}]}]}});
+  const user = result.blocks.find(block => block.role === 'user');
+  assert.deepEqual(user.attachments, [`image:${id}`, 'image', 'image']);
+  assert.equal(sentImageId(user.attachments[0]), id);
+  assert.equal(sentImageId('image'), null);
+  assert.ok(!JSON.stringify(user).includes('/data/user/0'), 'no private path reaches the view');
+});
+
+test('a reply preview that is the reply protocol is dropped (#131 F01)', () => {
+  const [row] = projectThreads({data: [{id: 'a', preview: 'x', lastReplyText: '@taku.reply/1 {"catalogVersion":"taku-chat-feed-1"}'}]});
+  assert.equal(row.lastReplyText, '');
+  assert.equal(projectThreads({data: [{id: 'b', preview: 'x', lastReplyText: 'The layout is ready'}]})[0].lastReplyText, 'The layout is ready');
 });

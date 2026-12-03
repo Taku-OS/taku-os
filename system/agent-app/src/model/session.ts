@@ -225,6 +225,11 @@ export function activityName(item: Activity, translate: (key: string) => string)
   return item.node === undefined ? title : title.replace('{node}', () => item.node || translate('remoteNode'));
 }
 
+/** A sent image's stored file ID from a message attachment entry (`image:<id>`), or null. */
+export function sentImageId(attachment: string): string | null {
+  return /^image:([0-9a-fA-F-]{36})$/.exec(attachment)?.[1] ?? null;
+}
+
 function userContent(item: Json): {text: string; attachments: string[]; quote?: MessageQuote} {
   const text: string[] = [], attachments: string[] = [];
   let quote: MessageQuote | undefined;
@@ -245,8 +250,10 @@ function userContent(item: Json): {text: string; attachments: string[]; quote?: 
       else if (panelNote) continue;
       else if (value) text.push(value);
     } else if (part.type === 'image' || part.type === 'localImage') {
-      // Keep attachment provenance without leaking a private local filesystem path.
-      attachments.push('image');
+      // The sent image's stored file ID (never its private path) lets the chat show it again (issue
+      // #131 F04): `image:<id>`, or plain `image` when the message names no stored file.
+      const id = /\/files\/composer-attachments\/([0-9a-fA-F-]{36})$/.exec(string(part.path))?.[1];
+      attachments.push(id ? `image:${id}` : 'image');
     }
   }
   return {text: text.join('\n'), attachments, ...(quote ? {quote} : {})};
@@ -456,7 +463,9 @@ export function projectThreads(value: unknown): ThreadSummary[] {
     const status = typeof t.status === 'string' ? t.status : string(record(t.status).type);
     return {
       id: string(t.id), title: label(t.name) || label(t.preview), preview: label(t.preview), updatedAt,
-      lastUserText: label(t.lastUserText), lastReplyText: label(t.lastReplyText),
+      lastUserText: label(t.lastUserText),
+      // The reply protocol's raw text (`@taku.reply/1` and its card JSON) is never a preview (#131 F01).
+      lastReplyText: /^(```\s*)?@taku\.reply|"catalogVersion"/.test(label(t.lastReplyText)) ? '' : label(t.lastReplyText),
       activityAt: Math.max(millis(t.lastUserAt), millis(t.lastReplyAt), millis(updatedAt)),
       unread: t.unread === true,
       working: status === 'active',

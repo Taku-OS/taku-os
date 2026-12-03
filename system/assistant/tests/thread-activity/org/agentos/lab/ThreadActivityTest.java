@@ -119,6 +119,32 @@ public final class ThreadActivityTest {
         TurnStep.observe(nullTool, "item/started", new JSONObject().put("item", new JSONObject().put("type", "webSearch").put("tool", JSONObject.NULL).put("server", "null")));
         check(!nullTool.getJSONObject("step").has("tool") && !nullTool.getJSONObject("step").has("server"), "a null tool name is no name");
 
+        // Issue #131 F01: a reply is its readable text; the reply protocol is never shown.
+        String protocol = "@taku.reply/1\n{\"catalogVersion\":\"taku-chat-feed-1\",\"root\":\"card\"}";
+        check(ThreadActivity.readable(protocol).isEmpty() && ThreadActivity.readable("```\n" + protocol + "\n```").isEmpty(), "protocol text is never a reply");
+        ThreadActivity.reset(new JSONObject());
+        ThreadActivity.event("item/completed", new JSONObject().put("threadId", A).put("item", new JSONObject().put("type", "agentMessage")
+                .put("phase", "final_answer").put("text", protocol)), true, 1);
+        check(!row(A).has("lastReplyText"), "a raw protocol item is not recorded");
+        ThreadActivity.event("turn/completed", turn(A, "completed"), true, 2, "The overall layout is **ready** for review.");
+        check("The overall layout is ready for review.".equals(row(A).getString("lastReplyText")), "the turn's readable reply is recorded");
+        // F01 / F02 for records saved by earlier builds: repaired as they load.
+        JSONObject old = new JSONObject()
+                .put(A, new JSONObject().put("lastUserText", "Reply only: Quote received. The user's message replies to the card (quote: card, id: c1). Quoted: Hi")
+                        .put("lastReplyText", protocol))
+                .put(B, new JSONObject().put("lastUserText", "The user attached the plugin \"Maps\" (id: maps) to this message.").put("lastReplyText", "Fine"));
+        check(ThreadActivity.repair(old), "old records change");
+        check("Reply only: Quote received.".equals(old.getJSONObject(A).getString("lastUserText")), "the request keeps only what was typed");
+        check(!old.getJSONObject(A).has("lastReplyText") && old.getJSONObject(A).getBoolean("replyPending"), "a protocol reply waits to be rebuilt");
+        check(!old.getJSONObject(B).has("lastUserText") && "Fine".equals(old.getJSONObject(B).getString("lastReplyText")), "a note-only request goes; a readable reply stays");
+        check(!ThreadActivity.repair(old), "repair is idempotent");
+        ThreadActivity.reset(old);
+        check(ThreadActivity.replyPending(A), "pending until the list rebuilds it");
+        ThreadActivity.restoreReply(A, "## Done\nThe overall layout is ready");
+        check(!ThreadActivity.replyPending(A) && "Done The overall layout is ready".equals(row(A).getString("lastReplyText")), "rebuilt from the conversation");
+        ThreadActivity.restoreReply(B, protocol);
+        check("Fine".equals(row(B).getString("lastReplyText")), "an unreadable rebuild keeps nothing new");
+
         try { ThreadActivity.markRead("../x", 1); check(false, "markRead checks the identifier"); }
         catch (IllegalArgumentException expected) { }
         System.out.println("PASS ThreadActivityTest: latest request and reply, unread replies, read marks, titles, turn steps");

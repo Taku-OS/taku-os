@@ -14,7 +14,7 @@ import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
-import {list, projectWorkspaces, record, string, type Json, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
+import {list, projectWorkspaces, record, sentImageId, string, type Json, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
 import {turnError, turnErrorKey} from '../model/turnError';
@@ -45,6 +45,7 @@ import {TakuBotAvatar, type TakuBotState} from '../chat/TakuBotAvatar';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
 import {TaskStrip, taskStatusLabel} from '../chat/TaskStrip';
 import {TaskExpandedCard} from '../chat/TaskExpandedCard';
+import {SentImage} from '../chat/SentImage';
 import {stepText} from '../chat/taskStep';
 import {TaskCard, TaskDoneCard} from '../chat/TaskCard';
 import {isMainConversation, partitionThreads} from '../model/singleChat';
@@ -267,7 +268,12 @@ function Message({block, language, renderMarkdown, renderCard, demand, onLongPre
       disabled={!block.text || !onLongPressReply} onLongPress={longPress}
       accessibilityActions={block.text ? [{name: 'longpress', label: t('copy')}] : undefined} onAccessibilityAction={longPress}>
       {!!block.text && <Text style={[chatType.bodyLg(containsChinese(block.text)), styles.userText]}>{block.text}</Text>}
-      {block.attachments.map((name, i) => <Label key={`${name}-${i}`} role="caption" style={styles.attachment}>{name === 'image' ? t('image') : name}</Label>)}
+      {block.attachments.map((name, i) => {
+        // A sent image shows itself (issue #131 F04); a file or plugin keeps its name.
+        const image = sentImageId(name);
+        return image ? <SentImage key={`${name}-${i}`} fileId={image} language={language}/>
+          : <Label key={`${name}-${i}`} role="caption" style={styles.attachment}>{name === 'image' ? t('image') : name}</Label>;
+      })}
       {block.requestStopped && <Label role="caption" style={styles.secondary}>{t('requestStopped')}</Label>}
     </Pressable>;
     const quoted = block.quote && <SentQuote quote={block.quote} language={language}/>;

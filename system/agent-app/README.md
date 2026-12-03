@@ -114,7 +114,11 @@ runs hands it over silently instead (`assistant/handoff`): nothing shows while i
 island card opens with the reply, question or error once the turn has one. It opens from the island's expand button, a double tap
 on the gesture handle or the Taku icon, and swiping up on the handle leaves it like any app.
 Long-pressing a finished reply opens the 0-3 style menu (dimmed, lightly blurred list, the
-reply lifted on a card, Copy and Select pills); replies carry no copy button. The composer shows
+reply lifted on a card, Copy and Select pills); replies carry no copy button. An image the user sent stays in its message as a thumbnail that opens full screen, read back from
+the assistant by its stored file (`sent/<fileId>`, kept 90 days); once it is gone the bubble says
+the image is no longer available. A finished Task's card and its quote show the reply's readable
+text, never the reply protocol (`@taku.reply/1`); the expanded Task card's stop pill reads "Stop"
+(1725:2778). The composer shows
 the microphone while empty and the brand send button once there is text. A message that wraps
 stacks it (Figma 1-5 1754:2606): the text full width on top, the actions in a row below, one 32 dp
 rounded rectangle growing upward; it returns to the pill when the text is cleared or shrinks well
