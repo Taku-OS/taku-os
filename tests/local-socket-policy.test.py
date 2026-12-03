@@ -11,17 +11,92 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def java_gate(path, binding):
     source = (ROOT / path).read_text()
-    assert binding in source, f"Policy is no longer wired into {path}"
+    binding(source)
     return re.search(r"    static boolean isCallerAuthorized\(.*?\n    }", source, re.S)[0]
 
 
+def display_binding(source):
+    # Comments and string literals must not satisfy the executable-code check.
+    code = re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', " ", source, flags=re.S)
+    method = re.search(r"    private static void startServer\(.*?\n    }", code, re.S)
+    assert method, "Display startServer method is missing"
+    body = re.sub(r"\s+", "", method[0])
+    # Require the complete accept -> peer-UID check -> close/continue -> dispatch
+    # sequence in the live loop. Whitespace may change, but no operation may move
+    # between accept and rejection or dispatch a rejected client to serve().
+    expected = (
+        "privatestaticvoidstartServer(Handlerhandler,Runnableshutdown)throwsIOException{"
+        "server=newLocalServerSocket(SOCKET);Threadaccept=newThread(()->{"
+        "while(running){try{"
+        "LocalSocketclient=server.accept();"
+        "if(!isCallerAuthorized(client.getPeerCredentials().getUid())){"
+        "client.close();continue;}"
+        "Threadworker=newThread(()->serve(client,handler,shutdown),);"
+        "worker.setDaemon(true);worker.start();"
+    )
+    assert body.startswith(expected), "Display must reject and close unauthorized peers before dispatch"
+    assert body.count("server.accept()") == 1, "Unexpected Display accept path"
+    assert body.count("serve(") == 1, "Unexpected Display serve path"
+    assert body.count("newThread(") == 2, "Unexpected Display worker path"
+
+
+def plugins_binding(source):
+    assert "if (!isCallerAuthorized(peerUid, AndroidServer::hasRootPermission))" in source, \
+        "Policy is no longer wired into AndroidServer"
+
+
+def check_display_binding_regressions():
+    # A fixed fixture keeps mutation setup independent of production formatting.
+    source = '''    private static void startServer(Handler handler, Runnable shutdown) throws IOException {
+        server = new LocalServerSocket(SOCKET);
+        Thread accept = new Thread(() -> {
+            while (running) { try {
+                LocalSocket client = server.accept();
+                if (!isCallerAuthorized(client.getPeerCredentials().getUid())) {
+                    client.close();
+                    continue;
+                }
+                Thread worker = new Thread(() -> serve(client, handler, shutdown), "mirror-client");
+                worker.setDaemon(true); worker.start();
+            } catch (IOException ignored) {} }
+        }, "mirror-server");
+        accept.setDaemon(true); accept.start();
+    }'''
+    display_binding(source)
+    # Layout changes and explanatory comments are harmless.
+    display_binding(source.replace("client.close();", "client . close ( ) ; // denied peer"))
+    mutations = {
+        "missing close": ("client.close();", ""),
+        "missing continue": ("continue;", ""),
+        "wrong UID": ("client.getPeerCredentials().getUid()", "1000"),
+        "inverted gate": ("if (!isCallerAuthorized", "if (isCallerAuthorized"),
+        "commented gate": (
+            "if (!isCallerAuthorized(client.getPeerCredentials().getUid()))",
+            "// if (!isCallerAuthorized(client.getPeerCredentials().getUid()))",
+        ),
+        "serve before gate": ("LocalSocket client = server.accept();",
+                              "LocalSocket client = server.accept(); serve(client, handler, shutdown);"),
+        "dispatch without rejection": ("client.close();", "worker.start(); client.close();"),
+        "dead accept loop": ("while (running) {", "if (false) { while (running) {"),
+    }
+    for name, (old, new) in mutations.items():
+        assert old in source, f"Mutation fixture is stale: {name}"
+        try:
+            display_binding(source.replace(old, new))
+        except AssertionError:
+            continue
+        raise AssertionError(f"Display wiring check accepted {name}")
+    print(f"Display wiring checks rejected {len(mutations)} unsafe mutations")
+
+
+check_display_binding_regressions()
 display = java_gate(
     "system/display/src/org/agentos/lab/VirtualDisplayHost.java",
-    "if(!isCallerAuthorized(uid)){client.close();continue;}",
+    display_binding,
 )
 plugins = java_gate(
     "system/plugins/android/org/taku/plugins/host/AndroidServer.java",
-    "if (!isCallerAuthorized(peerUid, AndroidServer::hasRootPermission))",
+    plugins_binding,
 )
 audio = (ROOT / "system/audio-engine/src/org/agentos/audio/AudioSocket.kt").read_text()
 assert "val uid=socket.peerCredentials.uid" in audio
