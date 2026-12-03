@@ -246,6 +246,7 @@ class AgentGatewayProvider : ContentProvider() {
             "connectJev" -> return AiConnections.connectJev(context!!, input.getString("key"))
             "enableJev" -> return AiConnections.enableJev(context!!)
             "listThreads" -> return AgentGatewayProtocol.clean(TaskRequests.control("thread/list", JSONObject()), 0) as JSONObject
+            "markThreadRead" -> return TaskRequests.control("thread/activity/markRead", JSONObject().put("threadId", thread))
             "createThread" -> {
                 val result = ComposerDelivery.createThread()
                 val created = result.getJSONObject("thread")

@@ -55,10 +55,18 @@ creates and claims its new thread. Nothing is removed, so TAKU is never stuck on
 runtime can no longer run. The same step is available on purpose, after a confirmation, as "New
 TAKU conversation" under Taku Home's settings and tools.
 
-The menu opens a drawer over four fifths of the screen (scrim, Close, Back or a swipe closes it):
-TAKU, Panels with their count, Plugins with the number connected, then every Task with its status
-and search. "New task" is pinned under that list at the foot of the drawer, above the personal space
-row, which opens Settings. If tapped during a send, New task opens after that action finishes.
+The menu opens the sidebar (Figma "Single Chat Flow" 0-0 / 0-1): it pushes in from the left while
+the conversation slides right (280 ms; 220 ms back), and its chevron, Back, or choosing anything in
+it slides it out again. Its title row has Settings (left) and the chevron (right). Taku Bot, the
+main conversation, sits on top and opens it; its badge shows the main conversation working (the
+nine-dot loader) or holding a reply the user has not read (orange chat badge), and its eyes turn
+toward the badge. Panels and Plugins follow, then Tasks with its own New task button and every
+Task: the title the model wrote from its first request (the first request itself until then), the
+time of its latest activity (clock today, weekday this week, then the date) or its live status, the
+user's latest message, and an orange dot while a reply is unread. The search field along the
+bottom filters Tasks by title, first and latest message. Titles, latest messages and read marks
+come from the broker (`listThreads`, `markThreadRead`; agents use `manageAssistant threads/list`
+and `thread/markRead`). If tapped during a send, New task opens after that action finishes.
 Panels opens Taku Home (2-5) over the chat on the same blurred window: tabs
 All / Panels / Tasks ("See all" opens the section's tab), search, the real Panels directory, the
 Tasks and the settings and tools (new task, chat/task view, settings, plugin market,

@@ -42,7 +42,7 @@ internal class AgentGatewayProtocol private constructor() {
         const val LIVE_TASK_CANCEL = "live/task-cancel"
         private val DRAFT_ACTIONS: Set<String> = java.util.Set.of(COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE)
         private val UUID_PATTERN = Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
-        @JvmField val ACTIONS: Set<String> = java.util.Set.of("listThreads", "readSession", "createThread",
+        @JvmField val ACTIONS: Set<String> = java.util.Set.of("listThreads", "markThreadRead", "readSession", "createThread",
             "resumeThread", "sendMessage", "steer", "interrupt", "answer", "getWorkspaces",
             "openWorkspace", "openSettings", "cancelQueued", "subscribeSession", "unsubscribeSession",
             "readTaskDetail", "workspaces/list", "workspaces/apps", "workspaces/launch", "workspaces/configure", "workspaces/release", "workspaces/preview", "workspaces/open", "manageSystemAi",
@@ -254,7 +254,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "audioCapabilities" -> java.util.Set.of()
                 "audioCommand" -> java.util.Set.of("matterId", "requestId", "operation", "sessionId", "purpose", "language", "profileId", "targetLanguage", "targetPackage", "recordAudio")
                 "getWorkspaces" -> if (input.has("scope")) java.util.Set.of("scope") else java.util.Set.of("threadId")
-                "resumeThread" -> java.util.Set.of("threadId")
+                "resumeThread", "markThreadRead" -> java.util.Set.of("threadId")
                 "sendMessage" -> java.util.Set.of("threadId", "text", "requestId")
                 "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId")
                 "interrupt" -> java.util.Set.of("threadId", "turnId")
@@ -636,7 +636,7 @@ internal class AgentGatewayProtocol private constructor() {
                     if (result.opt("text") is String) result.put("text", LegacyMenuFrame.preview(result.getString("text")))
                 }
                 if (result.has("id") && result.has("preview")) {
-                    for (field in arrayOf("preview", "name")) (result.opt(field) as? String)?.let {
+                    for (field in arrayOf("preview", "name", "lastUserText")) (result.opt(field) as? String)?.let {
                         result.put(field, LegacyMenuFrame.preview(it))
                     }
                 }

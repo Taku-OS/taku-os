@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode} from 'react';
-import {ActivityIndicator, Alert, AppState, BackHandler, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View} from 'react-native';
+import {ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View} from 'react-native';
 import type {NativeScrollEvent, NativeSyntheticEvent, TextProps} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useLocales} from 'expo-localization';
@@ -30,7 +30,7 @@ import {cardId} from '../model/genuiStore';
 import {presentationRequest} from '../model/genui';
 import {EdgeBlur} from '../native/EdgeBlur';
 import {ChatIcon} from '../chat/ChatIcon';
-import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatTitle, chatType, themed, themedStyles} from '../chat/chatTheme';
+import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatMotion, chatTitle, chatType, themed, themedStyles} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {MenuAppCard} from '../chat/MenuAppCard';
 import {useDictation, type DictationFailure} from '../chat/useDictation';
@@ -41,6 +41,7 @@ import {markdownSpeechText} from '../native/MarkdownStream';
 import {openAiSetup} from '../native/aiSetup';
 import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
+import type {TakuBotState} from '../chat/TakuBotAvatar';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
 import {TaskStrip} from '../chat/TaskStrip';
 import {TaskCard} from '../chat/TaskCard';
@@ -407,6 +408,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const externalOpens = props.externalOpens ?? 0;
   const [openedLayer, setLayer] = useState<Layer | null>(() => props.initialSidebar ? {kind: 'sidebar', opens: externalOpens} : null);
   const layer = openedLayer?.opens === externalOpens ? openedLayer : null;
+  // The sidebar pushes in from the left while the conversation slides right (0 closed, 1 open).
+  const [drawer] = useState(() => new Animated.Value(props.initialSidebar ? 1 : 0));
+  // An outside open dismisses the sidebar at once; the conversation is back in place.
+  useEffect(() => { if (!layer) drawer.setValue(0); }, [layer, drawer]);
   useChatBackdrop();
   // Taku Home lists panels; opening one hands off to the desktop.
   const [composerHeight, setComposerHeight] = useState(40);
@@ -478,6 +483,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const resolvedPrimaryId = props.primaryThreadId ?? '';
   const isMainChat = props.isMainChat ?? isMainConversation(sessionId, resolvedPrimaryId);
   const {mainThread, taskThreads} = useMemo(() => partitionThreads(props.threads, resolvedPrimaryId), [props.threads, resolvedPrimaryId]);
+  // Taku Bot in the sidebar: the main conversation working, or holding a reply the user has not read.
+  const mainBotState: TakuBotState = (isMainChat && props.session?.running) || mainThread?.working ? 'working'
+    : !isMainChat && mainThread?.unread ? 'message' : 'idle';
   const sidebarOpen = layer?.kind === 'sidebar';
   // TAKU follows the newest Tasks' status while it is on screen; the open sidebar follows its longer list.
   const followedTasks = useMemo(() => taskThreads.slice(0, sidebarOpen ? DRAWER_TASKS : STRIP_TASKS).map(thread => thread.id), [taskThreads, sidebarOpen]);
@@ -656,7 +664,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     Keyboard.dismiss();
     setReplyMenu(null);
     setLayer({kind: 'sidebar', opens: externalOpens});
+    Animated.timing(drawer, {toValue: 1, duration: chatMotion.drawerMs, easing: Easing.bezier(...chatMotion.drawerEase), useNativeDriver: true}).start();
   };
+  const closeSidebar = () => slideSidebarOut(drawer, () => setLayer(null));
   const selectMainChat = () => {
     live.stop();
     if (props.onSelectMainChat) props.onSelectMainChat();
@@ -786,9 +796,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Back: the drawer closes itself first (TaskDrawer), then Taku Home returns to the conversation.
   useEffect(() => {
     if (!layer) return;
-    const back = BackHandler.addEventListener('hardwareBackPress', () => { setLayer(null); return true; });
+    // Registered once per layer, so the sidebar's own Back (leaving its search) stays on top of it.
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { slideSidebarOut(drawer, () => setLayer(null)); return true; });
     return () => back.remove();
-  }, [layer]);
+  }, [layer, drawer]);
   useEffect(() => {
     if (!attachMenu && !mentionKey) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -881,7 +892,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     <View style={[styles.host, nativeIme && {paddingBottom: space.bottom}]}
       onLayout={event => {if (!nativeIme) setMeasuredHostHeight(event.nativeEvent.layout.height);}}>
     <View style={StyleSheet.absoluteFill} pointerEvents={layer ? 'none' : 'box-none'} importantForAccessibility={layer ? 'no-hide-descendants' : 'auto'}>
-    <View style={[StyleSheet.absoluteFill, layer && styles.hidden]} pointerEvents="box-none">
+    <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [0, dimensions.width]})}]}]} pointerEvents="box-none">
     {shouldShowLiveLight(live.active) && <VoiceEffect kind="light" target="live" level={liveLevel}
       style={liveLightStyle(dimensions.width)}/>}
     {/* The conversation runs under the title row and the composer; both edges blur and fade. Under
@@ -1084,24 +1095,32 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
             if (Platform.OS === 'android') ToastAndroid.show(ct('replySpeechUnavailable'), ToastAndroid.SHORT);
           });
         }} : undefined}/>}
+    </Animated.View>
     </View>
-    </View>
-    {layer?.kind === 'sidebar' && <View style={StyleSheet.absoluteFill}>
+    {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
       <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
-        taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
+        mainState={mainBotState} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         actions={{
-          openThread: id => { live.stop(); setLayer(null); selectTaskThread(id); },
-          openMainChat: () => { live.stop(); setLayer(null); if (!isMainChat) selectMainChat(); },
-          newChat: () => { live.stop(); setLayer(null); createIndependentTask(); },
+          // The chosen conversation starts loading at once and slides in with the sidebar's exit.
+          openThread: id => { live.stop(); selectTaskThread(id); closeSidebar(); },
+          openMainChat: () => { live.stop(); if (!isMainChat) selectMainChat(); closeSidebar(); },
+          newChat: () => { live.stop(); createIndependentTask(); closeSidebar(); },
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
-          close: () => setLayer(null),
+          close: closeSidebar,
         }}/>
-    </View>}
+    </Animated.View>}
     </View>
   </KeyboardAvoidingView>;
+}
+
+/** Slides the sidebar out to the left and the conversation back, then calls [done]. */
+function slideSidebarOut(drawer: Animated.Value, done: () => void) {
+  Keyboard.dismiss();
+  Animated.timing(drawer, {toValue: 0, duration: chatMotion.drawerCloseMs, easing: Easing.bezier(...chatMotion.drawerEase), useNativeDriver: true})
+    .start(({finished}) => { if (finished) done(); });
 }
 
 const styles = themedStyles(() => StyleSheet.create({
@@ -1156,7 +1175,6 @@ const styles = themedStyles(() => StyleSheet.create({
   // Details scroll inside a bounded box so a long diagnostic never covers the conversation.
   errorDetail: {maxHeight: 160}, errorDetailContent: {paddingHorizontal: 16, paddingBottom: 12},
   // Figma 2-1 field: Surface/900 pill, 12 dp padding, 48 dp ambient shadow, 16 dp from the sides.
-  hidden: {opacity: 0},
   composerStack: {position: 'absolute', left: chatMetrics.side, right: chatMetrics.side, gap: 8},
   scrollToBottom: {position: 'absolute', alignSelf: 'center', width: 36, height: 36, borderRadius: 18,
     alignItems: 'center', justifyContent: 'center', backgroundColor: chatColors.composer,

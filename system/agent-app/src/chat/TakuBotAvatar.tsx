@@ -1,0 +1,56 @@
+import React, {useEffect, useState} from 'react';
+import {Animated, Easing, StyleSheet, View} from 'react-native';
+import {ChromeIcon} from './ChromeIcon';
+import {chatColors, themedStyles} from './chatTheme';
+import {useMotionAllowed} from './useMotionAllowed';
+import {WorkingDots} from './WorkingDots';
+
+/**
+ * What the main conversation is doing, as Taku Bot shows it at the top of the sidebar:
+ * - `working`: a turn is running (0-0 1725:3040): the eyes look down at the work, a dark badge
+ *   carries the nine-dot loader;
+ * - `message`: a reply the user has not read yet (0-1 1725:2951): the eyes look up toward the
+ *   orange chat badge;
+ * - `idle`: nothing to report, no badge, the eyes centred.
+ */
+export type TakuBotState = 'idle' | 'working' | 'message';
+
+/** Eye offset from the face's centre (dp), as the two frames place them. */
+const GAZE: Record<TakuBotState, {x: number; y: number}> = {
+  idle: {x: 0, y: 0},
+  working: {x: -10, y: 2},
+  message: {x: 11, y: -8},
+};
+
+/** The 80 dp Taku Bot face; its eyes glide to the new gaze when the state changes. */
+export function TakuBotAvatar({state}: {state: TakuBotState}) {
+  const moving = useMotionAllowed();
+  const [gaze] = useState(() => new Animated.ValueXY(GAZE[state]));
+  useEffect(() => {
+    const to = GAZE[state];
+    if (!moving) { gaze.setValue(to); return; }
+    const glide = Animated.timing(gaze, {toValue: to, duration: 240, easing: Easing.out(Easing.cubic), useNativeDriver: true});
+    glide.start();
+    return () => glide.stop();
+  }, [gaze, state, moving]);
+  return <View style={styles.face}>
+    <Animated.View style={[styles.eyes, {transform: gaze.getTranslateTransform()}]}>
+      <View style={styles.eye}/>
+      <View style={styles.eye}/>
+    </Animated.View>
+    {state !== 'idle' && <View testID={`taku-bot-${state}`} style={[styles.badge, state === 'working' ? styles.working : styles.message]}>
+      {state === 'working' ? <WorkingDots size={12} color="#FFFFFF"/> : <ChromeIcon name="botMessage" size={12} color="#FFFFFF"/>}
+    </View>}
+  </View>;
+}
+
+const styles = themedStyles(() => StyleSheet.create({
+  face: {width: 80, height: 80, borderRadius: 24, backgroundColor: chatColors.botFace, alignItems: 'center', justifyContent: 'center'},
+  eyes: {flexDirection: 'row', gap: 8},
+  eye: {width: 10, height: 24, borderRadius: 5, backgroundColor: chatColors.botInk},
+  // 24 dp disc at (58, 58) whose 4 dp Content/800 ring cuts it from the face.
+  badge: {position: 'absolute', left: 58, top: 58, width: 24, height: 24, borderRadius: 12, borderWidth: 4,
+    borderColor: chatColors.botRing, alignItems: 'center', justifyContent: 'center', overflow: 'hidden'},
+  working: {backgroundColor: chatColors.botInk},
+  message: {backgroundColor: chatColors.brand},
+}));

@@ -749,6 +749,11 @@ public final class CodexAppServer implements AutoCloseable {
                 AgentViews.index();
                 result = new JSONObject(TaskBroker.read(new File(AgentViews.ROOT, "threads.json")));
                 SessionRemovalRuntime.filter(result);
+            } else if ("thread/activity/markRead".equals(method)) {
+                String id = params.getString("threadId");
+                if (!id.matches("[a-f0-9-]{36}")) throw new IOException("Invalid conversation identifier");
+                result = ThreadActivity.markRead(id, System.currentTimeMillis());
+                AgentViews.index();
             } else if ("thread/name/set".equals(method)) {
                 String id = params.getString("threadId"), name = params.getString("name").trim();
                 if (!id.matches("[a-f0-9-]{36}") || name.isEmpty() || name.length() > 120)

@@ -100,6 +100,14 @@ export interface ThreadSummary {
   title: string;
   preview: string;
   updatedAt: number;
+  /** The user's most recent message ('' before the broker has seen one; the list then shows `preview`). */
+  lastUserText: string;
+  /** When the conversation last changed for its reader: its latest message or reply (ms; 0 when unknown). */
+  activityAt: number;
+  /** The AI finished a reply the user has not read yet (broker ThreadActivity). */
+  unread: boolean;
+  /** The runtime is working in this conversation right now. */
+  working: boolean;
 }
 export interface WorkspaceView {
   threadId: string;
@@ -117,6 +125,8 @@ export const record = (v: unknown): Json => v !== null && typeof v === 'object' 
 export const list = (v: unknown): unknown[] => Array.isArray(v) ? v : [];
 export const string = (v: unknown): string => typeof v === 'string' ? v : '';
 const label = (v: unknown): string => { const s = string(v).trim(); return s === 'null' ? '' : s; };
+/** A timestamp as milliseconds: Codex times are Unix seconds, the broker's activity times milliseconds. */
+const millis = (v: unknown): number => typeof v !== 'number' || !Number.isFinite(v) || v <= 0 ? 0 : v < 100_000_000_000 ? v * 1000 : v;
 
 /**
  * The session root right after Continue was accepted: the continuation (a new, published, queued
@@ -410,10 +420,17 @@ function supersedeCards(blocks: MessageBlock[]) {
 
 export function projectThreads(value: unknown): ThreadSummary[] {
   const root = record(value);
-  return list(root.data || root.threads).map(record).filter(t => label(t.id)).map(t => ({
-    id: string(t.id), title: label(t.name) || label(t.preview), preview: label(t.preview),
-    updatedAt: typeof t.updatedAt === 'number' ? t.updatedAt : 0,
-  }));
+  return list(root.data || root.threads).map(record).filter(t => label(t.id)).map(t => {
+    const updatedAt = typeof t.updatedAt === 'number' ? t.updatedAt : 0;
+    const status = typeof t.status === 'string' ? t.status : string(record(t.status).type);
+    return {
+      id: string(t.id), title: label(t.name) || label(t.preview), preview: label(t.preview), updatedAt,
+      lastUserText: label(t.lastUserText),
+      activityAt: Math.max(millis(t.lastUserAt), millis(t.lastReplyAt), millis(updatedAt)),
+      unread: t.unread === true,
+      working: status === 'active',
+    };
+  });
 }
 
 export function projectWorkspaces(value: unknown): WorkspaceView[] {

@@ -470,3 +470,16 @@ test('reasoning belongs to the request it follows, and a reply that only thought
   assert.equal(onlyThought.blocks[1].status, 'stopped');
   assert.deepEqual(onlyThought.blocks[1].thinking, {id: 'turn-1/thinking/u', text: 'Cut short', active: false});
 });
+
+test('thread rows carry the latest request, activity time, unread and working from the broker', () => {
+  const [row] = projectThreads({data: [{id: 'a', name: 'Kyoto travel plan', preview: 'Plan a trip', updatedAt: 1_790_000_000,
+    lastUserText: 'Check the flight', lastUserAt: 1_790_000_100_000, lastReplyAt: 1_790_000_200_000, readAt: 1_790_000_000_000,
+    unread: true, status: {type: 'active'}}]});
+  assert.equal(row.title, 'Kyoto travel plan');
+  assert.equal(row.lastUserText, 'Check the flight');
+  assert.equal(row.activityAt, 1_790_000_200_000, 'the newest of message, reply and Codex update, in ms');
+  assert.equal(row.unread, true);
+  assert.equal(row.working, true);
+  const [plain] = projectThreads({data: [{id: 'b', preview: 'Hello', updatedAt: 1_790_000_000, status: {type: 'idle'}}]});
+  assert.deepEqual([plain.lastUserText, plain.activityAt, plain.unread, plain.working], ['', 1_790_000_000_000, false, false]);
+});

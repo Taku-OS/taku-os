@@ -21,6 +21,12 @@ export const homeColors = {
   bubble: content(0.06), composer: surface(0.92), chip: '#FFFFFF', placeholder: content(0.36),
   surfaceRaised: surface(0.8), surfaceGlass: surface(0.48), fillControl: content(0.08), hairline: content(0.08),
   inverse: '#1B1B1B', send: '#FF5A1F', shadow: content(0.16),
+  /**
+   * Taku Bot (sidebar 0-0 1725:3040): a Main/Surface/Secondary face with Main/Foreground eyes; its
+   * badge is cut from the face by a Content/800 ring, Main/Foreground while working and Main/Brand
+   * for a new message.
+   */
+  botFace: '#F1F1F3', botInk: '#1B1B1B', botRing: content(0.8), brand: '#FF5A1F',
   /** Floating chrome (title-row buttons, composer menus); the light chat keeps its white glass. */
   glass: surface(0.8),
   /** Chat Polish 2-x / 3-x: current row, dialog scrim, field inset, primary pill and destructive text. */
@@ -164,8 +170,8 @@ export const chatTitle = 'TAKU';
 /** Figma 2-1 geometry (dp); `strip` is the row of Task capsules under the title (38 dp capsules, 8 dp below). */
 export const chatMetrics = {side: 16, header: 64, itemGap: 24, replyGap: 12, composerBottom: 40, bubbleMinInset: 48, composerMax: 380, strip: 46};
 
-/** Motion (design-system tokens.json): the drawer's own curve and duration, and the shared press fade. */
-export const chatMotion = {drawerMs: 320, drawerEase: [0.22, 1, 0.36, 1] as const, colorMs: 200};
+/** Motion: the sidebar's push in and out (the drawer's curve, kept quick) and the shared press fade. */
+export const chatMotion = {drawerMs: 280, drawerCloseMs: 220, drawerEase: [0.22, 1, 0.36, 1] as const, colorMs: 200};
 
 type Weight = 'regular' | 'medium';
 const latin = {regular: 'TakuBody', medium: 'TakuBodyMedium'};

@@ -42,13 +42,14 @@ export const isGatewayBusy = (problem: unknown): boolean =>
   typeof problem === 'object' && problem !== null && (problem as {code?: unknown}).code === 'BUSY';
 
 /**
- * Gateway actions that only read (or, for `resumeThread`, set the same selection again), so asking
+ * Gateway actions that only read (or, for `resumeThread` and `markThreadRead`, set the same selection
+ * or read mark again), so asking
  * a second time is always safe. While a Task's turn runs, broker-bound calls take longer and the
  * four slots fill up; without a second ask, opening the chat then could fail its first reads
  * (the saved draft, the conversation list) and show an error until the user refreshed by hand.
  */
 const READS: ReadonlySet<string> = new Set([
-  'listThreads', 'readSession', 'resumeThread', 'composer/read', 'composer/receipt', 'composer/options/read',
+  'listThreads', 'markThreadRead', 'readSession', 'resumeThread', 'composer/read', 'composer/receipt', 'composer/options/read',
   'getWorkspaces', 'requests/list', 'requests/read', 'readTaskDetail', 'workspaces/list', 'workspaces/apps',
   'workspaces/preview', 'workspaces/executionStatus', 'capture/read', 'accounts/read', 'accounts/keys',
   'mainReply', 'readMatter', 'audioCapabilities', 'readSystemAi', 'readAppPermissions', 'takuAccountRead',

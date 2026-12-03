@@ -355,6 +355,24 @@ export function useAgentController() {
   /** Reads the conversation list again; stable, so a view may call it from an effect. */
   const refreshThreads = useCallback(() => { void loadThreads().catch(() => {}); }, [loadThreads]);
 
+  /**
+   * The open conversation is read once the user has it on screen with no turn running: on opening
+   * it, and again each time a reply finishes while they watch. The broker keeps the mark
+   * (`markThreadRead`), so the sidebar's unread dot and an agent's `threads/list` agree.
+   */
+  const readMark = useRef('');
+  const readThread = session && session.id === selected && session.ready && !session.running ? selected : '';
+  const readTurn = session?.turnIds.at(-1) ?? '';
+  useEffect(() => {
+    if (!visible || !readThread) return;
+    const key = `${readThread}/${readTurn}`;
+    if (readMark.current === key) return;
+    readMark.current = key;
+    setThreads(rows => rows.some(row => row.id === readThread && row.unread)
+      ? rows.map(row => row.id === readThread ? {...row, unread: false} : row) : rows);
+    void callAgent('markThreadRead', {threadId: readThread}).catch(() => { if (readMark.current === key) readMark.current = ''; });
+  }, [visible, readThread, readTurn]);
+
   const hide = useCallback(() => {
     const saved = draftReady.current ? composer(selectedRef.current).flush() : Promise.resolve();
     void saved.catch(() => {}).then(() => closeAgent()).catch(e => {

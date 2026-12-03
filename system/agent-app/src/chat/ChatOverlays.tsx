@@ -31,11 +31,11 @@ export function GlassMenu({items, style, testID}: {items: readonly MenuItem[]; s
 }
 
 /** A 40 dp glass circle around a 24 dp icon (title rows, sidebar). */
-export function RoundButton({icon, label, onPress, size = 40, testID, disabled}: {icon: ChromeIconName; label: string; onPress: () => void; size?: number; testID?: string; disabled?: boolean}) {
+export function RoundButton({icon, label, onPress, size = 40, iconSize = 24, testID, disabled}: {icon: ChromeIconName; label: string; onPress: () => void; size?: number; iconSize?: number; testID?: string; disabled?: boolean}) {
   return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{disabled: !!disabled}} disabled={disabled}
     onPress={onPress} hitSlop={4} style={({pressed}) => [styles.round, {width: size, height: size, borderRadius: size / 2}, pressed && styles.pillPressed, disabled && styles.disabled]}>
     <GlassRim radius={size / 2}/>
-    <ChromeIcon name={icon}/>
+    <ChromeIcon name={icon} size={iconSize}/>
   </Pressable>;
 }
 

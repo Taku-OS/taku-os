@@ -8,7 +8,8 @@ Responses over 256 KiB return `{ok:true,resultUri:"content://org.agentos.assista
 
 | Action | Parameters | Result |
 |---|---|---|
-| `listThreads` | `{}` | Existing broker `{data:[thread summary],source:"app-server"}` |
+| `listThreads` | `{}` | Existing broker `{data:[thread summary],source:"app-server"}`. Each row adds the broker's activity record when it has one: `lastUserText` (the user's latest message, one line, at most 280 characters), `lastUserAt`, `lastReplyAt` (the AI last finished a turn, completed or failed), `readAt` (Unix ms) and `unread` (`lastReplyAt > readAt`; always present). A row without a `name` of its own takes the short title the model wrote from the first request. |
+| `markThreadRead` | `{threadId}` | `{threadId,readAt,unread:false,...}`: marks the conversation read now. The chat sends it when the conversation is on screen with no turn running, on opening it and after each reply finishes there. Idempotent. |
 | `createThread` | `{}` | Existing `{thread:...}`; prepares the real harness, does not start a model turn |
 | `resumeThread` | `{threadId}` | Validates and selects this exact native conversation, then returns its snapshot; does not start a turn or alter drafts/pending content |
 | `readSession` | `{threadId,refresh?:boolean,statusOnly?:boolean}` | `{thread,native,historyComplete,historyStatus,knownEmpty,totalTurns,task?,request?,runtime?}` |

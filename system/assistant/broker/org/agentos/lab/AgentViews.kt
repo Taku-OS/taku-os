@@ -366,7 +366,22 @@ internal class AgentViews {
                 replies.remove(id)
                 liveThreads.remove(id)
                 events.publish(id, "session/resync", JSONObject().put("reason", "thread-unavailable"))
+                ThreadActivity.forget(id)
                 index()
+            }
+        }
+
+        /** A title written for [id] outside the app server's own rename path (a generated title). */
+        @JvmStatic
+        fun rename(id: String, name: String) {
+            synchronized(AgentViews::class.java) {
+                if (!threads.containsKey(id)) return
+                try {
+                    saveMetadata(JSONObject().put("id", id).put("name", name))
+                    index()
+                } catch (_: Exception) {
+                    // The list still reads the title from ThreadActivity.
+                }
             }
         }
 
@@ -398,6 +413,8 @@ internal class AgentViews {
                     for (key in arrayOf("id", "name", "preview", "createdAt", "updatedAt", "status")) {
                         if (view.has(key)) row.put(key, view.get(key))
                     }
+                    // Latest user message, reply and read times, unread, and a generated title.
+                    ThreadActivity.fields(view.getString("id"), row)
                     rows.put(row)
                 }
                 TaskBroker.write(File(ROOT, "threads.json"), JSONObject().put("data", ThreadListOrder.sorted(rows)).put("source", "app-server").toString())
@@ -415,6 +432,7 @@ internal class AgentViews {
                     return
                 }
                 val id = params.optString("threadId")
+                threads[id]?.let { ThreadActivity.event(method, params, it.optString("name").isNotBlank(), System.currentTimeMillis()) }
                 val raw = rawThreads[id] ?: return
                 val view = threads[id] ?: return
                 val session = replies[id] ?: return
