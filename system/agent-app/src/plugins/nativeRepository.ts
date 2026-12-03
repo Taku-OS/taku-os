@@ -81,7 +81,24 @@ function summary(record: ManagerRecord): PluginSummary {
   };
 }
 
-function communityDetails(plugin: MarketPlugin, listing: MarketListing): PluginDetails | null {
+/**
+ * Names the Codex plugin registry (`plugin/list`) reports installed: its ids are `name@marketplace`,
+ * and community packages install into the workspace marketplace under their own name.
+ */
+export function registryInstalledNames(value: unknown): Set<string> {
+  const names = new Set<string>();
+  for (const market of Array.isArray(object(value).marketplaces) ? object(value).marketplaces as unknown[] : []) {
+    for (const item of Array.isArray(object(market).plugins) ? object(market).plugins as unknown[] : []) {
+      const plugin = object(item);
+      if (plugin.installed !== true) continue;
+      if (typeof plugin.id === 'string' && plugin.id) names.add(plugin.id.split('@')[0]);
+      if (typeof plugin.name === 'string' && plugin.name) names.add(plugin.name);
+    }
+  }
+  return names;
+}
+
+function communityDetails(plugin: MarketPlugin, listing: MarketListing, registry: Set<string> | null): PluginDetails | null {
   const name = typeof plugin.name === 'string' ? plugin.name : '';
   if (!isCommunityPluginId(name)) return null;
   const source = object(listing.source);
@@ -108,6 +125,7 @@ function communityDetails(plugin: MarketPlugin, listing: MarketListing): PluginD
     sourceUrl: typeof listing.revision === 'string' && typeof plugin.index === 'string'
       ? `${repository}/blob/${listing.revision}/${plugin.index}` : repository,
     sha256: typeof plugin.sha256 === 'string' ? plugin.sha256 : undefined,
+    registryInstalled: registry ? registry.has(name) : undefined,
   };
 }
 
@@ -139,7 +157,9 @@ function unpack<T>(response: ManagerEnvelope): PluginOperationResult<T> {
   return response.ok ? {ok: true, value: response.result as T} : failure<T>(response.error);
 }
 
-export function createNativePluginRepository(call: CallPluginManager): PluginRepository {
+export function createNativePluginRepository(call: CallPluginManager,
+  /** The Codex plugin registry's `plugin/list`, where community packages install; omitted, nothing is claimed. */
+  listRegistry?: () => Promise<unknown>): PluginRepository {
   const invoke = (operation: string, argument?: string, extra: Record<string, unknown> = {}) =>
     call('pluginManager', {...extra, operation, ...(argument === undefined ? {} : {argument})});
 
@@ -147,11 +167,12 @@ export function createNativePluginRepository(call: CallPluginManager): PluginRep
   let lastMarket: PluginDetails[] = [];
   const listMarket = async (): Promise<PluginOperationResult<{items: PluginDetails[]; offline: boolean}>> => {
     try {
-      const response = await invoke('market');
+      const [response, registry] = await Promise.all([invoke('market'),
+        listRegistry ? listRegistry().then(registryInstalledNames, () => null) : Promise.resolve(null)]);
       if (!response.ok) return failure(response.error);
       const listing = object(response.result) as MarketListing;
       const items = (Array.isArray(listing.plugins) ? listing.plugins : []).flatMap(plugin => {
-        const entry = communityDetails(object(plugin) as MarketPlugin, listing);
+        const entry = communityDetails(object(plugin) as MarketPlugin, listing, registry);
         return entry ? [entry] : [];
       });
       lastMarket = items;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createNativePluginRepository} from './nativeRepository.ts';
+import {createNativePluginRepository, registryInstalledNames} from './nativeRepository.ts';
 
 const record = {
   id: 'org.example.settings', enabled: true, state: 'started', generation: 'generation-1',
@@ -56,6 +56,21 @@ test('the community repository listing becomes catalog entries with details, nev
   assert.equal((await repository.install('taku-hello-world')).code, 'UNAVAILABLE');
   assert.deepEqual(seen.map(params => params.operation), ['market']);
   assert.equal((await repository.getDetails('missing-plugin')).code, 'NOT_FOUND');
+});
+
+test('a community entry is Installed when the Codex plugin registry has it, unknown when that read fails', async () => {
+  const market = async (_action, params) => params.operation === 'market' ? {ok: true, result: listing} : {ok: false, error: {code: 'NOT_FOUND'}};
+  const registry = {marketplaces: [{name: 'taku-creator-local', plugins: [
+    {id: 'taku-hello-world@taku-creator-local', installed: true}, {id: 'other@taku-creator-local', installed: false}]}]};
+  assert.deepEqual([...registryInstalledNames(registry)], ['taku-hello-world']);
+  const installed = createNativePluginRepository(market, async () => registry);
+  assert.equal((await installed.listCatalog()).value.items[0].registryInstalled, true);
+  const missing = createNativePluginRepository(market, async () => ({marketplaces: []}));
+  assert.equal((await missing.listCatalog()).value.items[0].registryInstalled, false);
+  const unread = createNativePluginRepository(market, async () => { throw new Error('busy'); });
+  const catalog = await unread.listCatalog();
+  assert.equal(catalog.ok, true, 'the listing does not depend on the registry');
+  assert.equal(catalog.value.items[0].registryInstalled, undefined, 'nothing is claimed');
 });
 
 test('an unreachable repository keeps its error code; a stale listing reads as offline', async () => {

@@ -575,6 +575,9 @@ public final class ComposerStateTest {
         JSONObject cleaned = ComposerQuote.resolve(quote("m", "task", "line one\nline\u0007two").put("title", " Trip\nplan "));
         check(cleaned.getString("text").equals("line one\nline two") && cleaned.getString("title").equals("Trip plan"), "quotes keep newlines and drop controls");
         check(ComposerQuote.resolve(quote("m", "reply", "x".repeat(5000))).getString("text").length() == ComposerQuote.TEXT_LIMIT, "long quotes are cut");
+        // What is stored is what the send keeps: format controls go, and a quote of nothing else is refused at once.
+        check(ComposerQuote.resolve(quote("m", "reply", "a\u202Eb\u200Bc\uD800")).getString("text").equals("abc"), "format controls and lone surrogates go");
+        rejects("INVALID_ARGUMENT", () -> ComposerQuote.resolve(quote("m", "reply", "\u200B\u2066")));
     }
 
     private static void quoteLifecycle() throws Exception {

@@ -42,6 +42,7 @@ const en = {
   quote: 'Quote', quoteYou: 'You', quoteTaku: 'Taku', quoteCard: 'Card', removeQuote: 'Remove quote', quotedLabel: 'Replying to',
   communityPlugins: 'Community', capabilities: 'Capabilities', noCapabilities: 'No capabilities declared', source: 'Source', pluginStatus: 'Status', notInstalled: 'Not installed',
   communityInstallNote: 'Not installed on this phone. Installing community plugins from this page isn’t available yet.',
+  pluginInstalledCli: 'Installed', communityInstalledNote: 'Installed on this phone with taku-plugin.',
   communityLoadFailed: 'Community plugins could not be loaded. Check your connection.', communityStale: 'Showing the last community list; the repository could not be reached.',
   voice: 'Voice input', copy: 'Copy', copied: 'Copied', select: 'Select', done: 'Done',
   // The model's reasoning above a reply: live, then one row that opens to show it again.
@@ -127,6 +128,7 @@ const zh: Record<Key, string> = {
   quote: '引用', quoteYou: '我', quoteTaku: 'Taku', quoteCard: '卡片', removeQuote: '移除引用', quotedLabel: '回复',
   communityPlugins: '社区', capabilities: '能力', noCapabilities: '未声明能力', source: '来源', pluginStatus: '状态', notInstalled: '未安装',
   communityInstallNote: '此插件尚未安装在本机。暂不支持在此页面安装社区插件。',
+  pluginInstalledCli: '已安装', communityInstalledNote: '已通过 taku-plugin 安装在本机。',
   communityLoadFailed: '无法加载社区插件，请检查网络连接。', communityStale: '无法连接社区仓库，当前显示的是上次获取的列表。',
   voice: '语音输入', copy: '复制', copied: '已复制', select: '选择', done: '完成',
   thinking: '思考中', thoughtFor: '已思考 {duration}', thoughtProcess: '思考过程',

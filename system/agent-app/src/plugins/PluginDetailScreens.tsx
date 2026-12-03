@@ -64,14 +64,16 @@ export function PluginDetailScreen() {
   const skills = details ? (allSkills ? details.skills : details.skills.slice(0, SKILL_PREVIEW)) : [];
   // A community entry is a listing, not an install: it shows what it declares and where it is published.
   const listed = !!details && !details.installed;
+  // Installed or not as the Codex plugin registry says, where `taku-plugin install` puts it; nothing when unread.
+  const registry = listed ? details.registryInstalled : undefined;
   const information = details ? [[t('developers'), details.author], [t('version'), details.version], [t('license'), details.license],
-    [t('source'), details.sourceName ?? ''], ...(listed ? [[t('pluginStatus'), t('notInstalled')]] : [])]
+    [t('source'), details.sourceName ?? ''], ...(registry === undefined ? [] : [[t('pluginStatus'), t(registry ? 'pluginInstalledCli' : 'notInstalled')]])]
     .filter(([, value]) => !!value && value !== 'unknown') : [];
   return <View style={styles.root}>
     <ScrollView testID="plugin-detail" contentContainerStyle={[styles.content, {paddingTop: insets.top + 64 + 8, paddingBottom: insets.bottom + 32}]}>
       {details ? <>
         <Identity plugin={details} language={language}/>
-        {listed && <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary]}>{t('communityInstallNote')}</Text>}
+        {listed && registry !== undefined && <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary]}>{t(registry ? 'communityInstalledNote' : 'communityInstallNote')}</Text>}
         {listed && <>
           <Chips title={t('capabilities')} items={details.capabilities} empty={t('noCapabilities')} language={language}/>
           <ListCard title={t('permissions')} items={details.permissions} empty={t('noPermissions')} language={language}/>

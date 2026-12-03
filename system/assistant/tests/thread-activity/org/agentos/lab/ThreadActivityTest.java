@@ -96,6 +96,29 @@ public final class ThreadActivityTest {
         TurnStep.observe(state, "turn/completed", new JSONObject().put("turn", new JSONObject().put("id", "t")));
         check(!state.has("step") && !state.has("stepSummary"), "the step ends with its turn");
 
+        // Review fixes: Android reads a JSON-null name as "null"; runtime notes are not typed text;
+        // only paired emphasis marks are Markdown.
+        check(!ThreadActivity.hasName(new JSONObject().put("name", JSONObject.NULL)), "a JSON-null name is no name");
+        check(!ThreadActivity.hasName(new JSONObject().put("name", "null")), "Android's text \"null\" is no name");
+        check(!ThreadActivity.hasName(new JSONObject().put("name", "  ")) && !ThreadActivity.hasName(new JSONObject()), "blank or absent is no name");
+        check(ThreadActivity.hasName(new JSONObject().put("name", "My trip")), "a real name");
+        ThreadActivity.reset(new JSONObject().put(B, new JSONObject().put("title", "Kyoto travel plan")));
+        check("Kyoto travel plan".equals(ThreadActivity.fields(B, new JSONObject().put("id", B).put("name", "null")).getString("name")),
+                "a generated title replaces Android's \"null\"");
+        JSONObject noted = new JSONObject().put("threadId", A).put("item", new JSONObject().put("type", "userMessage").put("content", new JSONArray()
+                .put(new JSONObject().put("type", "text").put("text", "Which seat?"))
+                .put(new JSONObject().put("type", "text").put("text", "The user's message replies to an earlier reply from Taku (quote: reply, id: r1). Quoted:\nYour flight is booked"))
+                .put(new JSONObject().put("type", "text").put("text", "The user attached the plugin \"Maps\" (id: maps) to this message."))
+                .put(new JSONObject().put("type", "text").put("text", "User-selected attachment: a.pdf\nLocal path: /data/user/0/org.agentos.assistant/files/composer-attachments/x/a.pdf"))));
+        check("Which seat?".equals(ThreadActivity.userText(noted.getJSONObject("item"))), "runtime notes are left out: " + ThreadActivity.userText(noted.getJSONObject("item")));
+        JSONObject file = new JSONObject().put("type", "agentMessage").put("phase", "final_answer")
+                .put("text", "Saved to report_2026_q4.csv, *done* and __checked__; a*b and `snake_case` too.");
+        check("Saved to report_2026_q4.csv, done and checked; a*b and snake_case too.".equals(ThreadActivity.replyText(file)),
+                "only paired marks go: " + ThreadActivity.replyText(file));
+        JSONObject nullTool = new JSONObject();
+        TurnStep.observe(nullTool, "item/started", new JSONObject().put("item", new JSONObject().put("type", "webSearch").put("tool", JSONObject.NULL).put("server", "null")));
+        check(!nullTool.getJSONObject("step").has("tool") && !nullTool.getJSONObject("step").has("server"), "a null tool name is no name");
+
         try { ThreadActivity.markRead("../x", 1); check(false, "markRead checks the identifier"); }
         catch (IllegalArgumentException expected) { }
         System.out.println("PASS ThreadActivityTest: latest request and reply, unread replies, read marks, titles, turn steps");

@@ -57,11 +57,16 @@ export function TaskCard({language, threadId, title, status, askedKey, prompt, o
     void onChoose(option).then(accepted => { if (!accepted) setRefused(askedKey); }, () => setRefused(askedKey)).finally(() => setSending(null));
   };
   const body = status === 'inProgress' ? t('taskAnswered').replace('{choice}', answer) : prompt || t('taskWaiting');
+  const openMenu = () => { if (self.current) onLongPress?.(self.current); };
+  // Not one accessibility element: TalkBack must still reach each choice and View task inside. The
+  // long-press menu is offered as an action on the card's title instead.
   return <Pressable ref={self} testID={`task-card-${threadId}`} style={styles.card} disabled={!onLongPress}
-    onLongPress={() => { if (self.current) onLongPress?.(self.current); }}>
+    accessible={false} onLongPress={openMenu}>
     <Animated.View style={[styles.text, {opacity: settle}]}>
       <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.status, {color: label.color}]}>{label.text}</Text>
-      <Text accessibilityRole="header" numberOfLines={2} style={[chatType.bodyXlMedium(containsChinese(title)), styles.title]}>{title}</Text>
+      <Text accessibilityRole="header" numberOfLines={2} style={[chatType.bodyXlMedium(containsChinese(title)), styles.title]}
+        accessibilityActions={onLongPress ? [{name: 'longpress', label: t('quote')}] : undefined}
+        onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'longpress') openMenu(); }}>{title}</Text>
       <Text numberOfLines={6} style={[chatType.bodyLg(containsChinese(body)), styles.body]}>{body}</Text>
       {failed && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.failed]}>{t('taskAnswerFailed')}</Text>}
     </Animated.View>

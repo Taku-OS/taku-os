@@ -432,7 +432,7 @@ internal class AgentViews {
                     return
                 }
                 val id = params.optString("threadId")
-                threads[id]?.let { ThreadActivity.event(method, params, it.optString("name").isNotBlank(), System.currentTimeMillis()) }
+                threads[id]?.let { ThreadActivity.event(method, params, ThreadActivity.hasName(it), System.currentTimeMillis()) }
                 val raw = rawThreads[id] ?: return
                 val view = threads[id] ?: return
                 val session = replies[id] ?: return

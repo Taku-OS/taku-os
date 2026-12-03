@@ -18,7 +18,7 @@ internal object ComposerQuote {
 
     /**
      * The stored `{id, kind, text, title?}` for a requested quote; anything malformed is
-     * `INVALID_ARGUMENT`. Control characters become spaces (newlines kept in the text).
+     * `INVALID_ARGUMENT`. Control characters become spaces (newlines kept in the text); then cleaned as the send cleans it.
      */
     @JvmStatic
     fun resolve(value: Any?): JSONObject {
@@ -41,9 +41,15 @@ internal object ComposerQuote {
     @JvmStatic
     fun isId(value: String): Boolean = ID.matches(value)
 
-    private fun clean(value: String, newlines: Boolean): String = buildString(value.length) {
-        for (c in value) append(if (c == '\n' && newlines) '\n' else if (c.isISOControl() || c == ' ' || c == ' ') ' ' else c)
-    }
+    /**
+     * Control characters become spaces (newlines kept in the text), then the send's own cleaning
+     * (ComposerInput.clean, as appendQuote applies it) drops format controls and lone surrogates, so
+     * what is stored is exactly what is sent, and a quote with nothing left is refused here, not at send.
+     */
+    private fun clean(value: String, newlines: Boolean): String = org.agentos.lab.ComposerInput.clean(buildString(value.length) {
+        for (c in value) append(if (c == '\n' && newlines) '\n' else if (c.isISOControl() || c == '\u2028' || c == '\u2029') ' ' else c)
+    }, newlines)
+
 
     private fun cut(text: String, limit: Int): String {
         if (text.codePointCount(0, text.length) <= limit) return text

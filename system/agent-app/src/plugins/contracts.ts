@@ -10,6 +10,11 @@ export type PluginDetails = PluginSummary & {
   manifest: Record<string, unknown>; tools: string[]; skills: string[]; hooks: string[]; license: string; fingerprint?: string;
   /** Where a catalog entry is published (the community repository's record), and its package checksum. */
   sourceName?: string; sourceUrl?: string; sha256?: string;
+  /**
+   * A community entry already installed with `taku-plugin install` (the Codex plugin registry,
+   * `plugin/list`); undefined when that registry could not be read.
+   */
+  registryInstalled?: boolean;
 };
 export type PluginUpdate = {pluginId: string; name: string; installedVersion: string; candidateVersion: string; sourceChanged: boolean; fingerprintChanged: boolean};
 export type PluginSource = {id: string; name: string; url: string; trust: PluginTrust; lastSync?: string; error?: string};

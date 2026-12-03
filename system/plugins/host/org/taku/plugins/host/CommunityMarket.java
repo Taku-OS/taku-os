@@ -19,6 +19,10 @@ import java.util.regex.Pattern;
  *
  * The last good listing is kept for {@link #FRESH_MS}; a failed refresh serves it as `stale`
  * with the error, and fails with `OFFLINE` only when nothing was read yet.
+ *
+ * Records are read [FETCHERS] at a time under one deadline that also covers the branch and tree
+ * reads. One record that is missing, too large, unreadable or late only leaves its plugin out (they
+ * are counted in `skipped`); the listing fails only when there were records and none could be read.
  */
 final class CommunityMarket {
     static final String REPOSITORY = "Taku-OS/taku-os-plugins";
@@ -31,6 +35,8 @@ final class CommunityMarket {
     /** Below the 45 s every caller waits for the host's answer. */
     private static final long DEADLINE_MS = 30_000;
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
+    /** Record reads in flight at once. */
+    static final int FETCHERS = 8;
 
     interface Fetcher { byte[] get(String url, int limit) throws IOException; }
 
@@ -63,6 +69,7 @@ final class CommunityMarket {
     }
 
     private Map<String,Object> read(long now) throws IOException {
+        long started = System.nanoTime();
         String api = "https://api.github.com/repos/" + REPOSITORY;
         Object branch = Json.parse(text(fetcher.get(api + "/branches/" + BRANCH, MAX_RECORD * 4)));
         Object commit = branch instanceof Map ? ((Map<?,?>)branch).get("commit") : null;
@@ -78,23 +85,47 @@ final class CommunityMarket {
             if (match.matches()) versions.computeIfAbsent(match.group(1), name -> new ArrayList<>()).add(match.group(2));
         }
         String raw = "https://raw.githubusercontent.com/" + REPOSITORY + "/" + revision + "/";
-        List<Object> plugins = new ArrayList<>();
-        long started = System.nanoTime();
+        List<java.util.concurrent.Callable<Map<String,Object>>> reads = new ArrayList<>();
         for (Map.Entry<String,List<String>> entry : versions.entrySet()) {
-            if (plugins.size() >= MAX_PLUGINS) break;
-            if (System.nanoTime() - started > DEADLINE_MS * 1_000_000L) throw new IOException("community repository too slow");
+            if (reads.size() >= MAX_PLUGINS) break;
             List<String> known = new ArrayList<>(entry.getValue());
             known.sort(CommunityMarket::compareVersions);
             Collections.reverse(known);
-            Map<String,Object> plugin = plugin(entry.getKey(), known, raw);
-            if (plugin != null) plugins.add(plugin);
+            reads.add(() -> plugin(entry.getKey(), known, raw));
         }
+        long left = DEADLINE_MS - (System.nanoTime() - started) / 1_000_000L;
+        if (left <= 0) throw new IOException("community repository too slow");
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(Math.max(1, Math.min(FETCHERS, reads.size())), task -> {
+            Thread thread = new Thread(task, "community-market");
+            thread.setDaemon(true);
+            return thread;
+        });
+        List<Object> plugins = new ArrayList<>();
+        int skipped = 0;
+        try {
+            // In name order; a read still running at the deadline is cancelled and counts as skipped.
+            for (java.util.concurrent.Future<Map<String,Object>> read : pool.invokeAll(reads, left, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                try {
+                    Map<String,Object> plugin = read.isCancelled() ? null : read.get();
+                    if (plugin != null) plugins.add(plugin); else skipped++;
+                } catch (java.util.concurrent.ExecutionException unreadable) {
+                    skipped++;
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("community listing interrupted", interrupted);
+        } finally {
+            pool.shutdownNow();
+        }
+        if (plugins.isEmpty() && skipped > 0) throw new IOException("no community record could be read");
         Map<String,Object> result = new LinkedHashMap<>();
         result.put("source", Map.of("id", "community", "name", REPOSITORY, "url", "https://github.com/" + REPOSITORY));
         result.put("revision", revision);
         result.put("fetchedAt", Instant.ofEpochMilli(now).toString());
         result.put("stale", false);
         result.put("plugins", plugins);
+        result.put("skipped", skipped);
         return result;
     }
 

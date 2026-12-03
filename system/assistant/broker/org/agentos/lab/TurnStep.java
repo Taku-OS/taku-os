@@ -54,8 +54,10 @@ final class TurnStep {
                     JSONObject previous = state.optJSONObject("step");
                     JSONObject step = new JSONObject().put("type", type);
                     for (String key : new String[]{"tool", "server", "namespace"}) {
-                        String value = item.optString(key);
-                        if (!value.isEmpty()) step.put(key, clip(value, MAX_NAME));
+                        // A JSON null reads as the text "null" on Android: no name, not a tool called "null".
+                        if (item.isNull(key)) continue;
+                        String value = item.optString(key).trim();
+                        if (!value.isEmpty() && !"null".equals(value)) step.put(key, clip(value, MAX_NAME));
                     }
                     if (previous != null && previous.has("title")) step.put("title", previous.getString("title"));
                     state.put("step", step);

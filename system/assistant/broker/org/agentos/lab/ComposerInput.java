@@ -91,7 +91,7 @@ public final class ComposerInput {
      * Drops ISO control characters (newlines kept only when {@code newlines}, else a space), format
      * controls such as bidi overrides (ZWJ kept for emoji) and lone surrogates; line/paragraph separators become spaces.
      */
-    private static String clean(String text, boolean newlines) {
+    public static String clean(String text, boolean newlines) {
         StringBuilder out = new StringBuilder(text.length());
         for (int index = 0; index < text.length(); index++) {
             char c = text.charAt(index);
@@ -130,6 +130,22 @@ public final class ComposerInput {
 
     public static boolean isQuote(String text) {
         return text != null && QUOTE_NOTE.matcher(text).matches();
+    }
+
+    /** {@link #appendPlugins}'s note, as chat projections recognise it. */
+    public static final Pattern PLUGIN_NOTE = Pattern.compile(
+            "The user attached the plugin \".*\" \\(id: [A-Za-z0-9_.@:-]{1,128}\\) to this message\\."
+                    + "( Prefer this plugin's tools for this request: .*\\.)?");
+    private static final Pattern ATTACHMENT_NOTE = Pattern.compile(
+            "(?s)(User-selected attachment: .*\nLocal path: |用户选择的附件：.*\n本机路径：)/data/user/0/org\\.agentos\\.assistant/files/composer-attachments/.*");
+
+    /**
+     * A text item the runtime adds to a user message, not words the user typed: an attachment's
+     * path, an `@` plugin, a quote or a Panel's context. Chat lists and titles leave these out.
+     */
+    public static boolean isNote(String text) {
+        return text != null && (isQuote(text) || isPanelContext(text) || PLUGIN_NOTE.matcher(text).matches()
+                || ATTACHMENT_NOTE.matcher(text).matches());
     }
 
     /** The model-facing quote note for a stored `{id, kind, text, title?}`; nothing without a quote. */

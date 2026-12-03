@@ -18,7 +18,7 @@ public final class MarketTest {
         responses.put(raw + "index/hello/1.0.10.json", "{\"name\":\"hello\",\"version\":\"1.0.10\",\"description\":\" Says hi \",\"author\":{\"name\":\"Taku OS\"},"
                 + "\"taku\":{\"capabilities\":[\"greet\"],\"permissions\":[]},\"package\":\"packages/hello-1.0.10.zip\",\"sha256\":\"" + "a".repeat(64) + "\"}");
         responses.put(raw + "index/liar/1.0.0.json", "{\"name\":\"someone-else\",\"version\":\"1.0.0\",\"description\":\"x\",\"taku\":{}}");
-        List<String> fetched = new ArrayList<>();
+        List<String> fetched = Collections.synchronizedList(new ArrayList<>());
         boolean[] offline = {false};
         long[] now = {1_000_000L};
         CommunityMarket market = new CommunityMarket((url, limit) -> {
@@ -41,6 +41,21 @@ public final class MarketTest {
         check(hello.get("packageUrl"), raw + "packages/hello-1.0.10.zip");
         check(listing.get("revision"), sha);
         check(listing.get("stale"), false);
+        check(listing.get("skipped"), 1);
+
+        // One bad newest record (missing, too large or not JSON) leaves out only its own plugin.
+        Map<String,String> broken = new HashMap<>(responses);
+        broken.put("https://api.github.com/repos/Taku-OS/taku-os-plugins/git/trees/" + sha + "?recursive=1", "{\"truncated\":false,\"tree\":["
+                + "{\"path\":\"index/hello/1.0.10.json\",\"type\":\"blob\"},{\"path\":\"index/gone/1.0.0.json\",\"type\":\"blob\"},"
+                + "{\"path\":\"index/typo/1.0.0.json\",\"type\":\"blob\"}]}");
+        broken.put(raw + "index/typo/1.0.0.json", "{\"name\":\"typo\",");
+        Map<String,Object> partial = new CommunityMarket((url, limit) -> {
+            String body = broken.get(url);
+            if (body == null) throw new IOException("HTTP 404 " + url);
+            return body.getBytes(StandardCharsets.UTF_8);
+        }, () -> 0).list(false);
+        check(((List<?>)partial.get("plugins")).size(), 1);
+        check(partial.get("skipped"), 2);
 
         int calls = fetched.size();
         market.list(false);
@@ -53,7 +68,7 @@ public final class MarketTest {
         catch (PluginException expected) { check(expected.code, "OFFLINE"); }
         try { Protocol.execute(null, Map.of("operation", "market", "argument", "sideload")); throw new AssertionError("bad argument accepted"); }
         catch (PluginException expected) { check(expected.code, "USAGE"); }
-        System.out.println("PASS: community market lists newest valid records, caches, serves stale when offline");
+        System.out.println("PASS: community market lists newest valid records in parallel, skips bad ones, caches, serves stale when offline");
     }
 
     private static void check(Object actual, Object expected) {

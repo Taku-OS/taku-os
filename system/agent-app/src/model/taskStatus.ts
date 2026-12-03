@@ -21,6 +21,11 @@ export interface TaskState {
   turnId?: string;
   /** A published task still queued or starting, which Stop cancels instead. */
   queuedTaskId?: string;
+  /**
+   * This run of the Task: its published task, else its turn. It stays the same from queued to
+   * running and changes when the Task runs again, so an opened card belongs to one run.
+   */
+  runId?: string;
   /** The running turn's own plan (`native.plan`, the runtime's turn/plan/updated), when it keeps one. */
   plan?: TaskPlan;
 }
@@ -109,8 +114,10 @@ export function taskState(read: unknown, threadId: string): TaskState | null {
   const step = taskStep(native.step), plan = taskPlan(native.plan), turnId = string(native.activeTurnId);
   if (step) result.step = step;
   if (plan) result.plan = plan;
+  const published = task.published === true ? string(task.id) : '';
   if (turnId) result.turnId = turnId;
-  else if (task.published === true && string(task.id)) result.queuedTaskId = string(task.id);
+  else if (published) result.queuedTaskId = published;
+  if (published || turnId) result.runId = published || turnId;
   return result;
 }
 
@@ -129,7 +136,7 @@ const samePlan = (a: TaskPlan | undefined, b: TaskPlan | undefined) => a === b |
 
 function sameState(a: TaskState | undefined, b: TaskState): boolean {
   return !!a && a.status === b.status && sameStep(a.step, b.step) && samePlan(a.plan, b.plan)
-    && a.turnId === b.turnId && a.queuedTaskId === b.queuedTaskId && a.questions.length === b.questions.length
+    && a.turnId === b.turnId && a.queuedTaskId === b.queuedTaskId && a.runId === b.runId && a.questions.length === b.questions.length
     && a.questions.every((question, index) => question.key === b.questions[index].key);
 }
 

@@ -209,7 +209,10 @@ test('an expanded Task knows its turn to stop, its plan, and what Ask Taku quote
   assert.deepEqual(state.plan, {explanation: 'Fitting the stops into three days with a break for lunch.', steps: [
     {text: 'Grouping stops', status: 'completed'}, {text: 'Planning each day', status: 'inProgress'}, {text: 'Booking', status: 'pending'}]});
   const queued = taskState(read('trip', {}, {id: '42', state: 'queued', published: true}), 'trip');
-  assert.deepEqual([queued.status, queued.turnId, queued.queuedTaskId], ['inProgress', undefined, '42']);
+  assert.deepEqual([queued.status, queued.turnId, queued.queuedTaskId, queued.runId], ['inProgress', undefined, '42', '42']);
+  // The run keeps its identity from queued to running, and a direct turn is its own run.
+  assert.equal(taskState(read('trip', {activeTurnId: 't2'}, {id: '42', state: 'running', published: true}), 'trip').runId, '42');
+  assert.equal(state.runId, 't');
   // A plan update alone republishes the board.
   const board = applyTaskState(emptyTaskBoard, 'trip', state);
   const changed = applyTaskState(board, 'trip', taskState(read('trip', {activeTurnId: 't', plan: {...plan, plan: plan.plan.map(item => ({...item, status: 'completed'}))},

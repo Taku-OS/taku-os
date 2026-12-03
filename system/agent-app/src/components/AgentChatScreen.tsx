@@ -595,9 +595,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const onMainPage = isMainChat && !live.active;
   const stripShown = onMainPage && pinned.length > 0;
   // A pinned Task opened in place (1-1 / 1-2): gone with the row, under the sidebar, or once it stops working.
-  const [expandedTask, setExpandedTask] = useState<string | null>(null);
+  // It belongs to the run it was opened on: once that run ends, the same Task working again later
+  // does not reopen it.
+  const [expandedTask, setExpandedTask] = useState<{id: string; run: string} | null>(null);
   const [stoppingTask, setStoppingTask] = useState<string | null>(null);
-  const expanded = stripShown && !layer ? pinned.find(item => item.thread.id === expandedTask) ?? null : null;
+  const expanded = stripShown && !layer && expandedTask ? pinned.find(item => item.thread.id === expandedTask.id
+    && (item.state.runId ?? '') === expandedTask.run) ?? null : null;
   const expandedId = expanded?.thread.id ?? null;
   // Its live screen, when it drives one: the same workspace preview as the chat's screen cards.
   const [taskScreens, setTaskScreens] = useState<{threadId: string; screen: WorkspaceView | null}>({threadId: '', screen: null});
@@ -1103,7 +1106,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       <Pressable testID="collapse-chat" accessibilityRole="button" accessibilityLabel={ct('collapseToIsland')} onPress={collapseChat} hitSlop={4}
         style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse" size={18}/></Pressable>
     </View>
-    {stripShown && !expanded && <TaskStrip language={language} top={headerBottom} onOpen={setExpandedTask}
+    {stripShown && !expanded && <TaskStrip language={language} top={headerBottom}
+      onOpen={id => setExpandedTask({id, run: pinned.find(item => item.thread.id === id)?.state.runId ?? ''})}
       tasks={pinned.map(item => ({id: item.thread.id, title: item.thread.title || ct('newTask'), ...(item.step ? {step: item.step} : {})}))}/>}
     {expanded && <TaskExpandedCard key={expanded.thread.id} language={language} top={headerBottom} title={expanded.thread.title || ct('newTask')}
       step={expanded.state.step} plan={expanded.state.plan} stopping={stoppingTask === expanded.thread.id}
