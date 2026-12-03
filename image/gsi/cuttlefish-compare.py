@@ -125,17 +125,41 @@ def summarize(results):
 
 # --- Host side --------------------------------------------------------------
 
+def resolve_adb_vendor_keys(paths=None):
+    """Preserve caller keys before HOME is isolated; never read/log key contents."""
+    inherited = os.environ.get('ADB_VENDOR_KEYS', '')
+    candidates = list(paths or []) + (inherited.split(os.pathsep) if inherited else [])
+    if not candidates:
+        default = pathlib.Path.home() / '.android/adbkey'
+        if default.exists():
+            candidates.append(default)
+    resolved = []
+    for candidate in candidates:
+        path = pathlib.Path(candidate).expanduser().resolve()
+        mode = os.R_OK | (os.X_OK if path.is_dir() else 0)
+        if (not str(candidate) or os.pathsep in str(path)
+                or not (path.is_file() or path.is_dir()) or not os.access(path, mode)):
+            raise ValueError('ADB key path must be an existing, readable file or searchable directory: %s' % candidate)
+        if str(path) not in resolved:
+            resolved.append(str(path))
+    return os.pathsep.join(resolved) or None
+
+
 class Host:
     def __init__(self, cvd_host, cf_images, workdir, serial, log, *,
                  userdata_size_mb=USERDATA_BYTES // 1024 ** 2, boot_timeout=BOOT_TIMEOUT,
-                 vm_manager=None, userdata_format=None):
+                 vm_manager=None, userdata_format=None, adb_vendor_keys=None):
         self.cvd_host, self.cf_images, self.workdir = cvd_host, cf_images, workdir
         self.serial, self.log = serial, log
         self.userdata_bytes = userdata_size_mb * 1024 ** 2
         self.boot_timeout = boot_timeout
         self.vm_manager, self.userdata_format = vm_manager, userdata_format
+        keys = resolve_adb_vendor_keys(adb_vendor_keys)
         self.env = dict(os.environ, HOME=str(workdir), ANDROID_HOST_OUT=str(cvd_host),
                         ANDROID_PRODUCT_OUT=str(cf_images))
+        if keys is not None:
+            self.env['ADB_VENDOR_KEYS'] = keys
+        self.last_adb_state = 'unknown'
 
     def run(self, args, stdin=None, check=True, timeout=600):
         self.log.write('$ ' + ' '.join(map(str, args)) + '\n')
@@ -159,21 +183,50 @@ class Host:
     def remaining(self, deadline):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise RuntimeError('Cuttlefish did not finish booting within %s seconds' % self.boot_timeout)
+            message = 'Cuttlefish did not finish booting within %s seconds (last ADB state: %s)' % (
+                self.boot_timeout, self.last_adb_state)
+            if self.last_adb_state == 'unauthorized':
+                message += '. ' + self.authorization_error()
+            raise RuntimeError(message)
         return remaining
+
+    def authorization_error(self):
+        return ('ADB unauthorized for %s: ro.adb.secure=1 requires a private key supplied via '
+                '--adb-vendor-keys / ADB_VENDOR_KEYS whose public key is trusted by the '
+                'booted image; fresh DSU userdata does not retain stock Android authorizations.' % self.serial)
+
+    def device_state(self, deadline):
+        # get-state may report authorization failures only on stderr. The device
+        # list exposes the state without requiring an authorized device command.
+        output = self.run([self.cvd_host / 'bin/adb', 'devices'], check=False,
+                          timeout=min(10, self.remaining(deadline)))
+        state = next((fields[1] for line in output.splitlines()
+                      if len(fields := line.split()) >= 2 and fields[0] == self.serial), 'missing')
+        if state == 'unauthorized' and self.last_adb_state != state:
+            self.log.write(self.authorization_error() + '\n')
+            self.log.flush()
+        self.last_adb_state = state
+        return state
 
     def wait_device(self, deadline=None):
         """TCP transports may disappear after reboot or an adbd root restart."""
         if deadline is None:
             deadline = time.monotonic() + self.boot_timeout
         while True:
+            self.remaining(deadline)
             try:
                 if ':' in self.serial:
-                    self.adb('connect', self.serial, check=False, timeout=min(10, self.remaining(deadline)))
-                self.adb('wait-for-device', timeout=min(10, self.remaining(deadline)))
-                return
-            except subprocess.TimeoutExpired:
-                time.sleep(min(5, self.remaining(deadline)))
+                    self.run([self.cvd_host / 'bin/adb', 'connect', self.serial], check=False,
+                             timeout=min(10, self.remaining(deadline)))
+                if self.device_state(deadline) != 'unauthorized':
+                    self.adb('wait-for-device', timeout=min(10, self.remaining(deadline)))
+                    self.remaining(deadline)
+                    self.last_adb_state = 'device'
+                    return
+            except (subprocess.TimeoutExpired, RuntimeError):
+                # adbd can exit nonzero while its transport is being replaced.
+                pass
+            time.sleep(min(5, self.remaining(deadline)))
 
     def wait_boot(self, previous_boot_id=None):
         """Wait for sys.boot_completed; with previous_boot_id, only on a new boot."""
@@ -185,6 +238,7 @@ class Host:
                 new_boot = previous_boot_id is None or (current and current != previous_boot_id)
                 if new_boot and self.shell('getprop sys.boot_completed',
                                            timeout=min(180, self.remaining(deadline))).strip() == '1':
+                    self.remaining(deadline)
                     return current
             except subprocess.TimeoutExpired:
                 pass
@@ -196,6 +250,8 @@ class Host:
         for name, value in (('vm_manager', self.vm_manager), ('userdata_format', self.userdata_format)):
             if value is not None:
                 command.append('--%s=%s' % (name, value))
+        if self.userdata_format is not None:
+            command.append('--data_policy=always_create')
         self.run(command, timeout=self.boot_timeout)
         self.wait_boot()
 
@@ -220,7 +276,11 @@ class Host:
         if not before:
             raise RuntimeError('Cannot read boot_id before the DSU reboot')
         self.adb('reboot')
-        self.adb('wait-for-disconnect', check=False, timeout=180)
+        try:
+            self.adb('wait-for-disconnect', check=False, timeout=min(180, self.boot_timeout))
+        except subprocess.TimeoutExpired:
+            self.log.write('ADB disconnect wait timed out; still requiring a new completed boot.\n')
+            self.log.flush()
         # The old adbd may still answer with boot_completed=1: require a new boot.
         self.wait_boot(previous_boot_id=before)
         # adbd restarts unprivileged after reboot; root works only on a debuggable image.
@@ -238,7 +298,8 @@ def run_variant(name, image, args):
     with open(out / 'host.log', 'w') as log:
         host = Host(args.cvd_host, args.cf_images, out, args.serial, log,
                     userdata_size_mb=args.userdata_size_mb, boot_timeout=args.boot_timeout,
-                    vm_manager=args.vm_manager, userdata_format=args.userdata_format)
+                    vm_manager=args.vm_manager, userdata_format=args.userdata_format,
+                    adb_vendor_keys=args.adb_vendor_keys)
         started = time.monotonic()
         try:
             host.launch()
@@ -292,11 +353,17 @@ def main(argv=None):
     parser.add_argument('--vm-manager', choices=('crosvm', 'qemu_cli', 'gem5'),
                         help='override launch_cvd --vm_manager only when specified')
     parser.add_argument('--userdata-format', choices=('ext4', 'f2fs'),
-                        help='override stock launch_cvd --userdata_format only when specified')
+                        help='set stock launch_cvd --userdata_format and --data_policy=always_create')
+    parser.add_argument('--adb-vendor-keys', type=pathlib.Path, nargs='+', action='extend',
+                        help='private key files/directories, merged with ADB_VENDOR_KEYS; repeatable')
     parser.add_argument('--output', type=pathlib.Path, required=True)
     args = parser.parse_args(argv)
     if platform.machine() not in ('aarch64', 'arm64') or not os.access('/dev/kvm', os.R_OK | os.W_OK):
         raise SystemExit('Needs an ARM64 Linux host with read/write /dev/kvm')
+    try:
+        resolve_adb_vendor_keys(args.adb_vendor_keys)
+    except (OSError, ValueError) as error:
+        parser.error('--adb-vendor-keys / ADB_VENDOR_KEYS: %s' % error)
     for name in ('baseline', 'taku'):
         try:
             validate_raw_ext4(getattr(args, name))

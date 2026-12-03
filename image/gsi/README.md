@@ -92,24 +92,51 @@ Optional host settings preserve the original defaults when omitted:
 | `--userdata-size-mb N` | `8192` | DSU userdata in MiB, converted to bytes for `gsi_tool install --userdata-size`; does not resize the stock CVD data disk |
 | `--boot-timeout N` | `900` | Seconds for launch and each boot/transport wait; connection retries share the boot deadline |
 | `--vm-manager NAME` | host package default | Passes `--vm_manager=NAME` to `launch_cvd` only when supplied; `crosvm`, `qemu_cli`, or `gem5` |
-| `--userdata-format FORMAT` | host package default | Passes `--userdata_format=FORMAT` only when supplied; `ext4` or `f2fs`, for the stock CVD filesystem |
+| `--userdata-format FORMAT` | host package default | Passes `--userdata_format=FORMAT` together with `--data_policy=always_create`; `ext4` or `f2fs`, recreating the stock CVD data filesystem so the requested format takes effect. Neither flag is added when omitted |
+| `--adb-vendor-keys PATH [PATH ...]` | inherited `ADB_VENDOR_KEYS`, otherwise the caller's `$HOME/.android/adbkey` if present | Private key files or directories; repeatable, merged with inherited paths and passed to both variants via `ADB_VENDOR_KEYS` |
 
 Numeric options must be positive integers no greater than 2147483647. For example,
 append `--userdata-size-mb 1024 --boot-timeout 1800 --vm-manager qemu_cli --userdata-format ext4`
 for a 1 GiB DSU userdata image and a longer boot window. The stock data partition must have
 space for both the raw system image and the DSU userdata allocation.
 
+ADB authentication remains enabled (`ro.adb.secure=1`); no insecure-ADB build option is
+introduced. Each variant gets an isolated `HOME`, but the harness preserves the caller's
+default `.android/adbkey` via `ADB_VENDOR_KEYS` when neither explicit nor inherited keys
+are supplied. CLI paths are added to the inherited colon-separated list, resolved to
+absolute paths and deduplicated. All selected paths must exist and be readable before
+either VM starts; directories must also be searchable. Invalid paths fail preflight,
+before the output directory is created. The harness does not copy, modify or log key contents.
+For example, append `--adb-vendor-keys /abs/trusted-adbkey /abs/adb-key-directory`;
+see the upstream [ADB environment reference](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md).
+
+Supplying a private key does **not** grant trust on the device. Its matching public key
+must already be trusted by both the stock and DSU images, or explicitly authorized on
+the booted image. DSU starts with fresh userdata, so the stock system's saved user
+authorizations are not carried over. ADB servers load keys in their own environment:
+if reusing a running server, ensure it was started with these same keys. Changing a
+client's environment alone does not reconfigure that server; arrange a dedicated server
+or restart the intended server with the selected keys before this run. The harness does
+not stop a shared ADB server or install trust into an image.
+
 Every launch includes `--resume=false --enable_usb=false`; all device commands select
 `--serial` (default `0.0.0.0:6520`). Use the dedicated Cuttlefish TCP endpoint, never a USB
-phone serial. TCP `adb connect <serial>` is retried during transport waits after launch,
-reboot and adbd root restarts. After reboot, `sys.boot_completed=1` is accepted only with a
-different boot ID. A boot timeout raises an error instead of producing a passing report.
+phone serial. Host commands `adb connect <serial>` and `adb devices` do not use `-s`;
+the device list is matched to the selected serial. TCP connection and `wait-for-device`
+timeouts or transient nonzero exits are retried within one monotonic boot deadline after
+launch, reboot and adbd root restarts. An `unauthorized` state is logged immediately with
+the key/trust requirement; if it persists until the deadline, the error includes that
+diagnosis and `--adb-vendor-keys` / `ADB_VENDOR_KEYS`, rather than just a boot timeout.
+After reboot, `sys.boot_completed=1` is accepted only with a different boot ID. The
+disconnect wait is bounded by the smaller of 180 seconds and `--boot-timeout`; missing
+that signal is logged and still followed by the full new-boot check. A failed boot check
+raises an error instead of producing a passing report.
 
 The installation sequence uses the host package's `adb` and the selected serial:
 
 ```sh
 adb -s <serial> root
-adb -s <serial> connect <serial>   # retry and wait-for-device as needed
+adb connect <serial>   # retry and adb -s <serial> wait-for-device as needed
 adb -s <serial> shell gsi_tool wipe
 adb -s <serial> shell -T gsi_tool install --gsi-size <raw-image-bytes> \
   --userdata-size <DSU-userdata-bytes> --no-reboot < system.raw.img
