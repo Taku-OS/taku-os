@@ -16,7 +16,7 @@ print(files[0])
 PY
 )
 mkdir -p "$OUT/dex"
-"$KOTLINC" "$MODULE/tests/VoiceSessionProbe.kt" "$MODULE/tests/VoiceBackgroundProbe.kt" "$MODULE/tests/ReviewRegressionProbe.kt" "$MODULE/tests/AppBuildIslandProbe.kt" "$MODULE/tests/NativeIslandProbe.kt" "$MODULE/tests/VoiceReplyProbe.kt" "$MODULE/tests/RecentsReviewProbe.kt" -jvm-target 17 -classpath "$ANDROID_JAR:$HOME_CLASSES:$COROUTINES" -d "$OUT/classes.jar"
+"$KOTLINC" "$MODULE/tests/SystemLiveAdmissionProbe.kt" "$MODULE/tests/VoiceSessionProbe.kt" "$MODULE/tests/VoiceBackgroundProbe.kt" "$MODULE/tests/ReviewRegressionProbe.kt" "$MODULE/tests/AppBuildIslandProbe.kt" "$MODULE/tests/NativeIslandProbe.kt" "$MODULE/tests/VoiceReplyProbe.kt" "$MODULE/tests/RecentsReviewProbe.kt" -jvm-target 17 -Xfriend-paths="$HOME_CLASSES" -classpath "$ANDROID_JAR:$HOME_CLASSES:$COROUTINES" -d "$OUT/classes.jar"
 "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --classpath "$HOME_CLASSES" --classpath "$COROUTINES" --classpath "$KOTLIN_LIB/kotlin-stdlib.jar" --output "$OUT/dex" "$OUT/classes.jar"
 "$TOOLS/aapt2" link -o "$OUT/unsigned.apk" -I "$ANDROID_JAR" --manifest "$MODULE/tests/AndroidManifest.xml"
 (cd "$OUT/dex" && zip -q ../unsigned.apk classes.dex)

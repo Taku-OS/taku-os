@@ -44,3 +44,22 @@ no foreground Activity change, pending-start cancellation, capsule/Open/Stop,
 WorkingGlow, provider-dependent screen sharing, locked D3 and unlock, and policy
 or provider rejection. Run the production `assistant/live-*` APIs as well. Never
 describe this small platform probe as that end-to-end test.
+
+### Real SystemAssistantSession rejection integration
+
+On a fresh **unlocked** Taku ARM64 AVD (not the stock SDK probe), install the
+candidate Agent/broker/Audio and an independent fixture Activity. Leave AI and
+Audio enabled but the selected Live provider unconfigured. Select Taku as
+assistant and configure the power action through the normal device setup.
+The following drives the actual system power invocation, then separately tests
+the production detached start/get/stop interface; it asserts a fresh missing
+provider error and no foreground Activity switch:
+
+```sh
+python3 system/agent-app/modules/taku-home/tests/system-live-device/power_rejection.py \
+  --adb "$ANDROID_SDK_ROOT/platform-tools/adb" --serial emulator-N \
+  --foreground FIXTURE_PACKAGE/FIXTURE_ACTIVITY
+```
+
+This case does not establish active capture, lock-screen behavior or provider
+support. Those require the full candidate device matrix above.
