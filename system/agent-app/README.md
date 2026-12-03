@@ -38,9 +38,14 @@ bottom black gradient overlays were removed after visual review because they mad
 the screen too dark. This intentionally omits the separate shading in Figma
 1725:5439. Message edges still use a progressive sigma of 24 dp (R48), separate
 from the body's 12 dp frost.
-Chat controls retain the #202020 / 64 % fill with a directional 0.5 dp glass rim.
-This is a native approximation of Figma GLASS, not its proprietary refraction and
-dispersion renderer; no captured Home bitmap or static design background is used.
+Chat controls keep the #202020 / 64 % fill under Figma GLASS's angled highlight
+(`glassRim.ts`, measured on 1725:5528 / 1725:5685 at 12×): the edge lights where it
+faces the upper-left light (about 30 % white) and, weaker, the lower right (20 %),
+stays dark on the two edges facing across, and fades within 1 dp of the edge; the
+body lifts faintly toward the lower right. This is a native approximation of Figma
+GLASS, not its refraction and dispersion renderer; no captured Home bitmap or static
+design background is used. The window backdrop is frost and tint only: Android can
+blur what lies behind another app's window but cannot refract it.
 Light appearance and the other pages retain their existing edge treatment.
 
 The chat opens on **TAKU**, the one persistent personal main conversation; every other
