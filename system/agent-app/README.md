@@ -130,7 +130,7 @@ off in Taku AI, a toast says so and nothing records.
 
 The gateway carries native primary-reply snapshots as atomic `session/reply` events, alongside ordinary text/tool events, with one broker epoch and per-thread sequence. The Expo reader batches display notifications at 40ms. Hidden views unsubscribe without stopping the native task; reconnects replay from the last applied cursor or replace state with an authoritative snapshot. See [the relay contract](../assistant/SESSION_STREAMING.md).
 
-Ordinary unframed messages keep frozen Markdown chunks and a mutable syntax-aware tail. Enriched Markdown 1.1.1 renders the tail; temporary syntax repair never changes the source used by Copy. Primary cards use the native semantic answer and its deterministic readable text for Copy and history. Noto Sans SC and JetBrains Mono are embedded by the Expo font plugin.
+Ordinary unframed messages keep frozen Markdown chunks and a mutable syntax-aware tail. Enriched Markdown 1.1.1 renders the tail; temporary syntax repair never changes the source used by Copy. Primary cards use the native semantic answer and its deterministic readable text for Copy and history. A text-only reply card is drawn as a chat bubble, and its body text (plain or `body-lg`, not truncated or centred: `replyProse.ts`) renders through the same Markdown renderer as every other reply, so its headings, emphasis, lists, quotes, tables, code and links are formatted rather than shown as typed; headings, captions and other text variants keep their own type. Noto Sans SC and JetBrains Mono are embedded by the Expo font plugin.
 
 ## Migration boundary
 

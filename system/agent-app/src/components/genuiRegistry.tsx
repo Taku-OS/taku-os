@@ -9,6 +9,8 @@ import {Collection, MediaSurface, Metric, Overlay, Progress, RouteView, TimeDisp
 import {ChoiceGroup, ControlledCheckbox, ControlledSwitch, ControlledText, Counter, Field, RangeEditor} from './genuiInputs';
 import {AssemblyRegion, CardBodyRegions, ProgressiveImage, useRegionSkeleton} from './genuiAssembly';
 import {AssistantBubble} from '../chat/ChatSurfaces';
+import {isReplyProse} from '../chat/replyProse';
+import {AgentMarkdown} from '../native/Markdown';
 
 const align = {start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch'} as const;
 const justify = {start: 'flex-start', center: 'center', end: 'flex-end', between: 'space-between'} as const;
@@ -44,6 +46,9 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
   Pressable: ({props, children, emit}) => <FeedPressable {...props} label={props.label ?? ''} onPress={() => emit('press')} onLongPress={() => emit('longPress')}>{children}</FeedPressable>,
   Text: ({props}) => {
     const chatReply = useContext(ChatReplySurface);
+    // A text-only reply is drawn as a chat bubble; its prose is Markdown, rendered exactly as the
+    // chat renders every other reply (it showed **, # and table pipes as typed).
+    if (chatReply && isReplyProse(props)) return <AgentMarkdown text={props.text} active={false}/>;
     return <FeedText {...props} {...(chatReply ? {variant: props.variant ?? 'body-lg', tone: 'inverseSoft'} as const : {})}/>;
   },
   Value: ({props}) => <FeedValue {...props}/>,
