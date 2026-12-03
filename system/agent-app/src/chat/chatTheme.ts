@@ -33,10 +33,10 @@ export const homeColors = {
 };
 
 /**
- * Figma 300:661 / 297:433. The backdrop is the design's "backdrop blur" layer: Content/900 (92 %
- * black) over a moderate blur, measured against the frame's own render (scale 0.083 of the blurred
- * background, best fit σ 12–16). A lighter tint over a far heavier blur averaged bright wallpapers
- * into flat grey.
+ * Figma 300:661 / 297:433, "Single Chat Flow" 1725:1971 / 1725:5440. The backdrop is the design's
+ * "backdrop blur" layer: Content/900 (92 % black) over a moderate blur (GLASS frost 24, σ 12; the
+ * earlier frames' render fit σ 12–16). A lighter tint over a far heavier blur averaged bright
+ * wallpapers into flat grey.
  */
 const dark = {
   ...homeColors,
@@ -146,8 +146,10 @@ export const themedStyles = themed;
  */
 export const chatBlur = live(() => blurs[active]);
 const blurs: Record<ChatAppearance, {backdropSigma: number; edgeSigma: number; menuSigma: number}> = {
-  // Dark: the design's moderate blur keeps what lies behind faintly legible (Backdrop Blur/lg, R32).
-  dark: {backdropSigma: 16, edgeSigma: 12, menuSigma: 4},
+  // Dark: the "backdrop blur" layer's GLASS frost of 24 ("Single Chat Flow" 1-0 1725:1971, side
+  // task 1725:5440), σ 12. What lies behind stays faintly legible under the 92 % tint; σ 16
+  // averaged it into an even, solid-looking black.
+  dark: {backdropSigma: 12, edgeSigma: 12, menuSigma: 4},
   // Light: the earlier light chat's Backdrop Blur/3xl (R128), a frosted white.
   light: {backdropSigma: 64, edgeSigma: 12, menuSigma: 4},
 };

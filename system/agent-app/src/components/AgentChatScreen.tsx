@@ -975,18 +975,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
       </View>}/>
     </EdgeBlur>
-    {/* Chat Polish glass title row with Single Chat navigation: sidebar menu on TAKU (or back to TAKU from a Task), centered title, collapse to the island. */}
+    {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on TAKU and on a Task alike (TAKU is the sidebar's first row), centred title, collapse to the island. */}
     <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
-      <Text testID="chat-title" accessibilityRole="header" numberOfLines={1} style={[chatType.bodyLg(containsChinese(pageTitle)), styles.title]}>{pageTitle}</Text>
-      {isMainChat ? (
-        <Pressable testID="open-history" accessibilityRole="button" accessibilityLabel={ct('openMenu')} accessibilityState={{expanded: sidebarOpen}} onPress={openSidebar} hitSlop={4}
-          style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="burger"/></Pressable>
-      ) : (
-        <Pressable testID="return-main-chat" accessibilityRole="button" accessibilityLabel={ct('backToTaku')} onPress={selectMainChat} hitSlop={4}
-          style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChatIcon name="chevronLeft" size={22}/></Pressable>
-      )}
+      <Text testID="chat-title" accessibilityRole="header" numberOfLines={1} style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title]}>{pageTitle}</Text>
+      <Pressable testID="open-history" accessibilityRole="button" accessibilityLabel={ct('openMenu')} accessibilityState={{expanded: sidebarOpen}} onPress={openSidebar} hitSlop={4}
+        style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="burgerTitle" size={18}/></Pressable>
       <Pressable testID="collapse-chat" accessibilityRole="button" accessibilityLabel={ct('collapseToIsland')} onPress={collapseChat} hitSlop={4}
-        style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse"/></Pressable>
+        style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse" size={18}/></Pressable>
     </View>
     {stripShown && <TaskStrip language={language} top={headerBottom} onOpen={selectTaskThread}
       tasks={capsules.map(item => ({id: item.thread.id, title: item.thread.title || ct('task'), status: item.status}))}/>}
@@ -1115,7 +1110,7 @@ const styles = themedStyles(() => StyleSheet.create({
   root: {flex: 1, backgroundColor: colors.page}, flex: {flex: 1}, center: {textAlign: 'center'}, secondary: {color: colors.secondary},
   // Figma 2-1: 64 dp title row (16 dp padding around 32 dp buttons), title centred.
   header: {position: 'absolute', left: 0, right: 0, height: chatMetrics.header, paddingHorizontal: chatMetrics.side, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
-  // Chat Polish 1-0: 40 dp glass circles around 24 dp icons; Body/lg title centred in Surface/900.
+  // Single Chat Flow 1-0 / side task: 40 dp glass circles around 18 dp icons; Body/Medium/xl title centred in Surface/900.
   headerButton: {width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: chatColors.glass},
   headerButtonPressed: {opacity: 0.7}, pressed: {backgroundColor: chatColors.fillControl},
   title: {position: 'absolute', left: 64, right: 64, textAlign: 'center', color: chatColors.textPrimary},

@@ -7,6 +7,7 @@ Original vectors exported from the Figma "Chat Polish" section
 | File | Figma component |
 | --- | --- |
 | `burger.svg` | Burger (1482:2555), Color=Light frame 1482:2557 |
+| `burgerTitle.svg` | The title row's 18 dp Burger ("Single Chat Flow" 1-0 1725:2042, side task 1725:5519): its 14 / 10 dp lines, 1.5 dp stroke |
 | `collapse.svg` | Expand and Collapse, Type=Collapse (1:3410) |
 | `camera.svg` | Camera (1482:2653) |
 | `photos.svg` | Photos (1482:2660) |

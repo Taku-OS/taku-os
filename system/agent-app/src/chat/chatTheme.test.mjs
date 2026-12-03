@@ -6,7 +6,7 @@ test('Dark is the default and matches the design backdrop: Content/900 over a mo
   assert.equal(getChatAppearance(), 'dark');
   assert.equal(chatColors.backdropTint, 'rgba(0,0,0,0.92)');
   assert.equal(chatColors.backdropTintArgb, '#EB000000');
-  assert.equal(chatBlur.backdropSigma, 16);
+  assert.equal(chatBlur.backdropSigma, 12, 'the backdrop layer’s GLASS frost 24');
   assert.equal(chatColors.bubble, 'rgba(255,255,255,0.8)', 'Surface/800 user bubble');
   assert.equal(chatColors.assistantBubble, 'rgba(255,255,255,0.06)', 'Surface/100 reply bubble');
 });

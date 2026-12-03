@@ -30,18 +30,25 @@ export function QuickStarts({language, onStart}: {language: 'en' | 'zh'; onStart
 }
 
 /**
- * The Figma GLASS edge (300:666): a thin rim lit from the upper left over the translucent fill.
- * Composer, title-row buttons, menus, dialogs and fields share it; [radius] follows their corners.
+ * White opacity of the rim along the light's diagonal: the lit corner, the two sides, the far
+ * corner. The Figma GLASS (light −45°, intensity 0.8, refraction 0.96, depth 32; side task
+ * 1725:5528 / 1725:5685) renders an even hairline about 20 levels above the #202020 / 64 % fill,
+ * a little brighter along that diagonal, never a bright corner flare.
+ */
+const GLASS_RIM = {lit: 0.14, side: 0.06, far: 0.11} as const;
+
+/**
+ * The Figma GLASS edge: a thin, even rim over the translucent fill. Composer, title-row buttons,
+ * menus, dialogs and fields share it; [radius] follows their corners.
  */
 export function GlassRim({radius}: {radius: number}) {
   const [size, setSize] = useState({width: 0, height: 0});
   return <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={e => setSize(e.nativeEvent.layout)}>
     {size.width > 0 && <Svg width={size.width} height={size.height}>
       <Defs><LinearGradient id="glass-rim" x1="0%" y1="0%" x2="100%" y2="100%">
-        <Stop offset="0" stopColor="#FFFFFF" stopOpacity={0.48}/>
-        <Stop offset="0.35" stopColor="#FFFFFF" stopOpacity={0.08}/>
-        <Stop offset="0.65" stopColor="#FFFFFF" stopOpacity={0.02}/>
-        <Stop offset="1" stopColor="#FFFFFF" stopOpacity={0.24}/>
+        <Stop offset="0" stopColor="#FFFFFF" stopOpacity={GLASS_RIM.lit}/>
+        <Stop offset="0.5" stopColor="#FFFFFF" stopOpacity={GLASS_RIM.side}/>
+        <Stop offset="1" stopColor="#FFFFFF" stopOpacity={GLASS_RIM.far}/>
       </LinearGradient></Defs>
       <Rect x={0.5} y={0.5} width={size.width - 1} height={size.height - 1}
         rx={Math.min(radius, size.height / 2, size.width / 2) - 0.5} fill="none" stroke="url(#glass-rim)" strokeWidth={1}/>
