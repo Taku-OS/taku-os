@@ -77,6 +77,56 @@ class SepolicyContractTests(unittest.TestCase):
                     f'{path.name}:{index} must not grant direct broker/data rules to untrusted_app',
                 )
 
+    def test_runtime_secret_isolation_and_agent_worker_domain(self):
+        """C1 (P1-5a): isolate plaintext secrets in taku_secret_file and Codex in taku_agent_worker."""
+        file_te = self.read_te('file.te')
+        self.assertRegex(file_te, r'(?m)^type taku_secret_file\b')
+        self.assertNotIn('mlstrustedobject', [l for l in file_te.splitlines() if 'taku_secret_file' in l][0])
+        self.assertRegex(file_te, r'(?m)^type taku_codex_exec\b')
+
+        fc = (SEPOLICY_DIR / 'file_contexts').read_text(encoding='utf-8')
+        for secret_dir in (
+            r'/data/local/agentos/magpie(/.*)?',
+            r'/data/local/agentos/ai/credentials(/.*)?',
+            r'/data/local/agentos/private(/.*)?',
+        ):
+            self.assertRegex(fc, re.escape(secret_dir) + r'\s+u:object_r:taku_secret_file:s0')
+        for codex_bin in ('codex', 'codex-aarch64-unknown-linux-musl', 'codex-code-mode-host'):
+            self.assertRegex(
+                fc,
+                r'/\(system_ext\|system/system_ext\)/bin/' + re.escape(codex_bin) + r'\s+u:object_r:taku_codex_exec:s0',
+            )
+
+        worker = self.read_te('taku_agent_worker.te')
+        self.assertIn('domain_auto_trans(taku_broker, taku_codex_exec, taku_agent_worker)', worker)
+        self.assertIn('neverallow { taku_agent_worker taku_system_app } taku_secret_file:', worker)
+        self.assertIn('neverallow taku_agent_worker taku_system_app:unix_stream_socket connectto;', worker)
+        # No allow rule in any non-broker/magpie policy may reference taku_secret_file.
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            if path.name in ('file.te', 'taku_broker.te', 'taku_magpie.te'):
+                continue
+            for index, raw in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+                line = raw.split('#', 1)[0].strip()
+                if line.startswith('neverallow'):
+                    continue
+                self.assertNotIn(
+                    'taku_secret_file',
+                    line,
+                    f'{path.name}:{index} must not allow taku_secret_file outside taku_broker/taku_magpie',
+                )
+        # Broker must transition (not execute_no_trans) Codex binaries.
+        broker = self.read_te('taku_broker.te')
+        self.assertNotIn('taku_codex_exec', broker)
+        self.assertIn('r_dir_file(taku_broker, taku_agent_worker)', broker)
+        self.assertIn('allow taku_broker taku_agent_worker:process', broker)
+        self.assertIn('allow taku_broker taku_secret_file:dir create_dir_perms;', broker)
+        self.assertIn('allow taku_magpie taku_secret_file:dir create_dir_perms;', self.read_te('taku_magpie.te'))
+
+        runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
+        restore_idx = runtime_rc.index('restorecon_recursive /data/local/agentos')
+        for d in ('/data/local/agentos/magpie', '/data/local/agentos/ai/credentials', '/data/local/agentos/private'):
+            self.assertIn(f'mkdir {d} 0700 system system', runtime_rc[:restore_idx])
+
 
 if __name__ == '__main__':
     unittest.main()

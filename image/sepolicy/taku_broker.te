@@ -74,9 +74,15 @@ allow taku_broker node:tcp_socket node_bind;
 allow taku_broker port:tcp_socket name_bind;
 allow taku_broker taku_data_file:dir create_dir_perms;
 allow taku_broker taku_data_file:{ file lnk_file sock_file } create_file_perms;
+allow taku_broker taku_secret_file:dir create_dir_perms;
+allow taku_broker taku_secret_file:{ file lnk_file } create_file_perms;
 allow taku_broker self:unix_stream_socket { create_stream_socket_perms connectto };
 allow taku_broker taku_magpie:unix_stream_socket connectto;
 allow taku_broker taku_display:unix_stream_socket connectto;
 allow taku_broker taku_system_app:unix_stream_socket connectto;
 
-allow { taku_system_app platform_app_all priv_app shell } taku_broker:unix_stream_socket connectto;
+# TurnProcesses scans /proc/<pid>/{stat,environ} of Codex and its descendants and terminates them on cancel/close.
+r_dir_file(taku_broker, taku_agent_worker)
+allow taku_broker taku_agent_worker:process { signal sigkill sigstop signull };
+
+allow { taku_system_app platform_app_all priv_app shell taku_agent_worker } taku_broker:unix_stream_socket connectto;
