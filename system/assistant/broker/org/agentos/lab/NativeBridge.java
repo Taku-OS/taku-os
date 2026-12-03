@@ -404,6 +404,7 @@ final class NativeBridge {
    }
   }
   if(method.equals("turn/completed")){JSONObject completed=p.getJSONObject("turn");String turn=completed.getString("id");PhoneGestures.endTurn(thread,turn);cancelPhoneWorkers(thread,turn);
+   PhoneNativeTools.tapTurnEnded(thread,turn);
    phonePolicyChanges.remove(thread+"\n"+turn);
    boolean current=turn.equals(s.optString("activeTurnId"));
    requests.values().removeIf(q->{JSONObject params=q.optJSONObject("params");return params!=null&&thread.equals(params.optString("threadId"))&&(turn.equals(params.optString("turnId"))||(current&&params.optString("turnId").isEmpty()));});
@@ -479,7 +480,7 @@ final class NativeBridge {
   if(method.equals("currentTime/read")){server.nativeReply(event.get("id"),new JSONObject().put("currentTimeAt",System.currentTimeMillis()/1000));return;}
   if(method.equals("item/tool/call")&&retiredPanelTool(params)){server.nativeReply(event.get("id"),PhoneNativeTools.failure("Scenario panel tools have been retired. Answer directly or use existing native capabilities."));return;}
   if(method.equals("item/tool/call")&&(params.optString("tool").startsWith("taku_phone")||params.optString("namespace").equals("taku_phone"))){
-   if(!phoneTurnActive(params)){server.nativeReply(event.get("id"),matchesTool(params.optString("tool"),"surf")?PhoneSurf.toolResult(PhoneSurf.error("TURN_NOT_ACTIVE","The execution turn has stopped")):PhoneNativeTools.failure("This execution turn has stopped; the late phone operation was not performed"));return;}
+   if(!phoneTurnActive(params)){server.nativeReply(event.get("id"),matchesTool(params.optString("tool"),"surf")?PhoneSurf.toolResult(PhoneSurf.error("TURN_NOT_ACTIVE","The execution turn has stopped")):PhoneNativeTools.rejected(params,"This execution turn has stopped; the late phone operation was not performed"));return;}
    if(phonePolicyChanges.containsKey(params.optString("threadId")+"\n"+params.optString("turnId"))){executePhone(server,event.get("id"),params);return;}
    String tool=params.optString("tool"), mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
    PhoneSurf.Prepared surf=null;
@@ -502,8 +503,12 @@ final class NativeBridge {
    }
    boolean observation=tool.endsWith("device_info")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    if(surf!=null)observation=!surf.request().action().write;
-   if(!observation&&mode.equals("readOnly")){server.nativeReply(event.get("id"),PhoneNativeTools.failure("This conversation is read-only; the phone operation was blocked"));return;}
-   if(!observation&&hasPhoneQuestion(params.optString("threadId"))){server.nativeReply(event.get("id"),surf==null?PhoneNativeTools.failure("Wait for the user to handle the current confirmation before continuing phone operations"):PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","Wait for the current confirmation before another Surf write")));return;}
+   if(!observation&&mode.equals("readOnly")){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;}
+   if(!observation&&hasPhoneQuestion(params.optString("threadId"))){server.nativeReply(event.get("id"),surf==null?PhoneNativeTools.rejected(params,"Wait for the user to handle the current confirmation before continuing phone operations"):PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","Wait for the current confirmation before another Surf write")));return;}
+   if(PhoneNativeTools.observedTap(params)){
+    try{params=PhoneNativeTools.bindTapTarget(params);}
+    catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
+   }
    if(!observation&&mode.equals("ask")){
     String key=UUID.randomUUID().toString();JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     if(surf!=null)surfCalls.put(visible,surf);
@@ -542,21 +547,21 @@ final class NativeBridge {
  static boolean hasPhoneQuestion(String thread){return requests.values().stream().anyMatch(q->q.optJSONObject("params")!=null && thread.equals(q.optJSONObject("params").optString("threadId")) && (q.optString("method").equals("phone/askUser")||q.optString("method").equals("phone/confirmAction")||q.optString("method").equals("phone/action/requestApproval")));}
  static void executePhone(CodexAppServer server,Object id,JSONObject params){executePhone(server,id,params,false);}
  static void executePhone(CodexAppServer server,Object id,JSONObject params,boolean approved){ try (CleanupWork.Held held14 = lock()) {
-  if(!phoneTurnActive(params)){try{server.nativeReply(id,matchesTool(params.optString("tool"),"surf")?PhoneSurf.toolResult(PhoneSurf.error("TURN_NOT_ACTIVE","The execution turn has stopped")):PhoneNativeTools.failure("This execution turn has stopped; the phone operation was not performed"));}catch(Exception ignored){}return;}
+  if(!phoneTurnActive(params)){try{server.nativeReply(id,matchesTool(params.optString("tool"),"surf")?PhoneSurf.toolResult(PhoneSurf.error("TURN_NOT_ACTIVE","The execution turn has stopped")):PhoneNativeTools.rejected(params,"This execution turn has stopped; the phone operation was not performed"));}catch(Exception ignored){}return;}
   String owner=params.optString("threadId")+"\n"+params.optString("turnId");
   List<CompletableFuture<String>> changes=phonePolicyChanges.containsKey(owner)?new ArrayList<>(phonePolicyChanges.get(owner)):List.of();
   PhoneSurf.Prepared surf=surfCalls.remove(params);
   boolean surfTool=matchesTool(params.optString("tool"),"surf");
-  PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params);
+  PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved);
   Thread worker=new Thread(()->{
    try{
     if(Thread.currentThread().isInterrupted())return;
     JSONObject result;
     if(changes.isEmpty())result=surf==null?dispatch.run():PhoneSurf.execute(surf,approved);
-    else {StringJoiner text=new StringJoiner("\n");for(CompletableFuture<String> change:changes)text.add(change.get());result=surfTool?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED",text.toString())):PhoneNativeTools.failure(text.toString());}
+    else {StringJoiner text=new StringJoiner("\n");for(CompletableFuture<String> change:changes)text.add(change.get());result=surfTool?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED",text.toString())):PhoneNativeTools.rejected(params,text.toString());}
     if(!Thread.currentThread().isInterrupted()){
      try (CleanupWork.Held held23 = lock()){
-      if(surfTool&&!phoneTurnActive(params))return;
+      if((surfTool||PhoneNativeTools.observedTap(params))&&!phoneTurnActive(params))return;
       server.nativeReply(id,result);
       List<CompletableFuture<String>> pending=phonePolicyChanges.get(owner);if(pending!=null){pending.removeAll(changes);if(pending.isEmpty())phonePolicyChanges.remove(owner);}
      }
@@ -602,7 +607,7 @@ final class NativeBridge {
    Object decision=payload.get("decision");
    if(!(decision instanceof String)||!Set.of("accept","decline","cancel").contains(decision))throw new IOException("Select an action that is actually displayed");
    executePhoneApproved=decision.equals("accept");reply=executePhoneApproved?null:
-     matchesTool(params.optString("tool"),"surf")?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","The user cancelled this Surf operation")):PhoneNativeTools.failure("The user cancelled this phone operation");
+     matchesTool(params.optString("tool"),"surf")?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","The user cancelled this Surf operation")):PhoneNativeTools.rejected(params,"The user cancelled this phone operation");
   }else if(method.equals("phone/confirmAction")) {
    JSONObject answer=PhoneConfirmation.answer(params.getJSONObject("arguments"),payload)
      .put("confirmationId",key).put("threadId",params.optString("threadId")).put("turnId",params.optString("turnId"));

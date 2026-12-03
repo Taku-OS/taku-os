@@ -29,27 +29,45 @@ final class PhoneGestures {
         final PhoneExecutionScreens.Screen screen;
         final LocalSocket socket=new LocalSocket();
         final PhoneExecutionScreens.InputLease lease;
+        final Credentials peer;
+        final JSONObject initialStatus;
         GestureGuard(PhoneExecutionScreens.Screen screen)throws Exception {
             this.screen=screen;
             try {
                 socket.connect(new LocalSocketAddress("/data/local/agentos/runtime/sockets/" + (screen.legacy?"taku-mirror":"taku-mirror-"+screen.screenKey),LocalSocketAddress.Namespace.FILESYSTEM));
                 socket.setSoTimeout(1000);
-                Credentials peer=socket.getPeerCredentials();
+                peer=socket.getPeerCredentials();
                 lease=new PhoneExecutionScreens.InputLease(screen,new PhoneExecutionScreens.LiveConnection(){
                     public int peerPid(){return peer.getPid();}
                     public int peerUid(){return peer.getUid();}
                     public JSONObject status()throws Exception{return readStatus();}
                     public void close()throws IOException{socket.close();}
                 });
-                if(!current())throw new IOException("SCREEN_GENERATION_CHANGED");
+                try {
+                    initialStatus=readStatus();
+                    screen.validateLive(initialStatus,peer.getPid(),peer.getUid());
+                } catch(Exception unavailable) { throw new IOException("SCREEN_GENERATION_CHANGED"); }
             }catch(Exception error){socket.close();throw error;}
         }
+        private byte[] request(String command, int limit, String invalidSize) throws Exception {
+            OutputStream output=socket.getOutputStream();
+            output.write((command+"\n").getBytes(StandardCharsets.UTF_8));
+            output.flush();
+            DataInputStream input=new DataInputStream(socket.getInputStream());
+            int size=input.readInt();
+            if(size<1||size>limit)throw new IOException(invalidSize);
+            byte[] bytes=new byte[size];
+            input.readFully(bytes);
+            return bytes;
+        }
         JSONObject readStatus()throws Exception {
-            OutputStream output=socket.getOutputStream();output.write("status\n".getBytes(StandardCharsets.UTF_8));output.flush();
-            DataInputStream input=new DataInputStream(socket.getInputStream());int size=input.readInt();
-            if(size<1||size>65536)throw new IOException("INVALID_SCREEN_STATUS");
-            byte[] bytes=new byte[size];input.readFully(bytes);
-            return new JSONObject(new String(bytes,StandardCharsets.UTF_8));
+            return new JSONObject(new String(request("status",65536,"INVALID_SCREEN_STATUS"),StandardCharsets.UTF_8));
+        }
+        PhoneExecutionScreens.Frame capture(String mode,long sequence,long endNanos)throws Exception {
+            socket.setSoTimeout(sequence < 0 ? 7500 : 3000);
+            byte[] payload=request("model-capture "+screen.generation+" "+mode+" "+sequence+" "+endNanos,
+                    4+65536+3_000_000,"INVALID_SCREEN_RESPONSE");
+            return PhoneExecutionScreens.Frame.decode(payload,screen,peer.getPid(),peer.getUid(),mode,sequence,endNanos);
         }
         boolean current(){return lease.current();}
         public void close()throws Exception{lease.close();}
@@ -69,6 +87,15 @@ final class PhoneGestures {
     static void requireLive(PhoneExecutionScreens.Screen screen)throws Exception {
         try(GestureGuard guard=new GestureGuard(screen)){}
     }
+    static long observationSequence(PhoneExecutionScreens.Screen screen)throws Exception {
+        try(GestureGuard host=new GestureGuard(screen)){
+            if(!host.initialStatus.optBoolean("modelCapture"))throw new IOException("MODEL_CAPTURE_UNAVAILABLE");
+            return host.initialStatus.getLong("frameSequence");
+        }
+    }
+    static PhoneExecutionScreens.Frame capture(PhoneExecutionScreens.Screen screen,String mode,long sequence,long end)throws Exception {
+        try(GestureGuard host=new GestureGuard(screen)){return host.capture(mode,sequence,end);}
+    }
     /**
      * Before an Agent action reaches the screen: the host renews its wake lock (10 minutes idle
      * releases it) and, when the screen's group already went to sleep, wakes it and waits until it is
@@ -77,12 +104,8 @@ final class PhoneGestures {
     static void wake(PhoneExecutionScreens.Screen screen)throws Exception {
         try(GestureGuard guard=new GestureGuard(screen)){
             guard.socket.setSoTimeout(5000);
-            String request=screen.legacy?"wake\n":"wake "+screen.generation+"\n";
-            OutputStream output=guard.socket.getOutputStream();output.write(request.getBytes(StandardCharsets.UTF_8));output.flush();
-            DataInputStream input=new DataInputStream(guard.socket.getInputStream());int size=input.readInt();
-            if(size<1||size>65536)throw new IOException("INVALID_SCREEN_STATUS");
-            byte[] bytes=new byte[size];input.readFully(bytes);
-            String reply=new String(bytes,StandardCharsets.UTF_8);
+            String command=screen.legacy?"wake":"wake "+screen.generation;
+            String reply=new String(guard.request(command,65536,"INVALID_SCREEN_STATUS"),StandardCharsets.UTF_8);
             // A display host older than this broker has no wake command: act as before.
             if(reply.equals("error: unsupported mirror command"))return;
             if(reply.startsWith("error: ")){

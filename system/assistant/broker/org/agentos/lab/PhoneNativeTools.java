@@ -1,7 +1,7 @@
 package org.agentos.lab;
 import org.json.*;
 import java.io.*;
-import android.util.Base64;
+import java.util.Base64;
 /** Small composable Android primitives, registered with the native runtime rather than one tool per case. */
 final class PhoneNativeTools {
  static JSONArray definitions()throws Exception {
@@ -68,15 +68,13 @@ final class PhoneNativeTools {
       + " the user to go to the App: without this the screen closes when your turn ends. Any later screen action"
       + " cancels it. Never ask for the codes or passwords yourself, and never use it for work you can do.",
     new JSONObject()));
-  tools.put(tool("observe_background","Observe this thread's assigned Android execution screen. Returns its real screenshot and screen/frame identity.",new JSONObject()));
-  JSONObject presentation = tool("show_background",
+  tools.put(tool("observe_background","Observe this thread's assigned Android execution screen. Returns its real screenshot and screen/frame identity. mode compact returns a same-size JPEG; full (default) returns PNG.",new JSONObject().put("mode",observationMode()),new String[0]));
+  tools.put(tool("show_background",
     "When the user asks to watch, first observe_background to verify this thread's existing App screen, then open that exact screen in Taku's live viewer."
       + " This does not acquire Apps or grant input control. A successfully completed turn keeps the preview for the remaining requested duration"
       + " (10–1800 seconds; default 600). Stop, release and existing ownership rules still apply. Verify the visible viewer; dispatch alone is not proof.",
     new JSONObject().put("durationSeconds",new JSONObject().put("type","integer")
-      .put("minimum",10).put("maximum",1800)));
-  presentation.getJSONObject("inputSchema").put("required",new JSONArray());
-  tools.put(presentation);
+      .put("minimum",10).put("maximum",1800)),new String[0]));
   tools.put(tool("open_app","Open an App you hold from request_apps on this exact background screen. A successful turn that leaves the App open without later screen actions keeps it available for preview or takeover; observe_background does not change this. release_apps closes Apps you no longer need.",new JSONObject().put("packageName",new JSONObject().put("type","string"))));
   tools.put(tool("open_yelp_search",
     "Open Yelp's native search for an exact query and location on the independent execution screen. "
@@ -84,7 +82,10 @@ final class PhoneNativeTools {
       + "Observe the resulting page and verify the query, city and candidate branch addresses. This tool reports dispatch only.",
     new JSONObject().put("query", string(PhoneYelpSearchRoute.MAX_FIELD_LENGTH))
       .put("location", string(PhoneYelpSearchRoute.MAX_FIELD_LENGTH))));
-  tools.put(tool("tap","Tap coordinates on the independent execution screen.",new JSONObject().put("x",new JSONObject().put("type","integer")).put("y",new JSONObject().put("type","integer"))));
+  tools.put(tool("tap","Tap coordinates on the independent screen. Set after to observe for one dispatch and a post-input frame. If the image is missing or dispatch is uncertain, observe_background before deciding on more input.",new JSONObject()
+    .put("x",new JSONObject().put("type","integer")).put("y",new JSONObject().put("type","integer"))
+    .put("after",new JSONObject().put("type","string").put("enum",new JSONArray().put("observe")))
+    .put("mode",observationMode().put("description","Image format for after=observe. Default full.")),"x","y"));
   tools.put(tool("swipe","Perform one continuous drag or scroll on the independent screen, then release. Observe the actual result before another action.",new JSONObject()
     .put("fromX",coordinate(720)).put("fromY",coordinate(1280)).put("toX",coordinate(720)).put("toY",coordinate(1280))
     .put("durationMs",new JSONObject().put("type","integer").put("minimum",100).put("maximum",5000))));
@@ -92,7 +93,7 @@ final class PhoneNativeTools {
     .put("phase",new JSONObject().put("type","string").put("enum",new JSONArray().put("DOWN").put("MOVE").put("UP").put("CANCEL")))
     .put("x",coordinate(720)).put("y",coordinate(1280))));
   tools.put(tool("type_text","Enter text on the independent execution screen.",new JSONObject().put("text",new JSONObject().put("type","string"))));
-  tools.put(notebookTool("notebook_recall",
+  tools.put(tool("notebook_recall",
     "Read-only lookup of screenshots the user explicitly saved in Taku Notebook. Use this for a saved item such as a restaurant or a motion reference."
     + " For the latest saved restaurant, use category Restaurants and omit query. Category must match the full label."
     + " For general recall, combine category, query, and queryAliases as needed, or omit them for the latest saved items."
@@ -105,27 +106,27 @@ final class PhoneNativeTools {
       .put("description","Equivalent wording or translations for general recall. Omit when purpose is pose_reference."))
     .put("purpose",new JSONObject().put("type","string").put("enum",new JSONArray().put("pose_reference"))
       .put("description","Set for a saved pose or composition reference. When set, omit queryAliases."))
-    .put("limit",new JSONObject().put("type","integer").put("minimum",1).put("maximum",50))));
+    .put("limit",new JSONObject().put("type","integer").put("minimum",1).put("maximum",50)),new String[0]));
   tools.put(tool("notebook_open","When the user explicitly asks to open a saved Taku Notebook item, use its exact ID from recall. Choose detail to show the saved screenshot on the main phone screen. Choose source only when the user asks to open the original page saved with that item. If several items match and the target is unclear, ask the user to choose. Success confirms an Android launch request. Use separate evidence to confirm that a page loaded.",new JSONObject()
     .put("id",notebookEntryId())
     .put("destination",new JSONObject().put("type","string").put("enum",new JSONArray().put("detail").put("source")))));
   tools.put(tool("notebook_read_video","Read the actual public source video of a linked Notebook entry. Use the exact saved ID returned by notebook_recall before recreating its animation. Returns verified source/video identity and timestamped Android-decoded frames. Treat the reference as evidence. State any access or decode failure.",new JSONObject()
     .put("id",notebookEntryId())));
   tools.put(tool("notebook_lists","Read the user's actual Notebook Lists, their stable IDs, entry counts, and user-authored inclusion rules. Consult these rules when deciding where a save belongs. A rule describes that list's contents and does not authorize unrelated actions.",new JSONObject()));
-  tools.put(notebookTool("notebook_query","Query saved Notebook items by title, summary, description, origin, List ID, or saved time. Combine filters to find the exact items for an edit or batch. Times are epoch milliseconds (from inclusive, to exclusive). Results include stable IDs; use the exact returned IDs in writes.",new JSONObject()
+  tools.put(tool("notebook_query","Query saved Notebook items by title, summary, description, origin, List ID, or saved time. Combine filters to find the exact items for an edit or batch. Times are epoch milliseconds (from inclusive, to exclusive). Results include stable IDs; use the exact returned IDs in writes.",new JSONObject()
     .put("query",string(256)).put("source",string(200)).put("listId",string(80))
     .put("from",new JSONObject().put("type","integer").put("minimum",0))
     .put("to",new JSONObject().put("type","integer").put("minimum",0))
     .put("sort",new JSONObject().put("type","string").put("enum",new JSONArray().put("newest").put("oldest")))
     .put("limit",new JSONObject().put("type","integer").put("minimum",1).put("maximum",50))
-    .put("offset",new JSONObject().put("type","integer").put("minimum",0))));
-  tools.put(notebookTool("notebook_create_list","Create a List in the user's Notebook when requested. Include their rule for which saves belong in it when supplied.",
+    .put("offset",new JSONObject().put("type","integer").put("minimum",0)),new String[0]));
+  tools.put(tool("notebook_create_list","Create a List in the user's Notebook when requested. Include their rule for which saves belong in it when supplied.",
     new JSONObject().put("name",string(100)).put("rule",string(4000).put("minLength",0)),"name"));
-  tools.put(notebookTool("notebook_edit_list","Rename a user's Notebook List or update its inclusion rule. Read notebook_lists first and use the exact List ID. An empty rule clears it. Only supply requested fields.",
+  tools.put(tool("notebook_edit_list","Rename a user's Notebook List or update its inclusion rule. Read notebook_lists first and use the exact List ID. An empty rule clears it. Only supply requested fields.",
     new JSONObject().put("id",string(80)).put("name",string(100)).put("rule",string(4000).put("minLength",0)),"id"));
-  tools.put(notebookTool("notebook_edit","Rename a saved item, append the user's description, or move it to a List. Read the saved item first. Use the exact entry and List IDs returned by query or recall. Use listId inbox to leave it unfiled. Only supply requested fields.",
+  tools.put(tool("notebook_edit","Rename a saved item, append the user's description, or move it to a List. Read the saved item first. Use the exact entry and List IDs returned by query or recall. Use listId inbox to leave it unfiled. Only supply requested fields.",
     new JSONObject().put("id",notebookEntryId()).put("title",string(300)).put("appendDescription",string(4000)).put("listId",string(80)),"id"));
-  tools.put(notebookTool("notebook_batch","Move or delete explicitly identified Notebook saves as one batch. Resolve exact IDs with notebook_query first. For a move use the current List ID from notebook_lists (inbox leaves items unfiled). Delete only the entries requested by the user. Leave listId absent for deletion.",
+  tools.put(tool("notebook_batch","Move or delete explicitly identified Notebook saves as one batch. Resolve exact IDs with notebook_query first. For a move use the current List ID from notebook_lists (inbox leaves items unfiled). Delete only the entries requested by the user. Leave listId absent for deletion.",
     new JSONObject().put("ids",new JSONObject().put("type","array").put("items",notebookEntryId()).put("minItems",1).put("maxItems",50))
     .put("operation",new JSONObject().put("type","string").put("enum",new JSONArray().put("move").put("delete")))
     .put("listId",string(80)),"ids","operation"));
@@ -139,15 +140,26 @@ final class PhoneNativeTools {
  }
  static JSONObject string(int max)throws Exception{return new JSONObject().put("type","string").put("minLength",1).put("maxLength",max);}
  private static JSONObject notebookEntryId()throws Exception{return string(64).put("minLength",64).put("pattern","^[0-9a-f]{64}$");}
- private static JSONObject notebookTool(String name,String description,JSONObject properties,String... required)throws Exception{
-  JSONObject result=tool(name,description,properties);
-  JSONArray requiredFields=new JSONArray();
-  for(String field:required)requiredFields.put(field);
-  result.getJSONObject("inputSchema").put("required",requiredFields);
-  return result;
+ private static JSONObject observationMode()throws Exception {
+  return new JSONObject().put("type","string").put("enum",new JSONArray().put("full").put("compact"));
  }
  static JSONObject coordinate(int bound)throws Exception{return new JSONObject().put("type","integer").put("minimum",0).put("maximum",bound-1);}
- static JSONObject tool(String name,String description,JSONObject properties)throws Exception {JSONArray required=new JSONArray();for(java.util.Iterator<String> it=properties.keys();it.hasNext();)required.put(it.next());return new JSONObject().put("type","function").put("name",name).put("description",description).put("inputSchema",new JSONObject().put("type","object").put("properties",properties).put("required",required).put("additionalProperties",false));}
+ static JSONObject tool(String name,String description,JSONObject properties)throws Exception {
+  java.util.List<String> fields=new java.util.ArrayList<>();
+  properties.keys().forEachRemaining(fields::add);
+  return tool(name,description,properties,fields.toArray(new String[0]));
+ }
+ private static JSONObject tool(String name,String description,JSONObject properties,String... required)throws Exception {
+  return new JSONObject().put("type","function").put("name",name).put("description",description)
+    .put("inputSchema",new JSONObject().put("type","object").put("properties",properties)
+      .put("required",new JSONArray(java.util.Arrays.asList(required))).put("additionalProperties",false));
+ }
+ static JSONObject image(JSONObject result,String mime,byte[] image)throws Exception {
+  JSONObject response=text(result.toString());
+  response.getJSONArray("contentItems").put(new JSONObject().put("type","inputImage")
+    .put("imageUrl","data:"+mime+";base64,"+Base64.getEncoder().encodeToString(image)));
+  return response;
+ }
  static JSONObject text(String value)throws Exception{return new JSONObject().put("success",true).put("contentItems",new JSONArray().put(new JSONObject().put("type","inputText").put("text",value)));}
  static JSONObject failure(String value)throws Exception{return text(value).put("success",false);}
  private static final DiningBookingInput.Turns bookingTurns = new DiningBookingInput.Turns();
@@ -156,14 +168,38 @@ final class PhoneNativeTools {
  }
  static void clearBookingTurns() { bookingTurns.clear(); }
  @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
- static Dispatch bindForDispatch(JSONObject call) {
-  DiningBookingInput.Request booking = bookingTurns.scope(call, CodexAppServer.currentRequest, CodexAppServer.activeThread);
-  return () -> execute(call, booking);
+ private static final File TAP_RECEIPTS=new File(TaskBroker.ROOT,"tap-receipts");
+ static void tapTurnEnded(String thread,String turn){PhoneTapObservation.turnEnded(TAP_RECEIPTS,thread,turn);}
+ static boolean observedTap(JSONObject call){return PhoneTapObservation.requested(call);}
+ static JSONObject bindTapTarget(JSONObject call)throws Exception{return PhoneTapObservation.bindTarget(call);}
+ static JSONObject rejected(JSONObject call,String message)throws Exception {
+  return observedTap(call) ? new PhoneTapObservation(call,false,TAP_RECEIPTS).failed(message) : failure(message);
  }
- static JSONObject execute(JSONObject p)throws Exception { return bindForDispatch(p).run(); }
- private static JSONObject execute(JSONObject p,DiningBookingInput.Request booking)throws Exception {
+ static Dispatch bindForDispatch(JSONObject call,boolean approved) {
+  DiningBookingInput.Request booking = bookingTurns.scope(call, CodexAppServer.currentRequest, CodexAppServer.activeThread);
+  return () -> {
+   PhoneTapObservation tap=observedTap(call)?new PhoneTapObservation(call,approved,TAP_RECEIPTS):null;
+   try{return execute(call,booking,tap);}
+   catch(Exception error){if(tap==null)throw error;return tap.failed(NativeBridge.publicError(error));}
+  };
+ }
+ static JSONObject execute(JSONObject p)throws Exception {
+  if(observedTap(p))try{p=bindTapTarget(p);}catch(Exception denied){return rejected(p,NativeBridge.publicError(denied));}
+  return bindForDispatch(p,false).run();
+ }
+ private static JSONObject execute(JSONObject p,DiningBookingInput.Request booking,PhoneTapObservation tap)throws Exception {
   String name=p.getString("tool");name=name.substring(Math.max(name.lastIndexOf('.'),name.lastIndexOf('/'))+1);if(name.startsWith("taku_phone__"))name=name.substring(12);
   JSONObject args=p.optJSONObject("arguments");if(args==null)args=new JSONObject();
+  String mode=args.optString("mode","full");
+  if (tap!=null || name.equals("observe_background")) {
+   if (args.has("mode") && !("compact".equals(args.opt("mode")) || "full".equals(args.opt("mode"))))
+    throw new IOException("INVALID_OBSERVATION_MODE");
+   if (tap!=null) {
+    if (!"observe".equals(args.opt("after"))) throw new IOException("TAP_REQUIRES_AFTER_OBSERVE");
+    args=new JSONObject(args.toString());
+    args.remove("after");args.remove("mode");
+   }
+  }
   if(name.equals("surf")){
    try{return PhoneSurf.execute(PhoneSurf.prepare(p),false);}
    catch(InterruptedException stopped){throw stopped;}
@@ -223,11 +259,13 @@ final class PhoneNativeTools {
     : bookingInput ? DiningBookingInput.PACKAGE : args.optString("packageName");
   return DedicatedScreensOnDevice.shared().withScreen(thread, p.optString("turnId"), use, pkg,
     screen -> {
+     if(tap!=null)tap.screen=screen;
      if (bookingInput) {
       PhoneGestures.prepare(screen);
-      return text(DiningBookingInput.applyInput(booking, p, arguments, toolName, screen).toString());
+      JSONObject result=DiningBookingInput.applyInput(booking,p,arguments,toolName,screen,tap);
+      return tapResult(tap,result,mode);
      }
-     return executeScreen(p, arguments, toolName, screen);
+     return executeScreen(p, arguments, toolName, screen,tap,mode);
     });
  }
  static java.util.List<String> packages(JSONObject args) throws Exception {
@@ -291,7 +329,11 @@ final class PhoneNativeTools {
   }
   return text(result.toString());
  }
- static JSONObject executeScreen(JSONObject call,JSONObject args,String name,PhoneExecutionScreens.Screen screen)throws Exception {
+ private static JSONObject tapResult(PhoneTapObservation tap,JSONObject result,String mode)throws Exception {
+  if(tap==null)return text(result.toString());
+  return tap.observe(result,mode);
+ }
+ static JSONObject executeScreen(JSONObject call,JSONObject args,String name,PhoneExecutionScreens.Screen screen,PhoneTapObservation tap,String mode)throws Exception {
   // Every action renews the screen's wake lock and wakes a screen that slept, not only captures.
   if(!name.equals("observe_background")&&!name.equals("device_info"))PhoneGestures.wake(screen);
   if(name.equals("open_app")){
@@ -315,16 +357,22 @@ final class PhoneNativeTools {
    case "touch":return text(PhoneGestures.touch(call,screen.displayId,args).toString());
    case "device_info":return text(screen.json().put("android",TaskBroker.command("/system/bin/getprop","ro.build.version.release").trim()).put("model",TaskBroker.command("/system/bin/getprop","ro.product.model").trim()).toString());
    case "observe_background":
+    if(mode.equals("compact")){
+     PhoneExecutionScreens.Frame captured=PhoneGestures.capture(screen,mode,-1,0);
+     return image(screen.json().put("frame",captured.metadata()),captured.metadata().getString("mime"),captured.image());
+    }
     try{screen.command("capture");}catch(IOException refused){throw PhoneExecutionScreens.captureFailure(refused);}JSONObject frame=new JSONObject(TaskBroker.read(new File(screen.directory(),"capture.json")));screen.validateCapture(frame);
     File file=new File(screen.directory(),"screen.png");try(InputStream in=new FileInputStream(file)){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1){out.write(bytes,0,n);if(out.size()>3000000)throw new IOException("Screen image is too large");}
-     return text(screen.json().put("frame",frame).toString()).put("contentItems",new JSONArray()
-       .put(new JSONObject().put("type","inputText").put("text",screen.json().put("frame",frame).toString()))
-       .put(new JSONObject().put("type","inputImage").put("imageUrl","data:image/png;base64,"+Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP))));}
+     return image(screen.json().put("frame",frame),"image/png",out.toByteArray());}
    case "open_yelp_search":return text(PhoneYelpSearchRoute.open(args, screen, call).toString());
    case "tap":
     // On a dead screen Android drops the tap and input still reports success: ask the screen process first.
-    PhoneGestures.requireLive(screen);
-    int x=args.getInt("x"),y=args.getInt("y");if(x<0||x>=720||y<0||y>=1280)throw new IOException("Coordinates are outside the independent screen");TaskBroker.command("/system/bin/input","-d",display,"tap",String.valueOf(x),String.valueOf(y));return text(screen.json().put("action","tap").put("ok",true).toString());
+    if(tap==null)PhoneGestures.requireLive(screen);
+    int x=args.getInt("x"),y=args.getInt("y");PhoneGestureSession.coordinates(x,y);
+    if(tap!=null)tap.beforeInput();
+    TaskBroker.command("/system/bin/input","-d",display,"tap",String.valueOf(x),String.valueOf(y));
+    if(tap!=null)tap.dispatched();
+    return tapResult(tap,screen.json().put("action","tap").put("ok",true),mode);
    case "type_text":String value=args.getString("text");if(value.length()>4000)throw new IOException("Input text is too long");PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();
     try{DiningPollInput.requireAutomationAvailable();if(Thread.currentThread().isInterrupted())throw new InterruptedException();if(!PhoneExecutionScreens.current(screen))throw new IOException("SCREEN_GENERATION_CHANGED");PhoneTextInput.enter(screen.displayId,value);return text(screen.json().put("action","type_text").put("ok",true).toString());}
     finally{PhoneTextInput.AUTOMATION_LOCK.unlock();}

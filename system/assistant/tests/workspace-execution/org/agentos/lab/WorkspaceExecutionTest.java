@@ -206,6 +206,16 @@ public final class WorkspaceExecutionTest {
         check(required.length()==2&&schema.getJSONObject("properties").has("packages")&&schema.getJSONObject("properties").has("taskTitle")
                 &&!schema.getBoolean("additionalProperties"),"description change preserves the existing request input contract");
     }
+    static void observationContract() throws Exception {
+        JSONObject tap=phoneTool("tap").getJSONObject("inputSchema");
+        check(tap.getJSONArray("required").toString().equals("[\"x\",\"y\"]")
+                && tap.getJSONObject("properties").length()==4 && tap.getJSONObject("properties").has("after") && tap.getJSONObject("properties").has("mode"), "tap signature");
+        for(String name:List.of("observe_background","show_background","notebook_query"))
+            check(phoneTool(name).getJSONObject("inputSchema").getJSONArray("required").length()==0, name+" remains callable without arguments");
+        JSONObject observe=phoneTool("observe_background").getJSONObject("inputSchema");
+        check(observe.getJSONObject("properties").getJSONObject("mode").getJSONArray("enum").toString()
+                .equals("[\"full\",\"compact\"]"), "observation formats");
+    }
     static void notebookRecallContract() throws Exception {
         JSONObject schema = phoneTool("notebook_recall").getJSONObject("inputSchema");
         JSONObject properties = schema.getJSONObject("properties");
@@ -229,7 +239,7 @@ public final class WorkspaceExecutionTest {
     }
     public static void main(String[] args)throws Exception {
         duplicatesAndConcurrency();textIdentityAndSteer();utf8ReceiptRecovery();definiteFailures();uncertaintyAndRestart();lateAcknowledgement();imageEvidence();invalidRequests();
-        deliveryTargetIdentity();requestAppsContract();notebookRecallContract();
+        deliveryTargetIdentity();requestAppsContract();observationContract();notebookRecallContract();
         System.out.println("WorkspaceExecutionTest: "+checks+" checks passed (host only; no device/model/business acceptance)");
     }
 }

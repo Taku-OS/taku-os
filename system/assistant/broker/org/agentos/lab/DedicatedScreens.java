@@ -560,6 +560,33 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         return screen == null ? new JSONObject().put("bound", false) : item(screen);
     } }
 
+    private DedicatedScreen tapScreen(String session, String turn) throws Exception {
+        DedicatedScreen screen = allowed(session, Use.ACT, "");
+        if (screen.resumeRequired || sessionUnavailable(session) || turn.isEmpty()
+                || !turn.equals(screen.turnId) || !turn.equals(activeTurns.get(session)))
+            throw new IOException("TAP_CONTROL_CHANGED");
+        return screen;
+    }
+
+    JSONObject tapTarget(String session, String turn) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            DedicatedScreen screen = tapScreen(session, turn);
+            return new JSONObject().put("generation", screen.generation).put("allocationId", screen.allocationId)
+                    .put("controlRevision", screen.controlRevision);
+        }
+    }
+
+    void requireTapControl(String session, String turn, PhoneExecutionScreens.Screen handle, JSONObject target) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            DedicatedScreen screen = tapScreen(session, turn);
+            if (!screen.input.isHeldByCurrentThread() || !screen.key.equals(handle.screenKey)
+                    || !screen.generation.equals(handle.generation) || !screen.generation.equals(target.getString("generation"))
+                    || !screen.allocationId.equals(target.getString("allocationId"))
+                    || screen.controlRevision != target.getLong("controlRevision"))
+                throw new IOException("TAP_CONTROL_CHANGED");
+        }
+    }
+
     JSONObject browserLease(String session, String turnId) throws Exception {
         try (CleanupWork.Held held = lock()) {
             DedicatedScreen screen = allowed(session, Use.OPEN, SURF_PACKAGE);
