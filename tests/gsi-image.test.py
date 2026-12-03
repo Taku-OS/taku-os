@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,9 +32,10 @@ HAVE_EXT4_TOOLS = bool(shutil.which('mkfs.ext4') and shutil.which('debugfs'))
 
 
 def fake_ext4(path, size=64 * 1024):
-    data = bytearray(size)
-    data[1080:1082] = b'\x53\xef'
-    path.write_bytes(bytes(data))
+    with path.open('wb') as image:
+        image.truncate(size)
+        image.seek(1080)
+        image.write(b'\x53\xef')
     return path
 
 
@@ -458,8 +460,14 @@ class CuttlefishReportTest(unittest.TestCase):
                 super().__init__(Path('/host'), Path('/images'), Path('/out'), '127.0.0.1:6520', io.StringIO())
                 self.calls, self.boot = [], 'old'
 
+            def run(self, args, **kwargs):
+                assert '-s' not in args
+                return self.adb(*args[1:], **kwargs)
+
             def adb(self, *args, **kwargs):
                 self.calls.append(args)
+                if args == ('devices',):
+                    return self.serial + '\tdevice\n'
                 if 'install' in args:
                     assert self.calls[-2] == ('shell', 'gsi_tool', 'wipe')
                     assert args[:4] == ('shell', '-T', 'gsi_tool', 'install')
@@ -486,7 +494,7 @@ class CuttlefishReportTest(unittest.TestCase):
         reboot = adb.index(('reboot',))
         self.assertEqual(adb[reboot + 1], ('wait-for-disconnect',))
         self.assertEqual(adb[reboot + 2], ('connect', host.serial))
-        self.assertEqual(adb[-3:], [('root',), ('connect', host.serial), ('wait-for-device',)])
+        self.assertEqual(adb[-4:], [('root',), ('connect', host.serial), ('devices',), ('wait-for-device',)])
         self.assertGreaterEqual(sum(1 for c in host.calls if c == ('boot_id',)), 4)
 
     @unittest.skipUnless(shutil.which('sh') and shutil.which('grep'), 'POSIX shell required')
@@ -526,11 +534,21 @@ class CuttlefishReportTest(unittest.TestCase):
 
 
 class CuttlefishHostTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        patch = unittest.mock.patch.dict(os.environ, HOME=self.temp.name, ADB_VENDOR_KEYS='')
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def host(self, **kwargs):
         return CF['Host'](Path('/host'), Path('/images'), Path('/out'), '127.0.0.1:6520', io.StringIO(), **kwargs)
 
     def test_launch_isolates_usb_and_preserves_upstream_defaults(self):
-        for options in ({}, {'vm_manager': 'qemu_cli', 'userdata_format': 'ext4', 'boot_timeout': 1200}):
+        for options in ({}, {'vm_manager': 'qemu_cli', 'data_image_mb': 12288},
+                        {'userdata_format': 'f2fs', 'data_image_mb': 12288},
+                        {'vm_manager': 'qemu_cli', 'userdata_format': 'ext4', 'boot_timeout': 1200,
+                         'data_image_mb': 12288}):
             with self.subTest(options=options):
                 host = self.host(**options)
                 with unittest.mock.patch.object(host, 'run') as run, unittest.mock.patch.object(host, 'wait_boot') as wait:
@@ -541,8 +559,53 @@ class CuttlefishHostTest(unittest.TestCase):
                 for name in ('vm_manager', 'userdata_format'):
                     flags = [v for v in command if str(v).startswith('--' + name + '=')]
                     self.assertEqual(flags, ['--%s=%s' % (name, options[name])] if name in options else [])
+                policies = [v for v in command if str(v).startswith('--data_policy=')]
+                self.assertEqual(policies, ['--data_policy=always_create'] if 'userdata_format' in options else [])
+                sizes = [v for v in command if str(v).startswith('--blank_data_image_mb=')]
+                self.assertEqual(sizes, ['--blank_data_image_mb=12288'] if 'userdata_format' in options else [])
                 self.assertEqual(run.call_args.kwargs['timeout'], options.get('boot_timeout', CF['BOOT_TIMEOUT']))
                 wait.assert_called_once_with()
+
+    def test_format_requires_a_valid_precomputed_size_before_launch(self):
+        for size in (None, 0, -1, 2147483648):
+            with self.subTest(size=size):
+                host = self.host(userdata_format='ext4', data_image_mb=size)
+                with unittest.mock.patch.object(host, 'run') as run, self.assertRaisesRegex(ValueError, 'data_image_mb'):
+                    host.launch()
+                run.assert_not_called()
+
+    def test_data_image_sizing_rounds_up_and_rejects_integer_overflow(self):
+        for image_bytes, expected in ((4096, 5588), (1024 ** 2, 5588), (1024 ** 2 + 4096, 5590)):
+            self.assertEqual(CF['data_image_size_mb'](image_bytes, 1024), expected)
+        self.assertEqual(CF['data_image_size_mb'](1024 ** 2, 1181113956), 2147483646)
+        for image_bytes, userdata in ((4096, 1181113957), (2147483647 * 1024 ** 2, 1)):
+            with self.assertRaisesRegex(ValueError, 'stock data image size.*supported range'):
+                CF['data_image_size_mb'](image_bytes, userdata)
+        self.assertEqual(CF['data_image_size_mb'](4 * 1024 ** 3, 8192, 8 * 1024 ** 3), 26066)
+        self.assertEqual(CF['data_image_size_mb'](4 * 1024 ** 3, 8192, 32 * 1024 ** 3), 49584)
+        with self.assertRaisesRegex(ValueError, 'stock data image size.*supported range'):
+            CF['data_image_size_mb'](4096, 1, 2147483647 * 1024 ** 2)
+
+    def test_new_wait_does_not_reuse_state_from_before_reboot(self):
+        for wait in ('wait_device', 'wait_boot'):
+            for old_state in ('device', 'unauthorized'):
+                with self.subTest(wait=wait, old_state=old_state):
+                    host = self.host(boot_timeout=12)
+                    host.last_adb_state = old_state
+                    now = [0.0]
+
+                    def run(args, **kwargs):
+                        self.assertEqual(args[1:], ['connect', host.serial])
+                        now[0] += kwargs['timeout']
+                        raise subprocess.TimeoutExpired(args, kwargs['timeout'])
+
+                    with unittest.mock.patch.object(host, 'run', side_effect=run), \
+                            unittest.mock.patch.object(CF['time'], 'monotonic', side_effect=lambda: now[0]), \
+                            unittest.mock.patch.object(CF['time'], 'sleep', side_effect=lambda t: now.__setitem__(0, now[0] + t)):
+                        with self.assertRaisesRegex(RuntimeError, 'last ADB state: unknown') as error:
+                            getattr(host, wait)()
+                    self.assertNotIn('unauthorized', str(error.exception))
+                    self.assertEqual(now[0], 12)
 
     def test_tcp_connect_retries_after_transport_disappears(self):
         host = self.host(boot_timeout=100)
@@ -558,9 +621,11 @@ class CuttlefishHostTest(unittest.TestCase):
                 return 'new\n'
             return '1\n'
 
-        with unittest.mock.patch.object(host, 'adb', side_effect=adb) as calls, unittest.mock.patch.object(CF['time'], 'sleep'):
+        with unittest.mock.patch.object(host, 'adb', side_effect=adb), \
+                unittest.mock.patch.object(host, 'run', return_value='') as calls, \
+                unittest.mock.patch.object(CF['time'], 'sleep'):
             self.assertEqual(host.wait_boot(previous_boot_id='old'), 'new')
-        connects = [c for c in calls.call_args_list if c.args == ('connect', host.serial)]
+        connects = [c for c in calls.call_args_list if c.args[0] == [Path('/host/bin/adb'), 'connect', host.serial]]
         self.assertEqual(len(connects), 3)
 
     def test_disconnected_transport_obeys_total_boot_deadline(self):
@@ -574,6 +639,7 @@ class CuttlefishHostTest(unittest.TestCase):
             return ''
 
         with unittest.mock.patch.object(host, 'adb', side_effect=adb), \
+                unittest.mock.patch.object(host, 'run', return_value=''), \
                 unittest.mock.patch.object(CF['time'], 'monotonic', side_effect=lambda: now[0]), \
                 unittest.mock.patch.object(CF['time'], 'sleep', side_effect=lambda t: now.__setitem__(0, now[0] + t)):
             with self.assertRaisesRegex(RuntimeError, '12 seconds'):
@@ -596,6 +662,7 @@ class CuttlefishHostTest(unittest.TestCase):
                     return ''
 
                 with unittest.mock.patch.object(host, 'adb', side_effect=adb) as calls, \
+                        unittest.mock.patch.object(host, 'wait_device'), \
                         unittest.mock.patch.object(host, 'wait_boot'), \
                         unittest.mock.patch.object(host, 'boot_id', return_value='old'):
                     if status == 'normal\n':
@@ -606,6 +673,138 @@ class CuttlefishHostTest(unittest.TestCase):
                 installs = [c for c in calls.call_args_list if 'install' in c.args]
                 self.assertEqual(len(installs), int(status == 'normal\n'))
 
+    def test_wait_for_device_nonzero_exit_retries_through_real_subprocess(self):
+        root = Path(self.temp.name)
+        (root / 'bin').mkdir()
+        tool = root / 'bin/adb'
+        tool.write_text('#!' + sys.executable + '\n' + '''
+import pathlib, sys
+args = sys.argv[1:]
+root = pathlib.Path(__file__).resolve().parent.parent
+if args == ['connect', '127.0.0.1:6520']:
+    pass
+elif args == ['devices']:
+    print('127.0.0.1:6520\\tdevice')
+else:
+    assert args == ['-s', '127.0.0.1:6520', 'wait-for-device'], args
+    counter = root / 'waits'
+    count = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(count))
+    if count < 3:
+        print('error: transport is closing', file=sys.stderr)
+        sys.exit(1)
+''')
+        tool.chmod(0o755)
+        host = CF['Host'](root, root, root, '127.0.0.1:6520', io.StringIO(), boot_timeout=30)
+        with unittest.mock.patch.object(CF['time'], 'sleep'):
+            host.wait_device()
+        self.assertEqual((root / 'waits').read_text(), '3')
+        self.assertIn('transport is closing', host.log.getvalue())
+
+    def test_persistent_transport_errors_respect_deadline(self):
+        for failure in ('nonzero', 'timeout'):
+            with self.subTest(failure=failure):
+                host = self.host(boot_timeout=12)
+                now = [0.0]
+
+                def run(args, **kwargs):
+                    self.assertGreater(kwargs['timeout'], 0)
+                    self.assertLessEqual(kwargs['timeout'], 12 - now[0])
+                    if args[-1] == 'devices':
+                        return host.serial + '\toffline\n'
+                    if args[-1] == 'wait-for-device':
+                        if failure == 'timeout':
+                            now[0] += kwargs['timeout']
+                            raise subprocess.TimeoutExpired(args, kwargs['timeout'])
+                        raise RuntimeError('Command failed (1): transport closing')
+                    return ''
+
+                with unittest.mock.patch.object(host, 'run', side_effect=run), \
+                        unittest.mock.patch.object(CF['time'], 'monotonic', side_effect=lambda: now[0]), \
+                        unittest.mock.patch.object(CF['time'], 'sleep', side_effect=lambda t: now.__setitem__(0, now[0] + t)):
+                    with self.assertRaisesRegex(RuntimeError, '12 seconds.*offline'):
+                        host.wait_device()
+                self.assertEqual(now[0], 12)
+
+    def test_unauthorized_is_diagnosed_in_transport_and_boot_waits(self):
+        for wait in ('wait_device', 'wait_boot'):
+            with self.subTest(wait=wait):
+                host = self.host(boot_timeout=12)
+                now = [0.0]
+
+                def run(args, **kwargs):
+                    if args[-1] == 'devices':
+                        return 'List of devices attached\nother\tdevice\n' + host.serial + '\tunauthorized\n'
+                    return ''
+
+                with unittest.mock.patch.object(host, 'run', side_effect=run), \
+                        unittest.mock.patch.object(CF['time'], 'monotonic', side_effect=lambda: now[0]), \
+                        unittest.mock.patch.object(CF['time'], 'sleep', side_effect=lambda t: now.__setitem__(0, now[0] + t)):
+                    with self.assertRaisesRegex(RuntimeError, '12 seconds.*unauthorized') as error:
+                        getattr(host, wait)()
+                for text in ('ro.adb.secure=1', '--adb-vendor-keys', 'ADB_VENDOR_KEYS', 'public key', host.serial):
+                    self.assertIn(text, str(error.exception))
+                    self.assertIn(text, host.log.getvalue())
+                self.assertEqual(host.log.getvalue().count('ADB unauthorized'), 1)
+                self.assertEqual(now[0], 12)
+
+    def test_authorization_can_recover_and_other_serials_are_ignored(self):
+        host = self.host(boot_timeout=30)
+        states = iter(('unauthorized', 'device'))
+
+        def run(args, **kwargs):
+            if args[-1] == 'devices':
+                return 'other\tunauthorized\n' + host.serial + '\t' + next(states) + '\n'
+            return ''
+
+        with unittest.mock.patch.object(host, 'run', side_effect=run), unittest.mock.patch.object(CF['time'], 'sleep'):
+            host.wait_device()
+        self.assertEqual(host.last_adb_state, 'device')
+        self.assertEqual(host.log.getvalue().count('ADB unauthorized'), 1)
+        with self.assertRaises(RuntimeError) as error:
+            host.remaining(0)
+        self.assertNotIn('unauthorized', str(error.exception))
+
+    def test_disconnect_timeout_still_requires_new_completed_boot(self):
+        for mode in ('success', 'old-boot', 'incomplete-boot'):
+            with self.subTest(mode=mode):
+                host = self.host(boot_timeout=12)
+                now, reads = [0.0], [0]
+
+                def run(args, **kwargs):
+                    command = list(map(str, args[1:]))
+                    if command == ['devices']:
+                        return host.serial + '\tdevice\n'
+                    if command == ['connect', host.serial]:
+                        return ''
+                    self.assertEqual(command[:2], ['-s', host.serial])
+                    command = command[2:]
+                    if command == ['wait-for-disconnect']:
+                        self.assertEqual(kwargs['timeout'], 12)
+                        now[0] += kwargs['timeout']
+                        raise subprocess.TimeoutExpired(args, kwargs['timeout'])
+                    if command == ['shell', 'cat /proc/sys/kernel/random/boot_id']:
+                        reads[0] += 1
+                        return 'old\n' if mode == 'old-boot' or reads[0] < 3 else 'new\n'
+                    if command == ['shell', 'getprop sys.boot_completed']:
+                        return '0\n' if mode == 'incomplete-boot' else '1\n'
+                    return ''
+
+                image = fake_ext4(Path(self.temp.name) / 'system.img')
+                with unittest.mock.patch.object(host, 'run', side_effect=run) as calls, \
+                        unittest.mock.patch.object(CF['time'], 'monotonic', side_effect=lambda: now[0]), \
+                        unittest.mock.patch.object(CF['time'], 'sleep', side_effect=lambda t: now.__setitem__(0, now[0] + t)):
+                    if mode == 'success':
+                        host.install_dsu(image)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, '12 seconds'):
+                            host.install_dsu(image)
+                        self.assertEqual(now[0], 24)  # disconnect budget plus one boot deadline
+                self.assertIn('still requiring a new completed boot', host.log.getvalue())
+                self.assertGreaterEqual(reads[0], 3)
+                roots = [c for c in calls.call_args_list if c.args[0][-1] == 'root']
+                self.assertEqual(len(roots), 2 if mode == 'success' else 1)
+
     def test_real_subprocess_receives_exact_binary_stream_and_strict_install_options(self):
         # Exercise Host.run and its file descriptor across a real process boundary.
         with tempfile.TemporaryDirectory() as temp:
@@ -615,11 +814,15 @@ class CuttlefishHostTest(unittest.TestCase):
             image.write_bytes(bytes(range(256)) * 256)
             tool = root / 'bin/adb'
             tool.write_text('#!' + sys.executable + '\n' + '''
-import hashlib, json, pathlib, sys
+import hashlib, json, os, pathlib, sys
 args = sys.argv[1:]
-assert args[:2] == ['-s', '127.0.0.1:6520'], args
-args = args[2:]
+if args[0] in ('connect', 'devices'):
+    assert args == ['connect', '127.0.0.1:6520'] or args == ['devices'], args
+else:
+    assert args[:2] == ['-s', '127.0.0.1:6520'], args
+    args = args[2:]
 root = pathlib.Path(__file__).resolve().parent.parent
+(root / 'env.json').write_text(json.dumps({key: os.environ.get(key) for key in ('HOME', 'ADB_VENDOR_KEYS')}))
 with (root / 'calls.jsonl').open('a') as log:
     log.write(json.dumps(args) + '\\n')
 if 'install' in args:
@@ -634,16 +837,76 @@ elif args == ['shell', 'getprop sys.boot_completed']:
     print('1')
 elif args == ['reboot']:
     (root / 'rebooted').touch()
+elif args == ['devices']:
+    print('List of devices attached\\n127.0.0.1:6520\\tdevice')
 ''')
             tool.chmod(0o755)
-            host = CF['Host'](root, root, root, '127.0.0.1:6520', io.StringIO(), userdata_size_mb=1024)
+            key = root / 'test-key'
+            key.write_text('synthetic-key-content')
+            host = CF['Host'](root, root, root, '127.0.0.1:6520', io.StringIO(), userdata_size_mb=1024,
+                              adb_vendor_keys=[key])
             host.install_dsu(image)
+            self.assertEqual(json.loads((root / 'env.json').read_text()),
+                             {'HOME': str(root), 'ADB_VENDOR_KEYS': str(key)})
+            self.assertNotIn('synthetic-key-content', host.log.getvalue())
             self.assertEqual((root / 'digest').read_text(), hashlib.sha256(image.read_bytes()).hexdigest())
             calls = [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]
             install = next(i for i, c in enumerate(calls) if 'install' in c)
             self.assertEqual(calls[install - 1], ['shell', 'gsi_tool', 'wipe'])
             self.assertEqual(calls[install + 1], ['shell', 'gsi_tool', 'enable'])
             self.assertEqual(calls[calls.index(['reboot']) + 2], ['connect', host.serial])
+
+
+class CuttlefishKeysTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.default = self.root / '.android/adbkey'
+        self.default.parent.mkdir()
+        self.default.write_text('synthetic-default-key')
+        patch = unittest.mock.patch.dict(os.environ, HOME=str(self.root), ADB_VENDOR_KEYS='')
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_original_home_key_survives_each_variant_home(self):
+        for variant in ('baseline', 'taku'):
+            host = CF['Host'](self.root, self.root, self.root / variant, 'serial', io.StringIO())
+            self.assertEqual(host.env['HOME'], str(self.root / variant))
+            self.assertEqual(host.env['ADB_VENDOR_KEYS'], str(self.default))
+        self.assertEqual(os.environ['HOME'], str(self.root))
+        self.assertEqual(os.environ['ADB_VENDOR_KEYS'], '')
+        self.assertEqual(self.default.read_text(), 'synthetic-default-key')
+
+    def test_cli_and_environment_keys_merge_without_implicit_default(self):
+        key = self.root / 'explicit-key'
+        key.write_text('synthetic-explicit-key')
+        directory = self.root / 'keys'
+        directory.mkdir()
+        for env, cli, expected in (
+            ('', [key], [key]),
+            (str(directory), None, [directory]),
+            (os.pathsep.join(map(str, (directory, key))), [key, directory], [key, directory]),
+        ):
+            with self.subTest(env=env, cli=cli), unittest.mock.patch.dict(os.environ, ADB_VENDOR_KEYS=env):
+                self.assertEqual(CF['resolve_adb_vendor_keys'](cli), os.pathsep.join(map(str, expected)))
+
+    def test_no_key_is_allowed_but_invalid_paths_fail_closed(self):
+        self.default.unlink()
+        self.assertIsNone(CF['resolve_adb_vendor_keys']())
+        for path in (self.default, self.root / 'missing-directory'):
+            with self.assertRaisesRegex(ValueError, 'existing, readable'):
+                CF['resolve_adb_vendor_keys']([path])
+        key = self.root / 'unreadable'
+        key.touch()
+        for path in (key, self.root):
+            with unittest.mock.patch.object(CF['os'], 'access', return_value=False), \
+                    self.assertRaisesRegex(ValueError, 'readable file or searchable directory'):
+                CF['resolve_adb_vendor_keys']([path])
+        fifo = self.root / 'fifo'
+        os.mkfifo(fifo)
+        with self.assertRaisesRegex(ValueError, 'existing, readable'):
+            CF['resolve_adb_vendor_keys']([fifo])
 
 
 class CuttlefishCliTest(unittest.TestCase):
@@ -653,11 +916,15 @@ class CuttlefishCliTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.baseline = fake_ext4(self.root / 'baseline.img')
         self.taku = fake_ext4(self.root / 'taku.img')
+        self.super_image = self.root / 'super.img'
+        with self.super_image.open('wb') as image:
+            image.truncate(4 * 1024 ** 2)
         self.output = self.root / 'output'
         self.argv = ['--cvd-host', str(self.root), '--cf-images', str(self.root),
                      '--baseline', str(self.baseline), '--taku', str(self.taku), '--output', str(self.output)]
         access = os.access
         for patch in (
+            unittest.mock.patch.dict(os.environ, HOME=str(self.root), ADB_VENDOR_KEYS=''),
             unittest.mock.patch.object(CF['platform'], 'machine', return_value='aarch64'),
             unittest.mock.patch.object(CF['os'], 'access', side_effect=lambda p, m: True if p == '/dev/kvm' else access(p, m)),
             unittest.mock.patch('sys.stdout', new_callable=io.StringIO),
@@ -711,7 +978,8 @@ class CuttlefishCliTest(unittest.TestCase):
                     self.assertEqual(CF['main'](self.argv + extra), 0)
                 self.assertEqual(factory.call_count, 2)
                 for call in factory.call_args_list:
-                    self.assertEqual(call.kwargs, expected)
+                    size = 5588 if expected['userdata_format'] else None
+                    self.assertEqual(call.kwargs, dict(expected, adb_vendor_keys=None, data_image_mb=size))
                 self.assertEqual([c.args[0] for c in host.install_dsu.call_args_list], [self.baseline, self.taku])
                 self.assertTrue(json.loads((self.output / 'report.json').read_text())['passed'])
                 shutil.rmtree(self.output)
@@ -731,6 +999,230 @@ class CuttlefishCliTest(unittest.TestCase):
                     self.assertEqual(error.exception.code, 2)
                     scope['run_variant'].assert_not_called()
                     self.assertFalse(self.output.exists())
+
+    def test_userdata_format_launches_with_sized_disk_through_real_subprocess(self):
+        # The real CLI, run_variant, Host.launch and Host.run must reach a launcher
+        # that enforces upstream's always_create => explicit positive size contract.
+        fake_ext4(self.taku, 1024 ** 2 + 4096)
+        (self.root / 'bin').mkdir()
+        launcher = self.root / 'bin/launch_cvd'
+        launcher.write_text('#!' + sys.executable + '\n' + '''
+import json, pathlib, sys
+root = pathlib.Path(__file__).resolve().parent.parent
+flags = dict(arg[2:].split('=', 1) for arg in sys.argv[1:] if arg.startswith('--') and '=' in arg)
+if flags.get('data_policy') == 'always_create':
+    size = flags.get('blank_data_image_mb', '')
+    if not size.isdecimal() or int(size) <= 0:
+        sys.exit('Expected positive --blank_data_image_mb for image creation')
+    image_bytes = max((root / name).stat().st_size for name in ('baseline.img', 'taku.img'))
+    if int(size) * 1024 ** 2 < image_bytes + 1024 * 1024 ** 2:
+        sys.exit('Stock data image cannot hold the GSI and DSU userdata')
+else:
+    assert not {'data_policy', 'blank_data_image_mb', 'userdata_format'}.intersection(flags), flags
+with (root / 'launches.jsonl').open('a') as log:
+    log.write(json.dumps(flags) + '\\n')
+''')
+        launcher.chmod(0o755)
+        for bad in (None, '0', '-1', 'not-a-number', '1024'):
+            args = [str(launcher), '--data_policy=always_create']
+            if bad is not None:
+                args.append('--blank_data_image_mb=' + bad)
+            rejected = subprocess.run(args, capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0, bad)
+        for filesystem in (None, 'ext4', 'f2fs'):
+            if filesystem == 'f2fs':
+                fake_ext4(self.baseline, 1024 ** 2 + 4096)
+                fake_ext4(self.taku)
+            with self.subTest(filesystem=filesystem), \
+                    unittest.mock.patch.object(CF['Host'], 'wait_boot'), \
+                    unittest.mock.patch.object(CF['Host'], 'install_dsu'), \
+                    unittest.mock.patch.object(CF['Host'], 'stop'), \
+                    unittest.mock.patch.object(CF['Host'], 'shell', return_value=''), \
+                    unittest.mock.patch.dict(CF['run_variant'].__globals__,
+                                            observe=unittest.mock.Mock(side_effect=[healthy('baseline'), healthy('taku')])):
+                extra = ['--userdata-format', filesystem] if filesystem else []
+                output = self.root / ('out-' + str(filesystem))
+                self.assertEqual(CF['main'](self.argv + ['--userdata-size-mb', '1024', '--output', str(output)] + extra), 0)
+                launches = [json.loads(line) for line in (self.root / 'launches.jsonl').read_text().splitlines()]
+                for flags in launches[-2:]:
+                    if filesystem:
+                        self.assertEqual(flags['userdata_format'], filesystem)
+                        self.assertEqual(flags['data_policy'], 'always_create')
+                        self.assertEqual(int(flags['blank_data_image_mb']), 5590)
+                    else:
+                        self.assertNotIn('data_policy', flags)
+                        self.assertNotIn('blank_data_image_mb', flags)
+        self.assertEqual(len(launches), 6)
+
+    def test_default_userdata_obeys_partition_space_checks_through_real_subprocesses(self):
+        # Sparse host files keep this 4 GiB GSI / 8 GiB userdata case cheap. The
+        # actual CLI -> launch -> install_dsu -> adb subprocess path stays intact.
+        fake_ext4(self.taku, 4 * 1024 ** 3)
+        (self.root / 'bin').mkdir()
+        launcher = self.root / 'bin/launch_cvd'
+        launcher.write_text('#!' + sys.executable + '\n' + '''
+import json, os, pathlib, sys
+flags = dict(arg[2:].split('=', 1) for arg in sys.argv[1:] if arg.startswith('--') and '=' in arg)
+assert flags['data_policy'] == 'always_create'
+size = flags.get('blank_data_image_mb', '')
+if not size.isdecimal() or int(size) <= 0:
+    sys.exit('Expected positive --blank_data_image_mb')
+(pathlib.Path(os.environ['HOME']) / 'disk.json').write_text(json.dumps(flags))
+''')
+        launcher.chmod(0o755)
+        adb = self.root / 'bin/adb'
+        adb.write_text('#!' + sys.executable + '\n' + '''
+import json, os, pathlib, sys
+root = pathlib.Path(__file__).resolve().parent.parent
+home = pathlib.Path(os.environ['HOME'])
+args = sys.argv[1:]
+assert args[:2] == ['-s', '0.0.0.0:6520'], args
+if args[2:6] == ['shell', '-T', 'gsi_tool', 'install']:
+    config = json.loads((root / 'space-policy.json').read_text())
+    disk = int(json.loads((home / 'disk.json').read_text())['blank_data_image_mb']) * 1024 ** 2
+    free = disk * 95 // 100 - 2048 * 1024 ** 2
+    userdata = int(args[args.index('--userdata-size') + 1])
+    system = int(args[args.index('--gsi-size') + 1])
+    assert userdata == 8 * 1024 ** 3, userdata  # Exercise the CLI default.
+    for name, size in [('userdata', userdata), ('system', system)]:
+        if free <= size:
+            sys.exit(name + ': INSTALL_ERROR_NO_SPACE')
+        if config['policy'] == 'legacy':
+            if free * 100 < disk * 40:
+                sys.exit(name + ': INSTALL_ERROR_FILE_SYSTEM_CLUTTERED (40% before allocation)')
+        elif free - size < config['super_bytes']:
+            sys.exit(name + ': INSTALL_ERROR_FILE_SYSTEM_CLUTTERED (VAB super reserve)')
+        free -= size
+    # Our sizing is conservative: it preserves BOTH reserves after both allocations.
+    assert free * 100 >= disk * 40
+    assert free >= config['super_bytes']
+    (home / 'installed.json').write_text(json.dumps({'userdata': userdata, 'system': system}))
+''')
+        adb.chmod(0o755)
+        for policy, filesystem, super_gib, encoding, expected in (
+            ('legacy', 'ext4', 8, 'raw', 26066),
+            ('legacy', 'f2fs', 8, 'sparse', 26066),
+            ('vab', 'ext4', 32, 'sparse', 49584),
+            ('vab', 'f2fs', 32, 'raw', 49584),
+        ):
+            super_bytes = super_gib * 1024 ** 3
+            if encoding == 'raw':
+                with self.super_image.open('wb') as image:
+                    image.truncate(super_bytes)
+            else:
+                # One DONT_CARE chunk describes the logical super partition.
+                self.super_image.write_bytes(struct.pack('<I4H4I', 0xed26ff3a, 1, 0, 28, 12,
+                                                        4096, super_bytes // 4096, 1, 0)
+                                             + struct.pack('<2H2I', 0xcac3, 0, super_bytes // 4096, 12))
+            (self.root / 'space-policy.json').write_text(json.dumps({'policy': policy, 'super_bytes': super_bytes}))
+            with self.subTest(policy=policy, filesystem=filesystem, encoding=encoding), \
+                    unittest.mock.patch.object(CF['Host'], 'wait_boot'), \
+                    unittest.mock.patch.object(CF['Host'], 'wait_device'), \
+                    unittest.mock.patch.object(CF['Host'], 'boot_id', return_value='before'), \
+                    unittest.mock.patch.object(CF['Host'], 'stop'), \
+                    unittest.mock.patch.object(CF['Host'], 'shell', return_value=''), \
+                    unittest.mock.patch.dict(CF['run_variant'].__globals__,
+                                            observe=unittest.mock.Mock(side_effect=[healthy('baseline'), healthy('taku')])):
+                output = self.root / ('out-' + policy + '-' + filesystem)
+                self.assertEqual(CF['main'](self.argv + ['--userdata-format', filesystem, '--output', str(output)]), 0)
+                for name, image in (('baseline', self.baseline), ('taku', self.taku)):
+                    flags = json.loads((output / name / 'disk.json').read_text())
+                    self.assertEqual(int(flags['blank_data_image_mb']), expected)
+                    installed = json.loads((output / name / 'installed.json').read_text())
+                    self.assertEqual(installed, {'system': image.stat().st_size, 'userdata': 8 * 1024 ** 3})
+
+    def test_invalid_super_image_fails_formatted_preflight_only(self):
+        header = [0xed26ff3a, 1, 0, 28, 12, 4096, 2048, 1, 0]
+        invalid = [None, b'', b'\x3a\xff\x26\xed', struct.pack('<I4H4I', *header)]
+        for field, value in ((1, 2), (3, 27), (4, 11), (5, 0), (5, 4097), (6, 0), (7, 0), (7, 2)):
+            fields = header.copy()
+            fields[field] = value
+            invalid.append(struct.pack('<I4H4I', *fields) + b'\0' * 12)
+        for data in invalid:
+            if data is None:
+                self.super_image.unlink(missing_ok=True)
+            else:
+                self.super_image.write_bytes(data)
+            with self.subTest(data=data), unittest.mock.patch.dict(
+                    CF['main'].__globals__, run_variant=unittest.mock.Mock()) as scope:
+                with self.assertRaises(SystemExit) as error:
+                    CF['main'](self.argv + ['--userdata-format', 'ext4'])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn('super', sys.stderr.getvalue())
+                scope['run_variant'].assert_not_called()
+                self.assertFalse(self.output.exists())
+        # Default policy still ignores super.img and preserves upstream sizing.
+        with unittest.mock.patch.dict(CF['main'].__globals__, run_variant=unittest.mock.Mock(return_value={})) as scope:
+            CF['main'](self.argv)
+            self.assertEqual(scope['run_variant'].call_count, 2)
+
+    def test_empty_cli_key_is_rejected_before_launch_even_with_valid_default(self):
+        default = self.root / '.android/adbkey'
+        default.parent.mkdir()
+        default.write_text('synthetic-default-key')
+        with unittest.mock.patch.dict(CF['main'].__globals__, run_variant=unittest.mock.Mock(return_value=[])) as scope:
+            with self.assertRaises(SystemExit) as error:
+                CF['main'](self.argv + ['--adb-vendor-keys', ''])
+            self.assertEqual(error.exception.code, 2)
+            scope['run_variant'].assert_not_called()
+        self.assertFalse(self.output.exists())
+        self.assertIn('ADB_VENDOR_KEYS', sys.stderr.getvalue())
+
+    def test_formatted_data_image_overflow_fails_before_output_or_variants(self):
+        for userdata in ('1181113957', '2147483647'):
+            with self.subTest(userdata=userdata), \
+                    unittest.mock.patch.dict(CF['main'].__globals__, run_variant=unittest.mock.Mock()) as scope:
+                with self.assertRaises(SystemExit) as error:
+                    CF['main'](self.argv + ['--userdata-format', 'ext4', '--userdata-size-mb', userdata])
+                self.assertEqual(error.exception.code, 2)
+                scope['run_variant'].assert_not_called()
+                self.assertFalse(self.output.exists())
+                self.assertIn('--userdata-format: required stock data image size', sys.stderr.getvalue())
+
+    def test_key_paths_are_validated_before_either_vm_or_output(self):
+        for source in ('cli', 'env', 'default'):
+            with self.subTest(source=source):
+                extra = ['--adb-vendor-keys', str(self.root / 'missing')] if source == 'cli' else []
+                env = str(self.root / 'missing') if source == 'env' else ''
+                default = self.root / '.android/adbkey'
+                if source == 'default':
+                    default.parent.mkdir()
+                    default.touch()
+                access = os.access
+                with unittest.mock.patch.dict(os.environ, ADB_VENDOR_KEYS=env), \
+                        unittest.mock.patch.object(CF['os'], 'access', side_effect=lambda p, m: False if p == default else access(p, m)), \
+                        unittest.mock.patch.dict(CF['main'].__globals__, run_variant=unittest.mock.Mock()) as scope:
+                    with self.assertRaises(SystemExit) as error:
+                        CF['main'](self.argv + extra)
+                    self.assertEqual(error.exception.code, 2)
+                    scope['run_variant'].assert_not_called()
+                self.assertFalse(self.output.exists())
+                self.assertIn('ADB_VENDOR_KEYS', sys.stderr.getvalue())
+
+    def test_multiple_and_repeated_cli_key_paths_reach_both_hosts(self):
+        key = self.root / 'key'
+        key.touch()
+        directory = self.root / 'keys'
+        directory.mkdir()
+        hosts = []
+        real_host = CF['Host']
+
+        def factory(*args, **kwargs):
+            host = real_host(*args, **kwargs)
+            hosts.append(host)
+            for method in ('launch', 'install_dsu', 'stop', 'shell'):
+                setattr(host, method, unittest.mock.Mock(return_value=''))
+            return host
+
+        # Keep the real Host initializer, env assembly and run_variant orchestration.
+        with unittest.mock.patch.dict(CF['run_variant'].__globals__, Host=factory,
+                                      observe=unittest.mock.Mock(side_effect=[healthy('baseline'), healthy('taku')])):
+            self.assertEqual(CF['main'](self.argv + ['--adb-vendor-keys', str(key), str(directory),
+                                                  '--adb-vendor-keys', str(key)]), 0)
+        self.assertEqual(len(hosts), 2)
+        for name, host in zip(('baseline', 'taku'), hosts):
+            self.assertEqual(host.env['HOME'], str(self.output / name))
+            self.assertEqual(host.env['ADB_VENDOR_KEYS'], os.pathsep.join(map(str, (key, directory))))
 
 
 if __name__ == '__main__':

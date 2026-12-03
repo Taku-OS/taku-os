@@ -20,6 +20,7 @@ import pathlib
 import platform
 import re
 import subprocess
+import struct
 import sys
 import time
 
@@ -31,6 +32,10 @@ VOICE_MODELS = '/system_ext/etc/taku-audio/models'
 ROOT_LINKS = {'/system_ext': '/system/system_ext', '/product': '/system/product'}
 BOOT_TIMEOUT = 900
 USERDATA_BYTES = 8 * 1024 ** 3
+STOCK_DATA_ALLOWANCE_MB = 2048
+DATA_FS_RESERVED_PERCENT = 5
+DSU_MIN_FREE_PERCENT = 40
+MAX_DATA_IMAGE_MB = 2 ** 31 - 1  # launch_cvd/CreateBlankImage use a signed int in MiB.
 
 # Shell probes: name -> command. Every probe is read-only.
 PROBES = {
@@ -125,17 +130,76 @@ def summarize(results):
 
 # --- Host side --------------------------------------------------------------
 
+def expanded_image_size(path):
+    """Read raw size or Android sparse header size without expanding the image."""
+    if not path.is_file() or not os.access(path, os.R_OK) or path.stat().st_size == 0:
+        raise ValueError('super image must be a nonempty, readable regular file: %s' % path)
+    with open(path, 'rb') as stream:
+        header = stream.read(28)
+    if header[:4] != b'\x3a\xff\x26\xed':
+        return path.stat().st_size
+    if len(header) != 28:
+        raise ValueError('truncated super sparse header: %s' % path)
+    _, major, _, file_header, chunk_header, block_size, blocks, chunks, _ = struct.unpack('<I4H4I', header)
+    if not (major == 1 and file_header >= 28 and chunk_header >= 12 and block_size > 0
+            and block_size % 4 == 0 and blocks > 0
+            and 0 < chunks <= (path.stat().st_size - file_header) // chunk_header):
+        raise ValueError('invalid super sparse header: %s' % path)
+    return block_size * blocks
+
+
+def data_image_size_mb(system_bytes, userdata_size_mb, super_bytes=0):
+    """Budget payload plus stock use, legacy DSU free space and the VAB reserve."""
+    payload = (system_bytes + 1024 ** 2 - 1) // 1024 ** 2 + userdata_size_mb + STOCK_DATA_ALLOWANCE_MB
+    # Keep 40% free even after both partitions, beyond legacy gsid's pre-allocation
+    # check. Newer gsid instead retains one super partition for Virtual A/B on /data.
+    usable_percent = 100 - DATA_FS_RESERVED_PERCENT
+    legacy_percent = usable_percent - DSU_MIN_FREE_PERCENT
+    super_mb = (super_bytes + 1024 ** 2 - 1) // 1024 ** 2
+    size = max((payload * 100 + legacy_percent - 1) // legacy_percent,
+               ((payload + super_mb) * 100 + usable_percent - 1) // usable_percent)
+    if not 0 < size <= MAX_DATA_IMAGE_MB:
+        raise ValueError('required stock data image size %s MiB exceeds the supported range 1..%s' % (
+            size, MAX_DATA_IMAGE_MB))
+    return size
+
+
+def resolve_adb_vendor_keys(paths=None):
+    """Preserve caller keys before HOME is isolated; never read/log key contents."""
+    inherited = os.environ.get('ADB_VENDOR_KEYS', '')
+    candidates = list(paths or []) + (inherited.split(os.pathsep) if inherited else [])
+    if not candidates:
+        default = pathlib.Path.home() / '.android/adbkey'
+        if default.exists():
+            candidates.append(default)
+    resolved = []
+    for candidate in candidates:
+        path = pathlib.Path(candidate).expanduser().resolve()
+        mode = os.R_OK | (os.X_OK if path.is_dir() else 0)
+        if (not str(candidate) or os.pathsep in str(path)
+                or not (path.is_file() or path.is_dir()) or not os.access(path, mode)):
+            raise ValueError('ADB key path must be an existing, readable file or searchable directory: %s' % candidate)
+        if str(path) not in resolved:
+            resolved.append(str(path))
+    return os.pathsep.join(resolved) or None
+
+
 class Host:
     def __init__(self, cvd_host, cf_images, workdir, serial, log, *,
                  userdata_size_mb=USERDATA_BYTES // 1024 ** 2, boot_timeout=BOOT_TIMEOUT,
-                 vm_manager=None, userdata_format=None):
+                 vm_manager=None, userdata_format=None, adb_vendor_keys=None, data_image_mb=None):
         self.cvd_host, self.cf_images, self.workdir = cvd_host, cf_images, workdir
         self.serial, self.log = serial, log
         self.userdata_bytes = userdata_size_mb * 1024 ** 2
         self.boot_timeout = boot_timeout
         self.vm_manager, self.userdata_format = vm_manager, userdata_format
+        self.data_image_mb = data_image_mb
+        keys = resolve_adb_vendor_keys(adb_vendor_keys)
         self.env = dict(os.environ, HOME=str(workdir), ANDROID_HOST_OUT=str(cvd_host),
                         ANDROID_PRODUCT_OUT=str(cf_images))
+        if keys is not None:
+            self.env['ADB_VENDOR_KEYS'] = keys
+        self.last_adb_state = 'unknown'
 
     def run(self, args, stdin=None, check=True, timeout=600):
         self.log.write('$ ' + ' '.join(map(str, args)) + '\n')
@@ -159,24 +223,55 @@ class Host:
     def remaining(self, deadline):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise RuntimeError('Cuttlefish did not finish booting within %s seconds' % self.boot_timeout)
+            message = 'Cuttlefish did not finish booting within %s seconds (last ADB state: %s)' % (
+                self.boot_timeout, self.last_adb_state)
+            if self.last_adb_state == 'unauthorized':
+                message += '. ' + self.authorization_error()
+            raise RuntimeError(message)
         return remaining
+
+    def authorization_error(self):
+        return ('ADB unauthorized for %s: ro.adb.secure=1 requires a private key supplied via '
+                '--adb-vendor-keys / ADB_VENDOR_KEYS whose public key is trusted by the '
+                'booted image; fresh DSU userdata does not retain stock Android authorizations.' % self.serial)
+
+    def device_state(self, deadline):
+        # get-state may report authorization failures only on stderr. The device
+        # list exposes the state without requiring an authorized device command.
+        output = self.run([self.cvd_host / 'bin/adb', 'devices'], check=False,
+                          timeout=min(10, self.remaining(deadline)))
+        state = next((fields[1] for line in output.splitlines()
+                      if len(fields := line.split()) >= 2 and fields[0] == self.serial), 'missing')
+        if state == 'unauthorized' and self.last_adb_state != state:
+            self.log.write(self.authorization_error() + '\n')
+            self.log.flush()
+        self.last_adb_state = state
+        return state
 
     def wait_device(self, deadline=None):
         """TCP transports may disappear after reboot or an adbd root restart."""
         if deadline is None:
+            self.last_adb_state = 'unknown'
             deadline = time.monotonic() + self.boot_timeout
         while True:
+            self.remaining(deadline)
             try:
                 if ':' in self.serial:
-                    self.adb('connect', self.serial, check=False, timeout=min(10, self.remaining(deadline)))
-                self.adb('wait-for-device', timeout=min(10, self.remaining(deadline)))
-                return
-            except subprocess.TimeoutExpired:
-                time.sleep(min(5, self.remaining(deadline)))
+                    self.run([self.cvd_host / 'bin/adb', 'connect', self.serial], check=False,
+                             timeout=min(10, self.remaining(deadline)))
+                if self.device_state(deadline) != 'unauthorized':
+                    self.adb('wait-for-device', timeout=min(10, self.remaining(deadline)))
+                    self.remaining(deadline)
+                    self.last_adb_state = 'device'
+                    return
+            except (subprocess.TimeoutExpired, RuntimeError):
+                # adbd can exit nonzero while its transport is being replaced.
+                pass
+            time.sleep(min(5, self.remaining(deadline)))
 
     def wait_boot(self, previous_boot_id=None):
         """Wait for sys.boot_completed; with previous_boot_id, only on a new boot."""
+        self.last_adb_state = 'unknown'
         deadline = time.monotonic() + self.boot_timeout
         while True:
             self.wait_device(deadline)
@@ -185,6 +280,7 @@ class Host:
                 new_boot = previous_boot_id is None or (current and current != previous_boot_id)
                 if new_boot and self.shell('getprop sys.boot_completed',
                                            timeout=min(180, self.remaining(deadline))).strip() == '1':
+                    self.remaining(deadline)
                     return current
             except subprocess.TimeoutExpired:
                 pass
@@ -196,6 +292,10 @@ class Host:
         for name, value in (('vm_manager', self.vm_manager), ('userdata_format', self.userdata_format)):
             if value is not None:
                 command.append('--%s=%s' % (name, value))
+        if self.userdata_format is not None:
+            if self.data_image_mb is None or not 0 < self.data_image_mb <= MAX_DATA_IMAGE_MB:
+                raise ValueError('formatting stock userdata requires a positive data_image_mb within the supported range')
+            command.extend(['--data_policy=always_create', '--blank_data_image_mb=%s' % self.data_image_mb])
         self.run(command, timeout=self.boot_timeout)
         self.wait_boot()
 
@@ -220,7 +320,11 @@ class Host:
         if not before:
             raise RuntimeError('Cannot read boot_id before the DSU reboot')
         self.adb('reboot')
-        self.adb('wait-for-disconnect', check=False, timeout=180)
+        try:
+            self.adb('wait-for-disconnect', check=False, timeout=min(180, self.boot_timeout))
+        except subprocess.TimeoutExpired:
+            self.log.write('ADB disconnect wait timed out; still requiring a new completed boot.\n')
+            self.log.flush()
         # The old adbd may still answer with boot_completed=1: require a new boot.
         self.wait_boot(previous_boot_id=before)
         # adbd restarts unprivileged after reboot; root works only on a debuggable image.
@@ -238,7 +342,8 @@ def run_variant(name, image, args):
     with open(out / 'host.log', 'w') as log:
         host = Host(args.cvd_host, args.cf_images, out, args.serial, log,
                     userdata_size_mb=args.userdata_size_mb, boot_timeout=args.boot_timeout,
-                    vm_manager=args.vm_manager, userdata_format=args.userdata_format)
+                    vm_manager=args.vm_manager, userdata_format=args.userdata_format,
+                    adb_vendor_keys=args.adb_vendor_keys, data_image_mb=args.data_image_mb)
         started = time.monotonic()
         try:
             host.launch()
@@ -292,16 +397,31 @@ def main(argv=None):
     parser.add_argument('--vm-manager', choices=('crosvm', 'qemu_cli', 'gem5'),
                         help='override launch_cvd --vm_manager only when specified')
     parser.add_argument('--userdata-format', choices=('ext4', 'f2fs'),
-                        help='override stock launch_cvd --userdata_format only when specified')
+                        help='recreate stock data sized for both DSU partitions, 2048 MiB stock use, '
+                             '5%% filesystem reserve, 40%% free space and cf-images/super.img for Virtual A/B')
+    parser.add_argument('--adb-vendor-keys', nargs='+', action='extend',
+                        help='private key files or directories of *.adb_key files; merged with ADB_VENDOR_KEYS; repeatable')
     parser.add_argument('--output', type=pathlib.Path, required=True)
     args = parser.parse_args(argv)
     if platform.machine() not in ('aarch64', 'arm64') or not os.access('/dev/kvm', os.R_OK | os.W_OK):
         raise SystemExit('Needs an ARM64 Linux host with read/write /dev/kvm')
+    try:
+        resolve_adb_vendor_keys(args.adb_vendor_keys)
+    except (OSError, ValueError) as error:
+        parser.error('--adb-vendor-keys / ADB_VENDOR_KEYS: %s' % error)
     for name in ('baseline', 'taku'):
         try:
             validate_raw_ext4(getattr(args, name))
         except (OSError, ValueError) as error:
             parser.error('--%s: %s' % (name, error))
+    args.data_image_mb = None
+    if args.userdata_format is not None:
+        try:
+            args.data_image_mb = data_image_size_mb(max(args.baseline.stat().st_size, args.taku.stat().st_size),
+                                                    args.userdata_size_mb,
+                                                    expanded_image_size(args.cf_images / 'super.img'))
+        except (OSError, ValueError) as error:
+            parser.error('--userdata-format: %s' % error)
     args.output.mkdir(parents=True, exist_ok=False)
     results = {name: run_variant(name, image.resolve(), args)
                for name, image in (('baseline', args.baseline), ('taku', args.taku))}
