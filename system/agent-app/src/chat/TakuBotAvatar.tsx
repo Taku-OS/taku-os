@@ -57,8 +57,11 @@ const styles = themedStyles(() => StyleSheet.create({
   face: {width: 80, height: 80, borderRadius: 24, backgroundColor: chatColors.botFace, alignItems: 'center', justifyContent: 'center'},
   eyes: {flexDirection: 'row', gap: 8},
   eye: {width: 10, height: 24, borderRadius: 5, backgroundColor: chatColors.botInk},
-  // 24 dp disc at (58, 58) whose 4 dp Content/800 ring cuts it from the face.
-  badge: {position: 'absolute', left: 58, top: 58, width: 24, height: 24, borderRadius: 12, borderWidth: 4,
+  // 0-1 1725:2955 / 0-0 1725:3044: a 24 dp disc at (58, 58) whose 4 dp Content/800 ring is drawn
+  // OUTSIDE it (strokeAlign OUTSIDE), so the badge is 32 dp across from (54, 54) and runs 6 dp past
+  // the face's corner. A React Native border is drawn inside the box, hence the 32 dp box (issue #131 V04:
+  // a 24 dp box left only a 16 dp disc).
+  badge: {position: 'absolute', left: 54, top: 54, width: 32, height: 32, borderRadius: 16, borderWidth: 4,
     borderColor: chatColors.botRing, alignItems: 'center', justifyContent: 'center', overflow: 'hidden'},
   working: {backgroundColor: chatColors.botInk},
   message: {backgroundColor: chatColors.brand},

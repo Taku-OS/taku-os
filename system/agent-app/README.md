@@ -92,7 +92,7 @@ The menu opens the sidebar (Figma "Single Chat Flow" 0-0 / 0-1): it pushes in fr
 the conversation slides right (280 ms; 220 ms back), and its chevron, Back, or choosing anything in
 it slides it out again. Its title row has Settings (left) and the chevron (right). Taku Bot, the
 main conversation, sits on top and opens it; its badge shows the main conversation working (the
-nine-dot loader) or holding a reply the user has not read (orange chat badge); its eyes look down at the work while
+nine-dot loader) or holding a reply the user has not read (orange chat badge), a 24 dp disc inside a 4 dp ring drawn outside it (32 dp overall, 6 dp past the face's corner, as in Figma); its eyes look down at the work while
 it works and up otherwise, with no badge when idle. Panels and Plugins follow, then Tasks with its own New task button and every
 Task: the title the model wrote from its first request (the first request itself until then), the
 time of its latest activity (clock today, weekday this week, then the date) or its live status, the
@@ -134,7 +134,7 @@ off in Taku AI, a toast says so and nothing records.
 
 The gateway carries native primary-reply snapshots as atomic `session/reply` events, alongside ordinary text/tool events, with one broker epoch and per-thread sequence. The Expo reader batches display notifications at 40ms. Hidden views unsubscribe without stopping the native task; reconnects replay from the last applied cursor or replace state with an authoritative snapshot. See [the relay contract](../assistant/SESSION_STREAMING.md).
 
-Ordinary unframed messages keep frozen Markdown chunks and a mutable syntax-aware tail. Enriched Markdown 1.1.1 renders the tail; temporary syntax repair never changes the source used by Copy. Primary cards use the native semantic answer and its deterministic readable text for Copy and history. A text-only reply card is drawn as a chat bubble, and its body text (plain or `body-lg`, not truncated or centred: `replyProse.ts`) renders through the same Markdown renderer as every other reply, so its headings, emphasis, lists, quotes, tables, code and links are formatted rather than shown as typed; headings, captions and other text variants keep their own type. Noto Sans SC and JetBrains Mono are embedded by the Expo font plugin.
+Ordinary unframed messages keep frozen Markdown chunks and a mutable syntax-aware tail. Enriched Markdown 1.1.1 renders the tail; temporary syntax repair never changes the source used by Copy. Primary cards use the native semantic answer and its deterministic readable text for Copy and history. A text-only reply card is drawn as a chat bubble, and its body text (plain or `body-lg`, not truncated or centred: `replyProse.ts`) renders through the same Markdown renderer as every other reply, so its headings, emphasis, lists, quotes, tables, code and links are formatted rather than shown as typed; headings, captions and other text variants keep their own type, but their web links still open: `[label](url)` shows its label and a bare URL its short form (`chat/replyLinks.ts`), and a tap opens the full address in the browser; other schemes stay words. Noto Sans SC and JetBrains Mono are embedded by the Expo font plugin.
 
 ## Migration boundary
 

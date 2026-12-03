@@ -28,8 +28,8 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
     const chatReply = useContext(ChatReplySurface);
     const titleWaiting = useRegionSkeleton('title', props.title), subtitleWaiting = useRegionSkeleton('subtitle', props.subtitle);
     if (chatReply) return <AssistantBubble>
-      {props.title ? <FeedText text={props.title} variant="body-lg-medium" tone="inverseSoft"/> : titleWaiting ? <FeedPlaceholder kind="text"/> : null}
-      {props.subtitle ? <FeedText text={props.subtitle} variant="body-lg" tone="inverseSoft"/> : subtitleWaiting ? <FeedPlaceholder kind="text"/> : null}
+      {props.title ? <FeedText text={props.title} variant="body-lg-medium" tone="inverseSoft" links/> : titleWaiting ? <FeedPlaceholder kind="text"/> : null}
+      {props.subtitle ? <FeedText text={props.subtitle} variant="body-lg" tone="inverseSoft" links/> : subtitleWaiting ? <FeedPlaceholder kind="text"/> : null}
       <CardBodyRegions>{children}</CardBodyRegions>
     </AssistantBubble>;
     return <FeedSurface kind="card"><View style={styles.cardBody}>
@@ -47,9 +47,10 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
   Text: ({props}) => {
     const chatReply = useContext(ChatReplySurface);
     // A text-only reply is drawn as a chat bubble; its prose is Markdown, rendered exactly as the
-    // chat renders every other reply (it showed **, # and table pipes as typed).
+    // chat renders every other reply (it showed **, # and table pipes as typed). Its other lines keep
+    // their style but still open their web links (#131 F03: `[label](url)` showed as typed).
     if (chatReply && isReplyProse(props)) return <AgentMarkdown text={props.text} active={false}/>;
-    return <FeedText {...props} {...(chatReply ? {variant: props.variant ?? 'body-lg', tone: 'inverseSoft'} as const : {})}/>;
+    return <FeedText {...props} {...(chatReply ? {variant: props.variant ?? 'body-lg', tone: 'inverseSoft', links: true} as const : {})}/>;
   },
   Value: ({props}) => <FeedValue {...props}/>,
   AppHeader: ({props}) => <FeedHeader {...props}/>,
