@@ -351,6 +351,26 @@ public final class CodexAppServer implements AutoCloseable {
         }
     }
 
+    private JSONObject meetingLookRoute() throws Exception {
+        SystemAi.requireEnabled();
+        if (!signedIn()) throw new IOException("model_not_configured");
+        String selected = magpie ? ModelConnection.settings().optString("model") : defaultModel;
+        JSONArray models = call("model/list", new JSONObject().put("limit", 100)).getJSONArray("data");
+        JSONObject chosen = null;
+        for (int i = 0; i < models.length(); i++) {
+            JSONObject model = models.getJSONObject(i);
+            if (selected != null && !selected.isEmpty() && selected.equals(model.optString("model"))) chosen = model;
+            else if ((selected == null || selected.isEmpty()) && model.optBoolean("isDefault")) chosen = model;
+        }
+        if (chosen == null) throw new IOException("model_not_configured");
+        String model = chosen.getString("model"), provider = magpie ? "magpie" : "openai";
+        return new JSONObject().put("id", provider + "/" + model).put("model", model)
+                .put("provider", provider).put("connected", true)
+                .put("revision", SystemAi.config().getLong("revision"));
+    }
+
+    void forgetMeetingLook(String thread) { freshThreads.remove(thread); threadModels.remove(thread); }
+
     void nativeRequest(NativeBridge.Call call) throws Exception {
         if (call.cleanup) {
             // Nonblocking inbox admission already happened on the removal worker. No execution
@@ -366,6 +386,8 @@ public final class CodexAppServer implements AutoCloseable {
             return;
         }
         NativeBridge.admissions.requireCurrent(call.admission);
+        if(call.method.equals("taku/meetingLookForget")){forgetMeetingLook(call.params.optString("threadId"));call.result.complete(new JSONObject());return;}
+        if(call.method.equals("taku/meetingLookRoute")){call.result.complete(meetingLookRoute());return;}
         if (call.method.equals("taku/workspacePreflight")) {
             call.result.complete(workspacePreflight(call.params));
             return;
@@ -374,7 +396,7 @@ public final class CodexAppServer implements AutoCloseable {
         // them the same actual device/app context before the model plans a turn.
         // Memory organizer threads are not agent conversations: they get only the organizer's own
         // instructions and evidence, never the agent background (device, skills, board, card).
-        if ((call.method.equals("turn/start") || call.method.equals("thread/realtime/start")) && call.params != null && !MemoryGen.owns(call.params.optString("threadId"))) {
+        if ((call.method.equals("turn/start") || call.method.equals("thread/realtime/start")) && call.params != null && !MemoryGen.owns(call.params.optString("threadId")) && !MeetingLookRecommendations.owns(call.params.optString("threadId"))) {
             String thread = call.params.getString("threadId");
             AgentSkills.refresh(this, false);
             HarnessContext.prepare(this, thread, new JSONObject().put("conversationId", thread)
@@ -446,7 +468,7 @@ public final class CodexAppServer implements AutoCloseable {
         }
         if (method.equals("turn/start")) {
             validateImages(params);
-            processes.starting(params.getString("threadId"));
+            if(!MeetingLookRecommendations.owns(params.getString("threadId")))processes.starting(params.getString("threadId"));
             JSONObject sandbox=params.optJSONObject("sandboxPolicy");
             if(sandbox!=null)NativeBridge.setPhonePermission(params.getString("threadId"),sandbox.optString("type").equals("readOnly")?"readOnly":sandbox.optString("type").equals("workspaceWrite")?"ask":"full");
         }

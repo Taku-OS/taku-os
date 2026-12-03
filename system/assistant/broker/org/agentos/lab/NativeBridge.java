@@ -140,7 +140,9 @@ final class NativeBridge {
   try (CleanupWork.Held held5 = lock()) {
   if(started)return;
   PhoneNativeTools.clearActionReceipts();
-  WorkspaceExecutionRuntime.initialize();LocalServerSocket server=early!=null?early:new LocalServerSocket(SOCKET);early=null;started=true;
+  WorkspaceExecutionRuntime.initialize();
+  CameraTryOnRelay.initialize();
+  LocalServerSocket server=early!=null?early:new LocalServerSocket(SOCKET);early=null;started=true;
   try{AudioConfigBridge.start();}catch(Exception unavailable){System.err.println("audio config bridge unavailable");}
   // Root and system keep a thread per connection (session streams stay open). Shell and apps,
   // which may only reach plugin operations, share small bounded pools so they can't exhaust the broker.
@@ -205,6 +207,8 @@ final class NativeBridge {
    case "dedicatedScreensDebug":answer=dedicatedScreensDebug(uid,input);break;
    case "protocol":answer=protocol();break;
    case "pluginCatalogAdd":answer=PluginCreator.catalogAdd(java.nio.file.Paths.get(input.getString("path")));break;
+   case "cameraTryOn":answer=CameraTryOnRelay.control(input);break;
+   case "meetingLook":answer=MeetingLookRecommendations.control(input);break;
    case "audio":answer=audio(input.optString("threadId"),input.optLong("after"));break;
    case "respond":answer=respond(input.getString("key"),input.getJSONObject("response"));break;
    case "reject":reject(input.getString("key"));answer=new JSONObject();break;
@@ -336,8 +340,11 @@ final class NativeBridge {
  static void tick()throws Exception {if(initializing||CodexAppServer.booting||draining)return;draining=true;try{drainInbox();}finally{draining=false;}}
  private static boolean draining;
  private static void drainInbox()throws Exception {for(int n=0;n<4;n++){Call call=inbox.poll();if(call==null)break;if(call.result.isDone())continue;try{if(call.method.equals("taku/modelConnection")){call.result.complete(ModelConnection.control(call.params));continue;}if(call.method.equals("taku/liveTask")){call.result.complete(CodexAppServer.liveTask(call.params));continue;}if(Set.of("turn/start","turn/steer","thread/realtime/start").contains(call.method)&&call.params!=null&&!DedicatedScreensOnDevice.shared().agentAdmitted(call.params.optString("threadId")))throw new IOException("SCREEN_AGENT_PAUSED");initializing=true;CodexAppServer server;try{server=CodexAppServer.shared();}finally{initializing=false;}if(call.method.equals("thread/start")){JSONObject p=call.params;if(p==null)p=new JSONObject();if(!p.has("cwd"))p.put("cwd","/data/local/agentos/work");if(!p.has("approvalPolicy"))p.put("approvalPolicy","never");if(!p.has("sandbox"))p.put("sandbox","danger-full-access");if(!p.has("dynamicTools"))p.put("dynamicTools",toolDefinitions());call.params=p;}server.nativeRequest(call);}catch(Exception e){admissions.failedBeforeSend(call.admission);call.result.completeExceptionally(e);}}}
- static boolean complete(JSONObject response)throws Exception {int id=response.optInt("id",-1);Call c=calls.remove(id);if(c==null)return false;c.responseReceived=true;if(response.has("error")){JSONObject error=response.getJSONObject("error");if(c.method.equals("turn/steer")&&error.optInt("code")==-32600&&error.optString("message").equals("no active turn to steer"))c.result.completeExceptionally(new SteerNotSubmitted());else c.result.completeExceptionally(new IOException(error.optString("message","The native interface returned an error")));return true;}JSONObject result=response.optJSONObject("result");if(result==null)result=new JSONObject().put("value",response.opt("result"));if(!c.cleanup){if(c.method.equals("thread/list"))SessionRemovalRuntime.filter(result);observe(c.method,c.params,result);}c.result.complete(result);return true;}
+ static boolean complete(JSONObject response)throws Exception {int id=response.optInt("id",-1);Call c=calls.remove(id);if(c==null)return MeetingLookBridge.retiredResponse(id);c.responseReceived=true;if(response.has("error")){JSONObject error=response.getJSONObject("error");if(c.method.equals("turn/steer")&&error.optInt("code")==-32600&&error.optString("message").equals("no active turn to steer"))c.result.completeExceptionally(new SteerNotSubmitted());else c.result.completeExceptionally(new IOException(error.optString("message","The native interface returned an error")));return true;}JSONObject result=response.optJSONObject("result");if(result==null)result=new JSONObject().put("value",response.opt("result"));MeetingLookRecommendations.created(c,result);if(!c.cleanup){if(c.method.equals("thread/list"))SessionRemovalRuntime.filter(result);observe(c.method,c.params,result);}c.result.complete(result);return true;}
  static void observe(String method,JSONObject params,JSONObject result)throws Exception { try(CleanupWork.Held observeHeld=lock()){
+  String privateId=params==null?"":params.optString("threadId");
+  if(method.equals("thread/start")&&result.optJSONObject("thread")!=null)privateId=result.getJSONObject("thread").optString("id");
+  if(MeetingLookRecommendations.owns(privateId))return;
   CodexAppServer.shared.rememberModel(method,params,result);
   if(method.equals("turn/start")&&params!=null)CodexAppServer.shared.nativeTurnStarted(params.optString("threadId"));
   if(method.equals("thread/realtime/stop")&&params!=null)admissions.realtimeStopped(params.getString("threadId"));
@@ -397,6 +404,8 @@ final class NativeBridge {
  } }
  static JSONObject audio(String thread,long after)throws Exception { try (CleanupWork.Held held11 = lock()) {JSONArray data=new JSONArray();for(JSONObject a:audio.getOrDefault(thread,Collections.emptyList()))if(a.getLong("sequence")>after)data.put(a);return new JSONObject().put("frames",data);} }
  static void event(JSONObject event)throws Exception { try (CleanupWork.Held held12 = lock()) {
+  MeetingLookRecommendations.event(event);JSONObject privateParams=event.optJSONObject("params");
+  if(privateParams!=null&&MeetingLookRecommendations.owns(privateParams.optString("threadId")))return;
   MemoryGen.event(event);
   String method=event.optString("method");JSONObject p=event.optJSONObject("params");if(p==null)return;
   if(p.optJSONObject("thread")!=null)DedicatedScreensOnDevice.shared().observeRemovalThread(p.getJSONObject("thread"));
@@ -502,6 +511,7 @@ final class NativeBridge {
  }
  static void request(CodexAppServer server,JSONObject event)throws Exception { try (CleanupWork.Held held13 = lock()) {
   String method=event.getString("method");JSONObject params=event.getJSONObject("params");
+  if(MeetingLookRecommendations.owns(params.optString("threadId"))){MeetingLookRecommendations.reject(params.optString("threadId"));server.nativeReject(event.get("id"));return;}
   if(method.equals("currentTime/read")){server.nativeReply(event.get("id"),new JSONObject().put("currentTimeAt",System.currentTimeMillis()/1000));return;}
   if(method.equals("item/tool/call")&&retiredPanelTool(params)){server.nativeReply(event.get("id"),PhoneNativeTools.failure("Scenario panel tools have been retired. Answer directly or use existing native capabilities."));return;}
   if(method.equals("item/tool/call")&&(params.optString("tool").startsWith("taku_phone")||params.optString("namespace").equals("taku_phone"))){
@@ -653,8 +663,10 @@ final class NativeBridge {
   catch(Exception error){IOException uncertain=new IOException("Response delivery has not been confirmed. Check the latest task status and do not confirm again.");uncertain.addSuppressed(error);throw uncertain;}
   return new JSONObject();
  } }
+ static void forgetMeetingLook(String thread){MeetingLookBridge.forget(thread);}
  static void closed(){ try (CleanupWork.Held held21 = lock()) {
   swipeGrants.clear();
+  MeetingLookBridge.closed();MeetingLookRecommendations.closed();
   AgentViews.runtimeClosed();admissions.clear();PhoneGestures.cancelAll();
   for(String thread:new ArrayList<>(state.keySet()))PhoneSurf.turnEnded(thread,"");
   surfCalls.clear();

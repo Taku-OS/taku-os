@@ -1,0 +1,10 @@
+{
+  "sourceRoot": "system/surfaces/src/org/agentos/surfaces",
+  "sourceSha256": {
+    "IslandViewHostService.java": "5f57bc2ca21444af32027f9d664498c299babed0ad211d201f498c812c306271",
+    "SurfaceSystemWindow.java": "f0bbf943986d42c2613976c5ed97f05b3e9c998932cc5d1d003fe8303ea53ff4"
+  },
+  "reason": "Preserve the five SDK host classes and canonical service present in installed Assistant119 but absent from the ordinary e059 build.",
+  "baselineAssistant119Sha256": "883ef82f7ef148ec0f05039479c8bef0a2e5bd73bdcd7760c065962421cc9764",
+  "nativeHostComponent": "org.agentos.assistant/org.agentos.surfaces.IslandViewHostService"
+}
