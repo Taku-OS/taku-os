@@ -89,3 +89,7 @@ SLF4J and Agora dependencies. Their original licenses, sources and redistributio
 notices are retained in system/tryon/app/third-party/ and included in the APK.
 The XMax protocol adapter retains its upstream MIT notice there. No provider
 model weights, credentials, TikTok assets or user images are included in source.
+
+Meeting Look bundles Hanken Grotesk and Space Grotesk under SIL OFL-1.1.
+The upstream notices, font provenance and Taku design asset sources are retained
+with the assets in system/meeting-look.

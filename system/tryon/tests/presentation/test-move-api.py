@@ -53,7 +53,9 @@ class TryOnController {
 # The real Provider uses the legacy gateway's fully-qualified name. The test only
 # replaces that unrelated delegation type; move still runs the real call body.
 fixture=fixture.replace('org.taku.tryon.realtime.LegacyCosplayGateway','LegacyCosplayGateway')
+fixture=fixture.replace('org.taku.tryon.realtime.ZoomMeetingLookGateway','ZoomMeetingLookGateway')
 fixture+='\nclass LegacyCosplayGateway {static boolean handles(String method){return false;}static Bundle call(Object c,String m,String a,Bundle e,String p){throw new AssertionError("Unexpected legacy route");}}\n'
+fixture+='\nclass ZoomMeetingLookGateway {static boolean handles(String method){return false;}static Bundle call(Object c,String m,String a,Bundle e,boolean authorized){throw new AssertionError("Unexpected meeting route");}}\n'
 jdk=Path(os.environ.get('JAVA_HOME','/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home'))
 with tempfile.TemporaryDirectory(prefix='taku-move-api-') as temporary:
     target=Path(temporary)/'TryOnApiProvider.java';target.write_text(fixture)

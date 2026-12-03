@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: LicenseRef-Taku-OS-Internal
+filegroup {
+    name: "taku-meeting-look-sources",
+    srcs: ["src/**/*.java", "contracts/**/*.java"],
+}
+// Java stays in the TakuTryOn compilation unit so both modes share the camera admission gate.
+android_library {
+    name: "taku-meeting-look-assets",
+    manifest: "assets-manifest.xml",
+    asset_dirs: ["assets"],
+    resource_dirs: [],
+    sdk_version: "current",
+    min_sdk_version: "33",
+}

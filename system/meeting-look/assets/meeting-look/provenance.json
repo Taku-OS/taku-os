@@ -1,0 +1,46 @@
+{
+  "figmaFile": "I1Dvy3RgXekaDch8WLImiM",
+  "nodes": {
+    "expand": "58:5457",
+    "collapse": "3:145"
+  },
+  "fontsSource": "demos/taku-group-dinner-demo/assets/font-{0,1}.ttf; Hanken Grotesk 400/500 with OFL",
+  "svgRasterization": "rsvg-convert -z 3; original SVG preserved",
+  "assets": [
+    {
+      "file": "OFL-hankengrotesk.txt",
+      "bytes": 4402,
+      "sha256": "e02ccb89a86839b22feff7872ff5cc355cc0f58318d29eee20e2cf83a612f16d"
+    },
+    {
+      "file": "collapse.png",
+      "bytes": 775,
+      "sha256": "fdae47a196119b7f6a8a44e9e46a0f7788beaa39a40f468d2949d98e48efb903"
+    },
+    {
+      "file": "collapse.svg",
+      "bytes": 789,
+      "sha256": "d2580a6eafd491e640c9e2f8f308f1a2f47797efa2da3d1980db3e6dc3f4eb60"
+    },
+    {
+      "file": "expand.png",
+      "bytes": 660,
+      "sha256": "1e9a3662fd0b4b3e903fd00e7e7a9612022924aa7dc7346dc705448194fd48e7"
+    },
+    {
+      "file": "expand.svg",
+      "bytes": 799,
+      "sha256": "be697cc526db699f36e5c3123983d9682f532eb6805b30caee61847f406480f4"
+    },
+    {
+      "file": "hanken-medium.ttf",
+      "bytes": 57240,
+      "sha256": "366c9f60de8654362826a500399e568e6198696b8fbd999ba7d0c03c9ba742b6"
+    },
+    {
+      "file": "hanken-regular.ttf",
+      "bytes": 57248,
+      "sha256": "451376abefae9121f5dd0372d26865e7654b1041b9fdacdf57c6bd5cbf691da0"
+    }
+  ]
+}

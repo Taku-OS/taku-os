@@ -1,0 +1,838 @@
+{
+  "schema": "taku.meeting-look.source-restore.v1",
+  "stage": "source candidate; emulator verified; not installed on Pixel",
+  "sourceVersion": 81,
+  "mechanicalRenames": {
+    "FalSignalPolicy": "MeetingLegacyFalSignalPolicy",
+    "ShoppingIslandStyle": "MeetingLegacyShoppingIslandStyle",
+    "RealtimeCallConfiguration": "MeetingLegacyRealtimeCallConfiguration",
+    "YuvPlanePacking": "MeetingLegacyYuvPlanePacking",
+    "XmaxEngineLease": "MeetingLegacyXmaxEngineLease",
+    "CallTryOnBridge": "MeetingLegacyCallTryOnBridge",
+    "XmaxStartupDeadlines": "MeetingLegacyXmaxStartupDeadlines",
+    "ShoppingPreviewGeometry": "MeetingLegacyShoppingPreviewGeometry",
+    "XmaxSignalPolicy": "MeetingLegacyXmaxSignalPolicy",
+    "TryOnFrameBridge": "MeetingLegacyTryOnFrameBridge",
+    "XmaxCallTransport": "MeetingLegacyXmaxCallTransport",
+    "ShoppingPreviewWindow": "MeetingLegacyShoppingPreviewWindow",
+    "RealtimeImage": "MeetingLegacyRealtimeImage",
+    "XmaxSessionClient": "MeetingLegacyXmaxSessionClient",
+    "FalSignalingSocketFactory": "MeetingLegacyFalSignalingSocketFactory",
+    "ShoppingPreviewChrome": "MeetingLegacyShoppingPreviewChrome",
+    "ShoppingPreviewMotion": "MeetingLegacyShoppingPreviewMotion",
+    "CallTryOnFailures": "MeetingLegacyCallTryOnFailures",
+    "RealtimeCallTransport": "MeetingLegacyRealtimeCallTransport",
+    "CallTryOnService": "MeetingLegacyCallTryOnService",
+    "ShoppingBodyGuide": "MeetingLegacyShoppingBodyGuide",
+    "CameraFrameLease": "MeetingLegacyCameraFrameLease",
+    "FalSignalCodec": "MeetingLegacyFalSignalCodec",
+    "Ui": "MeetingLegacyUi",
+    "ShoppingIslandGesture": "MeetingLegacyShoppingIslandGesture",
+    "ShoppingPreviewLayout": "MeetingLegacyShoppingPreviewLayout",
+    "RtcPixelConversion": "MeetingLegacyRtcPixelConversion",
+    "CallTryOnDiagnosticRecorder": "MeetingLegacyCallTryOnDiagnosticRecorder",
+    "DirectPreviewRenderer": "MeetingLegacyDirectPreviewRenderer",
+    "FalRealtimeProfile": "MeetingLegacyFalRealtimeProfile",
+    "TakuPreviewGeometry": "MeetingLegacyTakuPreviewGeometry",
+    "CameraPreviewFrames": "MeetingLegacyCameraPreviewFrames",
+    "CallTryOnRtcDiagnostics": "MeetingLegacyCallTryOnRtcDiagnostics",
+    "ShoppingPreviewReveal": "MeetingLegacyShoppingPreviewReveal",
+    "LocalShoppingFrameBridge": "MeetingLegacyLocalShoppingFrameBridge",
+    "CallTryOnDiagnosticStore": "MeetingLegacyCallTryOnDiagnosticStore",
+    "ShoppingIslandGeometry": "MeetingLegacyShoppingIslandGeometry",
+    "TakuCameraPreview": "MeetingLegacyTakuCameraPreview",
+    "FalRealtimeTokenClient": "MeetingLegacyFalRealtimeTokenClient",
+    "FalModelUpdate": "MeetingLegacyFalModelUpdate",
+    "LucyCharacterReference": "MeetingLegacyLucyCharacterReference",
+    "CallTryOnRtc": "MeetingLegacyCallTryOnRtc"
+  },
+  "sharedCredentials": [
+    "org.taku.tryon.data.FalKeyStore",
+    "org.taku.tryon.data.XmaxKeyStore"
+  ],
+  "sources": [
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/AppRuntime.java",
+      "sourceSha256": "2c657377192e92c6ec810ffec09793fc0e00f00f072e3632290d81292350e184",
+      "destination": "system/meeting-look/src/org/taku/tryon/AppRuntime.java",
+      "sha256": "2c657377192e92c6ec810ffec09793fc0e00f00f072e3632290d81292350e184"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/domain/Asset.java",
+      "sourceSha256": "ddef6635078cd0487acb4bd257c799caab55bcb7150006bbaddfe6cd948b4836",
+      "destination": "system/meeting-look/src/org/taku/tryon/domain/Asset.java",
+      "sha256": "ddef6635078cd0487acb4bd257c799caab55bcb7150006bbaddfe6cd948b4836"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/data/AssetRepository.java",
+      "sourceSha256": "f2dd6f7d7bd6b23e1707c2ce4dfa2c228951f784bd223dce3410505d5f19fdd5",
+      "destination": "system/meeting-look/src/org/taku/tryon/data/AssetRepository.java",
+      "sha256": "f2dd6f7d7bd6b23e1707c2ce4dfa2c228951f784bd223dce3410505d5f19fdd5"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/domain/AssetStore.java",
+      "sourceSha256": "bcb243aa5aff528c47b57321f88eb411733804790edf41b15dd81688b193311a",
+      "destination": "system/meeting-look/src/org/taku/tryon/domain/AssetStore.java",
+      "sha256": "bcb243aa5aff528c47b57321f88eb411733804790edf41b15dd81688b193311a"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/data/BoundedImage.java",
+      "sourceSha256": "89685920a096a18d2a80e2f298014ec3bfc0c37a652000837eb72496cd5b9f1e",
+      "destination": "system/meeting-look/src/org/taku/tryon/data/BoundedImage.java",
+      "sha256": "89685920a096a18d2a80e2f298014ec3bfc0c37a652000837eb72496cd5b9f1e"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnActivity.java",
+      "sourceSha256": "41789cec6afc4ec4534fd9b962d14d12acc139f2bec25f77bc88c10990d7f85b",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/CallTryOnActivity.java",
+      "sha256": "9a109e7981c43fff3ecbb3e48f4954a98196fb2587717f13aae245b986c6eeb6"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnBridge.java",
+      "sourceSha256": "b0fcf5a2911ffa8c062fd83104d6492da34b5b9fe20be2a513f2a0dd3a679e05",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyCallTryOnBridge.java",
+      "sha256": "abfbb7ddf1fc587c3bce3fd394dd8a425b2cdc52675afa9c275a15657befc02d"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnDeadline.java",
+      "sourceSha256": "703c8e58071ea647bf663caae0d566c8f4f987ed9d3ddecbcbdc4c01158c258e",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/CallTryOnDeadline.java",
+      "sha256": "703c8e58071ea647bf663caae0d566c8f4f987ed9d3ddecbcbdc4c01158c258e"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnDiagnosticRecorder.java",
+      "sourceSha256": "a5a1e8bee61e2671e4e9c7b18d1b3141c9ad1076b365fb1fb7830a93defc2ba2",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyCallTryOnDiagnosticRecorder.java",
+      "sha256": "312dc7a457d5356d5e6b6daf11e50421ddecd5ed735a452a525d35622db50020"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnDiagnosticStore.java",
+      "sourceSha256": "9de0ce923dc54b5a36e0c1b0daa164e6a3ac9bbde82da67d2c84625fa284bf0b",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyCallTryOnDiagnosticStore.java",
+      "sha256": "77990340dd9605d308706b40d7cba3396406364806874a020757df0754340745"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnFailures.java",
+      "sourceSha256": "d6abccb259a650da31a57e034aedbcd7f2eca3d6e4c3a743008b1af79ed59a59",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyCallTryOnFailures.java",
+      "sha256": "f1423f7719ebd57ab3905f7383b4548f125367488905ad20a7277ac01f1969a0"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnNotificationState.java",
+      "sourceSha256": "e08ed11ec83e9192f124662110db057b1a89403fa1a18324839cb63fe0d0ee87",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/CallTryOnNotificationState.java",
+      "sha256": "e08ed11ec83e9192f124662110db057b1a89403fa1a18324839cb63fe0d0ee87"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnRequest.java",
+      "sourceSha256": "a3c722fd70f19e744e694b598eada01802705239c8bafff7e0e31ed1ded70c84",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/CallTryOnRequest.java",
+      "sha256": "a3c722fd70f19e744e694b598eada01802705239c8bafff7e0e31ed1ded70c84"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnRtc.java",
+      "sourceSha256": "fa98f9928e582de27c0f310fd9d9d005f0707743e47960f592a7cda9554e01a2",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyCallTryOnRtc.java",
+      "sha256": "a596ce9a0b67db85c8f406a14d2ccdb12ae4e4d9f6de6bfea17cd8f658a4e059"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnRtcDiagnostics.java",
+      "sourceSha256": "8cfe62d81476b585f8653ae39a894f079708d9cc5cdd95f9337a223aff1533bd",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyCallTryOnRtcDiagnostics.java",
+      "sha256": "5f3eb668defceef9ffbb58a77c2cbbca70358037bde628d2a458c895d884485a"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnService.java",
+      "sourceSha256": "204245253c3b5b8e13a1f519b0e4df627ae4912581e27580363ebf42a62feb5b",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyCallTryOnService.java",
+      "sha256": "ff5c68fccf66db2c2433b085597be5beccbf89ea53bd912874c6be35efcd6a0a"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnState.java",
+      "sourceSha256": "24ae3727b71a1932773b28dac5c77b1a4c985166ce6b980ba8d8029e32506986",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/CallTryOnState.java",
+      "sha256": "24ae3727b71a1932773b28dac5c77b1a4c985166ce6b980ba8d8029e32506986"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnTransportSlot.java",
+      "sourceSha256": "031a274ca111e02bc775dd778b255b3ce71a0acab6d2df0d97f7cd19396f5862",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/CallTryOnTransportSlot.java",
+      "sha256": "031a274ca111e02bc775dd778b255b3ce71a0acab6d2df0d97f7cd19396f5862"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CallTryOnWidgetWindow.java",
+      "sourceSha256": "e2762e21f28ff76c6a056437d03655bee3d6b9a8aed218388f82614694cdd7c8",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/CallTryOnWidgetWindow.java",
+      "sha256": "af0e95ada102e63a30e655e5a61f3a09b2ee6b698df6b35a54ccf5d3de2404e3"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CameraFrameLease.java",
+      "sourceSha256": "5cb31fd2a8bbc9196712bcfcc6ac7c7e313c68647b46e4539787e7b318079f78",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyCameraFrameLease.java",
+      "sha256": "73eb9f1b68bfb2faa6f103b21efa7e1974cbf8ab04ebab713aee61cd5a8e245e"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CameraPreviewFrames.java",
+      "sourceSha256": "952d9af456bf755bb8ff07bf93269fadd805b498c770574c7f4c3fd9bf54c340",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyCameraPreviewFrames.java",
+      "sha256": "94a4a93cb1de2db67d438407fa69bfe66604cc5a1ff40f88e5d46982f786295a"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CosplayModelSettingsActivity.java",
+      "sourceSha256": "789ae995e64179b9d950ed7b40edd67e36f41c6906e4d1a5632ca0622f821b7e",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/CosplayModelSettingsActivity.java",
+      "sha256": "b7cf83b3ac68e75380a0ebf676a66b47458260d7d4541fb1376d1b3587007c59"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CosplaySettings.java",
+      "sourceSha256": "89ed1589109990b08271e8fe4ffffefbb2505dcac552a32bd6cecff92a1c3c74",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/CosplaySettings.java",
+      "sha256": "6fa423ac2fa5c9d1679bf46f9d7488d8e8a72e522499e20bcba6f27804b25f1e"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/CosplaySetupActivity.java",
+      "sourceSha256": "42167ddee3a8816ee6f2f9c2cb775adfae6dc7b982a9cf78ec4eaa36323211ac",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/CosplaySetupActivity.java",
+      "sha256": "2e6321ad4fd7e481d29920ef7ede101fc96eb2a39a408a3277f96971386b51a8"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/DirectPreviewRenderer.java",
+      "sourceSha256": "a1cf4ad1f13e9792c3eae213400cf4e467aed913b36cdb63a0c0c168a46fbabf",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyDirectPreviewRenderer.java",
+      "sha256": "cd603b8f6b17d97fe8bd0ca47bccd87230dbb84b4f7c45f2b97d2b74e461d83c"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/domain/Draft.java",
+      "sourceSha256": "bb3b015b28ea6f8d855b9f3e90fc2a904bb5e52b7bdc064b53819dc00631cf83",
+      "destination": "system/meeting-look/src/org/taku/tryon/domain/Draft.java",
+      "sha256": "bb3b015b28ea6f8d855b9f3e90fc2a904bb5e52b7bdc064b53819dc00631cf83"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/FalModelUpdate.java",
+      "sourceSha256": "a7eda23362d23216e06aad578414ec73fe807fc0500ddf938a11a3fc2d5d02ce",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyFalModelUpdate.java",
+      "sha256": "46b154421853dc380d2d8a625240750b23811b653cde1d47838aecf1c868420a"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/FalRealtimeProfile.java",
+      "sourceSha256": "4c2fffc682ff6bce9674a8f176657aa53cba1952d7c10b7b567dbda5c219cb64",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyFalRealtimeProfile.java",
+      "sha256": "921e00d35eaf128a9418084028570864070b3126d188fde10551ce08cea209ed"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/FalRealtimeTokenClient.java",
+      "sourceSha256": "a062c018229bf48c0a2b16c981632130be35e2bf13d6c24237ecd4a008ffe157",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyFalRealtimeTokenClient.java",
+      "sha256": "ea68b706280ad3940c250407a573aa3af3e0269c0d583fc451ab043f6557d5bf"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/FalSignalCodec.java",
+      "sourceSha256": "272c7d7da40cde71732755cd0f06c4613df9253738503d27ba4afc4a47b2982b",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyFalSignalCodec.java",
+      "sha256": "b657c38f6b7489560d7918b8a73977bcbf1764b94767a4d175b5787e4a79536d"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/FalSignalPolicy.java",
+      "sourceSha256": "6d7da3b0332b0587f261c1ca24da2c699262543ffdb71ef6229d8792b0c44173",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyFalSignalPolicy.java",
+      "sha256": "a2c72ac151b1e9124610f489d3cac7fe94028ceb0a0f1a86eecc8f3bb61d3f51"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/FalSignalingSocketFactory.java",
+      "sourceSha256": "170025982ba1e1c5f5e65c24a47189bc0448b47641e4e6b46ed093eec1b8ce88",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyFalSignalingSocketFactory.java",
+      "sha256": "332d8f1f9f41add7c8513ec4334796b5b2018bcc2764ef538d3c35e94fc89747"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/data/FalTryOnGateway.java",
+      "sourceSha256": "8fae74c715bd321f16a9ec1954a658934558ef7428768bc27a5725188ec2989a",
+      "destination": "system/meeting-look/src/org/taku/tryon/data/FalTryOnGateway.java",
+      "sha256": "8fae74c715bd321f16a9ec1954a658934558ef7428768bc27a5725188ec2989a"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/ui/GarmentCropView.java",
+      "sourceSha256": "da16119a558f3a9099849656b9e90bc70f4845011642e41eec6ff4d758c8de17",
+      "destination": "system/meeting-look/src/org/taku/tryon/ui/GarmentCropView.java",
+      "sha256": "85400655149d18fe0c1b8842c923c828b6ba531e570cfc22775f58dd8b3245ed"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/observation/GarmentObservationResult.java",
+      "sourceSha256": "20c298ed813b462e65e708ca3dcf4d5df393516e3e5c80e834245986eee78c83",
+      "destination": "system/meeting-look/src/org/taku/tryon/observation/GarmentObservationResult.java",
+      "sha256": "20c298ed813b462e65e708ca3dcf4d5df393516e3e5c80e834245986eee78c83"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/observation/GarmentSuggestionWindow.java",
+      "sourceSha256": "85e6205f9f9258e7acee9049fb59552384a3b9c431eb804b518884d442fa9de8",
+      "destination": "system/meeting-look/src/org/taku/tryon/observation/GarmentSuggestionWindow.java",
+      "sha256": "cd0b8f07d256ab2fbe1b3fd86412a52f3b4040ce251a3128974babc317c13dac"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/domain/GatewayException.java",
+      "sourceSha256": "3893e051dac9a34be66fd4e37c16bace61bd3af9eaedb8e5b208abdd540e1473",
+      "destination": "system/meeting-look/src/org/taku/tryon/domain/GatewayException.java",
+      "sha256": "3893e051dac9a34be66fd4e37c16bace61bd3af9eaedb8e5b208abdd540e1473"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/data/HttpTransport.java",
+      "sourceSha256": "dd1f36e8f2c173af5010ef51ef374b56fec0246427e4ae8600e16d603d9dc889",
+      "destination": "system/meeting-look/src/org/taku/tryon/data/HttpTransport.java",
+      "sha256": "dd1f36e8f2c173af5010ef51ef374b56fec0246427e4ae8600e16d603d9dc889"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/importing/ImportMetadata.java",
+      "sourceSha256": "1b9359d00237053017a0bcdb71f1b0fc90e0d6d1a1f4e7bbef60b8cc21ab03ae",
+      "destination": "system/meeting-look/src/org/taku/tryon/importing/ImportMetadata.java",
+      "sha256": "1b9359d00237053017a0bcdb71f1b0fc90e0d6d1a1f4e7bbef60b8cc21ab03ae"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ImportedRealtimeReference.java",
+      "sourceSha256": "cce48b860651fa6ee2d6ff216c5fbfffa55be7002da292f07f387bc1204fd17a",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ImportedRealtimeReference.java",
+      "sha256": "db8c364c0243785e3e7b8f76fed00ee1d55a9dd029a0900954ce44ee64b6b5df"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/domain/Job.java",
+      "sourceSha256": "76298f557d97b5bb13562407c3c3ed35a39b7f235da1389c6d212e63b5166d96",
+      "destination": "system/meeting-look/src/org/taku/tryon/domain/Job.java",
+      "sha256": "76298f557d97b5bb13562407c3c3ed35a39b7f235da1389c6d212e63b5166d96"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/domain/JobState.java",
+      "sourceSha256": "5d79b215b2f28ab58488e873f4eb365ba09d9070608c5f94c33c5403d1b94164",
+      "destination": "system/meeting-look/src/org/taku/tryon/domain/JobState.java",
+      "sha256": "5d79b215b2f28ab58488e873f4eb365ba09d9070608c5f94c33c5403d1b94164"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/domain/JobStore.java",
+      "sourceSha256": "b220fbd34831f25c2a3ee566ab8ccf283f1e26075be9f99377a2a2f83098dc5a",
+      "destination": "system/meeting-look/src/org/taku/tryon/domain/JobStore.java",
+      "sha256": "b220fbd34831f25c2a3ee566ab8ccf283f1e26075be9f99377a2a2f83098dc5a"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/observation/LiveRoomIdentity.java",
+      "sourceSha256": "a4fbaf5331e67eee970441c891d0b8bdfd395a6fc6ef0da7f4f0cd0ab9cc11e5",
+      "destination": "system/meeting-look/src/org/taku/tryon/observation/LiveRoomIdentity.java",
+      "sha256": "a4fbaf5331e67eee970441c891d0b8bdfd395a6fc6ef0da7f4f0cd0ab9cc11e5"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/LocalPreviewFrameSource.java",
+      "sourceSha256": "677468c162e8845ed74b01a9c4e110aacb57c83db1c69891fd5aeec0713f1e10",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/LocalPreviewFrameSource.java",
+      "sha256": "e7b32d01c7b608efc3f9109136492d42050b2804d1c72e121e2048a588403108"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/LocalPreviewOwnership.java",
+      "sourceSha256": "da548addcd83937c18e7b4ea0d9ce7d219ec5c42e5e860472852a7dbe2fa1fce",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/LocalPreviewOwnership.java",
+      "sha256": "da548addcd83937c18e7b4ea0d9ce7d219ec5c42e5e860472852a7dbe2fa1fce"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/LocalShoppingFrameBridge.java",
+      "sourceSha256": "eeb9ae641ca8694161184167dd31b58c82e029e1f8704292b89a8e0a604023b7",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyLocalShoppingFrameBridge.java",
+      "sha256": "249a9f1d7669c1e49b7e07595660246c8c4e0d7dadc411f9153ff81722f2c092"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/LucyCharacterReference.java",
+      "sourceSha256": "ab1cdb042c4fd910393e5cbf101e5c488443d0525fa43f24faf971205f468356",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyLucyCharacterReference.java",
+      "sha256": "4961aa8a2f738b3789ed5dfa70b26541fb1e1e53a240d2fdd06233f78ebfaafb"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/MainActivity.java",
+      "sourceSha256": "f6155448f45b1d91129013042603e3c27ee2f02842198ea8db99d8754e3d6799",
+      "destination": "system/meeting-look/src/org/taku/tryon/MainActivity.java",
+      "sha256": "a2e2a5fea07e15ea63f381081cd9c1ec97c4c67a67becff3656039cd5a793468"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ManualTryOnCaptureService.java",
+      "sourceSha256": "9bfdee328a2e93e4b594a9825ebeff898c64d660f53a40eca5f82ee8b9052475",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ManualTryOnCaptureService.java",
+      "sha256": "52ede89c25bbb22186fd7d6614e03a85a9e680ced4b6ae3ee38b1b991480f4f8"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookCalendar.java",
+      "sourceSha256": "b4561c1b4913bd27210dc4cfb5c4469656495a8eb916b05c3be145d449237155",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookCalendar.java",
+      "sha256": "b4561c1b4913bd27210dc4cfb5c4469656495a8eb916b05c3be145d449237155"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookCameraGate.java",
+      "sourceSha256": "7b5e98f8862a213da4287899cc30cc7775392bc2b5b8ce417d0fe55a357e9e4f",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookCameraGate.java",
+      "sha256": "7b5e98f8862a213da4287899cc30cc7775392bc2b5b8ce417d0fe55a357e9e4f"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookContextGate.java",
+      "sourceSha256": "82249985c972d74d4fc5afe9640d0c050533313b84230709b72c993e3ca7648e",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookContextGate.java",
+      "sha256": "82249985c972d74d4fc5afe9640d0c050533313b84230709b72c993e3ca7648e"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookGarmentAssets.java",
+      "sourceSha256": "98e9464ecea2decbe2944203f0df7cbb0c6c0141398be2c669d2132a22ece315",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookGarmentAssets.java",
+      "sha256": "98e9464ecea2decbe2944203f0df7cbb0c6c0141398be2c669d2132a22ece315"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookGarmentImageClient.java",
+      "sourceSha256": "431d2873886336551c8623951f4e16c5c65dc899d102daf8bd1d1a7beab7367a",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookGarmentImageClient.java",
+      "sha256": "843bfac572b11417113c978e6764b555ce9b198ca7948fdc6c066ae84240bd1c"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookGlobalVoiceClient.java",
+      "sourceSha256": "851139e6beb5eeb3cc9f3e18c71975758ce6d300ec4396df933142f082cd6fb4",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookGlobalVoiceClient.java",
+      "sha256": "851139e6beb5eeb3cc9f3e18c71975758ce6d300ec4396df933142f082cd6fb4"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookHeaderStyle.java",
+      "sourceSha256": "4ec372cc6b69de941c5dc07cd79fd32bd668710e51068d94a4b055f44fd66e7c",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookHeaderStyle.java",
+      "sha256": "4ec372cc6b69de941c5dc07cd79fd32bd668710e51068d94a4b055f44fd66e7c"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookPermissionGate.java",
+      "sourceSha256": "7f6022bdbf3cd2686a5bc76ce0647ba2da616e2ac1c492c1f291ea7d587baa35",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookPermissionGate.java",
+      "sha256": "7f6022bdbf3cd2686a5bc76ce0647ba2da616e2ac1c492c1f291ea7d587baa35"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookPreviewStatus.java",
+      "sourceSha256": "182db2f46d52932cd7d331d0d65e0dfd30cf33f3bdc31b2249c509413808e070",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookPreviewStatus.java",
+      "sha256": "182db2f46d52932cd7d331d0d65e0dfd30cf33f3bdc31b2249c509413808e070"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookPreviewWindow.java",
+      "sourceSha256": "cb63b88bde4b038085645c8649eb554c56c6e863e69548f69fb203ca4f041a5e",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookPreviewWindow.java",
+      "sha256": "cb63b88bde4b038085645c8649eb554c56c6e863e69548f69fb203ca4f041a5e"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookProposalState.java",
+      "sourceSha256": "ff77d39688db178144a96ece0b5e427ad0775f373c6bc14867339884596c23db",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookProposalState.java",
+      "sha256": "ff77d39688db178144a96ece0b5e427ad0775f373c6bc14867339884596c23db"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookRecommendationClient.java",
+      "sourceSha256": "db903978f368d0d852e7d44e7df5eb52a77d259f317d9c357ccdfd516a6deccc",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookRecommendationClient.java",
+      "sha256": "db903978f368d0d852e7d44e7df5eb52a77d259f317d9c357ccdfd516a6deccc"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookSpeech.java",
+      "sourceSha256": "504c2789bf62ef9b3b1d4a952b0a7a17ed03af1d988228b33aa3aadc5bdb9f35",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookSpeech.java",
+      "sha256": "504c2789bf62ef9b3b1d4a952b0a7a17ed03af1d988228b33aa3aadc5bdb9f35"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookSystemIsland.java",
+      "sourceSha256": "010ae2e9f494a087913f3cdc983eded5799658c8c2112ede47dca9a18674cf94",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookSystemIsland.java",
+      "sha256": "010ae2e9f494a087913f3cdc983eded5799658c8c2112ede47dca9a18674cf94"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookVoiceArtwork.java",
+      "sourceSha256": "877747e80059b613982af83f6303aa827d76f4e78d5a19d5dcb917ec4eb2ae9c",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookVoiceArtwork.java",
+      "sha256": "877747e80059b613982af83f6303aa827d76f4e78d5a19d5dcb917ec4eb2ae9c"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookVoiceContinuation.java",
+      "sourceSha256": "ae3dc8f0226641487f571de13910967ae3f047fa777b92ae7bc33d536acd1419",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookVoiceContinuation.java",
+      "sha256": "ae3dc8f0226641487f571de13910967ae3f047fa777b92ae7bc33d536acd1419"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookVoiceGeometry.java",
+      "sourceSha256": "c4be08541a111cd04035238596a1605746699acdee279bf9bf17b696a773662c",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookVoiceGeometry.java",
+      "sha256": "c4be08541a111cd04035238596a1605746699acdee279bf9bf17b696a773662c"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/MeetingLookVoiceView.java",
+      "sourceSha256": "553f8b22894f3fa589b829612b594b8414db84fb3462ccd788deb0ea21a431d9",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLookVoiceView.java",
+      "sha256": "553f8b22894f3fa589b829612b594b8414db84fb3462ccd788deb0ea21a431d9"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/data/MockTryOnGateway.java",
+      "sourceSha256": "2fd46d68226ae8c59d625bedeb4b531661deb0a5dac32b315b41d091046eabc1",
+      "destination": "system/meeting-look/src/org/taku/tryon/data/MockTryOnGateway.java",
+      "sha256": "2fd46d68226ae8c59d625bedeb4b531661deb0a5dac32b315b41d091046eabc1"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/observation/ObservationFrame.java",
+      "sourceSha256": "12b519cb0d417809b184905bbdd6d761a1ac897d84eb90d27e1c2c6814a959fe",
+      "destination": "system/meeting-look/src/org/taku/tryon/observation/ObservationFrame.java",
+      "sha256": "12b519cb0d417809b184905bbdd6d761a1ac897d84eb90d27e1c2c6814a959fe"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/observation/ObservationPolicy.java",
+      "sourceSha256": "5400b891c529501c19f1ae22d424d0f6c1b3ad3b77b081d9d37c0b2710e5bb6d",
+      "destination": "system/meeting-look/src/org/taku/tryon/observation/ObservationPolicy.java",
+      "sha256": "5400b891c529501c19f1ae22d424d0f6c1b3ad3b77b081d9d37c0b2710e5bb6d"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/RealtimeCallConfiguration.java",
+      "sourceSha256": "bdc6f0f8f55e5952c5e891a5166ccb7eb0ad6dd038688c36e5ad9784d26b9cd4",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyRealtimeCallConfiguration.java",
+      "sha256": "4065841b6395e2d5775cbf143666ab73fd9e69def02d0a6cc8a3ecb33bd45a33"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/RealtimeCallEntry.java",
+      "sourceSha256": "40d215d4fed5dc63c0a96c71e37c8623e5e53630f8936d7814112c1ab28b6f1d",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/RealtimeCallEntry.java",
+      "sha256": "a103b46a119cc17f85b5f4171576ddf38791d6847f1d007d60b0805438a9436e"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/RealtimeCallTargets.java",
+      "sourceSha256": "d9dec57aaecd6d02a091330f9cfb529e02e055798f4c12fdec1322f4f5ecb104",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/RealtimeCallTargets.java",
+      "sha256": "d9dec57aaecd6d02a091330f9cfb529e02e055798f4c12fdec1322f4f5ecb104"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/RealtimeCallTransport.java",
+      "sourceSha256": "5f38f01d9554c4c5084f4b86793cb51c1f89217787448e010667fe08e026ce64",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyRealtimeCallTransport.java",
+      "sha256": "0d8260d9fc35fd1be30f63219cd38d718d6354aa73ff5732af7557bf3802f611"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/RealtimeEffectPreset.java",
+      "sourceSha256": "6673a9781526208e20b5de9263cd4d6867f2621bdf2b2785c2e5c0851d004bb9",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/RealtimeEffectPreset.java",
+      "sha256": "6673a9781526208e20b5de9263cd4d6867f2621bdf2b2785c2e5c0851d004bb9"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/RealtimeEffectSelector.java",
+      "sourceSha256": "0837e221a5713547d5fb3581b7eef1188a7c6defee05b13a9cd92f73c1dd5514",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/RealtimeEffectSelector.java",
+      "sha256": "75dbfd49e2902377bcbd2f2d5f0546a4753b95f7aee81d24139abfc89f6de9f9"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/RealtimeEffectStyle.java",
+      "sourceSha256": "ef2141b0a10d0197107fa9eb8b48ffd75e2116e5ae8186e14233eff200979f97",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/RealtimeEffectStyle.java",
+      "sha256": "ef2141b0a10d0197107fa9eb8b48ffd75e2116e5ae8186e14233eff200979f97"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/RealtimeImage.java",
+      "sourceSha256": "1c4096e33fa1f4d757d72eae6ba5e2ad99fcdd1286ca5148853d335990bfa736",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyRealtimeImage.java",
+      "sha256": "94540aa1633724102b3140f2b15ad1829920f04cafbcbbfe8038fb19784fc7c3"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/RealtimeProviderSelector.java",
+      "sourceSha256": "e7aa1d2cf0902c4268f57d28de00658482ede5b3d129a013a1a503ce6d679c63",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/RealtimeProviderSelector.java",
+      "sha256": "7afec88e3784c55373e4ab1ed5334735320fc5e6e9b91ccd7efb23db76a5324d"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/RtcPixelConversion.java",
+      "sourceSha256": "df9e70dac4a3d07987f1237d044d97a6881724e67903158650733fdba8585c22",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyRtcPixelConversion.java",
+      "sha256": "4ada435d220fc12e0351de4364b480ef71410218fafb7bf75a1dbdc751161c9a"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ScreenCaptureStore.java",
+      "sourceSha256": "0f64937d8f441caa9cef2868dd0a40712fc3f6718b7aa1616528b83b87bc8cda",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ScreenCaptureStore.java",
+      "sha256": "0f64937d8f441caa9cef2868dd0a40712fc3f6718b7aa1616528b83b87bc8cda"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ScreenTryOnActivity.java",
+      "sourceSha256": "d44c7bdb55fa05010407bb2f459d785c75832f9dfb8849efa9687c75d33f56c9",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ScreenTryOnActivity.java",
+      "sha256": "decd10be3bd5baa44ce84ea1433982f21af5e6af259bd46afacabcdb6f05b83d"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingBodyGuide.java",
+      "sourceSha256": "287ccaecd210b7fee1fb9f775296edc4a1a84c35eeb5fb7a6a1f4fc98829b5b2",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyShoppingBodyGuide.java",
+      "sha256": "97cce84d63ab4beebb402f23a3e992aea27cd214e657b4d869703ba81d733811"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingIslandGeometry.java",
+      "sourceSha256": "f6a8787c1ea725e84704a296c32b03768b81c75afc307e9a49174f2ef3084774",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyShoppingIslandGeometry.java",
+      "sha256": "4ab876b59447a4ea09304a518bd0523dc37fb5b3cc755553460496186ee5efb7"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingIslandGesture.java",
+      "sourceSha256": "35181c6605d9f58661223b56cf6ccfe316d45f07807cbb912bc23fc40074b0e0",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyShoppingIslandGesture.java",
+      "sha256": "073010c6eb4565f65c7a928cb7dbfd6debb85ed1144b9d02b6a06424bf9c5811"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingIslandStyle.java",
+      "sourceSha256": "4b9aef08f2510336e53e838d283fdd105954d7056de5d56a9dd2866149afa270",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyShoppingIslandStyle.java",
+      "sha256": "e7e70ee9af65030b01eafc30b16db5d457325d4166a9158576d1ad29e030adc5"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingModelSettingsActivity.java",
+      "sourceSha256": "26e0099095553564bbcb72dcb25f3a42aeaa48f4593e94ab74103d56b59d1158",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ShoppingModelSettingsActivity.java",
+      "sha256": "7e5c90188f8745a858e4598622445c581570cf0f1debdfc8c9a6079fc619887e"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/observation/ShoppingObservationService.java",
+      "sourceSha256": "f8cc71826fb1076dd8b2d3cea7c84fc850f78f7a9a83ed0ce8a22b1af1a8e93b",
+      "destination": "system/meeting-look/src/org/taku/tryon/observation/ShoppingObservationService.java",
+      "sha256": "4c49020b79f556502e9e73afe017bcaf19fe4756b90e90a24e1bc5e26f47da42"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/observation/ShoppingObservationSettingsActivity.java",
+      "sourceSha256": "dd12b63a02cb86c68f122484a7950fef29b02d98b83e49210bc21f57a8315d48",
+      "destination": "system/meeting-look/src/org/taku/tryon/observation/ShoppingObservationSettingsActivity.java",
+      "sha256": "bd50f873ab9b8cd0423da293633d8078799e8047d58ed31e714d40d5d50ef128"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingPreviewChrome.java",
+      "sourceSha256": "164c1ac892e62e9d67bf1a3cf0a5c24efe25271f29df912294c7f811598ab26e",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyShoppingPreviewChrome.java",
+      "sha256": "71150ebc196be245497a4e5d426bf9e121d9ea371dfbd1a4a07e92bb7825ee46"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingPreviewGeometry.java",
+      "sourceSha256": "aaa47141c1941842332882f3df9749244844b03f41f6a8d83ecb14093bdd0f8f",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyShoppingPreviewGeometry.java",
+      "sha256": "2767d53009ab6330860e2ef11e7f78dde8055700175d59aae890ab1ac34694f9"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingPreviewLayout.java",
+      "sourceSha256": "2b0965fb944c3ca97c0ff1e9a2c7900ba1bf0d73abe41512c42f8f2fab1d90c1",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyShoppingPreviewLayout.java",
+      "sha256": "46616d41a138ab6da5d0cf1de6a106aed78bc1bbd53ce27758fbb53c73e8cb96"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingPreviewMotion.java",
+      "sourceSha256": "ee87f3b342ee83c90d811da5f74b4a61f2f8f61d6fa563fc652731b8f350aaae",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyShoppingPreviewMotion.java",
+      "sha256": "547a88e9035c224fda53d6879367bfe92bc29e3744a18b749aad68259ebd3349"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingPreviewReveal.java",
+      "sourceSha256": "7335b1949a87dae4cefe106b34371c2b57e1bbcbad95b4a002205fa64d051690",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyShoppingPreviewReveal.java",
+      "sha256": "f6ef668b02d86faf14c15cfa360604434af59b4c61d520320b00ccab0995061a"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingPreviewWindow.java",
+      "sourceSha256": "f745b1f53b4a312da0bf0eaf6ec85c470ae6e7fb4c3dd4eb114ddacb4a87f9c5",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyShoppingPreviewWindow.java",
+      "sha256": "94418aeb7d5a66194a716d0aa2a8c8eb3e418b73a56daabcb04844d203f92974"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingRetryState.java",
+      "sourceSha256": "7f81b51bbfa0fd9cdf2ce6a7ec9c7ea786133fa8595c495e09bc6e2fc29da6f6",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ShoppingRetryState.java",
+      "sha256": "7f81b51bbfa0fd9cdf2ce6a7ec9c7ea786133fa8595c495e09bc6e2fc29da6f6"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingRetryWindow.java",
+      "sourceSha256": "986c9803eaa9ee75dacc8167513029173e74fbc9f41285f1df49efce7a008187",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ShoppingRetryWindow.java",
+      "sha256": "22638b589634a28f7b1bc96c7b64cd6644c34f0469b13a63e610f3af1afd17d4"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingSetupActivity.java",
+      "sourceSha256": "3d47b15d56dea8683d1d0977567db3eac4f8caaaa93206c608f0079c8d66f0d3",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ShoppingSetupActivity.java",
+      "sha256": "8d7dd0d4bde14971c1f8e864bb6119376e1e654c6b1255746e563e2bb1ec1bdf"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ShoppingStartAcks.java",
+      "sourceSha256": "8f336520619257abce687e99e05980cf3e16cbeafe49be12042066eb416b1592",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ShoppingStartAcks.java",
+      "sha256": "8f336520619257abce687e99e05980cf3e16cbeafe49be12042066eb416b1592"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/data/SqliteStore.java",
+      "sourceSha256": "2feab1f0e8f20906e20f11e96ba72d05c840cb2f5991cc6a2572c68b88915947",
+      "destination": "system/meeting-look/src/org/taku/tryon/data/SqliteStore.java",
+      "sha256": "2feab1f0e8f20906e20f11e96ba72d05c840cb2f5991cc6a2572c68b88915947"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/SystemIslandHost.java",
+      "sourceSha256": "1cba1b0d1b2dcacb7d6e4c71ae510e2dc6713d213e35380410686a566d7ef25d",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/SystemIslandHost.java",
+      "sha256": "1cba1b0d1b2dcacb7d6e4c71ae510e2dc6713d213e35380410686a566d7ef25d"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/TakuCameraPreview.java",
+      "sourceSha256": "3b9fc446c7a85bb99cefa378458ffcd5edd86df2acde0044cdeb5e55f87cfc26",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyTakuCameraPreview.java",
+      "sha256": "2060559fd4f72bcf1f311bf4d630a72205860d4a2dbb0a973eae998f8d1ea3c6"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/TakuPreviewActivity.java",
+      "sourceSha256": "4cea5665bc6fc307f17671431f3f20a44306aed505c49a893ef5479cb1a45411",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/TakuPreviewActivity.java",
+      "sha256": "44ead8d05f281f2ce3468fd74703863a44729267b22138842ec6712031ed288f"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/TakuPreviewGeometry.java",
+      "sourceSha256": "dcc7f53d9a7ecfab7364a11ea3d4c313f77039c4df3d98cf27ab5a160fd64123",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyTakuPreviewGeometry.java",
+      "sha256": "162b3dc192cb59f3f1908e16f0589a2f11cc65ce7aa386052df36c9734f0f997"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/observation/ThreeFrameAnalyzer.java",
+      "sourceSha256": "b7e1c9b002f2fd052ad82900a3fd70113fc1db9ad75dabdc1805e102d59740bd",
+      "destination": "system/meeting-look/src/org/taku/tryon/observation/ThreeFrameAnalyzer.java",
+      "sha256": "b7e1c9b002f2fd052ad82900a3fd70113fc1db9ad75dabdc1805e102d59740bd"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/observation/ThreeFrameImage.java",
+      "sourceSha256": "0c451f5a78b0ff7cda87af11dfcc01a026484c957e4722b97ab4c4e39bbb9870",
+      "destination": "system/meeting-look/src/org/taku/tryon/observation/ThreeFrameImage.java",
+      "sha256": "0c451f5a78b0ff7cda87af11dfcc01a026484c957e4722b97ab4c4e39bbb9870"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/observation/TikTokContentTracker.java",
+      "sourceSha256": "ebdf7ccb29b7ce2efaeba1cb90f6c9baecc33a2b674e8f9c98d9de369a9e7398",
+      "destination": "system/meeting-look/src/org/taku/tryon/observation/TikTokContentTracker.java",
+      "sha256": "ebdf7ccb29b7ce2efaeba1cb90f6c9baecc33a2b674e8f9c98d9de369a9e7398"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/domain/TryOnException.java",
+      "sourceSha256": "ee84f1abccdfb87a63859c73ed927f8e4d0d69f92ce94b9db758aad3b7cf2992",
+      "destination": "system/meeting-look/src/org/taku/tryon/domain/TryOnException.java",
+      "sha256": "ee84f1abccdfb87a63859c73ed927f8e4d0d69f92ce94b9db758aad3b7cf2992"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/TryOnFrameBridge.java",
+      "sourceSha256": "6d354b8b167bcc38eac264cc0f9e174587795e3ece854ebfd6e42ab15e0c1d8a",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyTryOnFrameBridge.java",
+      "sha256": "273d4cfddab80cffbefc9a5bcbaa1a5ae6b5f1729fb8f50369a4671c13e838c5"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/domain/TryOnGateway.java",
+      "sourceSha256": "668bf987a4a278ac8a45aff13fd02fb2180f2b0c92d8667840de1d3bb82c66cf",
+      "destination": "system/meeting-look/src/org/taku/tryon/domain/TryOnGateway.java",
+      "sha256": "668bf987a4a278ac8a45aff13fd02fb2180f2b0c92d8667840de1d3bb82c66cf"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/domain/TryOnService.java",
+      "sourceSha256": "708acc8813b58bdb8085156db9faca03c9ec4d741104193a326a38ea795492ec",
+      "destination": "system/meeting-look/src/org/taku/tryon/domain/TryOnService.java",
+      "sha256": "708acc8813b58bdb8085156db9faca03c9ec4d741104193a326a38ea795492ec"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/ui/Ui.java",
+      "sourceSha256": "7e7de577d6848eb4b456aeb74301611697b12f67a09340d259825cd72f65c833",
+      "destination": "system/meeting-look/src/org/taku/tryon/ui/MeetingLegacyUi.java",
+      "sha256": "797ec9b831972e1026bfad6a8648b2911fb216149f229d3fa11435d38a56fe6e"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/WidgetReferenceActivity.java",
+      "sourceSha256": "472f4e1ee9d01d9d72467a450c36b7ded09ab08249628ca26ee4036d53434ed0",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/WidgetReferenceActivity.java",
+      "sha256": "d884d98731a64c8b13f3169c4093e378fcd1ffc36ed88075f0f2cb34d1c9367e"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/WidgetReferenceRequest.java",
+      "sourceSha256": "187b372d5af4ea6c571857c1191dced243aed6cc27ba67ea8756d985788a1df9",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/WidgetReferenceRequest.java",
+      "sha256": "33a5cae292cb20e156e41f5b2c43ac7d9c024c97c16ca1c10f270cb36b4fe493"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/WidgetSetupActivity.java",
+      "sourceSha256": "bc69084c12a5059f3a21400ec06c4731d5ae447ad96198789cd8f27da47831f6",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/WidgetSetupActivity.java",
+      "sha256": "565194f3ac331dec5f724b14ede97d7e46c4f50e1524a69720d40fdc6ee4b129"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/XmaxCallTransport.java",
+      "sourceSha256": "c4829b6f96bd013beb56e3ff8a5143571e01970dde8d65d7aa3d2c59df28ecb0",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyXmaxCallTransport.java",
+      "sha256": "e68b384a3cf7179ff73406927372323d0b3068d146b841764c514b74cc1bb138"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/XmaxEngineLease.java",
+      "sourceSha256": "a7a27b2081f0737f9cdbaadd8c8bf6243e03b5874602dc39c42da271af133291",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyXmaxEngineLease.java",
+      "sha256": "1afd0aad77f55e8f6f9ebbfde8c58d9ba3b79f173aadd790fcaaf7b724cb2abe"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/XmaxSessionClient.java",
+      "sourceSha256": "354d6fca2e291d1b2e74dc098916d936f10be54cf348191011fe0f043efadfe6",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyXmaxSessionClient.java",
+      "sha256": "4b35135c4c5b0aa4a0fe8dac714cf6fc048d9e81b106b43433304c1dabe659b9"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/XmaxSignalPolicy.java",
+      "sourceSha256": "d510046a941d412f47946aec6fe96597cf3b9ecff10857ec6fbf58c64981547b",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyXmaxSignalPolicy.java",
+      "sha256": "40081d23b7405e70d3630fa0b2d1169d804d9bc493333865c3c97a728d2b9736"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/XmaxStartupDeadlines.java",
+      "sourceSha256": "9765d0707a6ec94fad606af31f7dd3a4dc087efc4aab21f11d4fe6517a0e788c",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyXmaxStartupDeadlines.java",
+      "sha256": "34ae68d8354ccb9b21aadbd7e09e49a0225e96e710c90caebe0feb7c769430b1"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/YuvPlanePacking.java",
+      "sourceSha256": "33853e1da5b53c28bd19684cde88ec150747fbca9dc9b42dd705fe07755efeda",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/MeetingLegacyYuvPlanePacking.java",
+      "sha256": "29bdd599bf77bfe978a8c35881d8fb87cd2fafcd6861ea5b8a16fa6d17c69684"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ZoomMeetingDestination.java",
+      "sourceSha256": "4c5f0032a966f559eccc792ea4e856c2defcf48c3dc5d7ac5e50e1412f40cdc5",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ZoomMeetingDestination.java",
+      "sha256": "4c5f0032a966f559eccc792ea4e856c2defcf48c3dc5d7ac5e50e1412f40cdc5"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ZoomMeetingLink.java",
+      "sourceSha256": "d59740235a623510abeb5816854b091326de23866e66c10b30bf437506e60395",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ZoomMeetingLink.java",
+      "sha256": "d59740235a623510abeb5816854b091326de23866e66c10b30bf437506e60395"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ZoomMeetingLookGateway.java",
+      "sourceSha256": "a0c888b5d7a4465a5960814b1bd9d25fcb37c4d9223f96408db4307c01dce910",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ZoomMeetingLookGateway.java",
+      "sha256": "d81c0a9b85c48e6ae536ae1d094e71e15a93550dc208f6f85a2962816a8b0910"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ZoomMeetingLookUiState.java",
+      "sourceSha256": "4990a03e03b97216d5ad83e8d728bfbcfc721d39a81cf4b179e8ec5c8cbe7a88",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ZoomMeetingLookUiState.java",
+      "sha256": "4990a03e03b97216d5ad83e8d728bfbcfc721d39a81cf4b179e8ec5c8cbe7a88"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ZoomOutfitPrejoinActivity.java",
+      "sourceSha256": "7c21fd0ee7cb6a7a4e4a1af24979926fdc548353e9c0959fb5188e0d9ea2e880",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ZoomOutfitPrejoinActivity.java",
+      "sha256": "933f759f16a20081385e04acf2e5f4c5fd5bfb6d53b249d337b227fcf1f96c6c"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ZoomOutfitPrejoinState.java",
+      "sourceSha256": "a446bca8516d87cdc25d67737e47b8c4d685428993ae19ca1162ed8b4b9bb76c",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ZoomOutfitPrejoinState.java",
+      "sha256": "a446bca8516d87cdc25d67737e47b8c4d685428993ae19ca1162ed8b4b9bb76c"
+    },
+    {
+      "source": "system/cosplay/app/src/org/taku/tryon/realtime/ZoomOutfitResultFrame.java",
+      "sourceSha256": "c8b9fa282930273518cffdc6fccd169b8a2b73145e705490b4f299ca86690ee5",
+      "destination": "system/meeting-look/src/org/taku/tryon/realtime/ZoomOutfitResultFrame.java",
+      "sha256": "c8b9fa282930273518cffdc6fccd169b8a2b73145e705490b4f299ca86690ee5"
+    }
+  ],
+  "integrationChanges": [
+    "Isolated legacy collision names; no DEX overlay/splicing",
+    "Current Fal/Xmax credential stores and Outfit configuration reused",
+    "Current Lucy transport cleanup/backpressure plus measured geometry/rates backported",
+    "Camera admission serialized with current LIVE/character owner; existing ready callbacks unchanged",
+    "Native fallback keeps controls when collapsed without the system surface host",
+    "Current Home hold/release voice remains owner; prepare_meeting_look routes through the same visible UI",
+    "720x960 upload limit; independent 1280x960-area remote limit; bounded higher quality JPEG"
+  ]
+}

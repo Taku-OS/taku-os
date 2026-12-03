@@ -44,7 +44,7 @@ final class AgentSkills {
         TaskBroker.write(receipt,HarnessStore.canonical(value));
     }
     static synchronized void ensureBuiltin() throws Exception {
-        for(String name:new String[]{"taku-app-development","taku-system-ai-settings","taku-open-access","taku-plugin-creator","taku-figma-motion"})
+        for(String name:new String[]{"taku-app-development","taku-system-ai-settings","taku-open-access","taku-plugin-creator","taku-figma-motion","taku-meeting-look"})
             ensureBuiltin(name);
         retireBuiltin("taku-panels");
     }

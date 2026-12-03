@@ -12,12 +12,13 @@ import sun.misc.Unsafe;
 /** Real nativeRequest -> refresh/prepare with real files, receipts and a cached stdio skills RPC. */
 public final class NativeTurnSkillsTest {
     private static final String NAME = "taku-open-access";
+    private static final String MEETING_LOOK = "taku-meeting-look";
     private static final String V1 = "---\nname: taku-open-access\ndescription: Old device access.\n---\nVersion one.\n";
     private static final String V2 = V1.replace("Old device access.", "New device access.") + "New command.\n";
     private static final String V3 = V2 + "Another new command.\n";
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings",
-            NAME, "taku-plugin-creator", FIGMA_MOTION);
+            NAME, "taku-plugin-creator", FIGMA_MOTION, MEETING_LOOK);
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -38,7 +39,8 @@ public final class NativeTurnSkillsTest {
         target.get(null); // Initialize before replacing a non-constant static final object.
         unsafe.putObject(unsafe.staticFieldBase(target), unsafe.staticFieldOffset(target), home);
     }
-    private static String document(String name) {
+    private static String document(String name) throws IOException {
+        if (name.equals(MEETING_LOOK)) return Files.readString(Path.of("system/assistant/assets/skills", name, "SKILL.md"));
         return "---\nname: " + name + "\ndescription: Fixture skill.\n---\n";
     }
     private static JSONArray scan(File home) throws Exception {

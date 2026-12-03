@@ -81,6 +81,11 @@ final class WorkspaceAdmissions {
     synchronized int pending(String thread){int count=0;for(Ticket ticket:pending)if(ticket.thread.equals(thread))count++;return count;}
     synchronized boolean realtimeActive(String thread){return realtime.containsKey(thread);}
     synchronized void realtimeStopped(String thread){realtime.remove(thread);}
+    synchronized void forgetMeetingLook(String thread){
+        pending.removeIf(ticket->ticket.thread.equals(thread));
+        sent.entrySet().removeIf(item->item.getValue().thread.equals(thread));
+        realtime.remove(thread);reservations.remove(thread);
+    }
     // Delivery uncertainty survives a native transport restart; only a reconciled
     // receipt may release its reservation.
     synchronized void clear(){pending.clear();sent.clear();realtime.clear();}

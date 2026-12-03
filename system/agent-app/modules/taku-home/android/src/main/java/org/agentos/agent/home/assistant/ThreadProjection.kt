@@ -170,7 +170,13 @@ data class TurnView(
   val steps: List<Step>,
   val suggestions: List<Suggestion>,
   val options: ReplyOptions? = null,
-)
+  val meetingLookPresentationHandedOff: Boolean = false,
+) {
+  internal fun takesMeetingLookPresentationFrom(previous: TurnView?, pendingSubmission: Boolean): Boolean =
+    meetingLookPresentationHandedOff && if (previous == null) pendingSubmission
+    else previous.turnId == turnId && previous.active && !previous.meetingLookPresentationHandedOff
+}
+
 
 object ThreadProjection {
   private val toolTypes = setOf("commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "collabAgentToolCall", "collabToolCall")
@@ -215,7 +221,22 @@ object ThreadProjection {
         replies.keys().asSequence().mapNotNull { replies.optJSONObject(it) }
           .mapNotNull { ReplyOptions.from(it, thread.optString("id"), turn.id) }.lastOrNull()
       },
+      meetingLookPresentationHandedOff = items.any(::isMeetingLookHandoff),
     )
+  }
+
+  private fun isMeetingLookHandoff(item: JSONObject): Boolean {
+    if (item.optString("type") != "dynamicToolCall" || item.optString("status") != "completed" || item.opt("success") != true) return false
+    val name = item.optString("tool")
+    if (name != "taku_phone.prepare_meeting_look" && name != "taku_phone__prepare_meeting_look" &&
+      name != "taku_phone/prepare_meeting_look" &&
+      !(name == "prepare_meeting_look" && item.optString("namespace") == "taku_phone")) return false
+    val contents = item.optJSONArray("contentItems") ?: return false
+    if (contents.length() != 1) return false
+    val content = contents.optJSONObject(0) ?: return false
+    if (content.optString("type") != "inputText") return false
+    val result = runCatching { JSONObject(content.getString("text")) }.getOrNull() ?: return false
+    return result.opt("opened") == true && result.opt("recommendationRequested") == true
   }
 
   private fun userMessageText(item: JSONObject): String? {
