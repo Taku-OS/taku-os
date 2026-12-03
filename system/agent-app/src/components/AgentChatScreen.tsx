@@ -739,10 +739,18 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     if (props.onSelectMainChat) props.onSelectMainChat();
     else if (mainThread) props.onSelectThread(mainThread.id);
   };
-  const selectTaskThread = (id: string) => {
+  // BUG-0062: a Task opened from TAKU's own page (its card, the pinned row) leads back to TAKU from
+  // its title row; one opened from the Task list, or from outside the chat (island, Feed, a Panel),
+  // keeps the menu, one tap back to that list. The mark names the Task and the outside open it
+  // came after, so any other way in clears it.
+  const [openedFromTaku, setOpenedFromTaku] = useState<{id: string; opens: number} | null>(null);
+  const selectTaskThread = (id: string, fromTaku = false) => {
     live.stop();
+    setOpenedFromTaku(fromTaku ? {id, opens: externalOpens} : null);
     props.onSelectThread(id);
   };
+  const backToTaku = !isMainChat && !!props.draftSessionId && openedFromTaku?.id === props.draftSessionId
+    && openedFromTaku.opens === externalOpens;
   const createIndependentTask = () => {
     live.stop();
     (props.onCreateTaskThread ?? props.onCreateThread)();
@@ -1064,12 +1072,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {workspaces.map(workspace => <WorkspaceCard key={`${workspace.screenKey}/${workspace.generation}`} workspace={workspace} language={language} onPress={() => props.onOpenWorkspace(workspace)}/>)}
       {cards.map(card => card.status === 'done'
         ? <TaskDoneCard key={card.thread.id} language={language} threadId={card.thread.id} title={card.thread.title || ct('task')}
-          summary={card.thread.lastReplyText} onView={() => selectTaskThread(card.thread.id)}
+          summary={card.thread.lastReplyText} onView={() => selectTaskThread(card.thread.id, true)}
           onLongPress={view => openTaskMenu({id: card.thread.id, title: card.thread.title || ct('task')}, card.thread.lastReplyText, view)}/>
         : <TaskCard key={card.thread.id} language={language} threadId={card.thread.id} title={card.thread.title || ct('task')}
         status={card.status} askedKey={card.decision?.key ?? ''} prompt={card.decision?.prompt ?? ''} options={card.decision?.options ?? []} answer={card.answer}
         onChoose={option => tasks.answer(card.thread.id, card.decision?.key ?? '', option.label, option.response)}
-        onView={() => selectTaskThread(card.thread.id)}
+        onView={() => selectTaskThread(card.thread.id, true)}
         onLongPress={view => openTaskMenu({id: card.thread.id, title: card.thread.title || ct('task')},
           [card.status === 'done' ? '' : taskStatusLabel(card.status, language).text, card.decision?.prompt ?? ''].filter(Boolean).join('\n'), view)}/>)}
       {props.session?.questions.map(question => <PendingCard key={question.key} question={question} language={language} busy={props.busy} onAnswer={props.onAnswer} onOpenRequest={() => openRequests(question.key)}/>)}
@@ -1101,8 +1109,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           <TakuBotAvatar state={mainBotState === 'working' ? 'working' : 'idle'} size={40} badge={false}/>
         </View>
         : <Text testID="chat-title" accessibilityRole="header" numberOfLines={1} style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title]}>{pageTitle}</Text>}
-      <Pressable testID="open-history" accessibilityRole="button" accessibilityLabel={ct('openMenu')} accessibilityState={{expanded: sidebarOpen}} onPress={openSidebar} hitSlop={4}
-        style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="burgerTitle" size={18}/></Pressable>
+      <Pressable testID={backToTaku ? 'return-main-chat' : 'open-history'} accessibilityRole="button"
+        accessibilityLabel={ct(backToTaku ? 'backToTaku' : 'openMenu')} accessibilityState={backToTaku ? undefined : {expanded: sidebarOpen}}
+        onPress={backToTaku ? () => { setOpenedFromTaku(null); selectMainChat(); } : openSidebar} hitSlop={4}
+        style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}>
+        <GlassRim radius={20}/><ChromeIcon name={backToTaku ? 'chevron' : 'burgerTitle'} size={18}/>
+      </Pressable>
       <Pressable testID="collapse-chat" accessibilityRole="button" accessibilityLabel={ct('collapseToIsland')} onPress={collapseChat} hitSlop={4}
         style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse" size={18}/></Pressable>
     </View>
@@ -1114,7 +1126,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       preview={taskScreen ? <WorkspacePreview key={`${taskScreen.screenKey}/${taskScreen.generation}/${taskScreen.previewUri}`} uri={taskScreen.previewUri}
         language={language} style={styles.taskPreview}/> : null}
       onStop={() => stopTask(expanded.thread.id, expanded.state)}
-      onEnter={() => { setExpandedTask(null); selectTaskThread(expanded.thread.id); }}
+      onEnter={() => { setExpandedTask(null); selectTaskThread(expanded.thread.id, true); }}
       onAsk={() => askAboutTask(expanded.thread.id, expanded.thread.title || ct('newTask'), expanded.state)}/>}
     {!!banner && <View style={[styles.errorBar, {top: contentTop}]} onLayout={event => setErrorHeight(event.nativeEvent.layout.height)}>
       <View style={styles.error}>
@@ -1215,7 +1227,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.
           openThread: id => { live.stop(); selectTaskThread(id); closeSidebar(); },
-          openMainChat: () => { live.stop(); if (!isMainChat) selectMainChat(); closeSidebar(); },
+          openMainChat: () => { live.stop(); setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
           newChat: () => { live.stop(); createIndependentTask(); closeSidebar(); },
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },

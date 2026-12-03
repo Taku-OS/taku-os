@@ -73,8 +73,11 @@ answered there with the gateway's `answer` for that Task's own request, after wh
 "In progress" and only "View task" remains. A confirmation with details to review, free text or
 secrets are answered on the Task's page. A finished Task's card (2-1 1725:2396) shows its name and
 the opening of its reply (`lastReplyText`); tapping it opens the Task, which marks it read and
-removes the card. The 2-1 preview image and follow-up suggestions are not drawn yet. On a Task's page the same menu opens
-the sidebar (TAKU is its first row), the title is the Task's ("New task" until the runtime names
+removes the card. The 2-1 preview image and follow-up suggestions are not drawn yet. On a Task's page the title row's left
+button depends on how it was opened (BUG-0062): from TAKU's own page (a Task card, a finished
+Task's card, Enter task on a pinned Task) it is a chevron back to TAKU; from the Task list or from
+outside the chat it stays the menu, which opens the sidebar and that list in one tap (Taku Bot is
+its first entry). Back still leaves the chat as before. The title is the Task's ("New task" until the runtime names
 it), the capsule row is hidden and the composer reads "Reply in this task...". The statuses come from `readSession {statusOnly:true}` of each followed thread,
 one read at a time and only while TAKU is on screen; nothing is inferred from message text. An
 empty TAKU conversation greets the user with quick starts that put an opening line in the composer
