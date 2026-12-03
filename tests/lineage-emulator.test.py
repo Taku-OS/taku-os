@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
 """Image identity and AVD isolation checks; these never run adb or an emulator."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
+import tarfile
 import tempfile
 import unittest
 import zipfile
+
+def tempdir(test):
+    directory = tempfile.TemporaryDirectory()
+    test.addCleanup(directory.cleanup)
+    return directory.name
+
 
 CODE = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'image/emulator/start.py'))
 FILES = ('system-qemu.img', 'vendor-qemu.img', 'ramdisk-qemu.img', 'kernel-ranchu',
@@ -86,6 +95,15 @@ class EmulatorIsolation(unittest.TestCase):
         config = (avd / 'config.ini').read_text()
         self.assertIn('abi.type=x86_64\n', config)
         self.assertIn('hw.cpu.arch=x86_64\n', config)
+        self.assertIn('hw.cpu.ncore=4\n', config)
+        self.assertIn('hw.ramSize=4096\n', config)
+
+    def test_avd_resources_and_gpu_recorded(self):
+        digest, abi = CODE['verify_images'](self.root)
+        avd = CODE['prepare_avd'](self.root / 'avds', 'Small', self.root, digest, abi, 2, 3072, 'swiftshader_indirect')
+        config = (avd / 'config.ini').read_text()
+        for line in ('hw.cpu.ncore=2\n', 'hw.ramSize=3072\n', 'hw.gpu.mode=swiftshader_indirect\n'):
+            self.assertIn(line, config)
 
     def test_unknown_abi_rejected(self):
         self.write_receipt('riscv64')
@@ -105,7 +123,7 @@ class EmulatorAbi(unittest.TestCase):
     ABI = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'image/emulator/verify-abi.py'))
 
     def product(self, libraries, installed=()):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root = Path(tempdir(self))
         apk = root / self.ABI['AGENT']
         apk.parent.mkdir(parents=True)
         with zipfile.ZipFile(apk, 'w') as archive:
@@ -136,6 +154,104 @@ class EmulatorAbi(unittest.TestCase):
         root = self.product({'lib/x86_64/libhermes.so': 0x3E}, installed=('taku-magpie-runtime',))
         with self.assertRaisesRegex(ValueError, 'taku-magpie-runtime'):
             self.ABI['verify'](root, 'x86_64', ['taku-magpie-runtime'])
+
+
+class WindowsExport(unittest.TestCase):
+    EXPORT = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'image/emulator/export-windows.py'))
+
+    def setUp(self):
+        self.root = Path(tempdir(self))
+
+    def archive(self, abi='x86_64', extra=None):
+        records = []
+        with tarfile.open(self.root / 'images.tar.gz', 'w:gz') as tar:
+            for name in FILES:
+                raw = name.encode()
+                records.append({'path': name, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()})
+                self.add(tar, 'images/' + name, raw)
+            receipt = {'schema': 'taku.emulator-images/1', 'abi': abi, 'product': 'lineage_taku_emu_x86_64',
+                       'omittedArm64OnlyModules': ['TakuAudioEngine'], 'files': records}
+            self.add(tar, 'images.json', json.dumps(receipt).encode())
+            self.add(tar, 'island-artifacts.json', b'{}')
+            if extra:
+                extra(tar)
+        return self.root / 'images.tar.gz'
+
+    @staticmethod
+    def add(tar, name, raw):
+        info = tarfile.TarInfo(name)
+        info.size = len(raw)
+        tar.addfile(info, io.BytesIO(raw))
+
+    def test_x86_64_archive_becomes_windows_zip(self):
+        result = self.EXPORT['export'](self.archive(), self.root / 'taku.zip')
+        folder = result['folder']
+        self.assertTrue(folder.startswith('Taku-Emulator-x86_64-'))
+        self.assertEqual(result['omittedArm64OnlyModules'], ['TakuAudioEngine'])
+        with zipfile.ZipFile(self.root / 'taku.zip') as archive:
+            names = set(archive.namelist())
+            for name in ('start.py', 'Start-Taku.ps1', 'Start-Taku.cmd', 'README.txt', 'SHA256SUMS',
+                         'images.json', 'island-artifacts.json', 'images/system-qemu.img'):
+                self.assertIn(f'{folder}/{name}', names)
+            script = archive.read(f'{folder}/Start-Taku.ps1')
+            self.assertIn(b'\r\n', script)
+            self.assertNotIn(b'\r\r', script)
+            self.assertIn(b'images/kernel-ranchu', archive.read(f'{folder}/SHA256SUMS'))
+            archive.extractall(self.root / 'out')
+        digest, abi = CODE['verify_images'](self.root / 'out' / folder)
+        self.assertEqual((digest[:12], abi), (result['receiptSha256'][:12], 'x86_64'))
+        self.assertFalse((self.root / 'taku.zip.partial').exists())
+
+    def test_arm64_archive_refused(self):
+        with self.assertRaisesRegex(ValueError, 'x86_64'):
+            self.EXPORT['export'](self.archive('arm64-v8a'), self.root / 'taku.zip')
+        self.assertFalse((self.root / 'taku.zip').exists())
+
+    def test_link_and_unexpected_members_refused(self):
+        def link(tar):
+            info = tarfile.TarInfo('images/system.img')
+            info.type, info.linkname = tarfile.SYMTYPE, '/etc/passwd'
+            tar.addfile(info)
+        with self.assertRaisesRegex(ValueError, 'regular file'):
+            self.EXPORT['export'](self.archive(extra=link), self.root / 'a.zip')
+        with self.assertRaisesRegex(ValueError, 'Unexpected'):
+            self.EXPORT['export'](self.archive(extra=lambda tar: self.add(tar, 'secrets.txt', b'x')),
+                                  self.root / 'b.zip')
+
+    def test_existing_output_kept(self):
+        (self.root / 'taku.zip').write_text('keep')
+        with self.assertRaisesRegex(ValueError, 'exists'):
+            self.EXPORT['export'](self.archive(), self.root / 'taku.zip')
+        self.assertEqual((self.root / 'taku.zip').read_text(), 'keep')
+
+
+class EmulatorScripts(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parents[1] / 'image/emulator'
+
+    def test_shell_syntax(self):
+        for name in ('build.sh', 'cloud-run.sh'):
+            subprocess.run(['bash', '-n', str(self.ROOT / name)], check=True)
+
+    def test_cloud_run_rejects_unknown_arch_before_touching_host(self):
+        result = subprocess.run(['bash', str(self.ROOT / 'cloud-run.sh')], capture_output=True, text=True,
+                                env={'PATH': os.environ['PATH'], 'TAKU_RUN': '/nonexistent/run',
+                                     'TAKU_EMULATOR_ARCH': 'riscv64'})
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('Invalid TAKU_EMULATOR_ARCH', result.stderr)
+
+    def test_cloud_run_requires_google_inputs_for_arm64_default(self):
+        result = subprocess.run(['bash', str(self.ROOT / 'cloud-run.sh')], capture_output=True, text=True,
+                                env={'PATH': os.environ['PATH'], 'TAKU_RUN': '/nonexistent/run',
+                                     'TAKU_EMULATOR_BUILD_NUMBER': '1'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('TAKU_GAPPS_DIR', result.stderr)
+
+    def test_windows_launcher_defaults(self):
+        script = (self.ROOT / 'windows/Start-Taku.ps1').read_text()
+        for needle in ('[int]$Cores = 4', '[int]$RamMB = 4096', '-accel-check', 'HypervisorPlatform',
+                       "'--cores'", "'--ram'", "'--gpu'"):
+            self.assertIn(needle, script)
+        self.assertTrue(script.isascii(), 'Windows PowerShell 5.1 reads BOM-less scripts as ANSI')
 
 
 if __name__ == '__main__':

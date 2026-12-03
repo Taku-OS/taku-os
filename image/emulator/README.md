@@ -89,7 +89,36 @@ runs `verify-abi.py`, which rejects an Agent without x86_64 libraries or an inst
 ARM64-only module, and records `omittedArm64OnlyModules` in `images.json`.
 `start.py` reads the receipt ABI, so the same launcher creates an x86_64 AVD; on Windows it
 uses `emulator.exe`, `%LOCALAPPDATA%\Android\Sdk` and hard links when symlinks are not
-permitted. Enable WHPX (Windows Hypervisor Platform) or AEHD for `-accel on`.
+permitted. Enable WHPX (Windows Hypervisor Platform) or AEHD for `-accel on`. `--cores`,
+`--ram` (MiB) and `--gpu` (default 4, 4096, `host`) set a new AVD's resources.
+
+On the cloud builder, `cloud-run.sh` is the host driver for either ABI: it checks
+`worker.lock`, other `taku-*` containers and free disk, verifies the sealed input, mounts a
+fresh OverlayFS upper over the pinned source and runs `build.sh` without network. With
+`TAKU_EMULATOR_ARCH=x86_64` no Google mounts are needed; ARM64 with Google apps requires
+`TAKU_GAPPS_DIR` and `TAKU_GOOGLE_APPS_DIR`.
+
+```sh
+run=/mnt/taku-build/runs/emulator-x86_64-<commit>-<date>   # contains input/ (sealed snapshot)
+sudo env TAKU_RUN=$run TAKU_EMULATOR_ARCH=x86_64 TAKU_EMULATOR_BUILD_NUMBER=$(date -u +%Y%m%d%H%M%S) \
+  nohup setsid bash $run/input/image/emulator/cloud-run.sh > $run/driver.log 2>&1 < /dev/null &
+```
+
+### Windows package
+
+`export-windows.py` turns an x86_64 `images.tar.gz` into a ZIP with the verified images,
+receipts, `start.py`, `Start-Taku.ps1`/`Start-Taku.cmd`, a README and `SHA256SUMS`. It refuses
+ARM64 receipts, links and unexpected archive members.
+
+```sh
+python3 image/emulator/export-windows.py --archive results/images.tar.gz --output Taku-Emulator-x86_64.zip
+```
+
+On Windows, extract the ZIP and run `Start-Taku.cmd` (parameters: `-Cores`, `-RamMB`, `-Gpu`,
+`-Port`, `-SdkRoot`). It checks for an AMD64 host, `emulator.exe`, `emulator -accel-check`
+(WHPX/AEHD) and Python 3.8+, then calls `start.py` with a dedicated AVD under
+`%LOCALAPPDATA%\Taku\Emulator\avds` named after the receipt hash and folder, and waits for
+`sys.boot_completed` over the explicit serial. See `windows/README.txt` for the end-user steps.
 
 ## Start a new local instance
 

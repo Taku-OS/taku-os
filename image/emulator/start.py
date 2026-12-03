@@ -13,11 +13,16 @@ import time
 # Receipt ABI -> AVD CPU architecture. x86_64 images need an x86_64 host (WHPX/AEHD/KVM);
 # they carry no ARM translation.
 CPU_ARCH = {'arm64-v8a': 'arm64', 'x86_64': 'x86_64'}
+GPU_MODES = ('host', 'auto', 'angle_indirect', 'swiftshader_indirect')
 
 
 def sha(path):
     with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        # Chunked rather than hashlib.file_digest so Windows hosts with Python 3.8+ work.
+        digest = hashlib.sha256()
+        while chunk := stream.read(1 << 20):
+            digest.update(chunk)
+        return digest.hexdigest()
 
 
 def verify_images(directory):
@@ -58,7 +63,7 @@ def sdk_names(image):
                 os.link(image / original, target)
 
 
-def prepare_avd(home, name, directory, digest, abi='arm64-v8a'):
+def prepare_avd(home, name, directory, digest, abi='arm64-v8a', cores=4, ram_mb=4096, gpu='host'):
     avd = home / (name + '.avd')
     ini = home / (name + '.ini')
     identity = {'schema': 'taku.custom-avd/1', 'images': str(directory), 'receiptSha256': digest}
@@ -71,8 +76,8 @@ def prepare_avd(home, name, directory, digest, abi='arm64-v8a'):
     avd.mkdir()
     config = {
         'AvdId': name, 'avd.ini.displayname': name, 'avd.ini.encoding': 'UTF-8',
-        'abi.type': abi, 'hw.cpu.arch': CPU_ARCH[abi], 'hw.cpu.ncore': '4',
-        'hw.ramSize': '4096', 'hw.gpu.enabled': 'yes', 'hw.gpu.mode': 'host',
+        'abi.type': abi, 'hw.cpu.arch': CPU_ARCH[abi], 'hw.cpu.ncore': str(cores),
+        'hw.ramSize': str(ram_mb), 'hw.gpu.enabled': 'yes', 'hw.gpu.mode': gpu,
         'hw.keyboard': 'yes', 'hw.lcd.width': '1080', 'hw.lcd.height': '2424',
         'hw.lcd.density': '420', 'hw.lcd.depth': '32', 'hw.lcd.vsync': '60',
         'hw.mainKeys': 'no', 'hw.audioInput': 'yes', 'hw.camera.back': 'virtualscene',
@@ -105,7 +110,14 @@ def main():
     parser.add_argument('--name', required=True)
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--sdk', type=Path, default=default_sdk())
+    parser.add_argument('--cores', type=int, default=4, choices=range(2, 17), metavar='2-16')
+    parser.add_argument('--ram', type=int, default=4096, help='Guest RAM in MiB (2048-16384)')
+    # host is fastest; swiftshader_indirect is the software fallback for hosts whose GPU driver
+    # the emulator rejects. The choice is recorded in a new AVD's config.ini.
+    parser.add_argument('--gpu', default='host', choices=GPU_MODES)
     args = parser.parse_args()
+    if not 2048 <= args.ram <= 16384:
+        parser.error('Choose --ram from 2048 to 16384 MiB')
     if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', args.name):
         parser.error('Invalid AVD name')
     if args.port % 2 or not 5554 <= args.port <= 5682:
@@ -120,14 +132,14 @@ def main():
     directory, home = args.images.resolve(), args.avd_home.resolve()
     digest, abi = verify_images(directory)
     sdk_names(directory / 'images')
-    avd = prepare_avd(home, args.name, directory, digest, abi)
+    avd = prepare_avd(home, args.name, directory, digest, abi, args.cores, args.ram, args.gpu)
     image = directory / 'images'
     emulator = args.sdk / 'emulator' / ('emulator.exe' if os.name == 'nt' else 'emulator')
     command = [str(emulator), '-avd', args.name, '-port', str(args.port),
                '-sysdir', str(image), '-system', str(image / 'system-qemu.img'),
                '-vendor', str(image / 'vendor-qemu.img'), '-ramdisk', str(image / 'ramdisk-qemu.img'),
                '-kernel', str(image / 'kernel-ranchu'), '-initdata', str(image / 'userdata.img'),
-               '-gpu', 'host', '-accel', 'on', '-no-snapshot', '-no-boot-anim',
+               '-gpu', args.gpu, '-cores', str(args.cores), '-memory', str(args.ram), '-accel', 'on', '-no-snapshot', '-no-boot-anim',
                '-no-metrics', '-crash-report-mode', 'disabled']
     env = {**os.environ, 'ANDROID_AVD_HOME': str(home), 'ANDROID_SDK_ROOT': str(args.sdk)}
     with (avd / 'emulator.log').open('ab') as log:
