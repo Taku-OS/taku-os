@@ -97,6 +97,16 @@
         <category android:name="android.intent.category.DEFAULT" />
       </intent-filter>
     </activity>
+    <!-- My projects: one session on its own light window (not MainActivity, not the Expo Router
+         stack), so one Back returns to the My projects page or to wherever the card was opened. -->
+    <activity android:name="org.agentos.agent.home.steward.StewardSessionActivity"
+              android:launchMode="singleTop"
+      android:exported="false" android:taskAffinity="org.agentos.agent.steward"
+      android:screenOrientation="portrait" android:windowSoftInputMode="adjustResize"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|navigation"
+      android:theme="@style/Theme.TakuStewardSession" />
+    <!-- My projects: Approve once on a lock-screen card (explicit PendingIntent, after unlock). -->
+    <receiver android:name="org.agentos.agent.home.steward.StewardActionReceiver" android:exported="false" />
     <receiver android:name="org.agentos.agent.home.HomeRoleReceiver" android:exported="false">
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED" />

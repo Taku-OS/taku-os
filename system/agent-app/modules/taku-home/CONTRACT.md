@@ -150,6 +150,46 @@ state for shell callers; unknown methods answer `{ok:false,code:"UNKNOWN_METHOD"
 
 Long-pressing the desktop card opens the Unpin menu. Normal input, selection and action taps keep their existing behavior. The menu uses the shared card's native Unpin operation and displays its errors. A root runs one read at a time and coalesces invalidations received during that read into the latest pending read. Starting directory observation is idempotent. The initial directory replay is retained: it can include a commit that arrived while the root was starting, and the root coalesces it with its initial read.
 
+## My projects
+
+Home ships one built-in page and one Feed card for My projects (Codex and Claude Code sessions on
+the user's computers, served by each computer's Taku bridge). Neither is an Assistant Panel or a
+published FeedCard: they need no Assistant change, never appear in `panels/list`, the Panel
+navigation projection or `feed/list`, and cannot be unpinned or removed.
+
+* **Page.** `HomePagerOrder` places it after the app pages and before the Panel pages
+  (`builtins = 1`, key `builtin:my-projects`). Compose mounts the RN root **`TakuMyProjects`**
+  with props `{bottomInset}` while the page is on screen or one page away, like a Panel page.
+* **Feed card.** When at least one computer is paired, the first card under the pinned row is the shared glass frame around the RN root
+  **`TakuMyProjectsCard`**, sized by `TakuSteward.reportFeedCardHeight`. Its one action, Open Panel,
+  starts `HomeActivity` with action `org.agentos.agent.action.OPEN_MY_PROJECTS`, which scrolls the
+  pager to the page.
+* **Native module `TakuSteward`** (`steward/`): `notify(json)` posts one standard notification per
+  bridge `notification_trigger` of kind `approval_requested`, `question_asked`, `review_ready` or
+  `run_failed` (deduplicated by `eventId`; tag `steward:<computerId>:<sessionId>`), `cancelSession`,
+  `setComputers` (mirror for the Approve once receiver), `openMyProjects`, `openSession`
+  (starts `StewardSessionActivity` with extras `computerId`, `sessionId`, `openDiff`),
+  `closeSession`, `pickImage`, `notificationsAllowed`, `requestNotifications`, `deviceName`.
+* **Session window.** `StewardSessionActivity` mounts the RN root **`TakuStewardSession`** (props
+  `{computerId, sessionId, openDiff}`) on the shared ReactHost with its own light theme
+  (`Theme.TakuStewardSession`, window `#C6D3E8`, dark status icons). It never starts `MainActivity`
+  or the Expo Router stack: from Home it stacks on Home's task, from a lock-screen card it starts
+  its own task, and one Back (header button or system edge swipe) finishes it. The Model and
+  Changes sheets are RN modals that take Back while open. Lock-screen Open session / Review diff
+  open the same activity.
+* **Lock-screen card.** Private visibility with a public version, the provider mark as large icon,
+  the computer as sub text and at most two authentication-required actions: `Open session` first,
+  then the primary (`Approve once`, `Reply`, `Review diff`). Approve once broadcasts to
+  `StewardActionReceiver`, which verifies the paired computer and submits the original approval ID.
+  Expired requests dismiss only their own card. An unreachable computer leaves Open session available.
+* **Network.** The taku-agent release network policy permits plain HTTP only to `127.0.0.1`, `localhost` and
+  `*.local` (the bridge over USB `adb reverse` or mDNS); other release destinations require HTTPS. Debug builds permit LAN IPs and Metro.
+  For a paired request, the phone verifies a fresh HMAC challenge for the paired origin and caches
+  the result for up to 60 seconds. USB pairing may also save a verified mDNS origin. The phone
+  signs the method, path and body of each request, including events, images and notification actions.
+  The paired secret is never used as an HTTP bearer on these paths. Local pairing and content
+  still need a trusted transport. A bridge without proof support must be updated.
+
 ## Agent access
 
 `content call --uri content://org.agentos.agent.home-feed --method <method> --arg '<json>'`
