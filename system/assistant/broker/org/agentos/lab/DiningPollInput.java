@@ -168,6 +168,10 @@ final class DiningPollInput {
     }
 
     static JSONArray taskInventory() throws Exception {
+        return taskInventory(null);
+    }
+
+    static JSONArray taskInventory(String recoveryGeneration) throws Exception {
         // The SDK's public task API cannot list tasks across displays and Android users.
         Object service = invoke(Class.forName("android.app.ActivityTaskManager").getMethod("getService"), null);
         Method tasks = Class.forName("android.app.IActivityTaskManager")
@@ -178,12 +182,18 @@ final class DiningPollInput {
         JSONArray out = new JSONArray();
         for (Object entry : inventory) {
             if (!(entry instanceof ActivityManager.RunningTaskInfo task)) throw error("DINING_POLL_SCREEN_UNAVAILABLE");
-            out.put(new JSONObject().put("taskId", task.taskId)
+            JSONObject observed = new JSONObject().put("taskId", task.taskId)
                     .put("userId", task.getClass().getField("userId").getInt(task))
                     .put("displayId", task.getClass().getField("displayId").getInt(task))
                     .put("packageName", task.baseActivity == null ? "" : task.baseActivity.getPackageName())
                     .put("topPackage", task.topActivity == null ? "" : task.topActivity.getPackageName())
-                    .put("visible", task.getClass().getField("isVisible").getBoolean(task)));
+                    .put("visible", task.getClass().getField("isVisible").getBoolean(task));
+            if (recoveryGeneration != null) {
+                observed.put("recoveryOwned", task.baseIntent != null
+                        && recoveryGeneration.equals(
+                                task.baseIntent.getStringExtra(DiningBookingRecoveryScreen.TASK_OWNER)));
+            }
+            out.put(observed);
         }
         return out;
     }
@@ -346,7 +356,10 @@ final class DiningPollInput {
                     if (interrupted) result.put("cancelled", true);
                     return result;
                 }
-                if (System.nanoTime() >= deadline) throw error("DINING_POLL_NATIVE_RESULT_UNKNOWN");
+                if (System.nanoTime() >= deadline) {
+                    if (DiningBookingInput.RECOVER.equals(argument.optString("action"))) cancel(cancel);
+                    throw error("DINING_POLL_NATIVE_RESULT_UNKNOWN");
+                }
                 try {
                     Thread.sleep(20);
                 } catch (InterruptedException stopped) {

@@ -265,6 +265,44 @@ public final class DiningBrokerTest {
                 new JSONArray().put(appTask(91, 1, 0, "com.opentable").put("visible", false)), 1));
     }
 
+    private static void bookingLookupRequiresItsOwnReadOnlyBackgroundTask() throws Exception {
+        JSONObject input = new JSONObject().put("op", "diningPollInput").put("action", "booking-recover")
+                .put("watchId", DiningWatchFixture.watchId(INTENT)).put("intentId", INTENT)
+                .put("bookingKey", "booking:" + "a".repeat(40))
+                .put("bookingTaskId", "1795450000001").put("executionThreadId", THREAD);
+        check(DiningBookingInput.handles("booking-recover"), "broker dispatches the dedicated lookup action");
+        DiningBookingInput.request(input);
+        for (String field : new String[]{"recoveryScreen", "readOnlyBooking", "readOnlyForeground",
+                "packageName", "taskId", "binding"}) {
+            rejects("BOOKING_RECEIPT_INVALID_ARGUMENT", () -> DiningBookingInput.request(
+                    new JSONObject(input.toString()).put(field, new JSONObject())));
+        }
+        check(!NativeBridge.isCallerAuthorized(10001, input, uid -> true),
+                "third-party root-socket grants do not authorize callbacks or booking lookup");
+        check(!NativeBridge.isCallerAuthorized(2000, input, uid -> true),
+                "shell callers must go through Assistant's public interface");
+        String openTable = "com.opentable";
+        JSONObject tagged = appTask(81, 0, 9, openTable).put("recoveryOwned", true);
+        JSONObject existing = appTask(82, 0, 0, openTable);
+        check(DiningBookingRecoveryScreen.ownedTask(new JSONArray().put(existing).put(tagged), 9, 0, true) == 81,
+                "lookup sees only the tagged task, leaving foreground OpenTable alone");
+        check(DiningBookingRecoveryScreen.ownedTask(new JSONArray().put(existing), 9, 0, true) == -1,
+                "no task on the dedicated display is not confirmation");
+        rejects("BOOKING_RECEIPT_TARGET_CHANGED", () -> DiningBookingRecoveryScreen.ownedTask(
+                new JSONArray().put(tagged).put(appTask(83, 0, 0, openTable).put("recoveryOwned", true)), 9, 0, true));
+        rejects("BOOKING_RECOVERY_SCREEN_BUSY", () -> DiningBookingRecoveryScreen.ownedTask(
+                new JSONArray().put(tagged).put(appTask(82, 0, 9, openTable)), 9, 0, false));
+        rejects("BOOKING_RECOVERY_SCREEN_BUSY", () -> DiningBookingRecoveryScreen.ownedTask(
+                new JSONArray().put(new JSONObject(tagged.toString()).put("userId", 10)), 9, 0, true));
+        rejects("BOOKING_RECEIPT_TARGET_CHANGED", () -> DiningBookingRecoveryScreen.ownedTask(
+                new JSONArray().put(new JSONObject(tagged.toString()).put("topPackage", WHATSAPP)), 9, 0, true));
+        JSONObject loading = new JSONObject(tagged.toString()).put("visible", false);
+        check(DiningBookingRecoveryScreen.ownedTask(new JSONArray().put(loading), 9, 0, true) == -1,
+                "wait until the tagged task actually becomes visible");
+        rejects("BOOKING_RECOVERY_SCREEN_BUSY", () -> DiningBookingRecoveryScreen.ownedTask(
+                new JSONArray().put(loading).put(appTask(82, 0, 9, WHATSAPP)), 9, 0, true));
+    }
+
     private static void uberEvidenceRequiresNativeRideDispatch() throws Exception {
         JSONObject nativeDispatch = new JSONObject().put("diningRideKey", INTENT).put("composerRequestId", INTENT);
         check(PhoneRideReview.authorizedRideRequest(nativeDispatch), "native ride task carries the exact dispatch key");
@@ -333,6 +371,7 @@ public final class DiningBrokerTest {
         bookingEvidenceRequiresTheMatchingConfirmedTask();
         bookingInputStaysScopedAfterDispatch();
         bookingRecoveryIsReadOnlyAndBoundToVisibleScope();
+        bookingLookupRequiresItsOwnReadOnlyBackgroundTask();
         uberEvidenceRequiresNativeRideDispatch();
         rideCalendarObservationUsesBrokerForegroundScope();
         System.out.println("DiningBrokerTest: Yelp routing, poll ownership and observation, OpenTable binding, Uber dispatch, calendar probe, and cleanup passed");

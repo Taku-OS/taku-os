@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 
+import org.agentos.assistant.DiningBookingRecoveryPolicy.Recovery;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -41,8 +42,25 @@ final class DiningPollBooking {
 
     static synchronized void save(Context context, JSONObject watch) throws Exception {
         JSONObject all = ledger(context);
-        all.put(watch.getString("id"), watch);
+        String id = watch.getString("id");
+        JSONObject previous = all.optJSONObject(id);
+        if (previous != null && previous.has("openTableSubmission")) {
+            // The original checkout and recovery state can change on the broker callback thread.
+            // An older watch snapshot cannot erase its claim or undo a verified receipt.
+            if (state(previous).phase() == Phase.CONFIRMED && state(watch).phase() != Phase.CONFIRMED)
+                throw new IOException("BOOKING_RECEIPT_TARGET_CHANGED");
+            watch.put("openTableSubmission", previous.getJSONObject("openTableSubmission"));
+            if (previous.has(DiningBookingRecovery.FIELD))
+                watch.put(DiningBookingRecovery.FIELD, previous.getJSONObject(DiningBookingRecovery.FIELD));
+            Recovery recovery = DiningBookingRecovery.status(watch);
+            if (recovery != null) DiningBookingRecovery.store(watch, recovery);
+        }
+        all.put(id, watch);
         saveLedger(context, all);
+        if (watch.has("openTableSubmission")) {
+            DiningBookingRecoveryJob.update(context, all, -1);
+            if (!recoveryStatus(previous).equals(recoveryStatus(watch))) postRecoveryNotice(context, id, 0);
+        }
         if (owner == null) owner = context.getApplicationContext();
         if (needsEffectRecovery(watch)) scheduleRecovery(2_000);
     }
@@ -51,8 +69,49 @@ final class DiningPollBooking {
             Context context, String id, Booking expected, JSONObject attempt, int user)
             throws Exception {
         JSONObject all = ledger(context);
-        DiningBookingClaim.reserve(all, id, expected, attempt, user);
+        JSONObject watch = DiningBookingClaim.reserve(all, id, expected, attempt, user);
+        Recovery recovery = DiningBookingRecovery.status(watch);
+        if (recovery == null) throw new IOException("BOOKING_RECOVERY_STATE_UNAVAILABLE");
+        DiningBookingRecovery.store(watch, recovery);
         saveLedger(context, all);
+        DiningBookingRecoveryJob.update(context, all, -1);
+        postRecoveryNotice(context, id, DiningBookingRecoveryPolicy.START_DELAY_MS);
+    }
+
+    private static String recoveryStatus(JSONObject watch) {
+        JSONObject recovery = watch == null ? null : watch.optJSONObject(DiningBookingRecovery.FIELD);
+        return recovery == null ? "" : recovery.optString("status");
+    }
+
+    private static void postRecoveryNotice(Context context, String id, long delay) {
+        Context app = context.getApplicationContext();
+        MAIN.postDelayed(() -> execute(() -> DiningBookingRecovery.show(app, id)), delay);
+    }
+
+    static synchronized JSONObject updateRecovery(
+            Context context, JSONObject snapshot, Recovery expected, Recovery next) throws Exception {
+        JSONObject all = ledger(context);
+        JSONObject watch = all.optJSONObject(snapshot.getString("id"));
+        if (watch == null) return null;
+        JSONObject claim = watch.optJSONObject("openTableSubmission");
+        if (claim == null
+                || !claim.getString("operationToken")
+                        .equals(snapshot.getJSONObject("openTableSubmission").optString("operationToken"))
+                || !expected.equals(DiningBookingRecovery.status(watch))) return null;
+        String previous = recoveryStatus(watch);
+        DiningBookingRecovery.store(watch, next);
+        saveLedger(context, all);
+        DiningBookingRecoveryJob.update(context, all, -1);
+        if (!previous.equals(next.status().name())) postRecoveryNotice(context, watch.getString("id"), 0);
+        return watch;
+    }
+
+    static synchronized void refreshRecoveryJobs(Context context, int finished) {
+        try {
+            DiningBookingRecoveryJob.update(context, ledger(context), finished);
+        } catch (Exception unavailable) {
+            android.util.Log.w("TakuDining", "Booking recovery scheduling deferred");
+        }
     }
 
     static synchronized void confirmCheckoutDispatch(
@@ -191,6 +250,12 @@ final class DiningPollBooking {
         activate(app);
         execute(
                 () -> {
+                    try {
+                        DiningBookingRecovery.run(app, false, () -> false);
+                    } catch (Exception unavailable) {
+                        android.util.Log.w("TakuDining", "Booking recovery restore deferred");
+                    }
+                    refreshRecoveryJobs(app, -1);
                     try {
                         for (JSONObject intent :
                                 DiningPollSend.recentSentIntents(
