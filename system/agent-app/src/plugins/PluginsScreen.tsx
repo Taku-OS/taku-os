@@ -1,7 +1,8 @@
 /**
- * Plugin Market overview (Figma 4-1, node 1482:1512): the Installed strip, then plugins by section
- * (Popular for recommended catalog entries, then each category). Installed rows open a menu
- * (4-1-2): Details, Chat with Taku, Manage, Uninstall; catalog rows install with +.
+ * Plugin Market overview (Figma 4-1, node 1725:4288): the Installed strip, then every plugin the
+ * marketplaces offer by section (Popular for featured entries, then each category), and the
+ * search field pinned at the bottom. Installed rows open a menu (4-1-2): Details, Chat with Taku,
+ * Manage, Uninstall; the rest install with +.
  */
 import React, {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, BackHandler, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions} from 'react-native';
@@ -11,7 +12,7 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {EdgeBlur} from '../native/EdgeBlur';
 import {GlassRim} from '../chat/ChatSurfaces';
 import {ChromeIcon} from '../chat/ChromeIcon';
-import {GlassMenu, PageHeader, RoundButton} from '../chat/ChatOverlays';
+import {GlassMenu, PageHeader} from '../chat/ChatOverlays';
 import {chatBlur, chatColors, chatType, themedStyles, useChatAppearance} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
@@ -22,6 +23,7 @@ import {useTakuFonts} from '../theme/useTakuFonts';
 import {installedStrip, marketSections, SECTION_PREVIEW} from './marketModel';
 import {PluginRow, PluginTile, SectionTitle, usePluginActions} from './PluginUi';
 import {usePluginList} from './repository';
+import {isCodexPluginId} from './nativeRepository';
 import type {PluginSummary} from './contracts';
 
 type Menu = {plugin: PluginSummary; x: number; y: number; width: number; height: number};
@@ -39,14 +41,14 @@ export function PluginsScreen() {
   const list = usePluginList();
   const actions = usePluginActions({language, onChanged: () => { void list.refresh(); }});
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
+  const searching = query.trim() !== '';
   const [menu, setMenu] = useState<Menu | null>(null);
   const [height, setHeight] = useState(0);
   const anchors = useRef<Record<string, React.ComponentRef<typeof View> | null>>({});
   useEffect(() => {
     if (!searching) return;
-    const back = BackHandler.addEventListener('hardwareBackPress', () => { setSearching(false); setQuery(''); return true; });
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { setQuery(''); return true; });
     return () => back.remove();
   }, [searching]);
   if (!fonts && !fontError) return <View style={styles.root}/>;
@@ -57,6 +59,9 @@ export function PluginsScreen() {
   const sections = marketSections(list.installed, list.catalog, query, t('popular'));
   const strip = installedStrip(list.installed);
   const headerBottom = insets.top + 64;
+  // Figma 4-1 Bottom: the 48 dp search field 16 dp above the gesture bar (or the keyboard).
+  const searchBottom = Math.max(insets.bottom, imeBottom) + 16;
+  const searchTop = height - searchBottom - 48;
   const row = (plugin: PluginSummary) => <PluginRow key={plugin.id} plugin={plugin} language={language} onPress={() => openDetails(plugin)}
     moreRef={view => { anchors.current[plugin.id] = view; }} onMore={() => openMenu(plugin)}
     onInstall={() => { void actions.install(plugin); }}/>;
@@ -66,10 +71,10 @@ export function PluginsScreen() {
   const menuBelow = menu ? menu.y - 6 + MENU_HEIGHT <= screenHeight - insets.bottom - 16 : true;
   return <View style={styles.root} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={headerBottom + 8} topFull={0}
-      bottomSharp={height > 0 ? height - insets.bottom - 48 : -1} bottomFull={height} sigma={chatBlur.edgeSigma} fade
+      bottomSharp={height > 0 ? searchTop - 32 : -1} bottomFull={height > 0 ? searchTop + 16 : 0} sigma={chatBlur.edgeSigma} fade
       uniformSigma={menu ? chatBlur.menuSigma : 0}>
       <ScrollView testID="plugins-overview" keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.content, {paddingTop: headerBottom + 8, paddingBottom: insets.bottom + (searching ? 96 : 48)}]}>
+        contentContainerStyle={[styles.content, {paddingTop: headerBottom + 8, paddingBottom: searchBottom + 48 + 32}]}>
         {!searching && list.installed.length > 0 && <View style={styles.section}>
           <SectionTitle title={t('installedCount').replace('{n}', String(list.installed.length))} language={language}
             action={strip.more ? {label: expanded.has('installed') ? t('showLess') : t('seeAll'), onPress: () => toggle('installed')} : undefined}/>
@@ -101,24 +106,21 @@ export function PluginsScreen() {
     {!!actions.notice && <Pressable accessibilityRole="button" onPress={actions.clearNotice} style={[styles.notice, {top: headerBottom}]}>
       <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error]}>{actions.notice}</Text>
     </Pressable>}
-    <PageHeader top={insets.top} title={t('pluginsTitle')} left={{icon: 'chevron', label: t('back'), onPress: back, testID: 'plugins-back'}}
-      right={searching ? undefined : {icon: 'search', label: t('searchPlugins'), onPress: () => setSearching(true), testID: 'plugins-search'}}/>
-    {searching && <View style={[styles.searchBar, {bottom: Math.max(insets.bottom, imeBottom) + 16}]}>
-      <View style={styles.searchField}>
-        <GlassRim radius={24}/>
-        <View style={styles.searchGlyph}><ChromeIcon name="searchField" size={18}/></View>
-        <TextInput testID="plugins-search-input" value={query} onChangeText={setQuery} autoFocus placeholder={t('searchPlaceholder')}
-          placeholderTextColor={chatColors.placeholder} accessibilityLabel={t('searchPlugins')}
-          style={[chatType.bodyLg(containsChinese(query)), styles.primary, styles.searchInput]}/>
-      </View>
-      <RoundButton icon="close" label={t('closeSearch')} size={48} onPress={() => { setSearching(false); setQuery(''); }}/>
-    </View>}
+    <PageHeader top={insets.top} title={t('pluginsTitle')} left={{icon: 'chevron', label: t('back'), onPress: back, testID: 'plugins-back'}}/>
+    <View style={[styles.searchField, {bottom: searchBottom}]}>
+      <GlassRim radius={24}/>
+      <View style={styles.searchGlyph}><ChromeIcon name="searchField" size={18}/></View>
+      <TextInput testID="plugins-search-input" value={query} onChangeText={setQuery} placeholder={`${t('searchPlugins')}…`}
+        placeholderTextColor={chatColors.placeholder} accessibilityLabel={t('searchPlugins')} returnKeyType="search"
+        style={[chatType.bodyLg(containsChinese(query)), styles.primary, styles.searchInput]}/>
+    </View>
     {menu && <Modal transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setMenu(null)}>
       <Pressable testID="plugin-menu-scrim" style={StyleSheet.absoluteFill} accessibilityLabel={t('done')} onPress={() => setMenu(null)}/>
       {/* Figma 4-1-2: the menu's top meets the row's top, flush with the list's right edge. */}
       <GlassMenu testID="plugin-menu" style={[styles.menu, menuBelow ? {top: menu.y - 6} : {top: menu.y + menu.height + 6 - MENU_HEIGHT}]} items={[
         {key: 'details', label: t('pluginDetails'), icon: 'plugins', onPress: () => { setMenu(null); openDetails(menu.plugin); }},
-        {key: 'chat', label: t('chatWithTaku'), icon: 'aiEdit', disabled: menu.plugin.enabled !== true, onPress: () => { setMenu(null); actions.chat(menu.plugin); }},
+        // The composer's `@` attaches God Mode plugins only (composer/plugin/add resolves them there).
+        {key: 'chat', label: t('chatWithTaku'), icon: 'aiEdit', disabled: menu.plugin.enabled !== true || isCodexPluginId(menu.plugin.id), onPress: () => { setMenu(null); actions.chat(menu.plugin); }},
         {key: 'manage', label: t('managePlugin'), icon: 'settings', onPress: () => { setMenu(null); router.push({pathname: '/plugin-settings', params: {pluginId: menu.plugin.id}}); }},
         {key: 'uninstall', label: t('uninstall'), icon: 'trash', destructive: true, dividerBefore: true, onPress: () => { setMenu(null); actions.uninstall(menu.plugin); }},
       ]}/>
@@ -139,8 +141,8 @@ const styles = themedStyles(() => StyleSheet.create({
   status: {paddingVertical: 24, textAlign: 'center', alignSelf: 'center'},
   notice: {position: 'absolute', left: 16, right: 16, paddingVertical: 8},
   menu: {position: 'absolute', right: 16},
-  searchBar: {position: 'absolute', left: 16, right: 16, flexDirection: 'row', alignItems: 'center', gap: 12},
-  searchField: {flex: 1, height: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 8,
+  // Figma 1725:4571: 364 dp of the 412 dp frame, #202020 / 64 % glass pill.
+  searchField: {position: 'absolute', left: 24, right: 24, height: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 8,
     borderRadius: 9999, backgroundColor: chatColors.glass},
   searchGlyph: {width: 32, height: 32, alignItems: 'center', justifyContent: 'center'},
   searchInput: {flex: 1, paddingVertical: 0},
