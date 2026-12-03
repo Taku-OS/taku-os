@@ -29,3 +29,7 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += ro.taku.image.target=emulator
 
 # A developer image must never consume the Pixel OTA feed.
 PRODUCT_SYSTEM_EXT_PROPERTIES += lineage.updater.uri=http://127.0.0.1:9/emulator-no-ota
+
+# Shared cloud source trees may include Pixel vendor blobs (e.g. vendor/google/tokay)
+# whose ARM64-only Rust prebuilts fail Soong analysis on x86_64.
+PRODUCT_SOURCE_ROOT_DIRS += -vendor/google
