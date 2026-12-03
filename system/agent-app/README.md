@@ -97,7 +97,7 @@ the conversation slides right (280 ms; 220 ms back), and its chevron, Back, or c
 it slides it out again. Its title row has Settings (left) and the chevron (right). Taku Bot, the
 main conversation, sits on top and opens it; its badge shows the main conversation working (the
 nine-dot loader) or holding a reply the user has not read (orange chat badge), a 24 dp disc inside a 4 dp ring drawn outside it (32 dp overall, 6 dp past the face's corner, as in Figma); its eyes look down at the work while
-it works and up otherwise, with no badge when idle. Panels and Plugins follow, then Tasks with its own New task button and every
+it works and up otherwise, with no badge when idle. The badge comes from the Task list, read when the sidebar opens; while the sidebar is open on a Task's page TAKU's own status is followed as well (`chat/takuBotState.ts`), so the working badge clears as TAKU's turn ends and the list read that follows brings its unread badge, without reopening the sidebar. Panels and Plugins follow, then Tasks with its own New task button and every
 Task: the title the model wrote from its first request (the first request itself until then), the
 time of its latest activity (clock today, weekday this week, then the date) or its live status, the
 user's latest message, and an orange dot while a reply is unread. The search field along the

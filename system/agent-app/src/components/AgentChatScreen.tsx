@@ -42,6 +42,7 @@ import {openAiSetup} from '../native/aiSetup';
 import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
 import {TakuBotAvatar, type TakuBotState} from '../chat/TakuBotAvatar';
+import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
 import {TaskStrip, taskStatusLabel} from '../chat/TaskStrip';
 import {TaskExpandedCard} from '../chat/TaskExpandedCard';
@@ -508,18 +509,27 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const resolvedPrimaryId = props.primaryThreadId ?? '';
   const isMainChat = props.isMainChat ?? isMainConversation(sessionId, resolvedPrimaryId);
   const {mainThread, taskThreads} = useMemo(() => partitionThreads(props.threads, resolvedPrimaryId), [props.threads, resolvedPrimaryId]);
-  // Taku Bot in the sidebar: the main conversation working, or holding a reply the user has not read.
-  const mainBotState: TakuBotState = (isMainChat && props.session?.running) || mainThread?.working ? 'working'
-    : !isMainChat && mainThread?.unread ? 'message' : 'idle';
   const sidebarOpen = layer?.kind === 'sidebar';
-  // TAKU follows the newest Tasks' status while it is on screen; the open sidebar follows its longer list.
-  const followedTasks = useMemo(() => taskThreads.slice(0, sidebarOpen ? DRAWER_TASKS : STRIP_TASKS).map(thread => thread.id), [taskThreads, sidebarOpen]);
+  // TAKU follows the newest Tasks' status while it is on screen; the open sidebar follows its longer
+  // list, on a Task's page too, and there also TAKU itself, whose Taku Bot it shows (R02: a TAKU turn
+  // that ended under the open sidebar kept the working badge until the sidebar was opened again).
+  const mainId = sidebarOpen && !isMainChat ? mainThread?.id ?? '' : '';
+  const followMain = !!mainId;
+  const followedTasks = useMemo(() => [...(mainId ? [mainId] : []),
+    ...taskThreads.slice(0, sidebarOpen ? DRAWER_TASKS : STRIP_TASKS).map(thread => thread.id)], [taskThreads, sidebarOpen, mainId]);
   const visible = props.visible ?? true;
-  // Following starts once TAKU's own conversation has loaded, never during its restore.
-  const tasks = useTaskStatuses(followedTasks, visible && isMainChat && !props.loading, props.session);
+  // Following starts once the open conversation has loaded, never during its restore.
+  const tasks = useTaskStatuses(followedTasks, visible && (isMainChat || sidebarOpen) && !props.loading, props.session);
+  // Taku Bot in the sidebar: the main conversation working, or holding a reply the user has not read.
+  // Its live status, when followed, is newer than the list's: the badge leaves "working" as the turn
+  // ends, and the list read that follows (below) brings its unread reply.
+  const mainBotState: TakuBotState = takuBotState({isMainChat, running: !!props.session?.running, listed: mainThread,
+    live: followMain ? tasks.board.states[mainId]?.status : undefined});
   const pinned = useMemo(() => pinnedTasks(taskThreads, tasks.board), [taskThreads, tasks.board]);
   // A followed Task that stops working may have left an unread reply: its card needs the list's word.
-  const finishedTasks = followedTasks.filter(id => ['done', 'failed'].includes(tasks.board.states[id]?.status ?? '')).join(',');
+  // So does TAKU followed from a Task's page, once the turn the list saw working has ended.
+  const finishedTasks = followedTasks.filter(id => ['done', 'failed'].includes(tasks.board.states[id]?.status ?? '')
+    && (id !== mainThread?.id || !!mainThread.working)).join(',');
   const {onOpenHistory, onStartMainAfresh} = props;
   // TAKU may start or finish a Task during its own turn, and anything may have while the chat was
   // away or on a Task's page: read the Task list again when a TAKU turn ends, when the chat returns
