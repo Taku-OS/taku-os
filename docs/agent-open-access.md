@@ -32,15 +32,19 @@ Permission Center** (`content://org.agentos.assistant.permissions`, persisted at
 Permissions`):
 
 - **`deny` (default)**: rejects all ungranted third-party app access across
-  `memory.read`, `memory.write`, `taku.control`, and `taku.root` (including the
-  `\0taku-godmode` and `\0taku-agent-native` local sockets).
+  `memory.read`, `memory.write`, `taku.control`, `taku.root`, and
+  `taku.agent.invoke` ([notification AI actions](notification-agent-actions.md)) (including the
+  `\0taku-godmode` and `\0taku-agent-native` local sockets). Its only per-app exception is
+  `taku.agent.invoke` from the user's own manual grant for that app (the lock-screen consent alert's
+  Allow or the App Permissions switch); Allow never changes the mode, other stored grants stay
+  inactive, and CLI callers cannot grant that exception (`DENY_MODE_LOCKED`).
 - **`manual`**: requires explicit user toggles in the App Permissions UI per
   `(packageName, certSha256)`; CLI callers cannot escalate out of `manual` mode
   or modify per-app grants (`MANUAL_MODE_LOCKED`).
 - **`auto`**: evaluates non-root requests (`memory.read`, `taku.control`) via
   deterministic package checks and bounded model review cached per APK
-  fingerprint; `memory.write` and `taku.root` remain manual-only.
-- **`yolo`**: grants `memory.read`, `memory.write`, and `taku.control` to
+  fingerprint; `memory.write`, `taku.root` and `taku.agent.invoke` remain manual-only.
+- **`yolo`**: grants `memory.read`, `memory.write`, `taku.control`, and `taku.agent.invoke` to
   installed apps, while `taku.root` always needs a manual grant for the specific
   app, bound to its signing certificate. An app without a single signing
   certificate (multiple or rotated signers) can't hold `taku.root`; `check`,
