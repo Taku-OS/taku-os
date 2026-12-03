@@ -98,21 +98,40 @@ Optional host settings preserve the original defaults when omitted:
 Numeric options must be positive integers no greater than 2147483647. For example,
 append `--userdata-size-mb 1024 --boot-timeout 1800 --vm-manager qemu_cli --userdata-format ext4`
 for a 1 GiB DSU userdata image and a longer boot window. With an explicit format, both
-variants get the same stock disk size in MiB:
+variants get the same stock disk size in MiB. Let `R` be the expanded size of the stock
+`--cf-images/super.img`, rounded up to MiB:
 
 ```text
-N = ceil(max(baseline raw image bytes, Taku raw image bytes) / 1048576)
+P = ceil(max(baseline raw image bytes, Taku raw image bytes) / 1048576)
     + --userdata-size-mb + 2048
+N = max(ceil(P * 100 / 55), ceil((P + R) * 100 / 95))
 ```
 
-The extra 2048 MiB leaves room for stock Android data and filesystem overhead. Preflight
-rejects a total above 2147483647 MiB before creating output or launching either VM.
-For example, a largest raw image of 5 GiB and DSU userdata of 1 GiB produces
-`--blank_data_image_mb=8192`. The size is required by the upstream
+The 2048 MiB is an allowance for stock Android data and filesystem metadata, in addition
+to a 5% filesystem reserve. The first term retains at least 40% available space after
+both DSU partitions; this is conservative for the older
+[Android 11 gsid check](https://android.googlesource.com/platform/system/gsid/+/dfe4505bc9a0193a514510e38974128a9cc8e6f7/partition_installer.cpp#125),
+which checks 40% **before** each allocation. Newer
+[gsid versions](https://android.googlesource.com/platform/system/gsid/+/d81b2517c52dc6a7713151d8a4c89f89f8de6456/partition_installer.cpp#138)
+instead require space for an entire `super` partition **after** each allocation when
+Virtual A/B is enabled on `/data`. The second term covers that reserve as well, even if
+the supplied stock image does not enable Virtual A/B. Userdata is allocated before system.
+
+Preflight requires a nonempty, readable `super.img` when a format is specified. It uses
+raw file length or the expanded length from an Android sparse header, without expanding
+the file; it rejects malformed sparse headers but does not validate all sparse chunks or
+partition contents. It also rejects `N` above 2147483647 MiB before creating output or
+launching either VM. For example, a 5 GiB GSI, 1 GiB DSU userdata and 4 GiB stock super
+produce `--blank_data_image_mb=14895`. A 4 GiB GSI with the default 8 GiB userdata and
+8 GiB super produces `26066`; a 32 GiB super increases that to `49584`.
+An explicit positive size is required by the upstream
 [Cuttlefish image-creation contract](https://android.googlesource.com/device/google/cuttlefish/+/refs/heads/main/host/libs/config/data_image.cpp).
 Without `--userdata-format`, the host package retains its stock data policy and size;
-ensure that disk can hold the raw GSI plus DSU userdata. The harness does not check host
-free space or guarantee filesystem capacity beyond this sizing allowance.
+ensure that disk also meets the stock gsid's free-space policy. The harness does not
+check host free space or measure actual stock usage. The calculation assumes stock data
+and filesystem metadata stay within 2048 MiB and the filesystem reserve within 5%; an
+image exceeding these allowances can still fail installation. Real DSU acceptance
+requires the matching stock package and an ARM64 KVM run.
 
 ADB authentication remains enabled (`ro.adb.secure=1`); no insecure-ADB build option is
 introduced. Each variant gets an isolated `HOME`, but the harness preserves the caller's

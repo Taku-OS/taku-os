@@ -20,6 +20,7 @@ import pathlib
 import platform
 import re
 import subprocess
+import struct
 import sys
 import time
 
@@ -31,7 +32,9 @@ VOICE_MODELS = '/system_ext/etc/taku-audio/models'
 ROOT_LINKS = {'/system_ext': '/system/system_ext', '/product': '/system/product'}
 BOOT_TIMEOUT = 900
 USERDATA_BYTES = 8 * 1024 ** 3
-DATA_IMAGE_HEADROOM_MB = 2048
+STOCK_DATA_ALLOWANCE_MB = 2048
+DATA_FS_RESERVED_PERCENT = 5
+DSU_MIN_FREE_PERCENT = 40
 MAX_DATA_IMAGE_MB = 2 ** 31 - 1  # launch_cvd/CreateBlankImage use a signed int in MiB.
 
 # Shell probes: name -> command. Every probe is read-only.
@@ -127,9 +130,34 @@ def summarize(results):
 
 # --- Host side --------------------------------------------------------------
 
-def data_image_size_mb(system_bytes, userdata_size_mb):
-    """Reserve room for one installed GSI, DSU userdata and stock filesystem use."""
-    size = (system_bytes + 1024 ** 2 - 1) // 1024 ** 2 + userdata_size_mb + DATA_IMAGE_HEADROOM_MB
+def expanded_image_size(path):
+    """Read raw size or Android sparse header size without expanding the image."""
+    if not path.is_file() or not os.access(path, os.R_OK) or path.stat().st_size == 0:
+        raise ValueError('super image must be a nonempty, readable regular file: %s' % path)
+    with open(path, 'rb') as stream:
+        header = stream.read(28)
+    if header[:4] != b'\x3a\xff\x26\xed':
+        return path.stat().st_size
+    if len(header) != 28:
+        raise ValueError('truncated super sparse header: %s' % path)
+    _, major, _, file_header, chunk_header, block_size, blocks, chunks, _ = struct.unpack('<I4H4I', header)
+    if not (major == 1 and file_header >= 28 and chunk_header >= 12 and block_size > 0
+            and block_size % 4 == 0 and blocks > 0
+            and 0 < chunks <= (path.stat().st_size - file_header) // chunk_header):
+        raise ValueError('invalid super sparse header: %s' % path)
+    return block_size * blocks
+
+
+def data_image_size_mb(system_bytes, userdata_size_mb, super_bytes=0):
+    """Budget payload plus stock use, legacy DSU free space and the VAB reserve."""
+    payload = (system_bytes + 1024 ** 2 - 1) // 1024 ** 2 + userdata_size_mb + STOCK_DATA_ALLOWANCE_MB
+    # Keep 40% free even after both partitions, beyond legacy gsid's pre-allocation
+    # check. Newer gsid instead retains one super partition for Virtual A/B on /data.
+    usable_percent = 100 - DATA_FS_RESERVED_PERCENT
+    legacy_percent = usable_percent - DSU_MIN_FREE_PERCENT
+    super_mb = (super_bytes + 1024 ** 2 - 1) // 1024 ** 2
+    size = max((payload * 100 + legacy_percent - 1) // legacy_percent,
+               ((payload + super_mb) * 100 + usable_percent - 1) // usable_percent)
     if not 0 < size <= MAX_DATA_IMAGE_MB:
         raise ValueError('required stock data image size %s MiB exceeds the supported range 1..%s' % (
             size, MAX_DATA_IMAGE_MB))
@@ -369,7 +397,8 @@ def main(argv=None):
     parser.add_argument('--vm-manager', choices=('crosvm', 'qemu_cli', 'gem5'),
                         help='override launch_cvd --vm_manager only when specified')
     parser.add_argument('--userdata-format', choices=('ext4', 'f2fs'),
-                        help='recreate stock data with this format, sized for the larger GSI + DSU userdata + 2048 MiB')
+                        help='recreate stock data sized for both DSU partitions, 2048 MiB stock use, '
+                             '5%% filesystem reserve, 40%% free space and cf-images/super.img for Virtual A/B')
     parser.add_argument('--adb-vendor-keys', nargs='+', action='extend',
                         help='private key files or directories of *.adb_key files; merged with ADB_VENDOR_KEYS; repeatable')
     parser.add_argument('--output', type=pathlib.Path, required=True)
@@ -389,7 +418,8 @@ def main(argv=None):
     if args.userdata_format is not None:
         try:
             args.data_image_mb = data_image_size_mb(max(args.baseline.stat().st_size, args.taku.stat().st_size),
-                                                    args.userdata_size_mb)
+                                                    args.userdata_size_mb,
+                                                    expanded_image_size(args.cf_images / 'super.img'))
         except (OSError, ValueError) as error:
             parser.error('--userdata-format: %s' % error)
     args.output.mkdir(parents=True, exist_ok=False)

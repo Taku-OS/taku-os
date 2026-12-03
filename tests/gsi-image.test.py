@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,9 +32,10 @@ HAVE_EXT4_TOOLS = bool(shutil.which('mkfs.ext4') and shutil.which('debugfs'))
 
 
 def fake_ext4(path, size=64 * 1024):
-    data = bytearray(size)
-    data[1080:1082] = b'\x53\xef'
-    path.write_bytes(bytes(data))
+    with path.open('wb') as image:
+        image.truncate(size)
+        image.seek(1080)
+        image.write(b'\x53\xef')
     return path
 
 
@@ -573,12 +575,16 @@ class CuttlefishHostTest(unittest.TestCase):
                 run.assert_not_called()
 
     def test_data_image_sizing_rounds_up_and_rejects_integer_overflow(self):
-        for image_bytes, expected in ((4096, 3073), (1024 ** 2, 3073), (1024 ** 2 + 4096, 3074)):
+        for image_bytes, expected in ((4096, 5588), (1024 ** 2, 5588), (1024 ** 2 + 4096, 5590)):
             self.assertEqual(CF['data_image_size_mb'](image_bytes, 1024), expected)
-        self.assertEqual(CF['data_image_size_mb'](1024 ** 2, 2147481598), 2147483647)
-        for image_bytes, userdata in ((4096, 2147481599), (2147483647 * 1024 ** 2, 1)):
+        self.assertEqual(CF['data_image_size_mb'](1024 ** 2, 1181113956), 2147483646)
+        for image_bytes, userdata in ((4096, 1181113957), (2147483647 * 1024 ** 2, 1)):
             with self.assertRaisesRegex(ValueError, 'stock data image size.*supported range'):
                 CF['data_image_size_mb'](image_bytes, userdata)
+        self.assertEqual(CF['data_image_size_mb'](4 * 1024 ** 3, 8192, 8 * 1024 ** 3), 26066)
+        self.assertEqual(CF['data_image_size_mb'](4 * 1024 ** 3, 8192, 32 * 1024 ** 3), 49584)
+        with self.assertRaisesRegex(ValueError, 'stock data image size.*supported range'):
+            CF['data_image_size_mb'](4096, 1, 2147483647 * 1024 ** 2)
 
     def test_new_wait_does_not_reuse_state_from_before_reboot(self):
         for wait in ('wait_device', 'wait_boot'):
@@ -910,6 +916,9 @@ class CuttlefishCliTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.baseline = fake_ext4(self.root / 'baseline.img')
         self.taku = fake_ext4(self.root / 'taku.img')
+        self.super_image = self.root / 'super.img'
+        with self.super_image.open('wb') as image:
+            image.truncate(4 * 1024 ** 2)
         self.output = self.root / 'output'
         self.argv = ['--cvd-host', str(self.root), '--cf-images', str(self.root),
                      '--baseline', str(self.baseline), '--taku', str(self.taku), '--output', str(self.output)]
@@ -969,7 +978,7 @@ class CuttlefishCliTest(unittest.TestCase):
                     self.assertEqual(CF['main'](self.argv + extra), 0)
                 self.assertEqual(factory.call_count, 2)
                 for call in factory.call_args_list:
-                    size = 3073 if expected['userdata_format'] else None
+                    size = 5588 if expected['userdata_format'] else None
                     self.assertEqual(call.kwargs, dict(expected, adb_vendor_keys=None, data_image_mb=size))
                 self.assertEqual([c.args[0] for c in host.install_dsu.call_args_list], [self.baseline, self.taku])
                 self.assertTrue(json.loads((self.output / 'report.json').read_text())['passed'])
@@ -1039,11 +1048,113 @@ with (root / 'launches.jsonl').open('a') as log:
                     if filesystem:
                         self.assertEqual(flags['userdata_format'], filesystem)
                         self.assertEqual(flags['data_policy'], 'always_create')
-                        self.assertEqual(int(flags['blank_data_image_mb']), 2 + 1024 + 2048)
+                        self.assertEqual(int(flags['blank_data_image_mb']), 5590)
                     else:
                         self.assertNotIn('data_policy', flags)
                         self.assertNotIn('blank_data_image_mb', flags)
         self.assertEqual(len(launches), 6)
+
+    def test_default_userdata_obeys_partition_space_checks_through_real_subprocesses(self):
+        # Sparse host files keep this 4 GiB GSI / 8 GiB userdata case cheap. The
+        # actual CLI -> launch -> install_dsu -> adb subprocess path stays intact.
+        fake_ext4(self.taku, 4 * 1024 ** 3)
+        (self.root / 'bin').mkdir()
+        launcher = self.root / 'bin/launch_cvd'
+        launcher.write_text('#!' + sys.executable + '\n' + '''
+import json, os, pathlib, sys
+flags = dict(arg[2:].split('=', 1) for arg in sys.argv[1:] if arg.startswith('--') and '=' in arg)
+assert flags['data_policy'] == 'always_create'
+size = flags.get('blank_data_image_mb', '')
+if not size.isdecimal() or int(size) <= 0:
+    sys.exit('Expected positive --blank_data_image_mb')
+(pathlib.Path(os.environ['HOME']) / 'disk.json').write_text(json.dumps(flags))
+''')
+        launcher.chmod(0o755)
+        adb = self.root / 'bin/adb'
+        adb.write_text('#!' + sys.executable + '\n' + '''
+import json, os, pathlib, sys
+root = pathlib.Path(__file__).resolve().parent.parent
+home = pathlib.Path(os.environ['HOME'])
+args = sys.argv[1:]
+assert args[:2] == ['-s', '0.0.0.0:6520'], args
+if args[2:6] == ['shell', '-T', 'gsi_tool', 'install']:
+    config = json.loads((root / 'space-policy.json').read_text())
+    disk = int(json.loads((home / 'disk.json').read_text())['blank_data_image_mb']) * 1024 ** 2
+    free = disk * 95 // 100 - 2048 * 1024 ** 2
+    userdata = int(args[args.index('--userdata-size') + 1])
+    system = int(args[args.index('--gsi-size') + 1])
+    assert userdata == 8 * 1024 ** 3, userdata  # Exercise the CLI default.
+    for name, size in [('userdata', userdata), ('system', system)]:
+        if free <= size:
+            sys.exit(name + ': INSTALL_ERROR_NO_SPACE')
+        if config['policy'] == 'legacy':
+            if free * 100 < disk * 40:
+                sys.exit(name + ': INSTALL_ERROR_FILE_SYSTEM_CLUTTERED (40% before allocation)')
+        elif free - size < config['super_bytes']:
+            sys.exit(name + ': INSTALL_ERROR_FILE_SYSTEM_CLUTTERED (VAB super reserve)')
+        free -= size
+    # Our sizing is conservative: it preserves BOTH reserves after both allocations.
+    assert free * 100 >= disk * 40
+    assert free >= config['super_bytes']
+    (home / 'installed.json').write_text(json.dumps({'userdata': userdata, 'system': system}))
+''')
+        adb.chmod(0o755)
+        for policy, filesystem, super_gib, encoding, expected in (
+            ('legacy', 'ext4', 8, 'raw', 26066),
+            ('legacy', 'f2fs', 8, 'sparse', 26066),
+            ('vab', 'ext4', 32, 'sparse', 49584),
+            ('vab', 'f2fs', 32, 'raw', 49584),
+        ):
+            super_bytes = super_gib * 1024 ** 3
+            if encoding == 'raw':
+                with self.super_image.open('wb') as image:
+                    image.truncate(super_bytes)
+            else:
+                # One DONT_CARE chunk describes the logical super partition.
+                self.super_image.write_bytes(struct.pack('<I4H4I', 0xed26ff3a, 1, 0, 28, 12,
+                                                        4096, super_bytes // 4096, 1, 0)
+                                             + struct.pack('<2H2I', 0xcac3, 0, super_bytes // 4096, 12))
+            (self.root / 'space-policy.json').write_text(json.dumps({'policy': policy, 'super_bytes': super_bytes}))
+            with self.subTest(policy=policy, filesystem=filesystem, encoding=encoding), \
+                    unittest.mock.patch.object(CF['Host'], 'wait_boot'), \
+                    unittest.mock.patch.object(CF['Host'], 'wait_device'), \
+                    unittest.mock.patch.object(CF['Host'], 'boot_id', return_value='before'), \
+                    unittest.mock.patch.object(CF['Host'], 'stop'), \
+                    unittest.mock.patch.object(CF['Host'], 'shell', return_value=''), \
+                    unittest.mock.patch.dict(CF['run_variant'].__globals__,
+                                            observe=unittest.mock.Mock(side_effect=[healthy('baseline'), healthy('taku')])):
+                output = self.root / ('out-' + policy + '-' + filesystem)
+                self.assertEqual(CF['main'](self.argv + ['--userdata-format', filesystem, '--output', str(output)]), 0)
+                for name, image in (('baseline', self.baseline), ('taku', self.taku)):
+                    flags = json.loads((output / name / 'disk.json').read_text())
+                    self.assertEqual(int(flags['blank_data_image_mb']), expected)
+                    installed = json.loads((output / name / 'installed.json').read_text())
+                    self.assertEqual(installed, {'system': image.stat().st_size, 'userdata': 8 * 1024 ** 3})
+
+    def test_invalid_super_image_fails_formatted_preflight_only(self):
+        header = [0xed26ff3a, 1, 0, 28, 12, 4096, 2048, 1, 0]
+        invalid = [None, b'', b'\x3a\xff\x26\xed', struct.pack('<I4H4I', *header)]
+        for field, value in ((1, 2), (3, 27), (4, 11), (5, 0), (5, 4097), (6, 0), (7, 0), (7, 2)):
+            fields = header.copy()
+            fields[field] = value
+            invalid.append(struct.pack('<I4H4I', *fields) + b'\0' * 12)
+        for data in invalid:
+            if data is None:
+                self.super_image.unlink(missing_ok=True)
+            else:
+                self.super_image.write_bytes(data)
+            with self.subTest(data=data), unittest.mock.patch.dict(
+                    CF['main'].__globals__, run_variant=unittest.mock.Mock()) as scope:
+                with self.assertRaises(SystemExit) as error:
+                    CF['main'](self.argv + ['--userdata-format', 'ext4'])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn('super', sys.stderr.getvalue())
+                scope['run_variant'].assert_not_called()
+                self.assertFalse(self.output.exists())
+        # Default policy still ignores super.img and preserves upstream sizing.
+        with unittest.mock.patch.dict(CF['main'].__globals__, run_variant=unittest.mock.Mock(return_value={})) as scope:
+            CF['main'](self.argv)
+            self.assertEqual(scope['run_variant'].call_count, 2)
 
     def test_empty_cli_key_is_rejected_before_launch_even_with_valid_default(self):
         default = self.root / '.android/adbkey'
@@ -1058,7 +1169,7 @@ with (root / 'launches.jsonl').open('a') as log:
         self.assertIn('ADB_VENDOR_KEYS', sys.stderr.getvalue())
 
     def test_formatted_data_image_overflow_fails_before_output_or_variants(self):
-        for userdata in ('2147481599', '2147483647'):
+        for userdata in ('1181113957', '2147483647'):
             with self.subTest(userdata=userdata), \
                     unittest.mock.patch.dict(CF['main'].__globals__, run_variant=unittest.mock.Mock()) as scope:
                 with self.assertRaises(SystemExit) as error:
