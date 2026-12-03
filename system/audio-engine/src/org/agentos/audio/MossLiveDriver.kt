@@ -34,7 +34,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         data class Binary(val generation: Long, val bytes: ByteArray) : Work
         data class Command(val generation: Long, val command: LiveAudioCommand) : Work
         data object MuteChanged : Work
-        class Video(val generation: Long, val source: String, val monotonicUs: Long, val keyFrame: Boolean, val data: ByteArray) : Work
+        /** [samples] is the capture time when the source already stamps frames on the microphone sample clock, else -1. */
+        class Video(val generation: Long, val source: String, val monotonicUs: Long, val keyFrame: Boolean, val data: ByteArray,
+            val samples: Long = -1L) : Work
         data class VideoStarted(val generation: Long, val source: String) : Work
         data class VideoMasked(val generation: Long, val source: String, val masked: Boolean, val reason: String) : Work
         data class VideoStopped(val generation: Long, val source: String, val reason: String) : Work
@@ -69,7 +71,20 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     @Volatile private var credential: EngineConfig.Control? = null
     /** Written only by the worker; read by [live] to reject commands before the provider is ready. */
     @Volatile private var connected = false
-    private var io: LiveAudioIo? = null
+    private var io: LiveAudioDevice? = null
+    /** An external board that lends its microphone, speaker and camera to this lease; null uses the phone's own. */
+    private val peripheralSetting = runCatching { LivePeripheralSettings.read(context) }
+    private val peripheral: LivePeripheralConfig? = peripheralSetting.getOrNull()
+    /** The video now requested comes from the board's camera rather than [video]. */
+    private var boardVideo = false
+    private val board get() = io as? LivePeripheralAudio
+    private val boardCamera = object : LivePeripheralAudio.Camera {
+        override fun started() { work.offer(Work.VideoStarted(generation.get(), "camera")) }
+        override fun frame(captureSamples: Long, keyFrame: Boolean, data: ByteArray) {
+            work.offer(Work.Video(generation.get(), "camera", 0L, keyFrame, data, captureSamples))
+        }
+        override fun stopped(reason: String) { work.offer(Work.VideoStopped(generation.get(), "camera", reason)) }
+    }
     private var outputRate = 48000
     private var worker: Thread? = null
     private lateinit var sink: AudioDriver.Sink
@@ -374,9 +389,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 screenShared = item.source == "screen"
                 awaitingKey = true
                 send(MossWireProtocol.videoState(item.source, true))
-                video.requestKeyframe()
+                requestKeyframe()
                 emit(LiveAudioEvent.Video(item.source, true, masked = false, reason = "", phase = "active"))
-                Log.i("AudioLive", "provider=moss-live videoActive source=${item.source}")
+                Log.i("AudioLive", "provider=moss-live videoActive source=${item.source} board=$boardVideo")
             }
             is Work.VideoMasked -> if(item.generation == generation.get() && item.source == videoWanted && videoSending) {
                 videoProtectedMasked = item.masked
@@ -387,7 +402,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 } else {
                     runCatching { send(MossWireProtocol.videoState(item.source, true)) }
                     awaitingKey = true
-                    video.requestKeyframe()
+                    requestKeyframe()
                     emit(LiveAudioEvent.Video(item.source, true, masked = false, reason = "", phase = "active"))
                 }
             }
@@ -480,7 +495,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     }
 
     private fun ready() {
-        val audio = io ?: LiveAudioIo(context, failure, stopped, ::captureAllowed, listener, outputRate).also { io = it }
+        peripheralSetting.exceptionOrNull()?.let { throw it }
+        // With a board configured, its microphone and speaker replace the phone's; the phone's echo canceller and
+        // communication route are never opened, and a board that cannot be reached fails the session.
+        val audio = io ?: (peripheral?.let { LivePeripheralAudio(it, failure, stopped, ::captureAllowed, listener, outputRate, videoCodec == "h264", boardCamera) }
+            ?: LiveAudioIo(context, failure, stopped, ::captureAllowed, listener, outputRate)).also { io = it }
         if(!audio.active) audio.start()
         if(!captureAllowed()) return
         send(MossWireProtocol.micState(true))
@@ -521,7 +540,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(!announced) { announced = true; sink.ready() }
         sink.live(LiveAudioEvent.Mic(false))
         emitConnection("connected")
-        Log.i("AudioLive", "provider=moss-live ready monotonicMs=${SystemClock.elapsedRealtime()} outputRate=$outputRate")
+        Log.i("AudioLive", "provider=moss-live ready monotonicMs=${SystemClock.elapsedRealtime()} outputRate=$outputRate peripheral=${peripheral != null}")
     }
 
     private fun conversation(event: MossWireProtocol.Event) {
@@ -740,7 +759,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 send(MossWireProtocol.toolOutput(call.id, JSONObject(command.result)))
             }
             is LiveAudioCommand.SetVideo -> setVideo(command.source)
-            is LiveAudioCommand.RequestKeyframe -> if(videoSending) video.requestKeyframe()
+            is LiveAudioCommand.RequestKeyframe -> if(videoSending) requestKeyframe()
             is LiveAudioCommand.ContextNote -> {
                 Log.i("AudioLive", "provider=moss-live contextNote len=${command.text.length}")
                 send(MossWireProtocol.thinking(command.text))
@@ -749,6 +768,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             is LiveAudioCommand.Mute -> Unit
         }
     }
+
+    private fun requestKeyframe() { if(boardVideo) board?.requestKeyframe() else video.requestKeyframe() }
 
     private fun deviceLocked(): Boolean = keyguard.isKeyguardLocked || !power.isInteractive
 
@@ -781,7 +802,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         }
     }
 
-    private fun coldAvailable(): Boolean = !coldUnavailable && ModelResources.vadReady(ModelResources.root(context))
+    /** Cold standby listens with the phone's own microphone, so a session on a board stays in hot standby. */
+    private fun coldAvailable(): Boolean = peripheral == null && !coldUnavailable && ModelResources.vadReady(ModelResources.root(context))
 
     /**
      * Changes standby on request. With [callId] (the model asked through its tool) the receipt is sent
@@ -917,7 +939,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         videoSending = false
         awaitingKey = true
         emit(LiveAudioEvent.Video(source, false, masked = false, reason = "", phase = "switching"))
-        video.start(source, codec)
+        // With a board, `camera` is the board's camera; `screen` is always the phone's own.
+        boardVideo = source == "camera" && peripheral != null
+        if(boardVideo) board?.startCamera() ?: boardCamera.stopped("CAMERA_UNAVAILABLE") else video.start(source, codec)
         Log.i("AudioLive", "provider=moss-live video source=$source codec=$codec")
     }
 
@@ -926,7 +950,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         backpressure.resetVideo()
         val source = videoWanted
         if(source == "none" && !videoSending) return
-        video.stop()
+        if(boardVideo) board?.stopCamera() else video.stop()
+        boardVideo = false
         screenShared = false
         if(videoSending && connected) runCatching { send(MossWireProtocol.videoState(source, false)) }
         videoSending = false
@@ -966,13 +991,15 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 emit(LiveAudioEvent.Video(frame.source, true, masked = false, reason = "", phase = "active"))
                 emitConnection("connected")
                 awaitingKey = true
-                video.requestKeyframe()
+                requestKeyframe()
                 if(!frame.keyFrame) return
             }
             MossBackpressure.Video.SEND -> Unit
         }
         awaitingKey = false
-        val samples = MossWireProtocol.captureSamples(clockSamples, clockUs, frame.monotonicUs)
+        // A board stamps frames on its own microphone clock, which is the clock of the audio forwarded here.
+        val samples = if(frame.samples >= 0) minOf(frame.samples, clockSamples.coerceAtLeast(0))
+            else MossWireProtocol.captureSamples(clockSamples, clockUs, frame.monotonicUs)
         ws.send(MossWireProtocol.encodeVideo(frame.source, samples, frame.keyFrame, frame.data).toByteString())
     }
 

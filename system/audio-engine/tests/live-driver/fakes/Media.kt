@@ -6,25 +6,17 @@ import org.json.JSONObject
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-internal open class LiveOutputTurn(val id: String, val inputId: String?) {
-  val text = StringBuilder(); var final = false; var interrupted = false; var complete = false
-  var pendingBytes = 0; var startFrame = -1L
-}
 internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, stopped: AtomicBoolean,
-  allowed: () -> Boolean, private val listener: Listener, rate: Int) {
-  interface Listener {
-    fun emit(event: LiveAudioEvent); fun level(level: Float, frames: Int); fun upload(bytes: ByteArray, count: Int): Boolean
-    fun localSpeechStarted(); fun localSpeechMayEnd(): Boolean; fun speechChanged(active: Boolean)
-    fun remember(turn: LiveOutputTurn); fun chunkPlayed(ack: PlaybackChunkAck); fun turnPlayed(turn: LiveOutputTurn)
-  }
-  var active = false; var speaking = false
-  val outputs = ArrayDeque<LiveOutputTurn>()
-  val capturedFrames = 0L; val uploadedFrames = 0L; val playbackFrames = 0L
-  fun start() { active = true }; fun resumeClock() {}; fun stopNow() {}; fun capture() {}; fun play() {}
-  fun release(): Boolean { active = false; return true }; fun clear() { outputs.clear() }
-  fun setSpeech(value: Boolean) { speaking = value; listener.speechChanged(value) }
-  fun stopPlayback(reason: String, turn: LiveOutputTurn?): Long { outputs.clear(); return 0L }
-  fun enqueue(turn: LiveOutputTurn, data: ByteArray, ack: PlaybackChunkAck?) { turn.pendingBytes += data.size }
+  allowed: () -> Boolean, private val listener: Listener, rate: Int) : LiveAudioDevice {
+  interface Listener : LiveAudioListener
+  override var active = false; override var speaking = false
+  override val outputs = ArrayDeque<LiveOutputTurn>()
+  override val capturedFrames = 0L; override val uploadedFrames = 0L; override val playbackFrames = 0L
+  override fun start() { active = true }; override fun resumeClock() {}; override fun stopNow() {}; override fun capture() {}; override fun play() {}
+  override fun release(): Boolean { active = false; return true }; override fun clear() { outputs.clear() }
+  override fun setSpeech(active: Boolean) { speaking = active; listener.speechChanged(active) }
+  override fun stopPlayback(state: String, current: LiveOutputTurn?): Long { outputs.clear(); return 0L }
+  override fun enqueue(turn: LiveOutputTurn, bytes: ByteArray, ack: PlaybackChunkAck?) { turn.pendingBytes += bytes.size }
 }
 internal class LiveVideoIo(context: Context, private val listener: Listener) {
   interface Listener {

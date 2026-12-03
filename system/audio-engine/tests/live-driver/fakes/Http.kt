@@ -6,7 +6,8 @@ import java.util.concurrent.TimeUnit
 open class WebSocket {
   val messages = mutableListOf<String>()
   fun send(value: String): Boolean { messages.add(value); return true }
-  fun send(value: ByteString) = true
+  val binaries = java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+  fun send(value: ByteString): Boolean { binaries.add(value.toByteArray()); return true }
   fun queueSize() = 0L
   fun close(code: Int, message: String?) = true
   fun cancel() {}

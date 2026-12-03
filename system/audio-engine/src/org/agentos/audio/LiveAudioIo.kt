@@ -22,21 +22,6 @@ import kotlin.concurrent.withLock
 import kotlin.math.log10
 import kotlin.math.sqrt
 
-/** One generated reply as it moves through the shared playback queue. */
-internal open class LiveOutputTurn(val id: String, val inputId: String?) {
-    val text = StringBuilder()
-    var final = false
-    var interrupted = false
-    var speaking = false
-    var complete = false
-    var pendingBytes = 0
-    var endFrame = 0L
-    /** [LiveAudioIo] written-frame position of this turn's first PCM byte, or -1 before any audio. */
-    var startFrame = -1L
-    /** End frame of this turn's last acknowledged chunk, or -1 when none has been acknowledged. */
-    var ackedFrame = -1L
-}
-
 /**
  * Communication route, echo-cancelled capture, local voice activity and paced playback for one
  * Live Talk lease. Every method except [stopNow] runs on the owning driver's worker thread.
@@ -49,22 +34,8 @@ internal class LiveAudioIo(
     private val listener: Listener,
     /** Provider output PCM rate. Grok and Gemini stream 24 kHz; MOSS-Live negotiates 48 kHz or 24 kHz. */
     private val outputSampleRate: Int = 24000,
-) {
-    interface Listener {
-        fun emit(event: LiveAudioEvent)
-        fun level(level: Float, frames: Int)
-        /** Sends one captured PCM block; returns whether the provider accepted it. */
-        fun upload(bytes: ByteArray, count: Int): Boolean
-        fun localSpeechStarted()
-        fun localSpeechMayEnd(): Boolean = true
-        fun speechChanged(active: Boolean) {}
-        /** A final reply finished playing (or completed without audio). */
-        fun remember(turn: LiveOutputTurn) {}
-        /** Every frame of a chunk enqueued with an [PlaybackChunkAck] has left the speaker. */
-        fun chunkPlayed(ack: PlaybackChunkAck) {}
-        /** A complete, uninterrupted turn that produced audio has finished playing. */
-        fun turnPlayed(turn: LiveOutputTurn) {}
-    }
+) : LiveAudioDevice {
+    interface Listener : LiveAudioListener
 
     private val lock = ReentrantLock()
     private val manager = context.getSystemService(AudioManager::class.java)
@@ -87,24 +58,24 @@ internal class LiveAudioIo(
     private var focusOwned = false
     private var deviceListenerAdded = false
 
-    val outputs = ArrayDeque<LiveOutputTurn>()
+    override val outputs = ArrayDeque<LiveOutputTurn>()
     private val pcm = ArrayDeque<PcmChunk>()
     private var queuedBytes = 0
     private var writtenFrames = 0L
     private var backlogSince = 0L
     private val captureBuffer = ByteArray(1280)
-    var speaking = false
+    override var speaking = false
         private set
     private var voicedFrames = 0
     private var quietFrames = 0
     private var noiseRms = 100.0
     private var lastCapture = 0L
     private var lastHealthCheck = 0L
-    var capturedFrames = 0L
+    override var capturedFrames = 0L
         private set
-    var uploadedFrames = 0L
+    override var uploadedFrames = 0L
         private set
-    var playbackFrames = 0L
+    override var playbackFrames = 0L
         private set
     private var meterFrames = 0
     private var meterSquares = 0.0
@@ -114,10 +85,9 @@ internal class LiveAudioIo(
     /** Fully written chunks awaiting playback, in write order; only these may be acknowledged. */
     private val inFlightChunks = ArrayDeque<InFlightChunk>()
 
-    val active get() = recorder != null
+    override val active get() = recorder != null
 
-    /** Stops capture and output from any thread without waiting for the worker. */
-    fun stopNow() {
+    override fun stopNow() {
         if(!lock.tryLock()) return
         try {
             runCatching { recorder?.stop() }
@@ -125,7 +95,7 @@ internal class LiveAudioIo(
         } finally { lock.unlock() }
     }
 
-    fun start() {
+    override fun start() {
         if(!AcousticEchoCanceler.isAvailable()) throw AudioFailure("AEC_UNAVAILABLE", "This device cannot enable echo cancellation")
         oldMode = manager.mode; oldDevice = manager.communicationDevice
         if(oldMode == AudioManager.MODE_IN_CALL || oldMode == AudioManager.MODE_IN_COMMUNICATION)
@@ -171,13 +141,13 @@ internal class LiveAudioIo(
     }
 
     /** Restarts the capture stall clock after the worker intentionally paused capture (reconnect). */
-    fun resumeClock() {
+    override fun resumeClock() {
         lastCapture = SystemClock.elapsedRealtime(); lastHealthCheck = lastCapture
     }
 
     fun resetVoice() { voicedFrames = 0; quietFrames = 0 }
 
-    fun capture() {
+    override fun capture() {
         val capture = recorder ?: return
         val now = SystemClock.elapsedRealtime()
         if(now - lastCapture > 250) throw AudioFailure("QUEUE_BACKLOG", "Live capture processing stalled")
@@ -230,14 +200,14 @@ internal class LiveAudioIo(
         else if(speaking && quietFrames >= 9600 && listener.localSpeechMayEnd()) setSpeech(false)
     }
 
-    fun setSpeech(active: Boolean) {
+    override fun setSpeech(active: Boolean) {
         if(speaking == active) return
         speaking = active
         listener.emit(LiveAudioEvent.Speech(active))
         listener.speechChanged(active)
     }
 
-    fun enqueue(turn: LiveOutputTurn, bytes: ByteArray, ack: PlaybackChunkAck? = null) {
+    override fun enqueue(turn: LiveOutputTurn, bytes: ByteArray, ack: PlaybackChunkAck?) {
         if(bytes.size % 2 != 0) throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Live PCM is not aligned")
         val track = player ?: throw AudioFailure("PLAYBACK_FAILED", "Live output is unavailable")
         val pending = queuedBytes + (writtenFrames - playedFrames(track)).coerceAtLeast(0) * 2
@@ -253,7 +223,7 @@ internal class LiveAudioIo(
 
     private fun playedFrames(track: AudioTrack): Long = track.playbackHeadPosition.toLong() and 0xffffffffL
 
-    fun play() {
+    override fun play() {
         if(!allowed()) return
         val track = player ?: return
         val chunk = pcm.peekFirst()
@@ -318,7 +288,7 @@ internal class LiveAudioIo(
      * fully played are acknowledged first; the return value is how many milliseconds of the audible
      * turn's unfinished head chunk were heard (0 if it had not started).
      */
-    fun stopPlayback(state: String, current: LiveOutputTurn?): Long {
+    override fun stopPlayback(state: String, current: LiveOutputTurn?): Long {
         val track = player
         val played = track?.let { lock.withLock { runCatching { it.pause() }; playedFrames(it) } } ?: 0L
         acknowledge(played)
@@ -346,9 +316,9 @@ internal class LiveAudioIo(
         return heard * 1000L / outputSampleRate
     }
 
-    fun clear() { pcm.clear(); inFlightChunks.clear(); outputs.clear(); queuedBytes = 0 }
+    override fun clear() { pcm.clear(); inFlightChunks.clear(); outputs.clear(); queuedBytes = 0 }
 
-    fun release(): Boolean = lock.withLock {
+    override fun release(): Boolean = lock.withLock {
         var restored = true
         recorder?.let { capture ->
             runCatching { capture.stop() }

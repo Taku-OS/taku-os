@@ -1067,6 +1067,16 @@ missing. In that case `setup` arrives in a later snapshot with a higher
 `sequence`. A reconnect or stop discards the answer.
 Other errors include `NETWORK_FAILED`, `RESOURCE_BUSY`, and `AEC_UNAVAILABLE`.
 
+Live peripheral (bring-up, no GUI yet): after `settings put global taku_live_peripheral_url ws://<board>:8765/live`
+(optional `settings put global taku_live_peripheral_token <token>`), a MOSS-Live session uses an external
+board's microphone and speaker instead of the phone's, and `camera` is the board's camera; `screen` stays on the
+phone. Read it with `settings get global taku_live_peripheral_url`; `settings delete global taku_live_peripheral_url`
+restores the phone's own devices. The value is read when a session opens. Cold standby is unavailable with a
+board (`COLD_UNAVAILABLE`), and a lost board ends the session. Errors: `PERIPHERAL_UNAVAILABLE` (no board at
+that address, or the value is not `ws://host[:port][/path]`), `PERIPHERAL_REJECTED` (token), `PERIPHERAL_BUSY`
+(another phone is connected), `PERIPHERAL_LINK_LOST`, `PERIPHERAL_FAILED` (a device on the board failed) and
+`PERIPHERAL_PROTOCOL_ERROR`.
+
 `assistant/get` and Live Talk actions return the same `result.liveTalk` shown by the GUI.
 It is null before the first session. Read `sessionId`, `threadId`, `sequence`, `generation`,
 `lifecycle`, `provider`, `muted`, `capturing`, `speech`, `playback`, `input`, `output`,

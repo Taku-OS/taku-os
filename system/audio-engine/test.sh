@@ -42,6 +42,24 @@ python3 -B -m unittest discover -s tooling/live-peripheral -p 'test_*.py'
 "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver/MossLiveDriverTest.kt \
   system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
   system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt \
+  system/audio-engine/src/org/agentos/audio/LiveAudioDevice.kt system/audio-engine/src/org/agentos/audio/LivePeripheralProtocol.kt \
+  system/audio-engine/src/org/agentos/audio/LivePeripheralSocket.kt system/audio-engine/src/org/agentos/audio/LivePeripheralAudio.kt \
+  system/audio-engine/src/org/agentos/audio/LivePeripheralSettings.kt \
   system/audio-engine/src/org/agentos/audio/AudioParameters.kt \
   -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/moss-driver.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveDriverTestKt
+# The same driver with the real peripheral link against the real board daemon (hardware-free devices) over a
+# local WebSocket. Needs a Python with websockets, av and numpy (tooling/live-peripheral/README.md); skipped without one.
+PERIPHERAL_PYTHON="${TAKU_LIVE_PERIPHERAL_PYTHON:-out/live-peripheral-venv/bin/python}"
+if "$PERIPHERAL_PYTHON" -c 'import websockets, av, numpy' 2>/dev/null; then
+  "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-peripheral/LivePeripheralLinkTest.kt \
+    system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
+    system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt \
+    system/audio-engine/src/org/agentos/audio/LiveAudioDevice.kt system/audio-engine/src/org/agentos/audio/LivePeripheralProtocol.kt \
+    system/audio-engine/src/org/agentos/audio/LivePeripheralSocket.kt system/audio-engine/src/org/agentos/audio/LivePeripheralAudio.kt \
+    system/audio-engine/src/org/agentos/audio/LivePeripheralSettings.kt system/audio-engine/src/org/agentos/audio/AudioParameters.kt \
+    -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/peripheral-link.jar
+  "$JDK/bin/java" -cp system/audio-engine/out/tests/peripheral-link.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.LivePeripheralLinkTestKt "$PERIPHERAL_PYTHON" tooling/live-peripheral
+else
+  echo 'SKIP LivePeripheralLinkTest: no Python with websockets, av and numpy (set TAKU_LIVE_PERIPHERAL_PYTHON)'
+fi
