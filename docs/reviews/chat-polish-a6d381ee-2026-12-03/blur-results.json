@@ -1,0 +1,19 @@
+{
+  "commit": "a6d381ee180da9f5c68ea6585ba860e791039187",
+  "device": "emulator-5596 / Taku_PR27_Fresh",
+  "nativeRebuild": true,
+  "result": "PASS",
+  "checks": [
+    "Light chat: top blur and fade no longer lost on scroll",
+    "Light chat: composer lower edge blur/fade",
+    "Dark chat: top and bottom edge effects",
+    "Both themes: sidebar top and search-area effects",
+    "Both themes: effect persists after sidebar open/close"
+  ],
+  "limitations": [
+    "Current emulator only; no physical-device verification",
+    "Plugins, Panels and pinned task row not separately exercised in this targeted recheck"
+  ],
+  "restoredAppearance": "light",
+  "modelRequestsSent": 0
+}
