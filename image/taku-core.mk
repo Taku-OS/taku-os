@@ -12,6 +12,11 @@ endif
 endif
 
 $(eval PRODUCT_PACKAGES_DEBUG += $(_taku_device_debug_packages))
+# Optional native preview; stage the checksum-pinned AARs before opting in.
+ifeq ($(TAKU_PREINSTALL_TRYON),true)
+PRODUCT_PACKAGES_DEBUG += TakuTryOn
+endif
+
 PRODUCT_PACKAGES_DEBUG += \
     TakuSurfaces \
     TakuArrival \
