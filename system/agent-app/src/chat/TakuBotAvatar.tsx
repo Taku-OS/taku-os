@@ -11,15 +11,16 @@ import {WorkingDots} from './WorkingDots';
  *   carries the nine-dot loader;
  * - `message`: a reply the user has not read yet (0-1 1725:2951): the eyes look up toward the
  *   orange chat badge;
- * - `idle`: nothing to report, no badge, the eyes centred.
+ * - `idle`: nothing to report: the same upward gaze as 0-1, without a badge.
  */
 export type TakuBotState = 'idle' | 'working' | 'message';
 
-/** Eye offset from the face's centre (dp), as the two frames place them. */
+/** Eye offset from the face's centre (dp): down at the work (0-0), else up and right (0-1 Eyes 1725:2952). */
+const LOOKING_UP = {x: 11, y: -8};
 const GAZE: Record<TakuBotState, {x: number; y: number}> = {
-  idle: {x: 0, y: 0},
+  idle: LOOKING_UP,
   working: {x: -10, y: 2},
-  message: {x: 11, y: -8},
+  message: LOOKING_UP,
 };
 
 /** The 80 dp Taku Bot face; its eyes glide to the new gaze when the state changes. */
