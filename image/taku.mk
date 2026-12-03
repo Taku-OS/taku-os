@@ -12,6 +12,7 @@ endif
 ifeq ($(TAKU_PREINSTALL_LIVE_TRYON),true)
 _taku_device_debug_packages += TakuProactivity TakuShoppingObserver
 ifneq ($(TAKU_PREINSTALL_TRYON),true)
+$(call soong_config_set,taku_tryon,preinstall,true)
 _taku_device_debug_packages += TakuTryOn
 endif
 endif
