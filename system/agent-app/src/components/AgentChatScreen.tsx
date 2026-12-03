@@ -25,6 +25,9 @@ import {workStatusText, workStep} from '../chat/workStatus';
 import {callAgent, gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
+import {cardPanelActions, pinCardToPanels} from '../hooks/useGenUi';
+import {cardId} from '../model/genuiStore';
+import {presentationRequest} from '../model/genui';
 import {QuoteChip, SentQuote} from '../chat/QuoteViews';
 import {EdgeBlur} from '../native/EdgeBlur';
 import {ChatIcon} from '../chat/ChatIcon';
@@ -877,9 +880,18 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     void Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Long_Press).catch(() => {});
     view.measureInWindow((x, y, width, height) => setReplyMenu({...item, threadId: props.draftSessionId, x, y, width, height}));
   };
-  const openReplyMenu = (block: ChatMessageBlock, view: ViewHandle) => openItemMenu(block.role === 'user'
-    ? {id: block.id, text: block.text, kind: 'message'}
-    : {id: block.id, text: block.text, kind: block.parts.some(part => part.card && !part.superseded) ? 'card' : 'reply'}, view);
+  const openReplyMenu = (block: ChatMessageBlock, view: ViewHandle) => {
+    if (block.role === 'user') { openItemMenu({id: block.id, text: block.text, kind: 'message'}, view); return; }
+    const card = block.parts.find(part => part.card && !part.superseded)?.card;
+    // Pin to Panels: a panel reply's card that is not pinned yet (cardPanelActions), offered only here.
+    const id = card && sessionId ? cardId(sessionId, presentationRequest(card).key) : '';
+    const pinnable = id ? cardPanelActions(id)?.pinned === false : false;
+    openItemMenu({id: block.id, text: block.text, kind: card ? 'card' : 'reply', ...(pinnable ? {pinCardId: id} : {})}, view);
+  };
+  const pinToPanels = (id: string) => {
+    void pinCardToPanels(id).then(() => { if (Platform.OS === 'android') ToastAndroid.show(ct('pinned'), ToastAndroid.SHORT); },
+      () => { if (Platform.OS === 'android') ToastAndroid.show(ct('panelActionFailed'), ToastAndroid.SHORT); });
+  };
   const openTaskMenu = (thread: {id: string; title: string}, text: string, view: ViewHandle) =>
     openItemMenu({id: thread.id, text: text || thread.title, kind: 'task', title: thread.title || ct('task')}, view);
   const quoteItem = (target: ReplyMenuTarget) => {
@@ -1188,7 +1200,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       attachmentLimit={props.attachments.length >= 8} onChoose={chooseAttachment} onClose={() => setAttachMenu(null)} onFrame={setAttachFrame}/>}
     </>}
     {replyMenu?.threadId === props.draftSessionId && <ReplyMenu target={replyMenu} language={language} top={contentTop} bottom={composerTop} screenWidth={dimensions.width}
-      renderMarkdown={props.renderMarkdown} onClose={closeReplyMenu} onQuote={quoteItem}/>}
+      renderMarkdown={props.renderMarkdown} onClose={closeReplyMenu} onQuote={quoteItem} onPin={pinToPanels}/>}
     </Animated.View>
     </View>
     {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
