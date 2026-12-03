@@ -4,8 +4,10 @@ import org.json.*;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -90,12 +92,12 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     private final Map<String, String> mainSessions = new HashMap<>();
 
     /** Immutable spawn ancestry, recorded before allocation so deletion cannot erase it. */
-    private final Map<String, List<String>> sessionFamilies = new HashMap<>();
+    private final Map<String, List<String>> sessionFamilies = new ConcurrentHashMap<>();
     private final Map<String, Long> cacheTimes = new LinkedHashMap<>();
     private final Map<String, Integer> cacheRequests = new HashMap<>();
     private static final long CACHE_CHECK_MS = 60 * 60 * 1000L, CACHE_DAY_MS = 24 * CACHE_CHECK_MS;
     private volatile java.util.function.Predicate<String> removalFence = session -> false;
-    private final Set<String> endingSessions = new HashSet<>();
+    private final Set<String> endingSessions = ConcurrentHashMap.newKeySet();
 
     /** Native turns can start before they acquire an allocation. */
     private final Map<String, String> activeTurns = new HashMap<>();
@@ -281,7 +283,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
          * The session's turn ended; its tasks are being removed. Neither the screen nor its Apps
          * are handed out yet.
          */
-        boolean releasing;
+        volatile boolean releasing;
 
         /** Persists the ownership evidence independently of the invalidated ticket marker. */
         String allocationId = "";
@@ -324,7 +326,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         String controlOwner = "agent";
 
         /** Counts every control change; a user's tap or a give-back names the one it saw. */
-        long controlRevision;
+        volatile long controlRevision;
 
         /**
          * Counts Surf releases on this allocation. A browser lease names controlRevision plus this
@@ -576,14 +578,16 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         }
     }
 
-    void requireActionControl(String session, String turn, PhoneExecutionScreens.Screen handle, JSONObject target) throws Exception {
+    BooleanSupplier requireActionControl(String session, String turn, PhoneExecutionScreens.Screen handle, JSONObject target) throws Exception {
         try (CleanupWork.Held held = lock()) {
             DedicatedScreen screen = actionScreen(session, turn);
+            long revision = target.getLong("controlRevision");
             if (!screen.input.isHeldByCurrentThread() || !screen.key.equals(handle.screenKey)
                     || !screen.generation.equals(handle.generation) || !screen.generation.equals(target.getString("generation"))
                     || !screen.allocationId.equals(target.getString("allocationId"))
-                    || screen.controlRevision != target.getLong("controlRevision"))
+                    || screen.controlRevision != revision)
                 throw new IOException("ACTION_CONTROL_CHANGED");
+            return () -> screen.controlRevision == revision && !screen.releasing && !sessionUnavailable(session);
         }
     }
 
@@ -1499,7 +1503,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
 
     private boolean sessionUnavailable(String session) {
         if (endingSessions.contains(session)) return true;
-        List<String> chain = sessionFamilies.getOrDefault(session, List.of(session));
+        List<String> chain = sessionFamilies.getOrDefault(session, List.of());
         for (String member : chain) if (removalFence.test(member)) return true;
         if (removalFence.test(session)) return true;
         return false;

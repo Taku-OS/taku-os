@@ -84,7 +84,7 @@ final class PhoneNativeTools {
       .put("location", string(PhoneYelpSearchRoute.MAX_FIELD_LENGTH))));
   tools.put(observableTool("tap","Tap coordinates on the independent screen.",new JSONObject()
     .put("x",new JSONObject().put("type","integer")).put("y",new JSONObject().put("type","integer")),"x","y"));
-  tools.put(observableTool("swipe","Perform one continuous drag or scroll on the independent screen, then release.",new JSONObject()
+  tools.put(observableTool("swipe","Perform one continuous drag or scroll on the independent screen, then release. Before another action, inspect the returned frame with after=observe or call observe_background after a default swipe.",new JSONObject()
     .put("fromX",coordinate(720)).put("fromY",coordinate(1280)).put("toX",coordinate(720)).put("toY",coordinate(1280))
     .put("durationMs",new JSONObject().put("type","integer").put("minimum",100).put("maximum",5000)),
     "fromX","fromY","toX","toY","durationMs"));
@@ -175,6 +175,7 @@ final class PhoneNativeTools {
  // Reuse the receipt directory created by the original observed tap.
  private static final File ACTION_RECEIPTS=new File(TaskBroker.ROOT,"tap-receipts");
  static void actionTurnEnded(String thread,String turn){PhoneActionObservation.turnEnded(ACTION_RECEIPTS,thread,turn);}
+ static void clearActionReceipts(){PhoneActionObservation.clearReceipts(ACTION_RECEIPTS);}
  static boolean observedAction(JSONObject call){return PhoneActionObservation.requested(call);}
  static JSONObject bindActionTarget(JSONObject call)throws Exception{return PhoneActionObservation.bindTarget(call);}
  static JSONObject rejected(JSONObject call,String message)throws Exception {
@@ -187,7 +188,11 @@ final class PhoneNativeTools {
   return () -> {
    PhoneActionObservation observation=observedAction(call)?new PhoneActionObservation(call,approved,ACTION_RECEIPTS):null;
    try{return execute(call,booking,observation);}
-   catch(Exception error){if(observation==null)throw error;return observation.failed(NativeBridge.publicError(error));}
+   catch(Exception error){
+    if(observation==null)throw error;
+    if(error instanceof InterruptedException)Thread.currentThread().interrupt();
+    return observation.failed(NativeBridge.publicError(error));
+   }
   };
  }
  static JSONObject execute(JSONObject p)throws Exception {

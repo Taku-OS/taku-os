@@ -4,6 +4,8 @@ import java.awt.image.BufferedImage;
 import java.io.*;
 import java.nio.file.Files;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.imageio.ImageIO;
 import org.json.*;
 
@@ -19,6 +21,8 @@ public final class ObservedActionTest {
     static long lastInputNanos;
     static int bookingCalls;
     static boolean timeout, uncertainInput, supported = true, revokeAfterInput;
+    interface PhaseHook { void onPhase(String phase) throws Exception; }
+    static PhaseHook phaseHook;
 
     static void check(boolean value, String message) {
         checks++;
@@ -201,6 +205,17 @@ public final class ObservedActionTest {
             states(PhoneNativeTools.execute(cancelled),"unknown","unavailable");
             check(injections == ++before && phases.size() == 3 && phases.get(2).startsWith("CANCEL:")
                     && PhoneGestures.pointer.state() == null,"stopped swipe cancels its pointer once");
+            phases.clear();
+            phaseHook = phase -> { if (phase.equals("MOVE")) Thread.currentThread().interrupt(); };
+            try {
+                states(PhoneNativeTools.execute(call(name,observed)),"unknown","unavailable");
+                check(Thread.currentThread().isInterrupted(), "interrupted swipe suppresses the worker reply");
+            } finally {
+                Thread.interrupted();
+                phaseHook = null;
+            }
+            check(injections == ++before && phases.size() == 3 && phases.get(2).startsWith("CANCEL:")
+                    && PhoneGestures.pointer.state() == null, "interrupted swipe cancels its pointer once");
         }
         stopAfterInput = true;
         states(PhoneNativeTools.execute(call(name,observed)),"dispatched","unavailable");
@@ -220,6 +235,90 @@ public final class ObservedActionTest {
         check(injections == before + 2,"takeover and cancellation suppress the late image and prevent further input");
     }
 
+    static JSONObject observedSwipe(int durationMs) {
+        return call("swipe", options(new JSONObject().put("fromX",100).put("fromY",200)
+                .put("toX",250).put("toY",400).put("durationMs",durationMs)));
+    }
+
+    static void await(CountDownLatch latch) throws InterruptedException {
+        if (!latch.await(3, TimeUnit.SECONDS)) throw new AssertionError("gesture fixture timed out");
+    }
+
+    static void swipeDuringBridgeContention() throws Exception {
+        startTurn();
+        CountDownLatch down = new CountDownLatch(1), locked = new CountDownLatch(1);
+        AtomicLong releaseTime = new AtomicLong();
+        FutureTask<Void> holder = new FutureTask<>(() -> {
+            await(down);
+            try (CleanupWork.Held held = NativeBridge.lock()) {
+                locked.countDown();
+                Thread.sleep(300);
+                releaseTime.set(System.nanoTime());
+            }
+            return null;
+        });
+        new Thread(holder, "contended-bridge").start();
+        List<Long> times = new ArrayList<>();
+        phaseHook = phase -> {
+            if (phase.equals("DOWN")) {
+                times.add(System.nanoTime());
+                down.countDown();
+                await(locked);
+            } else if (phase.equals("MOVE") && releaseTime.get() == 0) times.add(System.nanoTime());
+        };
+        try {
+            states(PhoneNativeTools.execute(observedSwipe(450)), "dispatched", "fresh_frame");
+            holder.get(3, TimeUnit.SECONDS);
+            check(times.size() >= 5, "at least four MOVE events delivered while the bridge lock was held");
+            int moves = times.size() - 1;
+            times.add(releaseTime.get());
+            long maxGap = 0;
+            for (int i = 1; i < times.size(); i++) maxGap = Math.max(maxGap, times.get(i) - times.get(i-1));
+            check(maxGap < TimeUnit.MILLISECONDS.toNanos(150), "DOWN/MOVE cadence stalled under contention");
+            System.out.println("300 ms bridge hold: " + moves + " MOVE, largest interval "
+                    + TimeUnit.NANOSECONDS.toMillis(maxGap) + " ms");
+        } finally { phaseHook = null; }
+    }
+
+    static void swipeDuringTakeover() throws Exception {
+        startTurn();
+        DedicatedScreens ledger = DedicatedScreensOnDevice.shared();
+        JSONObject screen = ledger.describe(thread);
+        CountDownLatch moved = new CountDownLatch(1), taken = new CountDownLatch(1);
+        FutureTask<Void> takeover = new FutureTask<>(() -> {
+            await(moved);
+            ledger.beginControl(thread, screen.getString("screenKey"), generation,
+                    screen.getString("allocationId"), screen.getLong("controlRevision"), false);
+            taken.countDown();
+            return null;
+        });
+        new Thread(takeover, "swipe-takeover").start();
+        List<String> events = new ArrayList<>();
+        List<Long> times = new ArrayList<>();
+        phaseHook = phase -> {
+            events.add(phase);
+            if (phase.equals("MOVE")) {
+                moved.countDown();
+                await(taken);
+                times.add(System.nanoTime());
+            } else if (phase.equals("CANCEL")) times.add(System.nanoTime());
+        };
+        try {
+            JSONObject request = observedSwipe(1000);
+            states(PhoneNativeTools.execute(request), "unknown", "unavailable");
+            takeover.get(3, TimeUnit.SECONDS);
+            check(ledger.describe(thread).getLong("controlRevision") > screen.getLong("controlRevision"),
+                    "beginControl advanced the allocation revision");
+            check(events.equals(List.of("DOWN","MOVE","CANCEL")) && PhoneGestures.pointer.state() == null,
+                    "one CANCEL releases the pointer immediately after takeover");
+            long delay = TimeUnit.NANOSECONDS.toMillis(times.get(1) - times.get(0));
+            check(delay < 150, "CANCEL did not wait for the remaining swipe duration");
+            states(PhoneNativeTools.execute(request), "unknown", "unavailable");
+            check(events.size() == 3, "replaying a cancelled swipe sends no input");
+            System.out.println("beginControl during MOVE: CANCEL after " + delay + " ms");
+        } finally { phaseHook = null; }
+    }
+
     static void run() throws Exception {
         TaskBroker.TASKS = new File(TaskBroker.ROOT,"tasks");
         File task = new File(TaskBroker.TASKS,"1234567890123");
@@ -228,6 +327,8 @@ public final class ObservedActionTest {
         checkAction("tap",new JSONObject().put("x",100).put("y",200));
         checkAction("swipe",new JSONObject().put("fromX",100).put("fromY",200).put("toX",250).put("toY",400).put("durationMs",100));
         checkAction("type_text",new JSONObject().put("text",unicode));
+        swipeDuringBridgeContention();
+        swipeDuringTakeover();
         startTurn();
         NativeBridge.setPhonePermission(thread,"readOnly");
         inspectImage(PhoneNativeTools.execute(call("observe_background",new JSONObject().put("mode","compact"))),"image/jpeg");
@@ -288,9 +389,13 @@ final class PhoneGestures {
         if (phase.equals("DOWN")) ObservedActionTest.injected();
         if (phase.equals("UP")) ObservedActionTest.lastInputNanos = System.nanoTime();
         if (ObservedActionTest.cancelSwipe && phase.equals("MOVE"))
-            NativeBridge.state.get(ObservedActionTest.thread).put("phoneStoppedTurnId",ObservedActionTest.turn);
+            NativeBridge.sealReviewInputs(new JSONObject().put("threadId",ObservedActionTest.thread)
+                    .put("turnId",ObservedActionTest.turn));
+        if (ObservedActionTest.phaseHook != null) ObservedActionTest.phaseHook.onPhase(phase);
     });
     static void prepare(PhoneExecutionScreens.Screen screen) { pointer.startOwner(ObservedActionTest.thread); }
+    static void endTurn(String thread, String turn) throws Exception { pointer.endOwner(thread); }
+    static void cancelAll() throws Exception { pointer.close(); }
     static void requireIdle(int display) throws Exception { pointer.requireIdle(); }
     static JSONObject swipe(JSONObject call,int display,PhoneSwipe swipe,PhoneActionObservation observation) throws Exception {
         swipe.dispatch(pointer,call.getString("threadId"),display,PhoneGestures::now,observation);
@@ -308,7 +413,8 @@ final class PhoneGestures {
         ObservedActionTest.check(!PhoneTextInput.AUTOMATION_LOCK.isHeldByCurrentThread(),
                 "global Unicode input lock released before capture");
         if (ObservedActionTest.stopAfterInput)
-            NativeBridge.state.get(ObservedActionTest.thread).put("phoneStoppedTurnId",ObservedActionTest.turn);
+            NativeBridge.sealReviewInputs(new JSONObject().put("threadId",ObservedActionTest.thread)
+                    .put("turnId",ObservedActionTest.turn));
 
         if (ObservedActionTest.revokeAfterInput)
             DedicatedScreensOnDevice.shared().beginPause(ObservedActionTest.thread, screen.screenKey, screen.generation);

@@ -23,19 +23,23 @@ record PhoneSwipe(int fromX, int fromY, int toX, int toY, int durationMs) {
         if (observation != null) {
             pointer.requireIdle();
             observation.beforeInput();
+            observation.requireSwipeGrant();
         }
         pointer.touch(owner, display, "DOWN", fromX, fromY);
         try {
             long start = clock.getAsLong();
             while (true) {
-                if (observation != null) observation.requireControl();
+                if (observation != null) observation.requireSwipeGrant();
                 float fraction = Math.min(1f, (float) (clock.getAsLong() - start) / durationMs);
                 pointer.touch(owner, display, "MOVE", Math.round(fromX + (toX - fromX) * fraction),
                         Math.round(fromY + (toY - fromY) * fraction));
                 if (fraction >= 1f) break;
                 Thread.sleep(16);
             }
-            if (observation != null) observation.requireControl();
+            if (observation != null) {
+                observation.requireControl();
+                observation.requireSwipeGrant();
+            }
             pointer.touch(owner, display, "UP", toX, toY);
             if (observation != null) observation.dispatched();
         } finally {

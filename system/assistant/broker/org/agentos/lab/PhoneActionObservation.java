@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 
 /** Tracks the single dispatch boundary independently of the subsequent screenshot. */
@@ -13,6 +14,7 @@ final class PhoneActionObservation {
     private final boolean approved;
     private final File receipts;
     private boolean claimed;
+    private BooleanSupplier swipeTurn, swipeScreen;
     private String actionState = "rejected_before_input";
     private long beforeSequence = -1, dispatchEndNanos;
     PhoneExecutionScreens.Screen screen;
@@ -50,23 +52,40 @@ final class PhoneActionObservation {
     }
 
     static void turnEnded(File root, String thread, String turn) {
-        File directory = turnDirectory(root, thread, turn);
+        clearReceipts(turnDirectory(root, thread, turn));
+    }
+
+    static void clearReceipts(File directory) {
         if (directory.isDirectory()) {
             try { SkillUninstall.deleteTree(directory.toPath()); }
             catch (IOException error) { System.err.println("Action receipt cleanup: " + error); }
         }
     }
 
-    void requireControl() throws Exception {
+    private void requirePhonePermission(String thread) throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        String thread = call.getString("threadId");
+        String mode = NativeBridge.phonePermissions.getOrDefault(thread, "full");
+        if (!NativeBridge.phoneTurnActive(call) || NativeBridge.hasPhoneQuestion(thread)
+                || mode.equals("readOnly") || (mode.equals("ask") && !approved))
+            throw new IOException("ACTION_PERMISSION_CHANGED");
+    }
+
+    private BooleanSupplier requireScreenControl() throws Exception {
+        return DedicatedScreensOnDevice.shared().requireActionControl(call.getString("threadId"), call.getString("turnId"),
+                screen, call.getJSONObject("actionTarget"));
+    }
+
+    BooleanSupplier requireControl() throws Exception {
         try (CleanupWork.Held held = NativeBridge.lock()) {
-            String mode = NativeBridge.phonePermissions.getOrDefault(thread, "full");
-            if (!NativeBridge.phoneTurnActive(call) || NativeBridge.hasPhoneQuestion(thread)
-                    || mode.equals("readOnly") || (mode.equals("ask") && !approved))
-                throw new IOException("ACTION_PERMISSION_CHANGED");
+            requirePhonePermission(call.getString("threadId"));
         }
-        DedicatedScreensOnDevice.shared().requireActionControl(thread, call.getString("turnId"), screen, call.getJSONObject("actionTarget"));
+        return requireScreenControl();
+    }
+
+    void requireSwipeGrant() throws Exception {
+        if (Thread.interrupted()) throw new InterruptedException();
+        if (!swipeTurn.getAsBoolean()) throw new IOException("ACTION_PERMISSION_CHANGED");
+        if (!swipeScreen.getAsBoolean()) throw new IOException("ACTION_CONTROL_CHANGED");
     }
 
     private static File receiptFile(File root, JSONObject call) {
@@ -88,16 +107,21 @@ final class PhoneActionObservation {
         if (thread.isEmpty() || turn.isEmpty() || id.isEmpty()) throw new IOException("ACTION_CALL_ID_REQUIRED");
         beforeSequence = PhoneGestures.observationSequence(screen);
         if (beforeSequence < 0) throw new IOException("INVALID_FRAME_SEQUENCE");
-        requireControl();
-        File marker = receiptFile(receipts, call);
-        File directory = marker.getParentFile();
-        if (!directory.mkdirs() && !directory.isDirectory()) throw new IOException("ACTION_RECEIPT_UNAVAILABLE");
-        if (!marker.createNewFile()) {
-            actionState = "unknown";
-            throw new IOException(REPLAY_ADVICE);
+        requireScreenControl();
+        // Turn cleanup and the last possible claim for that turn share the bridge lock.
+        try (CleanupWork.Held held = NativeBridge.lock()) {
+            requirePhonePermission(thread);
+            File marker = receiptFile(receipts, call);
+            File directory = marker.getParentFile();
+            if (!directory.mkdirs() && !directory.isDirectory()) throw new IOException("ACTION_RECEIPT_UNAVAILABLE");
+            if (!marker.createNewFile()) {
+                actionState = "unknown";
+                throw new IOException(REPLAY_ADVICE);
+            }
+            claimed = true;
+            if (PhoneNativeTools.toolName(call).equals("swipe")) swipeTurn = NativeBridge.swipeGrant(thread);
         }
-        claimed = true;
-        requireControl();
+        swipeScreen = requireControl();
         actionState = "unknown";
     }
 

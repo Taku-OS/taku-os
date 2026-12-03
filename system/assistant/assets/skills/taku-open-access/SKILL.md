@@ -590,15 +590,17 @@ swipe({"fromX":360,"fromY":950,"toX":360,"toY":350,"durationMs":400,"after":"obs
 type_text({"text":"東京","after":"observe","mode":"full"})
 ```
 
-Each call needs write access, the assigned screen and any required confirmation. Guarded booking input uses its existing page and authorization checks. A swipe requests the frame after releasing the pointer. Typing uses the existing Unicode input helper and requests the frame after input completion. For a drag that needs inspection while held, continue to use separate `touch` phases and `observe_background`.
+Each call needs write access, the assigned screen and any required confirmation. After the user gives control back, combined actions are refused while `resumeRequired` is set, until the next admitted turn. Guarded booking input uses its existing page and authorization checks. A swipe requests the frame after releasing the pointer. Typing uses the existing Unicode input helper and requests the frame after input completion. For a drag that needs inspection while held, continue to use separate `touch` phases and `observe_background`.
 
 | Field | Meaning |
 | --- | --- |
 | `action` | The input tool that was called (`tap`, `swipe` or `type_text`). |
 | `actionState` | `rejected_before_input` means this invocation stopped before injection. `dispatched` means the input executor acknowledged the action. `unknown` means delivery is uncertain or this call ID was already attempted. |
-| `observationState` | `fresh_frame` includes a frame produced after dispatch. It may still show an animation. `no_new_frame` means the 600 ms observation window elapsed. `unavailable` includes a stopped, replaced, off or black screen. |
+| `observationState` | `fresh_frame` includes a frame produced after dispatch. It may still show an animation. `no_new_frame` means the 600 ms observation window elapsed. `unavailable` covers rejection before input, permission changes, user takeover, socket timeouts and a stopped, replaced, off or black screen. |
 | `callId`, `generation`, `frameSequence` | Identify the call, screen host and returned frame. Without an image the sequence is the pre-input sequence when known. Unavailable identities are null. |
 | `frame` | A returned model frame carries its own `captureRequestId`, `generation`, `displayId`, `frameSequence`, `frameElapsedMs`, `width`, `height`, `mime` and encoded byte count (`bytes`). Image data follows in the same tool result. |
+
+A failed tool result sets `success: false` and includes `error` in its text receipt. Combined actions require a display host with model capture. If an older host reports `rejected_before_input` with `MODEL_CAPTURE_UNAVAILABLE`, use the ordinary action followed by `observe_background({})`.
 
 If the frame or input acknowledgment is missing, use the read-only `observe_background({})` to check the page. Inspect the scroll position or field contents before deciding on further input. Replaying an attempted call ID in the same turn requires a separate observation and never repeats the input. For a smaller standalone observation, use `observe_background({"mode":"compact"})`. Omitted mode or explicit `"full"` uses the original PNG screenshot path. An older display host can still provide that PNG. Start a new conversation after deploying updated tools so the model receives their new schemas.
 

@@ -6,6 +6,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
 import java.util.zip.ZipFile;
 
 /** Root-owned, UID-scoped IPC for native RPC and ephemeral interactive data. No credential logs. */
@@ -97,15 +98,33 @@ final class NativeBridge {
  static final Map<String,Set<Thread>> phoneWorkers=new HashMap<>();
  static final Map<String,List<CompletableFuture<String>>> phonePolicyChanges=new HashMap<>();
  private static final Map<JSONObject,PhoneSurf.Prepared> surfCalls=new WeakHashMap<>();
+ // Issued under the bridge lock with the permission check. MOVE only reads the grant.
+ private static final Map<String,Object> swipeGrants = new ConcurrentHashMap<>();
+ static BooleanSupplier swipeGrant(String thread) {
+  Object grant = swipeGrants.computeIfAbsent(thread, key -> new Object());
+  return () -> swipeGrants.get(thread) == grant;
+ }
+ private static void revokeTurnSwipe(String thread, String turn) {
+  JSONObject current = state.get(thread);
+  if (turn.isEmpty() || current != null && turn.equals(current.optString("activeTurnId"))) swipeGrants.remove(thread);
+ }
+ private static void markPhoneTurnStopped(String thread, String turn) throws JSONException {
+  revokeTurnSwipe(thread, turn);
+  state.computeIfAbsent(thread, key -> new JSONObject()).put("phoneStoppedTurnId", turn);
+ }
  /** A policy change belongs to this running turn, never a later turn of the same thread. */
  static CompletableFuture<String> phonePolicyChanged(String thread){ try (CleanupWork.Held held2 = lock()) {
   JSONObject current=state.get(thread);String turn=current==null?"":current.optString("activeTurnId");
   if(turn.isEmpty()||turn.equals(current.optString("phoneStoppedTurnId")))return null;
+  swipeGrants.remove(thread);
   CompletableFuture<String> notice=new CompletableFuture<>();
   phonePolicyChanges.computeIfAbsent(thread+"\n"+turn,k->new ArrayList<>()).add(notice);
   return notice;
  } }
- static void setPhonePermission(String thread,String mode){ try (CleanupWork.Held held3 = lock()) {phonePermissions.put(thread,mode);} }
+ static void setPhonePermission(String thread,String mode){ try (CleanupWork.Held held3 = lock()) {
+  String previous = phonePermissions.put(thread,mode);
+  if (!mode.equals(previous) && (mode.equals("readOnly") || mode.equals("ask"))) swipeGrants.remove(thread);
+ } }
  static final Map<String,List<JSONObject>> audio=new HashMap<>();
  static final JSONArray globalEvents=new JSONArray();static JSONObject protocol;static long audioSequence;static boolean started, initializing;
  static JSONObject protocol() throws Exception { try (CleanupWork.Held held4 = lock()) {
@@ -117,7 +136,9 @@ final class NativeBridge {
  static void start()throws Exception {
   SessionRemovalRuntime.initialize();
   try (CleanupWork.Held held5 = lock()) {
-  if(started)return;WorkspaceExecutionRuntime.initialize();LocalServerSocket server=early!=null?early:new LocalServerSocket(SOCKET);early=null;started=true;
+  if(started)return;
+  PhoneNativeTools.clearActionReceipts();
+  WorkspaceExecutionRuntime.initialize();LocalServerSocket server=early!=null?early:new LocalServerSocket(SOCKET);early=null;started=true;
   try{AudioConfigBridge.start();}catch(Exception unavailable){System.err.println("audio config bridge unavailable");}
   // Root and system keep a thread per connection (session streams stay open). Shell and apps,
   // which may only reach plugin operations, share small bounded pools so they can't exhaust the broker.
@@ -388,13 +409,14 @@ final class NativeBridge {
   String thread=p.optString("threadId");if(thread.isEmpty()){if(method.startsWith("fs/")||method.startsWith("hook/")||method.startsWith("remoteControl/")||method.equals("warning")||method.equals("configWarning")||method.equals("model/rerouted")||method.startsWith("project/")){globalEvents.put(new JSONObject().put("method",method).put("detail",redact(p.toString())));while(globalEvents.length()>16)globalEvents.remove(0);}return;}JSONObject s=state.computeIfAbsent(thread,k->new JSONObject());
   if (method.equals("turn/started")) {
    String turn = p.getJSONObject("turn").getString("id");
+   if (!turn.equals(s.optString("activeTurnId"))) swipeGrants.remove(thread);
    PhoneGestures.startTurn(thread, turn);
    s.put("activeTurnId", turn);
    phonePolicyChanges.keySet().removeIf(owner -> owner.startsWith(thread + "\n") && !owner.equals(thread + "\n" + turn));
    s.remove("error"); s.remove("plan"); s.remove("cancellationCleanup");
    WorkspaceAdmissions.TurnStart start = admissions.turnStarted(thread);
    if (start == WorkspaceAdmissions.TurnStart.REJECTED) {
-    s.put("phoneStoppedTurnId", turn);
+    markPhoneTurnStopped(thread, turn);
     enqueue(new Call("turn/interrupt", new JSONObject().put("threadId", thread).put("turnId", turn)));
     tellParentIfClosed(thread);
    } else {
@@ -499,7 +521,7 @@ final class NativeBridge {
     catch(Exception invalid) { server.nativeReply(event.get("id"),PhoneNativeTools.failure(confirmation?"A confirmation card requires a clear title, summary, 1 to 8 facts, and a confirmation button":"A question must be within 160 characters and contain 1 to 3 clear options"));return; }
     JSONObject shown=params.getJSONObject("arguments");
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
-    String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",confirmation?"phone/confirmAction":"phone/askUser").put("params",snapshot));return;
+    queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
    boolean observation=tool.endsWith("device_info")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    if(surf!=null)observation=!surf.request().action().write;
@@ -510,9 +532,9 @@ final class NativeBridge {
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
    if(!observation&&mode.equals("ask")){
-    String key=UUID.randomUUID().toString();JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
+    JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     if(surf!=null)surfCalls.put(visible,surf);
-    requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method","phone/action/requestApproval").put("params",visible));return;
+    queuePhoneCard(event.get("id"),"phone/action/requestApproval",visible);return;
    }
    executePhone(server,event.get("id"),params);return;
   }
@@ -532,6 +554,11 @@ final class NativeBridge {
       ? "Allow deleting the selected Notebook items?" : "Allow moving the selected Notebook items?";
   return "Allow this phone operation on the independent background screen: "+tool+"?";
  }
+ private static void queuePhoneCard(Object id, String method, JSONObject params) throws JSONException {
+  swipeGrants.remove(params.getString("threadId"));
+  String key = UUID.randomUUID().toString();
+  requests.put(key,new JSONObject().put("key",key).put("id",id).put("method",method).put("params",params));
+ }
  static boolean matchesTool(String tool,String name){return tool.equals(name)||tool.endsWith("."+name)||tool.endsWith("/"+name)||tool.endsWith("__"+name);}
  /** A frozen thread can still call the retired namespace; answer it with a real failure, never an approval card. */
  static boolean retiredPanelTool(JSONObject params){
@@ -541,8 +568,7 @@ final class NativeBridge {
  static boolean phoneTurnActive(JSONObject params){if(SessionRemovalRuntime.pending(params.optString("threadId")))return false;JSONObject s=state.get(params.optString("threadId"));String turn=params.optString("turnId");return s!=null&&!turn.isEmpty()&&turn.equals(s.optString("activeTurnId"))&&!turn.equals(s.optString("phoneStoppedTurnId"));}
  /** Seal later phone calls without interrupting the handoff worker. An ended turn has no input to seal. */
  static void sealReviewInputs(JSONObject params)throws Exception { try (CleanupWork.Held held = lock()) {
-  if(phoneTurnActive(params))
-   state.get(params.getString("threadId")).put("phoneStoppedTurnId",params.getString("turnId"));
+  if(phoneTurnActive(params)) markPhoneTurnStopped(params.getString("threadId"),params.getString("turnId"));
  } }
  static boolean hasPhoneQuestion(String thread){return requests.values().stream().anyMatch(q->q.optJSONObject("params")!=null && thread.equals(q.optJSONObject("params").optString("threadId")) && (q.optString("method").equals("phone/askUser")||q.optString("method").equals("phone/confirmAction")||q.optString("method").equals("phone/action/requestApproval")));}
  static void executePhone(CodexAppServer server,Object id,JSONObject params){executePhone(server,id,params,false);}
@@ -552,6 +578,7 @@ final class NativeBridge {
   List<CompletableFuture<String>> changes=phonePolicyChanges.containsKey(owner)?new ArrayList<>(phonePolicyChanges.get(owner)):List.of();
   PhoneSurf.Prepared surf=surfCalls.remove(params);
   boolean surfTool=matchesTool(params.optString("tool"),"surf");
+  boolean turnBound = surfTool || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved);
   Thread worker=new Thread(()->{
    try{
@@ -561,24 +588,25 @@ final class NativeBridge {
     else {StringJoiner text=new StringJoiner("\n");for(CompletableFuture<String> change:changes)text.add(change.get());result=surfTool?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED",text.toString())):PhoneNativeTools.rejected(params,text.toString());}
     if(!Thread.currentThread().isInterrupted()){
      try (CleanupWork.Held held23 = lock()){
-      if((surfTool||PhoneNativeTools.observedAction(params))&&!phoneTurnActive(params))return;
+      if(turnBound&&!phoneTurnActive(params))return;
       server.nativeReply(id,result);
       List<CompletableFuture<String>> pending=phonePolicyChanges.get(owner);if(pending!=null){pending.removeAll(changes);if(pending.isEmpty())phonePolicyChanges.remove(owner);}
      }
     }
    }catch(Exception error){if(!Thread.currentThread().isInterrupted() && !(error instanceof InterruptedException))try{
-     try(CleanupWork.Held held=lock()){if(!surfTool||phoneTurnActive(params))server.nativeReply(id,surfTool?PhoneSurf.failure(error):PhoneNativeTools.failure(publicError(error)));}
+     try(CleanupWork.Held held=lock()){if(!turnBound||phoneTurnActive(params))server.nativeReply(id,surfTool?PhoneSurf.failure(error):PhoneNativeTools.failure(publicError(error)));}
     }catch(Exception ignored){}
    }finally{try (CleanupWork.Held held24 = lock()){Set<Thread> workers=phoneWorkers.get(owner);if(workers!=null){workers.remove(Thread.currentThread());if(workers.isEmpty())phoneWorkers.remove(owner);}}}
   },"phone-native-tool");
   phoneWorkers.computeIfAbsent(owner,k->new HashSet<>()).add(worker);worker.start();
  } }
  static void cancelPhoneWorkers(String thread,String turn){ try (CleanupWork.Held held16 = lock()) {
+  revokeTurnSwipe(thread,turn);
   for(Map.Entry<String,Set<Thread>> entry:phoneWorkers.entrySet())if(entry.getKey().equals(thread+"\n"+turn) || (turn.isEmpty()&&entry.getKey().startsWith(thread+"\n")))for(Thread worker:entry.getValue())worker.interrupt();
   PhoneSurf.turnEnded(thread,turn);
  } }
  static void stopPhoneTurn(String thread,String turn)throws Exception{ try (CleanupWork.Held held18 = lock()) {
-  state.computeIfAbsent(thread,k->new JSONObject()).put("phoneStoppedTurnId",turn);
+  markPhoneTurnStopped(thread,turn);
   phonePolicyChanges.remove(thread+"\n"+turn);
   cancelPhoneWorkers(thread,turn);
   requests.values().removeIf(q->{JSONObject p=q.optJSONObject("params");return p!=null&&thread.equals(p.optString("threadId"))&&(turn.equals(p.optString("turnId"))||p.optString("turnId").isEmpty());});
@@ -623,11 +651,13 @@ final class NativeBridge {
   return new JSONObject();
  } }
  static void closed(){ try (CleanupWork.Held held21 = lock()) {
+  swipeGrants.clear();
   AgentViews.runtimeClosed();admissions.clear();PhoneGestures.cancelAll();
   for(String thread:new ArrayList<>(state.keySet()))PhoneSurf.turnEnded(thread,"");
   surfCalls.clear();
   // No turn running now ever ends, so nothing else would free the dedicated screens.
   DedicatedScreensOnDevice.shared().codexGone();
   for(Set<Thread> group:phoneWorkers.values())for(Thread worker:group)worker.interrupt();phoneWorkers.clear();phonePolicyChanges.clear();requests.clear();PhoneNativeTools.clearBookingTurns();state.clear();audio.clear();phonePermissions.clear();while(globalEvents.length()>0)globalEvents.remove(0);for(Call c:calls.values())c.result.completeExceptionally(new IOException("The runtime restarted"));calls.clear();
+  PhoneNativeTools.clearActionReceipts();
  } }
 }
