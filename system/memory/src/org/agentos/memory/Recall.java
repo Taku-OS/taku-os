@@ -75,6 +75,11 @@ final class Recall {
  }
 
  static String evidenceText(String title,String head,String show){return title+" "+head+"\n"+show;}
+ /**
+  * A record as the organizer reads it. A Taku chat message is titled "Taku" but the user wrote it: say so, or the organizer
+  * would credit the user's own facts ("I moved the dentist to Friday") to Taku.
+  */
+ static String organizerText(String speaker,String title,String head,String show){return speaker.equals("user")?"Message the user sent to Taku\n"+show:evidenceText(title,head,show);}
 
  static synchronized void loadVectors(SQLiteDatabase d){
   if(vecLoaded)return;resetVectors();
@@ -421,10 +426,11 @@ final class Recall {
   while(wm.find()){String w=wm.group().toLowerCase(Locale.ROOT);if(!EN_STOP.contains(w))words.add(w);}
   Set<String> namedSet=new HashSet<>();for(JSONObject x:matched){namedSet.add(x.optString("name"));for(String a:strings(x.optJSONArray("aliases")))if(a.length()>=2)namedSet.add(a);}
   List<Object[]> cand=new ArrayList<>();
-  try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,title,head,body,first_seen FROM memories WHERE first_seen>? AND first_seen<=? AND speaker<>'assistant' ORDER BY first_seen DESC LIMIT 400",new String[]{""+builtAt,""+now})){
-   while(c.moveToNext()){String title=c.getString(1),head=c.getString(2);String[] lines=c.getString(3).split("\n");boolean dm=names.contains(head);
+  String user=s.userName().isEmpty()?"user":s.userName();
+  try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,title,head,body,first_seen,speaker FROM memories WHERE first_seen>? AND first_seen<=? AND speaker<>'assistant' ORDER BY first_seen DESC LIMIT 400",new String[]{""+builtAt,""+now})){
+   while(c.moveToNext()){String title=c.getString(1),head=c.getString(2);String[] lines=c.getString(3).split("\n");boolean dm=names.contains(head),mine=c.getString(5).equals("user");
     for(int i=0;i<lines.length;i++){String l=lines[i].trim();if(l.length()<6||l.matches("[\\d/: ]+"))continue;
-     String spk=i>0&&all.contains(lines[i-1].trim())?lines[i-1].trim():(dm?head:"");
+     String spk=mine?user:i>0&&all.contains(lines[i-1].trim())?lines[i-1].trim():(dm?head:"");   // A Taku chat message is the user's own words, not Taku's.
      int ov=0;for(String g:grams)if(l.contains(g))ov++;String flat=l.replace(" ","");for(String n:nums)if(flat.contains(n))ov++;
      if(!words.isEmpty()){String low=l.toLowerCase(Locale.ROOT);for(String w:words)if(low.contains(w))ov++;}
      if(l.startsWith("[")||Privacy.instruction(l)||Privacy.link(l))continue;   // Exclude media placeholders, instruction-like text, and links from assistant context.

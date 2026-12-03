@@ -12,10 +12,13 @@ See the [module notes](../../../system/memory/README.en.md) for the summary.
 
 **Taku conversations** (`MemoryStore.chat`, `TakuChatMemory`). The new switch "Remember Taku conversations" (`takuChats`) is off by default and also needs capture on. While it is on, the Broker sends each primary chat turn to the Broker-only `chat` method:
 
-- **The user's message**, when `turn/started` arrives. This is the turn's first text item; attachments, plugins and panel context follow it and are not sent.
+- **The user's message**, when `turn/started` arrives. This is the turn's first input item when that is typed text; attachments, plugins and panel context follow it and are not sent. A turn with no typed text (only an image, a file, a plugin or a panel) is not sent, and neither is its reply.
+- **Taku's reply** is sent only for a turn whose message was sent.
 - **Taku's reply**, when the turn completes. This is the readable text of the reply card (`MainReplyStream.readable`); a plain reply is kept as written.
 
-Organizer threads, structured tasks (`outputSchema`) and realtime turns are never sent.
+Organizer threads, structured tasks (`outputSchema`), realtime turns and the turns the Broker starts for a screen interaction or hand-back (`turnTrigger`) are never sent. Neither are messages steered into a running turn (see risks).
+
+After memory answers that the switch is off, or cannot be reached, the Broker stops sending for a minute, since each send starts a `content` process. A message whose turn never started within a minute is dropped, and at most 64 unfinished turns are remembered.
 
 Memory then handles the two kinds of turn differently:
 
@@ -26,9 +29,13 @@ Memory then handles the two kinds of turn differently:
 
 Some turns are not kept at all:
 
-- what memory itself handed to Taku (the home-feed prompts in either language, or a line of a reminder from the last week), together with its reply;
+- what memory itself handed to Taku (the home-feed prompts in either language, or a line of a reminder from the last week);
 - turns under 8 characters;
 - turns with a password or one-time code.
+
+When the user's message is dropped as a hand-off, for a secret, or because the switch was off, Taku's reply to it is dropped too (`chatSkipped`, the last 64 turns): a reply can repeat what was not to be kept ("noted, the garage code is 4821").
+
+The organizer reads a user's chat message as "Message the user sent to Taku", and the card quotes it under the user's name: the record's title is "Taku", and without this both would credit the user's own words to Taku.
 
 Card-like numbers are masked. Conversation turns skip the analysis queue. Screen capture of the Taku app stays off. The library shows these records as "You: …" and "Taku: …".
 
@@ -220,9 +227,12 @@ This does not carry over to a phone's memory. A LoCoMo chat is a few weeks of me
   - The memory release and debug APKs build, and so does the component test APK.
   - `test-host.sh` passes (native packaging, 13 fallback checks).
   - The Broker compiles with the Android API check clean.
-  - The Broker host tests that compile the changed bridge pass: `test-native-turn-skills-host.sh` (122 checks) and `test-native-routing-host.sh` (119 + 54 + 13, plus 207 ownership assertions). Both use a stub of the new class.
-- **Broker recorder on the JVM** ([TakuChatMemoryCheck.java](TakuChatMemoryCheck.java), [ChatStubs.java](ChatStubs.java), [broker-chat-checks.txt](broker-chat-checks.txt)): 8/8 checks, using the real `MainReplyStream`. They check:
-  - only the first text item is sent, trimmed;
+  - The Broker host tests that compile the changed bridge pass: `test-native-turn-skills-host.sh` (123 checks) and `test-native-routing-host.sh` (148 + 54 + 17). Both use a stub of the new class. In the routing script, `CodexTaskOwnershipTest.readingImageHistoryKeepsTheStdioConnection` fails on unchanged `main` too.
+- **Broker recorder on the JVM** ([TakuChatMemoryCheck.java](TakuChatMemoryCheck.java), [ChatStubs.java](ChatStubs.java), [broker-chat-checks.txt](broker-chat-checks.txt)): 14/14 checks, using the real `MainReplyStream`. They check:
+  - only the first input item is sent, trimmed, and only when it is typed text: not an image, a file note, a plugin note or panel context;
+  - turns the Broker starts for a screen interaction are not sent;
+  - a message whose turn never started is not attached to a later turn, and unfinished turns are bounded;
+  - after memory answers off, nothing is sent for a minute, including that turn's reply;
   - the reply is the turn's last message;
   - structured tasks, organizer threads and realtime turns are not sent;
   - an interrupted turn keeps the message but not the partial reply;
@@ -234,10 +244,13 @@ This does not carry over to a phone's memory. A LoCoMo chat is a few weeks of me
   - turns skipping the analysis queue;
   - a long message cut at 800 characters and marked `cut`, and a short one left whole;
   - dropping a home-feed hand-off and its reply, and dropping passwords;
+  - dropping the reply to a message dropped for a secret or while the switch was off;
+  - the organizer reading a chat message as the user's;
   - date windows, and refusing bad dates.
 
 ## Not covered and risks
 
+- **Messages steered into a running turn are not kept.** A message the user sends while Taku is still replying is steered into that turn (`turn/steer`), and the Broker steers its own notes (a closed screen's note) the same way, with the same parameters. Telling them apart needs the call's origin passed to the recorder; not done here.
 - **No device run.** Nothing ran on the emulator or a phone: not StoreTests, not the switch, not the Broker sending real turns. The recorder assumes that `turn/started` follows the native `turn/start` it saw, on the same thread, and that `item/completed` carries `turnId`, as `HarnessContext` already reads it.
 - **The assistant APK was not rebuilt.** Its build runs a Node script from `system/agent-app`, which was not run here. The changed `taku_harness.json` was only checked to parse.
 - **A well-formed reply card's readable text was not checked**; that needs the exported reply contract. Only plain and unparseable replies were checked.

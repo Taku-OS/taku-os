@@ -240,13 +240,14 @@ final class MemoryStore extends SQLiteOpenHelper {
   String thread=p.getString("thread"),turn=p.getString("turn"),speaker=p.getString("speaker");
   if(thread.isEmpty()||turn.isEmpty()||(thread+turn).length()>256||(thread+turn).chars().anyMatch(Character::isISOControl)||!Set.of("user","assistant").contains(speaker))throw new IllegalArgumentException(context.getString(R.string.error_invalid_content));
   JSONObject no=new JSONObject().put("stored",false);
-  if(!prefs.getBoolean("enabled",false)||!prefs.getBoolean("takuChats",false))return no.put("reason","off");
   String key=digest(thread+"\n"+turn).substring(0,24),text=bounded(p.optString("text").replaceAll("[ \\t]+"," ").trim(),8000);
-  JSONArray skipped=new JSONArray(kvGet("chatSkipped","[]"));
-  if(speaker.equals("assistant")){for(int i=0;i<skipped.length();i++)if(skipped.optString(i).equals(key))return no.put("reason","handoff");}
-  else if(handoff(text)){JSONArray kept=new JSONArray();for(int i=Math.max(0,skipped.length()-63);i<skipped.length();i++)kept.put(skipped.optString(i));kvSet("chatSkipped",kept.put(key).toString());return no.put("reason","handoff");}
+  // A reply is dropped with its message when that message was dropped as a hand-off, for a secret, or while the switch
+  // was off: the reply may repeat what was not to be kept ("noted, the garage code is 4821").
+  if(speaker.equals("assistant")){JSONArray skipped=new JSONArray(kvGet("chatSkipped","[]"));for(int i=0;i<skipped.length();i++)if(skipped.optString(i).equals(key))return no.put("reason","withMessage");}
+  String why=!prefs.getBoolean("enabled",false)||!prefs.getBoolean("takuChats",false)?"off":speaker.equals("user")&&handoff(text)?"handoff"
+   :Privacy.SECRET.matcher(text).find()||CHAT_SECRET.matcher(text).find()?"secret":null;
+  if(why!=null){if(speaker.equals("user"))skipChatTurn(key);return no.put("reason",why);}
   if(text.length()<8)return no.put("reason","short");
-  if(Privacy.SECRET.matcher(text).find()||CHAT_SECRET.matcher(text).find())return no.put("reason","secret");
   text=Privacy.mask(text,Privacy.CARD_NUMBER);
   prune();SQLiteDatabase d=getWritableDatabase();String page="taku-chat:"+key+":"+speaker,hash=digest(CHAT_SOURCE+"\n"+page+"\n"+text);
   try(Cursor c=d.rawQuery("SELECT 1 FROM forgotten WHERE digest=? UNION ALL SELECT 1 FROM memories WHERE digest=?",new String[]{hash,hash})){if(c.moveToFirst())return no.put("reason","known");}
@@ -258,6 +259,12 @@ final class MemoryStore extends SQLiteOpenHelper {
   }finally{d.endTransaction();}
   embedLater(id,Recall.evidenceText(CHAT_TITLE,"",text),now);changed();
   return new JSONObject().put("stored",true).put("id",id);
+ }
+ /** Remembers the last 64 turns whose message was dropped, so their replies are dropped too. */
+ void skipChatTurn(String key)throws Exception{
+  JSONArray skipped=new JSONArray(kvGet("chatSkipped","[]")),kept=new JSONArray();
+  for(int i=Math.max(0,skipped.length()-63);i<skipped.length();i++)kept.put(skipped.optString(i));
+  kvSet("chatSkipped",kept.put(key).toString());
  }
  /** A message memory wrote itself and handed to Taku: a home-feed prompt (either language) or a reminder from the last week. */
  boolean handoff(String text)throws Exception{

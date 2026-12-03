@@ -248,9 +248,10 @@ public final class StoreTests extends Instrumentation {
    &&!Recall.asksTaku("When is my dental cleaning")&&!Recall.asksTaku("婷婷明晚在哪吃饭"),"questions about what Taku said are recognised in both languages");
   java.util.function.Function<String[],JSONObject> turn=a->{try{return s.chat(new JSONObject().put("thread","5f0c2e7a-0000-4000-8000-000000000018").put("turn",a[0]).put("speaker",a[1]).put("text",a[2]));}catch(Exception e){throw new IllegalStateException(e);}};
   s.configure(new JSONObject().put("enabled",true).put("takuChats",false));
-  check(!turn.apply(new String[]{"u1","user","My bike tune-up on April 20th cost $25 for the new chain"}).getBoolean("stored"),"nothing is kept while the switch is off");
+  check(!turn.apply(new String[]{"u0","user","My locker combination at the gym is 31-07-22"}).getBoolean("stored"),"nothing is kept while the switch is off");
   check(s.config().has("takuChats")&&!s.config().getBoolean("takuChats"),"status reports the switch");
   s.configure(new JSONObject().put("takuChats",true));
+  check(turn.apply(new String[]{"u0","assistant","Got it, locker combination 31-07-22 noted"}).getString("reason").equals("withMessage"),"a reply whose message came while the switch was off is not kept either");
   JSONObject said=turn.apply(new String[]{"u1","user","My bike tune-up on April 20th cost $25 for the new chain"}),reply=turn.apply(new String[]{"u1","assistant","You could try the Sugar Factory at Icon Park; I recommended it for giant milkshakes"});
   check(said.getBoolean("stored")&&reply.getBoolean("stored"),"both turns are kept");
   check(!turn.apply(new String[]{"u1","user","My bike tune-up on April 20th cost $25 for the new chain"}).getBoolean("stored"),"a turn is kept once");
@@ -266,10 +267,13 @@ public final class StoreTests extends Instrumentation {
   check(!s.query("search",new JSONObject().put("query","Sugar Factory milkshakes you recommended").put("takuReplies",false),false,true).getJSONArray("items").toString().contains("Icon Park"),"or leave them out");
   boolean organizedSaid=false,organizedReply=false;for(JSONObject e:Organizer.pending(s,"chatTestCursor",Long.MAX_VALUE)){organizedSaid|=e.getString("id").equals(said.getString("id"));organizedReply|=e.getString("id").equals(reply.getString("id"));}
   check(organizedSaid&&!organizedReply,"the organizer reads what the user said, never Taku's replies");
+  String shown="";for(JSONObject e:Organizer.pending(s,"chatTestCursor",Long.MAX_VALUE))if(e.getString("id").equals(said.getString("id")))shown=e.getString("show");
+  check(shown.startsWith("Message the user sent to Taku\n")&&shown.contains("$25"),"the organizer is told the user wrote a Taku chat message, not Taku");
   try(android.database.Cursor c=s.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM analysis_queue WHERE id IN (?,?)",new String[]{said.getString("id"),reply.getString("id")})){c.moveToFirst();check(c.getInt(0)==0,"conversation turns skip the analysis queue");}
   String handed=s.context.getString(R.string.feed_ask_prompt,"Mom","Dinner at 7?","You also have a dentist visit at 6");
   check(!turn.apply(new String[]{"u2","user",handed}).getBoolean("stored")&&!turn.apply(new String[]{"u2","assistant","Dinner at 7 works if you leave the dentist by 6:40"}).getBoolean("stored"),"a reminder memory handed to Taku is not kept, nor its reply");
   check(!turn.apply(new String[]{"u3","user","The wifi password is hunter2hunter2"}).getBoolean("stored"),"passwords are not kept");
+  check(turn.apply(new String[]{"u3","assistant","Saved: hunter2hunter2 for the home network"}).getString("reason").equals("withMessage"),"nor the reply to a message dropped for a secret, which may repeat it");
   String today=java.time.LocalDate.now().toString();
   check(s.query("search",new JSONObject().put("query","bike tune-up chain").put("from","2000-01-01").put("to","2000-01-02"),false,true).getJSONArray("items").length()==0
    &&s.query("search",new JSONObject().put("query","bike tune-up chain").put("from",today).put("to",today),false,true).getJSONArray("items").toString().contains("$25"),"from and to bound when records were seen");
