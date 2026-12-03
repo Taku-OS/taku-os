@@ -1,7 +1,9 @@
 """Public Vanilla GSI (image/gsi/): product, build wiring, verifier, DSU package, Cuttlefish report."""
 import gzip
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -453,14 +455,21 @@ class CuttlefishReportTest(unittest.TestCase):
     def test_dsu_reboot_waits_for_a_new_boot_and_regains_root(self):
         class FakeHost(CF['Host']):
             def __init__(self):
+                super().__init__(Path('/host'), Path('/images'), Path('/out'), '127.0.0.1:6520', io.StringIO())
                 self.calls, self.boot = [], 'old'
-                self.completed_reads = 0
 
             def adb(self, *args, **kwargs):
                 self.calls.append(args)
+                if 'install' in args:
+                    assert self.calls[-2] == ('shell', 'gsi_tool', 'wipe')
+                    assert args[:4] == ('shell', '-T', 'gsi_tool', 'install')
+                    assert '--wipe' not in args
+                    assert '--no-reboot' in args
+                    assert args[args.index('--userdata-size') + 1] == '8589934592'
+                    assert kwargs['stdin'].read() == b'x' * 4096
                 return ''
 
-            def shell(self, command):
+            def shell(self, command, **kwargs):
                 if 'boot_id' in command:
                     # The old adbd keeps answering for a while after `adb reboot`.
                     reads = sum(1 for c in self.calls if c == ('boot_id',))
@@ -476,8 +485,37 @@ class CuttlefishReportTest(unittest.TestCase):
         adb = [c for c in host.calls if c != ('boot_id',)]
         reboot = adb.index(('reboot',))
         self.assertEqual(adb[reboot + 1], ('wait-for-disconnect',))
-        self.assertEqual(adb[-2:], [('root',), ('wait-for-device',)])
+        self.assertEqual(adb[reboot + 2], ('connect', host.serial))
+        self.assertEqual(adb[-3:], [('root',), ('connect', host.serial), ('wait-for-device',)])
         self.assertGreaterEqual(sum(1 for c in host.calls if c == ('boot_id',)), 4)
+
+    @unittest.skipUnless(shutil.which('sh') and shutil.which('grep'), 'POSIX shell required')
+    def test_crash_probe_executes_and_fails_closed(self):
+        for body, expected, passed in (
+            ('echo "logcat error 0" >&2; exit 1', 'CRASH_READ_FAILED', False),
+            ('echo "FATAL EXCEPTION: main"; echo "UnsatisfiedLinkError"', '2', False),
+            ('echo "ordinary message"', '0', True),
+            ('exit 0', '0', True),
+        ):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as temp:
+                tool = Path(temp) / 'logcat'
+                tool.write_text('#!/bin/sh\n' + body + '\n')
+                tool.chmod(0o755)
+                result = subprocess.run(['sh', '-c', CF['PROBES']['fatal']], capture_output=True,
+                                        text=True, env={'PATH': temp + ':/usr/bin:/bin'})
+                self.assertEqual(result.stdout.strip(), expected)
+                for variant in ('baseline', 'taku'):
+                    obs = healthy(variant)
+                    obs['fatal'] = result.stdout
+                    checks = {c['id']: c['passed'] for c in CF['evaluate'](variant, obs)}
+                    self.assertEqual(checks['noCrashes'], passed)
+
+    def test_malformed_crash_counts_never_pass(self):
+        for output in ('', 'CRASH_READ_FAILED\n0', 'error 0', '0\nerror', None):
+            obs = healthy('baseline')
+            obs['fatal'] = output
+            checks = {c['id']: c['passed'] for c in CF['evaluate']('baseline', obs)}
+            self.assertFalse(checks['noCrashes'], output)
 
     def test_refuses_non_arm64_kvm_host(self):
         if CF['platform'].machine() in ('aarch64', 'arm64'):
@@ -485,6 +523,214 @@ class CuttlefishReportTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, self.assertRaisesRegex(SystemExit, 'ARM64'):
             CF['main'](['--cvd-host', temp, '--cf-images', temp, '--baseline', temp, '--taku', temp,
                         '--output', str(Path(temp) / 'out')])
+
+
+class CuttlefishHostTest(unittest.TestCase):
+    def host(self, **kwargs):
+        return CF['Host'](Path('/host'), Path('/images'), Path('/out'), '127.0.0.1:6520', io.StringIO(), **kwargs)
+
+    def test_launch_isolates_usb_and_preserves_upstream_defaults(self):
+        for options in ({}, {'vm_manager': 'qemu_cli', 'userdata_format': 'ext4', 'boot_timeout': 1200}):
+            with self.subTest(options=options):
+                host = self.host(**options)
+                with unittest.mock.patch.object(host, 'run') as run, unittest.mock.patch.object(host, 'wait_boot') as wait:
+                    host.launch()
+                command = run.call_args.args[0]
+                self.assertIn('--enable_usb=false', command)
+                self.assertIn('--resume=false', command)
+                for name in ('vm_manager', 'userdata_format'):
+                    flags = [v for v in command if str(v).startswith('--' + name + '=')]
+                    self.assertEqual(flags, ['--%s=%s' % (name, options[name])] if name in options else [])
+                self.assertEqual(run.call_args.kwargs['timeout'], options.get('boot_timeout', CF['BOOT_TIMEOUT']))
+                wait.assert_called_once_with()
+
+    def test_tcp_connect_retries_after_transport_disappears(self):
+        host = self.host(boot_timeout=100)
+        waits = 0
+
+        def adb(*args, **kwargs):
+            nonlocal waits
+            if args == ('wait-for-device',):
+                waits += 1
+                if waits < 3:
+                    raise subprocess.TimeoutExpired(args, kwargs['timeout'])
+            if args == ('shell', 'cat /proc/sys/kernel/random/boot_id'):
+                return 'new\n'
+            return '1\n'
+
+        with unittest.mock.patch.object(host, 'adb', side_effect=adb) as calls, unittest.mock.patch.object(CF['time'], 'sleep'):
+            self.assertEqual(host.wait_boot(previous_boot_id='old'), 'new')
+        connects = [c for c in calls.call_args_list if c.args == ('connect', host.serial)]
+        self.assertEqual(len(connects), 3)
+
+    def test_disconnected_transport_obeys_total_boot_deadline(self):
+        host = self.host(boot_timeout=12)
+        now = [0.0]
+
+        def adb(*args, **kwargs):
+            if args == ('wait-for-device',):
+                now[0] += kwargs['timeout']
+                raise subprocess.TimeoutExpired(args, kwargs['timeout'])
+            return ''
+
+        with unittest.mock.patch.object(host, 'adb', side_effect=adb), \
+                unittest.mock.patch.object(CF['time'], 'monotonic', side_effect=lambda: now[0]), \
+                unittest.mock.patch.object(CF['time'], 'sleep', side_effect=lambda t: now.__setitem__(0, now[0] + t)):
+            with self.assertRaisesRegex(RuntimeError, '12 seconds'):
+                host.wait_boot(previous_boot_id='old')
+        self.assertEqual(now[0], 12)
+
+    def test_failed_wipe_only_tolerates_confirmed_empty_install(self):
+        for status in ('normal\n', 'installed\ndisabled\n', '', 'error', 'status-error'):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as temp:
+                image = fake_ext4(Path(temp) / 'system.img')
+                host = self.host()
+
+                def adb(*args, **kwargs):
+                    if args == ('shell', 'gsi_tool', 'wipe'):
+                        raise RuntimeError('wipe failed')
+                    if args == ('shell', 'gsi_tool', 'status'):
+                        if status == 'status-error':
+                            raise RuntimeError('status failed')
+                        return status
+                    return ''
+
+                with unittest.mock.patch.object(host, 'adb', side_effect=adb) as calls, \
+                        unittest.mock.patch.object(host, 'wait_boot'), \
+                        unittest.mock.patch.object(host, 'boot_id', return_value='old'):
+                    if status == 'normal\n':
+                        host.install_dsu(image)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            host.install_dsu(image)
+                installs = [c for c in calls.call_args_list if 'install' in c.args]
+                self.assertEqual(len(installs), int(status == 'normal\n'))
+
+    def test_real_subprocess_receives_exact_binary_stream_and_strict_install_options(self):
+        # Exercise Host.run and its file descriptor across a real process boundary.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'bin').mkdir()
+            image = root / 'system.img'
+            image.write_bytes(bytes(range(256)) * 256)
+            tool = root / 'bin/adb'
+            tool.write_text('#!' + sys.executable + '\n' + '''
+import hashlib, json, pathlib, sys
+args = sys.argv[1:]
+assert args[:2] == ['-s', '127.0.0.1:6520'], args
+args = args[2:]
+root = pathlib.Path(__file__).resolve().parent.parent
+with (root / 'calls.jsonl').open('a') as log:
+    log.write(json.dumps(args) + '\\n')
+if 'install' in args:
+    assert args[:4] == ['shell', '-T', 'gsi_tool', 'install'], args
+    assert '--wipe' not in args and '--no-reboot' in args, args
+    assert args[args.index('--gsi-size') + 1] == '65536', args
+    assert args[args.index('--userdata-size') + 1] == '1073741824', args
+    (root / 'digest').write_text(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())
+elif args == ['shell', 'cat /proc/sys/kernel/random/boot_id']:
+    print('new' if (root / 'rebooted').exists() else 'old')
+elif args == ['shell', 'getprop sys.boot_completed']:
+    print('1')
+elif args == ['reboot']:
+    (root / 'rebooted').touch()
+''')
+            tool.chmod(0o755)
+            host = CF['Host'](root, root, root, '127.0.0.1:6520', io.StringIO(), userdata_size_mb=1024)
+            host.install_dsu(image)
+            self.assertEqual((root / 'digest').read_text(), hashlib.sha256(image.read_bytes()).hexdigest())
+            calls = [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]
+            install = next(i for i, c in enumerate(calls) if 'install' in c)
+            self.assertEqual(calls[install - 1], ['shell', 'gsi_tool', 'wipe'])
+            self.assertEqual(calls[install + 1], ['shell', 'gsi_tool', 'enable'])
+            self.assertEqual(calls[calls.index(['reboot']) + 2], ['connect', host.serial])
+
+
+class CuttlefishCliTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.baseline = fake_ext4(self.root / 'baseline.img')
+        self.taku = fake_ext4(self.root / 'taku.img')
+        self.output = self.root / 'output'
+        self.argv = ['--cvd-host', str(self.root), '--cf-images', str(self.root),
+                     '--baseline', str(self.baseline), '--taku', str(self.taku), '--output', str(self.output)]
+        access = os.access
+        for patch in (
+            unittest.mock.patch.object(CF['platform'], 'machine', return_value='aarch64'),
+            unittest.mock.patch.object(CF['os'], 'access', side_effect=lambda p, m: True if p == '/dev/kvm' else access(p, m)),
+            unittest.mock.patch('sys.stdout', new_callable=io.StringIO),
+            unittest.mock.patch('sys.stderr', new_callable=io.StringIO),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_both_images_are_validated_before_any_variant_or_output(self):
+        for image in (self.baseline, self.taku):
+            for invalid in (b'', b'\0' * 4096, b'\x3a\xff\x26\xed' + b'\0' * 4092,
+                            b'\x1f\x8b' + b'\0' * 4094, self.baseline.read_bytes() + b'x'):
+                with self.subTest(image=image.name, length=len(invalid)):
+                    image.write_bytes(invalid)
+                    with unittest.mock.patch.dict(CF['main'].__globals__, run_variant=unittest.mock.Mock()) as scope:
+                        with self.assertRaises(SystemExit) as error:
+                            CF['main'](self.argv)
+                        self.assertEqual(error.exception.code, 2)
+                        scope['run_variant'].assert_not_called()
+                    self.assertFalse(self.output.exists())
+                    fake_ext4(image)
+
+    def test_missing_directory_and_unreadable_images_fail(self):
+        for bad in (self.root / 'missing.img', self.root):
+            with self.subTest(path=bad), self.assertRaisesRegex(ValueError, 'readable regular file'):
+                CF['validate_raw_ext4'](bad)
+        with unittest.mock.patch.object(CF['os'], 'access', return_value=False), \
+                self.assertRaisesRegex(ValueError, 'readable regular file'):
+            CF['validate_raw_ext4'](self.taku)
+        with unittest.mock.patch('builtins.open', side_effect=PermissionError('permission denied')), \
+                unittest.mock.patch.dict(CF['main'].__globals__, run_variant=unittest.mock.Mock()) as scope:
+            with self.assertRaises(SystemExit) as error:
+                CF['main'](self.argv)
+            self.assertEqual(error.exception.code, 2)
+            scope['run_variant'].assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_cli_defaults_and_overrides_reach_the_host(self):
+        for extra, expected in (
+            ([], {'userdata_size_mb': 8192, 'boot_timeout': 900, 'vm_manager': None, 'userdata_format': None}),
+            (['--userdata-size-mb', '1024', '--boot-timeout', '1800', '--vm-manager', 'qemu_cli',
+              '--userdata-format', 'ext4'],
+             {'userdata_size_mb': 1024, 'boot_timeout': 1800, 'vm_manager': 'qemu_cli', 'userdata_format': 'ext4'}),
+        ):
+            with self.subTest(extra=extra):
+                host = unittest.mock.Mock()
+                host.shell.return_value = ''
+                factory = unittest.mock.Mock(return_value=host)
+                observations = unittest.mock.Mock(side_effect=[healthy('baseline'), healthy('taku')])
+                with unittest.mock.patch.dict(CF['run_variant'].__globals__, Host=factory, observe=observations):
+                    self.assertEqual(CF['main'](self.argv + extra), 0)
+                self.assertEqual(factory.call_count, 2)
+                for call in factory.call_args_list:
+                    self.assertEqual(call.kwargs, expected)
+                self.assertEqual([c.args[0] for c in host.install_dsu.call_args_list], [self.baseline, self.taku])
+                self.assertTrue(json.loads((self.output / 'report.json').read_text())['passed'])
+                shutil.rmtree(self.output)
+
+    def test_invalid_cli_options_are_rejected_before_launch(self):
+        for option, values in (
+            ('--userdata-size-mb', ('0', '-1', '1.5', 'nan', '2147483648')),
+            ('--boot-timeout', ('0', '-1', '1.5', 'inf', '2147483648')),
+            ('--vm-manager', ('qemu', 'invalid')),
+            ('--userdata-format', ('raw', 'invalid')),
+        ):
+            for value in values:
+                with self.subTest(option=option, value=value), \
+                        unittest.mock.patch.dict(CF['main'].__globals__, run_variant=unittest.mock.Mock()) as scope:
+                    with self.assertRaises(SystemExit) as error:
+                        CF['main'](self.argv + [option, value])
+                    self.assertEqual(error.exception.code, 2)
+                    scope['run_variant'].assert_not_called()
+                    self.assertFalse(self.output.exists())
 
 
 if __name__ == '__main__':

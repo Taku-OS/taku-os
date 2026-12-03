@@ -48,7 +48,8 @@ PROBES = {
                   'printf "%s\\n" "$out" | grep -c "avc:  denied"',
     'takuAvcDenials': 'out=$(logcat -d -b all 2>&1) || { echo AVC_READ_FAILED; exit 0; }; '
                       'printf "%s\\n" "$out" | grep "avc:  denied" | grep -c "taku\\|agentos"',
-    'fatal': 'logcat -d -b crash 2>/dev/null | grep -cE "FATAL EXCEPTION|UnsatisfiedLinkError" ; true',
+    'fatal': 'out=$(logcat -d -b crash 2>&1) || { echo CRASH_READ_FAILED; exit 0; }; '
+             'printf "%s\\n" "$out" | grep -cE "FATAL EXCEPTION|UnsatisfiedLinkError"',
     'rootLinks': 'readlink /system_ext; readlink /product',
     'services': 'for s in ' + ' '.join(TAKU_SERVICES) + '; do echo "$s=$(getprop init.svc.$s)"; done',
     'packages': 'for p in ' + ' '.join(TAKU_PACKAGES) + '; do echo "$p=$(pm path $p | head -n 1)"; done',
@@ -81,7 +82,7 @@ def evaluate(variant, obs):
     check('dsuRunning', 'generic', obs.get('gsiRunning', '').strip() == '1', obs.get('gsiRunning'))
     check('selinuxEnforcing', 'generic', obs.get('selinux', '').strip() == 'Enforcing', obs.get('selinux'))
     check('vintfCompatible', 'generic', 'true' in obs.get('vintf', '').lower(), obs.get('vintf'))
-    check('noCrashes', 'generic', number(obs.get('fatal')) == 0, obs.get('fatal'))
+    check('noCrashes', 'generic', (obs.get('fatal') or '').strip() == '0', obs.get('fatal'))
     links = obs.get('rootLinks', '').split()
     check('mergedRootSymlinks', 'generic', links == list(ROOT_LINKS.values()), links)
     check('avcDenialsRecorded', 'generic', number(obs.get('avcDenials')) is not None, obs.get('avcDenials'))
@@ -125,9 +126,14 @@ def summarize(results):
 # --- Host side --------------------------------------------------------------
 
 class Host:
-    def __init__(self, cvd_host, cf_images, workdir, serial, log):
+    def __init__(self, cvd_host, cf_images, workdir, serial, log, *,
+                 userdata_size_mb=USERDATA_BYTES // 1024 ** 2, boot_timeout=BOOT_TIMEOUT,
+                 vm_manager=None, userdata_format=None):
         self.cvd_host, self.cf_images, self.workdir = cvd_host, cf_images, workdir
         self.serial, self.log = serial, log
+        self.userdata_bytes = userdata_size_mb * 1024 ** 2
+        self.boot_timeout = boot_timeout
+        self.vm_manager, self.userdata_format = vm_manager, userdata_format
         self.env = dict(os.environ, HOME=str(workdir), ANDROID_HOST_OUT=str(cvd_host),
                         ANDROID_PRODUCT_OUT=str(cf_images))
 
@@ -144,27 +150,53 @@ class Host:
     def adb(self, *args, **kwargs):
         return self.run([self.cvd_host / 'bin/adb', '-s', self.serial, *args], **kwargs)
 
-    def shell(self, command):
-        return self.adb('shell', command, check=False, timeout=180)
+    def shell(self, command, timeout=180):
+        return self.adb('shell', command, check=False, timeout=timeout)
 
-    def boot_id(self):
-        return self.shell('cat /proc/sys/kernel/random/boot_id').strip()
+    def boot_id(self, timeout=180):
+        return self.shell('cat /proc/sys/kernel/random/boot_id', timeout=timeout).strip()
+
+    def remaining(self, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError('Cuttlefish did not finish booting within %s seconds' % self.boot_timeout)
+        return remaining
+
+    def wait_device(self, deadline=None):
+        """TCP transports may disappear after reboot or an adbd root restart."""
+        if deadline is None:
+            deadline = time.monotonic() + self.boot_timeout
+        while True:
+            try:
+                if ':' in self.serial:
+                    self.adb('connect', self.serial, check=False, timeout=min(10, self.remaining(deadline)))
+                self.adb('wait-for-device', timeout=min(10, self.remaining(deadline)))
+                return
+            except subprocess.TimeoutExpired:
+                time.sleep(min(5, self.remaining(deadline)))
 
     def wait_boot(self, previous_boot_id=None):
         """Wait for sys.boot_completed; with previous_boot_id, only on a new boot."""
-        self.adb('wait-for-device', timeout=BOOT_TIMEOUT)
-        deadline = time.monotonic() + BOOT_TIMEOUT
-        while time.monotonic() < deadline:
-            current = self.boot_id()
-            new_boot = previous_boot_id is None or (current and current != previous_boot_id)
-            if new_boot and self.shell('getprop sys.boot_completed').strip() == '1':
-                return current
-            time.sleep(5)
-        raise RuntimeError('Cuttlefish did not finish booting')
+        deadline = time.monotonic() + self.boot_timeout
+        while True:
+            self.wait_device(deadline)
+            try:
+                current = self.boot_id(timeout=min(180, self.remaining(deadline)))
+                new_boot = previous_boot_id is None or (current and current != previous_boot_id)
+                if new_boot and self.shell('getprop sys.boot_completed',
+                                           timeout=min(180, self.remaining(deadline))).strip() == '1':
+                    return current
+            except subprocess.TimeoutExpired:
+                pass
+            time.sleep(min(5, self.remaining(deadline)))
 
     def launch(self):
-        self.run([self.cvd_host / 'bin/launch_cvd', '--daemon', '--report_anonymous_usage_stats=n',
-                  '--system_image_dir', self.cf_images, '--resume=false'], timeout=BOOT_TIMEOUT)
+        command = [self.cvd_host / 'bin/launch_cvd', '--daemon', '--report_anonymous_usage_stats=n',
+                   '--system_image_dir', self.cf_images, '--resume=false', '--enable_usb=false']
+        for name, value in (('vm_manager', self.vm_manager), ('userdata_format', self.userdata_format)):
+            if value is not None:
+                command.append('--%s=%s' % (name, value))
+        self.run(command, timeout=self.boot_timeout)
         self.wait_boot()
 
     def stop(self):
@@ -172,10 +204,17 @@ class Host:
 
     def install_dsu(self, image):
         self.adb('root')
-        self.adb('wait-for-device')
+        self.wait_device()
+        try:
+            self.adb('shell', 'gsi_tool', 'wipe')
+        except RuntimeError:
+            # A fresh stock instance can have nothing to remove. Fail closed for
+            # real wipe errors or an unreadable/ambiguous status.
+            if self.adb('shell', 'gsi_tool', 'status').strip() != 'normal':
+                raise
         with open(image, 'rb') as stream:
-            self.adb('shell', 'gsi_tool', 'install', '--gsi-size', str(image.stat().st_size),
-                     '--userdata-size', str(USERDATA_BYTES), '--wipe', stdin=stream, timeout=1800)
+            self.adb('shell', '-T', 'gsi_tool', 'install', '--gsi-size', str(image.stat().st_size),
+                     '--userdata-size', str(self.userdata_bytes), '--no-reboot', stdin=stream, timeout=1800)
         self.adb('shell', 'gsi_tool', 'enable')
         before = self.boot_id()
         if not before:
@@ -186,7 +225,7 @@ class Host:
         self.wait_boot(previous_boot_id=before)
         # adbd restarts unprivileged after reboot; root works only on a debuggable image.
         self.adb('root', check=False)
-        self.adb('wait-for-device', timeout=BOOT_TIMEOUT)
+        self.wait_device()
 
 
 def observe(host):
@@ -197,7 +236,9 @@ def run_variant(name, image, args):
     out = args.output / name
     out.mkdir(parents=True)
     with open(out / 'host.log', 'w') as log:
-        host = Host(args.cvd_host, args.cf_images, out, args.serial, log)
+        host = Host(args.cvd_host, args.cf_images, out, args.serial, log,
+                    userdata_size_mb=args.userdata_size_mb, boot_timeout=args.boot_timeout,
+                    vm_manager=args.vm_manager, userdata_format=args.userdata_format)
         started = time.monotonic()
         try:
             host.launch()
@@ -213,6 +254,30 @@ def run_variant(name, image, args):
     return evaluate(name, obs)
 
 
+def positive_integer(value):
+    try:
+        parsed = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError('must be a positive integer')
+    if not 0 < parsed <= 2 ** 31 - 1:
+        raise argparse.ArgumentTypeError('must be a positive integer no greater than 2147483647')
+    return parsed
+
+
+def validate_raw_ext4(path):
+    """Apply the DSU packager's magic/4096-byte checks, without conversion."""
+    if not path.is_file() or not os.access(path, os.R_OK):
+        raise ValueError('image must be an existing, readable regular file: %s' % path)
+    size = path.stat().st_size
+    if size == 0 or size % 4096:
+        raise ValueError('raw image size must be a nonzero multiple of 4096: %s' % path)
+    with open(path, 'rb') as stream:
+        head = stream.read(2048)
+    if (len(head) != 2048 or head.startswith((b'\x3a\xff\x26\xed', b'\x1f\x8b'))
+            or head[1080:1082] != b'\x53\xef'):
+        raise ValueError('image must be raw ext4 (not sparse, gzip or another filesystem): %s' % path)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--cvd-host', type=pathlib.Path, required=True)
@@ -220,10 +285,23 @@ def main(argv=None):
     parser.add_argument('--baseline', type=pathlib.Path, required=True, help='raw lineage_gsi_arm64 system image')
     parser.add_argument('--taku', type=pathlib.Path, required=True, help='raw lineage_taku_gsi_arm64 system image')
     parser.add_argument('--serial', default='0.0.0.0:6520')
+    parser.add_argument('--userdata-size-mb', type=positive_integer, default=USERDATA_BYTES // 1024 ** 2,
+                        help='DSU userdata size in MiB (default: 8192); not the stock CVD data disk')
+    parser.add_argument('--boot-timeout', type=positive_integer, default=BOOT_TIMEOUT,
+                        help='launch/boot wait timeout in seconds (default: 900)')
+    parser.add_argument('--vm-manager', choices=('crosvm', 'qemu_cli', 'gem5'),
+                        help='override launch_cvd --vm_manager only when specified')
+    parser.add_argument('--userdata-format', choices=('ext4', 'f2fs'),
+                        help='override stock launch_cvd --userdata_format only when specified')
     parser.add_argument('--output', type=pathlib.Path, required=True)
     args = parser.parse_args(argv)
     if platform.machine() not in ('aarch64', 'arm64') or not os.access('/dev/kvm', os.R_OK | os.W_OK):
         raise SystemExit('Needs an ARM64 Linux host with read/write /dev/kvm')
+    for name in ('baseline', 'taku'):
+        try:
+            validate_raw_ext4(getattr(args, name))
+        except (OSError, ValueError) as error:
+            parser.error('--%s: %s' % (name, error))
     args.output.mkdir(parents=True, exist_ok=False)
     results = {name: run_variant(name, image.resolve(), args)
                for name, image in (('baseline', args.baseline), ('taku', args.taku))}
