@@ -88,11 +88,27 @@ def ensure_report_server():
     except urllib.error.URLError:pass
     with (OUT/'publication.log').open('a') as log:
         subprocess.Popen([sys.executable,str(ROOT/'scripts/serve-image-status.py')],stdout=log,stderr=log,start_new_session=True)
+def memory_rom_assets(root):
+    """Seal both pinned memory downloads and the exact derived Soong assets."""
+    assets=json.loads((root/'system/memory/vector-dependencies.json').read_text())['assets']
+    hashes={item['path']:item['sha256'] for item in assets}
+    base='system/memory/downloads/'
+    model=base+'bge-small-zh-v1.5/onnx/model_quantized.onnx'
+    tokenizer=base+'bge-small-zh-v1.5/tokenizer.json'
+    path=root/tokenizer
+    if not path.is_file() or path.is_symlink() or digest(path)!=hashes[tokenizer]:
+        raise SystemExit('Memory tokenizer missing or differs from dependency lock: '+tokenizer)
+    vocab=json.loads(path.read_text(encoding='utf-8'))['model']['vocab']
+    vocab_bytes=''.join(k+'\n' for k,_ in sorted(vocab.items(),key=lambda x:x[1])).encode('utf-8')
+    return [*assets, {'path':base+'assets/bge/model.onnx','sha256':hashes[model]},
+            {'path':base+'assets/bge/vocab.txt','sha256':hashlib.sha256(vocab_bytes).hexdigest()}]
+
 def snapshot():
     subprocess.run(['node',str(ROOT/'system/agent-app/scripts/export-reply-contract.ts')],check=True,stdout=subprocess.DEVNULL)
     runpy.run_path(str(ROOT/'image/agent_ui.py'))['validate_inputs'](ROOT)
     asset_lock=json.loads((ROOT/'image/runtime-assets.lock.json').read_text())
     asset_lock['assets']+=json.loads((ROOT/'system/assistant/markdown-dependencies.json').read_text())['assets']
+    asset_lock['assets']+=memory_rom_assets(ROOT)
     reply_contract='system/assistant/out/reply-assets/native/reply-contract.json'
     asset_lock['assets'].append({'path':reply_contract,'sha256':digest(ROOT/reply_contract)})
     ime=json.loads((ROOT/'system/inputmethod/rom-input-lock.json').read_text())

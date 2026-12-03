@@ -178,11 +178,33 @@ class BuilderIsolation(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
+        memory = 'system/memory/downloads/'
+        memory_files = {
+            memory + 'onnxruntime-android-1.29.0.aar': 'fixture AAR',
+            memory + 'bge-small-zh-v1.5/onnx/model_quantized.onnx': 'fixture ONNX',
+            memory + 'bge-small-zh-v1.5/tokenizer.json': json.dumps({'model': {'vocab': {'second': 1, 'first': 0}}}),
+        }
+        lock = {'assets': [{'path': name, 'sha256': hashlib.sha256(content.encode()).hexdigest()}
+                           for name, content in memory_files.items()]}
+        memory_files.update({
+            'system/memory/vector-dependencies.json': json.dumps(lock),
+            memory + 'assets/bge/model.onnx': 'fixture ONNX',
+            memory + 'assets/bge/vocab.txt': 'first\nsecond\n',
+        })
+        for name, content in memory_files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
         listing = ('\0'.join(name for name in files if name != 'system/audio-engine/models/rom-files.mk') + '\0').encode()
         with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
                 mock.patch.object(builder.subprocess, 'check_output', return_value=listing), \
                 mock.patch.object(builder.runpy, 'run_path', return_value={'validate_inputs': mock.Mock(), 'model_makefile': lambda names: 'generated model makefile'}) as validator:
             snapshot, _ = builder.snapshot()
+            vocab = self.root / memory / 'assets/bge/vocab.txt'
+            vocab.write_text('second\nfirst\n')
+            with self.assertRaisesRegex(SystemExit, 'Runtime asset missing/hash mismatch'):
+                builder.snapshot()
+            vocab.write_text('first\nsecond\n')
             makefile = self.root / 'system/audio-engine/models/rom-files.mk'
             makefile.write_text('unexpected install target')
             with self.assertRaisesRegex(SystemExit, 'Generated audio ROM makefile missing or differs'):
@@ -203,6 +225,9 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn('scripts/audio-build-fixture.sh', paths)
         self.assertIn('system/audio-engine/prebuilt/models/fixture.onnx', paths)
         self.assertIn('system/audio-engine/models/rom-files.mk', paths)
+        self.assertIn(memory + 'assets/bge/model.onnx', paths)
+        self.assertIn(memory + 'assets/bge/vocab.txt', paths)
+        self.assertIn(memory + 'onnxruntime-android-1.29.0.aar', paths)
         self.assertIn('tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java', paths)
         self.assertNotIn('scripts/image_build_config.py', paths)
         self.assertNotIn('docs/user-notes.md', paths)

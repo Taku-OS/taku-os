@@ -12,6 +12,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 import zipfile
 
@@ -468,6 +469,8 @@ class SnapshotContract(unittest.TestCase):
         write('system/inputmethod/rom-input-lock.json', json.dumps({'path': str(apk.relative_to(self.root)),
             'sha256': stage.sha(apk), 'jni': [{'path': str(native.relative_to(self.root)), 'sha256': stage.sha(native)}], 'sourceInputs': {str(source.relative_to(self.root)): stage.sha(source)}}))
         subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
+        memory = mock.patch.object(snapshot, 'memory_rom_assets', return_value=[])
+        memory.start(); self.addCleanup(memory.stop)
         self.old_root, self.old_out = snapshot.ROOT, snapshot.OUT
         self.addCleanup(self.restore)
         snapshot.ROOT, snapshot.OUT = self.root, self.root / 'out'
