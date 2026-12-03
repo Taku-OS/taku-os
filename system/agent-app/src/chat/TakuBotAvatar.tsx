@@ -23,8 +23,11 @@ const GAZE: Record<TakuBotState, {x: number; y: number}> = {
   message: LOOKING_UP,
 };
 
-/** The 80 dp Taku Bot face; its eyes glide to the new gaze when the state changes. */
-export function TakuBotAvatar({state}: {state: TakuBotState}) {
+/**
+ * The Taku Bot face (Figma 1725:3040), 80 dp unless [size] scales it whole; its eyes glide to the new
+ * gaze when the state changes. [badge] off drops the working / message disc (the chat's title row).
+ */
+export function TakuBotAvatar({state, size = 80, badge = true}: {state: TakuBotState; size?: number; badge?: boolean}) {
   const moving = useMotionAllowed();
   const [gaze] = useState(() => new Animated.ValueXY(GAZE[state]));
   useEffect(() => {
@@ -34,14 +37,19 @@ export function TakuBotAvatar({state}: {state: TakuBotState}) {
     glide.start();
     return () => glide.stop();
   }, [gaze, state, moving]);
-  return <View style={styles.face}>
+  const face = <View style={styles.face}>
     <Animated.View style={[styles.eyes, {transform: gaze.getTranslateTransform()}]}>
       <View style={styles.eye}/>
       <View style={styles.eye}/>
     </Animated.View>
-    {state !== 'idle' && <View testID={`taku-bot-${state}`} style={[styles.badge, state === 'working' ? styles.working : styles.message]}>
+    {badge && state !== 'idle' && <View testID={`taku-bot-${state}`} style={[styles.badge, state === 'working' ? styles.working : styles.message]}>
       {state === 'working' ? <WorkingDots size={12} color="#FFFFFF"/> : <ChromeIcon name="botMessage" size={12} color="#FFFFFF"/>}
     </View>}
+  </View>;
+  if (size === 80) return face;
+  // Smaller faces are the same drawing scaled, so corners, eyes and gaze keep their proportions.
+  return <View style={{width: size, height: size}}>
+    <View style={{transform: [{scale: size / 80}], transformOrigin: 'top left'}}>{face}</View>
   </View>;
 }
 

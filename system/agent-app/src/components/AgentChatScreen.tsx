@@ -41,7 +41,7 @@ import {openVoiceSettings, stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
 import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
-import type {TakuBotState} from '../chat/TakuBotAvatar';
+import {TakuBotAvatar, type TakuBotState} from '../chat/TakuBotAvatar';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
 import {TaskStrip, taskStatusLabel} from '../chat/TaskStrip';
 import {TaskExpandedCard} from '../chat/TaskExpandedCard';
@@ -1091,10 +1091,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onPress={() => setExpandedTask(null)} style={[StyleSheet.absoluteFill, styles.taskScrim]}/>}
     {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on TAKU and on a Task alike (TAKU is the sidebar's first row), centred title, collapse to the island. */}
     <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
-      {/* 1-0 1725:2046: on TAKU the title is Taku's eyes; a Task and Live Talk keep their words. */}
+      {/* On TAKU the title is Taku Bot's face (1725:3040) at the 40 dp of the title row's buttons, without
+          a status disc; its eyes look down at the work while TAKU runs. A Task and Live Talk keep their words. */}
       {isMainChat && !live.active
-        ? <View testID="chat-title" accessible accessibilityRole="header" accessibilityLabel={pageTitle} style={styles.titleEyes} pointerEvents="none">
-          <View style={styles.titleEye}/><View style={styles.titleEye}/>
+        ? <View testID="chat-title" accessible accessibilityRole="header" accessibilityLabel={pageTitle} style={styles.titleAvatar} pointerEvents="none">
+          <TakuBotAvatar state={mainBotState === 'working' ? 'working' : 'idle'} size={40} badge={false}/>
         </View>
         : <Text testID="chat-title" accessibilityRole="header" numberOfLines={1} style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title]}>{pageTitle}</Text>}
       <Pressable testID="open-history" accessibilityRole="button" accessibilityLabel={ct('openMenu')} accessibilityState={{expanded: sidebarOpen}} onPress={openSidebar} hitSlop={4}
@@ -1244,8 +1245,7 @@ const styles = themedStyles(() => StyleSheet.create({
   headerButtonPressed: {opacity: 0.7}, pressed: {backgroundColor: chatColors.fillControl},
   title: {position: 'absolute', left: 64, right: 64, textAlign: 'center', color: chatColors.textPrimary},
   // Two 7.5 × 15 dp Main/Surface/Default pills, 5 dp apart, centred in the row.
-  titleEyes: {position: 'absolute', left: 0, right: 0, flexDirection: 'row', justifyContent: 'center', gap: 5},
-  titleEye: {width: 7.5, height: 15, borderRadius: 3.75, backgroundColor: chatColors.icon},
+  titleAvatar: {position: 'absolute', left: 0, right: 0, alignItems: 'center'},
   modalHeader: {minHeight: 56, paddingLeft: layout.gutter, paddingRight: 4, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border},
   headerTitle: {flex: 1, minWidth: 0, marginRight: 8}, messages: {paddingHorizontal: chatMetrics.side, gap: chatMetrics.itemGap}, stack: {gap: layout.gap},
   userText: {color: chatColors.userText},
