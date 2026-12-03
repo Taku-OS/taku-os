@@ -11,6 +11,12 @@ mkdir -p "$task_out/classes"
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
  system/assistant/broker/org/agentos/lab/SessionRemovalRuntime.java \
+ system/assistant/broker/org/agentos/lab/ProactiveCron.java \
+ system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
+ system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
+ system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
+ system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
+ system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
@@ -41,6 +47,12 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/LiveTaskProgress.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
  system/assistant/broker/org/agentos/lab/SessionRemovalRuntime.java \
+ system/assistant/broker/org/agentos/lab/ProactiveCron.java \
+ system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
+ system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
+ system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
+ system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
+ system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
