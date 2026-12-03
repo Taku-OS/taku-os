@@ -160,8 +160,9 @@ const blurs: Record<ChatAppearance, {backdropSigma: number; edgeSigma: number; c
   // averaged it into an even, solid-looking black.
   // 1725:5516 / 5684: progressive R48 at the chrome, distinct from body frost R24.
   dark: {backdropSigma: 12, edgeSigma: 12, chromeSigma: 24, menuSigma: 4, glassSigma: 12},
-  // Light: the earlier light chat's Backdrop Blur/3xl (R128), a frosted white.
-  light: {backdropSigma: 64, edgeSigma: 12, chromeSigma: 12, menuSigma: 4, glassSigma: 12},
+  // Light: the earlier light chat's Backdrop Blur/3xl (R128), a frosted white; the chrome edges
+  // blur as strongly as Dark's (R48), so text under the title row and composer stays out of the way.
+  light: {backdropSigma: 64, edgeSigma: 12, chromeSigma: 24, menuSigma: 4, glassSigma: 12},
 };
 
 /**

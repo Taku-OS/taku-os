@@ -454,7 +454,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const headerBottom = insets.top + chatMetrics.header;
   const composerBottom = (keyboardVisible ? 16 : insets.bottom + 16) + space.bottom;
   const composerTop = hostHeight - composerBottom - composerBox;
-  const darkGlass = getChatAppearance() === 'dark';
   const scroll = useRef<FlatList<ChatMessageBlock>>(null);
   const [scrollState, setScrollState] = useState<ChatScrollState>(() => createChatScrollState());
   const scrollStateRef = useRef<ChatScrollState>(scrollState);
@@ -1001,9 +1000,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {shouldShowLiveLight(live.active) && <VoiceEffect kind="light" target="live" level={liveLevel}
       style={liveLightStyle(dimensions.width)}/>}
     {/* The conversation runs under the title row and the composer; both edges blur and fade. Under
-        the Task row it is gone by the capsules' lower edge, so a message never shows through them. */}
-    <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : darkGlass ? 0 : 8)} topFull={stripShown ? contentTop - 8 : darkGlass ? insets.top : 0}
-      bottomSharp={darkGlass ? composerTop : composerTop - 32} bottomFull={darkGlass ? hostHeight - space.bottom : composerTop + 16}
+        the Task row it is gone by the capsules' lower edge, so a message never shows through them.
+        Both backgrounds use the same bands: the light one's (full only at the screen's very top,
+        σ 12) left text legible under the title (it read as no blur at all). */}
+    <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : 0)} topFull={stripShown ? contentTop - 8 : insets.top}
+      bottomSharp={composerTop} bottomFull={hostHeight - space.bottom}
       sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu || expanded ? chatBlur.menuSigma : 0}
       glass={voice ? null : attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
         : composerGlass}>
