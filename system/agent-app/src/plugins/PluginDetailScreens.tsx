@@ -12,6 +12,7 @@ import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useLocales} from 'expo-localization';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {GlassMenu, PageHeader} from '../chat/ChatOverlays';
+import {GlassBackdropHost} from '../chat/GlassBackdrop';
 import {chatColors, chatType, themedStyles, useChatAppearance} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
@@ -111,19 +112,21 @@ export function PluginSettingsScreen() {
   if (!ready) return <View style={styles.root}/>;
   const details = plugin.details;
   return <View style={styles.root}>
-    <ScrollView testID="plugin-settings-page" contentContainerStyle={[styles.content, styles.settings, {paddingTop: insets.top + 64 + 8, paddingBottom: insets.bottom + 32}]}>
-      {details ? <>
-        <Identity plugin={details} language={language} card/>
-        <View style={[styles.card, styles.switchRow]}>
-          <Text style={[chatType.bodyLgMedium(language === 'zh'), styles.tertiary, styles.grow]}>{t('pluginEnabled')}</Text>
-          <Switch testID="plugin-enabled" accessibilityLabel={t('pluginEnabled')} value={details.enabled === true} disabled={actions.busy}
-            onValueChange={enabled => { void actions.setEnabled(details, enabled); }}/>
-        </View>
-        {!!actions.notice && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error]}>{actions.notice}</Text>}
-        <ListCard title={t('permissions')} items={details.permissions} empty={t('noPermissions')} language={language}/>
-        <ListCard title={t('skills')} items={details.skills.map(skillLabel)} empty={t('noSkills')} language={language}/>
-      </> : <PageState plugin={plugin} language={language}/>}
-    </ScrollView>
+    <GlassBackdropHost style={StyleSheet.absoluteFill}>
+      <ScrollView testID="plugin-settings-page" contentContainerStyle={[styles.content, styles.settings, {paddingTop: insets.top + 64 + 8, paddingBottom: insets.bottom + 32}]}>
+        {details ? <>
+          <Identity plugin={details} language={language} card/>
+          <View style={[styles.card, styles.switchRow]}>
+            <Text style={[chatType.bodyLgMedium(language === 'zh'), styles.tertiary, styles.grow]}>{t('pluginEnabled')}</Text>
+            <Switch testID="plugin-enabled" accessibilityLabel={t('pluginEnabled')} value={details.enabled === true} disabled={actions.busy}
+              onValueChange={enabled => { void actions.setEnabled(details, enabled); }}/>
+          </View>
+          {!!actions.notice && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error]}>{actions.notice}</Text>}
+          <ListCard title={t('permissions')} items={details.permissions} empty={t('noPermissions')} language={language}/>
+          <ListCard title={t('skills')} items={details.skills.map(skillLabel)} empty={t('noSkills')} language={language}/>
+        </> : <PageState plugin={plugin} language={language}/>}
+      </ScrollView>
+    </GlassBackdropHost>
     <PageHeader top={insets.top} title={details?.name ?? ''} left={{icon: 'chevron', label: t('back'), onPress: back, testID: 'plugin-settings-back'}}
       right={details ? {icon: 'more', label: t('moreActions'), onPress: () => setMenu(true), testID: 'plugin-settings-more'} : undefined}/>
     {menu && details && <>

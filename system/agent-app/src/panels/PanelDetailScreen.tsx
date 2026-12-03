@@ -1,14 +1,17 @@
 /**
- * Panel detail (Figma 3-2-1, node 1482:1473): the live panel at full width with Open panel (Home, at
- * this panel) and Edit with Taku. The More button opens Rename / Delete (3-2-2); Delete confirms
- * first (3-3) and removes the panel from Home and from the Panels list.
+ * Panel detail (Figma 3-2-1, node 1482:1473; 3-2-2, node 1725:4194): the panel's Home page —
+ * wallpaper, title and the live card in their Home places — scaled into a 32 dp-cornered frame
+ * between the title row and Open panel (Home, at this panel) / Edit with Taku. The More button opens
+ * Rename / Delete over a blurred backdrop; Delete confirms first (3-3) and removes the panel from Home
+ * and from the Panels list.
  */
 import React, {useCallback, useEffect, useState} from 'react';
-import {AppState, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {AppState, Pressable, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useLocales} from 'expo-localization';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {GlassMenu, PageHeader, PillButton} from '../chat/ChatOverlays';
+import {GlassBackdropHost} from '../chat/GlassBackdrop';
 import {chatColors, chatType, themedStyles, useChatAppearance} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
@@ -18,7 +21,7 @@ import {getPanel, openPanel, requirePanelContract} from './client';
 import {onPanelsChanged} from './host';
 import {usePanelActions} from './panelActions';
 import {panelErrorCode, panelErrorText} from './panelErrors';
-import {PANEL_WIDTH, PanelCardView, usePanelCard} from './PanelPreview';
+import {PanelPreview, usePanelCard} from './PanelPreview';
 import type {PanelDetail} from '../model/panel';
 
 type Load = {kind: 'loading'} | {kind: 'failed'; code: string} | {kind: 'ready'; detail: PanelDetail};
@@ -30,6 +33,7 @@ export function PanelDetailScreen() {
   const {panelId = ''} = useLocalSearchParams<{panelId?: string}>();
   const language = languageFor(useLocales()[0]?.languageTag), t = chatText(language);
   const insets = useSafeAreaInsets();
+  const screen = useWindowDimensions();
   const [fonts, fontError] = useTakuFonts();
   const [load, setLoad] = useState<Load>({kind: 'loading'});
   const [menu, setMenu] = useState(false);
@@ -56,6 +60,10 @@ export function PanelDetailScreen() {
   const title = detail?.panel.title || t('panelPreview');
   const headerBottom = insets.top + 64;
   const actionsBottom = insets.bottom + 16;
+  // Figma 3-2-1: the page at the screen's proportions, as tall as the space between the title row
+  // and the buttons (24 dp above them) allows — 314 × 697 dp on a 412 × 917 dp screen.
+  const frameHeight = Math.max(0, screen.height - headerBottom - (actionsBottom + 40 + 24));
+  const frameWidth = Math.min(screen.width - 32, Math.round(frameHeight * screen.width / screen.height));
   const open = () => {
     if (!detail || opening) return;
     setOpening(true); setNotice('');
@@ -64,17 +72,17 @@ export function PanelDetailScreen() {
   };
   const message = notice || actions.notice || (load.kind === 'failed' ? panelErrorText(load.code, language, 'panelUnavailable') : '');
   return <View style={styles.root}>
-    {detail && <View style={[styles.frame, {top: headerBottom, bottom: actionsBottom + 40 + 24}]}>
-      <ScrollView testID="panel-detail" contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <PanelCardView panel={detail.panel} card={card} language={language} active/>
-      </ScrollView>
-    </View>}
+    <GlassBackdropHost style={StyleSheet.absoluteFill}>
+      {detail && <View testID="panel-detail" style={[styles.frame, {top: headerBottom, width: frameWidth}]}>
+        <PanelPreview panel={detail.panel} card={card} language={language} height={frameHeight} radius={32} interactive/>
+      </View>}
+    </GlassBackdropHost>
     {!!message && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.notice, {top: headerBottom}]}>{message}</Text>}
     <PageHeader top={insets.top} title={detail ? title : ''} left={{icon: 'chevron', label: t('back'), onPress: back, testID: 'panel-back'}}
       right={detail ? {icon: 'more', label: t('moreActions'), onPress: () => setMenu(true), testID: 'panel-more'} : undefined}/>
     {detail && <View style={[styles.actions, {bottom: actionsBottom}]}>
       <PillButton testID="panel-open" label={t('openPanel')} busy={opening} disabled={!detail.capabilities.canOpen} onPress={open} style={styles.grow}/>
-      <PillButton testID="panel-edit" label={t('editWithTaku')} variant="primary" icon="aiEdit"
+      <PillButton testID="panel-edit" label={t('editWithTaku')} variant="primary" icon="ai" iconSize={16}
         disabled={!detail.capabilities.canContinue || card.state !== 'ready'} onPress={() => actions.edit(detail.panel)} style={styles.grow}/>
     </View>}
     {menu && detail && <>
@@ -91,9 +99,7 @@ export function PanelDetailScreen() {
 
 const styles = themedStyles(() => StyleSheet.create({
   root: {flex: 1},
-  // Figma 1482:1505: the 314 dp panel with 32 dp corners, scrolling inside its own frame.
-  frame: {position: 'absolute', alignSelf: 'center', width: PANEL_WIDTH, borderRadius: 32, overflow: 'hidden'},
-  scroll: {paddingBottom: 8},
+  frame: {position: 'absolute', alignSelf: 'center'},
   notice: {position: 'absolute', left: 16, right: 16, paddingVertical: 8},
   actions: {position: 'absolute', left: 16, right: 16, flexDirection: 'row', gap: 16},
   menu: {position: 'absolute', right: 16},

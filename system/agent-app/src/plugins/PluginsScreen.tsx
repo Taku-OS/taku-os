@@ -9,7 +9,7 @@ import {ActivityIndicator, BackHandler, Modal, Pressable, ScrollView, StyleSheet
 import {useRouter} from 'expo-router';
 import {useLocales} from 'expo-localization';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
-import {EdgeBlur} from '../native/EdgeBlur';
+import {GlassBackdropHost} from '../chat/GlassBackdrop';
 import {GlassRim} from '../chat/ChatSurfaces';
 import {ChromeIcon} from '../chat/ChromeIcon';
 import {GlassMenu, PageHeader} from '../chat/ChatOverlays';
@@ -69,7 +69,7 @@ export function PluginsScreen() {
     : !sections.length ? <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.status]}>{query.trim() ? t('noMatchingPlugins') : t('pluginsNone')}</Text> : null;
   const menuBelow = menu ? menu.y - 6 + MENU_HEIGHT <= screenHeight - insets.bottom - 16 : true;
   return <View style={styles.root} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
-    <EdgeBlur style={StyleSheet.absoluteFill} topSharp={headerBottom + 8} topFull={0}
+    <GlassBackdropHost style={StyleSheet.absoluteFill} topSharp={headerBottom + 8} topFull={0}
       bottomSharp={height > 0 ? searchTop - 32 : -1} bottomFull={height > 0 ? searchTop + 16 : 0} sigma={chatBlur.edgeSigma} fade
       uniformSigma={menu ? chatBlur.menuSigma : 0}>
       <ScrollView testID="plugins-overview" keyboardShouldPersistTaps="handled"
@@ -104,7 +104,7 @@ export function PluginsScreen() {
           {list.catalogError === 'stale' ? t('communityStale') : t('communityLoadFailed')}
         </Text>}
       </ScrollView>
-    </EdgeBlur>
+    </GlassBackdropHost>
     {!!actions.notice && <Pressable accessibilityRole="button" onPress={actions.clearNotice} style={[styles.notice, {top: headerBottom}]}>
       <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error]}>{actions.notice}</Text>
     </Pressable>}

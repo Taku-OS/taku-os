@@ -3,6 +3,7 @@
  * 3-3 delete) and the 40 dp pill buttons they and the panel detail (3-2-1) use.
  */
 import React, {useState, type ReactNode} from 'react';
+import {useGlassBackdropFrame} from './GlassBackdrop';
 import {ActivityIndicator, KeyboardAvoidingView, Modal, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle} from 'react-native';
 import {ChromeIcon, type ChromeIconName} from './ChromeIcon';
 import {GlassRim} from './ChatSurfaces';
@@ -15,10 +16,18 @@ type Language = 'en' | 'zh';
 
 export type MenuItem = {key: string; label: string; icon?: ChromeIconName; destructive?: boolean; dividerBefore?: boolean; disabled?: boolean; onPress: () => void};
 
-/** 182 dp glass card, 8 dp padding, 24 dp corners; 20 dp icon + Body/lg rows, a Surface/200 rule before Delete. */
+/** The glass menu's corners (Rounded/3xl); its backdrop blur follows them. */
+const MENU_RADIUS = 24;
+
+/**
+ * 182 dp glass card, 8 dp padding, 24 dp corners; 20 dp icon + Body/lg rows, a Surface/200 rule
+ * before Delete. Over a page inside a `GlassBackdropHost` (Figma 3-2-2 GLASS), what lies under the
+ * card shows only as a blur.
+ */
 export function GlassMenu({items, style, testID}: {items: readonly MenuItem[]; style?: StyleProp<ViewStyle>; testID?: string}) {
-  return <View testID={testID} accessibilityRole="menu" style={[styles.menu, style]}>
-    <GlassRim radius={24}/>
+  const [glassRef, onGlassLayout] = useGlassBackdropFrame(MENU_RADIUS);
+  return <View ref={glassRef} onLayout={onGlassLayout} collapsable={false} testID={testID} accessibilityRole="menu" style={[styles.menu, style]}>
+    <GlassRim radius={MENU_RADIUS}/>
     {items.map(item => <React.Fragment key={item.key}>
       {item.dividerBefore && <View style={styles.divider}/>}
       <Pressable testID={`menu-${item.key}`} accessibilityRole="menuitem" accessibilityState={{disabled: !!item.disabled}} disabled={item.disabled}
@@ -57,8 +66,9 @@ export function PageHeader({top, title, left, right, children}: {
 export type PillVariant = 'secondary' | 'primary' | 'destructive';
 
 /** Figma "Medium" button: 40 dp pill; Surface/200 (secondary), Main/Surface/Default (primary), red text (destructive). */
-export function PillButton({label, variant = 'secondary', icon, busy, disabled, onPress, style, testID}: {
-  label: string; variant?: PillVariant; icon?: ChromeIconName; busy?: boolean; disabled?: boolean; onPress: () => void; style?: StyleProp<ViewStyle>; testID?: string;
+export function PillButton({label, variant = 'secondary', icon, iconSize = 20, busy, disabled, onPress, style, testID}: {
+  label: string; variant?: PillVariant; icon?: ChromeIconName; iconSize?: number; busy?: boolean; disabled?: boolean; onPress: () => void;
+  style?: StyleProp<ViewStyle>; testID?: string;
 }) {
   const primary = variant === 'primary';
   const color = primary ? chatColors.pillText : variant === 'destructive' ? chatColors.destructive : chatColors.textPrimary;
@@ -67,7 +77,7 @@ export function PillButton({label, variant = 'secondary', icon, busy, disabled, 
     style={({pressed}) => [styles.pill, primary && styles.pillPrimary, pressed && styles.pillPressed, (disabled || busy) && styles.disabled, style]}>
     {!primary && <GlassRim radius={20}/>}
     {busy ? <ActivityIndicator size="small" color={color}/> : <>
-      {icon && <ChromeIcon name={icon} size={20} color={color}/>}
+      {icon && <ChromeIcon name={icon} size={iconSize} color={color}/>}
       <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(label)), {color}]}>{label}</Text>
     </>}
   </Pressable>;
@@ -133,7 +143,7 @@ const styles = themedStyles(() => StyleSheet.create({
   header: {position: 'absolute', left: 0, right: 0, top: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16},
   headerTitle: {position: 'absolute', left: 72, right: 72, textAlign: 'center'},
   headerSpacer: {width: 40, height: 40},
-  menu: {width: 182, padding: 8, gap: 4, borderRadius: 24, backgroundColor: chatColors.glass, overflow: 'hidden'},
+  menu: {width: 182, padding: 8, gap: 4, borderRadius: MENU_RADIUS, backgroundColor: chatColors.glass, overflow: 'hidden'},
   menuRow: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, paddingVertical: 8, borderRadius: 9999},
   divider: {height: 1, backgroundColor: chatColors.fillControl},
   iconSpace: {width: 20, height: 20},

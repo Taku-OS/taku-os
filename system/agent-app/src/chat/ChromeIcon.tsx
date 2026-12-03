@@ -15,6 +15,8 @@ export type ChromeIconName = keyof typeof sources;
 const artwork: Partial<Record<ChromeIconName, {width: number; height: number; frame?: number}>> = {
   burger: {width: 16, height: 8},
   burgerTitle: {width: 15.5, height: 7.5, frame: 18},
+  // The filled AI star is drawn in a 16 dp frame (Figma 1725:4203).
+  ai: {width: 16, height: 16, frame: 16},
 };
 
 /**
