@@ -1720,7 +1720,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandEngine.kt
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,482 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -2130,7 +2130,10 @@
 +                val request = JSONObject(extra ?: throw IllegalArgumentException("missing_action"))
 +                val id = request.getString("id")
 +                val native = activity.nativeActions[id]
-+                require(!locked() || IslandLockScreenPolicy.actionWhileLocked(activity.tier, native != null, activity.category)) { LOCKED }
++                val app = if (native == null) activity.actions[id] else null
++                // The button's own isAuthenticationRequired holds on every card, media, call and alarm ones too.
++                require(!locked() || IslandLockScreenPolicy.actionWhileLocked(activity.tier, native != null, activity.category,
++                    app?.isAuthenticationRequired == true)) { LOCKED }
 +                // The lock screen's card takes no keyboard focus; a reply waits for the unlocked card.
 +                require(!request.has("reply") || !keyguard.isShowing) { "reply_unavailable_on_lock_screen" }
 +                if (native != null) {
@@ -2138,7 +2141,7 @@
 +                    native.run()
 +                    return@mutate
 +                }
-+                val action = activity.actions[id] ?: throw IllegalArgumentException("action_unavailable")
++                val action = app ?: throw IllegalArgumentException("action_unavailable")
 +                val fill = Intent()
 +                if (request.has("reply")) {
 +                    val reply = request.getString("reply")
@@ -2653,7 +2656,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandLockScreenPolicy.java
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,101 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
 +
@@ -2722,6 +2725,16 @@
 +     * actions, so an Agent's `action` on it answers `action_unavailable`, not `locked`.
 +     */
 +    public static boolean actionWhileLocked(int tier, boolean nativeAction, String category) {
++        return actionWhileLocked(tier, nativeAction, category, false);
++    }
++
++    /**
++     * As above, for one button: an app button that asks for the user itself
++     * ({@code Notification.Action#isAuthenticationRequired}) waits for authentication even on a
++     * call, alarm or Now Playing card, as the stock shade's buttons do.
++     */
++    public static boolean actionWhileLocked(int tier, boolean nativeAction, String category, boolean authenticationRequired) {
++        if (authenticationRequired) return false;
 +        return nativeAction || tier < IslandStore.TIER_ACTIVITY || MEDIA.equals(category);
 +    }
 +
