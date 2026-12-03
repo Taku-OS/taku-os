@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode} from 'react';
 import {ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View} from 'react-native';
-import type {NativeScrollEvent, NativeSyntheticEvent, TextProps} from 'react-native';
+import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, TextProps, ViewStyle} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useLocales} from 'expo-localization';
 import {useRouter} from 'expo-router';
@@ -14,7 +14,7 @@ import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
-import {list, record, string, type Json, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
+import {list, projectWorkspaces, record, string, type Json, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
 import {turnError, turnErrorKey} from '../model/turnError';
@@ -22,7 +22,7 @@ import {taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {WorkingDots} from '../chat/WorkingDots';
 import {workStatusText, workStep} from '../chat/workStatus';
-import {gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
+import {callAgent, gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
 import {QuoteChip, SentQuote} from '../chat/QuoteViews';
@@ -41,9 +41,11 @@ import {ChatSidebar} from '../chat/ChatSidebar';
 import type {TakuBotState} from '../chat/TakuBotAvatar';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
 import {TaskStrip, taskStatusLabel} from '../chat/TaskStrip';
+import {TaskExpandedCard} from '../chat/TaskExpandedCard';
+import {stepText} from '../chat/taskStep';
 import {TaskCard, TaskDoneCard} from '../chat/TaskCard';
 import {isMainConversation, partitionThreads} from '../model/singleChat';
-import {DRAWER_TASKS, STRIP_TASKS, pinnedTasks, taskCards} from '../model/taskStatus';
+import {DRAWER_TASKS, STRIP_TASKS, pinnedTasks, taskCards, taskQuote, type TaskState} from '../model/taskStatus';
 import {useTaskStatuses} from '../hooks/useTaskStatuses';
 import {sheetSpace, type ImeGeometry} from '../model/sheetGeometry';
 import {emptyPreview, PREVIEW_FRESH_MS, PREVIEW_LOAD_TIMEOUT_MS, PREVIEW_REFRESH_MS, previewReducer} from '../model/preview';
@@ -301,7 +303,7 @@ function Message({block, language, renderMarkdown, renderCard, demand, onLongPre
   </View>;
 }
 
-function WorkspacePreview({uri, language}: {uri: string; language: Language}) {
+function WorkspacePreview({uri, language, style}: {uri: string; language: Language; style?: StyleProp<ViewStyle>}) {
   const [state, dispatch] = useReducer(previewReducer, undefined, emptyPreview);
   const [viewport, setViewport] = useState({width: 0, height: 0});
   const t = textFor(language);
@@ -328,7 +330,7 @@ function WorkspacePreview({uri, language}: {uri: string; language: Language}) {
   }, [expiry, uri]);
   const frames = [state.visible, state.pending].filter(frame => frame !== null);
   const unavailable = state.failed || !uri || uri.startsWith('data:') && state.inlineConsumed && !state.visible && !state.pending;
-  return <View style={styles.preview} onLayout={event => setViewport({width: event.nativeEvent.layout.width, height: event.nativeEvent.layout.height})}>
+  return <View style={[styles.preview, style]} onLayout={event => setViewport({width: event.nativeEvent.layout.width, height: event.nativeEvent.layout.height})}>
     {frames.map(frame => {
       const scale = Number.isFinite(frame.width) && Number.isFinite(frame.height) && frame.width > 0 && frame.height > 0 && viewport.width > 0 && viewport.height > 0
         ? Math.max(viewport.width / frame.width, viewport.height / frame.height) : null;
@@ -589,6 +591,48 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // The Task row and the Task cards belong to TAKU's own page only.
   const onMainPage = isMainChat && !live.active;
   const stripShown = onMainPage && pinned.length > 0;
+  // A pinned Task opened in place (1-1 / 1-2): gone with the row, under the sidebar, or once it stops working.
+  const [expandedTask, setExpandedTask] = useState<string | null>(null);
+  const [stoppingTask, setStoppingTask] = useState<string | null>(null);
+  const expanded = stripShown && !layer ? pinned.find(item => item.thread.id === expandedTask) ?? null : null;
+  const expandedId = expanded?.thread.id ?? null;
+  // Its live screen, when it drives one: the same workspace preview as the chat's screen cards.
+  const [taskScreens, setTaskScreens] = useState<{threadId: string; screen: WorkspaceView | null}>({threadId: '', screen: null});
+  useEffect(() => {
+    if (!expandedId) return;
+    let current = true;
+    const read = () => void callAgent('getWorkspaces', {threadId: expandedId}).then(result => {
+      if (!current) return;
+      const screen = projectWorkspaces(result).find(item => item.threadId === expandedId && !!item.previewUri) ?? null;
+      setTaskScreens(previous => previous.threadId === expandedId && previous.screen?.previewUri === screen?.previewUri
+        && previous.screen?.generation === screen?.generation ? previous : {threadId: expandedId, screen});
+    }, () => {});
+    read();
+    const timer = setInterval(read, 5000);
+    return () => { current = false; clearInterval(timer); };
+  }, [expandedId]);
+  const taskScreen = expandedId && taskScreens.threadId === expandedId ? taskScreens.screen : null;
+  useEffect(() => {
+    if (!expandedId) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { setExpandedTask(null); return true; });
+    return () => back.remove();
+  }, [expandedId]);
+  /** Stop: the running turn is interrupted, a task still queued is cancelled; the board follows. */
+  const stopTask = (threadId: string, state: TaskState) => {
+    setStoppingTask(threadId);
+    const stopped = state.turnId ? callAgent('interrupt', {threadId, turnId: state.turnId})
+      : state.queuedTaskId ? callAgent('cancelQueued', {threadId, taskId: state.queuedTaskId}) : Promise.resolve();
+    void stopped.then(() => setExpandedTask(null), () => {
+      if (Platform.OS === 'android') ToastAndroid.show(t('failed'), ToastAndroid.SHORT);
+    }).finally(() => setStoppingTask(null));
+  };
+  /** Ask Taku: the Task, as the composer's `task` quote, in TAKU's own draft (the strip shows only on TAKU). */
+  const askAboutTask = (threadId: string, title: string, state: TaskState) => {
+    const status = `${ct('inProgress')} · ${stepText(state.step, key => t(key as TextKey))}`;
+    props.onQuote?.(taskQuote(threadId, title, status, state.plan));
+    setExpandedTask(null);
+    requestAnimationFrame(() => input.current?.focus());
+  };
   const cards = onMainPage ? taskCards(taskThreads, tasks.board, {allowOnce: t('allowOnce'), decline: t('decline')}) : [];
   // A quick start opens the composer with a line the user finishes; nothing is sent for them.
   const startWith = (prompt: string) => {
@@ -931,7 +975,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         the Task row it is gone by the capsules' lower edge, so a message never shows through them. */}
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : darkGlass ? 0 : 8)} topFull={stripShown ? contentTop - 8 : darkGlass ? insets.top : 0}
       bottomSharp={darkGlass ? composerTop : composerTop - 32} bottomFull={darkGlass ? hostHeight - space.bottom : composerTop + 16}
-      sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu ? chatBlur.menuSigma : 0}
+      sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu || expanded ? chatBlur.menuSigma : 0}
       glass={voice ? null : attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
         : composerGlass}>
     <FlatList key={viewKey} ref={scroll} data={visibleBlocks} keyExtractor={block => block.id} style={styles.flex}
@@ -1030,6 +1074,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
       </View>}/>
     </EdgeBlur>
+    {/* 1-1 Settings/Scrim (Content/600 over the list's light blur) behind an opened pinned Task; a tap closes it. */}
+    {expanded && <Pressable testID="task-expanded-scrim" accessibilityRole="button" accessibilityLabel={t('close')}
+      onPress={() => setExpandedTask(null)} style={[StyleSheet.absoluteFill, styles.taskScrim]}/>}
     {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on TAKU and on a Task alike (TAKU is the sidebar's first row), centred title, collapse to the island. */}
     <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
       {/* 1-0 1725:2046: on TAKU the title is Taku's eyes; a Task and Live Talk keep their words. */}
@@ -1043,8 +1090,15 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       <Pressable testID="collapse-chat" accessibilityRole="button" accessibilityLabel={ct('collapseToIsland')} onPress={collapseChat} hitSlop={4}
         style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse" size={18}/></Pressable>
     </View>
-    {stripShown && <TaskStrip language={language} top={headerBottom} onOpen={selectTaskThread}
+    {stripShown && !expanded && <TaskStrip language={language} top={headerBottom} onOpen={setExpandedTask}
       tasks={pinned.map(item => ({id: item.thread.id, title: item.thread.title || ct('newTask'), ...(item.step ? {step: item.step} : {})}))}/>}
+    {expanded && <TaskExpandedCard key={expanded.thread.id} language={language} top={headerBottom} title={expanded.thread.title || ct('newTask')}
+      step={expanded.state.step} plan={expanded.state.plan} stopping={stoppingTask === expanded.thread.id}
+      preview={taskScreen ? <WorkspacePreview key={`${taskScreen.screenKey}/${taskScreen.generation}/${taskScreen.previewUri}`} uri={taskScreen.previewUri}
+        language={language} style={styles.taskPreview}/> : null}
+      onStop={() => stopTask(expanded.thread.id, expanded.state)}
+      onEnter={() => { setExpandedTask(null); selectTaskThread(expanded.thread.id); }}
+      onAsk={() => askAboutTask(expanded.thread.id, expanded.thread.title || ct('newTask'), expanded.state)}/>}
     {!!banner && <View style={[styles.errorBar, {top: contentTop}]} onLayout={event => setErrorHeight(event.nativeEvent.layout.height)}>
       <View style={styles.error}>
         <Label role="meta" accessibilityLiveRegion="polite" numberOfLines={banner.detail && !errorExpanded ? 2 : undefined} style={styles.errorText}>{banner.summary}</Label>
@@ -1203,6 +1257,8 @@ const styles = themedStyles(() => StyleSheet.create({
   statusDot: {width: 6, height: 6, borderRadius: 3, flexShrink: 0},
   stateRow: {flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28}, historyHint: {color: colors.muted},
   workspace: {backgroundColor: chatColors.surfaceRaised, borderRadius: 16, padding: 8, gap: 8}, workspaceHeading: {minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4},
+  // 1-1 1725:2765: an opened Task's screen, 200 dp, Rounded/2xl; and the scrim behind the card.
+  taskPreview: {flex: 1, aspectRatio: undefined, maxHeight: undefined, borderRadius: 16}, taskScrim: {backgroundColor: 'rgba(0,0,0,0.48)'},
   workspaceTitle: {color: colors.white, flex: 1}, preview: {width: '100%', aspectRatio: 1.6, maxHeight: 244, backgroundColor: '#252525', overflow: 'hidden', borderRadius: 12},
   previewPlaceholder: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12}, previewPlaceholderText: {color: '#CCCCCC'},
   question: {padding: 16, backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, gap: 8},

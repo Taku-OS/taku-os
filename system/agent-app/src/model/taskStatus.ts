@@ -17,6 +17,30 @@ export interface TaskState {
   questions: PendingQuestion[];
   /** What its running turn is doing now (broker `native.step`); absent when the runtime has not said. */
   step?: TaskStep;
+  /** The running turn, which Stop interrupts; '' when none has started. */
+  turnId?: string;
+  /** A published task still queued or starting, which Stop cancels instead. */
+  queuedTaskId?: string;
+  /** The running turn's own plan (`native.plan`, the runtime's turn/plan/updated), when it keeps one. */
+  plan?: TaskPlan;
+}
+
+export type PlanStepStatus = 'pending' | 'inProgress' | 'completed';
+/** A turn's plan as the runtime writes it: why, and its steps in order (1-2 1725:2886). */
+export interface TaskPlan {
+  explanation: string;
+  steps: {text: string; status: PlanStepStatus}[];
+}
+
+export function taskPlan(value: unknown): TaskPlan | undefined {
+  const plan = record(value);
+  const steps = list(plan.plan).map(record).map(item => {
+    const raw = string(item.status);
+    const status: PlanStepStatus = raw === 'completed' ? 'completed' : raw === 'inProgress' || raw === 'in_progress' ? 'inProgress' : 'pending';
+    return {text: string(item.step).trim(), status};
+  }).filter(step => step.text);
+  const explanation = string(plan.explanation).trim();
+  return steps.length || explanation ? {explanation, steps} : undefined;
 }
 
 /**
@@ -80,8 +104,14 @@ export function taskState(read: unknown, threadId: string): TaskState | null {
   const status: TaskStatus = questions.length > 0 || working && unsupported > 0 ? 'needsYou'
     : working ? 'inProgress'
     : ['failed', 'needs_user'].includes(string(task.state)) ? 'failed' : 'done';
-  const step = working ? taskStep(native.step) : undefined;
-  return step ? {status, questions, step} : {status, questions};
+  if (!working) return {status, questions};
+  const result: TaskState = {status, questions};
+  const step = taskStep(native.step), plan = taskPlan(native.plan), turnId = string(native.activeTurnId);
+  if (step) result.step = step;
+  if (plan) result.plan = plan;
+  if (turnId) result.turnId = turnId;
+  else if (task.published === true && string(task.id)) result.queuedTaskId = string(task.id);
+  return result;
 }
 
 /** The same state for the conversation that is open, from the session the chat already follows. */
@@ -95,8 +125,11 @@ export function sessionTaskState(session: SessionView): TaskState | null {
 const sameStep = (a: TaskStep | undefined, b: TaskStep | undefined) => a === b || !!a && !!b
   && a.type === b.type && a.tool === b.tool && a.server === b.server && a.namespace === b.namespace && a.title === b.title;
 
+const samePlan = (a: TaskPlan | undefined, b: TaskPlan | undefined) => a === b || !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
+
 function sameState(a: TaskState | undefined, b: TaskState): boolean {
-  return !!a && a.status === b.status && sameStep(a.step, b.step) && a.questions.length === b.questions.length
+  return !!a && a.status === b.status && sameStep(a.step, b.step) && samePlan(a.plan, b.plan)
+    && a.turnId === b.turnId && a.queuedTaskId === b.queuedTaskId && a.questions.length === b.questions.length
     && a.questions.every((question, index) => question.key === b.questions[index].key);
 }
 
@@ -152,13 +185,29 @@ export function roundTasks(board: TaskBoard, ids: readonly string[], round: numb
  * (newest first). A Task that needs the user, or has finished, leaves the row for a card in the
  * stream ([taskCards]).
  */
-export function pinnedTasks<T extends {id: string}>(tasks: readonly T[], board: TaskBoard): {thread: T; step?: TaskStep}[] {
-  const pinned: {thread: T; step?: TaskStep}[] = [];
+export function pinnedTasks<T extends {id: string}>(tasks: readonly T[], board: TaskBoard): {thread: T; state: TaskState; step?: TaskStep}[] {
+  const pinned: {thread: T; state: TaskState; step?: TaskStep}[] = [];
   for (const thread of tasks) {
     const state = board.states[thread.id];
-    if (state?.status === 'inProgress' && !board.answered[thread.id]) pinned.push(state.step ? {thread, step: state.step} : {thread});
+    if (state?.status === 'inProgress' && !board.answered[thread.id]) pinned.push(state.step ? {thread, state, step: state.step} : {thread, state});
   }
   return pinned;
+}
+
+const PLAN_MARK: Record<PlanStepStatus, string> = {completed: '✓', inProgress: '→', pending: '·'};
+
+/**
+ * What "Ask Taku" on an expanded Task quotes into TAKU's composer (the composer's `task` quote,
+ * shared with the Quote menu): the Task's name as the title, and as text its status line, then the
+ * plan's explanation and its steps, one per line, marked ✓ done, → running, · to do. Bounded far
+ * below the quote's 2000-character limit.
+ */
+export function taskQuote(id: string, title: string, statusLine: string, plan: TaskPlan | undefined): {kind: 'task'; id: string; title: string; text: string} {
+  const lines = [statusLine.trim()];
+  if (plan?.explanation) lines.push(plan.explanation);
+  for (const step of plan?.steps.slice(0, 20) ?? []) lines.push(`${PLAN_MARK[step.status]} ${step.text}`);
+  const text = lines.filter(Boolean).join('\n');
+  return {kind: 'task', id, title: title.slice(0, 120), text: text.length > 1500 ? `${text.slice(0, 1499)}…` : text};
 }
 
 /**
