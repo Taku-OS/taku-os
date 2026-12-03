@@ -71,6 +71,13 @@ five Core init services, the Taku packages, HOME/assistant roles, the input meth
 offline voice models, the virtual display feature and the `device.capabilities` probe. Logs,
 `logcat`, `dmesg`, `getprop` and `report.json` go to `--output`.
 
+Before launching either VM, both image paths must be readable regular files with a
+nonzero size divisible by 4096 and the raw ext4 superblock magic. Sparse images, gzip,
+empty/truncated files and other filesystems are rejected with the offending CLI argument.
+These are the DSU packager's header/alignment checks, not a full filesystem integrity check.
+Use `package-dsu.py --keep-raw` (and `--simg2img` for sparse input) to retain a raw image;
+do not pass the `.gz` or `.zip` package to this harness. The output directory must not exist.
+
 ```sh
 python3 image/gsi/cuttlefish-compare.py --cvd-host /abs/cvd-host_package \
   --cf-images /abs/aosp_cf_arm64_only_phone-img \
@@ -78,5 +85,53 @@ python3 image/gsi/cuttlefish-compare.py --cvd-host /abs/cvd-host_package \
   --output /abs/cf-compare
 ```
 
-Status: the GSI and its DSU set have been built and pass every offline gate above. The
-harness has not run on a Cuttlefish host yet; its decisions and boot handling are unit-tested only.
+Optional host settings preserve the original defaults when omitted:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--userdata-size-mb N` | `8192` | DSU userdata in MiB, converted to bytes for `gsi_tool install --userdata-size`; does not resize the stock CVD data disk |
+| `--boot-timeout N` | `900` | Seconds for launch and each boot/transport wait; connection retries share the boot deadline |
+| `--vm-manager NAME` | host package default | Passes `--vm_manager=NAME` to `launch_cvd` only when supplied; `crosvm`, `qemu_cli`, or `gem5` |
+| `--userdata-format FORMAT` | host package default | Passes `--userdata_format=FORMAT` only when supplied; `ext4` or `f2fs`, for the stock CVD filesystem |
+
+Numeric options must be positive integers no greater than 2147483647. For example,
+append `--userdata-size-mb 1024 --boot-timeout 1800 --vm-manager qemu_cli --userdata-format ext4`
+for a 1 GiB DSU userdata image and a longer boot window. The stock data partition must have
+space for both the raw system image and the DSU userdata allocation.
+
+Every launch includes `--resume=false --enable_usb=false`; all device commands select
+`--serial` (default `0.0.0.0:6520`). Use the dedicated Cuttlefish TCP endpoint, never a USB
+phone serial. TCP `adb connect <serial>` is retried during transport waits after launch,
+reboot and adbd root restarts. After reboot, `sys.boot_completed=1` is accepted only with a
+different boot ID. A boot timeout raises an error instead of producing a passing report.
+
+The installation sequence uses the host package's `adb` and the selected serial:
+
+```sh
+adb -s <serial> root
+adb -s <serial> connect <serial>   # retry and wait-for-device as needed
+adb -s <serial> shell gsi_tool wipe
+adb -s <serial> shell -T gsi_tool install --gsi-size <raw-image-bytes> \
+  --userdata-size <DSU-userdata-bytes> --no-reboot < system.raw.img
+adb -s <serial> shell gsi_tool enable
+# Record /proc/sys/kernel/random/boot_id, then:
+adb -s <serial> reboot
+adb -s <serial> wait-for-disconnect
+# Reconnect, wait for a new completed boot, then regain root if supported.
+```
+
+`wipe` is a separate command; `install --wipe` is unsupported. A failed wipe is tolerated
+only if a successful `gsi_tool status` returns exactly `normal` (no installed/running DSU).
+Other wipe/status failures abort. `shell -T` disables PTY processing of the binary image;
+`--no-reboot` prevents the install command's automatic reboot from racing the harness's
+explicit enable/boot-ID/reboot sequence. See the upstream
+[gsi_tool command implementation](https://android.googlesource.com/platform/system/gsid/+/refs/heads/main/gsi_tool.cpp).
+
+Crash-log read errors produce `CRASH_READ_FAILED` and fail `noCrashes`; only the count `0`
+passes. AVC read failures likewise produce `AVC_READ_FAILED` and fail their checks. The
+sentinels remain in the observations/report so a failed read cannot masquerade as a clean log.
+
+Status: the GSI and its DSU set have been built and pass the offline gates above. Android 17
+Cuttlefish trials exposed the harness issues addressed here; a full two-variant DSU boot
+and Taku runtime acceptance pass remains unverified. The corrected harness has host tests,
+including an actual subprocess transfer of binary stdin, but still needs an ARM64 KVM run.
