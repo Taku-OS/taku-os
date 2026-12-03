@@ -6,9 +6,17 @@ import {pendingKey, retireAcceptedSubmission, unconfirmedArchivePrefix, type Pen
 export type ComposerAttachment = {id: string; name: string; mime: string; size: number};
 /** A plugin the user attached to the next message (`@` in the composer); the native draft owns it. */
 export type ComposerPlugin = {id: string; name: string};
+/**
+ * The earlier item the next message replies to (long press → Quote): one of the user's messages,
+ * a Taku reply, a task card or a generated card. The native draft owns it (`composer/quote/set`).
+ */
+export type ComposerQuote = {id: string; kind: 'message' | 'reply' | 'task' | 'card'; text: string; title?: string};
 export type ComposerRecovery = {id: string; text: string; status: string; attachments: ComposerAttachment[]};
-export type ComposerSnapshot = {threadId: string; revision: string; text: string; attachments: ComposerAttachment[]; plugins: ComposerPlugin[]; recovery: ComposerRecovery[]; pending?: ComposerSubmission};
-export type ComposerSubmission = PendingSubmission & {draftRevision?: string; attachmentIds?: string[]; pluginIds?: string[]};
+export type ComposerSnapshot = {
+  threadId: string; revision: string; text: string; attachments: ComposerAttachment[]; plugins: ComposerPlugin[]; quote: ComposerQuote | null;
+  recovery: ComposerRecovery[]; pending?: ComposerSubmission;
+};
+export type ComposerSubmission = PendingSubmission & {draftRevision?: string; attachmentIds?: string[]; pluginIds?: string[]; quoteId?: string};
 type Edit = {text: string; baseText: string; recoveryId?: string};
 
 type ComposerParams = {
@@ -48,17 +56,20 @@ export function parseComposerSnapshot(value: unknown, threadId: string): Compose
     ? parsePending(result.pendingReceipts[0], threadId) : undefined;
   // A runtime from before plugin attachments reports none.
   const plugins = Array.isArray(result.plugins) ? parsePlugins(result.plugins) : [];
-  return {threadId, revision: result.revision, text: result.text, attachments: parseAttachments(result.attachments), plugins, recovery, pending};
+  // …and one from before quotes, none.
+  const quote = parseQuote(result.quote);
+  return {threadId, revision: result.revision, text: result.text, attachments: parseAttachments(result.attachments), plugins, quote, recovery, pending};
 }
 
 function parsePending(value: unknown, threadId: string): ComposerSubmission {
   const item = record(value);
-  const {requestId, text, revision, action, attachmentIds, pluginIds, expectedTurnId, panelId, expectedSourceVersion} = item;
+  const {requestId, text, revision, action, attachmentIds, pluginIds, quoteId, expectedTurnId, panelId, expectedSourceVersion} = item;
   if (item.threadId !== threadId || typeof requestId !== 'string' || typeof text !== 'string' || typeof revision !== 'string' ||
       (action !== 'sendMessage' && action !== 'steer' && action !== 'continue') || !Array.isArray(attachmentIds) ||
       !attachmentIds.every(id => typeof id === 'string')) throw new AgentGatewayError('Invalid composer request');
   const pending: ComposerSubmission = {threadId, requestId, text, action, draftRevision: revision, attachmentIds};
   if (Array.isArray(pluginIds) && pluginIds.every(id => typeof id === 'string')) pending.pluginIds = pluginIds;
+  if (typeof quoteId === 'string') pending.quoteId = quoteId;
   if (typeof expectedTurnId === 'string') pending.expectedTurnId = expectedTurnId;
   if (typeof panelId === 'string' && typeof expectedSourceVersion === 'number') pending.panel = {panelId, expectedSourceVersion, launchId: ''};
   return pending;
@@ -71,6 +82,16 @@ function parseAttachments(items: unknown[]): ComposerAttachment[] {
       throw new AgentGatewayError('Invalid composer attachment');
     return {id: item.id, name: item.name, mime: item.mime, size: item.size};
   });
+}
+
+const quoteKinds = new Set(['message', 'reply', 'task', 'card']);
+
+export function parseQuote(value: unknown): ComposerQuote | null {
+  if (value === null || value === undefined) return null;
+  const item = record(value);
+  if (typeof item.id !== 'string' || typeof item.kind !== 'string' || !quoteKinds.has(item.kind) || typeof item.text !== 'string')
+    throw new AgentGatewayError('Invalid composer quote');
+  return {id: item.id, kind: item.kind as ComposerQuote['kind'], text: item.text, ...(typeof item.title === 'string' ? {title: item.title} : {})};
 }
 
 function parsePlugins(items: unknown[]): ComposerPlugin[] {

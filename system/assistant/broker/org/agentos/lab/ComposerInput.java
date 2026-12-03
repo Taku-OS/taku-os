@@ -119,6 +119,39 @@ public final class ComposerInput {
         return input;
     }
 
+    /**
+     * The note for a message that quotes an earlier item (long press → Quote), right after the
+     * user's text: what was quoted, its id, then the quoted text. Chat projections show it as the
+     * message's quote, not as typed text.
+     */
+    public static final Pattern QUOTE_NOTE = Pattern.compile(
+            "The user's message replies to (?:their earlier message|an earlier reply from Taku|the task \".*\"|the card \".*\"|the task|the card) "
+                    + "\\(quote: (message|reply|task|card), id: [A-Za-z0-9_.:/@-]{1,200}\\)\\. Quoted:\n(?s:.*)");
+
+    public static boolean isQuote(String text) {
+        return text != null && QUOTE_NOTE.matcher(text).matches();
+    }
+
+    /** The model-facing quote note for a stored `{id, kind, text, title?}`; nothing without a quote. */
+    public static void appendQuote(JSONArray input, JSONObject quote) throws Exception {
+        if (quote == null) return;
+        String kind = quote.getString("kind"), title = clean(quote.optString("title"), false).replace("\"", "'").trim();
+        String what;
+        switch (kind) {
+            case "message": what = "their earlier message"; break;
+            case "reply": what = "an earlier reply from Taku"; break;
+            case "task": what = title.isEmpty() ? "the task" : "the task \"" + title + "\""; break;
+            case "card": what = title.isEmpty() ? "the card" : "the card \"" + title + "\""; break;
+            default: throw new IOException("INVALID_ARGUMENT");
+        }
+        String id = quote.getString("id");
+        if (!id.matches("[A-Za-z0-9_.:/@-]{1,200}")) throw new IOException("INVALID_ARGUMENT");
+        String text = clean(quote.getString("text"), true).trim();
+        if (text.isEmpty()) throw new IOException("INVALID_ARGUMENT");
+        input.put(new JSONObject().put("type", "text").put("text",
+                "The user's message replies to " + what + " (quote: " + kind + ", id: " + id + "). Quoted:\n" + text));
+    }
+
     /** One text item per plugin the user attached with `@`, after the user's own text. */
     public static void appendPlugins(JSONArray input, JSONArray plugins) throws Exception {
         if (plugins == null) return;

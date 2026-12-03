@@ -52,6 +52,10 @@ internal object ComposerDelivery {
             input.getString("threadId"), input.getString("expectedRevision"), ComposerPlugins.resolve(record, id))
     }
 
+    fun setQuote(context: Context, input: JSONObject): JSONObject =
+        ComposerState.setQuote(context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE),
+            input.getString("threadId"), input.getString("expectedRevision"), ComposerQuote.resolve(input.opt("quote")))
+
     @JvmStatic
     fun call(context: Context, method: String, input: JSONObject): JSONObject {
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
@@ -123,6 +127,7 @@ internal object ComposerDelivery {
         fun turnParams(): JSONObject {
             val options = request.getJSONObject("options")
             val input = ComposerInput.text(text)
+            ComposerInput.appendQuote(input, options.optJSONObject("quote"))
             ComposerInput.appendPlugins(input, options.optJSONArray("plugins"))
             return ComposerInput.turnParams(context.filesDir, thread, text, input, options.getJSONArray("attachments"))
                 .put("expectedTurnId", turn)

@@ -54,6 +54,27 @@ export interface MessageBlock {
   active: boolean;
   /** Taku's emoji reaction on a user message (Jev's choice, Figma 297:433); absent when none. */
   reaction?: string;
+  /** What a user message replies to (long press → Quote), from the runtime's quote note; absent when none. */
+  quote?: MessageQuote;
+}
+/** A quoted earlier item as a sent message carries it: what it was, its title and its text. */
+export interface MessageQuote {
+  kind: 'message' | 'reply' | 'task' | 'card';
+  id: string;
+  title?: string;
+  text: string;
+}
+
+/**
+ * The runtime's note for a quoting message (ComposerInput.appendQuote): what it replies to, the
+ * quoted item's kind and id, then the quoted text.
+ */
+const QUOTE_NOTE = /^The user's message replies to (?:their earlier message|an earlier reply from Taku|the (?:task|card) "(.*)"|the task|the card) \(quote: (message|reply|task|card), id: ([A-Za-z0-9_.:/@-]{1,200})\)\. Quoted:\n([\s\S]*)$/;
+
+export function parseQuoteNote(value: string): MessageQuote | null {
+  const match = QUOTE_NOTE.exec(value);
+  if (!match) return null;
+  return {kind: match[2] as MessageQuote['kind'], id: match[3], ...(match[1] ? {title: match[1]} : {}), text: match[4]};
 }
 export interface PendingQuestion {
   key: string;
@@ -204,8 +225,9 @@ export function activityName(item: Activity, translate: (key: string) => string)
   return item.node === undefined ? title : title.replace('{node}', () => item.node || translate('remoteNode'));
 }
 
-function userContent(item: Json): {text: string; attachments: string[]} {
+function userContent(item: Json): {text: string; attachments: string[]; quote?: MessageQuote} {
   const text: string[] = [], attachments: string[] = [];
+  let quote: MessageQuote | undefined;
   for (const content of list(item.content)) {
     const part = record(content);
     if (part.type === 'text') {
@@ -216,8 +238,10 @@ function userContent(item: Json): {text: string; attachments: string[]} {
       const plugin = /^The user attached the plugin "(.*)" \(id: [A-Za-z0-9_.@:-]{1,128}\) to this message\.( Prefer this plugin's tools for this request: .*\.)?$/s.exec(value);
       // The runtime's note for a Panel update (ComposerInput.panelContext) carries the panel's card for the model only.
       const panelNote = /^The user is editing the pinned panel ".*" \(panelId: [0-9a-f-]{36}, matterId: [0-9a-f-]{36}\/[a-z0-9-]{1,64}, sourceVersion: \d{1,16}\)\. Update this panel in your reply\. Its current content:\n/.test(value);
+      const quoted = parseQuoteNote(value);
       if (attachment) attachments.push(attachment[1]);
       else if (plugin) attachments.push(`@${plugin[1]}`);
+      else if (quoted) quote = quoted;
       else if (panelNote) continue;
       else if (value) text.push(value);
     } else if (part.type === 'image' || part.type === 'localImage') {
@@ -225,7 +249,7 @@ function userContent(item: Json): {text: string; attachments: string[]} {
       attachments.push('image');
     }
   }
-  return {text: text.join('\n'), attachments};
+  return {text: text.join('\n'), attachments, ...(quote ? {quote} : {})};
 }
 
 function trimPartialSurrogate(text: string, running: boolean): string {

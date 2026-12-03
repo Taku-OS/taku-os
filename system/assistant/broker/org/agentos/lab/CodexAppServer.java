@@ -889,6 +889,7 @@ public final class CodexAppServer implements AutoCloseable {
                     new JSONObject(request.toString()).put("replyMode", chat ? "primary" : "disabled"));
             JSONArray content = ComposerInput.text(request.getString("prompt"));
             if (request.has("panelUpdate")) ComposerInput.appendPanelContext(content, request.optString("panelContext"));
+            ComposerInput.appendQuote(content, request.optJSONObject("quote"));
             ComposerInput.appendPlugins(content, request.optJSONArray("plugins"));
             if ((!chat || request.optBoolean("includeScreenshot", false))
                     && new File(request.optString("screenshot")).isFile())

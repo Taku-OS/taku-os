@@ -95,6 +95,20 @@ test('a plugin attached with @ shows as a label, not as words the user typed', (
   assert.deepEqual(result.blocks[0].attachments, ['@Figma', '@Notion']);
 });
 
+test('a quote note shows as the message quote, not as typed text', () => {
+  const reply = 'The user\'s message replies to an earlier reply from Taku (quote: reply, id: turn-1/reply). Quoted:\nYour flight is booked.\nSeat 12A.';
+  const task = 'The user\'s message replies to the task "Kyoto trip" (quote: task, id: 7c9e6679-7425-40de-944b-e07fc1f90ae7). Quoted:\nIn progress';
+  const project = note => projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [
+    {id: 'u', type: 'userMessage', content: [{type: 'text', text: 'Which seat?'}, {type: 'text', text: note}]},
+  ]}]}}).blocks[0];
+  assert.equal(project(reply).text, 'Which seat?');
+  assert.deepEqual(project(reply).quote, {kind: 'reply', id: 'turn-1/reply', text: 'Your flight is booked.\nSeat 12A.'});
+  assert.deepEqual(project(task).quote, {kind: 'task', id: '7c9e6679-7425-40de-944b-e07fc1f90ae7', title: 'Kyoto trip', text: 'In progress'});
+  const lookalike = 'The user\'s message replies to an earlier reply from Taku.';
+  assert.equal(project(lookalike).text, `Which seat?\n${lookalike}`);
+  assert.equal(project(lookalike).quote, undefined);
+});
+
 test('the panel-update note carries the card for the model and stays out of the bubble', () => {
   const note = 'The user is editing the pinned panel "Kyoto travel plan" (panelId: 0f8fad5b-d9cb-469f-a165-70867728950e, matterId: 7c9e6679-7425-40de-944b-e07fc1f90ae7/reply-1, sourceVersion: 3). Update this panel in your reply. Its current content:\n{"card":{}}';
   const typed = 'The user is editing the pinned panel "Kyoto" by hand.';

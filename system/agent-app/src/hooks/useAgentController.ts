@@ -8,7 +8,7 @@ import {handoffCandidate, sendInFlight} from '../model/islandHandoff';
 import {onComposerAttachment, pickComposerAttachment, type ComposerPickerKind} from '../native/composerPicker';
 import {continuedSessionRoot, projectSession, projectThreads, projectWorkspaces, record, string, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {isAcceptedReceipt, isNotSentReceipt, pendingKey, preserveAndReleaseUnconfirmed, unconfirmedArchivePrefix, type PendingSubmission} from './submission';
-import {ComposerDraft, isDraftRevisionConflict, parseComposerSnapshot, type ComposerSnapshot, type ComposerSubmission} from './composerDraft';
+import {ComposerDraft, isDraftRevisionConflict, parseComposerSnapshot, type ComposerQuote, type ComposerSnapshot, type ComposerSubmission} from './composerDraft';
 import {readCurrent, restoreConversation} from './readLifecycle';
 import {sessionReadOptions} from './sessionRead';
 import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCursor, streamSessionRoot, sessionRootForDisplay, reconcileStreamHistory} from '../model/sessionStream';
@@ -694,6 +694,11 @@ export function useAgentController() {
     parseComposerSnapshot(await callAgent('composer/plugin/add', {threadId, expectedRevision: revision, pluginId}), threadId)), [changePlugins]);
   const removePlugin = useCallback((pluginId: string) => changePlugins(async ({threadId, revision}) =>
     parseComposerSnapshot(await callAgent('composer/plugin/remove', {threadId, expectedRevision: revision, pluginId}), threadId)), [changePlugins]);
+  // A quote (long press → Quote) is draft state like a plugin chip, through the same queue.
+  const setQuote = useCallback((quote: ComposerQuote) => changePlugins(async ({threadId, revision}) =>
+    parseComposerSnapshot(await callAgent('composer/quote/set', {threadId, expectedRevision: revision, quote}), threadId)), [changePlugins]);
+  const clearQuote = useCallback(() => changePlugins(async ({threadId, revision, quote}) => quote
+    ? parseComposerSnapshot(await callAgent('composer/quote/clear', {threadId, expectedRevision: revision}), threadId) : null), [changePlugins]);
 
   const create = useCallback(async (move?: {revision: string; requestId: string}, asIndependentTask = false) => {
     const result = await callAgent('createThread');
@@ -718,7 +723,7 @@ export function useAgentController() {
     const submitOnce = async (): Promise<Json> => {
       try {
         return await callAgent('composer/submit', {...params, ...submissionTarget(pending), revision: pending.draftRevision, attachmentIds: pending.attachmentIds,
-          ...(pending.pluginIds?.length ? {pluginIds: pending.pluginIds} : {})});
+          ...(pending.pluginIds?.length ? {pluginIds: pending.pluginIds} : {}), ...(pending.quoteId ? {quoteId: pending.quoteId} : {})});
       } catch (failure) {
         const receipt = await lookupPending(pending);
         // The gateway answered with a refusal and holds no reservation: whatever the reason
@@ -809,6 +814,9 @@ export function useAgentController() {
       ...(continuing && target ? {panel: {panelId: target.panelId, expectedSourceVersion: target.sourceVersion, launchId: target.launchId}} : {}),
       ...(!continuing && current?.activeTurnId ? {expectedTurnId: current.activeTurnId} : {})};
     const requestId = pending.requestId;
+    // The quote the composer shows now is the one this send carries (its id is fixed after the flush).
+    const draftQuote = composer(id).snapshot?.quote;
+    const sendingQuote = !existingPending && draftQuote ? {kind: draftQuote.kind, id: draftQuote.id, text: draftQuote.text, ...(draftQuote.title ? {title: draftQuote.title} : {})} : undefined;
     if (!existingPending) {
       const optimistic = beginOptimisticSubmission(asChatSubmission(pending), current);
       pending = {...pending, startedAt: optimistic.startedAt, baselineBlockIds: optimistic.baselineBlockIds, baselineTurnIds: optimistic.baselineTurnIds};
@@ -818,7 +826,7 @@ export function useAgentController() {
       const previous = requests.find(request => request.requestId === requestId);
       return previous ? requests.map(request => request === previous
         ? {...request, state: 'sending', startedAt: Date.now(), error: undefined, errorCode: undefined, errorKey: undefined} : request)
-        : [...requests, beginOptimisticSubmission(asChatSubmission(pending), current)];
+        : [...requests, {...beginOptimisticSubmission(asChatSubmission(pending), current), ...(sendingQuote ? {quote: sendingQuote} : {})}];
     });
     let deliveryAttempted = false;
     try {
@@ -831,6 +839,7 @@ export function useAgentController() {
         pending.draftRevision = sentDraft.revision;
         pending.attachmentIds = sentDraft.attachments.map(item => item.id);
         pending.pluginIds = sentDraft.plugins.map(item => item.id);
+        if (sentDraft.quote) pending.quoteId = sentDraft.quote.id;
         // A further edit of a Panel this screen already updated binds to the Panel's current version.
         if (pending.panel && continuedLaunches.current.has(pending.panel.launchId))
           pending.panel = {...pending.panel, expectedSourceVersion: await settledSourceVersion(pending.panel.panelId)};
@@ -983,7 +992,7 @@ export function useAgentController() {
       const restoreAttachments = session?.taskFailure?.hasAttachments && taskId !== undefined;
       const fresh = composer('');
       await fresh.restore();
-      const freshEmpty = !fresh.text.trim() && !fresh.snapshot?.attachments.length && !fresh.snapshot?.plugins.length;
+      const freshEmpty = !fresh.text.trim() && !fresh.snapshot?.attachments.length && !fresh.snapshot?.plugins.length && !fresh.snapshot?.quote;
       const freshRevision = fresh.snapshot?.revision;
       if (restoreAttachments && freshEmpty) {
         await fresh.mutate(async ({revision}) => parseComposerSnapshot(
@@ -1013,6 +1022,7 @@ export function useAgentController() {
     draftRevision: draftSnapshot?.revision ?? null,
     attachments: draftSnapshot?.attachments ?? [],
     plugins: draftSnapshot?.plugins ?? [],
+    quote: draftSnapshot?.quote ?? null,
     recovery: draftSnapshot?.recovery ?? [],
     onRestoreSavedDraft: restoreSavedDraft,
     onPickAttachment: pickAttachment,
@@ -1029,6 +1039,8 @@ export function useAgentController() {
     },
     onAddPlugin: (pluginId: string) => { void addPlugin(pluginId); },
     onRemovePlugin: (pluginId: string) => { void removePlugin(pluginId); },
+    onQuote: (quote: ComposerQuote) => { void setQuote(quote); },
+    onClearQuote: () => { void clearQuote(); },
     onDictationDraftChange: applyDictation,
     onSend: () => { void send(); }, onStop: () => { void stop(); },
     onSelectThread: (id: string) => {

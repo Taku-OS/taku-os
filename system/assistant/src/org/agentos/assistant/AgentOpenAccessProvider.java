@@ -135,6 +135,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     case AgentGatewayProtocol.COMPOSER_REMOVE: result = ComposerState.removeAttachment(prefs, thread, input.getString("expectedRevision"), input.getString("attachmentId")); break;
                     case AgentGatewayProtocol.COMPOSER_PLUGIN_ADD: result = ComposerDelivery.addPlugin(context, input); break;
                     case AgentGatewayProtocol.COMPOSER_PLUGIN_REMOVE: result = ComposerState.removePlugin(prefs, thread, input.getString("expectedRevision"), input.getString("pluginId")); break;
+                    case AgentGatewayProtocol.COMPOSER_QUOTE_SET: result = ComposerDelivery.setQuote(context, input); break;
+                    case AgentGatewayProtocol.COMPOSER_QUOTE_CLEAR: result = ComposerState.clearQuote(prefs, thread, input.getString("expectedRevision")); break;
                     case AgentGatewayProtocol.COMPOSER_HANDOFF: result = ComposerState.handoff(prefs, thread, input.getString("handoffId"), input.getString("text")); break;
                     case AgentGatewayProtocol.COMPOSER_RESTORE: result = ComposerState.restore(prefs, thread, input.getString("expectedRevision"), input.getString("recoveryId")); break;
                     case AgentGatewayProtocol.COMPOSER_RESTORE_TASK: result = ComposerDelivery.restoreTask(context, input); break;
