@@ -1,24 +1,24 @@
 {
   "schema": "taku.product-branding-patch/1",
-  "brandingSha256": "669ea48a9b2dd22e3be468c7b4584bc42707db46050fae8be9be7cc697835e93",
-  "updaterVersionCode": 9,
+  "brandingSha256": "0a5556fd55dc9c7412b06ea023f86fd1a1791be6e2e6a039af9a8cbfabca8baf",
+  "updaterVersionCode": 12,
   "baseUpdaterManifestSha256": "ead0cdd173ef45046c15e02ddf715fc3f0ee248f7dbab7ea32d79fff33bb061c",
   "repositories": [
     {
       "repository": "packages/apps/Updater",
       "upstreamCommit": "6d50e0bf1b16fe7bca818375a3e734f4959e2e57",
-      "patch": "updater-v9.patch",
-      "patchSha256": "b907b3c222c05574ab775614bf53ac1c0ba5995b1a5fbdea3bab90581bf00dec",
+      "patch": "updater-v12.patch",
+      "patchSha256": "b2d5eef47f609cd60e7dcb425d22d2d4cc0a56f93909d9ff97199c4fa12cc67b",
       "files": [
         {
           "path": "app/src/main/AndroidManifest.xml",
           "beforeSha256": "635c36b8564c57c444282ad1b38072c7865db9ae2e471ea2bc07f3a0e4db7578",
-          "afterSha256": "397215e84283fb57386f10b735f20a0aab50131e40800662f49136eb0b47aa4b"
+          "afterSha256": "1f249f6394b4445ba84c67232646204f3720dc8ce8f336a3a70ad1ce44e4e973"
         },
         {
           "path": "app/src/main/java/org/lineageos/updater/TakuBrand.kt",
           "beforeSha256": null,
-          "afterSha256": "bf2e033bfaa5f37a0a312a1b5786502d580ce0504f7406300defb06f861f4f2b"
+          "afterSha256": "838074ffceab6efbdeb8660846aa3ac4ef7fc131beaf3d1b1f4ad31880bf7e63"
         },
         {
           "path": "app/src/main/java/org/lineageos/updater/controller/UpdaterController.java",

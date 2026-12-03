@@ -7,11 +7,16 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Host-only endpoints. NativeBridge and its confirmation validation are production sources. */
 final class PhoneNativeTools {
+    @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
+    static Dispatch bindForDispatch(JSONObject call) { return () -> execute(call); }
+    static void bookingTurnStarted(String thread, String turn) {}
+    static void clearBookingTurns() {}
     static final AtomicInteger executions=new AtomicInteger();
     static volatile CountDownLatch entered=new CountDownLatch(1),interrupted=new CountDownLatch(1);
     static JSONArray definitions() { return new JSONArray(); }
@@ -29,6 +34,18 @@ final class PhoneNativeTools {
     }
     static void nextBlockingCall() { entered=new CountDownLatch(1);interrupted=new CountDownLatch(1); }
 }
+final class PhoneSurf {
+    static final class Action { final boolean write = false; }
+    record Request(Action action) {}
+    record Prepared(Request request) {}
+    static Prepared prepare(JSONObject params) { throw new AssertionError("Surf requires Android"); }
+    static JSONObject execute(Prepared prepared, boolean approved) { throw new AssertionError("Surf requires Android"); }
+    static JSONObject failure(Exception error) throws Exception { return PhoneNativeTools.failure(error.getMessage()); }
+    static JSONObject toolResult(JSONObject result) throws Exception { return PhoneNativeTools.failure(result.getString("message")); }
+    static JSONObject error(String code, String message) { return new JSONObject().put("code", code).put("message", message); }
+    static void turnEnded(String thread, String turn) {}
+}
+
 final class PhoneGestures {
     static volatile String badCancellation="";
     static final java.util.List<String> cancellations=new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -48,6 +65,8 @@ final class HarnessCatalog {
     static JSONObject replyContract() { return new JSONObject(); }
 }
 final class ModelConnection {
+    static JSONArray catalog() { throw new AssertionError("Model catalog is outside this routing test"); }
+    static JSONArray publicModels(JSONArray catalog) { throw new AssertionError("Model catalog is outside this routing test"); }
     static boolean local() {return false;}
     static java.util.List<String> command() {return java.util.List.of(System.getProperty("java.home")+"/bin/java","-cp",System.getProperty("java.class.path"),"org.agentos.lab.CodexTaskOwnershipTest","runtime");}
     static JSONObject settings() {return new JSONObject().put("model","host-model");}
@@ -68,7 +87,9 @@ final class AppPermissionPolicy {
 }
 final class MatterBridge { static JSONObject control(JSONObject input) { throw new AssertionError("Matter service is outside this routing test"); } }
 final class AudioBridge { static JSONObject control(JSONObject input) { throw new AssertionError("Audio commands are outside this routing test"); } }
+final class DiningPollInput { static JSONObject control(JSONObject input) { throw new AssertionError("Dining input is covered by DiningBrokerTest"); } }
 final class SystemAi {
+    static final SystemAiSettings.Store SETTINGS = null;
     static JSONObject config() throws Exception { return new JSONObject().put("revision",1); }
     static void requireEnabled() {}
     static JSONObject control(JSONObject input) { return new JSONObject(); }
@@ -106,6 +127,17 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     public PhoneExecutionScreens.Admission admission(String thread)throws Exception {if(!allowed)throw new IOException("SCREEN_AGENT_PAUSED");return new PhoneExecutionScreens.Admission(revision);}
     public boolean admissionCurrent(PhoneExecutionScreens.Admission grant){return allowed&&grant!=null&&grant.revision==revision;}
     public boolean turnStarted(String thread,PhoneExecutionScreens.Admission grant){if(grant!=null?!admissionCurrent(grant):!allowed||resumeRequired)return false;resumeRequired=false;return true;}
+    final java.util.Map<String,String> nativeTurns = new java.util.HashMap<>();
+    final java.util.List<String> nativeCompletions = new java.util.ArrayList<>();
+    void nativeTurnStarted(String thread,String turn) { nativeTurns.put(thread,turn); }
+    final java.util.Set<String> handbackTurns = new java.util.HashSet<>();
+    void nativeTurnStarted(String thread,String turn,boolean handback) { nativeTurnStarted(thread,turn); if(handback)handbackTurns.add(turn); }
+    interface CloseDecision { void request(Runnable close); }
+    Thread turnEnded(String thread,String turn,boolean successful,CloseDecision decision) {
+        nativeCompletions.add(thread+" "+turn+" "+successful);
+        nativeTurns.remove(thread,turn);
+        return turnEnded(thread);
+    }
     public JSONObject describe(String thread) {return new JSONObject().put("bound",false);}
 
     final java.util.List<String> turnsEnded = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -147,11 +179,24 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         return note;
     }
 }
-final class WorkspaceControl {static JSONObject control(JSONObject input){return new JSONObject();}}
+final class WorkspaceControl {
+    static JSONObject control(JSONObject input){return new JSONObject();}
+    static boolean isQuiescent(JSONObject runtime){throw new AssertionError("Workspace cleanup is outside this routing test");}
+}
+final class WorkspaceLaunch {
+    static JSONObject launch(JSONObject input){throw new AssertionError("Workspace launch is outside this routing test");}
+}
+final class WorkspaceJevClose {
+    static DedicatedScreens.CloseDecision forTurn(String thread,JSONObject completed){return close -> {};}
+}
 final class PhoneAppCatalog {static JSONObject requireLaunchable(String pkg){return new JSONObject();}}
 final class PluginCreator {static JSONObject catalogAdd(java.nio.file.Path path){return new JSONObject();}}
 final class SkillCredentials {static JSONObject control(JSONObject input){return new JSONObject();}}
-final class MagpieSettings {static void schedule(){}}
+final class MagpieSettings {
+    static void schedule() {}
+    static void migrate() { throw new AssertionError("Magpie migration is outside this routing test"); }
+    static void sync() { throw new AssertionError("Magpie sync is outside this routing test"); }
+}
 
 /** These tests route phone tools; unrelated credential endpoints must not execute. */
 final class ByokProviders {
@@ -197,3 +242,11 @@ final class AgentSkills {
     static JSONArray selected(String thread) {return new JSONArray();}
 }
 final class SkillUninstall {static void recover(CodexAppServer server) {}}
+final class NotebookBridge {
+    static volatile BiConsumer<JSONArray, Boolean> refreshHook;
+
+    static void refreshReferenceGrants(JSONArray turns, boolean newestFirst) {
+        BiConsumer<JSONArray, Boolean> hook = refreshHook;
+        if (hook != null) hook.accept(turns, newestFirst);
+    }
+}

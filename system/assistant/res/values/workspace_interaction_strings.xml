@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="workspace_interaction_title">Virtual screen</string>
-    <string name="workspace_interaction_app">Tako · %1$s</string>
+    <string name="workspace_interaction_app">Taku · %1$s</string>
     <string name="workspace_interaction_minimize">Minimize to floating preview</string>
-    <string name="workspace_interaction_close">Hide preview</string>
+    <string name="workspace_interaction_close">Close preview</string>
+    <string name="workspace_interaction_back_to_conversation">Back to conversation</string>
+    <string name="workspace_interaction_reconnecting">Screen disconnected. Reconnecting…</string>
     <string name="workspace_interaction_edit">Add requirement</string>
     <string name="workspace_interaction_done_editing">Done editing</string>
     <string name="workspace_interaction_take_over">Take over</string>
@@ -28,5 +30,9 @@
     <string name="workspace_interaction_changed">Screen changed. Reopen the preview.</string>
     <string name="workspace_interaction_draft_changed">This note changed in another view. Reopen it to use the latest version.</string>
     <string name="workspace_interaction_failed">Couldn’t continue</string>
+    <string name="workspace_interaction_model_disconnected">Connect a model in Taku AI, then try again.</string>
+    <string name="workspace_interaction_model_unavailable">Choose an available model in Taku AI, then try again.</string>
+    <string name="workspace_interaction_model_timeout">Checking the model connection timed out. Try again.</string>
+    <string name="workspace_interaction_image_model_required">Choose a model that accepts images in Taku AI, then try again.</string>
     <string name="workspace_interaction_paused">Agent paused</string>
 </resources>

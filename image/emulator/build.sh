@@ -39,8 +39,11 @@ python3 /taku/image/apply-recents-patches.py --source-root /src --results-dir /r
 if [ -f /taku/image/apply-display-audio-patch.py ]; then
     python3 /taku/image/apply-display-audio-patch.py --source-root /src --results-dir /results
 fi
+python3 /taku/image/apply-display-power-patch.py --source-root /src --results-dir /results
 python3 /taku/image/apply-island-patches.py --source-root /src --results-dir /results
 python3 /taku/image/apply-island-patches.py --source-root /src --results-dir /results --verify-only
+python3 /taku/image/apply-lockscreen-patches.py --source-root /src --results-dir /results
+python3 /taku/image/apply-lockscreen-patches.py --source-root /src --results-dir /results --verify-only
 export SKIP_KERNEL_BUILD=true WITH_AVB=true
 export BUILD_USERNAME=taku BUILD_HOSTNAME=taku-emulator-builder
 export BUILD_NUMBER="${TAKU_EMULATOR_BUILD_NUMBER:?Set a unique emulator build number}"
@@ -54,6 +57,10 @@ TARGET_PRODUCT=lineage_taku_emu_arm64 TARGET_RELEASE="$aosp_target_release" TARG
 lunch "lineage_taku_emu_arm64-${aosp_target_release}-userdebug"
 m -j"${TAKU_EMULATOR_JOBS:-24}" droid apksigner
 product=out/target/product/taku_emu64a
+if [ -f /taku/system/taku-surf/Android.bp ]; then
+    test -s "$product/system_ext/app/TakuSurf/TakuSurf.apk"
+    test -s "$product/system_ext/overlay/TakuSurfBrowserOverlay.apk"
+fi
 python3 /taku/image/emulator/prepare-audio.py --product "$product" > /results/emulator-audio.json
 python3 /taku/image/verify-island-artifacts.py --product "$product" \
     --aapt2 out/host/linux-x86/bin/aapt2 --output /results/island-artifacts.json

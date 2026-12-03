@@ -12,12 +12,16 @@ import {RoundButton} from './ChatOverlays';
 import {chatBlur, chatColors, chatMetrics, chatType, themedStyles} from './chatTheme';
 import {chatText} from './chatText';
 import {matchingChats, recentTime, type TakuHomeThread} from './homeModel';
+import {taskStatusLabel} from './TaskStrip';
+import {partitionThreads} from '../model/singleChat';
+import type {TaskBoard, TaskStatus} from '../model/taskStatus';
 import {containsChinese} from '../theme';
 
 type Language = 'en' | 'zh';
 
 export type ChatSidebarActions = {
   openThread: (threadId: string) => void;
+  openMainChat?: () => void;
   newChat: () => void;
   openSettings: () => void;
   openPanels: () => void;
@@ -25,8 +29,9 @@ export type ChatSidebarActions = {
   close: () => void;
 };
 
-export function ChatSidebar({language, threads, threadId, historyError = '', insets, imeBottom, actions}: {
-  language: Language; threads: readonly TakuHomeThread[]; threadId: string; historyError?: string;
+export function ChatSidebar({language, threads, threadId, primaryThreadId = '', isMainChat = false, taskStates, historyError = '', insets, imeBottom, actions}: {
+  language: Language; threads: readonly TakuHomeThread[]; threadId: string; primaryThreadId?: string; isMainChat?: boolean;
+  taskStates?: TaskBoard['states']; historyError?: string;
   insets: {top: number; bottom: number}; imeBottom: number; actions: ChatSidebarActions;
 }) {
   const t = chatText(language);
@@ -48,31 +53,34 @@ export function ChatSidebar({language, threads, threadId, historyError = '', ins
     const back = BackHandler.addEventListener('hardwareBackPress', () => { leaveSearch(); return true; });
     return () => back.remove();
   }, [searching]);
-  const chats = useMemo(() => matchingChats(threads, query), [threads, query]);
+  const singleChat = Boolean(actions.openMainChat);
+  const listThreads = useMemo(() => singleChat ? partitionThreads(threads, primaryThreadId).taskThreads : threads, [singleChat, threads, primaryThreadId]);
+  const chats = useMemo(() => matchingChats(listThreads, query), [listThreads, query]);
   const headerBottom = insets.top + chatMetrics.header;
   const top = searching ? insets.top + 16 : headerBottom;
   const bottomSpace = searching ? imeBottom + 16 + 48 : insets.bottom + 16 + 40;
   const empty = <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.empty]}>
-    {historyError || (query.trim() ? t('noResults') : t('noChats'))}
+    {historyError || (query.trim() ? t(singleChat ? 'noMatchingTasks' : 'noResults') : t(singleChat ? 'noTasks' : 'noChats'))}
   </Text>;
   const navigation = <View style={styles.section}>
+    {actions.openMainChat && <NavRow icon="burger" label={t('sidebarTitle')} testID="sidebar-main" current={isMainChat} onPress={actions.openMainChat}/>}
     <NavRow icon="panels" label={t('panels')} testID="sidebar-panels" onPress={actions.openPanels}/>
     <NavRow icon="plugins" label={t('attachPlugins')} testID="sidebar-plugins" onPress={actions.openPlugins}/>
   </View>;
   return <Animated.View style={[styles.root, {transform: [{translateX: slide}]}]} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={top + 8} topFull={0}
       bottomSharp={height > 0 ? height - bottomSpace - 24 : -1} bottomFull={height} sigma={chatBlur.edgeSigma} fade>
-      <FlatList testID={searching ? 'sidebar-search-results' : 'chat-sidebar'} data={searching ? chats : threads} keyExtractor={thread => thread.id}
-        removeClippedSubviews={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+      <FlatList testID={searching ? 'sidebar-search-results' : 'chat-sidebar'} data={searching ? chats : listThreads} keyExtractor={thread => thread.id}
+        removeClippedSubviews={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" extraData={taskStates}
         contentContainerStyle={[styles.list, {paddingTop: top, paddingBottom: bottomSpace + 24}]}
         ListHeaderComponent={<View style={styles.listHeader}>
           {!searching && navigation}
-          <Text accessibilityRole="header" style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.sectionLabel]}>{t('recents')}</Text>
+          <Text accessibilityRole="header" style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.sectionLabel]}>{t(singleChat ? 'tasks' : 'recents')}</Text>
         </View>}
         ListEmptyComponent={empty}
         renderItem={({item}) => searching
           ? <SearchRow thread={item} language={language} time={item.updatedAt > 0 ? recentTime(item.updatedAt, now, language) : ''} onPress={() => actions.openThread(item.id)}/>
-          : <ChatRow thread={item} language={language} current={item.id === threadId} onPress={() => actions.openThread(item.id)}/>}/>
+          : <ChatRow thread={item} language={language} current={item.id === threadId} status={taskStates?.[item.id]?.status} onPress={() => actions.openThread(item.id)}/>}/>
     </EdgeBlur>
     {!searching && <View style={[styles.header, {paddingTop: insets.top, height: headerBottom}]} pointerEvents="box-none">
       <Text accessibilityRole="header" style={[chatType.headingXl(), styles.primary]}>{t('sidebarTitle')}</Text>
@@ -86,35 +94,38 @@ export function ChatSidebar({language, threads, threadId, historyError = '', ins
         <GlassRim radius={24}/>
         <View style={styles.searchGlyph}><ChromeIcon name="searchField" size={18}/></View>
         <TextInput testID="sidebar-search-input" value={query} onChangeText={setQuery} autoFocus placeholder={t('searchPlaceholder')}
-          placeholderTextColor={chatColors.placeholder} accessibilityLabel={t('searchChats')} returnKeyType="search"
+          placeholderTextColor={chatColors.placeholder} accessibilityLabel={t(singleChat ? 'searchTasks' : 'searchChats')} returnKeyType="search"
           style={[chatType.bodyLg(containsChinese(query)), styles.primary, styles.searchInput]}/>
       </View>
       <RoundButton icon="close" label={t('closeSearch')} size={48} testID="sidebar-search-close" onPress={leaveSearch}/>
     </View> : <View style={[styles.bottom, {bottom: insets.bottom + 16}]}>
       <RoundButton icon="settings" label={t('settings')} testID="sidebar-settings" onPress={actions.openSettings}/>
-      <Pressable testID="sidebar-new-chat" accessibilityRole="button" accessibilityLabel={t('newChat')} onPress={actions.newChat}
+      <Pressable testID="sidebar-new-chat" accessibilityRole="button" accessibilityLabel={t(singleChat ? 'newTask' : 'newChat')} onPress={actions.newChat}
         style={({pressed}) => [styles.newChat, pressed && styles.pressedOpacity]}>
         <ChromeIcon name="newChat" color={chatColors.pillText}/>
-        <Text style={[chatType.bodyLgMedium(language === 'zh'), {color: chatColors.pillText}]}>{t('newChatPill')}</Text>
+        <Text style={[chatType.bodyLgMedium(language === 'zh'), {color: chatColors.pillText}]}>{t(singleChat ? 'newTask' : 'newChatPill')}</Text>
       </Pressable>
     </View>}
   </Animated.View>;
 }
 
 /** 2-1 entry rows: 48 dp, 24 dp icon, Body/lg. */
-function NavRow({icon, label, onPress, testID}: {icon: ChromeIconName; label: string; onPress: () => void; testID: string}) {
-  return <Pressable testID={testID} accessibilityRole="button" onPress={onPress} style={({pressed}) => [styles.row, pressed && styles.pressed]}>
+function NavRow({icon, label, onPress, testID, current = false}: {icon: ChromeIconName; label: string; onPress: () => void; testID: string; current?: boolean}) {
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityState={{selected: current}} onPress={onPress}
+    style={({pressed}) => [styles.row, current && styles.current, pressed && styles.pressed]}>
     <ChromeIcon name={icon}/>
     <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(label)), styles.primary]}>{label}</Text>
   </Pressable>;
 }
 
 /** 2-1 history rows: 48 dp Body/lg titles; the open conversation sits on Surface/100. */
-function ChatRow({thread, language, current, onPress}: {thread: TakuHomeThread; language: Language; current: boolean; onPress: () => void}) {
+function ChatRow({thread, language, current, status, onPress}: {thread: TakuHomeThread; language: Language; current: boolean; status?: TaskStatus; onPress: () => void}) {
   const title = thread.title || thread.preview || chatText(language)('newChat');
-  return <Pressable accessibilityRole="button" accessibilityState={{selected: current}} onPress={onPress}
+  const badge = status === 'needsYou' || status === 'inProgress' ? taskStatusLabel(status, language) : null;
+  return <Pressable accessibilityRole="button" accessibilityState={{selected: current}} accessibilityLabel={badge ? `${title}, ${badge.text}` : title} onPress={onPress}
     style={({pressed}) => [styles.row, current && styles.current, pressed && styles.pressed]}>
     <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(title)), styles.primary, styles.grow]}>{title}</Text>
+    {badge && <Text numberOfLines={1} style={[chatType.bodySm(language === 'zh'), {color: badge.color}]}>{badge.text}</Text>}
   </Pressable>;
 }
 

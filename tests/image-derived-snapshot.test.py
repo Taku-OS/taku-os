@@ -31,6 +31,7 @@ class Derived(unittest.TestCase):
             path = self.work / name
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, path)
+        shutil.copy2(ROOT / 'image/taku-core.mk', self.work / 'image/taku-core.mk')
         # A frozen E-style build has no newer IME/AI release inputs. Later WIP
         # in the developer's entrypoint must never replace this runtime.
         (self.work/'image/build.sh').write_text(
@@ -188,7 +189,7 @@ class Derived(unittest.TestCase):
                      'image/branding/settings.patch','image/branding-properties.json'):
             files[name]=(ROOT/name).read_bytes()
         files['image/apply-updater-patches.py']=files['image/apply-updater-patches.py'].replace(
-            b'version_code in (2, 3, 4, 5, 6, 7, 8, 9)',b'version_code in (2, 3)')
+            b'version_code in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)',b'version_code in (2, 3)')
         records=[{'path':name,'sha256':hashlib.sha256(data).hexdigest()} for name,data in sorted(files.items())]
         key=hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
         parent=self.out/'snapshots'/key

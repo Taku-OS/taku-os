@@ -114,6 +114,9 @@ data class VoiceState(
   val emptySuccess: Boolean get() = (outcome as? VoiceOutcome.Success)?.text?.isBlank() == true
 
   val ready: Boolean get() = phase == VoicePhase.Capturing
+  val receivingAudio: Boolean get() = ready && levels.isNotEmpty()
+  val startingHold: Boolean get() =
+    phase == VoicePhase.Idle || target == VoiceTarget.Hold && (phase == VoicePhase.Preparing || ready && !receivingAudio)
   val listening: Boolean get() = target != null && phase in ACTIVE
   val final: Boolean get() = phase == VoicePhase.Closed
   val transcript: String get() = (outcome as? VoiceOutcome.Success)?.text ?: preview
@@ -136,6 +139,15 @@ interface VoiceInput {
   fun finish()
   /** Drop the undelivered result and release the microphone. */
   fun cancel()
+  /**
+   * A recording is likely soon (the entry is touched, the home is in front): prepare what [start]
+   * would otherwise wait for, without touching the microphone. Repeated calls extend the window.
+   */
+  fun prewarm() {}
+  /** The surface that asked for [prewarm] is gone: let the prepared resources go. */
+  fun releasePrewarm() {}
+  /** Whether [start] would skip its setup now; diagnostic only. */
+  val prewarmed: Boolean get() = false
 }
 
 fun voiceOutcome(reason: String, completion: String, restored: Boolean, text: String): VoiceOutcome = when {

@@ -102,6 +102,11 @@ public final class DedicatedScreensTest {
             return new JSONObject(v.toString());
         }
 
+        @Override public String removalState(String key, String generation) throws Exception {
+            if (!slots.containsKey(key)) return "gone";
+            return PhoneExecutionScreens.Host.super.removalState(key, generation);
+        }
+
         /** Runs first thing in stop, with the screen's key. */
         volatile java.util.function.Consumer<String> beforeStop = key -> {};
 
@@ -517,68 +522,109 @@ public final class DedicatedScreensTest {
                 "B5: releasing Y closes it, X is on top again");
     }
 
-    /** B3: while an App the session holds has a task on the main screen, its screen stays still. */
-    static void userHolds() throws Exception {
+    /**
+     * OPEN with a launch that does what Android does: a new task on the session's screen, or (a
+     * single-instance App) none while the App already has a task anywhere. Returns the launches.
+     */
+    static int[] openApp(Rig rig, int session, String pkg, boolean singleInstance) throws Exception {
+        int[] launches = {0};
+        rig.screens.withScreen(
+                session(session),
+                DedicatedScreens.Use.OPEN,
+                pkg,
+                s -> {
+                    launches[0]++;
+                    boolean exists = false;
+                    for (PhoneTasks.Task t : rig.tasks.list())
+                        if (t.packageName().equals(pkg)) exists = true;
+                    if (!singleInstance || !exists) rig.tasks.open(pkg, s.displayId);
+                    return new JSONObject().put("ran", s.displayId);
+                });
+        return launches;
+    }
+
+    static List<Integer> tasksOf(Rig rig, String pkg, int display) {
+        List<Integer> out = new ArrayList<>();
+        for (PhoneTasks.Task t : rig.tasks.list())
+            if (t.displayId() == display && t.packageName().equals(pkg)) out.add(t.id());
+        return out;
+    }
+
+    /**
+     * B3: the user's decision, "the agent may take over at any time": an App the session holds that
+     * is also open on the main screen or in Recents never blocks it (no USER_HOLDS_APP). OPEN lands
+     * the App on the session's own screen.
+     */
+    static void takesOverAnyTime() throws Exception {
         Rig rig = new Rig();
-        // left in the user's Recents
-        int users = rig.tasks.open("com.x", 0);
+        rig.screens.openSettleMs = 50;
+        int home = rig.tasks.open("org.agentos.assistant", 0);
+        // in the user's Recents, then in front on the main screen
+        int recents = rig.tasks.open("com.x", 0);
+        int front = rig.tasks.open("com.y", 0);
         JSONObject got = rig.request(1, "t", "com.x", "com.y");
         int d = got.getInt("displayId");
         check(held(got).equals(List.of("com.x", "com.y")), "B3: requesting is not checked: " + got);
-        boolean[] ran = {false};
-        String refused =
-                refusal(() ->
-                        rig.screens.withScreen(
-                                session(1),
-                                DedicatedScreens.Use.OPEN,
-                                "com.x",
-                                s -> {
-                                    ran[0] = true;
-                                    return new JSONObject();
-                                }));
-        JSONObject f = fields("USER_HOLDS_APP", refused);
-        check(
-                f.getString("packageName").equals("com.x")
-                        && f.getString("advice").contains(" X ")
-                        && !ran[0],
-                "B3: open_app blocked before running, X named by its label: " + refused);
-        rejects("USER_HOLDS_APP", () -> use(rig, 1, DedicatedScreens.Use.OPEN, "com.y"));
-        rejects("USER_HOLDS_APP", () -> use(rig, 1, DedicatedScreens.Use.ACT, null));
-        check(use(rig, 1, DedicatedScreens.Use.LOOK, null) == d, "B3: a screenshot is not checked");
-        // the user swipes X away
-        rig.tasks.remove(users);
-        check(
-                use(rig, 1, DedicatedScreens.Use.OPEN, "com.x") == d,
-                "B3: then it goes on, no new request");
+        check(use(rig, 1, DedicatedScreens.Use.ACT, null) == d, "B3: ACT runs");
+        check(use(rig, 1, DedicatedScreens.Use.LOOK, null) == d, "B3: LOOK runs");
 
-        rig.tasks.open("com.other", 0);
-        rig.tasks.open("com.x", 9);
+        // a normal App: a task of its own on the session's screen, the user's copy left alone
+        int[] n = openApp(rig, 1, "com.x", false);
         check(
-                use(rig, 1, DedicatedScreens.Use.ACT, null) == d,
-                "B3: only the session's Apps on the main screen count");
+                n[0] == 1 && tasksOf(rig, "com.x", d).size() == 1
+                        && tasksOf(rig, "com.x", 0).equals(List.of(recents)),
+                "B3: multiple-task launch, user's Recents copy kept: " + rig.tasks.list());
+        release(rig, 1, "com.x");
 
-        rig.tasks.open("com.y", d);
-        int page = rig.tasks.open("com.x", d);
-        // the user opens X: Android moves the session's task over
-        rig.tasks.remove(page);
-        int moved = rig.tasks.open("com.x", 0);
-        f = fields("USER_HOLDS_APP", refusal(() -> use(rig, 1, DedicatedScreens.Use.ACT, null)));
+        // a single-instance App reuses the user's task on the main screen: closed, then reopened here
+        n = openApp(rig, 1, "com.y", true);
         check(
-                f.getString("packageName").equals("com.x"),
-                "B3: the user opened X while the session used it, Y on top: " + f);
-        rig.tasks.remove(moved);
-        check(use(rig, 1, DedicatedScreens.Use.ACT, null) == d, "B3: X swiped away, go on");
+                n[0] == 2 && tasksOf(rig, "com.y", d).size() == 1
+                        && tasksOf(rig, "com.y", 0).isEmpty()
+                        && !rig.tasks.list().stream().anyMatch(t -> t.id() == front),
+                "B3: single-instance App moved to the session's screen: " + rig.tasks.list());
+        check(tasksOn(rig, 0).equals(List.of(recents, home)), "B3: home and other Apps untouched");
 
-        rig.tasks.open("com.x", d);
-        int usersY = rig.tasks.open("com.y", 0);
-        f = fields("USER_HOLDS_APP", refusal(() -> use(rig, 1, DedicatedScreens.Use.ACT, null)));
-        check(f.getString("packageName").equals("com.y"), "B3: acting in X while Y is held: " + f);
-        int usersX = rig.tasks.open("com.x", 0);
-        f = fields("USER_HOLDS_APP", refusal(() -> use(rig, 1, DedicatedScreens.Use.ACT, null)));
-        check(f.getString("packageName").equals("com.x"), "B3: the top one is named: " + f);
-        // an in-App jump as well: B5 is checked first
-        rig.tasks.open("com.z", d);
-        rejects("UNHELD_APP_ON_TOP", () -> use(rig, 1, DedicatedScreens.Use.ACT, null));
+        // the user opens Y on the main screen meanwhile (Android moved the session's task over)
+        rig.tasks.remove(tasksOf(rig, "com.y", d).get(0));
+        rig.tasks.open("com.y", 0);
+        check(use(rig, 1, DedicatedScreens.Use.ACT, null) == d, "B3: ACT still runs, no USER_HOLDS_APP");
+        n = openApp(rig, 1, "com.y", true);
+        check(
+                n[0] == 2 && tasksOf(rig, "com.y", d).size() == 1 && tasksOf(rig, "com.y", 0).isEmpty(),
+                "B3: and open_app takes it back: " + rig.tasks.list());
+
+        // already on its screen: a single launch, nothing on the main screen is touched
+        int mainX = rig.tasks.open("com.x", 0);
+        rig.request(1, "t", "com.x");
+        n = openApp(rig, 1, "com.x", false);
+        n = openApp(rig, 1, "com.x", true);
+        check(n[0] == 1 && tasksOf(rig, "com.x", 0).equals(List.of(mainX, recents)), "B3: App on screen, one launch: " + rig.tasks.list());
+
+        // Taku's own home/chat are never closed to make room
+        Rig own = new Rig();
+        own.screens.openSettleMs = 50;
+        int chat = own.tasks.open("org.agentos.agent", 0);
+        own.request(1, "t", "org.agentos.agent");
+        rejects("OPEN_LANDED_ON_MAIN", () -> openApp(own, 1, "org.agentos.agent", true));
+        check(tasksOf(own, "org.agentos.agent", 0).equals(List.of(chat)), "B3: Taku's chat left alone");
+
+        // an App Android keeps on the main screen even after the reopen: reported, not looped
+        Rig stuck = new Rig();
+        stuck.screens.openSettleMs = 50;
+        stuck.tasks.open("com.s", 0);
+        int sd = stuck.request(1, "t", "com.s").getInt("displayId");
+        int[] tries = {0};
+        rejects(
+                "OPEN_LANDED_ON_MAIN",
+                () -> stuck.screens.withScreen(session(1), DedicatedScreens.Use.OPEN, "com.s", s -> {
+                    tries[0]++;
+                    stuck.tasks.open("com.s", 0);
+                    return new JSONObject();
+                }));
+        check(tries[0] == 2 && tasksOf(stuck, "com.s", sd).isEmpty(), "B3: one reopen only");
+        openApp(stuck, 1, "com.s", false);
+        check(tasksOf(stuck, "com.s", sd).size() == 1, "B3: a normal launch then lands on the screen");
     }
 
     static JSONObject release(Rig rig, int session, String... packages) throws Exception {
@@ -612,6 +658,41 @@ public final class DedicatedScreensTest {
         check(
                 use(rig, 1, DedicatedScreens.Use.LOOK, null) == d,
                 "C1: the screen stays for the turn");
+    }
+
+    /**
+     * Releasing Surf fences its browser leases (a revision of their own, not a control change)
+     * and never keeps the screen's tasks when Surf cannot confirm the revocation.
+     */
+    static void surfRelease() throws Exception {
+        Rig rig = new Rig();
+        List<Long> fenced = new ArrayList<>();
+        rig.screens.appRelease((allocation, user, revision, packages) -> {
+            fenced.add(revision);
+            throw new java.io.IOException("SURF_REVOCATION_UNCONFIRMED");
+        });
+        String surf = DedicatedScreens.SURF_PACKAGE;
+        int d = rig.request(1, "t", surf, "com.y").getInt("displayId");
+        rig.tasks.open(surf, d);
+        int y = rig.tasks.open("com.y", d);
+        long control = rig.screens.describe(session(1)).getLong("controlRevision");
+        long browser = rig.screens.browserFence(session(1)).getLong("controlRevision");
+        JSONObject r = release(rig, 1, surf);
+        check(r.getJSONArray("released").toList().equals(List.of(surf)) && held(r).equals(List.of("com.y")),
+                "Surf released although it did not confirm: " + r);
+        check(tasksOf(rig, surf, d).isEmpty() && tasksOn(rig, d).equals(List.of(y)),
+                "its task is removed anyway: " + rig.tasks.list());
+        check(fenced.equals(List.of(browser)), "the leases issued so far are fenced: " + fenced);
+        check(rig.screens.describe(session(1)).getLong("controlRevision") == control,
+                "releasing Surf is not a control change");
+        check(rig.screens.browserFence(session(1)).getLong("controlRevision") == browser + 1,
+                "the next Surf lease is above the fence");
+        // Turn end with Surf held and Surf still failing: the screen is released all the same.
+        rig.request(1, "t", surf);
+        rig.tasks.open(surf, d);
+        Thread cleanup = rig.screens.turnEnded(session(1));
+        if (cleanup != null) cleanup.join(5_000);
+        check(tasksOf(rig, surf, d).isEmpty(), "turn-end cleanup is not stopped by Surf: " + rig.tasks.list());
     }
 
     static List<Integer> tasksOn(Rig rig, int display) {
@@ -1971,7 +2052,9 @@ public final class DedicatedScreensTest {
         control(rig, 1, "user");
         Call b = new Call(rig, 2, "t", "com.x");
         awaitWaiting(rig, "com.x", 1);
-        control(rig, 1, "agent");
+        String[] handback = lease(rig, 1);
+        rig.screens.beginReturn(session(1), handback[0], handback[1]);
+        rig.screens.finishControl(session(1), handback[0], handback[1], "agent");
         JSONObject row = rows(rig).get(session(1));
         check(
                 row.getString("controlOwner").equals("agent")
@@ -1987,17 +2070,24 @@ public final class DedicatedScreensTest {
         check(rig.screens.turnEnded(session(1)) == null, "E3: whose end releases nothing");
         PhoneExecutionScreens.Admission grant = rig.screens.admission(session(1));
         check(rig.screens.turnStarted(session(1), grant), "E3: the give-back's own turn runs");
+        rig.screens.nativeTurnStarted(session(1), "handback", true);
         check(
                 use(rig, 1, DedicatedScreens.Use.ACT, null) == d
                         && tasksOn(rig, d).size() == 1
                         && holder(rig, "com.x").equals("001")
                         && !b.done(),
                 "E3: on its own screen, X and its page still its own");
+        check(rig.screens.turnEnded(session(1), "handback", true) == null
+                        && rows(rig).get(session(1)).getString("status").equals("ready")
+                        && tasksOn(rig, d).size() == 1 && !b.done(),
+                "E3: successful handback keeps the App and ready preview available");
         check(
                 rig.screens.turnStarted(session(1), null),
                 "a later turn needs no grant: the takeover is over");
-        rig.screens.turnEnded(session(1)).join(5_000);
-        check(b.granted().contains("com.x"), "E3: that turn's end releases as usual");
+        rig.screens.nativeTurnStarted(session(1), "ordinary");
+        use(rig, 1, DedicatedScreens.Use.ACT, null);
+        rig.screens.turnEnded(session(1), "ordinary", true).join(5_000);
+        check(b.granted().contains("com.x"), "E3: a later turn that acts on the screen releases as usual");
     }
 
     /**
@@ -2550,15 +2640,15 @@ public final class DedicatedScreensTest {
                 check(admissions.pending(session(1))==0,"old queued "+method+" retires without being sent after control return");
             }
             check(registry.describe(session(1)).getBoolean("resumeRequired"),"return control retains awaiting-resume state");
-            check(!admissions.turnStarted(session(1)),"unrequested native queued turn cannot clear awaiting-resume");
+            check(admissions.turnStarted(session(1)) == WorkspaceAdmissions.TurnStart.REJECTED,"unrequested native queued turn cannot clear awaiting-resume");
             WorkspaceAdmissions.Ticket inFlight=admissions.queue("turn/start",session(1));admissions.beforeSend(2,inFlight);
             admissions.response(2,true);
             check(admissions.pending(session(1))==1,"successful start response alone does not prove started event has drained");
             registry.beginPause(session(1),key,gen);registry.finishControl(session(1),key,gen,"agent");
-            check(!admissions.turnStarted(session(1)),"late started event retains old admission even after agent control returns");
+            check(admissions.turnStarted(session(1)) == WorkspaceAdmissions.TurnStart.REJECTED,"late started event retains old admission even after agent control returns");
             check(admissions.pending(session(1))==0&&registry.describe(session(1)).getBoolean("resumeRequired"),"rejected stale start does not mark the task resumed");
             WorkspaceAdmissions.Ticket fresh=admissions.queue("turn/start",session(1));admissions.beforeSend(3,fresh);
-            check(admissions.turnStarted(session(1)),"explicit fresh turn after return is admitted");
+            check(admissions.turnStarted(session(1)) == WorkspaceAdmissions.TurnStart.ADMITTED,"explicit fresh turn after return is admitted");
             check(!registry.describe(session(1)).getBoolean("resumeRequired")&&admissions.pending(session(1))==1,"only actual fresh started clears resume state, while pending response is still tracked");
             admissions.response(3,true);check(admissions.pending(session(1))==0,"both start acknowledgments retire admission exactly once");
             WorkspaceAdmissions.Ticket uncertain=admissions.queue("turn/steer",session(1));admissions.beforeSend(4,uncertain);admissions.failedBeforeSend(uncertain);
@@ -2566,10 +2656,10 @@ public final class DedicatedScreensTest {
             admissions.response(4,false);check(admissions.pending(session(1))==0,"definite RPC rejection releases pending proof");
             registry.beginPause(session(1),key,gen);registry.finishControl(session(1),key,gen,"agent");
             WorkspaceAdmissions.Ticket realtime=admissions.queue("thread/realtime/start",session(1));admissions.beforeSend(5,realtime);
-            check(admissions.turnStarted(session(1)),"fresh realtime turn can precede its session-start response");admissions.response(5,true);
+            check(admissions.turnStarted(session(1)) == WorkspaceAdmissions.TurnStart.ADMITTED,"fresh realtime turn can precede its session-start response");admissions.response(5,true);
             check(admissions.realtimeActive(session(1)),"realtime session keeps a grant beyond its start response");
             registry.beginPause(session(1),key,gen);registry.finishControl(session(1),key,gen,"agent");
-            check(!admissions.turnStarted(session(1)),"old realtime session cannot revive after a handoff");
+            check(admissions.turnStarted(session(1)) == WorkspaceAdmissions.TurnStart.REJECTED,"old realtime session cannot revive after a handoff");
             admissions.realtimeStopped(session(1));check(!admissions.realtimeActive(session(1)),"explicit realtime stop clears active-session proof");
         }
     }
@@ -2589,7 +2679,7 @@ public final class DedicatedScreensTest {
         registry.beginPause(session(1),key,gen);registry.finishControl(session(1),key,gen,"agent");
         rejects("SCREEN_CONTROL_CHANGED",()->admissions.beforeSend(11,own));admissions.failedBeforeSend(own);
         WorkspaceAdmissions.Ticket fresh=admissions.queue("turn/start",session(1),request);admissions.beforeSend(12,fresh);
-        check(admissions.turnStarted(session(1)),"exact reserved request may start after valid handoff");admissions.response(12,true);
+        check(admissions.turnStarted(session(1)) == WorkspaceAdmissions.TurnStart.ADMITTED,"exact reserved request may start after valid handoff");admissions.response(12,true);
         admissions.clear();rejects("WORKSPACE_EXECUTION_RESERVED",()->admissions.queue("turn/start",session(1)));
         admissions.releaseReservation(session(1),UUID.randomUUID().toString());rejects("WORKSPACE_EXECUTION_RESERVED",()->admissions.queue("turn/start",session(1)));
         admissions.releaseReservation(session(1),request);
@@ -2821,8 +2911,9 @@ public final class DedicatedScreensTest {
         requestRefusals();
         beforeUse();
         topApp();
-        userHolds();
+        takesOverAnyTime();
         releaseApps();
+        surfRelease();
         turnEnds();
         listRows();
         queue();

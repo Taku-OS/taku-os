@@ -14,7 +14,9 @@ final class MagpieSettings {
  static final File DIR=new File("/data/local/agentos/magpie/config/magpie"), FILE=new File(DIR,"providers.json"), SECRETS=new File(DIR,"taku-credentials.json");
  static Handler handler; static android.os.FileObserver fileObserver;
  static final File HASH=new File(DIR,"taku-projection.sha256");
- static boolean startupReady;
+ static volatile boolean startupReady;
+ /** Runs once on this thread after the first successful startup reconcile (Taku Credits restore). */
+ static volatile Runnable afterStartup;
  static JSONObject file(File f)throws Exception{return f.exists()?new JSONObject(TaskBroker.read(f)):new JSONObject();}
  static void save(File f,JSONObject value)throws Exception{
   File dir=f.getParentFile();dir.mkdirs();android.system.Os.chmod(dir.getPath(),0700);File tmp=new File(dir,f.getName()+".taku.tmp");
@@ -79,13 +81,18 @@ final class MagpieSettings {
   migrate(store,source,secretFile);sanitizeConfig(store,secretFile);String snapshot=store.get(SystemAiSettings.CONFIG);JSONObject config=new JSONObject(snapshot);String fileHash=source.isFile()?hash(source):"";
   JSONArray providers=config.getJSONArray("providers"),groups=config.getJSONArray("groups");JSONObject models=config.getJSONObject("models"),bindings=config.getJSONObject("scenes"),secrets=file(secretFile),out=file(source);String before=out.toString();
   for(String scene:AiPolicy.keys(bindings)){String target=bindings.getString(scene);if(!target.startsWith("group/")||target.length()<=6)throw new IOException("invalid scene group");}
+  JSONArray projected=new JSONArray();
   for(int i=0;i<providers.length();i++){
    JSONObject p=providers.getJSONObject(i);String id=p.getString("id"),ref=p.optString("credentialRef","");
    requirePublicProvider(p);
+   // Magpie runs as root and starts an acp provider's agent; Settings is shell-writable. Leave an
+   // unsafe agent out of the projection instead of stopping every other provider's update.
+   try{AgyAcpPolicy.requireSafe(p);}catch(IOException unsafe){System.err.println("Magpie Settings: provider "+id+" left out: "+unsafe.getMessage());continue;}
    p.remove("credentialRef");p.remove("models");if(models.has(id))p.put("models",models.getJSONArray(id));
    if(!ref.isEmpty()){JSONObject s=secrets.optJSONObject(ref);if(s==null)throw new IOException("credential reference missing");MagpieProviderSecrets.restore(p,s);}
+   projected.put(p);
   }
-  out.put("providers",providers).put("groups",groups);if(!snapshot.equals(store.get(SystemAiSettings.CONFIG))||!fileHash.equals(source.isFile()?hash(source):""))throw new IOException("configuration changed during projection");
+  out.put("providers",projected).put("groups",groups);if(!snapshot.equals(store.get(SystemAiSettings.CONFIG))||!fileHash.equals(source.isFile()?hash(source):""))throw new IOException("configuration changed during projection");
   boolean changed=!before.equals(out.toString())||!source.exists();String expected=changed?hashBytes(out.toString().getBytes(StandardCharsets.UTF_8)):fileHash;
   if(changed)save(source,out);writeHash(source,expected);audit("settings -> magpie",before,out.toString());SystemAi.catalogUntil=0;
  }
@@ -121,8 +128,18 @@ final class MagpieSettings {
   config.put("groups",groups).put("scenes",bindings).put("updated_at",System.currentTimeMillis()).put("updated_by","taku");SystemAi.SETTINGS.put(SystemAiSettings.CONFIG,config.toString());sync();return target;
  }
  static String scene(String scene)throws Exception{String raw=SystemAi.SETTINGS.get(SCENES);return raw==null?"":new JSONObject(raw).optString(scene,"");}
- static String binding(String app,String role)throws Exception{
-  String raw=SystemAi.SETTINGS.get(SCENES);if(raw==null)return "";JSONObject b=new JSONObject(raw);String scene=app.equals("ime")&&role.equals("image")?"ime.vision":app.equals("org.agentos.assistant")&&role.equals("image")?"screen":app+"."+role;return b.optString(scene,"");
+ static String binding(String app, String role) throws Exception {
+  String raw = SystemAi.SETTINGS.get(SCENES);
+  if (raw == null) return "";
+  JSONObject bindings = new JSONObject(raw);
+  String scene = app + "." + role;
+  if ("image".equals(role)) {
+   if ("ime".equals(app)) scene = "ime.vision";
+   if ("org.agentos.assistant".equals(app)) scene = "screen";
+  }
+  String route = bindings.optString(scene, "");
+  if (route.isEmpty() && "org.agentos.notebook.image".equals(scene)) return bindings.optString("screen", "");
+  return route;
  }
  static String hash(File f)throws Exception{
   return hashBytes(Files.readAllBytes(f.toPath()));
@@ -159,7 +176,8 @@ final class MagpieSettings {
   // ActivityManager owns the observer; the standalone Broker receives UID-gated IPC.
   Thread starter=new Thread(()->{for(;;){try{TaskBroker.command("/system/bin/am","startservice","--user","0","-n","org.agentos.assistant/.MagpieSettingsObserverService");}catch(Exception e){System.err.println("Magpie observer service: "+e);}try{Thread.sleep(60000);}catch(InterruptedException e){return;}}},"magpie-observer-start");starter.setDaemon(true);starter.start();
  }
- static final Runnable STARTUP=new Runnable(){public void run(){try{startup();startupReady=true;}catch(Exception e){System.err.println("Magpie startup: "+e);handler.postDelayed(this,5000);}}};
+ static final Runnable STARTUP=new Runnable(){public void run(){try{startup();startupReady=true;}catch(Exception e){System.err.println("Magpie startup: "+e);handler.postDelayed(this,5000);return;}
+  Runnable hook=afterStartup;if(hook!=null)try{hook.run();}catch(Exception e){System.err.println("Magpie after startup: "+e);}}};
  static final Runnable APPLY=new Runnable(){public void run(){try{if(!startupReady){handler.postDelayed(this,5000);return;}sync();}catch(Exception e){System.err.println("Magpie Settings sync: "+e);handler.postDelayed(this,5000);}}};
  static final Runnable IMPORT=new Runnable(){public void run(){try{if(!startupReady){handler.postDelayed(this,5000);return;}fileChanged();}catch(Exception e){System.err.println("Magpie file sync: "+e);handler.postDelayed(this,5000);}}};
  static void schedule(){handler.removeCallbacks(APPLY);handler.postDelayed(APPLY,100);}

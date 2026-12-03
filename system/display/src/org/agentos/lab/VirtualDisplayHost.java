@@ -2,7 +2,9 @@ package org.agentos.lab;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.PixelFormat;
+import android.graphics.ImageFormat;
+import android.hardware.HardwareBuffer;
+import android.hardware.SyncFence;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
@@ -11,12 +13,15 @@ import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
 import android.view.Display;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -31,6 +36,7 @@ public final class VirtualDisplayHost {
     static String SOCKET;
     static final String generation=UUID.randomUUID().toString();
     static final int WIDTH=720,HEIGHT=1280,DENSITY=240;
+    private static final Duration FRAME_FENCE_TIMEOUT = Duration.ofSeconds(1);
     static volatile byte[] jpeg=new byte[0];
     static volatile long frameAt;
     static volatile long frameElapsedMs,frameSequence;
@@ -40,19 +46,80 @@ public final class VirtualDisplayHost {
     static LocalServerSocket server;
     static FileOutputStream owner;
     static FileLock ownerLock;
-    static Handler mainHandler;
     static final Object captureLock=new Object();
     static volatile CaptureRequest pendingCapture;
+    /** Keeps this screen's own power group awake for its lifetime (BUG-0044); null if unavailable. */
+    static PowerManager.WakeLock screenWake;
+    static Display screenDisplay;
+    static long lastRewakeAt;
+    /** Last capture, viewer frame request, host input or Agent action: renews screenWake (ScreenGuard.AWAKE_IDLE_MS). */
+    static volatile long lastUseAt=SystemClock.elapsedRealtime();
     static final class CaptureRequest {
         final String id=UUID.randomUUID().toString();
+        final long createdAt=SystemClock.elapsedRealtime();
         final CountDownLatch done=new CountDownLatch(1);
         volatile JSONObject result;
         volatile Exception error;
     }
     static final ExecutorService input=Executors.newSingleThreadExecutor();
+    /** Whether the created display really is exempt from the lock screen (Display.FLAG_ALWAYS_UNLOCKED, hidden). */
+    static boolean alwaysUnlocked(Display display) {
+        try { Field f=Display.class.getDeclaredField("FLAG_ALWAYS_UNLOCKED"); f.setAccessible(true); return (display.getFlags()&f.getInt(null))!=0; }
+        catch (Exception e) { return false; }
+    }
     static int flag(String name) {
         try { Field f=DisplayManager.class.getDeclaredField(name); f.setAccessible(true); return f.getInt(null); }
         catch (Exception e) { return 0; }
+    }
+    /**
+     * A screen wake lock tied to [displayId] keeps the screen's own power group awake (its idle
+     * timeout would otherwise turn it STATE_OFF under the Agent) and wakes it now. Hidden API; a
+     * platform without it keeps the SCREEN_OFF error path.
+     */
+    static void keepScreenAwake(Context ctx, int displayId) {
+        try {
+            PowerManager power=ctx.getSystemService(PowerManager.class);
+            PowerManager.WakeLock lock=(PowerManager.WakeLock)PowerManager.class
+                .getMethod("newWakeLock",int.class,String.class,int.class)
+                .invoke(power,ScreenGuard.SCREEN_WAKE_FLAGS,"taku:independent-screen:"+slot.key,displayId);
+            lock.setReferenceCounted(false);
+            lock.acquire();
+            screenWake=lock;
+        } catch(Exception e) { System.err.println("screen wake lock unavailable: "+e); }
+    }
+    /** The screen is being used: keep it awake (re-acquiring wakes it if the idle release let it go). */
+    static synchronized void screenUsed() {
+        lastUseAt=SystemClock.elapsedRealtime();
+        PowerManager.WakeLock lock=screenWake;
+        if(lock!=null && !lock.isHeld()) {
+            try { lock.acquire(); } catch(RuntimeException e) { System.err.println("screen wake: "+e); }
+        }
+    }
+    /** Nothing has used the screen for AWAKE_IDLE_MS: let its group sleep (a kept screen must not drain the battery). */
+    static synchronized void releaseIdleWake() {
+        PowerManager.WakeLock lock=screenWake;
+        if(lock==null || !lock.isHeld() || !ScreenGuard.idleWakeExpired(SystemClock.elapsedRealtime(),lastUseAt))return;
+        try { lock.release(); } catch(RuntimeException e) { System.err.println("screen wake release: "+e); }
+    }
+    /**
+     * An action is about to reach the screen: renew the wake lock and, if the screen went to sleep
+     * after the idle release, wake it and wait until it is on (ScreenGuard.awaitOn).
+     */
+    static void wake() throws Exception {
+        screenUsed();
+        Display display=screenDisplay;
+        if(display==null)return;
+        ScreenGuard.awaitOn(display::getState,screenWake!=null,VirtualDisplayHost::rewakeScreen,
+            SystemClock::elapsedRealtime,Thread::sleep);
+    }
+    /** Wakes the screen's group again: acquiring with ACQUIRE_CAUSES_WAKEUP is what wakes it. */
+    static synchronized void rewakeScreen() {
+        PowerManager.WakeLock lock=screenWake;
+        if(lock==null)return;
+        long now=SystemClock.elapsedRealtime();
+        if(!ScreenGuard.rewakeDue(now,lastRewakeAt))return;
+        lastRewakeAt=now;
+        try { lock.release(); lock.acquire(); } catch(RuntimeException e) { System.err.println("screen wake: "+e); }
     }
     static void write(File file, String text) throws Exception {
         File temp=new File(file.getPath()+".tmp");
@@ -62,18 +129,26 @@ public final class VirtualDisplayHost {
     static int coordinate(String value,int limit){return Math.max(0,Math.min(limit-1,Integer.parseInt(value)));}
     static JSONObject status()throws Exception {
         return new JSONObject(info.toString()).put("frameAt",frameAt).put("frameElapsedMs",frameElapsedMs)
-            .put("frameSequence",frameSequence).put("transport","android-local-socket");
+            .put("frameSequence",frameSequence).put("transport","android-local-socket")
+            .put("keptAwake",screenWake!=null&&screenWake.isHeld());
     }
     static void requireGeneration(String expected)throws IOException {
         DisplaySlot.requireSameGeneration(expected,generation);
         if(!running)throw new IOException("Screen is stopping");
     }
-    static byte[] handle(String request)throws Exception {
-        String[] p=request.trim().split(" +");
-        if(p.length==1 && p[0].equals("frame"))return jpeg;
+    static byte[] handle(String[] p)throws Exception {
+        if (!running) throw new IOException("Screen is stopping");
+        if(p.length==1 && p[0].equals("frame")){screenUsed();return jpeg;}
         if(p.length==1 && p[0].equals("status"))return status().toString().getBytes(StandardCharsets.UTF_8);
+        // Before the broker's own open/tap/swipe/touch/typing step: one renewal path for every action.
+        if(p.length<=2 && p[0].equals("wake")){
+            if(p.length==2)requireGeneration(p[1]);
+            wake();
+            return status().toString().getBytes(StandardCharsets.UTF_8);
+        }
         if(p.length==2 && p[0].equals("capture")){
             requireGeneration(p[1]);
+            screenUsed();
             synchronized(captureLock){
                 requireGeneration(p[1]);
                 CaptureRequest capture=new CaptureRequest();pendingCapture=capture;
@@ -84,29 +159,91 @@ public final class VirtualDisplayHost {
                 }finally{if(pendingCapture==capture)pendingCapture=null;}
             }
         }
-        if(p.length==2 && p[0].equals("stop")){
-            requireGeneration(p[1]);
-            // Flush the acknowledgement before the main looper closes this socket.
-            mainHandler.postDelayed(()->{try{write(new File(DIR,"stop.request"),generation);}catch(Exception e){System.err.println("stop: "+e);}},200);
-            return status().put("stopping",true).toString().getBytes(StandardCharsets.UTF_8);
-        }
         String[] command;
         if(p.length==3 && p[0].equals("tap"))command=new String[]{"/system/bin/input","-d",Integer.toString(displayId),"tap",Integer.toString(coordinate(p[1],WIDTH)),Integer.toString(coordinate(p[2],HEIGHT))};
         else if(p.length==6 && p[0].equals("swipe"))command=new String[]{"/system/bin/input","-d",Integer.toString(displayId),"swipe",Integer.toString(coordinate(p[1],WIDTH)),Integer.toString(coordinate(p[2],HEIGHT)),Integer.toString(coordinate(p[3],WIDTH)),Integer.toString(coordinate(p[4],HEIGHT)),Integer.toString(Math.max(100,Math.min(1500,Integer.parseInt(p[5]))))};
         else if(p.length==2 && p[0].equals("key") && (p[1].equals("4")||p[1].equals("66")||p[1].equals("67")))command=new String[]{"/system/bin/input","-d",Integer.toString(displayId),"keyevent",p[1]};
         else if(p.length==2 && p[0].equals("launch") && p[1].equals("clock"))command=new String[]{"/system/bin/am","start","--display",Integer.toString(displayId),"-n","com.android.deskclock/.DeskClock"};
         else throw new IllegalArgumentException("unsupported mirror command");
+        wake();
         input.submit(()->{Process process=new ProcessBuilder(command).redirectErrorStream(true).start();try(InputStream in=process.getInputStream()){byte[] buffer=new byte[512];while(in.read(buffer)!=-1){}}if(process.waitFor()!=0)throw new IOException("display input failed");return null;}).get();
         return new JSONObject().put("ok",true).put("displayId",displayId).toString().getBytes(StandardCharsets.UTF_8);
     }
-    static void startServer()throws Exception {
-        server=new LocalServerSocket(SOCKET);
-        Thread accept=new Thread(()->{
-            while(running){try{LocalSocket client=server.accept();int uid=client.getPeerCredentials().getUid();
-                if(uid!=0 && uid!=1000 && uid!=2000){client.close();continue;}
-                Thread worker=new Thread(()->{try(LocalSocket socket=client){socket.setSoTimeout(10000);BufferedReader reader=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.UTF_8));DataOutputStream out=new DataOutputStream(socket.getOutputStream());String request;while(running&&(request=reader.readLine())!=null){if(request.length()>256)throw new IOException("oversized command");byte[] result;try{result=handle(request);}catch(Exception e){result=("error: "+e.getMessage()).getBytes(StandardCharsets.UTF_8);}out.writeInt(result.length);out.write(result);out.flush();}}catch(Exception ignored){}},"mirror-client");worker.setDaemon(true);worker.start();
-            }catch(Exception e){if(running)System.err.println("mirror socket: "+e);}}
-        },"mirror-server");accept.setDaemon(true);accept.start();
+    static boolean isCallerAuthorized(int uid) {
+        return uid == 0 || uid == 1000 || uid == 2000;
+    }
+
+    private static void serve(LocalSocket client, Handler handler, Runnable shutdown) {
+        boolean stopping = false;
+        try (LocalSocket socket = client) {
+            socket.setSoTimeout(10000);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            String request;
+            while (running && (request = reader.readLine()) != null) {
+                if (request.length() > 256) throw new IOException("oversized command");
+                String[] parts = request.trim().split(" +");
+                byte[] result;
+                try {
+                    if (parts.length == 2 && parts[0].equals("stop")) {
+                        synchronized (VirtualDisplayHost.class) {
+                            requireGeneration(parts[1]);
+                            result = status().put("stopping", true).toString().getBytes(StandardCharsets.UTF_8);
+                            running = false;
+                            stopping = true;
+                        }
+                    } else {
+                        result = handle(parts);
+                    }
+                } catch (Exception e) {
+                    result = ("error: " + e.getMessage()).getBytes(StandardCharsets.UTF_8);
+                }
+                out.writeInt(result.length);
+                out.write(result);
+                out.flush();
+            }
+        } catch (IOException ignored) {
+        } finally {
+            if (stopping) handler.post(shutdown);
+        }
+    }
+
+    private static void startServer(Handler handler, Runnable shutdown) throws IOException {
+        server = new LocalServerSocket(SOCKET);
+        Thread accept = new Thread(() -> {
+            while (running) {
+                try {
+                    LocalSocket client = server.accept();
+                    if (!isCallerAuthorized(client.getPeerCredentials().getUid())) {
+                        client.close();
+                        continue;
+                    }
+                    Thread worker = new Thread(() -> serve(client, handler, shutdown), "mirror-client");
+                    worker.setDaemon(true);
+                    worker.start();
+                } catch (IOException e) {
+                    if (running) System.err.println("mirror socket: " + e);
+                }
+            }
+        }, "mirror-server");
+        accept.setDaemon(true);
+        accept.start();
+    }
+
+    private static Bitmap copyFrame(Image image) throws IOException {
+        try (SyncFence fence = image.getFence(); HardwareBuffer buffer = image.getHardwareBuffer()) {
+            if (fence.isValid() && !fence.await(FRAME_FENCE_TIMEOUT)) throw new IOException("Frame fence timed out");
+            if (buffer == null) throw new IOException("Frame buffer is missing");
+            Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, null);
+            if (hardware == null) throw new IOException("Frame buffer is not readable");
+            try {
+                Bitmap frame = hardware.copy(Bitmap.Config.ARGB_8888, false);
+                if (frame == null) throw new IOException("Frame copy failed");
+                return frame;
+            } finally {
+                hardware.recycle();
+            }
+        }
     }
     public static void main(String[] args) throws Exception {
         slot=DisplaySlot.hostArguments(args);DIR=slot.directory;SOCKET=slot.socket;
@@ -117,25 +254,38 @@ public final class VirtualDisplayHost {
         ownerLock=owner.getChannel().tryLock();
         if(ownerLock==null){System.err.println("Display host already owns the lock");System.exit(0);return;}
         // Only the new lock owner may clear stale requests from a previous run.
-        new File(DIR,"stop.request").delete();new File(DIR,"capture.request").delete();
+        new File(DIR,"capture.request").delete();
         new File(DIR,"display.id").delete();
         Looper.prepareMainLooper();
         Object thread=Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
         Context ctx=(Context)thread.getClass().getMethod("getSystemContext").invoke(thread);
         DisplayManager manager=(DisplayManager)ctx.getSystemService(Context.DISPLAY_SERVICE);
-        Handler handler=new Handler(Looper.getMainLooper());mainHandler=handler;
-        ImageReader reader=ImageReader.newInstance(WIDTH,HEIGHT,PixelFormat.RGBA_8888,3);
+        Handler handler=new Handler(Looper.getMainLooper());
+        ImageReader reader=ImageReader.newInstance(WIDTH,HEIGHT,ImageFormat.PRIVATE,3,
+                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
         // Includes VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP: the power key sleeping the default
         // display group must not turn this screen STATE_OFF under a running task (BUG-0034).
-        int flags=ScreenGuard.virtualDisplayFlags(DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,VirtualDisplayHost::flag);
-        VirtualDisplay vd=manager.createVirtualDisplay(slot.name,WIDTH,HEIGHT,DENSITY,reader.getSurface(),flags);
+        int baseFlags=ScreenGuard.virtualDisplayFlags(DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,VirtualDisplayHost::flag);
+        // Also always unlocked, so the lock screen's Keyguard sleep token cannot stop the task's
+        // Apps (BUG-0034); without the permission the screen is created as before.
+        int flags=ScreenGuard.alwaysUnlockedFlags(baseFlags,VirtualDisplayHost::flag);
+        VirtualDisplay created;
+        try { created=manager.createVirtualDisplay(slot.name,WIDTH,HEIGHT,DENSITY,reader.getSurface(),flags); }
+        catch(SecurityException refused) {
+            if(flags==baseFlags)throw refused;
+            System.err.println("always-unlocked screen refused, creating a lockable one: "+refused);
+            flags=baseFlags;
+            created=manager.createVirtualDisplay(slot.name,WIDTH,HEIGHT,DENSITY,reader.getSurface(),flags);
+        }
+        final VirtualDisplay vd=created;
         if(vd==null)throw new IOException("createVirtualDisplay returned null");
-        Display display=vd.getDisplay();displayId=display.getDisplayId();
+        Display display=vd.getDisplay();displayId=display.getDisplayId();screenDisplay=display;
+        keepScreenAwake(ctx,displayId);
         info=new JSONObject().put("displayId",displayId).put("name",display.getName()).put("width",WIDTH).put("height",HEIGHT).put("density",DENSITY).put("flags",flags).put("uid",android.os.Process.myUid()).put("pid",android.os.Process.myPid()).put("mirrorSocket",SOCKET)
+            .put("alwaysUnlocked",alwaysUnlocked(display))
             .put("screenKey",slot.key).put("generation",generation).put("stateDirectory",DIR.getPath());
-        startServer();write(new File(DIR,"display.json"),info.toString(2));write(new File(DIR,"display.id"),Integer.toString(displayId));
-        System.out.println(info.toString());System.out.flush();
-        final Bitmap[] latest={null};final long[] saved={0},sequence={0};final boolean[] latestBlack={false};
+        final Bitmap[] latest={null};final long[] saved={0},sequence={0};
+        ByteBuffer pixels=ByteBuffer.allocateDirect(WIDTH*HEIGHT*4);
         Runnable capture=()->{try{
             File request=new File(DIR,"capture.request");
             CaptureRequest pending=pendingCapture;
@@ -143,8 +293,18 @@ public final class VirtualDisplayHost {
             // An off/dozing screen renders nothing current and a pure-black frame is never a page:
             // fail with a retryable code rather than hand the Agent a black image (BUG-0034).
             int state=display.getState();
-            try{ScreenGuard.requireScreenOn(state);ScreenGuard.requireNotBlack(latestBlack[0]);}
-            catch(IOException refused){if(pending==null)request.delete();throw refused;}
+            if(!ScreenGuard.screenOn(state)){
+                // Wake the screen and retry on the next tick or frame before calling it off (BUG-0044).
+                long age=pending!=null?SystemClock.elapsedRealtime()-pending.createdAt:System.currentTimeMillis()-request.lastModified();
+                if(screenWake!=null && ScreenGuard.awaitWake(age)){rewakeScreen();return;}
+            }
+            try {
+                ScreenGuard.requireScreenOn(state);
+                pixels.clear();
+                latest[0].copyPixelsToBuffer(pixels);
+                pixels.flip();
+                ScreenGuard.requireNotBlack(ScreenGuard.isBlackRgba(pixels,WIDTH,HEIGHT,latest[0].getRowBytes(),4));
+            } catch(IOException refused) { if(pending==null)request.delete();throw refused; }
             File temp=new File(DIR,"screen.png.tmp");
             try(FileOutputStream out=new FileOutputStream(temp)){
                 if(!latest[0].compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("PNG encoding failed");
@@ -154,7 +314,7 @@ public final class VirtualDisplayHost {
                 .put("capturedAt",System.currentTimeMillis()).put("frameAt",frameAt)
                 .put("frameElapsedMs",saved[0]).put("frameAgeMs",android.os.SystemClock.elapsedRealtime()-saved[0])
                 .put("frameSequence",sequence[0]).put("captureRequestId",pending==null?"legacy":pending.id)
-                .put("displayState",ScreenGuard.stateName(state));
+                .put("displayState",ScreenGuard.stateName(state)).put("keptAwake",screenWake!=null&&screenWake.isHeld());
             write(new File(DIR,"capture.json"),result.toString());
             request.delete();
             if(pending!=null){pending.result=result;pending.done.countDown();if(pendingCapture==pending)pendingCapture=null;}
@@ -162,16 +322,17 @@ public final class VirtualDisplayHost {
         FrameCoalescer frames=new FrameCoalescer(android.os.SystemClock::uptimeMillis,new FrameCoalescer.Scheduler(){
             public void postDelayed(Runnable task,long delayMs){handler.postDelayed(task,delayMs);}
             public void remove(Runnable task){handler.removeCallbacks(task);}
-        },200,()->{try(Image image=reader.acquireLatestImage()){
-            if(image==null)return;
+        },200,()->{try{
+            if (!running) return;
             long now=android.os.SystemClock.elapsedRealtime();
-            Image.Plane plane=image.getPlanes()[0];ByteBuffer buffer=plane.getBuffer();int paddedWidth=plane.getRowStride()/plane.getPixelStride();
-            boolean black=ScreenGuard.isBlackRgba(buffer,WIDTH,HEIGHT,plane.getRowStride(),plane.getPixelStride());
-            Bitmap padded=Bitmap.createBitmap(paddedWidth,HEIGHT,Bitmap.Config.ARGB_8888);padded.copyPixelsFromBuffer(buffer);
-            Bitmap frame=Bitmap.createBitmap(padded,0,0,WIDTH,HEIGHT);if(frame!=padded)padded.recycle();
+            Bitmap frame;
+            try (Image image=reader.acquireLatestImage()) {
+                if(image==null)return;
+                frame=copyFrame(image);
+            }
             ByteArrayOutputStream bytes=new ByteArrayOutputStream();
             if(!frame.compress(Bitmap.CompressFormat.JPEG,78,bytes)){frame.recycle();throw new IOException("JPEG encoding failed");}
-            if(latest[0]!=null)latest[0].recycle();latest[0]=frame;latestBlack[0]=black;saved[0]=now;sequence[0]++;
+            if(latest[0]!=null)latest[0].recycle();latest[0]=frame;saved[0]=now;sequence[0]++;
             jpeg=bytes.toByteArray();frameAt=System.currentTimeMillis();frameElapsedMs=now;frameSequence=sequence[0];
             // A pending capture must see this final frame even if no later frame arrives.
             capture.run();
@@ -179,26 +340,26 @@ public final class VirtualDisplayHost {
         // Do not acquire-and-discard inside the throttle window: the last UI frame
         // may be the only remaining notification after a short drag or animation.
         reader.setOnImageAvailableListener(r->frames.onFrameAvailable(),handler);
-        handler.post(new Runnable(){public void run(){try{
-            if(new File(DIR,"stop.request").exists()){
-                running=false;
-                frames.close();
-                reader.setOnImageAvailableListener(null,null);
-                try {
-                    try { server.close(); } catch(IOException e) { System.err.println("socket close: "+e); }
-                    input.shutdownNow();
-                    try { vd.release(); } catch(RuntimeException e) { System.err.println("display release: "+e); }
-                    try { reader.close(); } catch(RuntimeException e) { System.err.println("reader close: "+e); }
-                    if(latest[0]!=null)latest[0].recycle();
-                } finally {
-                    new File(DIR,"stop.request").delete();
-                    new File(DIR,"display.id").delete();
-                    // prepareMainLooper creates a non-quittable queue. This standalone
-                    // app_process must exit, releasing Binder/runtime threads and every fd.
-                    System.exit(0);
-                }
-                return;
+        startServer(handler, () -> {
+            frames.close();
+            reader.setOnImageAvailableListener(null,null);
+            try {
+                try { server.close(); } catch(IOException e) { System.err.println("socket close: " + e); }
+                input.shutdownNow();
+                if(screenWake!=null){try{screenWake.release();}catch(RuntimeException e){System.err.println("screen wake release: "+e);}}
+                try { vd.release(); } catch(RuntimeException e) { System.err.println("display release: "+e); }
+                try { reader.close(); } catch(RuntimeException e) { System.err.println("reader close: "+e); }
+                if(latest[0]!=null)latest[0].recycle();
+            } finally {
+                new File(DIR,"display.id").delete();
+                System.exit(0);
             }
+        });
+        write(new File(DIR,"display.json"),info.toString(2));
+        write(new File(DIR,"display.id"),Integer.toString(displayId));
+        System.out.println(info.toString());System.out.flush();
+        handler.post(new Runnable(){public void run(){if(!running)return;try{
+            releaseIdleWake();
             // Static screens need no new producer frame. If an update is queued,
             // its consumer above will export it instead of returning the old cache.
             if(!frames.hasPendingFrame())capture.run();

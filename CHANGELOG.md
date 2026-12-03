@@ -4,6 +4,51 @@ Versioned, user-facing records. Source-project versions are distinct from ROM re
 
 ## Unreleased
 
+- Keep model connection switches and composer send reservation in one synchronization boundary; after a lost switch response, reconcile the connection before accepting another send.
+
+- Restore a failed spoken menu request into the shared input draft, so Edit contains the transcription after a busy rejection or expired photo. Existing user drafts remain intact; a busy menu can still be retried with its photo after the current turn ends.
+
+- Keep bundled white Feed glyphs visible on light cards, including the FEED LAB illustration and header sparkle (BUG-0064).
+
+- Drop deleted Magpie routing groups from composer choices and sends even when the runtime still caches them; affected conversations fall back to the current assistant route (BUG-0053).
+- Add Taku Surf to development images with a full-width address bar, a bottom navigation bar, and a tab list that opens or closes pages in one tap. Surf keeps tabs across restarts, supports custom User-Agents, and installs websites on Taku Home. The browser and Taku Agent share the same sessions, settings, and site records. Android Settings controls the default browser.
+- Close all open Surf tabs from the tab sheet or `sessions/closeAll`. Website sign-ins and installed sites are preserved (#32).
+- Open Surf settings as a page to compare, edit, or reset the User-Agent. Back returns to the same tab (#33).
+- Open the Surf tabs and menu sheets in the current browser window to reduce tap delay (#34).
+- Show the tab count and mark the current page in Surf's tab list. Keep **New tab** visible while you scroll and find **Close all tabs** under **Tab actions**.
+
+- Preserve explicitly independent display power groups on Android 17. Desktop timeout grouping no longer puts background workspaces back into the main screen group (BUG-0034).
+
+- When a background app needs you to log in or enter a code, Taku keeps that screen open and shows it as a card in the conversation, so you can open it and finish there instead of only being told to go to the app.
+- Keep background screens working while the phone is locked: the lock screen no longer stops the apps on them, so a task continues after the power key instead of seeing only black frames.
+- Keep each background screen awake while it exists. It no longer turns off after the screen-off timeout while the Agent is working, so observing an app it just opened no longer keeps failing with `SCREEN_OFF`.
+- Reorganize Taku BScreen into active workspaces, settings, and app permissions. Adjust the workspace limit directly with minus and plus buttons.
+- Keep the Taku Home BScreen handle visible while its preview cards open and collapse.
+- Keep ready BScreen workspaces and their Home previews after a read-only follow-up. BScreen defaults to asking Jev before automatically closing eligible workspaces. It preserves saved choices and uses a model only when Taku AI Jev is enabled and a route is configured.
+- Put the expand action over the live floating preview and show a green dot for Ready in the full-screen preview.
+- Use **Open With BScreen** in the Taku Home app menu or `workspaces/launch` to launch an app on a background screen.
+- Close an individual BScreen from its Home preview. The expanded sidebar blurs Home behind the preview cards.
+- Home marks apps open on a BScreen. Tap a marked icon to confirm takeover of its screen.
+- In the live viewer, **Stop** releases a BScreen after takeover. Home updates the count after the screen closes.
+- Fade the Home backdrop blur in and out with the BScreen preview cards. The cards and their controls stay sharp (#27).
+- Match the BScreen instruction editor to the Agent chat composer in light and dark appearances (#28).
+- Keep BScreen instruction drafts when model preflight fails and show the connection problem in the viewer (#35).
+- Close long-running BScreen workspaces from Home after sustained rendering. Frame capture releases its graphics fences, and the display host can stop without creating a file (#29).
+
+- Dynamic Island review fixes (PR #50). A third-party app with a `taku.control` grant now reads and operates only the island activities its own UID published: other apps' activities are left out of `state`/`list`, their keys answer `not_found` for `get`, `select`, `expand`, `tap`, `dismiss`, `hide`, `open` and `action` (so no cross-app action or `RemoteInput` reply), `collapse` folds the expanded card only when the caller published it (otherwise `permission_denied`), and `next` joins the settings writes as trusted-only. Agents, ADB and platform-signed callers are unchanged. A notification the island turns away because all 128 slots are taken now always keeps its native heads-up. Unlocking straight to Home no longer drops a reply card that was waiting for the unlock: Home's reset after screen-off used to dismiss it and reset the session. Island host tests pass; the Kotlin changes and their JVM tests were not compiled here, and nothing was run on an emulator.
+
+- BUG-0027 review fixes. An earlier cancelled task on the same conversation no longer stops the reply card from opening; only the send's own cancelled task ends a handoff. A new chat's first message now also updates the native selection, so returning to that conversation takes its island card back. Leaving the chat with nothing running no longer pops a card for a turn started later from elsewhere: a leave only waits (up to 60 s) while the chat's own message is still on its way. A handoff Home could not take yet is retried up to 3 times; a busy Home stays final. Earlier turns that showed nothing in the chat now count as earlier turns, so Home cannot mistake one for the new reply. Home no longer rewrites its saved state on every update of a long hidden turn. The screen-on-and-unlocked rule is now one helper (`ScreenState`) shared by voice and the island reveal. JS tests, typecheck and lint pass; Kotlin was not compiled and nothing was run on an emulator.
+
+- BUG-0027 retest fixes (`f6a0913f` on `Taku_PR27_Fresh`). A turn that finishes while the screen is off now opens its card after unlock: Home no longer asks SystemUI to draw the reveal, or counts it delivered, unless the screen is on and unlocked, because SystemUI could accept a card on a dark screen that the keyguard then folded unseen. Leaving right after Send (Home, Back or Recents, while the message is still being sent or queued) now hands off reliably: the chat reports its in-flight message from the tap, a leave without a known conversation completes once the conversation is known (including a new chat's thread), and Home waits for the first turn after the ones that existed before the send, so a turn that finished before Home saw it running still opens the card. `assistant/handoff` gains optional `knownTurnIds`. JS tests, typecheck and lint pass; the Kotlin changes and their JVM tests were not compiled, and nothing was rerun on the emulator.
+
+- Fix New chat on Taku Home (bottom right) landing in the current conversation. It used to close Taku Home and then wait for the broker to create a thread (up to 40 s), so the current conversation showed meanwhile, and the tap was dropped entirely while another action such as a send was running. New chat now opens an empty conversation immediately, showing the new-chat greeting even when other conversations exist; its first message creates the thread, as before for a chat started fresh. A tap during a send opens the new conversation once the send is delivered. Controller tests cover all three; nothing was run on an emulator.
+
+- Fix BUG-0028: long-pressing the assistant entry (Home glass ball or gesture handle) no longer brings up the previous finished reply. The hold now starts from a clean card on an idle conversation, so the old reply is not shown while the microphone starts, and a cancelled or empty hold closes the island instead of falling back to it. The conversation continues, so the next question keeps its context; a running turn, question or approval is unaffected. Agents see the same: `assistant/get` reports `turn` null once a hold starts. New JVM tests cover the rule; the Kotlin code was not compiled and nothing was run on an emulator.
+
+- Fix BUG-0027: a turn left running in the full chat (Home, Back or Recents, without Collapse) now reaches the Dynamic Island. Nothing is drawn while it works; when it completes, needs the user's answer or fails, the expanded island card opens once with the result over whatever app is in front, and stays until tapped, swiped up or the chat returns. Returning to the chat first cancels it. If Home is already busy with another conversation, no card is shown. Cards blocked by the lock screen, shade or landscape open after unlock or within 3 s. Agents get the same operations through new `assistant/handoff` and `assistant/reclaim`, and read `handoff`, `handoffTurnId` and `revealPending` from `assistant/get`. JS tests, typecheck and lint passed; the Kotlin code and its new JVM tests were not compiled, and nothing was run on an emulator. Spec: `docs/dynamic-island-chat-handoff-spec.md`.
+
+- Fix tapping the expanded Taku Dynamic Island card opening Taku 主页 (Taku Home) instead of the conversation. Taku Home is an overlay inside the full chat, and an outside open (island card, Feed, Panel) left it covering the conversation it had just selected, including when it reopened the conversation already selected. Any outside open now hides Taku Home. A controller test covers the same-conversation reopen. Not yet verified on an emulator.
+
 - Fix TypeSafe Jev onboarding saving a key without a usable Magpie provider: write the official decision endpoint and repair older preset-only configurations during Broker startup/config sync. Preserve credentials, explicit endpoints and model routes; GUI and Agent use the same repaired Settings data.
 
 - Restyle the expanded Taku sign-in island with content-sized native chrome: shared Taku eyes, Hanken typography, pill actions and a bounded blurred background with opaque fallback. Closing folds the card without cancelling sign-in; Back to setup retains the real action.

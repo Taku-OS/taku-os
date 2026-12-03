@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.agentos.agent.home.TakuCallerAccess
 import org.agentos.agent.home.snapshot
 
 /**
@@ -26,14 +27,27 @@ class HomeAssistantProvider : ContentProvider() {
     val out = Bundle()
     val callerUid = Binder.getCallingUid()
     val appCtx = context
-    if (appCtx != null && !org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid)) {
-      out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
-      return out
+    // The scope is chosen and checked before any parsing for execution or clearing identity.
+    val parsed = try { if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg) } catch (_: Exception) { null }
+    val scope = HomeAssistantAccess.requiredScope(method, parsed)
+    var showContent = true
+    if (appCtx != null) {
+      val allowed = allowsHomeAssistantCall(method,
+        systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
+        permitted = { TakuCallerAccess.isAllowed(appCtx, callerUid, scope) },
+      )
+      if (!allowed) {
+        out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
+        return out
+      }
+      // No second check: trusted callers see everything, a third-party app only when it asked
+      // for content and passed the taku.root check above.
+      showContent = scope == HomeAssistantAccess.ROOT || TakuCallerAccess.isTrusted(appCtx, callerUid)
     }
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw AssistantException("UNAVAILABLE", "provider not attached")
-      val p = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
+      val p = parsed ?: JSONObject(arg)
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       val result = if (writesDraft || (method == "assistant/get" && !onUiThread)) {
@@ -66,8 +80,25 @@ class HomeAssistantProvider : ContentProvider() {
             .put("speech", chat.speech.value?.let { JSONObject(it.snapshot()) } ?: JSONObject.NULL)
         }
         val session = AssistantSession.get(ctx)
+        // The full chat hands a running turn to the island when the user leaves it, and takes it
+        // back when it shows the conversation again (BUG-0027).
+        when (method) {
+          "assistant/handoff" -> return@onMain session.handoff(p.threadId(), p.optionalString("turnId"), p.optionalString("taskId"),
+            IslandHandoff.knownTurns(p.optJSONArray("knownTurnIds")?.let { list -> List(list.length()) { list.opt(it) } }))
+          "assistant/reclaim" -> return@onMain JSONObject().put("reclaimed", session.reclaim(p.threadId()))
+        }
         when (method) {
           "assistant/get" -> {}
+          "options/select" -> session.selectOption(p.requiredString("replyId"), p.requiredString("itemId"))
+          "options/dismiss" -> session.dismissOptions(p.requiredString("replyId"))
+          "options/open" -> session.showOptions(p.requiredString("replyId"))
+          "options/share/open" -> session.openOptionShare(p.requiredString("replyId"))
+          "options/share/cancel" -> session.cancelOptionShare(p.requiredString("replyId"))
+          "options/share/set-poll" -> session.setOptionPoll(p.requiredString("replyId"), p.requiredString("question"))
+          "options/share/pick-group" -> session.pickOptionPollRecipient(p.requiredString("replyId"))
+          "options/share/send-poll" -> session.prepareOptionPoll(p.requiredString("replyId"))
+          "options/share/continue-poll" -> session.retryPollSend(false)
+          "options/share/check-poll" -> session.retryPollSend(true)
           "system/open" -> ctx.startActivity(SystemAssistantEntry.home(ctx).putExtra(SystemAssistantEntry.EXTRA_OPEN, true))
           "system/capture" -> SystemAssistantService.requestCapture(p.getString("token"), p.optBoolean("manual", false))
           "assistant/hint" -> session.setHint(p.getBoolean("expanded"))
@@ -93,7 +124,12 @@ class HomeAssistantProvider : ContentProvider() {
           "assistant/choose-prompt" -> session.choosePrompt(p.optString("text"))
           "assistant/app-build" -> session.setAppBuild(p.getString("threadId"), p.getString("turnId"), p.getBoolean("active"))
           "assistant/ask" -> session.send(p.optString("text"))
-          "assistant/retry" -> session.retry()
+          "assistant/retry" -> {
+            if (session.state.value.pollPreparation && !org.agentos.agent.home.TakuCallerAccess.isAllowed(ctx, callerUid, "taku.root")) {
+              throw AssistantException("PERMISSION_DENIED", "Poll send access denied by App Permission Center")
+            }
+            session.retry()
+          }
           "assistant/reply" -> session.reply(p.optString("suggestionId"))
           "assistant/stop" -> session.stop()
           "assistant/expand" -> session.expand(p.optBoolean("full", false))
@@ -118,7 +154,8 @@ class HomeAssistantProvider : ContentProvider() {
         }
         session.toJson()
       }
-      out.putString("result", JSONObject().put("ok", true).put("result", result).toString())
+      val visible = if (showContent) result else HomeAssistantAccess.uiState(result)
+      out.putString("result", JSONObject().put("ok", true).put("result", visible).toString())
     } catch (e: AssistantException) {
       out.putString("result", JSONObject().put("ok", false).put("code", e.code).put("message", e.message).toString())
     } catch (e: GatewayException) {
@@ -158,3 +195,6 @@ class HomeAssistantProvider : ContentProvider() {
     const val HOME_ACTIVITY = "org.agentos.agent.home.HomeActivity"
   }
 }
+
+internal fun allowsHomeAssistantCall(method: String, systemGesture: () -> Boolean, permitted: () -> Boolean): Boolean =
+  method == "gesture/event" && systemGesture() || permitted()

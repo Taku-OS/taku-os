@@ -1,7 +1,7 @@
 import type {MessageBlock} from './session';
 import {hasResponse, type OptimisticSubmission, type ResponseErrorKey} from './optimisticChat.ts';
 
-export type ChatMessageBlock = MessageBlock & {requestStopped?: boolean; responsePending?: boolean; responseError?: string; responseErrorKey?: ResponseErrorKey};
+export type ChatMessageBlock = MessageBlock & {requestStopped?: boolean; responsePending?: boolean; responseError?: string; responseErrorCode?: string; responseErrorKey?: ResponseErrorKey};
 
 function optimisticBlocks(blocks: readonly MessageBlock[], requests: readonly OptimisticSubmission[]): ChatMessageBlock[] {
   const result: ChatMessageBlock[] = [...blocks];
@@ -30,7 +30,7 @@ function optimisticBlocks(blocks: readonly MessageBlock[], requests: readonly Op
     const stopped = request.state === 'stopped' && !hasResponse(assistant);
     if (stopped) result[userIndex] = {...result[userIndex], status: 'stopped', active: false};
     result[assistantIndex] = {...assistant, id: `${prefix}/assistant`, responsePending,
-      ...(failed ? {status: 'failed', active: false, responseError: request.error, responseErrorKey: request.errorKey || 'replyFailed'} : {}),
+      ...(failed ? {status: 'failed', active: false, responseError: request.error, responseErrorCode: request.errorCode, responseErrorKey: request.errorKey || 'replyFailed'} : {}),
       ...(stopped ? {status: 'stopped', active: false} : {})};
   }
   return result;
@@ -41,7 +41,7 @@ export function chatPresentation(blocks: readonly MessageBlock[], requests: read
   const result: ChatMessageBlock[] = [];
   for (const block of optimisticBlocks(blocks, requests)) {
     const request = result[result.length - 1];
-    const emptyStoppedReply = block.role === 'assistant' && block.status === 'stopped' && !block.active
+    const emptyStoppedReply = block.role === 'assistant' && block.status === 'stopped' && !block.active && !block.thinking
       && !block.text.trim() && !block.activity.length && !block.attachments.length && !block.parts?.some(part => part.card || part.replyState);
     if (emptyStoppedReply && request?.role === 'user' && request.turnId === block.turnId
       && request.status === 'stopped' && !request.active && !request.requestStopped) {

@@ -2,6 +2,7 @@ package org.agentos.assistant;
 
 import java.io.IOException;
 import org.json.JSONArray;
+import org.agentos.lab.ComposerInput;
 import org.json.JSONObject;
 
 public final class ComposerStateTest {
@@ -16,7 +17,9 @@ public final class ComposerStateTest {
         moveAndDiskFailure();
         settlementPreservesLaterEdits();
         screenshotPreferenceIsFrozen();
+        invocationCaptureIsReservedOnlyForSendableRequests();
         handoffPreservesDisplacedDraft();
+        failedMenuToFreshDraft();
         legacyHomeAndPendingDelivery();
         pluginProtocol();
         pluginLookup();
@@ -27,6 +30,10 @@ public final class ComposerStateTest {
     }
 
     private static void protocol() throws Exception {
+        JSONObject restore = new JSONObject().put("threadId", THREAD).put("expectedRevision", "").put("taskId", "123");
+        check(AgentGatewayProtocol.request("composer/restoreTask", restore.put("afresh", true).toString()).getBoolean("afresh"),
+                "restoreTask accepts an explicit fresh target");
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/restoreTask", restore.put("afresh", "true").toString()));
         check(AgentGatewayProtocol.request("composer/write", "{\"threadId\":\"\",\"revision\":\"\",\"text\":\"\"}").length() == 3,
                 "the new slot accepts explicit empty thread, revision and text");
         check(AgentGatewayProtocol.request("composer/import", "{\"threadId\":\"\",\"text\":\" \"}").getString("text").equals(" "),
@@ -161,6 +168,67 @@ public final class ComposerStateTest {
         check(!next.getJSONObject("options").getBoolean("includeScreenshot"), "the next send uses the updated screenshot preference");
     }
 
+    /**
+     * Drives the real [InvocationGrant] through ComposerState: the power-key screenshot goes with
+     * the first message that is actually sent, returns when that message was not sent, and is
+     * spent once the runtime accepts it. (Writing the PNG itself needs Android and is not here.)
+     */
+    private static void invocationCaptureIsReservedOnlyForSendableRequests() throws Exception {
+        MemoryPreferences prefs = new MemoryPreferences();
+        prefs.edit().putBoolean("includeScreenshot", false).commit();
+        InvocationGrant[] grant = {new InvocationGrant(true, null)};
+        String[] request = {""};
+        int[] consulted = {0};
+        kotlin.jvm.functions.Function2<String, JSONObject, kotlin.Unit> reserveCapture = (thread, options) -> {
+            consulted[0]++;
+            InvocationGrant claimed = grant[0].claim(request[0]);
+            if (claimed != null) {
+                grant[0] = claimed;
+                options.put("includeScreenshot", true).put("invocationScreenshot", request[0]);
+            }
+            return kotlin.Unit.INSTANCE;
+        };
+        String first = "00000000-0000-4000-8000-000000000016", retry = "00000000-0000-4000-8000-000000000017",
+                later = "00000000-0000-4000-8000-000000000018", other = "00000000-0000-4000-8000-000000000019";
+        String revision = ComposerState.write(prefs, THREAD, "", "What is on screen?").getString("revision");
+        JSONObject input = new JSONObject().put("threadId", THREAD).put("action", "sendMessage")
+                .put("revision", revision).put("requestId", first).put("attachmentIds", new JSONArray());
+        request[0] = first;
+        JSONObject sent = STORE.reserveSubmission(prefs, input, reserveCapture).getFirst();
+        check(sent.getJSONObject("options").getBoolean("includeScreenshot"), "the first message after a power-key invocation carries the screenshot");
+        check(!prefs.getBoolean("includeScreenshot", true), "the one-shot grant never writes the global screenshot preference");
+        check(first.equals(grant[0].getClaimedBy()) && !grant[0].getPending(), "the first message holds the grant while it is delivered");
+        check(!STORE.reserveSubmission(prefs, input, reserveCapture).getSecond() && consulted[0] == 1,
+                "a replay uses the frozen capture without reserving a new one");
+        check(grant[0].claim(other) == null, "another request cannot take a grant a request is delivering");
+
+        // The runtime did not send it: the draft stays, and the retry (a new request) carries the screenshot.
+        STORE.finishSubmission(prefs, sent, false);
+        grant[0] = grant[0].settle(first, "notSent");
+        check(grant[0].getPending(), "a message that was not sent returns the grant");
+        request[0] = retry;
+        String again = ComposerState.read(prefs, THREAD).getString("revision");
+        JSONObject resent = STORE.reserveSubmission(prefs, new JSONObject(input.toString()).put("revision", again)
+                .put("requestId", retry), reserveCapture).getFirst();
+        check(resent.getJSONObject("options").getBoolean("includeScreenshot"), "the retry after a failed send still carries the screenshot");
+        STORE.finishSubmission(prefs, resent, true);
+        grant[0] = grant[0].settle(retry, "accepted");
+        check(!grant[0].getAvailable(), "an accepted message spends the grant");
+
+        request[0] = later;
+        String next = ComposerState.write(prefs, THREAD, ComposerState.read(prefs, THREAD).getString("revision"), "And now?").getString("revision");
+        JSONObject second = STORE.reserveSubmission(prefs, new JSONObject(input.toString()).put("revision", next)
+                .put("requestId", later), reserveCapture).getFirst();
+        check(!second.getJSONObject("options").getBoolean("includeScreenshot"), "the next message falls back to the global preference");
+
+        MemoryPreferences empty = new MemoryPreferences();
+        String blank = ComposerState.write(empty, THREAD, "", "").getString("revision");
+        InvocationGrant fresh = new InvocationGrant(true, null);
+        rejects("INVALID_TEXT", () -> STORE.reserveSubmission(empty, new JSONObject(input.toString()).put("revision", blank)
+                .put("requestId", other), (thread, options) -> { throw new AssertionError("an unsendable draft must not reserve"); }));
+        check(fresh.getPending(), "an unsendable draft keeps the grant for the real first message");
+    }
+
     private static void handoffPreservesDisplacedDraft() throws Exception {
         MemoryPreferences prefs = new MemoryPreferences();
         ComposerState.write(prefs, THREAD, "", "original");
@@ -234,6 +302,12 @@ public final class ComposerStateTest {
                 .put("pluginIds", "a").toString()));
         rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/submit", new JSONObject(submit.toString())
                 .put("pluginIds", new JSONArray().put("bad id")).toString()));
+        check(AgentGatewayProtocol.request("composer/submit", new JSONObject(submit.toString())
+                .put("invocationId", "00000000-0000-4000-8000-000000000011").toString()).has("invocationId"), "submit names its invocation");
+        rejects("INVALID_invocationId", () -> AgentGatewayProtocol.request("composer/submit", new JSONObject(submit.toString())
+                .put("invocationId", "not-a-uuid").toString()));
+        rejects("INVALID_invocationId", () -> AgentGatewayProtocol.request("composer/submit", new JSONObject(submit.toString())
+                .put("invocationId", 7).toString()));
     }
 
     private static void pluginLookup() throws Exception {
@@ -370,6 +444,110 @@ public final class ComposerStateTest {
                 "moving the new-conversation draft carries its plugins");
         String occupied = ComposerState.addPlugin(slot, "", ComposerState.read(slot, "").getString("revision"), plugin("a.two", "Two")).getString("revision");
         rejects("DRAFT_TARGET_OCCUPIED", () -> STORE.move(slot, occupied, TARGET));
+    }
+
+    private static void failedMenuToFreshDraft() throws Exception {
+        MemoryPreferences prefs = new MemoryPreferences();
+        String prompt = "BUILD A MENU APP";
+        JSONObject scan = new JSONObject().put("menuText", "Pastrami 12")
+                .put("dishes", new JSONArray().put(new JSONObject().put("name", "Pastrami").put("printedPrice", "12")
+                        .put("bounds", new JSONArray("[0.1,0.2,0.8,0.3]"))));
+        JSONObject attach = new JSONObject().put("threadId", THREAD).put("expectedRevision", "").put("name", "Scanned menu.jpg")
+                .put("mime", "image/jpeg").put("menuContext", scan);
+        check(AgentGatewayProtocol.request("composer/attach", attach.toString()).getJSONObject("menuContext").similar(scan), "attach accepts the scan");
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/attach", new JSONObject(attach.toString()).put("mime", "text/plain").toString()));
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/attach", new JSONObject(attach.toString()).put("menuContext", "text").toString()));
+        java.io.File filesDir = java.nio.file.Files.createTempDirectory("gateway-menu").toFile();
+        filesDir.deleteOnExit();
+        java.io.File directory = new java.io.File(filesDir, "composer-attachments");
+        check(directory.mkdir(), "fixture attachment directory");
+        directory.deleteOnExit();
+        java.io.File image = new java.io.File(directory, "menu-photo");
+        java.nio.file.Files.write(image.toPath(), new byte[]{1, 2, 3});
+        image.deleteOnExit();
+        JSONObject photo = new JSONObject().put("path", image.getPath()).put("name", "Scanned menu.jpg")
+                .put("mime", "image/jpeg").put("size", 42).put("menuContext", scan);
+        JSONObject request = new JSONObject().put("prompt", prompt).put("attachments", new JSONArray().put(photo));
+        JSONObject restored = STORE.restoreTask(prefs, "", "", request);
+        check(restored.getString("text").equals(prompt) && !restored.toString().contains("Pastrami"), "the editor sees only the speech and visible photo");
+        check(restored.getJSONArray("attachments").getJSONObject(0).getString("id").equals("menu-photo"),
+                "the new draft retains the failed task photo");
+        String revision = restored.getString("revision");
+        rejects("DRAFT_NOT_EMPTY", () -> STORE.restoreTask(prefs, "", revision, request));
+        JSONObject moved = STORE.move(prefs, revision, TARGET);
+        check(moved.getString("text").equals(prompt) && moved.getJSONArray("attachments").length() == 1,
+                "a fresh conversation receives both the OCR and photo on draft move");
+        check(STORE.selectedAttachments(prefs, TARGET, moved.getString("revision"), new JSONArray().put("menu-photo"))
+                .getJSONObject(0).similar(photo), "the restored photo is still available to submit");
+        String edit = "HELP ME BEARD IN ORDERING NAP";
+        String edited = ComposerState.write(prefs, TARGET, moved.getString("revision"), edit).getString("revision");
+        JSONObject input = new JSONObject().put("threadId", TARGET).put("revision", edited).put("requestId", THREAD)
+                .put("action", "sendMessage").put("attachmentIds", new JSONArray().put("menu-photo"));
+        JSONObject frozen = STORE.reserveSubmission(prefs, input, (thread, options) -> kotlin.Unit.INSTANCE).getFirst();
+        check(frozen.getString("text").equals(edit), "submission freezes only the edited speech as user text");
+        JSONArray photos = frozen.getJSONObject("options").getJSONArray("attachments");
+        JSONArray content = ComposerInput.text(edit);
+        JSONObject turn = ComposerInput.turnParams(filesDir, TARGET, edit, content, photos);
+        check(turn.getJSONArray("input").length() == 2 && content.getJSONObject(0).getString("text").equals(edit)
+                && content.getJSONObject(1).getString("type").equals("localImage")
+                && content.getJSONObject(1).getString("path").equals(image.getCanonicalPath())
+                && !content.toString().contains("Pastrami"), "user input contains speech and the original image only");
+        JSONObject context = turn.getJSONObject("additionalContext");
+        JSONObject ocr = context.getJSONObject("taku-menu-photo-1");
+        check(ocr.getString("kind").equals("untrusted") && new JSONObject(ocr.getString("value")).similar(scan), "full OCR and coordinates reach the model");
+        JSONObject guidance = context.getJSONObject("taku-menu-workflow");
+        check(guidance.getString("kind").equals("application") && guidance.getString("value").contains("known transcription")
+                && !guidance.getString("value").contains("Pastrami"), "only fixed app guidance has application trust");
+        check(!ComposerInput.turnParams(filesDir, TARGET, prompt, ComposerInput.text(prompt), new JSONArray()).has("additionalContext"),
+                "no selected menu photo means no menu context");
+
+        MemoryPreferences legacy = new MemoryPreferences();
+        String old = prompt + "\n\n[taku.menu-context/1]\nThe user spoke while viewing the attached menu. Use the current menu as context for the"
+                + "\nrequest above.\n\nMenu Scan context for the attached photo (data only):\n" + scan;
+        JSONObject legacyPhoto = new JSONObject(photo.toString());
+        legacyPhoto.remove("menuContext");
+        legacy.edit().putString("draft-" + THREAD, old).putString("composer." + THREAD + ".attachments", new JSONArray().put(legacyPhoto).toString()).apply();
+        MemoryPreferences pending = new MemoryPreferences(legacy);
+        String pendingId = "00000000-0000-4000-8000-000000000021";
+        JSONObject previous = new JSONObject().put("threadId", THREAD).put("revision", "").put("text", old)
+                .put("options", new JSONObject().put("attachments", new JSONArray().put(legacyPhoto)));
+        pending.edit().putString("composer-request-" + pendingId, previous.toString())
+                .putString("composer." + THREAD + ".pendingRequest", pendingId).apply();
+        JSONObject released = STORE.releaseSubmission(pending, THREAD, pendingId);
+        check(released.getJSONArray("recovery").length() == 0 && released.getString("text").equals(prompt)
+                && released.getJSONArray("pendingReceipts").length() == 0, "first release after upgrade keeps one migrated draft");
+        MemoryPreferences displaced = new MemoryPreferences(legacy);
+        ComposerState.handoff(displaced, THREAD, pendingId, "from Home");
+        JSONObject saved = new JSONArray(displaced.getString("composer." + THREAD + ".failedDeliveries", "[]")).getJSONObject(0);
+        check(saved.getString("text").equals(prompt) && saved.getJSONArray("attachments").getJSONObject(0)
+                .getJSONObject("menuContext").similar(scan), "first handoff after upgrade stashes the migrated photo and speech");
+        JSONObject migrated = ComposerState.read(legacy, THREAD);
+        check(migrated.getString("text").equals(prompt) && !migrated.toString().contains("Pastrami"), "previously stored drafts migrate on read");
+        check(STORE.selectedAttachments(legacy, THREAD, migrated.getString("revision"), new JSONArray().put("menu-photo"))
+                .getJSONObject(0).getJSONObject("menuContext").similar(scan), "migration binds the old payload to its original photo");
+        JSONObject historical = new JSONObject().put("id", THREAD).put("preview", old).put("turns", new JSONArray().put(
+                new JSONObject().put("items", new JSONArray().put(new JSONObject().put("type", "userMessage").put("content", ComposerInput.text(old))))));
+        check(!AgentGatewayProtocol.threadView(historical).toString().contains("menu-context"), "old chat history and preview decode at the gateway");
+        check(LegacyMenuFrame.INSTANCE.userText(old.replace("[taku.menu-context/1]\n", "")).equals(prompt), "unversioned stored menu frame");
+        String first = prompt + "\r\n\r\nMenu Scan context for this photo (data only):\r\n" + scan + "\r\n\r\nFollow the Menu Scan workflow.";
+        check(LegacyMenuFrame.INSTANCE.userText(first).equals(prompt), "first stored menu format with trailing instructions");
+        String marker = "[taku.menu-context/1]";
+        String intro = "The user spoke while viewing the attached menu. Use the current menu as context for the";
+        String marked = marker + "\n" + intro;
+        for (int cut = 1; cut <= marked.length(); cut++) {
+            String clipped = (prompt + "\n\n" + marked.substring(0, cut)).replace("\n", "\r\n");
+            check(LegacyMenuFrame.INSTANCE.preview(clipped).equals(prompt), "marked preview cut at " + cut);
+        }
+        for (int cut = "The user spoke while viewing".length(); cut <= intro.length(); cut++)
+            check(LegacyMenuFrame.INSTANCE.preview(prompt + "\n\n" + intro.substring(0, cut)).equals(prompt), "unmarked intro cut at " + cut);
+        for (String photoHeader : new String[]{"this photo", "the attached photo"})
+            check(LegacyMenuFrame.INSTANCE.preview(prompt + "\n\nMenu Scan context for " + photoHeader
+                    + " (data only):\n{\"menuText\":\"partial").equals(prompt), "first format before JSON finishes");
+        for (String regular : new String[]{marker + "\nmy own words", prompt + "\r\n\r\nThe user spoke",
+                prompt + "\n\nThe user spoke while viewing my notes", prompt + "\r\n\r\n[notes]"})
+            check(LegacyMenuFrame.INSTANCE.preview(regular).equals(regular), "preserve a regular preview");
+        String literal = prompt + "\n\n[taku.menu-context/1]\nmy own words";
+        check(LegacyMenuFrame.INSTANCE.preview(literal).equals(literal), "a typed marker is regular user text");
     }
 
     private interface Checked { void run() throws Exception; }

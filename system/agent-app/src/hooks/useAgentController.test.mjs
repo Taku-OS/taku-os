@@ -20,7 +20,7 @@ const mocks = new Map([
       return {remove() {runtime.attachmentListeners.delete(listener);}};
     };`)],
   ['@react-native-async-storage/async-storage', mock(`export default {
-    getItem: async key => runtime.storage.get(key) ?? null,
+    getItem: async key => runtime.storage.get(key) || null, // as the library: an empty string reads back as null
     getAllKeys: async () => [...runtime.storage.keys()],
     setItem: async (key, value) => {runtime.storage.set(key, value);},
     removeItem: async key => {runtime.events.push(['remove', key]); runtime.storage.delete(key);},
@@ -36,6 +36,7 @@ const mocks = new Map([
     };
     export const onOpenThread = listener => {runtime.openListeners.add(listener); return {remove() {runtime.openListeners.delete(listener);}};};
     export const selectConversation = id => {runtime.target = null; runtime.threadId = id || '';};
+    export const setHandoffCandidate = report => {runtime.handoffs.push(report.threadId || null); runtime.sending = report.sending;};
     export const subscribeSession = () => ({remove() {}});
     export const watchConversationVisible = listener => {listener(true); return {remove() {}};};
     export const closeAgent = async () => {};
@@ -59,7 +60,7 @@ const deferred = () => {let resolve; const promise = new Promise(yes => {resolve
 
 function reset(t) {
   Object.assign(runtime, {sequence: 0, storage: new Map(), drafts: new Map(), receipts: new Map(), consumed: new Set(),
-    events: [], calls: [], lookups: [], completed: [], openListeners: new Set(), attachmentListeners: new Set(), target: {...target}, threadId: 'thread-a',
+    events: [], calls: [], lookups: [], completed: [], handoffs: [], openListeners: new Set(), attachmentListeners: new Set(), target: {...target}, threadId: 'thread-a',
     failConsumption: false, mounts: [], receipt: async (args, panelId) => accepted(args, panelId)});
   runtime.callAgent = async (action, params = {}) => {
     const threadId = params.threadId;
@@ -110,6 +111,12 @@ function reset(t) {
       return runtime.receipts.get(params.requestId) || {threadId, requestId: params.requestId, state: 'missing'};
     }
     if (action === 'composer/settle') return runtime.receipts.get(params.requestId) || {threadId, requestId: params.requestId, state: 'missing'};
+    if (action === 'createThread') { runtime.events.push(['createThread']); return {thread: {id: 'thread-new'}}; }
+    if (action === 'composer/move') {
+      const moved = {...snapshot(), threadId: params.targetThreadId, revision: `draft-${++runtime.sequence}`};
+      runtime.drafts.delete(threadId); runtime.drafts.set(params.targetThreadId, moved);
+      return moved;
+    }
     if (action === 'listThreads') return {threads: [{id: 'thread-a'}, {id: 'thread-b'}]};
     if (action === 'readSession') return {native: {ready: true}, historyComplete: true,
       thread: {id: params.threadId, turns: runtime.completed.filter(item => item.threadId === params.threadId).map(item => ({
@@ -214,6 +221,65 @@ test('a reconciled accepted pending continuation consumes its original launch af
   assert.equal(runtime.storage.has(pendingKey('thread-a')), false);
   await send(restored, 'A later ordinary turn');
   assert.equal(runtime.calls.at(-1).action, 'sendMessage');
+});
+
+test('a send in flight names its conversation for the island handoff, and an idle one clears it', async t => {
+  reset(t); runtime.target = null;
+  const gate = deferred(); runtime.receipt = () => gate.promise;
+  const host = mount(); await flush(host);
+  assert.equal(runtime.handoffs.at(-1), null);
+  assert.equal(host.result.onDraftChange('Plan the trip'), true); await flush(host);
+  host.result.onSend(); await flush(host);
+  assert.equal(runtime.handoffs.at(-1), 'thread-a');
+  assert.equal(runtime.sending, true, 'native knows a send is in flight');
+  gate.resolve(accepted(runtime.calls[0])); await flush(host);
+  runtime.completed.push({threadId: 'thread-a', requestId: runtime.calls[0].requestId, text: 'Plan the trip'});
+  host.result.onRefresh(); await flush(host);
+  assert.equal(runtime.handoffs.at(-1), null);
+  assert.equal(runtime.sending, false);
+  host.unmount();
+  assert.equal(runtime.handoffs.at(-1), null);
+});
+
+test('New task creates a separate conversation without changing TAKU', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const host = mount(); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-a');
+  host.result.onCreateTaskThread(); await flush(host);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId, host.result.isMainChat], ['thread-a', 'thread-new', false]);
+  assert.equal(runtime.threadId, 'thread-new', 'native selection follows');
+});
+
+test('New task during a send opens once the send ends instead of being dropped', async t => {
+  reset(t); runtime.target = null;
+  const gate = deferred(); runtime.receipt = () => gate.promise;
+  const host = mount(); await flush(host);
+  assert.equal(host.result.onDraftChange('Plan the trip'), true); await flush(host);
+  host.result.onSend(); await flush(host);
+  host.result.onCreateTaskThread(); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-a', 'the send keeps its conversation until it is delivered');
+  assert.equal(runtime.events.some(([name]) => name === 'createThread'), false);
+  gate.resolve(accepted(runtime.calls[0])); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-new');
+  assert.equal(runtime.threadId, 'thread-new');
+});
+
+test('every outside open is counted, reopening the selected conversation included', async t => {
+  reset(t); runtime.target = null;
+  const host = mount(); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-a');
+  assert.equal(host.result.externalOpens, 0);
+  // The island card reopens the conversation that is already selected: no thread change to watch.
+  runtime.threadId = 'thread-a';
+  for (const listener of runtime.openListeners) listener('thread-a', null);
+  await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-a');
+  assert.equal(host.result.externalOpens, 1);
+  // A refused Panel route still asks the chat to come forward and show its error.
+  for (const listener of runtime.openListeners) listener('thread-a', null, new Error('Panel target unavailable'));
+  await flush(host);
+  assert.equal(host.result.externalOpens, 2);
 });
 
 test('a deliberate same-panel reopen remains a fresh continuation after acceptance', async t => {
@@ -344,6 +410,22 @@ test('an unresolved legacy draft stays out of the composer until its receipt con
   assert.deepEqual(runtime.calls, []);
 });
 
+for (const matches of [true, false]) {
+  test(`unconfirmed delivery uses gateway text only for the same request (matches=${matches})`, async t => {
+    reset(t);
+    const pending = {threadId: 'thread-a', action: 'sendMessage', requestId: 'old-id', draftRevision: 'r1',
+      text: 'Ask\n\n[taku.menu-context/1]\nlegacy OCR', attachmentIds: ['photo'], baselineTurnIds: ['prior-turn']};
+    runtime.storage.set(pendingKey('thread-a'), JSON.stringify(pending));
+    runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'r1', text: '', attachments: [],
+      pendingReceipts: [{...pending, revision: 'r1', text: 'Ask', requestId: matches ? 'old-id' : 'other-id'}]});
+    runtime.receipts.set('old-id', {threadId: 'thread-a', requestId: 'old-id', state: 'deliveryUnknown'});
+    const host = mount(); await flush(host);
+    const expected = matches ? 'Ask' : pending.text;
+    assert.deepEqual(host.result.pendingSubmission, {...pending, text: expected});
+    assert.equal(host.result.optimisticSubmissions.find(item => item.requestId === 'old-id').text, expected);
+  });
+}
+
 test('an accepted legacy receipt preserves a different follow-up draft', async t => {
   reset(t);
   const pending = {threadId: 'thread-a', requestId: 'legacy-send', text: 'Already delivered', action: 'sendMessage'};
@@ -392,6 +474,31 @@ test('a recovered attachment event reloads the current saved draft and unsubscri
   assert.equal(runtime.attachmentListeners.size, 0);
 });
 
+test('while the draft could not be restored, draft actions keep its error and do nothing (BUG-0058)', async t => {
+  reset(t);
+  const callAgent = runtime.callAgent, actions = [];
+  let readFails = true;
+  runtime.callAgent = async (action, params) => {
+    actions.push(action);
+    if (action === 'composer/read' && readFails) throw Object.assign(new Error('Agent restarted'), {code: 'RUNTIME_UNAVAILABLE'});
+    return callAgent(action, params);
+  };
+  const host = mount(); await flush(host);
+  const restoreError = host.result.error;
+  assert.match(restoreError, /draft could not be restored/);
+  assert.equal(host.result.draftReady, false);
+  for (const act of [() => host.result.onRestoreFailedTask('task-1'), () => host.result.onSend()]) {
+    act(); await flush(host);
+    assert.equal(host.result.error, restoreError, 'the restore error stays instead of uncovering an older one');
+    assert.equal(host.result.busy, false);
+  }
+  assert.ok(!actions.includes('composer/restoreTask') && !actions.includes('composer/submit'), actions.join());
+  readFails = false;
+  host.result.onRefresh(); await flush(host);
+  assert.equal(host.result.draftReady, true);
+  assert.equal(host.result.error, '');
+});
+
 test('an attachment event for another conversation does not reload the selected draft', async t => {
   reset(t);
   const host = mount(); await flush(host);
@@ -434,6 +541,144 @@ test('a transport failure before reservation stays unconfirmed and retry resubmi
   assert.deepEqual(runtime.calls.map(call => call.requestId), [stored.requestId, stored.requestId]);
   assert.equal(runtime.completed.length, 1);
   assert.equal(runtime.storage.has(pendingKey('thread-a')), false);
+});
+
+const primaryKey = 'taku.agent.primaryThread.v1';
+/** The chat opened by itself (no Panel, no island route), with a gateway that can create a thread. */
+function plainChat(t) {
+  reset(t);
+  runtime.target = null; runtime.threadId = '';
+  const gateway = runtime.callAgent;
+  runtime.callAgent = async (action, params = {}) => {
+    if (action === 'createThread') return {thread: {id: 'thread-new'}};
+    if (action === 'composer/move') {
+      const source = runtime.drafts.get(params.threadId) || {threadId: params.threadId, revision: '', text: '', attachments: []};
+      const moved = {...source, threadId: params.targetThreadId, revision: `draft-${++runtime.sequence}`};
+      runtime.drafts.delete(params.threadId);
+      runtime.drafts.set(params.targetThreadId, moved);
+      return moved;
+    }
+    return gateway(action, params);
+  };
+}
+
+test('TAKU carries on in a new conversation: the old one becomes a Task and the first message claims the new thread', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const host = mount(); await flush(host);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId, host.result.isMainChat], ['thread-a', 'thread-a', true]);
+  host.result.onStartMainAfresh('Plan my week');
+  await flush(host);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId, host.result.isMainChat], ['', '', true]);
+  assert.equal(host.result.draft, 'Plan my week', 'the request that failed comes along as a draft');
+  assert.equal(runtime.storage.get(primaryKey), 'none', 'recorded, so a restart does not promote a Task');
+  assert.equal(runtime.calls.length, 0, 'nothing is sent for the user');
+  host.result.onSend();
+  await flush(host);
+  assert.deepEqual([runtime.calls.at(-1).threadId, runtime.calls.at(-1).text], ['thread-new', 'Plan my week']);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId, host.result.isMainChat], ['thread-new', 'thread-new', true]);
+  assert.equal(runtime.storage.get(primaryKey), 'thread-new');
+  assert.equal(runtime.threadId, 'thread-new', 'native follows the created conversation');
+});
+
+test('a draft already waiting in the new conversation is kept', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  runtime.drafts.set('', {threadId: '', revision: 'draft-kept', text: 'Already here', attachments: []});
+  const host = mount(); await flush(host);
+  host.result.onStartMainAfresh('Plan my week');
+  await flush(host);
+  assert.equal(host.result.draft, 'Already here');
+  assert.equal(runtime.drafts.get('').text, 'Already here');
+});
+
+for (const [kind, content] of Object.entries({
+  text: {text: 'Already here'},
+  photo: {attachments: [{id: 'other-photo', name: 'Other.jpg', mime: 'image/jpeg', size: 12}]},
+  plugin: {plugins: [{id: 'weather', name: 'Weather'}]},
+})) {
+  test(`Continue afresh leaves a failed attachment task for an existing ${kind} draft`, async t => {
+    plainChat(t);
+    runtime.storage.set(primaryKey, 'thread-a');
+    const draft = {threadId: '', revision: 'saved', text: '', attachments: [], plugins: [], ...content};
+    runtime.drafts.set('', draft);
+    const gateway = runtime.callAgent;
+    let restores = 0;
+    runtime.callAgent = async (action, params = {}) => {
+      if (action === 'composer/restoreTask') { restores++; throw new Error('DRAFT_NOT_EMPTY'); }
+      const result = await gateway(action, params);
+      if (action === 'readSession') return {...result, request: {prompt: 'Try again', hasAttachments: true}, task: {id: '123', state: 'failed'}};
+      return result;
+    };
+    const host = mount(); await flush(host);
+    host.result.onStartMainAfresh('Try again', '123'); await flush(host);
+    assert.equal(restores, 0);
+    assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId, host.result.error], ['', '', '']);
+    assert.equal(host.result.draft, draft.text);
+    assert.deepEqual(runtime.drafts.get(''), draft);
+    assert.equal(runtime.storage.get(primaryKey), 'none');
+  });
+}
+
+test('a text-only failed request keeps a plugin-only draft in the new conversation', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const plugin = {id: 'weather', name: 'Weather'};
+  runtime.drafts.set('', {threadId: '', revision: 'plugin-only', text: '', attachments: [], plugins: [plugin]});
+  const host = mount(); await flush(host);
+  host.result.onStartMainAfresh('Carry this text'); await flush(host);
+  assert.deepEqual([host.result.draftSessionId, host.result.draft], ['', '']);
+  assert.deepEqual(runtime.drafts.get('').plugins, [plugin]);
+});
+
+test('Continue afresh keeps a failed menu photo and its hidden OCR through editing and sending', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const prompt = 'BUILD A MENU APP';
+  const photo = {id: 'menu-photo', name: 'menu.jpg', mime: 'image/jpeg', size: 42};
+  const gateway = runtime.callAgent;
+  runtime.receipt = async ({threadId, requestId}) => ({threadId, requestId, state: 'queued'});
+  runtime.callAgent = async (action, params = {}) => {
+    if (action === 'readSession' && params.threadId === 'thread-a') {
+      return {...await gateway(action, params), request: {prompt, hasAttachments: true}, task: {id: '123', state: 'failed'}};
+    }
+    if (action === 'composer/restoreTask') {
+      assert.deepEqual(params, {threadId: 'thread-a', expectedRevision: '', taskId: '123', afresh: true});
+      const stored = {threadId: '', revision: 'restored', text: prompt, attachments: [photo]};
+      runtime.drafts.set('', stored);
+      return stored;
+    }
+    return gateway(action, params);
+  };
+  const host = mount(); await flush(host);
+  host.result.onStartMainAfresh(host.result.session.taskFailure.prompt, '123'); await flush(host);
+  assert.equal(host.result.draftSessionId, '');
+  assert.equal(host.result.draft, prompt);
+  assert.deepEqual(host.result.attachments, [photo]);
+  host.result.onDraftChange('Build an ordering app'); await flush(host);
+  assert.equal(host.result.draft, 'Build an ordering app');
+  host.result.onSend(); await flush(host);
+  assert.equal(runtime.calls.at(-1).threadId, 'thread-new');
+  assert.equal(runtime.calls.at(-1).text, 'Build an ordering app');
+  assert.deepEqual(runtime.calls.at(-1).attachmentIds, [photo.id]);
+});
+
+test('while TAKU has no thread, a Task stays a Task and going back opens the empty conversation', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const host = mount(); await flush(host);
+  host.result.onStartMainAfresh();
+  await flush(host);
+  host.result.onSelectThread('thread-b');
+  await flush(host);
+  assert.deepEqual([host.result.draftSessionId, host.result.isMainChat], ['thread-b', false]);
+  host.result.onSelectMainChat();
+  await flush(host);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId, host.result.isMainChat], ['', '', true]);
+  host.unmount();
+  // After a restart TAKU is still on its empty conversation.
+  const restarted = mount(); await flush(restarted);
+  assert.deepEqual([restarted.result.primaryThreadId, restarted.result.draftSessionId, restarted.result.isMainChat], ['', '', true]);
 });
 
 test('plugins attached with @ live in the native draft and ride with the submission', async t => {

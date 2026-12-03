@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus} from './session.ts';
+import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot} from './session.ts';
+import {retainSessionBlocks} from './sessionStream.ts';
 
 // Run with the project's tsx test runner (or Node 22.18+ type stripping).
 
@@ -22,8 +23,10 @@ test('chat and task records share native identities; commentary belongs to its f
   assert.equal(result.blocks[0].id, 'turn-1/u');
   assert.equal(result.blocks[1].id, 'turn-1/after/u');
   assert.equal(result.blocks[1].text, 'The Clock app is open.');
-  assert.deepEqual(result.blocks[1].activity.map(a => a.id), ['turn-1/c', 'turn-1/tool']);
-  assert.equal(result.blocks[1].activity[1].titleKey, 'openApp');
+  // BUG-0061: the progress message is not shown; tools are activity only.
+  assert.deepEqual(result.blocks[1].parts.map(part => part.text), ['The Clock app is open.']);
+  assert.deepEqual(result.blocks[1].activity.map(a => a.id), ['turn-1/tool']);
+  assert.equal(result.blocks[1].activity[0].titleKey, 'openApp');
 });
 
 test('BUG-0033: release_apps and its sibling phone tools never show a raw name or JSON result', () => {
@@ -56,7 +59,7 @@ test('BUG-0033: release_apps and its sibling phone tools never show a raw name o
     {id: 'y', type: 'dynamicToolCall', namespace: 'other', tool: 'open_app', status: 'completed'},
   ]}]}});
   assert.equal(other.blocks[0].activity[0].text, '{"total":3}');
-  assert.equal(other.blocks[0].activity[1].name, 'open_app');
+  assert.equal(other.blocks[0].activity[1].name, 'other · open app');
 });
 
 test('private reasoning and credential records are never conversation text', () => {
@@ -118,6 +121,57 @@ test('streaming retains one CJK character and only drops incomplete surrogate pa
   assert.equal(projectSession(input('好😀')).blocks[0].text, '好😀');
 });
 
+test('menu context stays out of the user bubble and preview while keeping the photo', () => {
+  const text = 'BUILD AN APP FOR ME';
+  const threadWithPhoto = {id: 't', preview: text, turns: [{id: '1', status: 'completed', items: [
+    {id: 'u', type: 'userMessage', content: [{type: 'text', text}, {type: 'localImage', path: '/private/image'}]},
+  ]}]};
+  const session = projectSession({thread: threadWithPhoto});
+  assert.equal(session.title, text);
+  assert.equal(session.blocks[0].text, text);
+  assert.deepEqual(session.blocks[0].attachments, ['image']);
+  assert.equal(projectThreads({data: [threadWithPhoto]})[0].preview, text);
+  const ordinary = 'BUILD AN APP FOR ME\n\n[taku.menu-context/1] is a literal in my message.';
+  const thread = {id: 't', preview: ordinary};
+  assert.equal(projectThreads({data: [thread]})[0].preview, ordinary);
+});
+
+test('an installed menu app receipt stays out of reply text and appears only after the answer completes', () => {
+  const packageName = `org.agentos.generated.menu.m${'0123456789abcdef'.repeat(2)}`;
+  const receipt = `taku-menu-app:${packageName}`;
+  const input = (text, status) => ({thread: {id: 't', turns: [{id: '1', status, items: [
+    {id: 'a', type: 'agentMessage', phase: 'final_answer', text},
+  ]}]}});
+  for (let length = 0; length <= receipt.length; length++) {
+    const [block] = projectSession(input(`Your menu is ready.\n\n${receipt.slice(0, length)}`, 'inProgress')).blocks;
+    assert.equal(block.text, 'Your menu is ready.\n\n');
+    assert.equal(block.parts[0].menuAppPackage, undefined);
+  }
+  const [final] = projectSession(input(`Your menu is ready.\r\n\r\n${receipt}\n`, 'completed')).blocks;
+  assert.equal(final.text, 'Your menu is ready.');
+  assert.deepEqual(final.parts[0], {id: '1/a', text: 'Your menu is ready.', active: false, menuAppPackage: packageName});
+  for (const unfinished of [receipt, receipt.slice(0, -4)]) {
+    const [interrupted] = projectSession(input(`Your menu is ready.\n${unfinished}`, 'interrupted')).blocks;
+    assert.equal(interrupted.parts[0].menuAppPackage, undefined);
+    assert.equal(interrupted.text, 'Your menu is ready.');
+  }
+});
+
+test('ordinary replies, plans, and user text do not create menu app cards', () => {
+  const receipt = `taku-menu-app:org.agentos.generated.menu.m${'ab'.repeat(16)}`;
+  const examples = [`See ${receipt}`, `${receipt}\nMore text`, `\`\`\`text\n${receipt}\n\`\`\``, `\`\`\`text\n${receipt}`, `[${receipt}](https://example.com)`,
+    `${receipt}/MainActivity`, receipt.toUpperCase(), 'taku-menu-app:https://example.com', 'The menu is ready.'];
+  const messages = examples.map((text, index) => ({id: `a${index}`, type: 'agentMessage', phase: 'final_answer', text}));
+  const result = projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [
+    {id: 'u', type: 'userMessage', content: [{type: 'text', text: receipt}]},
+    {id: 'c', type: 'agentMessage', phase: 'commentary', text: receipt},
+    {id: 'p', type: 'plan', text: receipt}, ...messages,
+  ]}]}});
+  assert.equal(result.blocks[0].text, receipt);
+  assert.deepEqual(result.blocks[1].parts.map(part => part.text), [receipt, ...examples]);
+  assert.ok(result.blocks[1].parts.every(part => !part.menuAppPackage));
+});
+
 test('steering messages keep distinct segments within the same native turn', () => {
   const result = projectSession({thread: {id: 't', turns: [{id: '1', status: 'inProgress', items: [
     {id: 'u1', type: 'userMessage', content: [{type: 'text', text: 'Find a restaurant'}]},
@@ -143,12 +197,13 @@ test('tools-only, streaming and completed snapshots retain one reply identity an
   const snapshots = [project(null, false), project('The Clock', false), project('The Clock app shows no running timer.', true)];
   for (const snapshot of snapshots) {
     assert.deepEqual(snapshot.blocks.map(block => block.id), ['turn-1/u', 'turn-1/after/u']);
-    assert.deepEqual(snapshot.blocks[1].activity.map(item => item.id), ['turn-1/c', 'turn-1/tool']);
+    assert.deepEqual(snapshot.blocks[1].activity.map(item => item.id), ['turn-1/tool']);
+    assert.ok(!snapshot.blocks[1].parts.some(part => part.id === 'turn-1/c'), 'the progress message is not shown');
     assert.equal(snapshot.blocks[0].activity.length, 0);
   }
   assert.deepEqual(snapshots.map(snapshot => snapshot.blocks[1].text), ['', 'The Clock', 'The Clock app shows no running timer.']);
   assert.deepEqual(snapshots.map(snapshot => snapshot.blocks[1].active), [true, true, false]);
-  assert.deepEqual(snapshots.map(snapshot => snapshot.blocks[1].activity[1].status), ['running', 'running', 'completed']);
+  assert.deepEqual(snapshots.map(snapshot => snapshot.blocks[1].activity[0].status), ['running', 'running', 'completed']);
 });
 
 test('a same-turn steering message does not move earlier tools into the newer reply', () => {
@@ -173,8 +228,11 @@ test('a same-turn steering message does not move earlier tools into the newer re
     assert.deepEqual(blocks.map(block => block.id), ['turn-1/u1', 'turn-1/after/u1', 'turn-1/u2', 'turn-1/after/u2']);
     assert.equal(blocks[1].text, beforeSteering.text);
     assert.deepEqual(blocks[1].activity, beforeSteering.activity);
-    assert.deepEqual(blocks[1].activity.map(item => item.id), ['turn-1/c1', 'turn-1/t1']);
-    assert.deepEqual(blocks[3].activity.map(item => item.id), ['turn-1/c2', 'turn-1/t2']);
+    assert.deepEqual(blocks[1].activity.map(item => item.id), ['turn-1/t1']);
+    assert.deepEqual(blocks[3].activity.map(item => item.id), ['turn-1/t2']);
+    // Each reply shows only its own answer; progress messages are not shown (BUG-0061).
+    assert.deepEqual(blocks[1].parts.map(part => part.id), ['turn-1/a1']);
+    assert.deepEqual(blocks[3].parts.map(part => part.id), ['turn-1/a2']);
     assert.equal(blocks[3].text, 'One restaurant lists a private room.');
     assert.equal(blocks[1].active, false);
     assert.equal(blocks[3].active, !completed);
@@ -251,7 +309,7 @@ test('a failed published task remains visible even before a native turn exists',
   const result = projectSession({thread: {id: 't', turns: []}, historyComplete: true, knownEmpty: true,
     task: {id: '1793200740276', state: 'failed', published: true, message: 'Check phone connectivity', turnStarted: false},
     request: {prompt: 'Describe the clock screen'}, native: {ready: true}});
-  assert.deepEqual(result.taskFailure, {taskId: '1793200740276', message: 'Check phone connectivity', prompt: 'Describe the clock screen', turnStarted: false});
+  assert.deepEqual(result.taskFailure, {taskId: '1793200740276', message: 'Check phone connectivity', messageCode: '', messageNotes: [], prompt: 'Describe the clock screen', hasAttachments: false, turnStarted: false});
   assert.equal(result.running, false);
   assert.equal(result.queued, false);
   assert.deepEqual(result.blocks, []); // Do not invent a native user message or turn.
@@ -278,6 +336,51 @@ test('only a failed task with an identity exposes the gateway-scoped request', (
   assert.equal(noRequest.taskFailure.prompt, '');
 });
 
+test('a failed menu task exposes the original speech and attachment presence for recovery', () => {
+  const prompt = 'BUILD A MENU APP';
+  const result = projectSession({
+    thread: {id: 'menu', turns: []}, task: {id: '123', state: 'failed'}, request: {prompt, hasAttachments: true},
+  });
+  assert.equal(result.taskPrompt, prompt);
+  assert.equal(result.taskFailure.hasAttachments, true);
+  assert.equal(failedTaskDraft(result.taskFailure, ''), prompt);
+});
+
+test('stream reconciliation discards a stale menu App identity after failure and interruption', () => {
+  const packageName = 'org.agentos.generated.menu.m0123456789abcdef0123456789abcdef';
+  const make = status => projectSession({thread: {id: 'menu', turns: [{id: '1', status, items: [
+    {id: 'a', type: 'agentMessage', text: `Your menu is ready.\n\ntaku-menu-app:${packageName}`},
+  ]}]}});
+  const complete = make('completed');
+  assert.equal(complete.blocks[0].parts[0].menuAppPackage, packageName);
+  for (const status of ['failed', 'interrupted']) {
+    const next = retainSessionBlocks(make(status), complete);
+    assert.equal(next.blocks[0].parts[0].menuAppPackage, undefined);
+    assert.equal(retainSessionBlocks(make('completed'), next).blocks[0].parts[0].menuAppPackage, packageName);
+  }
+});
+
+test('Continue hides the failure card at once and a running turn never shows it', () => {
+  const failedTurn = {id: 'turn-1', status: 'failed', items: [{id: 'u', type: 'userMessage', content: [{type: 'text', text: 'Original request'}]}]};
+  const failed = {thread: {id: 't', turns: [failedTurn]}, native: {ready: true},
+    task: {id: '123', state: 'failed', published: true, message: 'Request failed'}, request: {prompt: 'Original request'}, runtime: {turnId: 'turn-1', turnStarted: true}};
+  assert.equal(projectSession(failed).taskFailure.taskId, '123');
+  // Tapping Continue: the accepted continuation replaces the failed task immediately.
+  const continued = projectSession(continuedSessionRoot(failed, '124'));
+  assert.equal(continued.taskFailure, null);
+  assert.equal(continued.running, true);
+  assert.equal(continued.taskId, '124');
+  // Field case: the stale receipt still reports the old failed task while the new turn runs.
+  const working = {...failed, thread: {id: 't', turns: [failedTurn, {id: 'turn-2', status: 'inProgress', items: []}]}, native: {ready: true, activeTurnId: 'turn-2'}};
+  assert.equal(projectSession(working).taskFailure, null);
+  assert.equal(projectSession(working).running, true);
+  // A newer turn that completed after the failed one supersedes the failure too.
+  const succeeded = {...failed, thread: {id: 't', turns: [failedTurn, {id: 'turn-2', status: 'completed', items: []}]}};
+  assert.equal(projectSession(succeeded).taskFailure, null);
+  // Idle on the failure (the failed turn is still the latest): the card stays.
+  assert.equal(projectSession({...failed, native: {ready: true, activeTurnId: ''}}).taskFailure.taskId, '123');
+});
+
 test('restoring a failure prepares only a draft and preserves a newer draft', () => {
   const failure = {taskId: '123', message: 'Failed', prompt: 'Original request', turnStarted: true};
   assert.equal(failedTaskDraft(failure, ''), 'Original request');
@@ -285,4 +388,85 @@ test('restoring a failure prepares only a draft and preserves a newer draft', ()
   assert.equal(failedTaskDraft(failure, 'A new request'), null);
   assert.equal(failedTaskDraft({...failure, prompt: ''}, ''), null);
   assert.deepEqual(failure, {taskId: '123', message: 'Failed', prompt: 'Original request', turnStarted: true});
+});
+
+const asked = {id: 'u', type: 'userMessage', content: [{type: 'text', text: 'Plan my week'}]};
+const thoughtRecord = (id, summary, extra = {}) => ({id, type: 'reasoning', summary, content: ['raw private reasoning'], ...extra});
+const thinkingSession = (status, items, native = {}) => projectSession({thread: {id: 'thread-1', turns: [{id: 'turn-1', status, items}]}, native, historyComplete: true});
+
+test('a reply shows its reasoning summary above it, never as reply text and never the raw reasoning', () => {
+  const result = thinkingSession('completed', [asked,
+    thoughtRecord('r', ['**Weighing the week**', '  ', 'Mornings are free.'], {_streamCompleted: true, startedAtMs: 1000, durationMs: 21500}),
+    {id: 'answer', type: 'agentMessage', phase: 'final_answer', text: 'Here is your week.'}]);
+  assert.equal(result.blocks.length, 2);
+  assert.equal(result.blocks[1].id, 'turn-1/after/u', 'reasoning never changes a reply row identity');
+  assert.equal(result.blocks[1].text, 'Here is your week.');
+  assert.deepEqual(result.blocks[1].parts, [{id: 'turn-1/answer', text: 'Here is your week.', active: false}]);
+  assert.deepEqual(result.blocks[1].activity, []);
+  assert.deepEqual(result.blocks[1].thinking, {id: 'turn-1/thinking/u', text: '**Weighing the week**\n\nMornings are free.', active: false, durationMs: 21500});
+  assert.equal(JSON.stringify(result).includes('raw private reasoning'), false);
+});
+
+test('a reasoning record with nothing to show leaves the reply exactly as it was', () => {
+  const items = [asked, {id: 'answer', type: 'agentMessage', text: 'Done.'}];
+  const plain = thinkingSession('completed', items);
+  for (const record of [{id: 'r', type: 'reasoning'}, thoughtRecord('r', []), thoughtRecord('r', ['', '   ']), {id: 'r', type: 'reasoning', encrypted_content: 'sealed'}])
+    assert.deepEqual(thinkingSession('completed', [asked, record, items[1]]), plain);
+  assert.equal('thinking' in plain.blocks[1], false);
+});
+
+test('reasoning is live only while it is the last thing the running turn has done', () => {
+  const running = {activeTurnId: 'turn-1'};
+  const writing = thinkingSession('inProgress', [asked, thoughtRecord('r', ['Comparing two rou\ud83d'], {_streamCompleted: false, startedAtMs: 5000})], running);
+  assert.equal(writing.blocks.length, 2);
+  assert.deepEqual(writing.blocks[1].thinking, {id: 'turn-1/thinking/u', text: 'Comparing two rou', active: true, startedAtMs: 5000});
+  assert.equal(writing.blocks[1].active, true);
+  assert.equal(writing.running, true);
+  // No text yet is still thinking; the runtime may not say when it began.
+  assert.deepEqual(thinkingSession('inProgress', [asked, thoughtRecord('r', [])], running).blocks[1].thinking, {id: 'turn-1/thinking/u', text: '', active: true});
+  // The record finished, or anything at all followed it: no longer live.
+  const finished = thinkingSession('inProgress', [asked, thoughtRecord('r', ['Comparing two routes'], {_streamCompleted: true, durationMs: 4000})], running);
+  assert.deepEqual(finished.blocks[1].thinking, {id: 'turn-1/thinking/u', text: 'Comparing two routes', active: false, durationMs: 4000});
+  const answering = thinkingSession('inProgress', [asked, thoughtRecord('r', ['Comparing two routes'], {startedAtMs: 5000}), {id: 'answer', type: 'agentMessage', text: ''}], running);
+  assert.equal(answering.blocks[1].thinking.active, false);
+  const usingTool = thinkingSession('inProgress', [asked, thoughtRecord('r', ['Comparing two routes']), {id: 'tool', type: 'webSearch', status: 'inProgress'}], running);
+  assert.equal(usingTool.blocks[1].thinking.active, false);
+  // A turn that is over is never live, whatever its records say.
+  assert.equal(thinkingSession('interrupted', [asked, thoughtRecord('r', ['Cut short'], {_streamCompleted: false})]).blocks[1].thinking.active, false);
+});
+
+test('reasoning between tools joins into one thinking; its time is the sum only when every part is known', () => {
+  const running = {activeTurnId: 'turn-1'};
+  const steps = [asked, thoughtRecord('r1', ['First thought'], {_streamCompleted: true, durationMs: 3000}),
+    {id: 'tool', type: 'webSearch', status: 'completed'}, thoughtRecord('r2', ['Second thought'], {_streamCompleted: true, durationMs: 1500}),
+    {id: 'empty', type: 'reasoning', summary: [], _streamCompleted: true},
+    {id: 'answer', type: 'agentMessage', phase: 'final_answer', text: 'Found it.'}];
+  const done = thinkingSession('completed', steps);
+  assert.deepEqual(done.blocks[1].thinking, {id: 'turn-1/thinking/u', text: 'First thought\n\nSecond thought', active: false, durationMs: 4500});
+  assert.deepEqual(done.blocks[1].activity.map(a => a.id), ['turn-1/tool']);
+  // Thinking again after a tool: live once more, counting on from the time already spent.
+  const again = thinkingSession('inProgress', [...steps.slice(0, 3), thoughtRecord('r2', ['Second'], {_streamCompleted: false, startedAtMs: 9000})], running);
+  assert.deepEqual(again.blocks[1].thinking, {id: 'turn-1/thinking/u', text: 'First thought\n\nSecond', active: true, startedAtMs: 9000, durationMs: 3000});
+  // One finished record with text but no time: the total is not known, so none is claimed.
+  const partly = thinkingSession('completed', [asked, thoughtRecord('r1', ['First thought'], {durationMs: 3000}), thoughtRecord('r2', ['Second thought']), steps[5]]);
+  assert.deepEqual(partly.blocks[1].thinking, {id: 'turn-1/thinking/u', text: 'First thought\n\nSecond thought', active: false});
+  const liveAfterUnknown = thinkingSession('inProgress', [asked, thoughtRecord('r1', ['First thought']), steps[2], thoughtRecord('r2', ['Second'], {startedAtMs: 9000})], running);
+  assert.deepEqual(liveAfterUnknown.blocks[1].thinking, {id: 'turn-1/thinking/u', text: 'First thought\n\nSecond', active: true});
+  // Time alone, with the text not projected, still says how long it took.
+  assert.deepEqual(thinkingSession('completed', [asked, {id: 'r', type: 'reasoning', durationMs: 2000}, steps[5]]).blocks[1].thinking,
+    {id: 'turn-1/thinking/u', text: '', active: false, durationMs: 2000});
+});
+
+test('reasoning belongs to the request it follows, and a reply that only thought is still a reply', () => {
+  const steered = thinkingSession('completed', [asked, thoughtRecord('r1', ['About the week'], {durationMs: 1000}),
+    {id: 'a1', type: 'agentMessage', text: 'First answer.'},
+    {id: 'u2', type: 'userMessage', content: [{type: 'text', text: 'And the weekend'}]},
+    thoughtRecord('r2', ['About the weekend'], {durationMs: 2000}), {id: 'a2', type: 'agentMessage', text: 'Second answer.'}]);
+  assert.deepEqual(steered.blocks.map(block => [block.role, block.thinking?.id, block.thinking?.text]), [
+    ['user', undefined, undefined], ['assistant', 'turn-1/thinking/u', 'About the week'],
+    ['user', undefined, undefined], ['assistant', 'turn-1/thinking/u2', 'About the weekend']]);
+  const onlyThought = thinkingSession('interrupted', [asked, thoughtRecord('r', ['Cut short'])]);
+  assert.equal(onlyThought.blocks.length, 2);
+  assert.equal(onlyThought.blocks[1].status, 'stopped');
+  assert.deepEqual(onlyThought.blocks[1].thinking, {id: 'turn-1/thinking/u', text: 'Cut short', active: false});
 });

@@ -107,6 +107,22 @@ object SystemAssistantEntry {
     NavHold("voice", true), NavDoubleTap("text", true), Hardware("text", false)
   }
 
+  /** `AssistUtils.INVOCATION_TYPE_KEY`: the system's own record of what invoked the assistant. */
+  const val INVOCATION_TYPE = "invocation_type"
+  /** `AssistUtils.INVOCATION_TYPE_POWER_BUTTON_LONG_PRESS`. */
+  const val POWER_BUTTON_LONG_PRESS = 6
+
+  /**
+   * The first message after a long press of the power key carries that moment's screenshot. Only
+   * the system's power-button invocation type grants it: `cmd voiceinteraction show`, Agent and
+   * unknown launches also open the [Route.Hardware] overlay but carry no screenshot by themselves.
+   */
+  fun autoScreenshot(args: android.os.Bundle?): Boolean =
+    autoScreenshot(args?.getString(TRIGGER), args?.getInt(INVOCATION_TYPE, -1) ?: -1)
+
+  fun autoScreenshot(trigger: String?, invocationType: Int): Boolean =
+    trigger.isNullOrEmpty() && invocationType == POWER_BUTTON_LONG_PRESS
+
   fun routeFor(trigger: String?): Route = when (trigger) {
     "nav_handle_long_press" -> Route.NavHold
     "nav_handle_double_tap" -> Route.NavDoubleTap
