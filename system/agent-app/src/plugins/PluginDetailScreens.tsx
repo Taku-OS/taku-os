@@ -18,7 +18,6 @@ import {containsChinese} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
 import {PluginTile, SectionTitle, usePluginActions} from './PluginUi';
 import {usePluginDetails} from './repository';
-import {isCodexPluginId} from './nativeRepository';
 import {skillLabel} from './marketModel';
 import type {PluginDetails} from './contracts';
 
@@ -101,7 +100,6 @@ export function PluginSettingsScreen() {
   const [menu, setMenu] = useState(false);
   if (!ready) return <View style={styles.root}/>;
   const details = plugin.details;
-  const codex = !!details && isCodexPluginId(details.id);
   return <View style={styles.root}>
     <ScrollView testID="plugin-settings-page" contentContainerStyle={[styles.content, styles.settings, {paddingTop: insets.top + 64 + 8, paddingBottom: insets.bottom + 32}]}>
       {details ? <>
@@ -121,9 +119,8 @@ export function PluginSettingsScreen() {
     {menu && details && <>
       <Pressable style={StyleSheet.absoluteFill} accessibilityLabel={t('done')} onPress={() => setMenu(false)}/>
       <GlassMenu testID="plugin-settings-menu" style={[styles.menu, {top: insets.top + 12}]} items={[
-        // A Codex plugin is neither attachable with `@` nor reloadable on its own (its MCP services reload with it).
-        {key: 'chat', label: t('chatWithTaku'), icon: 'aiEdit', disabled: details.enabled !== true || codex, onPress: () => { setMenu(false); actions.chat(details); }},
-        ...codex ? [] : [{key: 'reload', label: t('reload'), onPress: () => { setMenu(false); void actions.reload(details); }}],
+        {key: 'chat', label: t('chatWithTaku'), icon: 'aiEdit', disabled: details.enabled !== true, onPress: () => { setMenu(false); actions.chat(details); }},
+        {key: 'reload', label: t('reload'), onPress: () => { setMenu(false); void actions.reload(details); }},
         {key: 'uninstall', label: t('uninstall'), icon: 'trash', destructive: true, dividerBefore: true, onPress: () => { setMenu(false); actions.uninstall(details); }},
       ]}/>
     </>}

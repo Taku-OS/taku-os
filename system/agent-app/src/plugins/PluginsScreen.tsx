@@ -1,7 +1,7 @@
 /**
- * Plugin Market overview (Figma 4-1, node 1725:4288): the Installed strip, then every plugin the
- * marketplaces offer by section (Popular for featured entries, then each category), and the
- * search field pinned at the bottom. Installed rows open a menu (4-1-2): Details, Chat with Taku,
+ * Plugin Market overview (Figma 4-1, node 1725:4288): the Installed strip, then plugins by section
+ * (Popular for recommended catalog entries, then each category), and the search field pinned at
+ * the bottom. Installed rows open a menu (4-1-2): Details, Chat with Taku,
  * Manage, Uninstall; the rest install with +.
  */
 import React, {useEffect, useRef, useState} from 'react';
@@ -23,7 +23,6 @@ import {useTakuFonts} from '../theme/useTakuFonts';
 import {installedStrip, marketSections, SECTION_PREVIEW} from './marketModel';
 import {PluginRow, PluginTile, SectionTitle, usePluginActions} from './PluginUi';
 import {usePluginList} from './repository';
-import {isCodexPluginId} from './nativeRepository';
 import type {PluginSummary} from './contracts';
 
 type Menu = {plugin: PluginSummary; x: number; y: number; width: number; height: number};
@@ -119,8 +118,7 @@ export function PluginsScreen() {
       {/* Figma 4-1-2: the menu's top meets the row's top, flush with the list's right edge. */}
       <GlassMenu testID="plugin-menu" style={[styles.menu, menuBelow ? {top: menu.y - 6} : {top: menu.y + menu.height + 6 - MENU_HEIGHT}]} items={[
         {key: 'details', label: t('pluginDetails'), icon: 'plugins', onPress: () => { setMenu(null); openDetails(menu.plugin); }},
-        // The composer's `@` attaches God Mode plugins only (composer/plugin/add resolves them there).
-        {key: 'chat', label: t('chatWithTaku'), icon: 'aiEdit', disabled: menu.plugin.enabled !== true || isCodexPluginId(menu.plugin.id), onPress: () => { setMenu(null); actions.chat(menu.plugin); }},
+        {key: 'chat', label: t('chatWithTaku'), icon: 'aiEdit', disabled: menu.plugin.enabled !== true, onPress: () => { setMenu(null); actions.chat(menu.plugin); }},
         {key: 'manage', label: t('managePlugin'), icon: 'settings', onPress: () => { setMenu(null); router.push({pathname: '/plugin-settings', params: {pluginId: menu.plugin.id}}); }},
         {key: 'uninstall', label: t('uninstall'), icon: 'trash', destructive: true, dividerBefore: true, onPress: () => { setMenu(null); actions.uninstall(menu.plugin); }},
       ]}/>

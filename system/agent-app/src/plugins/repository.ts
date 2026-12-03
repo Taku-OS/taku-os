@@ -1,8 +1,6 @@
 /**
- * The app's one view of plugins, from the same sources agents use: God Mode's plugin manager
- * (`pluginManager`) and the Codex marketplaces (`manageAssistant` `plugin/*`). Screens read it
- * through these hooks. `listInstalled` stays God Mode only: those are the plugins the composer's
- * `@` can attach (`composer/plugin/add` resolves them in God Mode).
+ * The app's one view of installed plugins: the native plugin manager behind the `pluginManager`
+ * gateway action, the same source agents use. Screens read it through these hooks.
  */
 import {useCallback, useEffect, useState} from 'react';
 import {callAgent} from '../native/agent';
@@ -14,20 +12,14 @@ export const pluginRepository = (): PluginRepository => shared ??= createNativeP
 
 export type PluginList = {installed: PluginSummary[]; catalog: PluginSummary[]; loading: boolean; error: string; refresh: () => Promise<void>};
 
-/**
- * The market's plugins, reloaded on [refresh]: [installed] is God Mode's installed plugins plus the
- * Codex marketplace plugins installed on this phone; [catalog] is every Codex marketplace plugin,
- * installed or not. Whatever one source returns still shows when the other fails; [error] then
- * carries the failed source's code.
- */
+/** Installed plugins and the catalog (empty until a remote source is wired), reloaded on [refresh]. */
 export function usePluginList(repository: PluginRepository = pluginRepository()): PluginList {
   const [state, setState] = useState({installed: [] as PluginSummary[], catalog: [] as PluginSummary[], loading: true, error: ''});
   const refresh = useCallback(async () => {
     setState(current => ({...current, loading: true}));
     const [installed, catalog] = await Promise.all([repository.listInstalled(), repository.listCatalog()]);
-    const items = catalog.ok ? catalog.value.items : [];
-    setState({installed: [...installed.ok ? installed.value : [], ...items.filter(item => item.installed)], catalog: items, loading: false,
-      error: !installed.ok ? installed.code : !catalog.ok ? catalog.code : ''});
+    setState({installed: installed.ok ? installed.value : [], catalog: catalog.ok ? catalog.value.items : [], loading: false,
+      error: installed.ok ? '' : installed.code});
   }, [repository]);
   // Loads from the native plugin manager (external system) on mount.
   // eslint-disable-next-line react-hooks/set-state-in-effect
