@@ -204,6 +204,9 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
         return t * t * (3.0 - 2.0 * t);
       }
       half4 main(float2 p) {
+        // RenderEffect evaluates beyond the view's bounds; the clamped taps there would repeat the
+        // edge column (a scrollbar, a bubble) across whatever lies beside the view.
+        if (p.x < 0.0 || p.y < 0.0 || p.x > size.x || p.y > size.y) return half4(0.0);
         float t = max(ramp(p.y, zones.x, zones.y), ramp(p.y, zones.z, zones.w));
         float sigma = max(sigmaMax * t, sigmaMin);
         half4 c;

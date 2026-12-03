@@ -92,6 +92,9 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
       bottomSharp={height > 0 ? height - bottomSpace - 24 : -1} bottomFull={height} sigma={chatBlur.edgeSigma} fade>
       <FlatList testID={searching ? 'sidebar-search-results' : 'chat-sidebar'} data={searching ? chats : listThreads} keyExtractor={thread => thread.id}
         removeClippedSubviews={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" extraData={taskStates}
+        // Android flashes a scrollbar when the list appears; at the sidebar's edge the top blur would
+        // smear it across the chat as it slides in (a light band, then a fading line at the right edge).
+        showsVerticalScrollIndicator={false}
         contentContainerStyle={[styles.list, {paddingTop: top, paddingBottom: bottomSpace + 24}]}
         ListHeaderComponent={header}
         ListEmptyComponent={empty}
