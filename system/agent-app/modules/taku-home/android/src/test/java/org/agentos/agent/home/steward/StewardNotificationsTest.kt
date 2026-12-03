@@ -136,6 +136,15 @@ class StewardNotificationsTest {
     assertEquals(listOf("http://127.0.0.1:47928"), computers[0].urls)
   }
 
+  @Test fun usbPairedComputersRetainLocalMdnsFallbackAndRejectOtherHosts() {
+    val computers = StewardComputers.parse("""[
+      {"computerId":"usb","name":"MacBook Pro","token":"t","pairedUrl":"http://127.0.0.1:47928","urls":["http://macbook-pro.local:47928","http://192.168.1.5:47928","http://evil.com:47928","http://127.0.0.1:47928"]},
+      {"computerId":"lan","name":"Mac Studio","token":"t","pairedUrl":"http://192.168.1.5:47928","urls":["http://127.0.0.1:47928","http://studio.local:47928","http://192.168.1.5:47928"]}
+    ]""")
+    assertEquals(listOf("http://macbook-pro.local:47928", "http://127.0.0.1:47928"), computers[0].urls)
+    assertEquals(listOf("http://192.168.1.5:47928"), computers[1].urls)
+  }
+
   @Test fun theSessionWindowOnlyOpensWellFormedIds() {
     assertTrue(StewardSessionActivity.Ids.valid("mbp-1", "sess_42"))
     assertTrue(!StewardSessionActivity.Ids.valid("mbp 1", "sess_42"))
