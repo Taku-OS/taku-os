@@ -35,13 +35,13 @@ bash system/tryon/app/build.sh
 
 Native dependency preparation is the only dependency download step. SHA-256 and size are pinned in `app/dependencies.lock.json`; subsequent native dependency use is offline. The default signer helper may fetch missing, hash-pinned public AOSP development test material, exactly as Home's build does; cached signing material is verified before reuse. Default dependencies and outputs are in ignored repository `out/`. `TAKU_TRYON_NATIVE_DEPS` may select another verified cache. Standalone builds use `scripts/aosp-test-keys.py` and the shared public development `out/development-signing/platform.pk8`/`platform.x509.pem`, matching Home while retaining an ordinary app UID. `TAKU_TRYON_KEYSTORE`, `TAKU_TRYON_KEY_ALIAS` and `TAKU_TRYON_KEYSTORE_PASS_SPEC` can explicitly select an existing keystore, including the approved Pixel compatibility signer. Generated signers, archives, APKs and JARs are not source contributions. No build command installs to a phone or starts a model.
 
-For a Soong source build, prepare the same verified archives in ignored module downloads before building `TakuTryOn`:
+For a Soong source build, set `TAKU_PREINSTALL_TRYON=true` in the product before inheriting the Taku product and prepare the same verified archives in ignored module downloads:
 
 ```sh
 python3 system/tryon/app/prepare-native-deps.py --download --soong
 ```
 
-`Android.bp` statically links the pinned WebRTC, Java-WebSocket/SLF4J, and Agora AARs. The built-in app uses the platform certificate with an ordinary UID; there is no shared UID. The versioned character handoff contract is shared with Home; application permission and notification helpers remain app-owned. Set `TAKU_PREINSTALL_TRYON=true` to include the app in a debug image. The default product stays unchanged.
+`Android.bp` statically links the pinned WebRTC, Java-WebSocket/SLF4J, and Agora AARs. The product flag enables the app and its binary dependencies in Soong and adds the app to the debug image. The shared Java contracts remain available in a source-only build. The built-in app uses the platform certificate with an ordinary UID. The versioned character handoff contract is shared with Home, and application permission and notification helpers remain app-owned.
 
 Third-party provenance, original licenses and notices are in `app/third-party/`, and standalone APKs include them with the verified dependency receipt. Android's installed sans-serif is used; no unlicensed reference artwork or font binaries are included.
 

@@ -14,6 +14,7 @@ endif
 $(eval PRODUCT_PACKAGES_DEBUG += $(_taku_device_debug_packages))
 # Optional native preview; stage the checksum-pinned AARs before opting in.
 ifeq ($(TAKU_PREINSTALL_TRYON),true)
+$(call soong_config_set,taku_tryon,preinstall,true)
 PRODUCT_PACKAGES_DEBUG += TakuTryOn
 endif
 
