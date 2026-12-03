@@ -25,8 +25,12 @@ A background preview is read-only; opening it delegates to the
 existing native screen controls. Closing the UI leaves the task running.
 
 The chat is full screen (Figma 2-1). Only its window blurs what lies underneath, so the Feed,
-Home and other apps look alike behind it: the system cross-window blur at σ 64 dp (Backdrop
-Blur/3xl) under Surface/400, or an opaque #E3E3E3 where the device has blur off. Android 17
+Home and other apps look alike behind it: the system cross-window blur under the active
+appearance's tint, Dark σ 12 dp under 92 % black (the design's GLASS frost 24) or Light σ 64 dp
+(Backdrop Blur/3xl) under Surface/400. Where Android reports cross-window blur off
+(`WindowManager.isCrossWindowBlurEnabled()`: no SurfaceFlinger blur support, Settings →
+Developer options → "Allow window-level blurs" off, Battery Saver, or tunnelled video) the window
+is an opaque #121212 / #E3E3E3 instead, and switches back by itself when blur returns. Android 17
 renders this radius smoothly; Android 16's Kawase blur shows a grid at it. The conversation blurs and fades progressively where it
 scrolls under the title row and the composer (`EdgeBlurView`, Android 13+).
 
@@ -39,9 +43,9 @@ work there is no row. A Task that needs the user also has a card in TAKU's strea
 asked; a plain choice (`ask_user`, a single-choice runtime question) or a one-tap approval is
 answered there with the gateway's `answer` for that Task's own request, after which the card and
 the capsule both read "In progress" and only "View task" remains. A confirmation with details to
-review, free text or secrets are answered on the Task's page. On a Task's page the menu becomes
-Back to TAKU, the title is the Task's, the capsule row is hidden and the composer reads "Reply in
-this task...". The statuses come from `readSession {statusOnly:true}` of each followed thread,
+review, free text or secrets are answered on the Task's page. On a Task's page the same menu opens
+the sidebar (TAKU is its first row), the title is the Task's ("New task" until the runtime names
+it), the capsule row is hidden and the composer reads "Reply in this task...". The statuses come from `readSession {statusOnly:true}` of each followed thread,
 one read at a time and only while TAKU is on screen; nothing is inferred from message text. An
 empty TAKU conversation greets the user with quick starts that put an opening line in the composer
 and send nothing. When a request fails in TAKU's own conversation (or that conversation can no

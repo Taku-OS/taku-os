@@ -611,9 +611,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     scrollIntent.current = createScrollIntent();
     scroll.current?.scrollToOffset({offset: y, animated: false});
   }, [stripShown, viewKey]);
-  // The title row names where the user is: TAKU, or the open Task.
+  // The title row names where the user is: TAKU, or the open Task ("New task" until the runtime names it, side task 1725:5703).
   const pageTitle = live.active ? ct('liveTalk') : isMainChat ? chatTitle
-    : props.session?.title || props.threads.find(thread => thread.id === props.draftSessionId)?.title || ct('task');
+    : props.session?.title || props.threads.find(thread => thread.id === props.draftSessionId)?.title || ct('newTask');
   const composerHint = ct(isMainChat ? 'messageTaku' : 'replyInTask');
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const {contentOffset, contentSize, layoutMeasurement} = event.nativeEvent;
