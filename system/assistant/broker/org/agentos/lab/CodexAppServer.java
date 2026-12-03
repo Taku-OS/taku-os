@@ -898,10 +898,9 @@ public final class CodexAppServer implements AutoCloseable {
                     content.put(new JSONObject().put("type", "skill").put("name", skill.getString("name")).put("path", skill.getString("path")));
                 }
             }
-            ComposerInput.appendAttachments(content, request.optJSONArray("attachments"));
             if (cancelledBeforeTurn(directory, request)) return;
-            JSONObject params =
-                    new JSONObject().put("threadId", activeThread).put("input", content);
+            JSONObject params = ComposerInput.turnParams(TaskBroker.ROOT.getParentFile(), activeThread,
+                    request.getString("prompt"), content, request.optJSONArray("attachments"));
             for (String key : new String[]{"model", "effort", "multiAgentMode", "serviceTier"})
                 if (request.has(key)) params.put(key, request.opt(key));
             String permission=request.optString("permissionMode","full");
@@ -989,10 +988,10 @@ public final class CodexAppServer implements AutoCloseable {
                 } catch (Exception historyUnavailable) {
                     // Execution has already reached a real terminal state; a view refresh
                     // failure must not turn completed device work into a failed task.
-                    message += " History has not fully synchronized. Reopen the conversation to refresh.";
+                    message += TaskBroker.HISTORY_UNSYNCED;
                 }
             }
-            if (HarnessContext.auditIncomplete) message += " Some Harness receipts have not been saved; native execution results are unchanged.";
+            if (HarnessContext.auditIncomplete) message += TaskBroker.HARNESS_INCOMPLETE;
             TaskBroker.state(directory, request, status, message);
             writePanelCompletion(directory, request, status);
             TaskBroker.write(new File(directory, "done"), status);
