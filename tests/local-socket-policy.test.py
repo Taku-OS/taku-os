@@ -76,8 +76,10 @@ def check_display_binding_regressions():
         ),
         "serve before gate": ("LocalSocket client = server.accept();",
                               "LocalSocket client = server.accept(); serve(client, handler, shutdown);"),
-        "dispatch without rejection": ("client.close();", "worker.start(); client.close();"),
-        "dead accept loop": ("while (running) {", "if (false) { while (running) {"),
+        "worker before gate": ("LocalSocket client = server.accept();",
+                               "LocalSocket client = server.accept();"
+                               "new Thread(() -> serve(client, handler, shutdown)).start();"),
+        "dead gate": ("if (!isCallerAuthorized", "if (false && !isCallerAuthorized"),
     }
     for name, (old, new) in mutations.items():
         assert old in source, f"Mutation fixture is stale: {name}"
