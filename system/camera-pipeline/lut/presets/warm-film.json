@@ -1,0 +1,75 @@
+{
+  "presetVersion": 1,
+  "id": "warm-film",
+  "title": "暖调胶片",
+  "category": "film",
+  "recipe": {
+    "recipeVersion": 1,
+    "inputColorSpace": "srgb",
+    "basic": {
+      "filter": "warm",
+      "intensity": 0.95,
+      "exposure": -0.08,
+      "saturation": 0.88
+    },
+    "toneCurve": {
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0.18,
+          0.12
+        ],
+        [
+          0.45,
+          0.43
+        ],
+        [
+          0.75,
+          0.81
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    "splitToning": {
+      "shadows": {
+        "hueDegrees": 212,
+        "amount": 0.035
+      },
+      "highlights": {
+        "hueDegrees": 38,
+        "amount": 0.06
+      }
+    }
+  },
+  "spatial": {
+    "grainAmount": 0.055,
+    "grainSize": 2,
+    "vignette": 0.44,
+    "chromaticAberration": 0.0015,
+    "softFocus": 0.08,
+    "sharpen": 0
+  },
+  "layers": [
+    {
+      "assetId": "builtin.dust.01",
+      "sha256": "1b32ad20a6bb9cbd5635e87b50e772441a526421f2cdfdefc6daba5afc2dac27",
+      "opacity": 0.45,
+      "blend": "screen",
+      "seedPolicy": "fixed"
+    }
+  ],
+  "frame": {
+    "style": "none"
+  },
+  "dateStamp": {
+    "enabled": false,
+    "format": "yy.mm.dd",
+    "utcOffsetMinutes": 480
+  }
+}

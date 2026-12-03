@@ -14,6 +14,11 @@ _taku_device_system_ext_properties := lineage.updater.uri=https://worker.taku.ai
 endif
 endif
 
+# The image builder stages this file only for a source-matched Camera runtime.
+ifneq ($(filter userdebug eng,$(TARGET_BUILD_VARIANT)),)
+-include vendor/taku/pixel-camera-runtime/product.mk
+endif
+
 # Include in the existing product node to preserve Android inheritance ordering.
 include vendor/taku/image/taku-core.mk
 _taku_device_debug_packages :=

@@ -19,6 +19,7 @@ PER_RUN_OUTPUTS = (
     'product-branding-integration.json', 'product-branding-migration.json', 'resume-check.json', 'incremental-check.json',
     'ninja-fifo-guard.log', 'resource-adjustments.json', 'system-ai-rom.json', 'google-services-artifacts.json',
     'google-apps-artifacts.json', 'audio-rom.json',
+    'pixel-camera-framework.json',
     'carrier-defaults-source.json', 'carrier-defaults-apk.json',
     'carrier-defaults-apk-signature.txt', 'carrier-defaults-apk-badging.txt',
 )
@@ -121,6 +122,9 @@ def snapshot():
             if (ROOT/name).is_file() and not (ROOT/name).is_symlink():files.append(name)
     files+=list(audio['sourceInputs'])
     files+= [x['path'] for x in asset_lock['assets']]
+    camera_runtime = ROOT / 'system/camera-pipeline/pixel/integration/runtime.py'
+    if camera_runtime.is_file():
+        files += runpy.run_path(str(camera_runtime))['snapshot_paths'](ROOT)
     records=[{'path':name,'sha256':digest(ROOT/name)} for name in sorted(set(files))]
     key=hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
     dest=OUT/'snapshots'/key
