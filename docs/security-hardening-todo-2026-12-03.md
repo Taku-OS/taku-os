@@ -1,13 +1,13 @@
 # Taku OS 安全加固后续待办清单（2026-12-03）
 
-> 基于 [#137](https://github.com/Taku-OS/taku-os/pull/137)（`feat/sec-enforcing-user-hardening`）已落地的 `user/release-keys` + Enforcing SELinux + 非 root 守护进程基线，以及 [security-hardening-audit-2026-12-03.md](security-hardening-audit-2026-12-03.md) 的实机验证与代码审计结果，梳理后续所有待办事项、依赖关系与验收标准。**Track B（B1 ~ B3）已在叠层分支 `feat/sec-p0-fixes` 完成代码实现与主机测试，待实机复测；Track C / D 尚未启动。**
+> 基于 [#137](https://github.com/Taku-OS/taku-os/pull/137)（`feat/sec-enforcing-user-hardening`）已落地的 `user/release-keys` + Enforcing SELinux + 非 root 守护进程基线，以及 [security-hardening-audit-2026-12-03.md](security-hardening-audit-2026-12-03.md) 的实机验证与代码审计结果，梳理后续所有待办事项、依赖关系与验收标准。**Track B（B1 ~ B3）已在叠层分支 `feat/sec-p0-fixes` 完成代码实现、主机单测，并在 Pixel 10a (`stallion`) `user/release-keys` + Enforcing 真机（构建 `20261203172136`）完成闭环实机与对抗探针验收；Track C / D 尚未启动。**
 
 ## 总览路线图
 
 | 阶段 | 主题 | 包含项 | 状态 | 前置依赖 |
 | --- | --- | --- | --- | --- |
 | Track A | PR #137 合并与发版衔接 | A1 ~ A3 | 进行中（等 Review） | `@programmerguys` Review |
-| Track B | P0 安全缺陷清零 | B1 ~ B3（P0-1 ~ P0-3） | 代码与主机测试已完成（`feat/sec-p0-fixes`，待实机验收） | #137 合入 `main` |
+| Track B | P0 安全缺陷清零 | B1 ~ B3（P0-1 ~ P0-3） | 代码、单测与真机 Enforcing 验收已完成（`feat/sec-p0-fixes`） | #137 合入 `main` |
 | Track C | P1 纵深防御与运行时密钥隔离 | C1 ~ C5（P1-5 ~ P1-8） | 未开始 | Track B 完成 |
 | Track D | 目标机型验收、锁 BL 与发版治理 | D1 ~ D4（P0-4、P2-9） | 未开始 | Track A/B（锁 BL 建议在 Track C 后） |
 
@@ -29,11 +29,11 @@
 
 ---
 
-## Track B：P0 安全缺陷清零（代码已完成，待实机复测）
+## Track B：P0 安全缺陷清零（已完成真机 Enforcing 闭环验收）
 
-- [x] **B1（P0-1）. 修复 Android 17 `platform_app_36` SELinux 域不匹配**
-  - **已落地**（`feat/sec-p0-fixes`）：将 [image/sepolicy/](../image/sepolicy/platform_app.te) 中所有裸 `platform_app` 替换为 Android 17 公共属性 `platform_app_all`（同时覆盖 `platform_app` 与 `platform_app_36`），补齐 `sock_file` / `system_app` `connectto` / `taku_netguard` 策略，并新增 [tests/sepolicy-contract.test.py](../tests/sepolicy-contract.test.py) 接入 `npm run check:images`。
-  - **待实机复测**：Enforcing 真机冷启后确认 6 个 Taku 平台 App 与 `taku_broker` 通信零 AVC 拒绝、`AudioSettings` 订阅正常。
+- [x] **B1（P0-1）. 修复 Android 17 `platform_app_36` SELinux 域不匹配与 MLS 约束**
+  - **已落地**（`feat/sec-p0-fixes`）：将 [image/sepolicy/](../image/sepolicy/platform_app.te) 中所有裸 `platform_app` 替换为 Android 17 公共属性 `platform_app_all`（覆盖 `platform_app` 与 `platform_app_36`）；为 `taku_broker` / `taku_display` 补 `mlstrustedsubject`、为 `taku_data_file` 补 `mlstrustedobject`（满足 AOSP `private/mls` 对 `platform_app_36:s0:c512,c768` 的 `unix_stream_socket connectto` 与 `sock_file write` 约束）；补齐 `sock_file` / `system_app` `connectto` / `taku_netguard` 策略，并新增 [tests/sepolicy-contract.test.py](../tests/sepolicy-contract.test.py) 接入 `npm run check:images`。
+  - **真机验收通过**（Pixel 10a `20261203172136` Enforcing `user/release-keys`）：6 个 `platform_app_36` 平台 App 全程零 AVC，`org.agentos.audio` 连接 `@taku-audio-config` 无拒绝。
 
 - [x] **B2（P0-2）. 消除 3 个延迟绑定 abstract socket 的开机抢占 DoS 面**
   - **已落地**（`feat/sec-p0-fixes`）：
@@ -41,11 +41,11 @@
     2. `taku-account-token`（[TakuAccountTokenServer.java](../system/assistant/src/org/agentos/assistant/TakuAccountTokenServer.java) + [TakuProxyRelay.java](../system/assistant/broker/org/agentos/lab/TakuProxyRelay.java)）与 `taku-mirror` / `taku-mirror-<key>`（[VirtualDisplayHost.java](../system/display/src/org/agentos/lab/VirtualDisplayHost.java) + [DisplaySlot.java](../system/display/src/org/agentos/lab/DisplaySlot.java) + [DisplayControl.java](../system/display/src/org/agentos/lab/DisplayControl.java) + 全部 6 处客户端）迁移为 `/data/local/agentos/runtime/sockets/` 下 `0600` 文件系统 socket（含符号链接校验、独占锁、保留底层 `LocalSocket` FD 引用）。
     3. `taku-audio-engine`（[AudioSocket.kt](../system/audio-engine/src/org/agentos/audio/AudioSocket.kt) + [AudioBridgeReceiver.kt](../system/audio-engine/src/org/agentos/audio/AudioBridgeReceiver.kt) + [AudioOpenAccessProvider.kt](../system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt) + [AudioPipe.kt](../system/audio-engine/client/org/agentos/audio/AudioPipe.kt)）移除 abstract socket，改为通过 Binder `openFile("content://org.agentos.audio.open-access/cli/attach", "rw")` 传递匿名 `ParcelFileDescriptor.createSocketPair()`（仅放行 Binder UID `0`/`2000`），重编 `TakuAudioEngine.apk` / `audio-bridge.jar` 并刷新 [system/audio-engine/rom-input-lock.json](../system/audio-engine/rom-input-lock.json)。
     4. 增强 [tests/local-socket-policy.test.py](../tests/local-socket-policy.test.py) 强制校验上述三类服务零 abstract bind。
-  - **待实机复测**：真机重启后验证音频 CLI、Taku 账号令牌中继、虚拟屏镜像全部正常且普通 App 无法抢占。
+  - **真机验收通过**（Pixel 10a `20261203172136` Enforcing）：`/proc/net/unix` 确认仅存在 `/data/local/agentos/runtime/sockets/{taku-account-token,taku-mirror}`，已无 `@taku-account-token` / `@taku-mirror*` / `@taku-audio-engine`；`AudioPipe` 经 Binder `socketpair` 正常返回 `audio.capabilities` 且零 AVC；`taku-device displays.status` 正常返回独立虚拟屏；普通第三方对抗探针 App（UID ≥ 10000）调 `/cli/attach` 报 `SecurityException: PERMISSION_DENIED`、直连两处文件系统 socket 均报 `IOException: Permission denied`。
 
 - [x] **B3（P0-3）. 修复 `127.0.0.1:7890` 回环代理无 `taku-netguard` 防护**
-  - **已落地**（`feat/sec-p0-fixes`）：在 [image/runtime/taku-netguard](../image/runtime/taku-netguard) 中改为严格 `-s` 精确匹配系统包 UID（防包名前缀伪造），当预装系统版 `com.follow.clash` 或 `/data/local/agentos/network-proxy.auto` 存在时安装 `oem_taku_proxy`（`OUTPUT -o lo -p tcp --sport 7890`），仅放行 UID `0`/`1000`/系统 FlClash UID，对其余用户态监听套接字（`--socket-exists`）直接 `tcp-reset` 拦截握手；新增 [tests/taku-netguard.test.py](../tests/taku-netguard.test.py)（含 AOSP `NetUtilsWrapper-1.0` 规则白名单校验）接入 `npm run check:images`。
-  - **待实机复测**：模拟 FlClash 停止并由普通 App 监听 `127.0.0.1:7890` 时，确认无法截获系统 AI 运行时流量。
+  - **已落地**（`feat/sec-p0-fixes`）：在 [image/runtime/taku-runtime.rc](../image/runtime/taku-runtime.rc) 为 `service taku_netguard` 补 `group root system`（消除检查 `0750 system:system` 目录时的 `dac_read_search`/`dac_override` AVC）；在 [image/runtime/taku-netguard](../image/runtime/taku-netguard) 中改为 `-s` 精确匹配系统包 UID，当预装系统版 `com.follow.clash` 或 `/data/local/agentos/network-proxy.auto` 存在时安装 `oem_taku_proxy`（`OUTPUT -o lo -p tcp --sport 7890`），仅放行 UID `0`/`1000`/系统 FlClash UID，对其余用户态监听套接字使用 `-m owner --uid-owner 1-4294967294 -j REJECT --reject-with tcp-reset`（跳过 Linux 6.1 `file == NULL` 的内核 `ctl_sk` 闭端口 RST，同时在握手前拦截第三方仿冒者）；新增 [tests/taku-netguard.test.py](../tests/taku-netguard.test.py)（含 AOSP `NetUtilsWrapper-1.0` 白名单校验）接入 `npm run check:images`。
+  - **真机验收通过**（Pixel 10a `20261203172136` Enforcing）：`taku_netguard` 零 DAC AVC；空端口 `127.0.0.1:7890` 3 ms 内即时返回 `Connection refused`（无超时）；`127.0.0.1:3425` 对 UID 2000 1 ms 返回 `Connection refused`；停掉 FlClash 后普通第三方 App（UID ≥ 10000）监听 `127.0.0.1:7890` 在握手前被拦截，0 连接建立。
 
 ---
 
