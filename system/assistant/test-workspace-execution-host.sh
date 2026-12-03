@@ -15,10 +15,10 @@ compile_jvm "$task_out/classes" "$ANDROID_JAR:$task_json" \
  system/assistant/tests/workspace-execution/org/agentos/lab/WorkspaceExecutionTest.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.WorkspaceExecutionTest | tee "$task_out/result.txt"
 
-mkdir -p "$task_out/observed-tap"
-"$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_json:$ANDROID_JAR" -d "$task_out/observed-tap" \
+mkdir -p "$task_out/observed-action"
+"$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_json:$ANDROID_JAR" -d "$task_out/observed-action" \
  system/display/src/org/agentos/lab/ModelCapture.java \
- system/assistant/tests/observed-tap/org/agentos/lab/ObservedTapTest.java
+ system/assistant/tests/observed-action/org/agentos/lab/ObservedActionTest.java
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" \
- -cp "$task_out/observed-tap:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
- org.agentos.lab.ObservedTapTest | tee -a "$task_out/result.txt"
+ -cp "$task_out/observed-action:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
+ org.agentos.lab.ObservedActionTest | tee -a "$task_out/result.txt"

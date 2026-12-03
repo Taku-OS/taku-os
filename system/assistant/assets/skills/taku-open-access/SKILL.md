@@ -580,20 +580,27 @@ Policy is saved before cleanup. Read `revocations` by generation: pending, relea
 
 To match the Taku Home bookmark count, count `result.screens` rows with `homePreviewEligible:true`. An explicit close keeps the row counted with `stopping:true` until the broker removes it. The bookmark opens a blurred Home view with sharp preview cards. The **×** below a card releases that workspace without a confirmation dialog. Home previews return to the previous Home page on exit. A live viewer opened outside Home can also minimize to a movable preview.
 
-### Observe the result of a tap
+### Observe the result of one input action
 
-`taku_phone.tap({"x":360,"y":640})` keeps the original text-only acknowledgment. To get an image in the same tool result, use `tap({"x":360,"y":640,"after":"observe"})`. Add `"mode":"compact"` for a 720×1280 JPEG (quality 78). The default and `"mode":"full"` use PNG. Both formats use the same display coordinates. Use full for small text or precise controls. Only tap accepts `after`; swipe and typing can be followed by a separate observation.
+`tap`, `swipe` and `type_text` return their original text-only receipts when called with their usual arguments. Add `"after":"observe"` to request a frame in the same result. The default and `"mode":"full"` return a 720×1280 PNG. With `"mode":"compact"` the result carries a JPEG at quality 78 with the same coordinates. Use full for small text or precise controls.
 
-A combined tap still needs write access, the assigned screen and any required user confirmation. A guarded booking uses its existing safe-input checks. Read both fields in the text result before taking another action.
+```text
+tap({"x":360,"y":640,"after":"observe"})
+swipe({"fromX":360,"fromY":950,"toX":360,"toY":350,"durationMs":400,"after":"observe","mode":"compact"})
+type_text({"text":"東京","after":"observe","mode":"full"})
+```
+
+Each call needs write access, the assigned screen and any required confirmation. Guarded booking input uses its existing page and authorization checks. A swipe requests the frame after releasing the pointer. Typing uses the existing Unicode input helper and requests the frame after input completion. For a drag that needs inspection while held, continue to use separate `touch` phases and `observe_background`.
 
 | Field | Meaning |
 | --- | --- |
+| `action` | The input tool that was called (`tap`, `swipe` or `type_text`). |
 | `actionState` | `rejected_before_input` means this invocation stopped before injection. `dispatched` means the input executor acknowledged the action. `unknown` means delivery is uncertain or this call ID was already attempted. |
 | `observationState` | `fresh_frame` includes a frame produced after dispatch. It may still show an animation. `no_new_frame` means the 600 ms observation window elapsed. `unavailable` includes a stopped, replaced, off or black screen. |
 | `callId`, `generation`, `frameSequence` | Identify the call, screen host and returned frame. Without an image the sequence is the pre-input sequence when known. Unavailable identities are null. |
 | `frame` | A returned model frame carries its own `captureRequestId`, `generation`, `displayId`, `frameSequence`, `frameElapsedMs`, `width`, `height`, `mime` and encoded byte count (`bytes`). Image data follows in the same tool result. |
 
-If the image is missing after a dispatched or uncertain tap, use the read-only `observe_background({})` to check the page before deciding on further input. For a smaller standalone observation, use `observe_background({"mode":"compact"})`. Omitted mode or explicit `"full"` uses the original PNG screenshot path. An older display host can still provide that PNG. Start a new conversation after deploying updated tools so the model receives their new schemas.
+If the frame or input acknowledgment is missing, use the read-only `observe_background({})` to check the page. Inspect the scroll position or field contents before deciding on further input. Replaying an attempted call ID in the same turn requires a separate observation and never repeats the input. For a smaller standalone observation, use `observe_background({"mode":"compact"})`. Omitted mode or explicit `"full"` uses the original PNG screenshot path. An older display host can still provide that PNG. Start a new conversation after deploying updated tools so the model receives their new schemas.
 
 ### Background screens while the main screen sleeps
 

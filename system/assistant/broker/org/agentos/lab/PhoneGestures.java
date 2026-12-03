@@ -139,11 +139,6 @@ final class PhoneGestures {
             if(!Boolean.TRUE.equals(inject.invoke(manager,event,2)))throw new IOException("The system rejected the independent-screen touch");
         } finally { event.recycle(); }
     }
-    static int integer(JSONObject args,String name) throws Exception {
-        Object value=args.get(name);
-        if(!(value instanceof Integer))throw new IOException("Gesture parameter must be an integer: "+name);
-        return (Integer)value;
-    }
     private static String owner(JSONObject call) throws Exception {
         String thread=call.optString("threadId"),turn=call.optString("turnId");
         if(!thread.matches("[a-f0-9-]{36}") || !turn.matches("[a-f0-9-]{36}"))throw new IOException("Current task and execution turn are missing");
@@ -152,26 +147,15 @@ final class PhoneGestures {
     static JSONObject touch(JSONObject call,int display,JSONObject args) throws Exception {
         return guarded(display,()->{
             PhoneGestureSession pointer=pointer(display);
-            pointer.touch(owner(call),display,args.getString("phase"),integer(args,"x"),integer(args,"y"));
+            pointer.touch(owner(call),display,args.getString("phase"),PhoneGestureSession.integer(args,"x"),PhoneGestureSession.integer(args,"y"));
             return state(display);
         });
     }
-    static JSONObject swipe(JSONObject call,int display,JSONObject args) throws Exception {
-        String owner=owner(call);int x=integer(args,"fromX"),y=integer(args,"fromY"),toX=integer(args,"toX"),toY=integer(args,"toY"),duration=integer(args,"durationMs");
-        PhoneGestureSession.coordinates(x,y);PhoneGestureSession.coordinates(toX,toY);
-        if(duration<100 || duration>5000)throw new IOException("Swipe duration must be between 100 and 5000 milliseconds");
+    static JSONObject swipe(JSONObject call,int display,PhoneSwipe swipe,PhoneActionObservation observation) throws Exception {
+        String owner=owner(call);
         return guarded(display,()->{
-         PhoneGestureSession pointer=pointer(display);pointer.touch(owner,display,"DOWN",x,y);
-         try {
-            long start=SystemClock.uptimeMillis();
-            while(true) {
-                long elapsed=SystemClock.uptimeMillis()-start;float fraction=Math.min(1f,(float)elapsed/duration);
-                pointer.touch(owner,display,"MOVE",Math.round(x+(toX-x)*fraction),Math.round(y+(toY-y)*fraction));
-                if(fraction>=1f)break;Thread.sleep(16);
-            }
-            pointer.touch(owner,display,"UP",toX,toY);
-         } finally { pointer.cancelOwner(owner); }
-         return state(display);
+            swipe.dispatch(pointer(display),owner,display,SystemClock::uptimeMillis,observation);
+            return state(display);
         });
     }
     static JSONObject state(int display) throws Exception {

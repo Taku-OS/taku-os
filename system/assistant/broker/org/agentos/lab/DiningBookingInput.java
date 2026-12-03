@@ -138,7 +138,7 @@ final class DiningBookingInput {
     }
 
     static JSONObject applyInput(Request request, JSONObject call, JSONObject args, String tool,
-            PhoneExecutionScreens.Screen screen, PhoneTapObservation tap) throws Exception {
+            PhoneExecutionScreens.Screen screen, PhoneActionObservation observation) throws Exception {
         JSONObject input = safeInput(tool, args);
         String turn = call.getString("turnId");
         var automation = PhoneTextInput.AUTOMATION_LOCK;
@@ -153,9 +153,9 @@ final class DiningBookingInput {
                     .put("input", input).put("bookingTaskId", request.task())
                     .put("executionThreadId", request.thread()).put("bookingKey", request.bookingKey()),
                     request, turn, screen, task);
-            if (tap != null) tap.beforeInput();
+            if (observation != null) observation.beforeInput();
             JSONObject result = DiningPollInput.nativeCall(callback);
-            if (tap != null && Boolean.TRUE.equals(result.opt("inputApplied"))) tap.dispatched();
+            if (observation != null && Boolean.TRUE.equals(result.opt("inputApplied"))) observation.dispatched();
             if (result.optBoolean("cancelled") || !Boolean.TRUE.equals(result.opt("inputApplied"))
                     || visibleTask(registry, request, turn, screen, lease) != task)
                 throw error("BOOKING_SAFE_INPUT_UNVERIFIED");

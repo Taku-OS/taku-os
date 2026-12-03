@@ -7,29 +7,38 @@ import java.util.UUID;
 import org.json.JSONObject;
 
 /** Tracks the single dispatch boundary independently of the subsequent screenshot. */
-final class PhoneTapObservation {
+final class PhoneActionObservation {
+    private static final String REPLAY_ADVICE = "ACTION_ALREADY_ATTEMPTED: observe_background before deciding what to do";
     private final JSONObject call;
     private final boolean approved;
     private final File receipts;
+    private boolean claimed;
     private String actionState = "rejected_before_input";
     private long beforeSequence = -1, dispatchEndNanos;
     PhoneExecutionScreens.Screen screen;
 
-    PhoneTapObservation(JSONObject call, boolean approved, File receipts) {
+    PhoneActionObservation(JSONObject call, boolean approved, File receipts) {
         this.call = call;
         this.approved = approved;
         this.receipts = receipts;
     }
 
     static JSONObject bindTarget(JSONObject call) throws Exception {
-        JSONObject target = DedicatedScreensOnDevice.shared().tapTarget(call.getString("threadId"), call.getString("turnId"));
-        return new JSONObject(call.toString()).put("tapTarget", target);
+        JSONObject target = DedicatedScreensOnDevice.shared().actionTarget(call.getString("threadId"), call.getString("turnId"));
+        return new JSONObject(call.toString()).put("actionTarget", target);
     }
 
     static boolean requested(JSONObject call) {
         JSONObject args = call.optJSONObject("arguments");
-        return NativeBridge.matchesTool(call.optString("tool"), "tap") && args != null
+        return supports(call) && args != null
                 && (args.has("after") || args.has("mode"));
+    }
+
+    static boolean supports(JSONObject call) {
+        return switch (PhoneNativeTools.toolName(call)) {
+            case "tap", "swipe", "type_text" -> true;
+            default -> false;
+        };
     }
 
     private static String key(String value) {
@@ -44,41 +53,57 @@ final class PhoneTapObservation {
         File directory = turnDirectory(root, thread, turn);
         if (directory.isDirectory()) {
             try { SkillUninstall.deleteTree(directory.toPath()); }
-            catch (IOException error) { System.err.println("Tap receipt cleanup: " + error); }
+            catch (IOException error) { System.err.println("Action receipt cleanup: " + error); }
         }
     }
 
-    private void requireControl() throws Exception {
+    void requireControl() throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         String thread = call.getString("threadId");
         try (CleanupWork.Held held = NativeBridge.lock()) {
             String mode = NativeBridge.phonePermissions.getOrDefault(thread, "full");
             if (!NativeBridge.phoneTurnActive(call) || NativeBridge.hasPhoneQuestion(thread)
                     || mode.equals("readOnly") || (mode.equals("ask") && !approved))
-                throw new IOException("TAP_PERMISSION_CHANGED");
+                throw new IOException("ACTION_PERMISSION_CHANGED");
         }
-        DedicatedScreensOnDevice.shared().requireTapControl(thread, call.getString("turnId"), screen, call.getJSONObject("tapTarget"));
+        DedicatedScreensOnDevice.shared().requireActionControl(thread, call.getString("turnId"), screen, call.getJSONObject("actionTarget"));
+    }
+
+    private static File receiptFile(File root, JSONObject call) {
+        return new File(turnDirectory(root, call.optString("threadId"), call.optString("turnId")),
+                key(call.optString("callId")));
+    }
+
+    static boolean attempted(File root, JSONObject call) {
+        return supports(call) && !call.optString("callId").isEmpty() && receiptFile(root, call).isFile();
+    }
+
+    JSONObject replay() throws Exception {
+        actionState = "unknown";
+        return failureReceipt(REPLAY_ADVICE);
     }
 
     void beforeInput() throws Exception {
         String thread = call.getString("threadId"), turn = call.getString("turnId"), id = call.getString("callId");
-        if (thread.isEmpty() || turn.isEmpty() || id.isEmpty()) throw new IOException("TAP_CALL_ID_REQUIRED");
+        if (thread.isEmpty() || turn.isEmpty() || id.isEmpty()) throw new IOException("ACTION_CALL_ID_REQUIRED");
         beforeSequence = PhoneGestures.observationSequence(screen);
         if (beforeSequence < 0) throw new IOException("INVALID_FRAME_SEQUENCE");
         requireControl();
-        File directory = turnDirectory(receipts, thread, turn);
-        if (!directory.mkdirs() && !directory.isDirectory()) throw new IOException("TAP_RECEIPT_UNAVAILABLE");
-        if (!new File(directory, key(id)).createNewFile()) {
+        File marker = receiptFile(receipts, call);
+        File directory = marker.getParentFile();
+        if (!directory.mkdirs() && !directory.isDirectory()) throw new IOException("ACTION_RECEIPT_UNAVAILABLE");
+        if (!marker.createNewFile()) {
             actionState = "unknown";
-            throw new IOException("TAP_ALREADY_ATTEMPTED: observe_background before deciding what to do");
+            throw new IOException(REPLAY_ADVICE);
         }
+        claimed = true;
         requireControl();
         actionState = "unknown";
     }
 
     void dispatched() throws InterruptedException {
         dispatchEndNanos = System.nanoTime();
-        if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Tap delivery interrupted");
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Input delivery interrupted");
         actionState = "dispatched";
     }
 
@@ -89,7 +114,8 @@ final class PhoneTapObservation {
             frame = PhoneGestures.capture(screen, mode, beforeSequence, dispatchEndNanos);
             requireControl();
         } catch (Exception error) {
-            return failed(NativeBridge.publicError(error)).put("success", true);
+            JSONObject result = receipt(action, "unavailable").put("error", NativeBridge.publicError(error));
+            return PhoneNativeTools.text(result.toString());
         }
         JSONObject result = receipt(action, frame == null ? "no_new_frame" : "fresh_frame");
         if (frame == null) return PhoneNativeTools.text(result.toString());
@@ -98,12 +124,17 @@ final class PhoneTapObservation {
     }
 
     JSONObject failed(String message) throws Exception {
+        if (!claimed && attempted(receipts, call)) return replay();
+        return failureReceipt(message);
+    }
+
+    private JSONObject failureReceipt(String message) throws Exception {
         JSONObject result = receipt(screen == null ? new JSONObject() : screen.json(), "unavailable").put("error", message);
         return PhoneNativeTools.failure(result.toString());
     }
 
     private JSONObject receipt(JSONObject value, String observation) throws Exception {
-        return value.put("action", "tap").put("actionState", actionState).put("observationState", observation)
+        return value.put("action", PhoneNativeTools.toolName(call)).put("actionState", actionState).put("observationState", observation)
                 .put("callId", call.opt("callId") == null ? JSONObject.NULL : call.opt("callId"))
                 .put("generation", screen == null ? JSONObject.NULL : screen.generation)
                 .put("frameSequence", beforeSequence < 0 ? JSONObject.NULL : beforeSequence);

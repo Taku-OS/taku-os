@@ -207,9 +207,19 @@ public final class WorkspaceExecutionTest {
                 &&!schema.getBoolean("additionalProperties"),"description change preserves the existing request input contract");
     }
     static void observationContract() throws Exception {
-        JSONObject tap=phoneTool("tap").getJSONObject("inputSchema");
-        check(tap.getJSONArray("required").toString().equals("[\"x\",\"y\"]")
-                && tap.getJSONObject("properties").length()==4 && tap.getJSONObject("properties").has("after") && tap.getJSONObject("properties").has("mode"), "tap signature");
+        Map<String,List<String>> requiredFields=Map.of("tap",List.of("x","y"),
+                "swipe",List.of("fromX","fromY","toX","toY","durationMs"),"type_text",List.of("text"));
+        for(var entry:requiredFields.entrySet()) {
+            JSONObject schema=phoneTool(entry.getKey()).getJSONObject("inputSchema");
+            JSONObject properties=schema.getJSONObject("properties");
+            check(schema.getJSONArray("required").toString().equals(new JSONArray(entry.getValue()).toString())
+                    && properties.length()==entry.getValue().size()+2,entry.getKey()+" preserves required arguments");
+            check(properties.getJSONObject("after").getJSONArray("enum").toString().equals("[\"observe\"]")
+                    && properties.getJSONObject("mode").getJSONArray("enum").toString().equals("[\"full\",\"compact\"]"),
+                    entry.getKey()+" observation options");
+        }
+        check(!phoneTool("touch").getJSONObject("inputSchema").getJSONObject("properties").has("after"),
+                "held touch remains independent");
         for(String name:List.of("observe_background","show_background","notebook_query"))
             check(phoneTool(name).getJSONObject("inputSchema").getJSONArray("required").length()==0, name+" remains callable without arguments");
         JSONObject observe=phoneTool("observe_background").getJSONObject("inputSchema");

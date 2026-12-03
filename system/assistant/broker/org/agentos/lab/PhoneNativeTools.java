@@ -82,17 +82,16 @@ final class PhoneNativeTools {
       + "Observe the resulting page and verify the query, city and candidate branch addresses. This tool reports dispatch only.",
     new JSONObject().put("query", string(PhoneYelpSearchRoute.MAX_FIELD_LENGTH))
       .put("location", string(PhoneYelpSearchRoute.MAX_FIELD_LENGTH))));
-  tools.put(tool("tap","Tap coordinates on the independent screen. Set after to observe for one dispatch and a post-input frame. If the image is missing or dispatch is uncertain, observe_background before deciding on more input.",new JSONObject()
-    .put("x",new JSONObject().put("type","integer")).put("y",new JSONObject().put("type","integer"))
-    .put("after",new JSONObject().put("type","string").put("enum",new JSONArray().put("observe")))
-    .put("mode",observationMode().put("description","Image format for after=observe. Default full.")),"x","y"));
-  tools.put(tool("swipe","Perform one continuous drag or scroll on the independent screen, then release. Observe the actual result before another action.",new JSONObject()
+  tools.put(observableTool("tap","Tap coordinates on the independent screen.",new JSONObject()
+    .put("x",new JSONObject().put("type","integer")).put("y",new JSONObject().put("type","integer")),"x","y"));
+  tools.put(observableTool("swipe","Perform one continuous drag or scroll on the independent screen, then release.",new JSONObject()
     .put("fromX",coordinate(720)).put("fromY",coordinate(1280)).put("toX",coordinate(720)).put("toY",coordinate(1280))
-    .put("durationMs",new JSONObject().put("type","integer").put("minimum",100).put("maximum",5000))));
+    .put("durationMs",new JSONObject().put("type","integer").put("minimum",100).put("maximum",5000)),
+    "fromX","fromY","toX","toY","durationMs"));
   tools.put(tool("touch","Hold and inspect a visible drag: DOWN once, MOVE to reveal content, and observe_background while still held. MOVE the pointer to the final observed target before releasing; observe again if needed, then UP at exactly the same coordinates as the last MOVE. UP only releases; it does not drag to a new target. Use CANCEL to abandon the gesture. One pointer belongs to this native turn. Inactivity releases it after 15 seconds; inspect remainingMillis. Never use this to bypass a verification service.",new JSONObject()
     .put("phase",new JSONObject().put("type","string").put("enum",new JSONArray().put("DOWN").put("MOVE").put("UP").put("CANCEL")))
     .put("x",coordinate(720)).put("y",coordinate(1280))));
-  tools.put(tool("type_text","Enter text on the independent execution screen.",new JSONObject().put("text",new JSONObject().put("type","string"))));
+  tools.put(observableTool("type_text","Enter Unicode text on the independent execution screen.",new JSONObject().put("text",new JSONObject().put("type","string")),"text"));
   tools.put(tool("notebook_recall",
     "Read-only lookup of screenshots the user explicitly saved in Taku Notebook. Use this for a saved item such as a restaurant or a motion reference."
     + " For the latest saved restaurant, use category Restaurants and omit query. Category must match the full label."
@@ -143,6 +142,11 @@ final class PhoneNativeTools {
  private static JSONObject observationMode()throws Exception {
   return new JSONObject().put("type","string").put("enum",new JSONArray().put("full").put("compact"));
  }
+ private static JSONObject observableTool(String name,String description,JSONObject properties,String... required)throws Exception {
+  properties.put("after",new JSONObject().put("type","string").put("enum",new JSONArray().put("observe")))
+    .put("mode",observationMode().put("description","Image format for after=observe. Default full."));
+  return tool(name,description+" Set after to observe for a post-input frame. If the frame or acknowledgment is missing, use observe_background before further input.",properties,required);
+ }
  static JSONObject coordinate(int bound)throws Exception{return new JSONObject().put("type","integer").put("minimum",0).put("maximum",bound-1);}
  static JSONObject tool(String name,String description,JSONObject properties)throws Exception {
   java.util.List<String> fields=new java.util.ArrayList<>();
@@ -168,34 +172,42 @@ final class PhoneNativeTools {
  }
  static void clearBookingTurns() { bookingTurns.clear(); }
  @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
- private static final File TAP_RECEIPTS=new File(TaskBroker.ROOT,"tap-receipts");
- static void tapTurnEnded(String thread,String turn){PhoneTapObservation.turnEnded(TAP_RECEIPTS,thread,turn);}
- static boolean observedTap(JSONObject call){return PhoneTapObservation.requested(call);}
- static JSONObject bindTapTarget(JSONObject call)throws Exception{return PhoneTapObservation.bindTarget(call);}
+ // Reuse the receipt directory created by the original observed tap.
+ private static final File ACTION_RECEIPTS=new File(TaskBroker.ROOT,"tap-receipts");
+ static void actionTurnEnded(String thread,String turn){PhoneActionObservation.turnEnded(ACTION_RECEIPTS,thread,turn);}
+ static boolean observedAction(JSONObject call){return PhoneActionObservation.requested(call);}
+ static JSONObject bindActionTarget(JSONObject call)throws Exception{return PhoneActionObservation.bindTarget(call);}
  static JSONObject rejected(JSONObject call,String message)throws Exception {
-  return observedTap(call) ? new PhoneTapObservation(call,false,TAP_RECEIPTS).failed(message) : failure(message);
+  if(observedAction(call))return new PhoneActionObservation(call,false,ACTION_RECEIPTS).failed(message);
+  if(PhoneActionObservation.attempted(ACTION_RECEIPTS,call))return new PhoneActionObservation(call,false,ACTION_RECEIPTS).replay();
+  return failure(message);
  }
  static Dispatch bindForDispatch(JSONObject call,boolean approved) {
   DiningBookingInput.Request booking = bookingTurns.scope(call, CodexAppServer.currentRequest, CodexAppServer.activeThread);
   return () -> {
-   PhoneTapObservation tap=observedTap(call)?new PhoneTapObservation(call,approved,TAP_RECEIPTS):null;
-   try{return execute(call,booking,tap);}
-   catch(Exception error){if(tap==null)throw error;return tap.failed(NativeBridge.publicError(error));}
+   PhoneActionObservation observation=observedAction(call)?new PhoneActionObservation(call,approved,ACTION_RECEIPTS):null;
+   try{return execute(call,booking,observation);}
+   catch(Exception error){if(observation==null)throw error;return observation.failed(NativeBridge.publicError(error));}
   };
  }
  static JSONObject execute(JSONObject p)throws Exception {
-  if(observedTap(p))try{p=bindTapTarget(p);}catch(Exception denied){return rejected(p,NativeBridge.publicError(denied));}
+  if(observedAction(p))try{p=bindActionTarget(p);}catch(Exception denied){return rejected(p,NativeBridge.publicError(denied));}
   return bindForDispatch(p,false).run();
  }
- private static JSONObject execute(JSONObject p,DiningBookingInput.Request booking,PhoneTapObservation tap)throws Exception {
-  String name=p.getString("tool");name=name.substring(Math.max(name.lastIndexOf('.'),name.lastIndexOf('/'))+1);if(name.startsWith("taku_phone__"))name=name.substring(12);
+ static String toolName(JSONObject call) {
+  String name=call.optString("tool");
+  name=name.substring(Math.max(name.lastIndexOf('.'),name.lastIndexOf('/'))+1);
+  return name.startsWith("taku_phone__") ? name.substring(12) : name;
+ }
+ private static JSONObject execute(JSONObject p,DiningBookingInput.Request booking,PhoneActionObservation observation)throws Exception {
+  String name=toolName(p);
   JSONObject args=p.optJSONObject("arguments");if(args==null)args=new JSONObject();
   String mode=args.optString("mode","full");
-  if (tap!=null || name.equals("observe_background")) {
+  if (observation!=null || name.equals("observe_background")) {
    if (args.has("mode") && !("compact".equals(args.opt("mode")) || "full".equals(args.opt("mode"))))
     throw new IOException("INVALID_OBSERVATION_MODE");
-   if (tap!=null) {
-    if (!"observe".equals(args.opt("after"))) throw new IOException("TAP_REQUIRES_AFTER_OBSERVE");
+   if (observation!=null) {
+    if (!"observe".equals(args.opt("after"))) throw new IOException("ACTION_REQUIRES_AFTER_OBSERVE");
     args=new JSONObject(args.toString());
     args.remove("after");args.remove("mode");
    }
@@ -259,13 +271,18 @@ final class PhoneNativeTools {
     : bookingInput ? DiningBookingInput.PACKAGE : args.optString("packageName");
   return DedicatedScreensOnDevice.shared().withScreen(thread, p.optString("turnId"), use, pkg,
     screen -> {
-     if(tap!=null)tap.screen=screen;
+     if(observation!=null)observation.screen=screen;
+     if(PhoneActionObservation.attempted(ACTION_RECEIPTS,p)) {
+      PhoneActionObservation previous=observation!=null?observation:new PhoneActionObservation(p,false,ACTION_RECEIPTS);
+      previous.screen=screen;
+      return previous.replay();
+     }
      if (bookingInput) {
       PhoneGestures.prepare(screen);
-      JSONObject result=DiningBookingInput.applyInput(booking,p,arguments,toolName,screen,tap);
-      return tapResult(tap,result,mode);
+      JSONObject result=DiningBookingInput.applyInput(booking,p,arguments,toolName,screen,observation);
+      return actionResult(observation,result,mode);
      }
-     return executeScreen(p, arguments, toolName, screen,tap,mode);
+     return executeScreen(p, arguments, toolName, screen,observation,mode);
     });
  }
  static java.util.List<String> packages(JSONObject args) throws Exception {
@@ -329,11 +346,11 @@ final class PhoneNativeTools {
   }
   return text(result.toString());
  }
- private static JSONObject tapResult(PhoneTapObservation tap,JSONObject result,String mode)throws Exception {
-  if(tap==null)return text(result.toString());
-  return tap.observe(result,mode);
+ private static JSONObject actionResult(PhoneActionObservation observation,JSONObject result,String mode)throws Exception {
+  if(observation==null)return text(result.toString());
+  return observation.observe(result,mode);
  }
- static JSONObject executeScreen(JSONObject call,JSONObject args,String name,PhoneExecutionScreens.Screen screen,PhoneTapObservation tap,String mode)throws Exception {
+ static JSONObject executeScreen(JSONObject call,JSONObject args,String name,PhoneExecutionScreens.Screen screen,PhoneActionObservation observation,String mode)throws Exception {
   // Every action renews the screen's wake lock and wakes a screen that slept, not only captures.
   if(!name.equals("observe_background")&&!name.equals("device_info"))PhoneGestures.wake(screen);
   if(name.equals("open_app")){
@@ -353,7 +370,9 @@ final class PhoneNativeTools {
    case "show_background":return text(BackgroundPresentation.show(DedicatedScreensOnDevice.shared(),call.getString("threadId"),screen,BackgroundPresentation.duration(args)).toString());
    case "inspect_uber_upcoming":return text(PhoneRideReview.inspect(call,screen).toString());
    case "handoff_for_review":return text(PhoneRideReview.handoff(call,args,screen).toString());
-   case "swipe":return text(PhoneGestures.swipe(call,screen.displayId,args).toString());
+   case "swipe":
+    JSONObject swipe=PhoneGestures.swipe(call,screen.displayId,PhoneSwipe.parse(args),observation);
+    return actionResult(observation,swipe,mode);
    case "touch":return text(PhoneGestures.touch(call,screen.displayId,args).toString());
    case "device_info":return text(screen.json().put("android",TaskBroker.command("/system/bin/getprop","ro.build.version.release").trim()).put("model",TaskBroker.command("/system/bin/getprop","ro.product.model").trim()).toString());
    case "observe_background":
@@ -367,15 +386,25 @@ final class PhoneNativeTools {
    case "open_yelp_search":return text(PhoneYelpSearchRoute.open(args, screen, call).toString());
    case "tap":
     // On a dead screen Android drops the tap and input still reports success: ask the screen process first.
-    if(tap==null)PhoneGestures.requireLive(screen);
+    if(observation==null)PhoneGestures.requireLive(screen);
     int x=args.getInt("x"),y=args.getInt("y");PhoneGestureSession.coordinates(x,y);
-    if(tap!=null)tap.beforeInput();
+    if(observation!=null)observation.beforeInput();
     TaskBroker.command("/system/bin/input","-d",display,"tap",String.valueOf(x),String.valueOf(y));
-    if(tap!=null)tap.dispatched();
-    return tapResult(tap,screen.json().put("action","tap").put("ok",true),mode);
-   case "type_text":String value=args.getString("text");if(value.length()>4000)throw new IOException("Input text is too long");PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();
-    try{DiningPollInput.requireAutomationAvailable();if(Thread.currentThread().isInterrupted())throw new InterruptedException();if(!PhoneExecutionScreens.current(screen))throw new IOException("SCREEN_GENERATION_CHANGED");PhoneTextInput.enter(screen.displayId,value);return text(screen.json().put("action","type_text").put("ok",true).toString());}
-    finally{PhoneTextInput.AUTOMATION_LOCK.unlock();}
+    if(observation!=null)observation.dispatched();
+    return actionResult(observation,screen.json().put("action","tap").put("ok",true),mode);
+   case "type_text":
+    String value=args.getString("text");
+    if(value.length()>4000)throw new IOException("Input text is too long");
+    PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();
+    try {
+     DiningPollInput.requireAutomationAvailable();
+     if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+     if(!PhoneExecutionScreens.current(screen))throw new IOException("SCREEN_GENERATION_CHANGED");
+     if(observation!=null)observation.beforeInput();
+     PhoneTextInput.enter(screen.displayId,value);
+     if(observation!=null)observation.dispatched();
+    } finally {PhoneTextInput.AUTOMATION_LOCK.unlock();}
+    return actionResult(observation,screen.json().put("action","type_text").put("ok",true),mode);
    default:throw new IOException("Unknown phone tool");
   }
  }
