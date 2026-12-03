@@ -5,7 +5,7 @@
  * Task rows also read the user's latest message, the last activity (ms) and the unread mark.
  */
 export type TakuHomeThread = {id: string; title: string; preview: string; updatedAt: number;
-  lastUserText?: string; activityAt?: number; unread?: boolean; working?: boolean};
+  lastUserText?: string; lastReplyText?: string; activityAt?: number; unread?: boolean; working?: boolean};
 
 /** Figma 2-5 dates: "1 Nov" (day month), "11月1日" in Chinese; thread times may be seconds or ms. */
 export function shortDate(value: number, language: 'en' | 'zh'): string {

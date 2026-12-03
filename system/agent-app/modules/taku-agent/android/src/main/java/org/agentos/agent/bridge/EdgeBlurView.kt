@@ -28,6 +28,11 @@ import expo.modules.kotlin.views.ExpoView
  * [glass] is the backdrop of a floating glass card (the composer's "+" menu, Figma GLASS frost):
  * inside that rounded rect the children are replaced by their Gaussian blur, sampled from beyond
  * the card's edge as a real backdrop would be; outside it nothing changes.
+ *
+ * [refraction] bends the children at the left and right edges, the Home feed's pinned-row lens
+ * (taku-home `Shaders.edgeRefraction`, Figma "Taku · Edge Refraction": flare 0.25, dispersion 0.4,
+ * a 12 dp lens and a 28 dp progressive blur): a row scrolling sideways magnifies vertically, splits
+ * colour slightly and softens as it runs off the screen. [EDGE_REFRACTION] is that shader verbatim.
  */
 class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var topSharp = -1f; var topFull = 0f
@@ -40,6 +45,8 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
   var uniformSigma = 0f
   /** The glass card's backdrop: x, y, width, height, corner radius, σ, all dp; null for none. */
   var glass: List<Float>? = null
+  /** The Home pinned row's edge lens on both sides. */
+  var refraction = false
 
   private var applied: List<Float>? = null
 
@@ -48,7 +55,8 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
   fun update() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || width <= 0 || height <= 0) return
     val d = resources.displayMetrics.density
-    val key = listOf(width.toFloat(), height.toFloat(), topSharp, topFull, bottomSharp, bottomFull, sigma, if (fade) 1f else 0f, uniformSigma, d) + glass.orEmpty()
+    val key = listOf(width.toFloat(), height.toFloat(), topSharp, topFull, bottomSharp, bottomFull, sigma, if (fade) 1f else 0f, uniformSigma, d,
+      if (refraction) 1f else 0f) + glass.orEmpty()
     if (key == applied) return
     applied = key
     setRenderEffect(effect(d))
@@ -56,6 +64,24 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
 
   @RequiresApi(Build.VERSION_CODES.TIRAMISU)
   private fun effect(d: Float): RenderEffect? {
+    val content = contentEffect(d)
+    if (!refraction) return content
+    val lens = RenderEffect.createRuntimeShaderEffect(RuntimeShader(EDGE_REFRACTION).apply {
+      setFloatUniform("sides", 1f, 1f)
+      setFloatUniform("size", width.toFloat(), height.toFloat())
+      setFloatUniform("edge", 12f * d)
+      setFloatUniform("blurZone", 28f * d)
+      setFloatUniform("maxSigma", 6f * d)
+      setFloatUniform("flare", 0.25f)
+      setFloatUniform("dispersion", 0.4f)
+      setFloatUniform("density", d)
+    }, "content")
+    // The lens bends what the other effects already drew.
+    return content?.let { RenderEffect.createChainEffect(lens, it) } ?: lens
+  }
+
+  @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+  private fun contentEffect(d: Float): RenderEffect? {
     val edges = edgeEffect(d)
     val card = glass?.takeIf { it.size == 6 && it[2] > 0f && it[3] > 0f && it[5] > 0f } ?: return edges
     // RenderEffect's blur takes a radius, σ = 0.57735 r + 0.5 (as the window backdrop converts it).
@@ -105,6 +131,50 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
   private companion object {
     /** σ share per round (0.2² + 0.4² + 0.894² ≈ 1); each round's tap step ≤ the σ before it. */
     val ROUNDS = floatArrayOf(0.2f, 0.4f, 0.894f)
+
+    /** taku-home `Shaders.EDGE_REFRACTION`, verbatim (a test keeps the two identical). */
+    const val EDGE_REFRACTION = """
+    uniform shader content;
+    uniform float2 size;
+    uniform float edge;
+    uniform float blurZone;
+    uniform float maxSigma;
+    uniform float flare;
+    uniform float dispersion;
+    uniform float density;
+    uniform float2 sides;
+    half4 tap(float2 p) { return content.eval(clamp(p, float2(0.5), size - 0.5)); }
+    half4 main(float2 p) {
+      float d = min(sides.x > 0.5 ? p.x : 1e6, sides.y > 0.5 ? size.x - p.x : 1e6);
+      if (d >= max(edge, blurZone)) return content.eval(p);
+      float t = smoothstep(0.0, 1.0, clamp(1.0 - d / edge, 0.0, 1.0));
+      float stretch = 1.0 + flare * t * t;
+      float cy = size.y * 0.5;
+      float qy = cy + (p.y - cy) / stretch;
+      float shift = dispersion * t * t * density;
+      float b = clamp(1.0 - d / blurZone, 0.0, 1.0);
+      float sigma = maxSigma * b * b;
+      if (sigma < 0.35) {
+        half4 cr = tap(float2(p.x, qy + shift));
+        half4 cg = tap(float2(p.x, qy));
+        half4 cb = tap(float2(p.x, qy - shift));
+        return half4(cr.r, cg.g, cb.b, max(cr.a, max(cg.a, cb.a)));
+      }
+      float stepLen = sigma * 0.4;
+      half4 r = half4(0.0); half4 g = half4(0.0); half4 bl = half4(0.0);
+      float wsum = 0.0;
+      for (int i = -6; i <= 6; i++) {
+        float x = float(i) * stepLen;
+        float w = exp(-0.5 * x * x / (sigma * sigma));
+        r += tap(float2(p.x + x, qy + shift)) * w;
+        g += tap(float2(p.x + x, qy)) * w;
+        bl += tap(float2(p.x + x, qy - shift)) * w;
+        wsum += w;
+      }
+      r /= wsum; g /= wsum; bl /= wsum;
+      return half4(r.r, g.g, bl.b, max(r.a, max(g.a, bl.a)));
+    }
+  """
     /** Keeps the content inside (or outside) a rounded rect, with a one-pixel anti-aliased edge. */
     const val GLASS_MASK = """
       uniform shader content;

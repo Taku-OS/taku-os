@@ -78,7 +78,28 @@ export function TaskCard({language, threadId, title, status, askedKey, prompt, o
   </View>;
 }
 
+/**
+ * A Task that finished while the user was elsewhere ("Single Chat Flow" 2-1 1725:2396): its name
+ * and the opening of its reply, on Surface/100 glass with Rounded/3xl corners. Tapping it opens the
+ * Task, which reads it and takes the card away. It shows only the Task's own reply.
+ */
+export function TaskDoneCard({language, threadId, title, summary, onView}: {
+  language: 'en' | 'zh'; threadId: string; title: string;
+  /** The opening of the Task's latest reply ('' when the list has none yet). */
+  summary: string;
+  onView: () => void;
+}) {
+  const t = chatText(language);
+  return <Pressable testID={`task-done-${threadId}`} accessibilityRole="button" accessibilityLabel={`${t('viewTask')}: ${title}${summary ? `. ${summary}` : ''}`}
+    onPress={onView} style={({pressed}) => [styles.done, pressed && styles.pressed]}>
+    <Text numberOfLines={1} style={[chatType.bodyLgMedium(containsChinese(title)), styles.title]}>{title}</Text>
+    {!!summary && <Text numberOfLines={2} style={[chatType.bodyMd(containsChinese(summary)), styles.body]}>{summary}</Text>}
+  </Pressable>;
+}
+
 const styles = themedStyles(() => StyleSheet.create({
+  // 2-1: Surface/100, Rounded/3xl, 12 dp padding; Body/Medium/lg name over a Body/md Surface/800 line.
+  done: {borderRadius: 24, backgroundColor: chatColors.assistantBubble, padding: 12, gap: 4},
   // Wireframe: a 24 dp rounded card across the stream, one hairline outline, 20 dp padding.
   card: {borderRadius: 24, borderWidth: StyleSheet.hairlineWidth * 2, borderColor: chatColors.cardOutline,
     backgroundColor: chatColors.assistantBubble, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 22, gap: 18},

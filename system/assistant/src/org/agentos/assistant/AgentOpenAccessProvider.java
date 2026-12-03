@@ -192,6 +192,15 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 JSONObject usage = NativeClient.state(input.getString("threadId")).optJSONObject("usage");
                 result = new JSONObject().put("threadId", input.getString("threadId")).put("usage", usage == null ? JSONObject.NULL : usage);
             }
+            else if (method.equals("thread/step")) {
+                // The same `native.step` the chat's pinned Task capsules read (broker TurnStep).
+                AgentGatewayProtocol.requireId(input, "threadId");
+                JSONObject state = NativeClient.state(input.getString("threadId"));
+                JSONObject step = state.optJSONObject("step");
+                String turn = state.optString("activeTurnId");
+                result = new JSONObject().put("threadId", input.getString("threadId")).put("working", !turn.isEmpty())
+                        .put("activeTurnId", turn).put("step", step == null ? JSONObject.NULL : step);
+            }
             else if (method.equals("account/status")) result = AccountStatus.read();
             else if (method.equals("account/login/start")) {
                 only(input, "type", "open");

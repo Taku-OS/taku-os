@@ -174,7 +174,7 @@ taku_call "$D" manageAssistant '{"operation":"thread/goal/get","threadId":"THREA
 
 | Operations | Arguments and behavior |
 |---|---|
-| `threads/list` | No fields. The chat sidebar's conversation list `{data:[...],source}`, newest first: `id,name,preview,createdAt,updatedAt,status` from the runtime plus `lastUserText` (the user's latest message, one line, ≤280 characters), `lastUserAt`, `lastReplyAt`, `readAt` (Unix ms) and `unread` (a finished reply the user has not seen). `name` falls back to the 2–6 word title the model writes from the first request of an unnamed conversation (`thread/name/set` overrides it; titles follow System AI's `agent-ui` switch). The main conversation (TAKU) is in the list too; the GUI shows it as Taku Bot, which needs the GUI's own selection to identify. |
+| `threads/list` | No fields. The chat sidebar's conversation list `{data:[...],source}`, newest first: `id,name,preview,createdAt,updatedAt,status` from the runtime plus `lastUserText` (the user's latest message, one line, ≤280 characters), `lastReplyText` (the opening of the AI's latest final answer, one line, Markdown marks removed; a finished Task's card in TAKU shows it), `lastUserAt`, `lastReplyAt`, `readAt` (Unix ms) and `unread` (a finished reply the user has not seen; an unread Task that is not working shows as a card in TAKU's stream until it is opened). `name` falls back to the 2–6 word title the model writes from the first request of an unnamed conversation (`thread/name/set` overrides it; titles follow System AI's `agent-ui` switch). The main conversation (TAKU) is in the list too; the GUI shows it as Taku Bot, which needs the GUI's own selection to identify. |
 | `thread/markRead` | `threadId`. Marks it read now; returns `{threadId,readAt,unread:false}` plus its other activity fields. The sidebar's orange dot and Taku Bot's message badge read this mark. |
 | `thread/name/get`, `thread/name/set` | `threadId`; set adds `name` (1–120 UTF-16 units after trim). Get returns `{threadId,name,title}`; set returns `{threadId,loaded:true}` and updates the title in chat and history. |
 | `thread/goal/get`, `thread/goal/clear`, `thread/goal/set` | `threadId`; set adds `status:"active" or "paused"`, `objective` for active, optional positive integer or null `tokenBudget`. |
@@ -217,6 +217,7 @@ taku_call "$M" forget '{"id":"ID"}'
 taku_call "$D" account/usage/read '{}'
 taku_call "$D" account/rateLimits/read '{}'
 taku_call "$D" thread/usage '{"threadId":"THREAD_ID"}'
+taku_call "$D" thread/step '{"threadId":"THREAD_ID"}'
 ```
 
 App Permission Center `read` and `setMode` above use the same policy as Taku AI settings. In manual mode, per-app grants and mode escalation are reserved for its UI (`MANUAL_MODE_LOCKED`).
@@ -321,7 +322,7 @@ Pending requests use `/assistant-management?section=requests`. List returns `{th
 
 `requests/submit.values` maps IDs to strings (including booleans and numbers in text form); approvals without fields use `{}`. Secret fields can instead be `{fieldId:value}` JSON in a file descriptor under `extras["credential"]`. Duplicate sources return `KEY_SOURCE_AMBIGUOUS`; missing/unknown/wrongly typed values return `INVALID_ARGUMENT`. Cancel declines. `requests/respond` takes `{threadId,key,response}` for native payloads: normal question answer, `{text}` for tool result, or `{decision:"accept"}` for native approvals. Third-party apps cannot read or answer secret requests (`SECURE_INPUT_REQUIRED`). Attestation needs an upstream token; Taku cannot issue one. Wrong thread, stale key or replay returns `REQUEST_EXPIRED`; unconfirmed delivery returns `REQUEST_RESPONSE_FAILED`.
 
-`readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` or `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it.
+`readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` or `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it. `thread/step` returns `{threadId,working,activeTurnId,step}`: what the running turn is doing now, as the chat's pinned Task capsules show it. `step` is null with no turn running; otherwise `type` (the item at work: a tool type such as `webSearch`, `commandExecution`, `fileChange`, `mcpToolCall`, `dynamicToolCall`, or `reasoning`, or `agentMessage` while the reply is written), the tool call's own `tool`, `server` and `namespace` when it has them, and `title`, the heading of the turn's latest reasoning summary (≤60 characters), kept while later tools run. Copied from the runtime's items; nothing is inferred.
 
 ## Screen suggestions
 

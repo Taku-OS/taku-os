@@ -170,8 +170,11 @@ const blurs: Record<ChatAppearance, {backdropSigma: number; edgeSigma: number; c
  */
 export const chatTitle = 'TAKU';
 
-/** Figma 2-1 geometry (dp); `strip` is the row of Task capsules under the title (38 dp capsules, 8 dp below). */
-export const chatMetrics = {side: 16, header: 64, itemGap: 24, replyGap: 12, composerBottom: 40, bubbleMinInset: 48, composerMax: 380, strip: 46};
+/**
+ * Figma 2-1 geometry (dp); `strip` is the room the pinned Task row takes under the title: the
+ * conversation starts 80 dp below the title row (1-0 1725:1974; 60 dp capsules, 20 dp below).
+ */
+export const chatMetrics = {side: 16, header: 64, itemGap: 24, replyGap: 12, composerBottom: 40, bubbleMinInset: 48, composerMax: 380, strip: 80};
 
 /** Motion: the sidebar's push in and out (the drawer's curve, kept quick) and the shared press fade. */
 export const chatMotion = {drawerMs: 280, drawerCloseMs: 220, drawerEase: [0.22, 1, 0.36, 1] as const, colorMs: 200};

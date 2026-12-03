@@ -18,6 +18,7 @@ import java.util.concurrent.Executors;
  * <ul>
  *   <li>{@code lastUserText} / {@code lastUserAt}: the user's most recent message and when it was sent;</li>
  *   <li>{@code lastReplyAt}: when the AI last finished a turn (a reply or an error the user should see);</li>
+ *   <li>{@code lastReplyText}: the opening of its latest final answer, one line, for a finished Task's card;</li>
  *   <li>{@code readAt}: when a reader last marked the thread read ({@link #markRead});</li>
  *   <li>{@code title}: a short title the model wrote from the user's first request.</li>
  * </ul>
@@ -105,6 +106,19 @@ final class ThreadActivity {
     }
 
     /**
+     * The readable text of a final answer (or of an agent message without a phase), its Markdown
+     * marks and app receipts left out; "" for anything else, including commentary between tools.
+     */
+    static String replyText(JSONObject item) {
+        if (item == null || !"agentMessage".equals(item.optString("type"))) return "";
+        String phase = item.isNull("phase") ? "" : item.optString("phase");
+        if (!phase.isEmpty() && !"final_answer".equals(phase)) return "";
+        String text = item.optString("text").replaceAll("(?m)^taku-menu-app:\\S+\\s*$", "")
+                .replaceAll("(?m)^\\s{0,3}(#{1,6}|[-*+]|\\d+[.)]|>)\\s+", "").replaceAll("[*_`]{1,3}", "");
+        return text.trim();
+    }
+
+    /**
      * A runtime event of a listed conversation. [named] says whether the conversation already has a
      * title of its own (one the user or an agent set); only an unnamed one gets a generated title.
      */
@@ -115,7 +129,14 @@ final class ThreadActivity {
         synchronized (ThreadActivity.class) {
             try {
                 if ("item/completed".equals(method)) {
-                    String text = userText(params.optJSONObject("item"));
+                    JSONObject item = params.optJSONObject("item");
+                    String reply = replyText(item);
+                    if (!reply.isEmpty()) {
+                        record(thread).put("lastReplyText", clip(reply, MAX_TEXT));
+                        save();
+                        return;
+                    }
+                    String text = userText(item);
                     if (text.isEmpty()) return;
                     JSONObject one = record(thread);
                     boolean firstRequest = !one.has("lastUserAt");
@@ -158,6 +179,7 @@ final class ThreadActivity {
         if (one != null) {
             if (one.has("lastUserText")) row.put("lastUserText", one.getString("lastUserText"));
             if (one.has("lastUserAt")) row.put("lastUserAt", one.getLong("lastUserAt"));
+            if (one.has("lastReplyText")) row.put("lastReplyText", one.getString("lastReplyText"));
             if (one.has("title") && row.optString("name").isBlank()) row.put("name", one.getString("title"));
         }
         if (reply > 0) row.put("lastReplyAt", reply);

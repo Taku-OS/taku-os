@@ -573,7 +573,7 @@ internal class AgentGatewayProtocol private constructor() {
         @Throws(Exception::class)
         fun nativeView(source: JSONObject, thread: String): JSONObject {
             val result = JSONObject()
-            for (key in arrayOf("activeTurnId", "ready", "plan", "goal", "error", "diff", "usage", "outputs", "executionScreen", "completedTurn", "cancellationCleanup"))
+            for (key in arrayOf("activeTurnId", "ready", "plan", "goal", "error", "diff", "usage", "outputs", "executionScreen", "completedTurn", "cancellationCleanup", "step"))
                 if (source.has(key)) result.put(key, clean(source.get(key), 0))
             val requests = JSONArray()
             val pending = source.optJSONArray("requests")

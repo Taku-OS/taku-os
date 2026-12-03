@@ -15,6 +15,27 @@ export interface TaskState {
   status: TaskStatus;
   /** The requests this Task is waiting on, oldest first, that a card can show. */
   questions: PendingQuestion[];
+  /** What its running turn is doing now (broker `native.step`); absent when the runtime has not said. */
+  step?: TaskStep;
+}
+
+/**
+ * The running turn's current item, as the broker copies it from the runtime (TurnStep.java): the
+ * item type, a tool call's own names, and the heading of the turn's latest reasoning summary.
+ */
+export interface TaskStep {
+  type: string;
+  tool: string;
+  server: string;
+  namespace: string;
+  title: string;
+}
+
+export function taskStep(value: unknown): TaskStep | undefined {
+  const step = record(value);
+  const type = string(step.type);
+  if (!type) return undefined;
+  return {type, tool: string(step.tool), server: string(step.server), namespace: string(step.namespace), title: string(step.title).trim()};
 }
 
 /**
@@ -59,7 +80,8 @@ export function taskState(read: unknown, threadId: string): TaskState | null {
   const status: TaskStatus = questions.length > 0 || working && unsupported > 0 ? 'needsYou'
     : working ? 'inProgress'
     : ['failed', 'needs_user'].includes(string(task.state)) ? 'failed' : 'done';
-  return {status, questions};
+  const step = working ? taskStep(native.step) : undefined;
+  return step ? {status, questions, step} : {status, questions};
 }
 
 /** The same state for the conversation that is open, from the session the chat already follows. */
@@ -70,8 +92,11 @@ export function sessionTaskState(session: SessionView): TaskState | null {
   return {status, questions: session.questions};
 }
 
+const sameStep = (a: TaskStep | undefined, b: TaskStep | undefined) => a === b || !!a && !!b
+  && a.type === b.type && a.tool === b.tool && a.server === b.server && a.namespace === b.namespace && a.title === b.title;
+
 function sameState(a: TaskState | undefined, b: TaskState): boolean {
-  return !!a && a.status === b.status && a.questions.length === b.questions.length
+  return !!a && a.status === b.status && sameStep(a.step, b.step) && a.questions.length === b.questions.length
     && a.questions.every((question, index) => question.key === b.questions[index].key);
 }
 
@@ -123,9 +148,22 @@ export function roundTasks(board: TaskBoard, ids: readonly string[], round: numb
 }
 
 /**
- * The capsules under the title: the Tasks at work, in the list's own order (newest first). A
- * capsule keeps its place when its status changes, so answering a Task turns its capsule where
- * the eye already is instead of moving it.
+ * The Tasks pinned under the title (Figma 1-0 1725:1986): those working, in the list's own order
+ * (newest first). A Task that needs the user, or has finished, leaves the row for a card in the
+ * stream ([taskCards]).
+ */
+export function pinnedTasks<T extends {id: string}>(tasks: readonly T[], board: TaskBoard): {thread: T; step?: TaskStep}[] {
+  const pinned: {thread: T; step?: TaskStep}[] = [];
+  for (const thread of tasks) {
+    const state = board.states[thread.id];
+    if (state?.status === 'inProgress' && !board.answered[thread.id]) pinned.push(state.step ? {thread, step: state.step} : {thread});
+  }
+  return pinned;
+}
+
+/**
+ * The Tasks at work, in the list's own order (newest first). A capsule keeps its place when its
+ * status changes, so answering a Task turns its capsule where the eye already is instead of moving it.
  */
 export function liveTasks<T extends {id: string}>(tasks: readonly T[], board: TaskBoard): {thread: T; status: LiveTaskStatus}[] {
   const live: {thread: T; status: LiveTaskStatus}[] = [];
@@ -190,7 +228,8 @@ export function taskDecision(questions: readonly PendingQuestion[], labels: {all
 
 export interface TaskCard<T> {
   thread: T;
-  status: LiveTaskStatus;
+  /** `done`: the Task finished (or failed) and its reply is unread; its card opens it. */
+  status: LiveTaskStatus | 'done';
   /** The request to decide; null once the Task is working on the user's answer. */
   decision: TaskDecision | null;
   /** The choice the user made from the main stream; '' while the Task still needs them. */
@@ -198,10 +237,11 @@ export interface TaskCard<T> {
 }
 
 /**
- * The Task cards in the main stream: every Task that needs the user, and a Task the user just
- * answered from here for as long as it keeps working on that answer.
+ * The Task cards in the main stream: every Task that needs the user, a Task the user just answered
+ * from here for as long as it keeps working on that answer, and every Task that finished with a
+ * reply the user has not read (the list's `unread`), until it is opened.
  */
-export function taskCards<T extends {id: string}>(tasks: readonly T[], board: TaskBoard,
+export function taskCards<T extends {id: string; unread?: boolean; working?: boolean}>(tasks: readonly T[], board: TaskBoard,
   labels: {allowOnce: string; decline: string}): TaskCard<T>[] {
   const cards: TaskCard<T>[] = [];
   for (const thread of tasks) {
@@ -209,6 +249,8 @@ export function taskCards<T extends {id: string}>(tasks: readonly T[], board: Ta
     if (state?.status === 'needsYou') cards.push({thread, status: 'needsYou', decision: taskDecision(state.questions, labels), answer: ''});
     else if (state?.status === 'inProgress' && board.answered[thread.id])
       cards.push({thread, status: 'inProgress', decision: null, answer: board.answered[thread.id]});
+    else if (thread.unread && !thread.working && (state === undefined || state.status === 'done' || state.status === 'failed'))
+      cards.push({thread, status: 'done', decision: null, answer: ''});
   }
   return cards;
 }

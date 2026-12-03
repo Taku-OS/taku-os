@@ -481,5 +481,6 @@ test('thread rows carry the latest request, activity time, unread and working fr
   assert.equal(row.unread, true);
   assert.equal(row.working, true);
   const [plain] = projectThreads({data: [{id: 'b', preview: 'Hello', updatedAt: 1_790_000_000, status: {type: 'idle'}}]});
-  assert.deepEqual([plain.lastUserText, plain.activityAt, plain.unread, plain.working], ['', 1_790_000_000_000, false, false]);
+  assert.deepEqual([plain.lastUserText, plain.lastReplyText, plain.activityAt, plain.unread, plain.working], ['', '', 1_790_000_000_000, false, false]);
+  assert.equal(projectThreads({data: [{id: 'c', preview: 'x', lastReplyText: 'The layout is ready'}]})[0].lastReplyText, 'The layout is ready');
 });

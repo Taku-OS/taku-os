@@ -102,6 +102,8 @@ export interface ThreadSummary {
   updatedAt: number;
   /** The user's most recent message ('' before the broker has seen one; the list then shows `preview`). */
   lastUserText: string;
+  /** The opening of the AI's latest final answer, one line ('' when the broker has none). */
+  lastReplyText: string;
   /** When the conversation last changed for its reader: its latest message or reply (ms; 0 when unknown). */
   activityAt: number;
   /** The AI finished a reply the user has not read yet (broker ThreadActivity). */
@@ -189,6 +191,11 @@ function activity(item: Json, turnId: string, outputs: Json, index: number): Act
   if (error) details.push(error);
   return {id: `${turnId}/${label(item.id) || `activity-${index}`}`, type, titleKey, name: titleKey === 'tool' ? named?.name || tool : '',
     ...(named?.node !== undefined ? {node: named.node} : {}), text: details.filter(Boolean).join('\n'), status: itemStatus(item)};
+}
+
+/** A running tool step (TaskStep, without its item) as an Activity, for its name. */
+export function stepActivity(step: {type: string; tool?: string; server?: string; namespace?: string}): Activity {
+  return activity({type: step.type, tool: step.tool ?? '', server: step.server ?? '', namespace: step.namespace ?? '', status: 'inProgress'}, 'step', {}, 0);
 }
 
 export function activityName(item: Activity, translate: (key: string) => string): string {
@@ -425,7 +432,7 @@ export function projectThreads(value: unknown): ThreadSummary[] {
     const status = typeof t.status === 'string' ? t.status : string(record(t.status).type);
     return {
       id: string(t.id), title: label(t.name) || label(t.preview), preview: label(t.preview), updatedAt,
-      lastUserText: label(t.lastUserText),
+      lastUserText: label(t.lastUserText), lastReplyText: label(t.lastReplyText),
       activityAt: Math.max(millis(t.lastUserAt), millis(t.lastReplyAt), millis(updatedAt)),
       unread: t.unread === true,
       working: status === 'active',

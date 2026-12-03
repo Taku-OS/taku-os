@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applyTaskState, emptyTaskBoard, liveTasks, markAnswered, pollDelay, retainTasks, roundTasks, sessionTaskState,
+  applyTaskState, emptyTaskBoard, liveTasks, markAnswered, pinnedTasks, pollDelay, retainTasks, roundTasks, sessionTaskState,
   taskCards, taskDecision, taskState, IDLE_POLL_MS, LIVE_POLL_MS, SWEEP_EVERY,
 } from './taskStatus.ts';
 
@@ -175,4 +175,28 @@ test('a Task that left the list cannot keep a capsule or an answer', () => {
   assert.deepEqual(Object.keys(kept.states), ['build']);
   assert.deepEqual(kept.answered, {});
   assert.equal(retainTasks(kept, ['build', 'design']), kept);
+});
+
+test('only working Tasks are pinned, each with its current step; a decision or a finish moves it to a card', () => {
+  const rows = [{id: 'design', title: 'Design a website'}, {id: 'trip', title: 'Kyoto travel plan', unread: true},
+    {id: 'build', title: 'Work area'}, {id: 'old', title: 'Old', unread: true, working: true}];
+  const step = {type: 'webSearch', title: 'Searching a hotel'};
+  let board = emptyTaskBoard;
+  board = applyTaskState(board, 'design', taskState(read('design', {activeTurnId: 't', step: {...step, tool: 'x'}}), 'design'));
+  board = applyTaskState(board, 'build', {status: 'needsYou', questions: [ask('build')]});
+  board = applyTaskState(board, 'trip', {status: 'done', questions: []});
+  assert.deepEqual(pinnedTasks(rows, board).map(item => [item.thread.id, item.step?.title, item.step?.tool]),
+    [['design', 'Searching a hotel', 'x']]);
+  assert.deepEqual(taskCards(rows, board, labels).map(card => [card.thread.id, card.status]),
+    [['trip', 'done'], ['build', 'needsYou']], 'the unread finished Task and the one asking; a working unread one is not done');
+  // Reading it removes the card.
+  assert.deepEqual(taskCards(rows.map(row => ({...row, unread: false})), board, labels).map(card => card.thread.id), ['build']);
+  // A new step from the next read republishes the board; the same step does not.
+  const again = applyTaskState(board, 'design', taskState(read('design', {activeTurnId: 't', step: {...step, tool: 'x'}}), 'design'));
+  assert.equal(again, board);
+  const next = applyTaskState(board, 'design', taskState(read('design', {activeTurnId: 't', step: {type: 'fileChange'}}), 'design'));
+  assert.notEqual(next, board);
+  assert.deepEqual(next.states.design.step, {type: 'fileChange', tool: '', server: '', namespace: '', title: ''});
+  // A finished turn carries no step.
+  assert.equal(taskState(read('design', {step}), 'design').step, undefined);
 });

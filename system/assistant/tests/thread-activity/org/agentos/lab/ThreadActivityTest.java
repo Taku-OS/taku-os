@@ -67,8 +67,37 @@ public final class ThreadActivityTest {
         JSONObject own = ThreadActivity.fields(B, new JSONObject().put("id", B).put("name", "My trip"));
         check("My trip".equals(own.getString("name")), "a title the user set wins");
 
+        ThreadActivity.reset(new JSONObject());
+        JSONObject reply = new JSONObject().put("threadId", A).put("item", new JSONObject().put("type", "agentMessage")
+                .put("phase", "final_answer").put("text", "## Done\n**The overall layout** is ready for review.\ntaku-menu-app:org.x"));
+        ThreadActivity.event("item/completed", reply, true, 10_000);
+        check("Done The overall layout is ready for review.".equals(row(A).getString("lastReplyText")), "the final answer, plain: " + row(A).optString("lastReplyText"));
+        JSONObject commentary = new JSONObject().put("threadId", A).put("item", new JSONObject().put("type", "agentMessage")
+                .put("phase", "commentary").put("text", "Let me check"));
+        ThreadActivity.event("item/completed", commentary, true, 11_000);
+        check(row(A).getString("lastReplyText").startsWith("Done"), "commentary between tools is not the reply");
+        check(!row(A).has("lastUserText"), "a reply is not the user's request");
+
+        // TurnStep: what a running turn is doing, for the pinned Task capsules.
+        JSONObject state = new JSONObject();
+        TurnStep.observe(state, "turn/started", new JSONObject().put("threadId", A).put("turn", new JSONObject().put("id", "t")));
+        TurnStep.observe(state, "item/started", new JSONObject().put("item", new JSONObject().put("type", "reasoning").put("id", "r1")));
+        for (String delta : new String[]{"**Searching ", "for hotels**\n\nI will look"})
+            TurnStep.observe(state, "item/reasoning/summaryTextDelta", new JSONObject().put("itemId", "r1").put("summaryIndex", 0).put("delta", delta));
+        check("Searching for hotels".equals(state.getJSONObject("step").getString("title")), "the reasoning heading names the step");
+        TurnStep.observe(state, "item/started", new JSONObject().put("item", new JSONObject().put("type", "webSearch").put("id", "w")));
+        check("webSearch".equals(state.getJSONObject("step").getString("type"))
+                && "Searching for hotels".equals(state.getJSONObject("step").getString("title")), "a tool keeps the heading that explains it");
+        TurnStep.observe(state, "item/started", new JSONObject().put("item", new JSONObject().put("type", "dynamicToolCall")
+                .put("tool", "panels_create").put("namespace", "taku_phone")));
+        check("panels_create".equals(state.getJSONObject("step").getString("tool")), "a tool call keeps its own name");
+        TurnStep.observe(state, "item/started", new JSONObject().put("item", new JSONObject().put("type", "userMessage")));
+        check("dynamicToolCall".equals(state.getJSONObject("step").getString("type")), "the user's own message is not a step");
+        TurnStep.observe(state, "turn/completed", new JSONObject().put("turn", new JSONObject().put("id", "t")));
+        check(!state.has("step") && !state.has("stepSummary"), "the step ends with its turn");
+
         try { ThreadActivity.markRead("../x", 1); check(false, "markRead checks the identifier"); }
         catch (IllegalArgumentException expected) { }
-        System.out.println("PASS ThreadActivityTest: latest request, unread replies, read marks, titles");
+        System.out.println("PASS ThreadActivityTest: latest request and reply, unread replies, read marks, titles, turn steps");
     }
 }

@@ -49,15 +49,21 @@ blur what lies behind another app's window but cannot refract it.
 Light appearance and the other pages retain their existing edge treatment.
 
 The chat opens on **TAKU**, the one persistent personal main conversation; every other
-conversation is a **Task** (Single Chat). On TAKU the title row reads "TAKU" between the menu (top
-left) and Collapse (top right). Under it, a row of capsules scrolls sideways, one for each Task at
-work with its status: amber "Needs you" while the Task waits on a pending request, blue-grey "In
-progress" while it has an active turn or a queued task. A capsule opens its Task; with no Task at
-work there is no row. A Task that needs the user also has a card in TAKU's stream with what it
+conversation is a **Task** (Single Chat). On TAKU the title row holds the menu (top left) and
+Collapse (top right) around Taku's eyes, its title (Figma 1-0 1725:2046; read aloud as "TAKU"). Under it
+the Tasks at work are pinned (1725:1986): one glass capsule each, newest first, with the Task's
+name and what it is doing now, the turn's own reasoning heading ("Searching a hotel") or the tool
+at work, behind a 14 dp web, Panels or pencil glyph (`native.step`). The row scrolls sideways and
+runs through the Home feed's edge lens at both sides (the same AGSL `EDGE_REFRACTION`, kept
+identical by a test): slightly magnified, colours split, softened. A capsule opens its Task; with
+no Task at work there is no row. A Task that needs the user, or that finished with a reply the user
+has not read (`unread`), leaves the row for a card in TAKU's stream. The decision card shows what it
 asked; a plain choice (`ask_user`, a single-choice runtime question) or a one-tap approval is
-answered there with the gateway's `answer` for that Task's own request, after which the card and
-the capsule both read "In progress" and only "View task" remains. A confirmation with details to
-review, free text or secrets are answered on the Task's page. On a Task's page the same menu opens
+answered there with the gateway's `answer` for that Task's own request, after which the card reads
+"In progress" and only "View task" remains. A confirmation with details to review, free text or
+secrets are answered on the Task's page. A finished Task's card (2-1 1725:2396) shows its name and
+the opening of its reply (`lastReplyText`); tapping it opens the Task, which marks it read and
+removes the card. The 2-1 preview image and follow-up suggestions are not drawn yet. On a Task's page the same menu opens
 the sidebar (TAKU is its first row), the title is the Task's ("New task" until the runtime names
 it), the capsule row is hidden and the composer reads "Reply in this task...". The statuses come from `readSession {statusOnly:true}` of each followed thread,
 one read at a time and only while TAKU is on screen; nothing is inferred from message text. An
@@ -96,8 +102,12 @@ island card opens with the reply, question or error once the turn has one. It op
 on the gesture handle or the Taku icon, and swiping up on the handle leaves it like any app.
 Long-pressing a finished reply opens the 0-3 style menu (dimmed, lightly blurred list, the
 reply lifted on a card, Copy and Select pills); replies carry no copy button. The composer shows
-the microphone while empty and the brand send button once there is text; several lines turn its
-pill into a 24 dp rounded rectangle. The microphone dictates through the shared Audio Engine
+the microphone while empty and the brand send button once there is text. A message that wraps
+stacks it (Figma 1-5 1754:2606): the text full width on top, the actions in a row below, one 32 dp
+rounded rectangle growing upward; it returns to the pill when the text is cleared or shrinks well
+below where it wrapped, so it never flips at the wrap point. The composer is glass: the messages it
+covers show only blurred under it (the list's `EdgeBlur` glass rect, σ 12 dp), as under the "+"
+menu, which takes that backdrop while it is open. The microphone dictates through the shared Audio Engine
 (local, `TakuVoice` in modules/taku-home): the pill shows the 1-5 running transcript, waveform
 and Stop; Stop waits for the last words, adds the text to the draft and Send takes over. Back
 or leaving the conversation cancels the recording. Without the engine, or with voice turned
