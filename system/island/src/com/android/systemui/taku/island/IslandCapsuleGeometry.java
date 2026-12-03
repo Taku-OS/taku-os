@@ -19,6 +19,30 @@ public final class IslandCapsuleGeometry {
         return Math.max(0, center + radius - left);
     }
 
+    /*
+     * Horizontal layout of the capsule from its main disc's left edge, in pixels. With the design
+     * camera the 32 dp disc, a camera circle of radius r centred 40 dp + r in, and the pill 8 dp
+     * after the camera. Beside a notch there is no camera to wrap (the notch is the camera), so the
+     * capsule is "cameraless": the disc and pill form one rounded capsule and the anchor is the
+     * disc centre. That keeps the minimum footprint at the 32 dp disc, which still fits in the
+     * slot between a wide notch and the status icons.
+     */
+
+    /** Anchor (camera centre, or disc centre when cameraless) from the disc's left edge. */
+    public static float anchorOffset(float unit, float cameraRadius, boolean cameraless) {
+        return cameraless ? 16 * unit : 40 * unit + cameraRadius;
+    }
+
+    /** Smallest drawn width: the disc and camera, or only the disc when cameraless. */
+    public static float minimumEnd(float unit, float cameraRadius, boolean cameraless) {
+        return cameraless ? 32 * unit : 40 * unit + 2 * cameraRadius;
+    }
+
+    /** Where the pill starts; its text begins 8 dp later. */
+    public static float pillStart(float unit, float cameraRadius, boolean cameraless) {
+        return cameraless ? 32 * unit : 40 * unit + 2 * cameraRadius + 8 * unit;
+    }
+
     /** Handle length of the authored MetaballShape1 curves as a fraction of the circle radius. */
     static final float HANDLE = 0.5776f;
 

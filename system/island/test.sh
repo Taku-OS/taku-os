@@ -65,5 +65,7 @@ PY
 "$task_java" -cp "$output:$json_jar" IslandPayloadTest
 "$task_javac" --release 17 -d "$output" src/com/android/systemui/taku/island/IslandCapsuleGeometry.java tests/IslandCapsuleGeometryTest.java
 "$task_java" -cp "$output" IslandCapsuleGeometryTest
+"$task_javac" --release 17 -cp "$output" -d "$output" src/com/android/systemui/taku/island/IslandCutoutLayout.java tests/IslandCutoutLayoutTest.java
+"$task_java" -cp "$output" IslandCutoutLayoutTest
 "$task_javac" --release 17 -d "$output" src/org/agentos/island/DotMatrixLoader.java tests/DotMatrixLoaderTest.java
 "$task_java" -cp "$output" DotMatrixLoaderTest design/dot-matrix-loader/thinking-golden.csv
