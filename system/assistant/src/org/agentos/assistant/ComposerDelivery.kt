@@ -52,6 +52,7 @@ internal object ComposerDelivery {
             input.getString("threadId"), input.getString("expectedRevision"), ComposerPlugins.resolve(record, id))
     }
 
+    @JvmStatic
     fun setQuote(context: Context, input: JSONObject): JSONObject =
         ComposerState.setQuote(context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE),
             input.getString("threadId"), input.getString("expectedRevision"), ComposerQuote.resolve(input.opt("quote")))
