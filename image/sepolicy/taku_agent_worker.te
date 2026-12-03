@@ -72,6 +72,7 @@ allow taku_agent_worker self:process execmem;
 allow taku_agent_worker proc_meminfo:file r_file_perms;
 allow taku_agent_worker proc_stat:file r_file_perms;
 allow taku_agent_worker proc_cpuinfo:file r_file_perms;
+allow taku_agent_worker proc_version:file r_file_perms;
 allow taku_agent_worker proc_net_type:file r_file_perms;
 allow taku_agent_worker self:netlink_route_socket create_socket_perms_no_ioctl;
 allow taku_agent_worker tmpfs:file rw_file_perms;
