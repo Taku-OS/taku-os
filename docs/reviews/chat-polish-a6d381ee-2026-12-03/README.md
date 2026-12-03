@@ -13,11 +13,33 @@ The Agent APK was rebuilt locally, including `:taku-agent-bridge:compileReleaseK
 - PASS: native build, typecheck, lint, all 657 Agent app tests (including the three Bot-state tests), structure checks and `git diff --check`.
 - The emulator was restored to light appearance with the original Taku keyboard. No model requests were sent in this targeted recheck.
 
-| Dark chat after reopening the sidebar | Dark sidebar during scroll |
-| --- | --- |
-| ![Dark chat](dark-chat.png) | ![Dark sidebar](dark-sidebar.png) |
+## Dark-mode interaction gallery
 
-![Before and after the light-mode blur fix](blur-before-after.png)
+Captured on the installed `a6d381ee1` native build. These are unretouched emulator screenshots. One short travel-planning request produced the completed reply; its long-press menu and quote were exercised, then the reply was pinned through the UI and opened from Panels. The quote was not sent and the temporary quote draft was cleared. The community plugin list was allowed to finish loading. Panel previews retain their own page/card styling inside the dark app.
+
+### Completed travel task
+
+![Completed travel task](task-completed.png)
+
+### Long-press reply actions
+
+![Long-press reply actions](reply-actions.png)
+
+### Quote in the composer
+
+![Quote in the composer](quote-composer.png)
+
+### Panels overview
+
+![Panels overview](panels-overview.png)
+
+### Travel reply pinned as a Panel
+
+![Travel reply pinned as a Panel](travel-panel.png)
+
+### Community Plugins
+
+![Community Plugins](plugins.png)
 
 ## Earlier acceptance on this branch
 
@@ -28,6 +50,6 @@ The additional R01 header-overlap finding is resolved by the latest targeted rec
 ## Limits and merge prerequisite
 
 - No physical-device or full-ROM verification in this acceptance round.
-- Plugins, Panels and the pinned task strip share the blur view, but were not individually exercised in the latest targeted recheck.
+- The screenshot follow-up exercised the quote composer, Panel list/detail and Plugins list on the latest installed build. This is not exhaustive coverage of their operations or the pinned-task strip.
 - The earlier Assistant/broker deployment remains on the emulator; the latest targeted update replaced only TakuAgent. The broker override is temporary and needs redeployment after a reboot.
 - `python3 image/agent_ui.py check` currently fails: `TakuAgent build source file set differs from pinned APK`. The tested local APK has not been published/re-pinned. Update the distributable APK and source lock before merging for ROM builds.
