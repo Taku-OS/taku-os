@@ -451,7 +451,9 @@ class SnapshotContract(unittest.TestCase):
         write('image/runtime-assets.lock.json', '{"assets":[]}')
         write('system/assistant/markdown-dependencies.json', '{"assets":[]}')
         write('system/audio-engine/rom-input-lock.json', '{"sourceInputs":{},"assets":[]}')
-        write('system/audio-engine/prepare-rom.py', 'def validate_inputs(root, lock):\n    return lock["assets"]\n')
+        write('system/audio-engine/prepare-rom.py', 'def validate_inputs(root, lock):\n    return lock["assets"]\ndef model_makefile(names):\n    return "fixture makefile"\n')
+        write('system/audio-engine/prebuilt/models/manifest.json', '{"files": []}')
+        write('system/audio-engine/models/rom-files.mk', 'fixture makefile')
         # This fixture exercises the independent IME source/JNI gate; the UI
         # input/byte/source-set gate has its own agent-ui-rom contract tests.
         write('image/agent_ui.py', 'def validate_inputs(root):\n    return {}\n')

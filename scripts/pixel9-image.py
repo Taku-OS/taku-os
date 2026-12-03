@@ -102,7 +102,18 @@ def snapshot():
     asset_lock['assets'].append({'path':ime['path'],'sha256':ime['sha256']})
     asset_lock['assets'] += [{'path':i['path'],'sha256':i['sha256']} for i in ime.get('jni',[])]
     audio=json.loads((ROOT/'system/audio-engine/rom-input-lock.json').read_text())
-    runpy.run_path(str(ROOT/'system/audio-engine/prepare-rom.py'))['validate_inputs'](ROOT,audio)
+    audio_tools=runpy.run_path(str(ROOT/'system/audio-engine/prepare-rom.py'))
+    audio_tools['validate_inputs'](ROOT,audio)
+    # This generated product include is gitignored and not an APK/model asset.
+    # Reconstruct its expected bytes from the sealed model manifest, then freeze
+    # the exact generated input alongside the assets instead of silently omitting it.
+    model_manifest=json.loads((ROOT/'system/audio-engine/prebuilt/models/manifest.json').read_text())
+    model_names=sorted([entry['path'] for entry in model_manifest['files']]+['manifest.json'])
+    audio_makefile='system/audio-engine/models/rom-files.mk'
+    path=ROOT/audio_makefile
+    if (not path.is_file() or path.is_symlink()
+            or path.read_text()!=audio_tools['model_makefile'](model_names)):
+        raise SystemExit('Generated audio ROM makefile missing or differs from sealed models: '+audio_makefile)
     asset_lock['assets'] += audio['assets']
     for item in asset_lock['assets']:
         p=ROOT/item['path']
@@ -119,7 +130,7 @@ def snapshot():
         if name in GOOGLE_APPS_ADDITIONS:continue
         if name=='Android.bp' or name in additional_files or p.parts[0] in ('system','adapters','core','spec','image'):
             if (ROOT/name).is_file() and not (ROOT/name).is_symlink():files.append(name)
-    files+=list(audio['sourceInputs'])
+    files+=list(audio['sourceInputs'])+[audio_makefile]
     files+= [x['path'] for x in asset_lock['assets']]
     records=[{'path':name,'sha256':digest(ROOT/name)} for name in sorted(set(files))]
     key=hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()

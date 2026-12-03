@@ -162,6 +162,8 @@ class BuilderIsolation(unittest.TestCase):
             'out/fixture-ime.apk': 'fixture IME',
             'system/audio-engine/rom-input-lock.json': json.dumps({'sourceInputs': {'scripts/audio-build-fixture.sh': hashlib.sha256(b'audio compiler input').hexdigest()}, 'assets': [{'path': 'system/audio-engine/prebuilt/models/fixture.onnx', 'sha256': hashlib.sha256(b'audio model').hexdigest()}]}),
             'system/audio-engine/prebuilt/models/fixture.onnx': 'audio model',
+            'system/audio-engine/prebuilt/models/manifest.json': '{"files":[{"path":"fixture.onnx"}]}',
+            'system/audio-engine/models/rom-files.mk': 'generated model makefile',
             'tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java': 'package org.agentos.runtime;',
             'scripts/audio-build-fixture.sh': 'audio compiler input',
             'scripts/image_build_config.py': 'host only',
@@ -176,12 +178,19 @@ class BuilderIsolation(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
-        listing = ('\0'.join(files) + '\0').encode()
+        listing = ('\0'.join(name for name in files if name != 'system/audio-engine/models/rom-files.mk') + '\0').encode()
         with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
                 mock.patch.object(builder.subprocess, 'check_output', return_value=listing), \
-                mock.patch.object(builder.runpy, 'run_path', return_value={'validate_inputs': mock.Mock()}) as validator:
+                mock.patch.object(builder.runpy, 'run_path', return_value={'validate_inputs': mock.Mock(), 'model_makefile': lambda names: 'generated model makefile'}) as validator:
             snapshot, _ = builder.snapshot()
-        self.assertEqual(validator.call_args_list, [
+            makefile = self.root / 'system/audio-engine/models/rom-files.mk'
+            makefile.write_text('unexpected install target')
+            with self.assertRaisesRegex(SystemExit, 'Generated audio ROM makefile missing or differs'):
+                builder.snapshot()
+            makefile.unlink()
+            with self.assertRaisesRegex(SystemExit, 'Generated audio ROM makefile missing or differs'):
+                builder.snapshot()
+        self.assertEqual(validator.call_args_list[:2], [
             mock.call(str(self.root / 'image/agent_ui.py')),
             mock.call(str(self.root / 'system/audio-engine/prepare-rom.py')),
         ])
@@ -193,6 +202,7 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn('image/apply-build-workarounds.py', paths)
         self.assertIn('scripts/audio-build-fixture.sh', paths)
         self.assertIn('system/audio-engine/prebuilt/models/fixture.onnx', paths)
+        self.assertIn('system/audio-engine/models/rom-files.mk', paths)
         self.assertIn('tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java', paths)
         self.assertNotIn('scripts/image_build_config.py', paths)
         self.assertNotIn('docs/user-notes.md', paths)

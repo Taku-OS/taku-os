@@ -122,13 +122,13 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "bff0009d94130ac299380893ab46ee29315cdc319aba7f06a50dc93b78631ace",
-      "bytes": 34879468
+      "sha256": "ceb53cac8195971dc56cb2247e43fb3a5e9cea97952c613164dcf420348a56ab",
+      "bytes": 34891756
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "4897b72b7386e9287c95d6cecfce520d04135bfd6ce6021698565349688025ad",
-      "bytes": 1811397
+      "sha256": "bee9a9ed773376dd92a73daa65c7d4f5c2461cb352524e9fde12c6859ac3bf16",
+      "bytes": 1811387
     },
     {
       "path": "system/audio-engine/prebuilt/models/asr/README.md",
@@ -2116,10 +2116,10 @@
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
     "classes.dex": "ebb64b95e337feb668e4bcebfebdc7a6b2e393fc4a1f3afc7ce096de5e7e8157",
+    "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
-    "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
-    "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f"
+    "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e"
   },
   "credentialsIncluded": false,
   "models": "Bundled read-only system_ext ASR en/zh and Kokoro; no first-boot data copy"
