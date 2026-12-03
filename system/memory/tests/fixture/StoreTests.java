@@ -255,6 +255,8 @@ public final class StoreTests extends Instrumentation {
   JSONObject said=turn.apply(new String[]{"u1","user","My bike tune-up on April 20th cost $25 for the new chain"}),reply=turn.apply(new String[]{"u1","assistant","You could try the Sugar Factory at Icon Park; I recommended it for giant milkshakes"});
   check(said.getBoolean("stored")&&reply.getBoolean("stored"),"both turns are kept");
   check(!turn.apply(new String[]{"u1","user","My bike tune-up on April 20th cost $25 for the new chain"}).getBoolean("stored"),"a turn is kept once");
+  JSONObject steered=turn.apply(new String[]{"u1","user","Also the brake pads were $40 at the same shop"});
+  check(steered.getBoolean("stored")&&s.search("brake pads shop",10).toString().contains("$40"),"a message sent while Taku was still replying is kept in the same turn");
   check(s.search("bike tune-up chain",10).toString().contains("$25"),"what the user said is found like other memories");
   check(s.search("bike tune-up chain",10).getJSONObject(0).optString("speaker").equals("user"),"search says who said it");
   JSONObject first=s.search("bike tune-up chain",10).getJSONObject(0);check(!first.has("cut")&&first.has("seenAt"),"a whole short message is not marked cut, and carries its local time");
@@ -279,7 +281,7 @@ public final class StoreTests extends Instrumentation {
    &&s.query("search",new JSONObject().put("query","bike tune-up chain").put("from",today).put("to",today),false,true).getJSONArray("items").toString().contains("$25"),"from and to bound when records were seen");
   fails(()->s.query("search",new JSONObject().put("query","bike").put("from","2026/11/27"),false,true),"dates must be YYYY-MM-DD");
   fails(()->s.query("search",new JSONObject().put("query","bike").put("from","2026-11-28").put("to","2026-11-27"),false,true),"from must not be after to");
-  s.forget(said.getString("id"));s.forget(reply.getString("id"));s.forget(plan.getString("id"));s.configure(new JSONObject().put("takuChats",false));
+  s.forget(said.getString("id"));s.forget(reply.getString("id"));s.forget(plan.getString("id"));s.forget(steered.getString("id"));s.configure(new JSONObject().put("takuChats",false));
  }
  /** Home feed cards: what the home module's FeedCard parser and the taku-feed-1 catalog require, checked without the home app. */
  void feedCards()throws Exception{

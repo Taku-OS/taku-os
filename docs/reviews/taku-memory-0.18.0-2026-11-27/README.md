@@ -10,13 +10,13 @@ See the [module notes](../../../system/memory/README.en.md) for the summary.
 
 ## What changed
 
-**Taku conversations** (`MemoryStore.chat`, `TakuChatMemory`). The new switch "Remember Taku conversations" (`takuChats`) is off by default and also needs capture on. While it is on, the Broker sends each primary chat turn to the Broker-only `chat` method:
+**Taku conversations** (`MemoryStore.chat`, `TakuChatMemory`). The new switch "Remember Taku conversations" (`takuChats`) is off by default and also needs capture on. While it is on, the Broker sends the main chat to the Broker-only `chat` method. The user's words reach the runtime two ways, and the recorder sits on both:
 
-- **The user's message**, when `turn/started` arrives. This is the turn's first input item when that is typed text; attachments, plugins and panel context follow it and are not sent. A turn with no typed text (only an image, a file, a plugin or a panel) is not sent, and neither is its reply.
-- **Taku's reply** is sent only for a turn whose message was sent.
-- **Taku's reply**, when the turn completes. This is the readable text of the reply card (`MainReplyStream.readable`); a plain reply is kept as written.
+- **A new message.** A message typed in the composer, or spoken in Live Talk, becomes a chat task (`TaskRequests` → `CodexAppServer.run` → `startTaskTurn`), not a native `turn/start`. `TakuChatMemory.taskTurn` reads the task's prompt just before the turn starts and sends it when `turn/started` arrives.
+- **A message sent while Taku is still replying.** The app steers it into the running turn (`turn/steer` through the bridge). It is sent once the runtime accepts the steer; a refused steer goes out again as a new chat task and is recorded then. Its first input item must be typed text, not a plugin or file note or an image. The Broker steers its own notes (a closed screen's note) the same way, so only steers from a bridge client count (`NativeBridge.Call.fromClient`).
+- **Taku's reply**, when the turn completes, only for a turn whose message was sent. This is the readable text of the reply card (`MainReplyStream.readable`); a plain reply is kept as written.
 
-Organizer threads, structured tasks (`outputSchema`), realtime turns and the turns the Broker starts for a screen interaction or hand-back (`turnTrigger`) are never sent. Neither are messages steered into a running turn (see risks).
+Never sent: chat tasks the app composes itself (the dining ride and booking steps), tasks on threads started with their own developer instructions (background screen suggestions), organizer threads, structured tasks (`outputSchema`), and native turns started directly (screen interactions and hand-backs, other apps through the management interface).
 
 After memory answers that the switch is off, or cannot be reached, the Broker stops sending for a minute, since each send starts a `content` process. A message whose turn never started within a minute is dropped, and at most 64 unfinished turns are remembered.
 
@@ -228,17 +228,17 @@ This does not carry over to a phone's memory. A LoCoMo chat is a few weeks of me
   - `test-host.sh` passes (native packaging, 13 fallback checks).
   - The Broker compiles with the Android API check clean.
   - The Broker host tests that compile the changed bridge pass: `test-native-turn-skills-host.sh` (123 checks) and `test-native-routing-host.sh` (148 + 54 + 17). Both use a stub of the new class. In the routing script, `CodexTaskOwnershipTest.readingImageHistoryKeepsTheStdioConnection` fails on unchanged `main` too.
-- **Broker recorder on the JVM** ([TakuChatMemoryCheck.java](TakuChatMemoryCheck.java), [ChatStubs.java](ChatStubs.java), [broker-chat-checks.txt](broker-chat-checks.txt)): 14/14 checks, using the real `MainReplyStream`. They check:
-  - only the first input item is sent, trimmed, and only when it is typed text: not an image, a file note, a plugin note or panel context;
-  - turns the Broker starts for a screen interaction are not sent;
+- **Broker recorder on the JVM** ([TakuChatMemoryCheck.java](TakuChatMemoryCheck.java), [ChatStubs.java](ChatStubs.java), [broker-chat-checks.txt](broker-chat-checks.txt)): 16/16 checks, using the real `MainReplyStream`. They check:
+  - a chat task sends its prompt, trimmed, and the turn's reply;
+  - structured tasks, dining steps, organizer threads, native turn starts and tasks on a screen suggestion's thread are not sent;
+  - a steered message is sent only after the runtime accepts it, in that turn, with the turn's reply; the Broker's own steered notes, refused steers and steers with no typed text are not;
   - a message whose turn never started is not attached to a later turn, and unfinished turns are bounded;
   - after memory answers off, nothing is sent for a minute, including that turn's reply;
   - the reply is the turn's last message;
-  - structured tasks, organizer threads and realtime turns are not sent;
   - an interrupted turn keeps the message but not the partial reply;
   - a framed reply that does not parse is dropped, and plain text is kept.
 - **Component tests** (`StoreTests.chats`): these are compiled but not run. They cover:
-  - the switch, and storing each turn once;
+  - the switch, and storing each turn once, with a second message in the same turn kept;
   - replies left out of ordinary searches and read when asked;
   - the organizer reading only the user's messages;
   - turns skipping the analysis queue;
@@ -250,8 +250,8 @@ This does not carry over to a phone's memory. A LoCoMo chat is a few weeks of me
 
 ## Not covered and risks
 
-- **Messages steered into a running turn are not kept.** A message the user sends while Taku is still replying is steered into that turn (`turn/steer`), and the Broker steers its own notes (a closed screen's note) the same way, with the same parameters. Telling them apart needs the call's origin passed to the recorder; not done here.
-- **No device run.** Nothing ran on the emulator or a phone: not StoreTests, not the switch, not the Broker sending real turns. The recorder assumes that `turn/started` follows the native `turn/start` it saw, on the same thread, and that `item/completed` carries `turnId`, as `HarnessContext` already reads it.
+- **Not recorded:** realtime voice (`thread/realtime/*`; no UI in this tree starts it), messages other apps submit through the management interface, and a Live Talk correction that replaces a task already sent (`liveTask` replace).
+- **No device run.** Nothing ran on the emulator or a phone: not StoreTests, not the switch, not the Broker sending real turns. The recorder assumes that `turn/started` follows the chat task's `turn/start` on the same thread, and that `item/completed` carries `turnId`, as `HarnessContext` already reads it.
 - **The assistant APK was not rebuilt.** Its build runs a Node script from `system/agent-app`, which was not run here. The changed `taku_harness.json` was only checked to parse.
 - **A well-formed reply card's readable text was not checked**; that needs the exported reply contract. Only plain and unparseable replies were checked.
 - **The benchmark ran on a mirror, not the Java search.** The word lists and patterns come from the Java sources, and question words match. The vector ranking reproduces the Java code's tie order, but was not compared entry by entry with a device.

@@ -234,7 +234,8 @@ final class MemoryStore extends SQLiteOpenHelper {
   * stored too, with speaker "assistant", but only for questions about what Taku said: search leaves it out unless the query
   * asks about Taku's earlier answers or the caller asks for replies, and the organizer and the card never read it, so memory
   * does not feed on its own output. Messages memory itself wrote (a reminder handed to Taku from the home feed) are dropped
-  * with their replies. Neither turn enters the analysis queue. Idempotent per thread, turn and speaker.
+  * with their replies. Neither turn enters the analysis queue. A message the user sends while Taku is still replying shares
+  * that turn, so a turn can hold several of the user's messages; the same text in the same turn is kept once.
   */
  synchronized JSONObject chat(JSONObject p)throws Exception{
   String thread=p.getString("thread"),turn=p.getString("turn"),speaker=p.getString("speaker");

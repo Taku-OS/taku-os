@@ -6,12 +6,21 @@ import java.util.concurrent.*;
 
 /**
  * Sends Taku conversation turns to Taku Memory's Broker-only "chat" method, which keeps them only while the user has
- * "Remember Taku conversations" (and capture) on and drops what memory itself handed to Taku. Only primary chat turns are
- * sent: never organizer threads, structured tasks or screen-interaction turns. The user's message is the turn's first input
- * item when that is typed text (attachments, plugins and panel context follow it; a turn with no typed text is not sent).
- * Messages steered into a running turn are not sent: the Broker steers its own notes the same way. Taku's reply is
- * the readable text of the turn's final message, sent once the turn completes, and only for a turn whose message was
- * sent. Best effort on its own thread: a failure never touches the conversation.
+ * "Remember Taku conversations" (and capture) on and drops what memory itself handed to Taku. Best effort on its own
+ * thread: a failure never touches the conversation.
+ *
+ * The user's words reach the runtime two ways, and only these are sent:
+ * <ul>
+ * <li>A new message (typed in the composer, or spoken in Live Talk) becomes a chat task: {@link #taskTurn} reads its
+ * prompt before the Broker starts the turn, and it is sent when the runtime names the turn. Chat tasks the app composes
+ * itself (dining ride and booking steps) and tasks on threads started with their own developer instructions (background
+ * screen suggestions) are not the user's words and are not sent.</li>
+ * <li>A message sent while Taku is still replying is steered into that turn by the app; {@link #request} sends it once
+ * the runtime accepts the steer. The Broker steers its own notes the same way, so only steers from a bridge client count.</li>
+ * </ul>
+ * Native turns started directly (organizer threads, structured tasks, screen interactions, other apps through the
+ * management interface) are never sent. Taku's reply is the readable text of the turn's final message, sent once the
+ * turn completes, and only for a turn whose message was sent.
  */
 final class TakuChatMemory {
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(r -> {
@@ -39,34 +48,65 @@ final class TakuChatMemory {
     /** Thread -> the user's message of the turn just requested, until the runtime names the turn. */
     private static final Map<String, Pending> pending = new ConcurrentHashMap<>();
     /** Thread and turn of turns whose message was sent -> Taku's latest message in that turn; the oldest are dropped. */
-    private static final Map<String, String> replies = Collections.synchronizedMap(new LinkedHashMap<String, String>() {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
-            return size() > MAX_OPEN_TURNS;
-        }
-    });
+    private static final Map<String, String> replies = bounded(MAX_OPEN_TURNS);
+    /** Threads started with their own developer instructions: not the Taku chat. */
+    private static final Map<String, String> ownThreads = bounded(256);
     private static volatile long offUntil;
     /** The clock; tests move it. */
     static java.util.function.LongSupplier clock = System::currentTimeMillis;
 
     private TakuChatMemory() {}
 
-    /** Before a native turn/start is sent: remember the user's message when this is a primary chat turn. */
-    static void starting(String method, JSONObject params) {
-        // A structured task, or a turn the Broker starts for a screen interaction or hand-back (its text is the Broker's).
-        if (!"turn/start".equals(method) || params == null || params.has("outputSchema") || params.has("turnTrigger")) return;
+    private static Map<String, String> bounded(int limit) {
+        return Collections.synchronizedMap(new LinkedHashMap<String, String>() {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                return size() > limit;
+            }
+        });
+    }
+
+    /** Before the Broker starts a chat task's turn: remember the user's message (the task's prompt). */
+    static void taskTurn(JSONObject task, JSONObject params) {
         String thread = params.optString("threadId");
-        if (thread.isEmpty() || MemoryGen.owns(thread)) return;
         long now = clock.getAsLong();
         pending.values().removeIf(p -> now - p.at > STALE_MS);
+        if (thread.isEmpty()) return;
         pending.remove(thread);
-        if (now < offUntil) return;
-        JSONArray input = params.optJSONArray("input");
+        if (!task.has("conversationId") || params.has("outputSchema") || task.has("diningRideKey") || task.has("diningBookingKey")
+                || MemoryGen.owns(thread) || ownThreads.containsKey(thread) || now < offUntil) return;
+        String text = task.optString("prompt").trim();
+        if (!text.isEmpty()) pending.put(thread, new Pending(text, now));
+    }
+
+    /** Before a native request is sent: notes threads that are not the chat, and sends a message the user steered into a turn. */
+    static void request(String method, JSONObject params, boolean fromClient, CompletableFuture<JSONObject> result) {
+        if (params == null) return;
+        if ("thread/start".equals(method) && params.has("developerInstructions")) {
+            result.thenAccept(started -> {
+                JSONObject thread = started.optJSONObject("thread");
+                if (thread != null && !thread.optString("id").isEmpty()) ownThreads.put(thread.optString("id"), "");
+            });
+            return;
+        }
+        if (!"turn/steer".equals(method) || !fromClient) return;
+        String thread = params.optString("threadId"), turn = params.optString("expectedTurnId");
+        if (thread.isEmpty() || turn.isEmpty() || MemoryGen.owns(thread) || ownThreads.containsKey(thread) || clock.getAsLong() < offUntil) return;
+        String text = typed(params.optJSONArray("input"));
+        if (text == null) return;
+        // Only once the runtime took it: a refused steer is sent again as a new chat task, which is recorded then.
+        result.thenAccept(accepted -> {
+            replies.putIfAbsent(thread + "\n" + turn, "");
+            send(thread, turn, "user", text);
+        });
+    }
+
+    /** The user's typed words: the first input item when it is text the composer did not add itself; null otherwise. */
+    static String typed(JSONArray input) {
         JSONObject first = input == null ? null : input.optJSONObject(0);
-        if (first == null || !"text".equals(first.optString("type"))) return;
+        if (first == null || !"text".equals(first.optString("type"))) return null;
         String text = first.optString("text").trim();
-        if (text.isEmpty() || ComposerInput.isComposerNote(text)) return;
-        pending.put(thread, new Pending(text, now));
+        return text.isEmpty() || ComposerInput.isComposerNote(text) ? null : text;
     }
 
     /** Every runtime event: turn/started sends the user's message, turn/completed sends Taku's final reply. */
