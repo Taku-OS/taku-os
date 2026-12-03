@@ -20,6 +20,8 @@ import org.agentos.agent.home.snapshot
  * `content call --uri content://org.agentos.agent.home-assistant --method assistant/get`.
  * Every method acts on the same [AssistantSession] the GUI renders.
  */
+private val CHARACTER_METHODS = setOf("assistant/character-request", "assistant/character-confirm", "assistant/character-cancel")
+
 class HomeAssistantProvider : ContentProvider() {
   override fun onCreate() = true
 
@@ -30,10 +32,14 @@ class HomeAssistantProvider : ContentProvider() {
     // The scope is chosen and checked before any parsing for execution or clearing identity.
     val parsed = try { if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg) } catch (_: Exception) { null }
     val scope = HomeAssistantAccess.requiredScope(method, parsed)
-    val allowed = appCtx != null && allowsHomeAssistantCall(method,
-      systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
-      permitted = { TakuCallerAccess.isAllowed(appCtx, callerUid, scope) },
-    )
+    val allowed = appCtx != null && if (method in CHARACTER_METHODS) {
+      TakuCallerAccess.isTrusted(appCtx, callerUid)
+    } else {
+      allowsHomeAssistantCall(method,
+        systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
+        permitted = { TakuCallerAccess.isAllowed(appCtx, callerUid, scope) },
+      )
+    }
     if (!allowed) {
       out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
       return out
@@ -47,17 +53,31 @@ class HomeAssistantProvider : ContentProvider() {
       val p = parsed ?: JSONObject(arg)
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
-      val result = if (writesDraft || (method == "assistant/get" && !onUiThread)) {
-        if (onUiThread) throw AssistantException("BUSY", "Draft commands must be called off the UI thread")
+      val characterRequest = method == "assistant/character-request"
+      val result = if (writesDraft || characterRequest || (method == "assistant/get" && !onUiThread)) {
+        if (onUiThread) throw AssistantException("BUSY", "This command must be called off the UI thread")
         runBlocking {
           withContext(Dispatchers.Main.immediate) {
             val session = AssistantSession.get(ctx)
-            when (method) {
-              "assistant/draft" -> session.commitDraft(p.requiredString("text"))
-              "assistant/release" -> session.releaseSubmission()
-              else -> try { session.readDraftProjection() } catch (_: GatewayException) { }
+            if (characterRequest) {
+              val label = p.characterRequestLabel(extras)
+              when (val outcome = session.requestCharacterTryOn(label)) {
+                is CharacterTryOn.RequestResult.Confirming -> JSONObject()
+                  .put("requestId", outcome.requestId)
+                  .put("phase", "confirming")
+                  .put("sourcePackage", outcome.sourcePackage)
+                  .put("label", outcome.label ?: JSONObject.NULL)
+                  .put("message", "Confirmation card is shown on screen. Wait for the user to tap Try on.")
+                is CharacterTryOn.RequestResult.Unavailable -> throw AssistantException(outcome.code, outcome.message)
+              }
+            } else {
+              when (method) {
+                "assistant/draft" -> session.commitDraft(p.requiredString("text"))
+                "assistant/release" -> session.releaseSubmission()
+                else -> try { session.readDraftProjection() } catch (_: GatewayException) { }
+              }
+              session.toJson()
             }
-            session.toJson()
           }
         }
       } else onMain {
@@ -147,6 +167,8 @@ class HomeAssistantProvider : ContentProvider() {
           "assistant/voice-finish" -> if (session.voice.state.value.target == VoiceTarget.Dictation) session.stopDictation() else session.finishVoice()
           "assistant/voice-cancel" -> session.cancelVoice()
           "assistant/voice-to-text" -> session.voiceToText()
+          "assistant/character-confirm" -> session.confirmCharacter(p.characterRequestId(extras))
+          "assistant/character-cancel" -> session.cancelCharacter(p.characterRequestId(extras))
           else -> throw AssistantException("UNKNOWN_METHOD", "unknown method $method")
         }
         session.toJson()
@@ -172,6 +194,26 @@ class HomeAssistantProvider : ContentProvider() {
 
   private fun JSONObject.threadId(): String = requiredString("threadId")
 
+  private fun JSONObject.characterRequestLabel(extras: Bundle?): String? {
+    if (extras?.isEmpty == false || length() > 1) {
+      throw AssistantException("INVALID_ARGUMENT", "character-request accepts only an optional label field")
+    }
+    if (length() == 0) return null
+    val raw = opt("label")
+    if (raw == JSONObject.NULL) return null
+    if (raw !is String || raw.length > 60) {
+      throw AssistantException("INVALID_ARGUMENT", "label must be a string of at most 60 characters")
+    }
+    return CharacterTryOnPolicy.sanitizeLabel(raw)
+  }
+
+  private fun JSONObject.characterRequestId(extras: Bundle?): String {
+    val id = opt("requestId") as? String
+    if (length() != 1 || extras?.isEmpty == false || id == null || !CHARACTER_REQUEST_ID.matches(id))
+      throw AssistantException("INVALID_ARGUMENT", "Expected a single 32-character lowercase hexadecimal requestId")
+    return id
+  }
+
   private fun JSONObject.operationId(): Long = when (val value = opt("operationId")) {
     is Long -> value
     is Int -> value.toLong()
@@ -190,6 +232,7 @@ class HomeAssistantProvider : ContentProvider() {
 
   private companion object {
     const val HOME_ACTIVITY = "org.agentos.agent.home.HomeActivity"
+    val CHARACTER_REQUEST_ID = Regex("[0-9a-f]{32}")
   }
 }
 
