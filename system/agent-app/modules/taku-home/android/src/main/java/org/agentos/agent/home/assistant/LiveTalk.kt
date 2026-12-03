@@ -243,10 +243,12 @@ internal class LiveTalk(
     s.handoffText = text?.takeIf(String::isNotBlank)
   }
 
-  fun connect(sessionId: String, wakeToken: String? = null) {
+  fun connect(sessionId: String, wakeToken: String? = null, audioOnly: Boolean = false) {
     val s = session?.takeIf { it.view.sessionId == sessionId && it.view.lifecycle == "connecting" && !it.handoff && it.client == null } ?: return
     s.reconnectJob?.cancel(); s.reconnectJob = null
-    if(wakeToken!=null) s.videoIntent="none"
+    // A fresh locked entry never requests video, including if keyguard appeared during admission.
+    if (wakeToken != null || audioOnly || locked() && s.view.generation == 0L) s.videoIntent = "none"
+    refreshLock()
     val generation = s.view.generation + 1
     val connPhase = if (s.reconnecting) "reconnecting" else "connecting"
     update(s) { it.copy(generation = generation, error = if (s.reconnecting) it.error else null, setup = null,
@@ -290,7 +292,10 @@ internal class LiveTalk(
     }
     try {
       // Promote AudioEngineService from our foreground process before binding so Android grants WIU mic/camera access.
-      if(wakeToken==null) client.promoteForeground(camera = s.videoIntent == "camera")
+      if (wakeToken == null && !client.promoteForeground(camera = s.videoIntent == "camera")) {
+        disconnect(s, "FOREGROUND_REQUIRED")
+        return
+      }
       client.connect()
     } catch (_: Exception) {
       disconnect(s, "ENGINE_UNAVAILABLE")
