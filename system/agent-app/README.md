@@ -33,12 +33,11 @@ Developer options → "Allow window-level blurs" off, Battery Saver, or tunnelle
 is an opaque #121212 / #E3E3E3 instead, and switches back by itself when blur returns. Android 17
 renders this radius smoothly; Android 16's Kawase blur shows a grid at it. The conversation blurs and fades progressively where it
 scrolls under the title row and the composer (`EdgeBlurView`, Android 13+).
-Dark chat follows the separate layers in Figma 1725:5439: the status bar is black,
-the 64 dp title row fades from black to transparent, and the composer-to-bottom
-region fades from transparent to 92 % black. Those scrims darken the actual window
-backdrop even in an empty conversation. They move with the composer above the IME,
-do not receive touches, and leave the middle's existing tint unchanged. The message
-edges use a progressive sigma of 24 dp (R48), separate from the body's 12 dp frost.
+Dark chat uses only the native window tint for backdrop shading. The extra top and
+bottom black gradient overlays were removed after visual review because they made
+the screen too dark. This intentionally omits the separate shading in Figma
+1725:5439. Message edges still use a progressive sigma of 24 dp (R48), separate
+from the body's 12 dp frost.
 Chat controls retain the #202020 / 64 % fill with a directional 0.5 dp glass rim.
 This is a native approximation of Figma GLASS, not its proprietary refraction and
 dispersion renderer; no captured Home bitmap or static design background is used.

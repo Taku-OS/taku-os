@@ -4,7 +4,7 @@ Versioned, user-facing records. Source-project versions are distinct from ROM re
 
 ## Unreleased
 
-- Match the dark chat's top and bottom shading to the design while keeping the real screen visible through the middle. Refine the glass controls' thin edges and the progressive message blur around the title and composer, including when the keyboard opens.
+- Refine the dark chat's glass controls and progressive message blur. Keep a single native backdrop tint; remove the extra top and bottom black overlays that made the screen too dark.
 
 - Keep model connection switches and composer send reservation in one synchronization boundary; after a lost switch response, reconcile the connection before accepting another send.
 
