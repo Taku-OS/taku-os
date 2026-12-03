@@ -47,9 +47,12 @@ Issue #131's six original cases passed on `9c6352a2f`: F01 readable completed-ta
 
 The additional R01 header-overlap finding is resolved by the latest targeted recheck above. R02 (Bot stays working under an open sidebar) has a source fix in `343beff63` and passing host tests, but its live completion transition has not been rerun on the latest APK.
 
-## Limits and merge prerequisite
+## Limits and release verification
 
 - No physical-device or full-ROM verification in this acceptance round.
 - The screenshot follow-up exercised the quote composer, Panel list/detail and Plugins list on the latest installed build. This is not exhaustive coverage of their operations or the pinned-task strip.
 - The earlier Assistant/broker deployment remains on the emulator; the latest targeted update replaced only TakuAgent. The broker override is temporary and needs redeployment after a reboot.
-- `python3 image/agent_ui.py check` currently fails: `TakuAgent build source file set differs from pinned APK`. The tested local APK has not been published/re-pinned. Update the distributable APK and source lock before merging for ROM builds.
+- The original APK lock failure is resolved: TakuAgent **0.5.20 (32)** was rebuilt from `ac24231724952cd0938dfb624ab401dfb3e16503`, published as [agent-ui-0.5.20-code32-ac242317](https://github.com/Taku-OS/taku-os/releases/tag/agent-ui-0.5.20-code32-ac242317), and pinned in `image/runtime-assets.lock.json`.
+- Release verification: native release build, typecheck and lint passed; APK identity/signature validation passed with the existing platform development certificate. The exact APK installed over the previous version on `emulator-5596`; the existing travel conversation rendered, and data/input-method/appearance settings were preserved.
+- The standard asset-fetch script downloaded the release into an empty cache. The remote, local and installed APKs all match SHA-256 `5347b8e85f89709cd84c48574533fc00599aadaa5e9705b7f23ef525e24eb579` (65,569,379 bytes). `python3 image/agent_ui.py check` passes. See [release verification receipt](release-verification.json).
+- The release differs from the screenshot-tested app source only by the version bump; this delivery smoke check does not replace the earlier scenario-level acceptance or claim a new full-ROM build.
