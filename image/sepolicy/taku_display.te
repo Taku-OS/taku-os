@@ -1,4 +1,4 @@
-type taku_display, domain, coredomain;
+type taku_display, domain, coredomain, mlstrustedsubject;
 domain_trans(init, taku_runtime_exec, taku_display)
 
 net_domain(taku_display)

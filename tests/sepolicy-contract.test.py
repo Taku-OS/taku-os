@@ -34,8 +34,11 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertIn('allow platform_app_all taku_broker:unix_stream_socket connectto;', self.read_te('platform_app.te'))
         broker = self.read_te('taku_broker.te')
         self.assertIn('platform_app_all', broker)
+        self.assertIn('mlstrustedsubject', broker)
         display = self.read_te('taku_display.te')
         self.assertIn('platform_app_all', display)
+        self.assertIn('mlstrustedsubject', display)
+        self.assertIn('mlstrustedobject', self.read_te('file.te'))
 
     def test_filesystem_socket_and_netguard_rules_present(self):
         self.assertIn('sock_file', self.read_te('taku_broker.te'))
@@ -47,6 +50,8 @@ class SepolicyContractTests(unittest.TestCase):
         netguard = self.read_te('taku_netguard.te')
         self.assertIn('allow taku_netguard taku_data_file:dir search;', netguard)
         self.assertIn('allow taku_netguard taku_data_file:file getattr;', netguard)
+        runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
+        self.assertRegex(runtime_rc, r'service taku_netguard\b[\s\S]*?\bgroup root system\b')
 
 
 if __name__ == '__main__':

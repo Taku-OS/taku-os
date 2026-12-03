@@ -1,4 +1,4 @@
-type taku_broker, domain, coredomain;
+type taku_broker, domain, coredomain, mlstrustedsubject;
 domain_trans(init, taku_runtime_exec, taku_broker)
 
 net_domain(taku_broker)

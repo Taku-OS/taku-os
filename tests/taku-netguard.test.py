@@ -102,9 +102,10 @@ class TakuNetguardTests(unittest.TestCase):
         self.assertIn('/system/bin/iptables -w 2 -A oem_taku_proxy -m owner --uid-owner 10145 -j RETURN', lines)
         self.assertNotIn('/system/bin/iptables -w 2 -A oem_taku_proxy -m owner --uid-owner 10888 -j RETURN', lines)
         self.assertIn(
-            '/system/bin/iptables -w 2 -A oem_taku_proxy -p tcp -m owner --socket-exists -j REJECT --reject-with tcp-reset',
+            '/system/bin/iptables -w 2 -A oem_taku_proxy -p tcp -m owner --uid-owner 1-4294967294 -j REJECT --reject-with tcp-reset',
             lines,
         )
+        self.assertFalse(any('--socket-exists' in l for l in lines))
         self.assertIn('/system/bin/iptables -w 2 -I OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_proxy', lines)
         self.assertIn('/system/bin/ip6tables -w 2 -I OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_proxy', lines)
         self.assertIn('setprop sys.taku.netguard_done 1', lines)
@@ -112,7 +113,7 @@ class TakuNetguardTests(unittest.TestCase):
     def test_auto_proxy_marker_without_system_flclash_locks_7890_to_root_and_system(self):
         lines = self.run_netguard(packages_stdout='package:org.agentos.agent uid:10120\n', auto_proxy=True)
         self.assertIn('/system/bin/iptables -w 2 -I OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_proxy', lines)
-        proxy_uid_rules = [l for l in lines if 'oem_taku_proxy' in l and '--uid-owner' in l]
+        proxy_uid_rules = [l for l in lines if 'oem_taku_proxy' in l and '-j RETURN' in l]
         self.assertEqual(
             proxy_uid_rules,
             [
