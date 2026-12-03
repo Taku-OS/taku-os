@@ -49,17 +49,27 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
   var refraction = false
 
   private var applied: List<Float>? = null
+  private var built: RenderEffect? = null
 
   init { setWillNotDraw(false) }
 
+  /**
+   * Builds the effect when its inputs change and sets it on every call. React Native's
+   * BaseViewManager clears every view's RenderEffect after each props transaction (its CSS `filter`
+   * support, `LayerEffectsHelper.apply`), just before Expo calls this; returning early on unchanged
+   * inputs left the view with no effect at all after any re-render that kept them (the light chat's
+   * title row showed the conversation sharp under it).
+   */
   fun update() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || width <= 0 || height <= 0) return
     val d = resources.displayMetrics.density
     val key = listOf(width.toFloat(), height.toFloat(), topSharp, topFull, bottomSharp, bottomFull, sigma, if (fade) 1f else 0f, uniformSigma, d,
       if (refraction) 1f else 0f) + glass.orEmpty()
-    if (key == applied) return
-    applied = key
-    setRenderEffect(effect(d))
+    if (key != applied) {
+      applied = key
+      built = effect(d)
+    }
+    setRenderEffect(built)
   }
 
   @RequiresApi(Build.VERSION_CODES.TIRAMISU)

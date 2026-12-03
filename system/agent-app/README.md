@@ -48,7 +48,7 @@ design background is used. The window backdrop is frost and tint only: Android c
 blur what lies behind another app's window but cannot refract it.
 The conversation's top and bottom edges blur (σ up to 24 dp) and fade from the content's top to
 the status bar and from the composer to the gesture bar in both appearances, so text never runs
-legibly under the title row or the composer; the other pages retain their existing edge treatment.
+legibly under the title row or the composer; the other pages retain their existing edge treatment. `EdgeBlurView` sets its effect again after every props update, because React Native clears each view's RenderEffect at the end of one.
 A reply card's text uses the reply's own tone in each appearance (white on Dark, Content/800 on
 Light), as plain replies do.
 
