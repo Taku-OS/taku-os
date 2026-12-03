@@ -126,7 +126,8 @@ internal object AssistantInvocationCapture {
         val cutoff = System.currentTimeMillis() - SCREENSHOT_RETENTION_MS
         val waiting = ComposerState.pendingRequestIds(context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE))
             .mapTo(HashSet()) { "screen-$it.png" }
-        File(context.filesDir, "composer-attachments").listFiles()?.forEach { file ->
+        val attachmentsDir = File(if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir, "composer-attachments")
+        attachmentsDir.listFiles()?.forEach { file ->
             if (file.isFile && file.name.startsWith("screen-") && file.name !in waiting && file.lastModified() < cutoff) file.delete()
         }
     }
@@ -243,7 +244,8 @@ internal object AssistantInvocationCapture {
 
     private fun screenshotFile(context: Context, id: String): File {
         if (!AgentGatewayProtocol.isUuid(id)) throw IOException("INVALID_REQUEST_ID")
-        return File(File(context.filesDir, "composer-attachments"), "screen-$id.png")
+        val root = if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir
+        return File(File(root, "composer-attachments"), "screen-$id.png")
     }
 
     private fun screenshotsAllowed(context: Context): Boolean =
