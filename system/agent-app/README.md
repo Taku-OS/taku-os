@@ -26,7 +26,7 @@ existing native screen controls. Closing the UI leaves the task running.
 
 The chat is full screen (Figma 2-1). Only its window blurs what lies underneath, so the Feed,
 Home and other apps look alike behind it: the system cross-window blur under the active
-appearance's tint, Dark σ 12 dp under 92 % black (the design's GLASS frost 24) or Light σ 64 dp
+appearance's tint, Dark σ 12 dp under 88 % black (on trial; the design says 92 %; GLASS frost 24) or Light σ 64 dp
 (Backdrop Blur/3xl) under Surface/400. Where Android reports cross-window blur off
 (`WindowManager.isCrossWindowBlurEnabled()`: no SurfaceFlinger blur support, Settings →
 Developer options → "Allow window-level blurs" off, Battery Saver, or tunnelled video) the window

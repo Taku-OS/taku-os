@@ -55,7 +55,9 @@ const dark = {
   selection: surface(0.06), scrim: content(0.8), fieldInset: content(0.36), pill: '#FFFFFF', pillText: '#1B1B1B', destructive: '#FF4856',
   surfaceRaised: '#262626', surfaceGlass: surface(0.08), fillControl: surface(0.08), hairline: surface(0.16),
   // One native tint over the existing cross-window blur, never another opaque React layer.
-  backdropTint: content(0.92), backdropTintArgb: '#EB000000', backdropFallback: '#121212',
+  // 88 % rather than the design's Content/900 (92 %): a trial so a little more of what lies behind
+  // shows through the frost (#E0 = 224/255).
+  backdropTint: content(0.88), backdropTintArgb: '#E0000000', backdropFallback: '#121212',
   errorSurface: '#402322',
   /** Stop: a solid Main/Surface/Default disc with a Main/Foreground square, clear on the dark glass. */
   stopFill: '#FFFFFF', stopGlyph: '#1B1B1B',
@@ -154,7 +156,7 @@ export const themedStyles = themed;
 export const chatBlur = live(() => blurs[active]);
 const blurs: Record<ChatAppearance, {backdropSigma: number; edgeSigma: number; chromeSigma: number; menuSigma: number; glassSigma: number}> = {
   // Dark: the "backdrop blur" layer's GLASS frost of 24 ("Single Chat Flow" 1-0 1725:1971, side
-  // task 1725:5440), σ 12. What lies behind stays faintly legible under the 92 % tint; σ 16
+  // task 1725:5440), σ 12. What lies behind stays faintly legible under the 88 % tint; σ 16
   // averaged it into an even, solid-looking black.
   // 1725:5516 / 5684: progressive R48 at the chrome, distinct from body frost R24.
   dark: {backdropSigma: 12, edgeSigma: 12, chromeSigma: 24, menuSigma: 4, glassSigma: 12},

@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {applyChatAppearance, chatBlur, chatColors, getChatAppearance, themed, themedStyles} from './chatTheme.ts';
 
-test('Dark is the default and matches the design backdrop: Content/900 over a moderate blur', () => {
+test('Dark is the default: an 88 % black tint (trialled against the design’s 92 %) over a moderate blur', () => {
   assert.equal(getChatAppearance(), 'dark');
-  assert.equal(chatColors.backdropTint, 'rgba(0,0,0,0.92)');
-  assert.equal(chatColors.backdropTintArgb, '#EB000000');
+  assert.equal(chatColors.backdropTint, 'rgba(0,0,0,0.88)');
+  assert.equal(chatColors.backdropTintArgb, '#E0000000');
   assert.equal(chatBlur.backdropSigma, 12, 'the backdrop layer’s GLASS frost 24');
   assert.equal(chatColors.bubble, 'rgba(255,255,255,0.8)', 'Surface/800 user bubble');
   assert.equal(chatColors.assistantBubble, 'rgba(255,255,255,0.06)', 'Surface/100 reply bubble');
