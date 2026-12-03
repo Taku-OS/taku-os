@@ -9,7 +9,6 @@ import {requireNativeView} from 'expo';
  * negative sharp edge turns that zone off. Elsewhere it is a plain View.
  */
 export type EdgeBlurProps = ViewProps & {
-  ref?: React.Ref<React.ComponentRef<typeof View>>;
   topSharp?: number; topFull?: number; bottomSharp?: number; bottomFull?: number;
   /** Largest σ in dp, at the full edges. */
   sigma?: number;

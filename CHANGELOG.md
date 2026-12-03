@@ -4,6 +4,8 @@ Versioned, user-facing records. Source-project versions are distinct from ROM re
 
 ## Unreleased
 
+- Prevent Plugins and Panels from crashing when their glass backdrop measures its position. Measure a native View wrapper instead of the Expo component adapter.
+
 - Refine the dark chat's glass controls and progressive message blur. Keep a single native backdrop tint; remove the extra top and bottom black overlays that made the screen too dark.
 
 - Keep model connection switches and composer send reservation in one synchronization boundary; after a lost switch response, reconcile the connection before accepting another send.

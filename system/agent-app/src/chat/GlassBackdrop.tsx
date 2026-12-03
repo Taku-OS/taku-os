@@ -6,7 +6,7 @@
  * Outside a host a card is plain translucent glass.
  */
 import React, {createContext, useCallback, useContext, useEffect, useId, useRef, useState} from 'react';
-import {View, type LayoutChangeEvent} from 'react-native';
+import {StyleSheet, View, type LayoutChangeEvent} from 'react-native';
 import {EdgeBlur, type EdgeBlurProps} from '../native/EdgeBlur';
 import {chatBlur} from './chatTheme';
 
@@ -16,7 +16,7 @@ type Report = (key: string, frame: Frame | null) => void;
 const GlassBackdropContext = createContext<Report | null>(null);
 
 /** An `EdgeBlur` that also blurs under the glass cards shown over it (the newest one wins). */
-export function GlassBackdropHost({children, ...props}: Omit<EdgeBlurProps, 'glass'> & {children?: React.ReactNode}) {
+export function GlassBackdropHost({children, style, ...props}: Omit<EdgeBlurProps, 'glass' | 'ref'> & {children?: React.ReactNode}) {
   const [frames, setFrames] = useState<readonly [string, Frame][]>([]);
   const [origin, setOrigin] = useState({x: 0, y: 0});
   const host = useRef<React.ComponentRef<typeof View>>(null);
@@ -30,10 +30,13 @@ export function GlassBackdropHost({children, ...props}: Omit<EdgeBlurProps, 'gla
     host.current?.measureInWindow((x, y) => setOrigin(current => current.x === x && current.y === y ? current : {x, y}));
   };
   return <GlassBackdropContext.Provider value={report}>
-    <EdgeBlur {...props} ref={host} onLayout={onLayout}
+    {/* Expo's native-view adapter is not a React Native View measurement handle. */}
+    <View ref={host} collapsable={false} style={style} onLayout={onLayout}>
+    <EdgeBlur {...props} style={StyleSheet.absoluteFill} onLayout={undefined}
       glass={card ? {...card, x: card.x - origin.x, y: card.y - origin.y, sigma: chatBlur.glassSigma} : null}>
       {children}
     </EdgeBlur>
+    </View>
   </GlassBackdropContext.Provider>;
 }
 
