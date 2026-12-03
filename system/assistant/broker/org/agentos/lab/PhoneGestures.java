@@ -30,12 +30,19 @@ final class PhoneGestures {
         final LocalSocket socket=new LocalSocket();
         final PhoneExecutionScreens.InputLease lease;
         final Credentials peer;
+        final PhoneSubgoalDeadline deadline;
+        final PhoneSubgoalDeadline.Registration closure;
         final JSONObject initialStatus;
-        GestureGuard(PhoneExecutionScreens.Screen screen)throws Exception {
+        GestureGuard(PhoneExecutionScreens.Screen screen)throws Exception { this(screen, null); }
+        GestureGuard(PhoneExecutionScreens.Screen screen, PhoneSubgoalDeadline deadline)throws Exception {
             this.screen=screen;
+            this.deadline=deadline;
+            this.closure=deadline==null?null:deadline.closeOnStop(()->{
+                try{socket.close();}catch(IOException ignored){}
+            });
             try {
                 socket.connect(new LocalSocketAddress("/data/local/agentos/runtime/sockets/" + (screen.legacy?"taku-mirror":"taku-mirror-"+screen.screenKey),LocalSocketAddress.Namespace.FILESYSTEM));
-                socket.setSoTimeout(1000);
+                timeout(1000);
                 peer=socket.getPeerCredentials();
                 lease=new PhoneExecutionScreens.InputLease(screen,new PhoneExecutionScreens.LiveConnection(){
                     public int peerPid(){return peer.getPid();}
@@ -47,9 +54,13 @@ final class PhoneGestures {
                     initialStatus=readStatus();
                     screen.validateLive(initialStatus,peer.getPid(),peer.getUid());
                 } catch(Exception unavailable) { throw new IOException("SCREEN_GENERATION_CHANGED"); }
-            }catch(Exception error){socket.close();throw error;}
+            }catch(Exception error){if(closure!=null)closure.close();socket.close();throw error;}
+        }
+        void timeout(int limit)throws Exception {
+            socket.setSoTimeout(deadline==null?limit:Math.min(limit,deadline.remainingMs()));
         }
         private byte[] request(String command, int limit, String invalidSize) throws Exception {
+            if(deadline!=null)deadline.check();
             OutputStream output=socket.getOutputStream();
             output.write((command+"\n").getBytes(StandardCharsets.UTF_8));
             output.flush();
@@ -64,17 +75,20 @@ final class PhoneGestures {
             return new JSONObject(new String(request("status",65536,"INVALID_SCREEN_STATUS"),StandardCharsets.UTF_8));
         }
         PhoneExecutionScreens.Frame capture(String mode,long sequence,long endNanos)throws Exception {
-            socket.setSoTimeout(sequence < 0 ? 7500 : 3000);
+            timeout(sequence < 0 ? 7500 : 3000);
             byte[] payload=request("model-capture "+screen.generation+" "+mode+" "+sequence+" "+endNanos,
                     4+65536+3_000_000,"INVALID_SCREEN_RESPONSE");
             return PhoneExecutionScreens.Frame.decode(payload,screen,peer.getPid(),peer.getUid(),mode,sequence,endNanos);
         }
         boolean current(){return lease.current();}
-        public void close()throws Exception{lease.close();}
+        public void close()throws Exception{if(closure!=null)closure.close();lease.close();}
     }
     interface GuardedAction {JSONObject run()throws Exception;}
     private static JSONObject guarded(int display,GuardedAction action)throws Exception {
-        try(GestureGuard guard=new GestureGuard(pointers.screen(display))){
+        return guarded(display,null,action);
+    }
+    private static JSONObject guarded(int display,PhoneSubgoalDeadline deadline,GuardedAction action)throws Exception {
+        try(GestureGuard guard=new GestureGuard(pointers.screen(display),deadline)){
             activeGuard.set(guard);
             try{return action.run();}finally{activeGuard.remove();}
         }
@@ -88,13 +102,20 @@ final class PhoneGestures {
         try(GestureGuard guard=new GestureGuard(screen)){}
     }
     static long observationSequence(PhoneExecutionScreens.Screen screen)throws Exception {
-        try(GestureGuard host=new GestureGuard(screen)){
+        return observationSequence(screen,null);
+    }
+    static long observationSequence(PhoneExecutionScreens.Screen screen,PhoneSubgoalDeadline deadline)throws Exception {
+        try(GestureGuard host=new GestureGuard(screen,deadline)){
             if(!host.initialStatus.optBoolean("modelCapture"))throw new IOException("MODEL_CAPTURE_UNAVAILABLE");
             return host.initialStatus.getLong("frameSequence");
         }
     }
     static PhoneExecutionScreens.Frame capture(PhoneExecutionScreens.Screen screen,String mode,long sequence,long end)throws Exception {
-        try(GestureGuard host=new GestureGuard(screen)){return host.capture(mode,sequence,end);}
+        return capture(screen,mode,sequence,end,null);
+    }
+    static PhoneExecutionScreens.Frame capture(PhoneExecutionScreens.Screen screen,String mode,long sequence,long end,
+            PhoneSubgoalDeadline deadline)throws Exception {
+        try(GestureGuard host=new GestureGuard(screen,deadline)){return host.capture(mode,sequence,end);}
     }
     /**
      * Before an Agent action reaches the screen: the host renews its wake lock (10 minutes idle
@@ -102,8 +123,11 @@ final class PhoneGestures {
      * on. Android drops input on a screen that is off; captures alone used to renew the lock.
      */
     static void wake(PhoneExecutionScreens.Screen screen)throws Exception {
-        try(GestureGuard guard=new GestureGuard(screen)){
-            guard.socket.setSoTimeout(5000);
+        wake(screen,null);
+    }
+    static void wake(PhoneExecutionScreens.Screen screen,PhoneSubgoalDeadline deadline)throws Exception {
+        try(GestureGuard guard=new GestureGuard(screen,deadline)){
+            guard.timeout(5000);
             String command=screen.legacy?"wake":"wake "+screen.generation;
             String reply=new String(guard.request(command,65536,"INVALID_SCREEN_STATUS"),StandardCharsets.UTF_8);
             // A display host older than this broker has no wake command: act as before.
@@ -153,7 +177,7 @@ final class PhoneGestures {
     }
     static JSONObject swipe(JSONObject call,int display,PhoneSwipe swipe,PhoneActionObservation observation) throws Exception {
         String owner=owner(call);
-        return guarded(display,()->{
+        return guarded(display,observation==null?null:observation.deadline(),()->{
             swipe.dispatch(pointer(display),owner,display,SystemClock::uptimeMillis,observation);
             return state(display);
         });

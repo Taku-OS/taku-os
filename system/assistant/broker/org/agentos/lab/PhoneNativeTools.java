@@ -135,6 +135,7 @@ final class PhoneNativeTools {
   tools.put(ProactiveEvents.definition());
   tools.put(AudioBridge.definition());
   tools.put(PhoneSurf.definition());
+  tools.put(PhoneSubgoalActor.definition());
   return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Actions use the server-assigned per-thread execution screen; the model cannot select another thread's screen. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",tools));
  }
  static JSONObject string(int max)throws Exception{return new JSONObject().put("type","string").put("minLength",1).put("maxLength",max);}
@@ -153,7 +154,7 @@ final class PhoneNativeTools {
   properties.keys().forEachRemaining(fields::add);
   return tool(name,description,properties,fields.toArray(new String[0]));
  }
- private static JSONObject tool(String name,String description,JSONObject properties,String... required)throws Exception {
+ static JSONObject tool(String name,String description,JSONObject properties,String... required)throws Exception {
   return new JSONObject().put("type","function").put("name",name).put("description",description)
     .put("inputSchema",new JSONObject().put("type","object").put("properties",properties)
       .put("required",new JSONArray(java.util.Arrays.asList(required))).put("additionalProperties",false));
@@ -171,7 +172,16 @@ final class PhoneNativeTools {
   bookingTurns.started(thread, turn, CodexAppServer.currentRequest, CodexAppServer.activeThread);
  }
  static void clearBookingTurns() { bookingTurns.clear(); }
- @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
+ @FunctionalInterface interface DispatchBinder {
+  Dispatch bind(JSONObject call, boolean approved, long received);
+ }
+ @FunctionalInterface interface Dispatch {
+  JSONObject run() throws Exception;
+  default void armDeadline(java.util.function.Consumer<JSONObject> reply) {}
+  default JSONObject finalizeReply(JSONObject result) throws Exception { return result; }
+  default void cancel() {}
+  default void close() {}
+ }
  // Reuse the receipt directory created by the original observed tap.
  private static final File ACTION_RECEIPTS=new File(TaskBroker.ROOT,"tap-receipts");
  static void actionTurnEnded(String thread,String turn){PhoneActionObservation.turnEnded(ACTION_RECEIPTS,thread,turn);}
@@ -179,12 +189,22 @@ final class PhoneNativeTools {
  static boolean observedAction(JSONObject call){return PhoneActionObservation.requested(call);}
  static JSONObject bindActionTarget(JSONObject call)throws Exception{return PhoneActionObservation.bindTarget(call);}
  static JSONObject rejected(JSONObject call,String message)throws Exception {
+  if(toolName(call).equals("act_subgoal"))return PhoneSubgoalActor.denied(message);
   if(observedAction(call))return new PhoneActionObservation(call,false,ACTION_RECEIPTS).failed(message);
   if(PhoneActionObservation.attempted(ACTION_RECEIPTS,call))return new PhoneActionObservation(call,false,ACTION_RECEIPTS).replay();
   return failure(message);
  }
  static Dispatch bindForDispatch(JSONObject call,boolean approved) {
+  return bindForDispatch(call,approved,System.nanoTime());
+ }
+ static Dispatch bindForDispatch(JSONObject call,boolean approved,long received) {
+  return bindForDispatch(call,approved,received,null);
+ }
+ static Dispatch bindForDispatch(JSONObject call,boolean approved,long received,PhoneSubgoalActor.Dependencies deps) {
   DiningBookingInput.Request booking = bookingTurns.scope(call, CodexAppServer.currentRequest, CodexAppServer.activeThread);
+  if(toolName(call).equals("act_subgoal"))return deps==null
+    ? PhoneSubgoalActor.bind(call,booking!=null,ACTION_RECEIPTS,received)
+    : PhoneSubgoalActor.bind(call,booking!=null,ACTION_RECEIPTS,received,deps);
   return () -> {
    PhoneActionObservation observation=observedAction(call)?new PhoneActionObservation(call,approved,ACTION_RECEIPTS):null;
    try{return execute(call,booking,observation);}
@@ -197,7 +217,8 @@ final class PhoneNativeTools {
  }
  static JSONObject execute(JSONObject p)throws Exception {
   if(observedAction(p))try{p=bindActionTarget(p);}catch(Exception denied){return rejected(p,NativeBridge.publicError(denied));}
-  return bindForDispatch(p,false).run();
+  Dispatch dispatch=bindForDispatch(p,false,System.nanoTime());
+  try{return dispatch.run();}finally{dispatch.close();}
  }
  static String toolName(JSONObject call) {
   String name=call.optString("tool");
@@ -356,6 +377,8 @@ final class PhoneNativeTools {
   return observation.observe(result,mode);
  }
  static JSONObject executeScreen(JSONObject call,JSONObject args,String name,PhoneExecutionScreens.Screen screen,PhoneActionObservation observation,String mode)throws Exception {
+  if(name.equals("tap")||name.equals("swipe")||name.equals("type_text"))
+   return actionResult(observation,dispatchObservedInput(call,args,name,screen,observation),mode);
   // Every action renews the screen's wake lock and wakes a screen that slept, not only captures.
   if(!name.equals("observe_background")&&!name.equals("device_info"))PhoneGestures.wake(screen);
   if(name.equals("open_app")){
@@ -363,21 +386,17 @@ final class PhoneNativeTools {
    return PhoneAppLaunch.open(screen,args.getString("packageName"),null);
   }
   PhoneGestures.prepare(screen);
-  String display=Integer.toString(screen.displayId);
   switch (name) {
-   case "tap", "open_yelp_search", "type_text", "swipe" -> DiningPollInput.requireAutomationAvailable();
+   case "open_yelp_search" -> DiningPollInput.requireAutomationAvailable();
    case "touch" -> {
     if (!"CANCEL".equals(args.optString("phase"))) DiningPollInput.requireAutomationAvailable();
    }
   }
-  if(name.equals("tap") || name.equals("open_yelp_search") || name.equals("type_text"))PhoneGestures.requireIdle(screen.displayId);
+  if(name.equals("open_yelp_search"))PhoneGestures.requireIdle(screen.displayId);
   switch(name){
    case "show_background":return text(BackgroundPresentation.show(DedicatedScreensOnDevice.shared(),call.getString("threadId"),screen,BackgroundPresentation.duration(args)).toString());
    case "inspect_uber_upcoming":return text(PhoneRideReview.inspect(call,screen).toString());
    case "handoff_for_review":return text(PhoneRideReview.handoff(call,args,screen).toString());
-   case "swipe":
-    JSONObject swipe=PhoneGestures.swipe(call,screen.displayId,PhoneSwipe.parse(args),observation);
-    return actionResult(observation,swipe,mode);
    case "touch":return text(PhoneGestures.touch(call,screen.displayId,args).toString());
    case "device_info":return text(screen.json().put("android",TaskBroker.command("/system/bin/getprop","ro.build.version.release").trim()).put("model",TaskBroker.command("/system/bin/getprop","ro.product.model").trim()).toString());
    case "observe_background":
@@ -389,14 +408,32 @@ final class PhoneNativeTools {
     File file=new File(screen.directory(),"screen.png");try(InputStream in=new FileInputStream(file)){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1){out.write(bytes,0,n);if(out.size()>3000000)throw new IOException("Screen image is too large");}
      return image(screen.json().put("frame",frame),"image/png",out.toByteArray());}
    case "open_yelp_search":return text(PhoneYelpSearchRoute.open(args, screen, call).toString());
+   default:throw new IOException("Unknown phone tool");
+  }
+ }
+
+ static JSONObject dispatchObservedInput(JSONObject call,JSONObject args,String name,PhoneExecutionScreens.Screen screen,
+     PhoneActionObservation observation)throws Exception {
+  PhoneSubgoalDeadline deadline=observation==null?null:observation.deadline();
+  if(deadline==null)PhoneGestures.wake(screen);else PhoneGestures.wake(screen,deadline);
+  PhoneGestures.prepare(screen);
+  DiningPollInput.requireAutomationAvailable();
+  if(!name.equals("swipe"))PhoneGestures.requireIdle(screen.displayId);
+  switch(name){
+   case "swipe":
+    return PhoneGestures.swipe(call,screen.displayId,PhoneSwipe.parse(args),observation);
    case "tap":
-    // On a dead screen Android drops the tap and input still reports success: ask the screen process first.
+    // Android can acknowledge a tap dropped by a dead screen.
     if(observation==null)PhoneGestures.requireLive(screen);
     int x=args.getInt("x"),y=args.getInt("y");PhoneGestureSession.coordinates(x,y);
-    if(observation!=null)observation.beforeInput();
-    TaskBroker.command("/system/bin/input","-d",display,"tap",String.valueOf(x),String.valueOf(y));
-    if(observation!=null)observation.dispatched();
-    return actionResult(observation,screen.json().put("action","tap").put("ok",true),mode);
+    if(observation==null){
+     TaskBroker.command("/system/bin/input","-d",Integer.toString(screen.displayId),"tap",String.valueOf(x),String.valueOf(y));
+    }else{
+     observation.beforeInput();
+     observation.tap(x,y);
+     observation.dispatched();
+    }
+    return screen.json().put("action","tap").put("ok",true);
    case "type_text":
     String value=args.getString("text");
     if(value.length()>4000)throw new IOException("Input text is too long");
@@ -409,7 +446,7 @@ final class PhoneNativeTools {
      PhoneTextInput.enter(screen.displayId,value);
      if(observation!=null)observation.dispatched();
     } finally {PhoneTextInput.AUTOMATION_LOCK.unlock();}
-    return actionResult(observation,screen.json().put("action","type_text").put("ok",true),mode);
+    return screen.json().put("action","type_text").put("ok",true);
    default:throw new IOException("Unknown phone tool");
   }
  }

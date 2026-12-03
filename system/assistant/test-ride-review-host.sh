@@ -15,6 +15,8 @@ mkdir -p "$task_out/classes"
 "$JDK/bin/javac" --release 17 -nowarn -cp "$task_json:$ANDROID_JAR" -d "$task_out/classes" \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
+ system/assistant/broker/org/agentos/lab/PhoneSubgoalDeadline.java \
+ system/assistant/broker/org/agentos/lab/BoundedCommand.java \
  system/assistant/broker/org/agentos/lab/PhoneTasks.java \
  system/assistant/broker/org/agentos/lab/DedicatedScreens.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \

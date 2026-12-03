@@ -24,7 +24,7 @@ public final class ObservedActionTest {
     interface PhaseHook { void onPhase(String phase) throws Exception; }
     static PhaseHook phaseHook;
 
-    static void check(boolean value, String message) {
+    static synchronized void check(boolean value, String message) {
         checks++;
         if (!value) throw new AssertionError(message);
     }
@@ -65,11 +65,13 @@ public final class ObservedActionTest {
         return new JSONObject(args.toString()).put("after", "observe");
     }
 
-    static void startTurn() throws Exception {
+    static void startTurn() throws Exception { startTurn(PhoneTasks.DEVICE); }
+
+    static void startTurn(PhoneTasks tasks) throws Exception {
         thread = UUID.randomUUID().toString();
         turn = UUID.randomUUID().toString();
         NativeBridge.state.put(thread, new JSONObject().put("activeTurnId", turn));
-        DedicatedScreens ledger = DedicatedScreensOnDevice.reset();
+        DedicatedScreens ledger = DedicatedScreensOnDevice.reset(tasks);
         ledger.nativeTurnStarted(thread, turn, false);
         ledger.request(thread, Map.of(DiningBookingInput.PACKAGE, "OpenTable"), "test", turn);
     }
@@ -348,8 +350,8 @@ public final class ObservedActionTest {
 
 final class DedicatedScreensOnDevice {
     private static DedicatedScreens ledger;
-    static DedicatedScreens reset() {
-        return ledger = new DedicatedScreens(PhoneExecutionScreens.DEVICE_HOST, PhoneTasks.DEVICE,
+    static DedicatedScreens reset(PhoneTasks tasks) {
+        return ledger = new DedicatedScreens(PhoneExecutionScreens.DEVICE_HOST, tasks,
             new DedicatedScreens.Clock() {
                 public long now() { return 1000; }
                 public void after(long ms, Runnable run) {}
@@ -382,6 +384,26 @@ final class TaskBroker {
 
 /** Replaces only the Android gesture/socket endpoint; packets use the production host and broker codec. */
 final class PhoneGestures {
+    interface ActorFrames {
+        long sequence();
+        PhoneExecutionScreens.Frame capture(PhoneExecutionScreens.Screen screen, String mode, long sequence, long end)
+                throws Exception;
+    }
+    static ActorFrames actorFrames;
+
+    static void wake(PhoneExecutionScreens.Screen screen, PhoneSubgoalDeadline deadline) throws Exception { deadline.check(); }
+
+    static long observationSequence(PhoneExecutionScreens.Screen screen, PhoneSubgoalDeadline deadline) throws Exception {
+        deadline.check();
+        return actorFrames.sequence();
+    }
+
+    static PhoneExecutionScreens.Frame capture(PhoneExecutionScreens.Screen screen, String mode, long sequence, long end,
+                                                 PhoneSubgoalDeadline deadline) throws Exception {
+        deadline.check();
+        return actorFrames.capture(screen, mode, sequence, end);
+    }
+
     static void wake(PhoneExecutionScreens.Screen screen) {}
     static long now() { return System.nanoTime()/1_000_000L; }
     static final PhoneGestureSession pointer = new PhoneGestureSession(PhoneGestures::now,(display,down,at,phase,x,y,pressure)->{
@@ -396,6 +418,7 @@ final class PhoneGestures {
     static void prepare(PhoneExecutionScreens.Screen screen) { pointer.startOwner(ObservedActionTest.thread); }
     static void endTurn(String thread, String turn) throws Exception { pointer.endOwner(thread); }
     static void cancelAll() throws Exception { pointer.close(); }
+    static void releaseTurn(String thread, String turn) throws Exception { pointer.cancelOwner(thread); }
     static void requireIdle(int display) throws Exception { pointer.requireIdle(); }
     static JSONObject swipe(JSONObject call,int display,PhoneSwipe swipe,PhoneActionObservation observation) throws Exception {
         swipe.dispatch(pointer,call.getString("threadId"),display,PhoneGestures::now,observation);

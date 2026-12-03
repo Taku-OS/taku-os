@@ -30,6 +30,35 @@ internal class SystemAi {
         fun accept(delta: String)
     }
 
+    class HttpOptions internal constructor(
+        internal val port: Int,
+        internal val deadline: PhoneSubgoalDeadline,
+        internal val session: String,
+        internal val request: String
+    ) {
+        private var active: HttpURLConnection? = null
+        private var cancelled = false
+
+        @Synchronized
+        internal fun attach(connection: HttpURLConnection) {
+            if (cancelled) throw IOException("UPSTREAM_TIMEOUT")
+            active = connection
+        }
+
+        @Synchronized
+        internal fun detach(connection: HttpURLConnection) {
+            if (active === connection) active = null
+        }
+
+        @Synchronized
+        fun cancel() {
+            cancelled = true
+            val connection = active ?: return
+            active = null
+            httpDisconnects.execute { connection.disconnect() }
+        }
+    }
+
     companion object {
         @JvmField val generating = Semaphore(2)
         @JvmField val requests: MutableMap<String, ArrayDeque<Long>> = HashMap()
@@ -42,8 +71,7 @@ internal class SystemAi {
         @JvmField val RAW_SETTINGS: SystemAiSettings.Store = object : SystemAiSettings.Store {
             @Throws(Exception::class)
             override fun get(key: String): String? {
-                val value = TaskBroker.command("/system/bin/settings", "get", "global", key).trim { it <= ' ' }
-                return if (value == "null") null else value
+                return settingValue(key, null)
             }
 
             @Throws(Exception::class)
@@ -458,8 +486,29 @@ internal class SystemAi {
             return text
         }
 
-        private fun connection(path: String?, hasBody: Boolean): HttpURLConnection {
-            val c = URL("http://127.0.0.1:3425" + path).openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        private fun settingValue(key: String, budget: PhoneSubgoalDeadline?): String? {
+            val command = arrayOf("/system/bin/settings", "get", "global", key)
+            val value = if (budget == null) TaskBroker.command(*command)
+                else BoundedCommand.run(File(ROOT, "phone-subgoal"), budget.cap(1500), *command)
+            return value.trim { it <= ' ' }.takeUnless { it == "null" }
+        }
+
+        @JvmStatic
+        @Throws(Exception::class)
+        fun phoneSubgoalConfig(budget: PhoneSubgoalDeadline): String? {
+            // These two keys live directly in SETTINGS. Scene/provider migration is unrelated.
+            val enabled = settingValue(SystemAiSettings.ENABLED, budget)
+            val legacyEnabled = if (enabled == null && FILE.isFile) JSONObject(TaskBroker.read(FILE)).getBoolean("enabled") else true
+            if (!SystemAiSettings.bool(enabled, legacyEnabled)) throw IOException("System AI is paused. Resume it in Taku AI")
+            return settingValue(PhoneSubgoalModel.SETTINGS_KEY, budget)
+        }
+
+        private val httpDisconnects = java.util.concurrent.Executors.newFixedThreadPool(
+            WorkspacePolicy.MAX_ACTIVE_SCREENS
+        ) { work -> PhoneSubgoalDeadline.daemon(work, "phone-subgoal-disconnect") }
+
+        private fun connection(path: String?, hasBody: Boolean, port: Int = 3425): HttpURLConnection {
+            val c = URL("http://127.0.0.1:" + port + path).openConnection(Proxy.NO_PROXY) as HttpURLConnection
             c.instanceFollowRedirects = false
             c.connectTimeout = 1800
             c.readTimeout = if (hasBody) 25000 else 4000
@@ -473,23 +522,54 @@ internal class SystemAi {
         fun http(path: String?, body: JSONObject?): JSONObject {
             val c = connection(path, body != null)
             try {
-                if (body != null) {
-                    val data = body.toString().toByteArray(StandardCharsets.UTF_8)
-                    c.requestMethod = "POST"
-                    c.doOutput = true
-                    c.setFixedLengthStreamingMode(data.size)
-                    c.outputStream.use { out -> out.write(data) }
-                }
-                val status = c.responseCode
-                if (status != 200) {
-                    var error = ""
-                    try { c.errorStream.use { input -> if (input != null) error = NativeBridge.read(input, 16384) } } catch (ignored: Exception) { }
-                    throw ImeReplyError.http(status, error)
-                }
-                c.inputStream.use { input -> return JSONObject(NativeBridge.read(input, 2000000)) }
+                return exchange(c, body, 2000000, true)
             } finally {
                 c.disconnect()
             }
+        }
+
+        @JvmStatic
+        @Throws(Exception::class)
+        fun http(path: String, body: JSONObject, options: HttpOptions): JSONObject {
+            require(path == "/v1/responses")
+            val c = connection(path, true, options.port)
+            try {
+                val remaining = options.deadline.remainingMs()
+                c.connectTimeout = minOf(1800, remaining)
+                c.readTimeout = remaining
+                c.setRequestProperty("User-Agent", "taku-phone-subgoal/1")
+                c.setRequestProperty("X-Taku-Session", options.session)
+                c.setRequestProperty("X-Taku-Purpose", "phone_subgoal")
+                c.setRequestProperty("X-Client-Request-Id", options.request)
+                options.attach(c)
+                val expiry = options.deadline.onExpiry { options.cancel() }
+                try {
+                    return exchange(c, body, 128 * 1024, false)
+                } finally {
+                    expiry.cancel(false)
+                }
+            } finally {
+                options.detach(c)
+                c.disconnect()
+            }
+        }
+
+        private fun exchange(c: HttpURLConnection, body: JSONObject?, limit: Int, readError: Boolean): JSONObject {
+            if (body != null) {
+                val data = body.toString().toByteArray(StandardCharsets.UTF_8)
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.setFixedLengthStreamingMode(data.size)
+                c.outputStream.use { out -> out.write(data) }
+            }
+            val status = c.responseCode
+            if (status != 200) {
+                if (!readError) throw IOException("UPSTREAM_ERROR")
+                var error = ""
+                try { c.errorStream.use { input -> if (input != null) error = NativeBridge.read(input, 16384) } } catch (ignored: Exception) { }
+                throw ImeReplyError.http(status, error)
+            }
+            c.inputStream.use { input -> return JSONObject(NativeBridge.read(input, limit)) }
         }
 
         private fun blank(text: String): Boolean {

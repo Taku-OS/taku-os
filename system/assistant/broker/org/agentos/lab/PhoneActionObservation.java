@@ -13,6 +13,17 @@ final class PhoneActionObservation {
     private final JSONObject call;
     private final boolean approved;
     private final File receipts;
+    private final ActorBoundary actor;
+
+    record CallIdentity(String thread, String turn, String domain, String id) {}
+    record InputReceipt(String state, long beforeSequence, long dispatchEndNanos) {}
+
+    interface ActorBoundary {
+        PhoneSubgoalDeadline deadline();
+        BooleanSupplier commit(long beforeSequence) throws Exception;
+        void check() throws Exception;
+        void tap(PhoneExecutionScreens.Screen screen, int x, int y) throws Exception;
+    }
     private boolean claimed;
     private BooleanSupplier swipeTurn, swipeScreen;
     private String actionState = "rejected_before_input";
@@ -20,9 +31,33 @@ final class PhoneActionObservation {
     PhoneExecutionScreens.Screen screen;
 
     PhoneActionObservation(JSONObject call, boolean approved, File receipts) {
+        this(call, approved, receipts, null);
+    }
+
+    PhoneActionObservation(JSONObject call, boolean approved, File receipts, ActorBoundary actor) {
         this.call = call;
         this.approved = approved;
         this.receipts = receipts;
+        this.actor = actor;
+    }
+
+    PhoneSubgoalDeadline deadline() { return actor == null ? null : actor.deadline(); }
+
+    InputReceipt receipt() { return new InputReceipt(actionState, beforeSequence, dispatchEndNanos); }
+
+    void tap(int x, int y) throws Exception {
+        if (actor != null) {
+            actor.check();
+            requireSwipeGrant();
+            actor.tap(screen, x, y);
+        } else {
+            TaskBroker.command("/system/bin/input", "-d", Integer.toString(screen.displayId),
+                    "tap", Integer.toString(x), Integer.toString(y));
+        }
+    }
+
+    PhoneExecutionScreens.Frame captureAfterInput(PhoneSubgoalDeadline budget) throws Exception {
+        return PhoneGestures.capture(screen, "compact", beforeSequence, dispatchEndNanos, budget);
     }
 
     static JSONObject bindTarget(JSONObject call) throws Exception {
@@ -76,6 +111,10 @@ final class PhoneActionObservation {
     }
 
     BooleanSupplier requireControl() throws Exception {
+        if (actor != null) {
+            actor.check();
+            return swipeScreen;
+        }
         try (CleanupWork.Held held = NativeBridge.lock()) {
             requirePhonePermission(call.getString("threadId"));
         }
@@ -84,17 +123,27 @@ final class PhoneActionObservation {
 
     void requireSwipeGrant() throws Exception {
         if (Thread.interrupted()) throw new InterruptedException();
-        if (!swipeTurn.getAsBoolean()) throw new IOException("ACTION_PERMISSION_CHANGED");
+        if (swipeTurn != null && !swipeTurn.getAsBoolean()) throw new IOException("ACTION_PERMISSION_CHANGED");
         if (!swipeScreen.getAsBoolean()) throw new IOException("ACTION_CONTROL_CHANGED");
     }
 
-    private static File receiptFile(File root, JSONObject call) {
-        return new File(turnDirectory(root, call.optString("threadId"), call.optString("turnId")),
-                key(call.optString("callId")));
+    private static CallIdentity legacyIdentity(JSONObject call) {
+        return new CallIdentity(call.optString("threadId"), call.optString("turnId"), "", call.optString("callId"));
+    }
+
+    private static File receiptFile(File root, CallIdentity id) {
+        return new File(turnDirectory(root, id.thread, id.turn), id.domain + key(id.id));
+    }
+
+    static boolean claim(File root, CallIdentity id) throws IOException {
+        File marker = receiptFile(root, id);
+        File directory = marker.getParentFile();
+        if (!directory.mkdirs() && !directory.isDirectory()) throw new IOException("ACTION_RECEIPT_UNAVAILABLE");
+        return marker.createNewFile();
     }
 
     static boolean attempted(File root, JSONObject call) {
-        return supports(call) && !call.optString("callId").isEmpty() && receiptFile(root, call).isFile();
+        return supports(call) && !call.optString("callId").isEmpty() && receiptFile(root, legacyIdentity(call)).isFile();
     }
 
     JSONObject replay() throws Exception {
@@ -105,16 +154,19 @@ final class PhoneActionObservation {
     void beforeInput() throws Exception {
         String thread = call.getString("threadId"), turn = call.getString("turnId"), id = call.getString("callId");
         if (thread.isEmpty() || turn.isEmpty() || id.isEmpty()) throw new IOException("ACTION_CALL_ID_REQUIRED");
-        beforeSequence = PhoneGestures.observationSequence(screen);
+        beforeSequence = deadline() == null ? PhoneGestures.observationSequence(screen)
+                : PhoneGestures.observationSequence(screen, deadline());
         if (beforeSequence < 0) throw new IOException("INVALID_FRAME_SEQUENCE");
+        if (actor != null) {
+            swipeScreen = actor.commit(beforeSequence);
+            actionState = "unknown";
+            return;
+        }
         requireScreenControl();
         // Turn cleanup and the last possible claim for that turn share the bridge lock.
         try (CleanupWork.Held held = NativeBridge.lock()) {
             requirePhonePermission(thread);
-            File marker = receiptFile(receipts, call);
-            File directory = marker.getParentFile();
-            if (!directory.mkdirs() && !directory.isDirectory()) throw new IOException("ACTION_RECEIPT_UNAVAILABLE");
-            if (!marker.createNewFile()) {
+            if (!claim(receipts, legacyIdentity(call))) {
                 actionState = "unknown";
                 throw new IOException(REPLAY_ADVICE);
             }

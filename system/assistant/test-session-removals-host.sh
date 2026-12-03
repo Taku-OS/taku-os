@@ -8,6 +8,7 @@ if [ ! -f "$task_json" ]; then bash system/assistant/test-confirmation-host.sh; 
 mkdir -p "$task_out/classes"
 "$JDK/bin/javac" --release 17 -cp "$task_json" -d "$task_out/classes" \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
+ system/assistant/broker/org/agentos/lab/PhoneSubgoalDeadline.java \
  system/assistant/broker/org/agentos/lab/BoundedCommand.java \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \

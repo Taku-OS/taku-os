@@ -13,6 +13,7 @@ rm -rf "$task_out" && mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/PhoneTasks.java \
  system/assistant/broker/org/agentos/lab/DedicatedScreens.java \
  system/assistant/broker/org/agentos/lab/BackgroundPresentation.java \
+ system/assistant/broker/org/agentos/lab/PhoneSubgoalDeadline.java \
  system/assistant/broker/org/agentos/lab/BoundedCommand.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
  system/assistant/broker/org/agentos/lab/PhoneExecutionScreens.java \

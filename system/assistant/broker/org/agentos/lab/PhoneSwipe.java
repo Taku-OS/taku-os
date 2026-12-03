@@ -20,15 +20,18 @@ record PhoneSwipe(int fromX, int fromY, int toX, int toY, int durationMs) {
 
     void dispatch(PhoneGestureSession pointer, String owner, int display, LongSupplier clock,
             PhoneActionObservation observation) throws Exception {
+        PhoneSubgoalDeadline deadline = observation == null ? null : observation.deadline();
         if (observation != null) {
             pointer.requireIdle();
             observation.beforeInput();
+            if (deadline != null) deadline.check();
             observation.requireSwipeGrant();
         }
         pointer.touch(owner, display, "DOWN", fromX, fromY);
         try {
             long start = clock.getAsLong();
             while (true) {
+                if (deadline != null) deadline.check();
                 if (observation != null) observation.requireSwipeGrant();
                 float fraction = Math.min(1f, (float) (clock.getAsLong() - start) / durationMs);
                 pointer.touch(owner, display, "MOVE", Math.round(fromX + (toX - fromX) * fraction),

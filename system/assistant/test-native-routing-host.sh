@@ -99,8 +99,15 @@ mkdir -p "$task_out/observed-action"
 "$JDK/bin/javac" --release 17 -cp "$task_out/dining:$task_json:$ANDROID_JAR" -d "$task_out/observed-action" \
  system/display/src/org/agentos/lab/ModelCapture.java \
  system/assistant/tests/observed-action/org/agentos/lab/ObservedActionTest.java \
+ system/assistant/tests/observed-action/org/agentos/lab/PhoneSubgoalActorTest.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeHostServer.java \
- system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeObservedActionTest.java
+ system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeObservedActionTest.java \
+ system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeSubgoalTest.java
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" \
  -cp "$task_out/observed-action:$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
  org.agentos.lab.NativeBridgeObservedActionTest | tee -a "$task_out/result.txt"
+for test in PhoneSubgoalActorTest NativeBridgeSubgoalTest; do
+ "$JDK/bin/java" -Djava.io.tmpdir="$task_out" \
+  -cp "$task_out/observed-action:$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
+  "org.agentos.lab.$test" | tee -a "$task_out/result.txt"
+done

@@ -10,6 +10,11 @@ interface PhoneTasks {
 
     List<Task> list() throws Exception;
 
+    default List<Task> list(PhoneSubgoalDeadline deadline) throws Exception {
+        deadline.check();
+        return list();
+    }
+
     /**
      * An id Android no longer has is a no-op: removeTask only logs it and `am` still exits 0
      * (android16-release).
@@ -20,6 +25,11 @@ interface PhoneTasks {
             new PhoneTasks() {
                 public List<Task> list() throws Exception {
                     return parse(TaskBroker.command("/system/bin/am", "stack", "list"));
+                }
+
+                public List<Task> list(PhoneSubgoalDeadline deadline) throws Exception {
+                    return parse(BoundedCommand.run(new java.io.File(TaskBroker.ROOT, "phone-subgoal"),
+                            deadline.cap(1500), "/system/bin/am", "stack", "list"));
                 }
 
                 public void remove(int id) throws Exception {

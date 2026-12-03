@@ -604,6 +604,20 @@ A failed tool result sets `success: false` and includes `error` in its text rece
 
 If the frame or input acknowledgment is missing, use the read-only `observe_background({})` to check the page. Inspect the scroll position or field contents before deciding on further input. Replaying an attempted call ID in the same turn requires a separate observation and never repeats the input. For a smaller standalone observation, use `observe_background({"mode":"compact"})`. Omitted mode or explicit `"full"` uses the original PNG screenshot path. An older display host can still provide that PNG. Start a new conversation after deploying updated tools so the model receives their new schemas.
 
+### Run a short visible goal on a verified page
+
+`taku_phone.act_subgoal` accepts a concrete screen action goal with a visible stopping condition.
+
+```text
+act_subgoal({"goal":"Open the confirmed item and stop when its details are visible.","maxSteps":3,"timeoutMs":15000})
+```
+
+Only `goal` is required. `maxSteps` accepts 1–10 and defaults to 6. `timeoutMs` accepts 1,000–45,000 and defaults to 25,000. Optional `model` and `effort` select a Broker-approved pair. The default pairs are `chatgpt-api/gpt-6.1-terra` at `low` or `medium` and `openai/gpt-5.4-mini` at `low`. The default selection is Terra `low`. An unapproved pair returns `MODEL_NOT_ALLOWED`. The tool gives the fast model only the current compact image and up to two short action summaries. Set `returnFinalFrame:false` to omit the final image from the tool result.
+
+Use this tool with full phone permission and an App page covered by a verified Broker profile. This build ships without enabled device page profiles. For `SURFACE_UNVERIFIED`, `ASK_REQUIRES_SINGLE_ACTION`, `BOOKING_USE_GUARDED_TOOL` or a request to go back or type text, continue with the corresponding ordinary phone tool and its existing confirmation flow.
+
+Read `status`, `reasonCode`, `stepsExecuted` and `lastActionState` together. For `done`, verify the visible stopping condition before moving on. For `blocked`, `needs_brain` or `budget_exhausted`, use the verified state to decide the next action. For `unknown` delivery or a missing frame, use `observe_background` first. After `takeover`, wait for the workspace to restore agent control.
+
 ### Background screens while the main screen sleeps
 
 The Android 17 image includes the independent display power-group patch. Updating only the Agent APK, broker, or display JAR does not install that framework fix. `alwaysUnlocked:true` and `keptAwake:true` alone do not prove power isolation: use `dumpsys display` to confirm the selected workspace display has a nonzero `displayGroupId`, and `dumpsys power` to check its power group separately from group 0. The main display can be OFF while the workspace is ON. Continue using `observe_background` for actual image/frame evidence; `SCREEN_OFF` or `SCREEN_BLACK_FRAME` is a failure, not an empty app page. A static page may keep the same frame timestamp; verify a screen interaction before treating unchanged frame metadata as a stall.

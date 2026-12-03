@@ -13,13 +13,20 @@ import org.json.JSONObject;
 
 /** Host-only endpoints. NativeBridge and its confirmation validation are production sources. */
 final class PhoneNativeTools {
-    @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
+    @FunctionalInterface interface Dispatch {
+        JSONObject run() throws Exception;
+        default void armDeadline(java.util.function.Consumer<JSONObject> reply) {}
+        default JSONObject finalizeReply(JSONObject result) throws Exception { return result; }
+        default void cancel() {}
+        default void close() {}
+    }
+    interface DispatchBinder { Dispatch bind(JSONObject call, boolean approved, long received); }
     static boolean observedAction(JSONObject call){return false;}
     static JSONObject bindActionTarget(JSONObject call){return call;}
     static void actionTurnEnded(String thread,String turn) {}
     static void clearActionReceipts() {}
     static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
-    static Dispatch bindForDispatch(JSONObject call,boolean approved) { return () -> execute(call); }
+    static Dispatch bindForDispatch(JSONObject call,boolean approved,long received) { return () -> execute(call); }
     static void bookingTurnStarted(String thread, String turn) {}
     static void clearBookingTurns() {}
     static final AtomicInteger executions=new AtomicInteger();
