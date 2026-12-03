@@ -49,7 +49,7 @@ export const isGatewayBusy = (problem: unknown): boolean =>
  * (the saved draft, the conversation list) and show an error until the user refreshed by hand.
  */
 const READS: ReadonlySet<string> = new Set([
-  'listThreads', 'markThreadRead', 'readSession', 'resumeThread', 'composer/read', 'composer/receipt', 'composer/options/read',
+  'listThreads', 'markThreadRead', 'readMainThread', 'readSession', 'resumeThread', 'composer/read', 'composer/receipt', 'composer/options/read',
   'getWorkspaces', 'requests/list', 'requests/read', 'readTaskDetail', 'workspaces/list', 'workspaces/apps',
   'workspaces/preview', 'workspaces/executionStatus', 'capture/read', 'accounts/read', 'accounts/keys',
   'mainReply', 'readMatter', 'audioCapabilities', 'readSystemAi', 'readAppPermissions', 'takuAccountRead',

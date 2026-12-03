@@ -50,7 +50,7 @@ export interface MenuAppInfo {title: string; coverUri?: string}
 const nativeModule = requireOptionalNativeModule<AgentNativeModule>('TakuAgent');
 
 export type AgentAction =
-  | 'listThreads' | 'markThreadRead' | 'readSession' | 'createThread' | 'resumeThread'
+  | 'listThreads' | 'markThreadRead' | 'readMainThread' | 'setMainThread' | 'readSession' | 'createThread' | 'resumeThread'
   | 'composer/read' | 'composer/write' | 'composer/import' | 'composer/move' | 'composer/receipt'
   | 'composer/removeAttachment' | 'composer/plugin/add' | 'composer/plugin/remove' | 'composer/quote/set' | 'composer/quote/clear' | 'composer/options/read' | 'composer/options/write'
   | 'composer/submit' | 'composer/settle' | 'composer/release'

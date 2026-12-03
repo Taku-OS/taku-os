@@ -44,7 +44,7 @@ internal class AgentGatewayProtocol private constructor() {
         const val LIVE_TASK_CANCEL = "live/task-cancel"
         private val DRAFT_ACTIONS: Set<String> = java.util.Set.of(COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE)
         private val UUID_PATTERN = Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
-        @JvmField val ACTIONS: Set<String> = java.util.Set.of("listThreads", "markThreadRead", "readSession", "createThread",
+        @JvmField val ACTIONS: Set<String> = java.util.Set.of("listThreads", "markThreadRead", "readMainThread", "setMainThread", "readSession", "createThread",
             "resumeThread", "sendMessage", "steer", "interrupt", "answer", "getWorkspaces",
             "openWorkspace", "openSettings", "cancelQueued", "subscribeSession", "unsubscribeSession",
             "readTaskDetail", "workspaces/list", "workspaces/apps", "workspaces/launch", "workspaces/configure", "workspaces/release", "workspaces/preview", "workspaces/open", "manageSystemAi",
@@ -112,6 +112,13 @@ internal class AgentGatewayProtocol private constructor() {
             if (jsonText.length > limit(action)) throw IOException("REQUEST_TOO_LARGE")
             if (isDraftAction(action)) return draftRequest(action, jsonText)
             val input = JSONObject(jsonText)
+            if (action == "setMainThread") {
+                // "" is a value here: TAKU has no thread of its own yet.
+                PanelProtocol.exact(input, setOf("threadId"))
+                val thread = input.opt("threadId") as? String ?: throw IOException("INVALID_threadId")
+                if (thread.isNotEmpty() && !isUuid(thread)) throw IOException("INVALID_threadId")
+                return input
+            }
             if (action == "diningPoll") {
                 PanelProtocol.exact(input, setOf("action", "args"))
                 val args = input.getJSONObject("args")

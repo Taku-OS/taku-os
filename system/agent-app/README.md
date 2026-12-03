@@ -49,7 +49,10 @@ blur what lies behind another app's window but cannot refract it.
 Light appearance and the other pages retain their existing edge treatment.
 
 The chat opens on **TAKU**, the one persistent personal main conversation; every other
-conversation is a **Task** (Single Chat). On TAKU the title row holds the menu (top left) and
+conversation is a **Task** (Single Chat). Which conversation is TAKU is the assistant's record
+(`readMainThread` / `setMainThread`), not this app's: Home's bottom entry and the side-key overlay in
+another app open on it too, so what they send lands in TAKU (BUG-0063), and when TAKU has no thread
+yet the first of them to send creates and claims it. On TAKU the title row holds the menu (top left) and
 Collapse (top right) around Taku's eyes, its title (Figma 1-0 1725:2046; read aloud as "TAKU"). Under it
 the Tasks at work are pinned (1725:1986): one glass capsule each, newest first, with the Task's
 name and what it is doing now, the turn's own reasoning heading ("Searching a hotel") or the tool

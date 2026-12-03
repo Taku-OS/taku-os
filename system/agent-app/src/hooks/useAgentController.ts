@@ -22,6 +22,16 @@ const PRIMARY_THREAD = 'taku.agent.primaryThread.v1';
  * reads an empty string back as null, which would say no main conversation was ever recorded.
  */
 const NO_PRIMARY_THREAD = 'none';
+
+/** The assistant's record of TAKU's conversation: an ID, '' for none yet, null when unset, undefined when unreadable. */
+async function readMainThread(): Promise<string | null | undefined> {
+  try {
+    const result = await callAgent('readMainThread');
+    return result.threadId === null ? null : typeof result.threadId === 'string' ? result.threadId : undefined;
+  } catch {
+    return undefined;
+  }
+}
 /** A continue publishes one new task: optimistic correlation treats it as a fresh message. */
 type ChatSubmission = {threadId: string; requestId: string; text: string; action: 'sendMessage' | 'steer'; expectedTurnId?: string};
 const asChatSubmission = (pending: PendingSubmission): ChatSubmission => ({
@@ -337,20 +347,36 @@ export function useAgentController() {
     primaryThreadRef.current = id;
     if (mounted.current) setPrimaryThreadId(id);
     void AsyncStorage.setItem(PRIMARY_THREAD, id || NO_PRIMARY_THREAD).catch(() => {});
+    // The assistant's record is the one Home's bottom entry and the side-key overlay follow (BUG-0063).
+    void callAgent('setMainThread', {threadId: id}).catch(() => {});
+  }, []);
+
+  /**
+   * TAKU's conversation as Home or an agent may have set it since (the bottom entry claims TAKU's
+   * new conversation when it has none): followed here without writing it back.
+   */
+  const followMainThread = useCallback((listed: readonly ThreadSummary[]) => {
+    void readMainThread().then(main => {
+      if (typeof main !== 'string' || !mounted.current || main === primaryThreadRef.current) return;
+      if (main && !listed.some(thread => thread.id === main)) return;
+      primaryThreadRef.current = main;
+      setPrimaryThreadId(main);
+      void AsyncStorage.setItem(PRIMARY_THREAD, main || NO_PRIMARY_THREAD).catch(() => {});
+    });
   }, []);
 
   const loadThreads = useCallback(async () => {
     const ticket = ++historyRevision.current;
     try {
       const result = projectThreads(await callAgent('listThreads'));
-      if (mounted.current && historyRevision.current === ticket) { setThreads(result); setHistoryError(''); }
+      if (mounted.current && historyRevision.current === ticket) { setThreads(result); setHistoryError(''); followMainThread(result); }
       return result;
     } catch (problem) {
       if (mounted.current && historyRevision.current === ticket)
         setHistoryError(messageRef.current(new AgentGatewayError('History list unavailable', 'HISTORY_UNAVAILABLE')));
       throw problem;
     }
-  }, []);
+  }, [followMainThread]);
 
   /** Reads the conversation list again; stable, so a view may call it from an effect. */
   const refreshThreads = useCallback(() => { void loadThreads().catch(() => {}); }, [loadThreads]);
@@ -421,12 +447,17 @@ export function useAgentController() {
         if (!mounted.current || generation.current !== initialGeneration) return;
         assignPanelTarget(target);
         const explicitRoute = panelTarget.current?.originThreadId || launchThreadId();
-        const [recordedPrimary, legacySelected] = await Promise.all([
+        const [recordedPrimary, legacySelected, sharedPrimary] = await Promise.all([
           AsyncStorage.getItem(PRIMARY_THREAD),
           AsyncStorage.getItem(SELECTED),
+          readMainThread(),
         ]);
         // null: never recorded (an upgrade). '': TAKU was started afresh and has no thread yet.
-        const storedPrimary = recordedPrimary === NO_PRIMARY_THREAD ? '' : recordedPrimary;
+        // The assistant's record (shared with Home and the side key) wins; this app's own copy
+        // only carries an older install's TAKU over, and is written there once resolved.
+        const localPrimary = recordedPrimary === NO_PRIMARY_THREAD ? '' : recordedPrimary;
+        const storedPrimary = typeof sharedPrimary === 'string' ? sharedPrimary : localPrimary;
+        if (sharedPrimary === null && localPrimary !== null) void callAgent('setMainThread', {threadId: localPrimary}).catch(() => {});
         if (!mounted.current || generation.current !== initialGeneration) return;
         if (storedPrimary) {
           primaryThreadRef.current = storedPrimary;
