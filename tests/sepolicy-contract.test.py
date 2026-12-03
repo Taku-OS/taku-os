@@ -43,15 +43,39 @@ class SepolicyContractTests(unittest.TestCase):
     def test_filesystem_socket_and_netguard_rules_present(self):
         self.assertIn('sock_file', self.read_te('taku_broker.te'))
         self.assertIn('sock_file', self.read_te('taku_display.te'))
-        self.assertIn('sock_file', self.read_te('system_app.te'))
+        self.assertIn('sock_file', self.read_te('taku_system_app.te'))
         broker = self.read_te('taku_broker.te')
-        self.assertIn('allow taku_broker system_app:unix_stream_socket connectto;', broker)
+        self.assertIn('allow taku_broker taku_system_app:unix_stream_socket connectto;', broker)
         self.assertIn('allow taku_broker self:unix_stream_socket { create_stream_socket_perms connectto };', broker)
         netguard = self.read_te('taku_netguard.te')
         self.assertIn('allow taku_netguard taku_data_file:dir search;', netguard)
         self.assertIn('allow taku_netguard taku_data_file:file getattr;', netguard)
         runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
         self.assertRegex(runtime_rc, r'service taku_netguard\b[\s\S]*?\bgroup root system\b')
+
+    def test_generic_system_app_and_untrusted_app_have_no_broker_or_data_access(self):
+        """C2 (P1-5b) & C3 (P1-6): scope system_app to taku_system_app and block untrusted_app_all."""
+        self.assertFalse((SEPOLICY_DIR / 'system_app.te').exists(), 'generic system_app.te must be removed')
+        seapp = (SEPOLICY_DIR / 'seapp_contexts').read_text(encoding='utf-8')
+        self.assertRegex(
+            seapp,
+            r'user=system\s+seinfo=platform\s+isPrivApp=true\s+name=org\.agentos\.assistant\s+domain=taku_system_app\s+type=system_app_data_file',
+        )
+        bare_system_app = re.compile(r'\bsystem_app\b')
+        untrusted_rx = re.compile(r'\buntrusted_app(?:_all)?\b')
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            lines = [line.split('#', 1)[0] for line in path.read_text(encoding='utf-8').splitlines()]
+            for index, line in enumerate(lines, 1):
+                if line.lstrip().startswith('neverallow'):
+                    continue
+                self.assertIsNone(
+                    bare_system_app.search(line),
+                    f'{path.name}:{index} grants rules to generic system_app instead of taku_system_app',
+                )
+                self.assertIsNone(
+                    untrusted_rx.search(line),
+                    f'{path.name}:{index} must not grant direct broker/data rules to untrusted_app',
+                )
 
 
 if __name__ == '__main__':
