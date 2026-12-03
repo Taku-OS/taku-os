@@ -1296,6 +1296,7 @@ cmd statusbar lockscreen ai consent 'KEY' deny  # Don't allow: ends the run, gra
 # An Agent's Allow follows the App Permission Center's Agent rules: in Block or manual mode the scope
 #  is the user's (the run returns to "consent" with error USER_ONLY; ask the user to tap Allow). Poll `ai`.
 # Errors: NOT_FOUND, NOT_AI_ACTION, NOT_READY, NO_CONSENT_PENDING, INVALID_TONE, INVALID_TEXT,
+#  NOTIFICATION_CHANGED (the app reused the card's key for other content: the run and draft ended; run again),
 #  INVALID_ACTION, CANCELED, KEYGUARD_NOT_SHOWING, LOCKED; a run that fails carries the assistant's code
 #  (NOT_PERMITTED, AGENT_UNAVAILABLE + reason paused|no_model|unavailable, BUSY, TIMEOUT, consent
 #  errors...). Runs and drafts are dropped when the screen turns off.

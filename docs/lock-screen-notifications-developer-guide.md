@@ -257,6 +257,10 @@ adb shell cmd statusbar lockscreen ai send 'KEY'      # "Send reply": your Remot
 adb shell cmd statusbar lockscreen ai cancel 'KEY'
 ```
 
+A run belongs to the notification content and AI action it started from. If you repost the same
+key with other content (another message or conversation, a changed action), the run and its draft
+end, and `ai send` answers `NOTIFICATION_CHANGED` instead of sending the old draft; run it again.
+
 Take `KEY` and `INDEX` from `notifications` (`key`, `actions[].index`). Error codes are listed in
 [`notification-agent-actions.md`](notification-agent-actions.md#4-provider-interface-systemui-and-agents)
 and in the preinstalled agent documentation (`taku-open-access` skill, *Lock screen*).
