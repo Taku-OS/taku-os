@@ -280,6 +280,9 @@ public final class MemoryActivity extends Activity {
  void profilePage()throws Exception{
   JSONObject v=store.profileView();JSONObject p=v.getJSONObject("profile");JSONArray me=p.optJSONArray("me"),ps=p.optJSONArray("people");
   add(body,ui.text(s(R.string.card_intro,updated(v.getLong("updated"))),12,MUTED),4,14);
+  JSONArray kept=store.remembered();   // What the user asked Taku to remember: always beside the card until deleted here or forgotten through Taku.
+  if(kept.length()>0){section(s(R.string.remembered));LinearLayout c=card(body);
+   for(int i=0;i<kept.length();i++){JSONObject x=kept.getJSONObject(i);String id=x.getString("id"),text=x.getString("text");if(i>0)rule(c);itemRow(c,text,15,INK,s(R.string.remembered_at,x.getString("seenAt").substring(0,10)),s(R.string.delete_item),()->confirmDerived(s(R.string.delete_item_title),text,()->store.forgetRemembered(id)));}}
   if(me!=null&&me.length()>0){section(s(R.string.card_me));LinearLayout c=card(body);
    for(int i=0;i<me.length();i++){JSONObject x=me.getJSONObject(i);String item=x.optString("item");if(i>0)rule(c);itemRow(c,item,15,INK,s(R.string.card_scene,x.optString("applies")),s(R.string.delete_item),()->confirmDerived(s(R.string.delete_item_title),item,()->store.deleteProfileItem("me",item,"")));}}
   if(ps!=null&&ps.length()>0){section(s(R.string.card_people));
@@ -288,7 +291,7 @@ public final class MemoryActivity extends Activity {
     JSONArray notes=x.optJSONArray("notes");for(int k=0;notes!=null&&k<notes.length();k++){String note=notes.optString(k);itemRow(c,"· "+note,14,INK,null,s(R.string.delete_item),()->confirmDerived(s(R.string.delete_item_title),note,()->store.deleteProfileItem("note",name,note)));}
     JSONArray dates=x.optJSONArray("dates");for(int k=0;dates!=null&&k<dates.length();k++){String d=dates.optString(k);itemRow(c,s(R.string.card_date,d),14,GREEN,null,s(R.string.delete_item),()->confirmDerived(s(R.string.delete_item_title),d,()->store.deleteProfileItem("note",name,d)));}
    }}
-  if((me==null||me.length()==0)&&(ps==null||ps.length()==0))empty(body,"document",s(R.string.card_empty),s(R.string.card_empty_help),null,null);
+  if(kept.length()==0&&(me==null||me.length()==0)&&(ps==null||ps.length()==0))empty(body,"document",s(R.string.card_empty),s(R.string.card_empty_help),null,null);
   add(body,ui.action(s(R.string.clear_derived),false,this::confirmClear),16,6);
  }
  String modelName(String id){if(id.isEmpty())return s(R.string.not_selected);String s=id.substring(id.lastIndexOf('/')+1);return s.isEmpty()?id:s;}

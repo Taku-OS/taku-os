@@ -1,8 +1,28 @@
-# Taku Memory 0.18.0
+# Taku Memory 0.19.0
 
 [中文](README.md) · [Content-aware titles and suggestions](../../docs/reviews/taku-memory-content-2026-10-22/README.en.md) · [Daily-app acceptance](../../docs/reviews/taku-memory-daily-apps-2026-10-22/README.md)
 
 One standalone Android APK, org.agentos.memory, combines automatic local memory, a native library, and proactive suggestions. It has its own UID and private SQLite database. Existing on-device Magpie owns models and credentials; the existing Assistant and TaskBroker own Agent execution.
+
+## 0.19.0: lasting memory in the single main conversation
+
+Since Taku moved to one main conversation, the conversation keeps going, but the model sees only what is in its context; once the runtime compacts older history, what the user said earlier comes back only through memory. 0.18 could keep conversation turns and organize them into the user card at night, but the switch was off by default and needed Auto capture, and Taku also needed "Agent access" to read them. The card changed once a day, and there was no way to have Taku remember or forget something on request.
+
+- **On by default, without Auto capture.** `takuChats` is on by default. Taku reads what came from its own conversations without "Agent access" (`agentScope`):
+  - while memory holds only Taku conversations (no other app was ever recorded), Taku reads all of it, including the card, graph and board organized from them;
+  - once other apps have been recorded, Taku without "Agent access" searches only conversation turns and reads remembered facts; other apps' records, graph nodes, the board, the agenda and the card stay out;
+  - other apps still need "Agent access".
+- **Earlier conversations read back once.** The first time it applies, the maintenance job asks the Broker to read back earlier conversations from the chat tasks on disk (`importChats` → `chatImport`): the newest 400 user messages with the times they were sent, and Taku's reply for each turn that completed. They pass the same filters as live turns, and turns already kept are skipped. The organizer's cursors are past their times, so the user's messages are queued for the next graph and card runs. If the user turns the switch off before the read-back, it never happens.
+- **Remembering and forgetting on request.** New phone tools `memory_remember` and `memory_forget`:
+  - when the user asks Taku to remember something, or states a lasting preference or instruction, Taku saves one sentence with `memory_remember` (up to 100 facts of 200 characters; no passwords or codes; card-like numbers masked);
+  - remembered facts head the user card in every conversation, with their ids, and the card's organizer is told not to copy them;
+  - when the user asks Taku to forget something, `memory_forget` takes an id (a remembered fact or a record), an "About you" entry or a person on the card;
+  - the Memory app's user card page lists remembered facts and deletes them. Neither tool works in a read-only conversation; in "ask every time" mode the user approves each call.
+- **The card catches up after a pause.** Each message the user sends schedules a job five minutes out, and the next message pushes it back. Five minutes after the conversation pauses, only the card step runs, on the nightly cursor; the graph and board stay nightly.
+- **Only the user's words count as the user's.** Reminders and suggestions Taku Memory hands to the Agent, dining steps and background screen suggestions are no longer recorded as user messages (reminder and suggestion tasks were before).
+- **Costs.** One card call after each pause (new content plus the current card), and organizing the read-back once (at most 400 messages).
+
+Not run on a device or emulator yet: the component tests are compiled only, and the assistant APK was not rebuilt. See the [0.19.0 record](../../docs/reviews/taku-memory-0.19.0-2026-12-02/README.md).
 
 ## 0.18.0: remembering Taku conversations, and searches that reach further
 

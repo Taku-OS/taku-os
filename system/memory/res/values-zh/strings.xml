@@ -88,7 +88,7 @@
  <string name="auto_capture">后台自动记忆</string>
  <string name="capture_summary">页面稳定后自动保存可读文字，不保存截图或录像。</string>
  <string name="taku_chats">记住与 Taku 的对话</string>
- <string name="taku_chats_summary">你对 Taku 说的话会像其他记忆一样保存。Taku 的回复也会保存，但只在你问起 Taku 说过什么时才检索。含密码或验证码的消息不保存。需要先开启自动记录。</string>
+ <string name="taku_chats_summary">你对 Taku 说的话会保存下来，之后的对话里 Taku 能想起来；即使关闭了 Agent 访问，Taku 也能读这部分记忆。Taku 的回复也会保存，但只在你问起 Taku 说过什么时才检索。含密码或验证码的消息不保存。第一次打开时会把以前的对话读进来一次。</string>
  <string name="capture_apps">记录哪些应用</string>
  <string name="observation_service">观察服务</string>
  <string name="connected">已连接</string>
@@ -346,4 +346,8 @@
  <string name="feed_reply_prompt">%1$s 发来：「%2$s」\nTaku 记忆提醒：%3$s\n帮我结合记忆起草一条回复，先给我看，不要发送。</string>
  <string name="feed_ask_prompt">%1$s：「%2$s」\nTaku 记忆提醒：%3$s\n帮我结合记忆看看接下来该怎么办，需要回复别人的先起草给我看，不要发送。</string>
  <string name="nudge_open">打开</string>
+ <string name="remembered">Taku 记住的事</string>
+ <string name="remembered_at">%1$s 让 Taku 记住</string>
+ <string name="error_remember_length">要记住的事请控制在 %1$d 个字以内</string>
+ <string name="error_forget_target">请只指定一样要忘掉的东西：一个 id、一条“关于你”或一个人</string>
 </resources>

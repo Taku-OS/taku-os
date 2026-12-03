@@ -518,6 +518,8 @@ final class NativeBridge {
   if(matchesTool(tool,"notebook_open"))return args!=null&&args.optString("destination").equals("source")
       ? "Allow opening the original post for this Notebook item on the main screen?"
       : "Allow opening this Notebook item on the main screen?";
+  if(matchesTool(tool,"memory_remember"))return "Allow Taku to remember this?";
+  if(matchesTool(tool,"memory_forget"))return "Allow Taku to forget this from memory?";
   if(matchesTool(tool,"notebook_create_list"))return "Allow creating this Notebook list?";
   if(matchesTool(tool,"notebook_edit_list"))return "Allow updating this Notebook list?";
   if(matchesTool(tool,"notebook_edit"))return "Allow updating this Notebook item?";

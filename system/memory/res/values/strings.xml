@@ -88,7 +88,7 @@
  <string name="auto_capture">Auto capture</string>
  <string name="capture_summary">Save readable text after a page settles. Screenshots and videos are not stored.</string>
  <string name="taku_chats">Remember Taku conversations</string>
- <string name="taku_chats_summary">What you tell Taku is saved like other memories. Taku\'s replies are saved too, but searched only when you ask what Taku said. Messages with passwords or one-time codes are skipped. Needs Auto capture on.</string>
+ <string name="taku_chats_summary">What you tell Taku is saved so Taku can remember it in later conversations; Taku reads these memories even with Agent access off. Taku\'s replies are saved too, but searched only when you ask what Taku said. Messages with passwords or one-time codes are skipped. When first on, earlier conversations are read back once.</string>
  <string name="capture_apps">Apps to remember</string>
  <string name="observation_service">Observation service</string>
  <string name="connected">Connected</string>
@@ -346,4 +346,8 @@
  <string name="feed_reply_prompt">%1$s wrote: “%2$s”\nTaku Memory noted: %3$s\nUse my memory to draft a reply. Show it to me first; do not send it.</string>
  <string name="feed_ask_prompt">%1$s: “%2$s”\nTaku Memory noted: %3$s\nUse my memory to work out what I should do next. Draft any reply for me to see; do not send anything.</string>
  <string name="nudge_open">Open</string>
+ <string name="remembered">Taku remembers</string>
+ <string name="remembered_at">Asked to remember on %1$s</string>
+ <string name="error_remember_length">Keep a fact to remember within %1$d characters.</string>
+ <string name="error_forget_target">Name exactly one thing to forget: an id, an About you entry or a person.</string>
 </resources>

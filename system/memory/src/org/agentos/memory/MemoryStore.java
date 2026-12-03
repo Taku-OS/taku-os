@@ -75,6 +75,19 @@ final class MemoryStore extends SQLiteOpenHelper {
   try(Cursor c=d.rawQuery("PRAGMA table_info(memories)",null)){while(c.moveToNext())if(c.getString(1).equals("speaker"))return;}
   d.execSQL("ALTER TABLE memories ADD COLUMN speaker TEXT NOT NULL DEFAULT ''");
  }
+ /**
+  * 0.19: whether memory holds anything besides Taku conversations (captured pages and notifications, or what was organized
+  * from them). Until it does, everything in memory came from Taku conversations and Taku may read all of it without
+  * "Agent access" (agentScope). Checked once on an existing store: captured records, or a board, card or graph from before
+  * any conversation was recorded. Set for good by the first captured record (ingest).
+  */
+ static void otherSources(SQLiteDatabase d){
+  try(Cursor c=d.rawQuery("SELECT 1 FROM kv WHERE k='otherSources'",null)){if(c.moveToFirst())return;}
+  boolean captured=exists(d,"SELECT 1 FROM memories WHERE speaker='' LIMIT 1"),chats=exists(d,"SELECT 1 FROM memories WHERE speaker<>'' LIMIT 1");
+  boolean derived=exists(d,"SELECT 1 FROM boards LIMIT 1")||exists(d,"SELECT 1 FROM profiles2 LIMIT 1")||exists(d,"SELECT 1 FROM nodes LIMIT 1");
+  kvSetIn(d,"otherSources",captured||(derived&&!chats)?"1":"0");
+ }
+ static boolean exists(SQLiteDatabase d,String sql){try(Cursor c=d.rawQuery(sql,null)){return c.moveToFirst();}catch(Exception noTable){return false;}}
  /** Idempotent: safe to run again on a database that already has some of it. */
  static void v3(SQLiteDatabase d){
   Set<String> cols=new HashSet<>();try(Cursor c=d.rawQuery("PRAGMA table_info(memories)",null)){while(c.moveToNext())cols.add(c.getString(1));}
@@ -92,26 +105,33 @@ final class MemoryStore extends SQLiteOpenHelper {
   // Legacy whole-page records: first line becomes head, the rest incremental content; maintenance computes missing vectors.
   d.execSQL("UPDATE memories SET head=CASE WHEN instr(body,char(10))>0 THEN substr(body,1,instr(body,char(10))-1) ELSE body END,fresh=CASE WHEN instr(body,char(10))>0 THEN substr(body,instr(body,char(10))+1) ELSE '' END");
  }
- @Override public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){speakers(d);d.execSQL("DROP TABLE IF EXISTS profiles");d.execSQL("CREATE TABLE IF NOT EXISTS profiles2(t INTEGER PRIMARY KEY,data TEXT NOT NULL)");d.execSQL("CREATE TABLE IF NOT EXISTS nudges(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,anchor TEXT NOT NULL DEFAULT '')");
+ @Override public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){speakers(d);d.execSQL("CREATE TABLE IF NOT EXISTS remembered(id INTEGER PRIMARY KEY AUTOINCREMENT,text TEXT NOT NULL,at INTEGER NOT NULL)");otherSources(d);d.execSQL("DROP TABLE IF EXISTS profiles");d.execSQL("CREATE TABLE IF NOT EXISTS profiles2(t INTEGER PRIMARY KEY,data TEXT NOT NULL)");d.execSQL("CREATE TABLE IF NOT EXISTS nudges(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,anchor TEXT NOT NULL DEFAULT '')");
   Set<String> nc=new HashSet<>();try(Cursor c=d.rawQuery("PRAGMA table_info(nudges)",null)){while(c.moveToNext())nc.add(c.getString(1));}
   for(String col:new String[]{"context","task","card","feedback"})if(!nc.contains(col))d.execSQL("ALTER TABLE nudges ADD COLUMN "+col+" TEXT NOT NULL DEFAULT ''");}}
  static void createQueue(SQLiteDatabase d){d.execSQL("CREATE TABLE analysis_queue(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,queued_at INTEGER NOT NULL,due_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,lease TEXT NOT NULL DEFAULT '',lease_until INTEGER NOT NULL DEFAULT 0)");}
  @Override public void onUpgrade(SQLiteDatabase d,int old,int next){if(next!=3||old<1||old>2)throw new IllegalStateException("Unsupported memory schema upgrade");if(old==1){createQueue(d);long now=System.currentTimeMillis();d.execSQL("INSERT INTO analysis_queue(id,revision,queued_at,due_at) SELECT id,revision,?,? FROM memories WHERE analysis IN ('pending','error')",new Object[]{now,now+20000});}v3(d);}
  synchronized JSONObject config()throws Exception{
   JSONArray sources=new JSONArray();for(String s:new TreeSet<>(prefs.getStringSet("sources",Set.of())))sources.put(s);
-  return new JSONObject().put("neverObserved",new JSONArray(new TreeSet<>(NEVER_OBSERVED))).put("languages",new JSONArray(new TreeSet<>(Lang.SUPPORTED))).put("vectorModel",Embedder.MODEL_ID).put("enabled",prefs.getBoolean("enabled",false)).put("takuChats",prefs.getBoolean("takuChats",false)).put("analysisEnabled",prefs.getBoolean("analysisEnabled",false)).put("analysisGeneration",prefs.getLong("analysisGeneration",0)).put("queryEnabled",prefs.getBoolean("queryEnabled",false)).put("proactive",prefs.getBoolean("proactive",true)).put("nudges",prefs.getBoolean("nudges",false)).put("feedCards",prefs.getBoolean("feedCards",false)).put("feedDescribe",prefs.getBoolean("feedDescribe",false)).put("model",effectiveModel()).put("modelOverride",prefs.getString("model","")).put("followsSystem",followsSystem()).put("sources",sources).put("generation",prefs.getLong("generation",0)).put("retentionDays",prefs.getInt("retentionDays",0)).put("userName",userName()).put("autoOrganize",prefs.getBoolean("autoOrganize",true)).put("organizeModel",organizeModel()).put("agentBoard",prefs.getBoolean("agentBoard",true)).put("agentProfile",prefs.getBoolean("agentProfile",true)).put("debugHooks",BuildFlags.DEBUG).put("testNow",BuildFlags.DEBUG?prefs.getLong("testNow",0):0);
+  return new JSONObject().put("neverObserved",new JSONArray(new TreeSet<>(NEVER_OBSERVED))).put("languages",new JSONArray(new TreeSet<>(Lang.SUPPORTED))).put("vectorModel",Embedder.MODEL_ID).put("enabled",prefs.getBoolean("enabled",false)).put("takuChats",chatsOn()).put("agentScope",agentScope()).put("analysisEnabled",prefs.getBoolean("analysisEnabled",false)).put("analysisGeneration",prefs.getLong("analysisGeneration",0)).put("queryEnabled",prefs.getBoolean("queryEnabled",false)).put("proactive",prefs.getBoolean("proactive",true)).put("nudges",prefs.getBoolean("nudges",false)).put("feedCards",prefs.getBoolean("feedCards",false)).put("feedDescribe",prefs.getBoolean("feedDescribe",false)).put("model",effectiveModel()).put("modelOverride",prefs.getString("model","")).put("followsSystem",followsSystem()).put("sources",sources).put("generation",prefs.getLong("generation",0)).put("retentionDays",prefs.getInt("retentionDays",0)).put("userName",userName()).put("autoOrganize",prefs.getBoolean("autoOrganize",true)).put("organizeModel",organizeModel()).put("agentBoard",prefs.getBoolean("agentBoard",true)).put("agentProfile",prefs.getBoolean("agentProfile",true)).put("debugHooks",BuildFlags.DEBUG).put("testNow",BuildFlags.DEBUG?prefs.getLong("testNow",0):0);
  }
  /** Content reads share the same live switch across the signed and open Android APIs. */
  static final Set<String> QUERY_METHODS=Set.of("search","get","board","profile","agenda","nudges","graph","browse");
- synchronized JSONObject query(String method,JSONObject p,boolean requireEnabled,boolean managementView)throws Exception{
-  if(requireEnabled&&!prefs.getBoolean("queryEnabled",false))throw new SecurityException("Agent memory queries are disabled");
+ synchronized JSONObject query(String method,JSONObject p,boolean requireEnabled,boolean managementView)throws Exception{return query(method,p,requireEnabled,managementView,false);}
+ /**
+  * @param taku the caller is Taku itself (the Broker): with "Agent access" off it may still read what came from its own
+  * conversations (agentScope). Other apps need "Agent access" as before.
+  */
+ synchronized JSONObject query(String method,JSONObject p,boolean requireEnabled,boolean managementView,boolean taku)throws Exception{
+  int scope=!requireEnabled||prefs.getBoolean("queryEnabled",false)?2:taku?agentScope():0;
+  if(scope==0)throw new SecurityException("Agent memory queries are disabled");
+  boolean chats=scope==1;   // Only Taku conversations and remembered facts: no captured records, graph, board, agenda or reminders.
   switch(method){
-   case "search":return new JSONObject().put("items",search(p.optString("query"),p.optInt("limit",10),scope(p),null));
-   case "get":return readAny(p.getString("id"),p.optBoolean("history",false));
-   case "board":return (managementView&&!p.optBoolean("forAgent")?boardView():agentBoardView()).put("revokedAt",revokedAt());
-   case "profile":return (managementView&&!p.optBoolean("forAgent")?profileView():agentProfileFor(p.optString("text",""))).put("revokedAt",revokedAt());
-   case "agenda":return new JSONObject().put("items",Recall.agenda(this,Math.max(0,Math.min(14,p.optInt("days",3))),Math.max(1,Math.min(20,p.optInt("limit",15)))));
-   case "nudges":return new JSONObject().put("items",nudges(now()-Math.max(1,Math.min(7,p.optInt("days",7)))*86400000L,Math.max(1,Math.min(30,p.optInt("limit",30)))));
+   case "search":return new JSONObject().put("items",search(p.optString("query"),p.optInt("limit",10),scope(p,chats),null));
+   case "get":if(chats)requireChatRecord(p.getString("id"));return readAny(p.getString("id"),p.optBoolean("history",false));
+   case "board":return (chats?new JSONObject().put("updated",0).put("text",""):managementView&&!p.optBoolean("forAgent")?boardView():agentBoardView()).put("revokedAt",revokedAt());
+   case "profile":return (managementView&&!p.optBoolean("forAgent")?profileView():agentProfileFor(p.optString("text",""),chats)).put("revokedAt",revokedAt());
+   case "agenda":return new JSONObject().put("items",chats?new JSONArray():Recall.agenda(this,Math.max(0,Math.min(14,p.optInt("days",3))),Math.max(1,Math.min(20,p.optInt("limit",15)))));
+   case "nudges":return new JSONObject().put("items",chats?new JSONArray():nudges(now()-Math.max(1,Math.min(7,p.optInt("days",7)))*86400000L,Math.max(1,Math.min(30,p.optInt("limit",30)))));
    case "browse":return browse(p.optString("query"),p.optString("category"),p.optString("source"),p.optInt("limit",100),p.optInt("offset",0));
    case "graph":{
     JSONArray items=new JSONArray();int limit=Math.max(1,Math.min(100,p.optInt("limit",100))),offset=Math.max(0,p.optInt("offset",0));
@@ -126,6 +146,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  synchronized JSONObject configure(JSONObject input)throws Exception{
   SharedPreferences.Editor e=prefs.edit();boolean feedWas=feedOn();lastPrune=0;   // Retention may have changed: prune before the next search.
   for(String key:new String[]{"enabled","takuChats","analysisEnabled","queryEnabled","proactive","nudges","feedCards","feedDescribe"})if(input.has(key))e.putBoolean(key,input.getBoolean(key));
+  if(input.has("takuChats")&&!input.getBoolean("takuChats")&&!kvGet("chatImport","").equals("done"))kvSet("chatImport","declined");   // Turned off before earlier chats were read back: never read them.
   if(input.has("model")){String m=input.getString("model");if(m.length()>512)throw new IllegalArgumentException(context.getString(R.string.error_model_id_too_long));e.putString("model",m);if(!input.has("followSystem"))e.putBoolean("followSystem",m.isEmpty());}
   if(input.has("followSystem"))e.putBoolean("followSystem",input.getBoolean("followSystem"));
   if(input.has("sources")){JSONArray a=input.getJSONArray("sources");if(a.length()>200)throw new IllegalArgumentException(context.getString(R.string.error_too_many_sources));Set<String> p=new HashSet<>();for(int i=0;i<a.length();i++){String s=a.getString(i);if(!s.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+"))throw new IllegalArgumentException(context.getString(R.string.error_invalid_source));p.add(s);}e.putStringSet("sources",p);}
@@ -214,7 +235,7 @@ final class MemoryStore extends SQLiteOpenHelper {
    if(!r.fresh.isEmpty()){
     for(String l:lines)d.execSQL("INSERT OR IGNORE INTO line_store(k,x) VALUES(?,?)",new Object[]{Delta.key(l),l});
     ContentValues v=new ContentValues();v.put("id",id);v.put("source",source);v.put("page",bounded(page,300));v.put("title",title);v.put("body",r.show);v.put("head",r.head);v.put("fresh",r.freshText);v.put("lines",keys.toString());v.put("digest",hash);v.put("first_seen",now);v.put("last_seen",now);
-    d.insertOrThrow("memories",null,v);d.execSQL("INSERT INTO analysis_queue(id,revision,queued_at,due_at) VALUES(?,1,?,?)",new Object[]{id,now,now+20000});
+    d.insertOrThrow("memories",null,v);d.execSQL("INSERT INTO analysis_queue(id,revision,queued_at,due_at) VALUES(?,1,?,?)",new Object[]{id,now,now+20000});kvSetIn(d,"otherSources","1");
    }
    d.setTransactionSuccessful();
   }finally{d.endTransaction();}
@@ -229,7 +250,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  /** Turns that hold a password or a one-time code are not kept, like such notifications. */
  static final java.util.regex.Pattern CHAT_SECRET=java.util.regex.Pattern.compile("(?i)\\b(password|passcode|passphrase|pin code)\\b|密码|口令");
  /**
-  * One turn of a conversation with Taku (Broker only, while "Remember Taku conversations" and capture are on). The user's
+  * One turn of a conversation with Taku (Broker only, while "Remember Taku conversations" is on). The user's
   * message is evidence like a captured page: searched, organized into the graph, quoted on the user card. Taku's reply is
   * stored too, with speaker "assistant", but only for questions about what Taku said: search leaves it out unless the query
   * asks about Taku's earlier answers or the caller asks for replies, and the organizer and the card never read it, so memory
@@ -238,6 +259,14 @@ final class MemoryStore extends SQLiteOpenHelper {
   * that turn, so a turn can hold several of the user's messages; the same text in the same turn is kept once.
   */
  synchronized JSONObject chat(JSONObject p)throws Exception{
+  JSONObject r=chatAt(p,System.currentTimeMillis(),false);
+  if(r.optBoolean("stored")&&p.getString("speaker").equals("user"))MemoryMaintenance.cardSoon(context);   // The card catches up a few minutes after the conversation pauses.
+  return r;
+ }
+ /** Conversation memory is on unless the user turned it off (0.19: on by default, and no longer tied to Auto capture). */
+ boolean chatsOn(){return prefs.getBoolean("takuChats",true);}
+ /** @param imported a turn read back from earlier conversations: skipped when the live recorder already kept it. */
+ synchronized JSONObject chatAt(JSONObject p,long at,boolean imported)throws Exception{
   String thread=p.getString("thread"),turn=p.getString("turn"),speaker=p.getString("speaker");
   if(thread.isEmpty()||turn.isEmpty()||(thread+turn).length()>256||(thread+turn).chars().anyMatch(Character::isISOControl)||!Set.of("user","assistant").contains(speaker))throw new IllegalArgumentException(context.getString(R.string.error_invalid_content));
   JSONObject no=new JSONObject().put("stored",false);
@@ -245,14 +274,15 @@ final class MemoryStore extends SQLiteOpenHelper {
   // A reply is dropped with its message when that message was dropped as a hand-off, for a secret, or while the switch
   // was off: the reply may repeat what was not to be kept ("noted, the garage code is 4821").
   if(speaker.equals("assistant")){JSONArray skipped=new JSONArray(kvGet("chatSkipped","[]"));for(int i=0;i<skipped.length();i++)if(skipped.optString(i).equals(key))return no.put("reason","withMessage");}
-  String why=!prefs.getBoolean("enabled",false)||!prefs.getBoolean("takuChats",false)?"off":speaker.equals("user")&&handoff(text)?"handoff"
+  String why=!chatsOn()?"off":speaker.equals("user")&&handoff(text)?"handoff"
    :Privacy.SECRET.matcher(text).find()||CHAT_SECRET.matcher(text).find()?"secret":null;
   if(why!=null){if(speaker.equals("user"))skipChatTurn(key);return no.put("reason",why);}
   if(text.length()<8)return no.put("reason","short");
   text=Privacy.mask(text,Privacy.CARD_NUMBER);
   prune();SQLiteDatabase d=getWritableDatabase();String page="taku-chat:"+key+":"+speaker,hash=digest(CHAT_SOURCE+"\n"+page+"\n"+text);
   try(Cursor c=d.rawQuery("SELECT 1 FROM forgotten WHERE digest=? UNION ALL SELECT 1 FROM memories WHERE digest=?",new String[]{hash,hash})){if(c.moveToFirst())return no.put("reason","known");}
-  String id=UUID.randomUUID().toString();long now=System.currentTimeMillis();StringBuilder keys=new StringBuilder();
+  if(imported)try(Cursor c=d.rawQuery("SELECT 1 FROM memories WHERE source=? AND page=?",new String[]{CHAT_SOURCE,page})){if(c.moveToFirst())return no.put("reason","known");}
+  String id=UUID.randomUUID().toString();long now=at;StringBuilder keys=new StringBuilder();
   d.beginTransaction();try{
    for(String l:text.split("\n",-1)){if(keys.length()>0)keys.append(',');keys.append(Delta.key(l));d.execSQL("INSERT OR IGNORE INTO line_store(k,x) VALUES(?,?)",new Object[]{Delta.key(l),l});}
    ContentValues v=new ContentValues();v.put("id",id);v.put("source",CHAT_SOURCE);v.put("page",page);v.put("title",CHAT_TITLE);v.put("body",text);v.put("head","");v.put("fresh",text);v.put("lines",keys.toString());v.put("digest",hash);v.put("first_seen",now);v.put("last_seen",now);v.put("speaker",speaker);v.put("analysis","none");
@@ -260,6 +290,96 @@ final class MemoryStore extends SQLiteOpenHelper {
   }finally{d.endTransaction();}
   embedLater(id,Recall.evidenceText(CHAT_TITLE,"",text),now);changed();
   return new JSONObject().put("stored",true).put("id",id);
+ }
+ /**
+  * Earlier Taku conversations, read back once by the Broker when conversation memory first applies (TakuChatMemory
+  * readBack, asked for by MemoryMaintenance). Each turn is kept like a live one, with the same filters, at the time it was
+  * said; turns the live recorder already kept are skipped. The user's messages are queued for the next organize, since the
+  * organizer's cursors have passed their times. The last batch closes the read-back for good.
+  */
+ synchronized JSONObject chatImport(JSONObject p)throws Exception{
+  if(!chatsOn()||kvGet("chatImport","").equals("declined"))return new JSONObject().put("stored",0).put("reason","off");
+  JSONArray items=p.getJSONArray("items");if(items.length()>100)throw new IllegalArgumentException(context.getString(R.string.error_invalid_content));
+  int stored=0;Map<String,Long> said=new LinkedHashMap<>();long now=System.currentTimeMillis();
+  for(int i=0;i<items.length();i++){JSONObject x=items.getJSONObject(i);long at=x.optLong("at");if(at<=0||at>now)continue;
+   JSONObject r=chatAt(x,at,true);if(!r.optBoolean("stored"))continue;stored++;if(x.getString("speaker").equals("user"))said.put(r.getString("id"),at);}
+  queueForOrganizer(said);
+  if(p.optBoolean("last")){kvSet("chatImport","done");MemoryMaintenance.cardSoon(context);}
+  return new JSONObject().put("stored",stored);
+ }
+ /**
+  * Records seen at an earlier time (earlier conversations read back): those the graph's or the card's cursor has already
+  * passed are queued for its next run; the rest it reads in order anyway.
+  */
+ synchronized void queueForOrganizer(Map<String,Long> seen)throws Exception{
+  if(seen.isEmpty())return;
+  for(String[] k:new String[][]{{"graphRedo","graphCursor"},{"cardBackfill","profile2Cursor"}}){
+   long cursor=Long.parseLong(kvGet(k[1],"0"));JSONArray a=new JSONArray(kvGet(k[0],"[]"));Set<String> have=new HashSet<>();for(int i=0;i<a.length();i++)have.add(a.optString(i));
+   for(Map.Entry<String,Long> e:seen.entrySet())if(e.getValue()<=cursor&&have.add(e.getKey()))a.put(e.getKey());
+   kvSet(k[0],a.toString());}
+ }
+ synchronized JSONArray cardBackfill()throws Exception{return new JSONArray(kvGet("cardBackfill","[]"));}
+ synchronized void cardBackfilled(Collection<String> ids)throws Exception{JSONArray a=cardBackfill(),o=new JSONArray();for(int i=0;i<a.length();i++)if(!ids.contains(a.optString(i)))o.put(a.optString(i));kvSet("cardBackfill",o.toString());}
+ /** Whether the earlier conversations still need reading back: conversation memory on, never done, not refused. */
+ synchronized boolean chatImportWanted(){String st=kvGet("chatImport","");return chatsOn()&&!st.equals("done")&&!st.equals("declined");}
+
+ /**
+  * What Taku may read (Broker calls): 2 everything, with "Agent access" on; with it off, Taku still reads what came from its
+  * own conversations while conversation memory is on: everything while memory holds nothing else (2), otherwise only Taku
+  * conversation records and remembered facts (1); 0 nothing.
+  */
+ int agentScope(){if(prefs.getBoolean("queryEnabled",false))return 2;if(!chatsOn())return 0;return kvGet("otherSources","0").equals("1")?1:2;}
+ /** In the chats scope a record is readable only when it is a Taku conversation turn. */
+ synchronized void requireChatRecord(String id)throws Exception{
+  String rid=id;if(id.matches("e[0-9]{1,9}"))try(Cursor c=getReadableDatabase().rawQuery("SELECT id FROM memories WHERE rowid=?",new String[]{id.substring(1)})){rid=c.moveToFirst()?c.getString(0):"";}
+  try(Cursor c=getReadableDatabase().rawQuery("SELECT speaker FROM memories WHERE id=?",new String[]{rid})){if(!c.moveToFirst()||c.getString(0).isEmpty())throw new IllegalArgumentException(context.getString(R.string.error_memory_not_found));}
+ }
+
+ // Facts the user explicitly asked Taku to remember ("remember I don't eat cilantro"): kept until the user forgets them, always on the card.
+ static final int REMEMBER_LIMIT=100,REMEMBER_TEXT=200;
+ /** Broker only (taku_phone.memory_remember). The same refusals as conversation turns: off, secrets; card-like numbers masked. */
+ synchronized JSONObject remember(JSONObject p)throws Exception{
+  JSONObject no=new JSONObject().put("stored",false);
+  String text=p.optString("text").replaceAll("\\s+"," ").trim();
+  if(text.isEmpty()||text.length()>REMEMBER_TEXT)throw new IllegalArgumentException(context.getString(R.string.error_remember_length,REMEMBER_TEXT));
+  if(!chatsOn())return no.put("reason","off");
+  if(Privacy.SECRET.matcher(text).find()||CHAT_SECRET.matcher(text).find())return no.put("reason","secret");
+  text=Privacy.mask(text,Privacy.CARD_NUMBER);SQLiteDatabase d=getWritableDatabase();
+  try(Cursor c=d.rawQuery("SELECT id FROM remembered WHERE text=?",new String[]{text})){if(c.moveToFirst())return new JSONObject().put("stored",true).put("id","r"+c.getLong(0)).put("already",true);}
+  try(Cursor c=d.rawQuery("SELECT COUNT(*) FROM remembered",null)){c.moveToFirst();if(c.getInt(0)>=REMEMBER_LIMIT)return no.put("reason","full");}
+  ContentValues v=new ContentValues();v.put("text",text);v.put("at",System.currentTimeMillis());long id=d.insertOrThrow("remembered",null,v);changed();
+  return new JSONObject().put("stored",true).put("id","r"+id);
+ }
+ synchronized JSONArray remembered()throws Exception{
+  JSONArray a=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT id,text,at FROM remembered ORDER BY at,id",null)){while(c.moveToNext())a.put(new JSONObject().put("id","r"+c.getLong(0)).put("text",c.getString(1)).put("at",c.getLong(2)).put("seenAt",localTime(c.getLong(2))));}
+  return a;
+ }
+ static String rememberedText(JSONArray kept)throws Exception{
+  if(kept.length()==0)return "";StringBuilder b=new StringBuilder("The user asked you to remember (forget one with memory_forget and its id): ");
+  for(int i=0;i<kept.length();i++){JSONObject x=kept.getJSONObject(i);b.append("\n· [").append(x.getString("id")).append("] ").append(x.getString("text")).append("（").append(x.getString("seenAt"),0,10).append("）");}
+  return b.toString();
+ }
+ /** Forgets a remembered fact (the user in the app, or Taku when asked); the assistant is told its card changed. */
+ synchronized boolean forgetRemembered(String id)throws Exception{
+  if(!id.matches("r[0-9]{1,9}"))return false;
+  int n=getWritableDatabase().delete("remembered","id=?",new String[]{id.substring(1)});if(n>0){markRevoked();changed();}return n>0;
+ }
+ /**
+  * Broker only (taku_phone.memory_forget, when the user asks Taku to forget something): exactly one of id (a remembered fact
+  * "r12" or a memory record Taku may read), aboutYou (an "About you" entry exactly as the card shows it) or person (a name on
+  * the card, never to be remembered). Records and card entries go the way the app's own delete takes them.
+  */
+ synchronized JSONObject agentForget(JSONObject p,int scope)throws Exception{
+  int given=(p.has("id")?1:0)+(p.has("aboutYou")?1:0)+(p.has("person")?1:0);
+  if(given!=1)throw new IllegalArgumentException(context.getString(R.string.error_forget_target));
+  if(p.has("id")){String id=p.getString("id");
+   if(id.matches("r[0-9]{1,9}")){if(!forgetRemembered(id))throw new IllegalArgumentException(context.getString(R.string.error_memory_not_found));return new JSONObject().put("forgotten","remembered");}
+   if(scope<2)requireChatRecord(id);
+   if(id.matches("e[0-9]{1,9}"))try(Cursor c=getReadableDatabase().rawQuery("SELECT id FROM memories WHERE rowid=?",new String[]{id.substring(1)})){if(!c.moveToFirst())throw new IllegalArgumentException(context.getString(R.string.error_memory_not_found));id=c.getString(0);}
+   requireId(id);forget(id);return new JSONObject().put("forgotten","record");
+  }
+  if(p.has("aboutYou")){deleteProfileItem("me",p.getString("aboutYou"),"");return new JSONObject().put("forgotten","aboutYou");}
+  deleteProfileItem("person",p.getString("person"),"");return new JSONObject().put("forgotten","person");
  }
  /** Remembers the last 64 turns whose message was dropped, so their replies are dropped too. */
  void skipChatTurn(String key)throws Exception{
@@ -284,9 +404,9 @@ final class MemoryStore extends SQLiteOpenHelper {
  }
  void embedLater(String id,String text,long seen){embedWorker.execute(()->{try{embedNow(id,text,seen);}catch(Exception ignored){}});}
  void embedNow(String id,String text,long seen)throws Exception{
-  Embedder e=Recall.embedder(context);if(e==null)return;float[] v=e.encode(bounded(text,600),false);boolean taku;
-  synchronized(this){try(Cursor c=getReadableDatabase().rawQuery("SELECT speaker FROM memories WHERE id=?",new String[]{id})){if(!c.moveToFirst())return;taku=c.getString(0).equals("assistant");}ContentValues c=new ContentValues();c.put("id",id);c.put("v",Embedder.pack(v));getWritableDatabase().insertWithOnConflict("vectors",null,c,SQLiteDatabase.CONFLICT_REPLACE);}
-  Recall.removeVector(id);Recall.addVector(id,seen,v,taku);
+  Embedder e=Recall.embedder(context);if(e==null)return;float[] v=e.encode(bounded(text,600),false);boolean taku,chat;
+  synchronized(this){try(Cursor c=getReadableDatabase().rawQuery("SELECT speaker FROM memories WHERE id=?",new String[]{id})){if(!c.moveToFirst())return;taku=c.getString(0).equals("assistant");chat=!c.getString(0).isEmpty();}ContentValues c=new ContentValues();c.put("id",id);c.put("v",Embedder.pack(v));getWritableDatabase().insertWithOnConflict("vectors",null,c,SQLiteDatabase.CONFLICT_REPLACE);}
+  Recall.removeVector(id);Recall.addVector(id,seen,v,taku,chat);
  }
  /** Vectors missing after a crash, an upgrade or before the model was ready. */
  int ensureVectors()throws Exception{
@@ -328,14 +448,15 @@ final class MemoryStore extends SQLiteOpenHelper {
   * Optional search parameters: takuReplies (true includes Taku's own earlier replies, false leaves them out; absent decides
   * from the query), from and to (YYYY-MM-DD in the device's time zone, inclusive) to search only records first seen then.
   */
- Recall.Scope scope(JSONObject p){
+ Recall.Scope scope(JSONObject p){return scope(p,false);}
+ Recall.Scope scope(JSONObject p,boolean chats){
   Boolean taku=p.has("takuReplies")?p.optBoolean("takuReplies"):null;long from=0,to=Long.MAX_VALUE;java.time.ZoneId zone=java.time.ZoneId.systemDefault();
   try{
    if(!p.optString("from").isEmpty())from=java.time.LocalDate.parse(p.getString("from")).atStartOfDay(zone).toInstant().toEpochMilli();
    if(!p.optString("to").isEmpty())to=java.time.LocalDate.parse(p.getString("to")).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()-1;
   }catch(java.time.format.DateTimeParseException|JSONException bad){throw new IllegalArgumentException(context.getString(R.string.error_invalid_search_dates));}
   if(from>to)throw new IllegalArgumentException(context.getString(R.string.error_invalid_search_dates));
-  return new Recall.Scope(taku,from,to);
+  return new Recall.Scope(taku,from,to,chats);
  }
  volatile long lastPrune;
  /**
@@ -423,12 +544,20 @@ final class MemoryStore extends SQLiteOpenHelper {
  /** The whole card, for the user's own view. */
  synchronized JSONObject profileView()throws Exception{JSONObject p=profile();return new JSONObject().put("updated",profileTime(now())).put("text",Organizer.renderProfile(p)).put("profile",p);}
  /** What the assistant receives for one message: the short card plus what this message touches (see Recall.profileFor). */
- JSONObject agentProfileFor(String text)throws Exception{
-  if(!prefs.getBoolean("agentProfile",true))return new JSONObject().put("updated",0).put("text","");
+ JSONObject agentProfileFor(String text)throws Exception{return agentProfileFor(text,false);}
+ /**
+  * The facts the user asked Taku to remember come first and are sent even with the card switched off for the assistant:
+  * the user asked for them. In the chats scope (agentScope 1) they are all Taku gets.
+  */
+ JSONObject agentProfileFor(String text,boolean chatsOnly)throws Exception{
+  JSONArray kept;synchronized(this){kept=remembered();}
+  String facts=rememberedText(kept);long factsAt=0;for(int i=0;i<kept.length();i++)factsAt=Math.max(factsAt,kept.getJSONObject(i).getLong("at"));
+  JSONObject onlyFacts=new JSONObject().put("updated",factsAt).put("text",facts);
+  if(chatsOnly||!prefs.getBoolean("agentProfile",true))return onlyFacts;
   long started=android.os.SystemClock.elapsedRealtime(),now,t;JSONObject p;
-  synchronized(this){now=now();t=profileTime(now);if(t==0)return new JSONObject().put("updated",0).put("text","");p=profile();}
+  synchronized(this){now=now();t=profileTime(now);if(t==0)return onlyFacts;p=profile();}
   String card=Recall.profileFor(this,p,text==null?"":text,t,now);
-  return new JSONObject().put("updated",t).put("text",card).put("ms",android.os.SystemClock.elapsedRealtime()-started);
+  return new JSONObject().put("updated",Math.max(t,factsAt)).put("text",facts.isEmpty()?card:facts+"\n\n"+card).put("ms",android.os.SystemClock.elapsedRealtime()-started);
  }
  /** The same card at a given moment, for speaking up unprompted (Proactive); independent of the assistant's card switch. */
  JSONObject agentProfileAt(String text,long now)throws Exception{

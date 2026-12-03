@@ -126,7 +126,7 @@ final class HarnessEnvironment {
 final class MemoryBridge {
     static JSONObject provider(String method, JSONObject params) { return new JSONObject(); }
 }
-final class TakuChatMemory { static void request(String method,JSONObject params,boolean fromClient,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} }
+final class TakuChatMemory { static void request(String method,JSONObject params,boolean fromClient,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static JSONObject readBack() throws org.json.JSONException { return new JSONObject(); } static void event(JSONObject event) {} }
 final class MemoryGen {
     static final Set<String> threads = new HashSet<>();
     static boolean owns(String thread) { return threads.contains(thread); }

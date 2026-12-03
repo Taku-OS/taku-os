@@ -16,7 +16,7 @@ public final class MemoryProvider extends ContentProvider {
    switch(method){
     case "status":r=s.status();break;
     case "search":case "get":case "board":case "profile":case "agenda":case "nudges":
-     r=s.query(method,p,!own,own||root);break;
+     r=s.query(method,p,!own,own||root,root);break;
     default:
      if(!own&&!root)throw new SecurityException("Memory management is limited to this app");
      switch(method){
@@ -66,6 +66,10 @@ public final class MemoryProvider extends ContentProvider {
        }
        r=new JSONObject().put("checked",n).put("woke",w);break;}
       case "chat":if(!root)throw new SecurityException("Only TaskBroker may record Taku conversations");r=s.chat(p);break;
+      case "chatImport":if(!root)throw new SecurityException("Only TaskBroker may read back Taku conversations");r=s.chatImport(p);break;
+      case "remember":if(!root)throw new SecurityException("Only TaskBroker may remember facts for Taku");r=s.remember(p);break;
+      case "agentForget":{if(!root)throw new SecurityException("Only TaskBroker may forget for Taku");int scope=s.agentScope();if(scope==0)throw new SecurityException("Agent memory queries are disabled");r=s.agentForget(p,scope);break;}
+      case "forgetRemembered":r=new JSONObject().put("forgotten",s.forgetRemembered(p.getString("id")));break;
       case "nudge":if(!root)throw new SecurityException("Only TaskBroker may read reminders");r=s.nudge(p.getLong("id"));break;
       case "nudgeTask":if(!root)throw new SecurityException("Only TaskBroker may record reminder tasks");s.nudgeTask(p.getLong("id"),p.getString("taskId"));ProactiveNotice.handedOff(getContext(),s,p.getLong("id"));r=new JSONObject();break;
       case "maintain":if(p.has("now")&&(!BuildFlags.DEBUG||!root))throw new SecurityException("A specified organization time is available only in debug builds");r=new JSONObject().put("started",Organizer.start(getContext(),p.optLong("now",0),BuildFlags.DEBUG&&root&&p.optBoolean("graphOnly")));break;

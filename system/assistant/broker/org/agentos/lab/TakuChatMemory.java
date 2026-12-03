@@ -12,15 +12,15 @@ import java.util.concurrent.*;
  * The user's words reach the runtime two ways, and only these are sent:
  * <ul>
  * <li>A new message (typed in the composer, or spoken in Live Talk) becomes a chat task: {@link #taskTurn} reads its
- * prompt before the Broker starts the turn, and it is sent when the runtime names the turn. Chat tasks the app composes
- * itself (dining ride and booking steps) and tasks on threads started with their own developer instructions (background
- * screen suggestions) are not the user's words and are not sent.</li>
+ * prompt before the Broker starts the turn, and it is sent when the runtime names the turn. Chat tasks that are not the
+ * user's words are not sent ({@link #userWords}), nor tasks on threads started with their own developer instructions.</li>
  * <li>A message sent while Taku is still replying is steered into that turn by the app; {@link #request} sends it once
  * the runtime accepts the steer. The Broker steers its own notes the same way, so only steers from a bridge client count.</li>
  * </ul>
  * Native turns started directly (organizer threads, structured tasks, screen interactions, other apps through the
  * management interface) are never sent. Taku's reply is the readable text of the turn's final message, sent once the
- * turn completes, and only for a turn whose message was sent.
+ * turn completes, and only for a turn whose message was sent. Earlier conversations are read back once from the chat tasks
+ * on disk ({@link #readBack}).
  */
 final class TakuChatMemory {
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(r -> {
@@ -66,6 +66,17 @@ final class TakuChatMemory {
         });
     }
 
+    /**
+     * Whether a chat task carries the user's own words: not a step the app composes itself (the dining ride and booking),
+     * not a task Taku Memory started (a reminder or suggestion handed to the Agent), and not a background screen suggestion,
+     * which attaches the screen without a composer request (the composer's own screenshot always comes with one).
+     */
+    static boolean userWords(JSONObject task) {
+        if (!task.has("conversationId")) return false;
+        for (String key : new String[]{"diningRideKey", "diningBookingKey", "memoryNudge", "memoryId"}) if (task.has(key)) return false;
+        return !(task.optBoolean("includeScreenshot") && !task.has("composerRequestId"));
+    }
+
     /** Before the Broker starts a chat task's turn: remember the user's message (the task's prompt). */
     static void taskTurn(JSONObject task, JSONObject params) {
         String thread = params.optString("threadId");
@@ -73,8 +84,7 @@ final class TakuChatMemory {
         pending.values().removeIf(p -> now - p.at > STALE_MS);
         if (thread.isEmpty()) return;
         pending.remove(thread);
-        if (!task.has("conversationId") || params.has("outputSchema") || task.has("diningRideKey") || task.has("diningBookingKey")
-                || MemoryGen.owns(thread) || ownThreads.containsKey(thread) || now < offUntil) return;
+        if (!userWords(task) || params.has("outputSchema") || MemoryGen.owns(thread) || ownThreads.containsKey(thread) || now < offUntil) return;
         String text = task.optString("prompt").trim();
         if (!text.isEmpty()) pending.put(thread, new Pending(text, now));
     }
@@ -153,9 +163,79 @@ final class TakuChatMemory {
         return "";
     }
 
-    private static void send(String thread, String turn, String speaker, String text) {
+    /** The most recent earlier messages read back: enough for the card to know the user, bounded for the organizer's first run. */
+    static final int READ_BACK_TURNS = 400;
+    /** One `content call` argument stays under the kernel's 128 KiB limit for a single argument. */
+    static final int READ_BACK_BYTES = 90_000;
+
+    /**
+     * Earlier conversations, once, when Taku Memory asks (MemoryBridge "importChats"; memory asks only the first time
+     * conversation memory applies and never after the user turned it off). Every chat task on disk that started a turn and
+     * carries the user's words gives the user's message, with the time it was sent, and Taku's readable reply when the turn
+     * completed. The newest READ_BACK_TURNS go to memory in batches; the last batch says so. Runs on the recorder's thread.
+     */
+    static JSONObject readBack() throws JSONException {
+        WORKER.execute(() -> {
+            try { readBack(TaskBroker.TASKS, items -> MemoryBridge.provider("chatImport", items)); }
+            catch (Exception notReadBack) { android.util.Log.w("TakuChatMemory", "Earlier conversations not read back", notReadBack); }
+        });
+        return new JSONObject().put("started", true);
+    }
+
+    interface Batch { void send(JSONObject batch) throws Exception; }
+
+    static int readBack(java.io.File tasks, Batch out) throws Exception {
+        List<JSONObject> turns = new ArrayList<>();
+        java.io.File[] dirs = tasks.listFiles();
+        for (int i = 0; dirs != null && i < dirs.length; i++) {
+            try {
+                JSONObject task = new JSONObject(TaskBroker.read(new java.io.File(dirs[i], "request.json")));
+                java.io.File infoFile = new java.io.File(dirs[i], "runtime-info.json");
+                if (!infoFile.isFile() || !userWords(task)) continue;
+                JSONObject info = new JSONObject(TaskBroker.read(infoFile));
+                String thread = info.optString("threadId"), turn = info.optString("turnId"), text = task.optString("prompt").trim();
+                long at = task.optLong("createdAt");
+                if (!info.optBoolean("turnStarted") || thread.isEmpty() || turn.isEmpty() || text.isEmpty() || at <= 0 || MemoryGen.owns(thread)) continue;
+                JSONObject one = new JSONObject().put("thread", thread).put("turn", turn).put("at", at).put("text", bounded(text));
+                java.io.File done = new java.io.File(dirs[i], "done"), result = new java.io.File(dirs[i], "result.txt");
+                if (done.isFile() && "completed".equals(TaskBroker.read(done).trim()) && result.isFile()) {
+                    String reply = TaskBroker.read(result).trim();
+                    if (!reply.isEmpty()) one.put("reply", bounded(reply)).put("replyAt", Math.max(at + 1, done.lastModified()));
+                }
+                turns.add(one);
+            } catch (Exception unreadable) {
+            }
+        }
+        turns.sort(Comparator.comparingLong(t -> t.optLong("at")));
+        if (turns.size() > READ_BACK_TURNS) turns = turns.subList(turns.size() - READ_BACK_TURNS, turns.size());
+        JSONArray items = new JSONArray();
+        int size = 0, sent = 0;
+        for (JSONObject t : turns) {
+            List<JSONObject> pair = new ArrayList<>();
+            pair.add(new JSONObject().put("thread", t.getString("thread")).put("turn", t.getString("turn")).put("speaker", "user").put("text", t.getString("text")).put("at", t.getLong("at")));
+            if (t.has("reply")) pair.add(new JSONObject().put("thread", t.getString("thread")).put("turn", t.getString("turn")).put("speaker", "assistant").put("text", t.getString("reply")).put("at", t.getLong("replyAt")));
+            int bytes = 0;
+            for (JSONObject x : pair) bytes += x.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 1;
+            if (items.length() > 0 && (size + bytes > READ_BACK_BYTES || items.length() + pair.size() > 100)) {
+                out.send(new JSONObject().put("items", items).put("last", false));
+                sent++;
+                items = new JSONArray();
+                size = 0;
+            }
+            for (JSONObject x : pair) items.put(x);
+            size += bytes;
+        }
+        out.send(new JSONObject().put("items", items).put("last", true));
+        return sent + 1;
+    }
+
+    private static String bounded(String text) {
         int cut = text.length() > MAX_TEXT ? (Character.isHighSurrogate(text.charAt(MAX_TEXT - 1)) ? MAX_TEXT - 1 : MAX_TEXT) : text.length();
-        String bounded = text.substring(0, cut);
+        return text.substring(0, cut);
+    }
+
+    private static void send(String thread, String turn, String speaker, String text) {
+        String bounded = bounded(text);
         WORKER.execute(() -> {
             try {
                 JSONObject r = MemoryBridge.provider("chat", new JSONObject().put("thread", thread).put("turn", turn).put("speaker", speaker).put("text", bounded));

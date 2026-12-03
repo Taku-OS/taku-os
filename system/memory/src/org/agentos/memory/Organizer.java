@@ -118,16 +118,48 @@ final class Organizer {
   return true;
  }
  static void profile(MemoryStore s,long now)throws Exception{
+  // Earlier conversations read back after the card had passed their time (MemoryStore.chatImport) come first, without moving the cursor.
+  List<List<JSONObject>> back=split(backfillItems(s,now),BOARD_LIMIT);
+  for(int i=0;i<back.size();i++){state=s.context.getString(R.string.organize_card,i+1,back.size());profileSegment(s,now,back.get(i),false);List<String> done=new ArrayList<>();for(JSONObject e:back.get(i))done.add(e.getString("id"));s.cardBackfilled(done);}
   List<List<JSONObject>> segs=split(pending(s,"profile2Cursor",now),BOARD_LIMIT);
-  for(int i=0;i<segs.size();i++){
-   List<JSONObject> seg=segs.get(i);state=s.context.getString(R.string.organize_card,i+1,segs.size());long gen=s.derivedGen();JSONObject current=s.profileAt(now);current.remove("through");
-   StringBuilder in=new StringBuilder("User's name: "+s.userName()+"\nCurrent time: "+stamp(now)+".\n\n[Current user card]\n"+current+suppressed(s,"profile")+"\n\n[New content in this period]\n");
-   for(int j=0;j<seg.size();j++){JSONObject e=seg.get(j);if(j>0)in.append("\n\n");in.append('[').append(e.getString("ref")).append("] ").append(stamp(e.getLong("t"))).append('\n').append(e.getString("show"));}
-   JSONObject r=s.generate("profile2",in.toString());s.addUsage("profile2",r);JSONObject next=new JSONObject(r.getString("final"));
-   long through=seg.get(seg.size()-1).getLong("t");next.put("through",through);
-   boolean keep=next.getJSONArray("me").length()+next.getJSONArray("people").length()>0||current.optJSONArray("me").length()+current.optJSONArray("people").length()==0;
-   s.commitDerived("profile",gen,now,keep?next:null,through);
-  }
+  for(int i=0;i<segs.size();i++){state=s.context.getString(R.string.organize_card,i+1,segs.size());profileSegment(s,now,segs.get(i),true);}
+ }
+ /** @param advance the segment is the next stretch after the card's cursor (read-back records leave the cursor where it is) */
+ static void profileSegment(MemoryStore s,long now,List<JSONObject> seg,boolean advance)throws Exception{
+  long gen=s.derivedGen();JSONObject current=s.profileAt(now);current.remove("through");
+  StringBuilder in=new StringBuilder("User's name: "+s.userName()+"\nCurrent time: "+stamp(now)+".\n\n[Current user card]\n"+current+suppressed(s,"profile")+remembered(s)+"\n\n[New content in this period]\n");
+  for(int j=0;j<seg.size();j++){JSONObject e=seg.get(j);if(j>0)in.append("\n\n");in.append('[').append(e.getString("ref")).append("] ").append(stamp(e.getLong("t"))).append('\n').append(e.getString("show"));}
+  JSONObject r=s.generate("profile2",in.toString());s.addUsage("profile2",r);JSONObject next=new JSONObject(r.getString("final"));
+  long through=advance?seg.get(seg.size()-1).getLong("t"):Long.parseLong(s.kvGet("profile2Cursor","0"));next.put("through",through);
+  boolean keep=next.getJSONArray("me").length()+next.getJSONArray("people").length()>0||current.optJSONArray("me").length()+current.optJSONArray("people").length()==0;
+  s.commitDerived("profile",gen,now,keep?next:null,through);
+ }
+ /** The user's messages read back from earlier conversations that the card has not read yet, in time order. */
+ static List<JSONObject> backfillItems(MemoryStore s,long now)throws Exception{
+  JSONArray ids=s.cardBackfill();List<JSONObject> out=new ArrayList<>();List<String> gone=new ArrayList<>();
+  for(int i=0;i<ids.length();i++){String id=ids.optString(i);
+   try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,id,title,head,body,first_seen,speaker FROM memories WHERE id=? AND first_seen<=? AND speaker<>'assistant'",new String[]{id,""+now})){
+    if(c.moveToFirst())out.add(new JSONObject().put("ref","e"+c.getLong(0)).put("id",c.getString(1)).put("show",Recall.organizerText(c.getString(6),c.getString(2),c.getString(3),c.getString(4))).put("t",c.getLong(5)));else gone.add(id);}}
+  if(!gone.isEmpty())s.cardBackfilled(gone);
+  out.sort((a,b)->Long.compare(a.optLong("t"),b.optLong("t")));return out;
+ }
+ /** Facts the user asked Taku to remember: shown with the card already, so the card should neither copy nor contradict them. */
+ static String remembered(MemoryStore s)throws Exception{
+  JSONArray a=s.remembered();if(a.length()==0)return "";StringBuilder b=new StringBuilder("\n\n[The user asked Taku to remember these; they are shown beside the card, so do not copy them into it, and drop card entries they replace]");
+  for(int i=0;i<a.length();i++)b.append("\n- ").append(a.getJSONObject(i).getString("text"));
+  return b.toString();
+ }
+ /**
+  * A card-only pass a few minutes after a Taku conversation pauses (MemoryMaintenance.cardSoon), so what the user just said
+  * reaches the card before tonight's organize. Same steps and cursor as the nightly card; the graph and board stay nightly.
+  */
+ static synchronized boolean startCard(Context c){
+  if(running)return false;running=true;state=c.getString(R.string.organize_card_busy);
+  new Thread(()->{MemoryStore s=MemoryStore.get(c);
+   try{profile(s,s.now());s.prefs.edit().putLong("cardPassAt",System.currentTimeMillis()).apply();state=c.getString(R.string.organize_done);}
+   catch(Exception e){state=c.getString(R.string.organize_failed,String.valueOf(e.getMessage()));s.prefs.edit().putLong("organizeFailedAt",System.currentTimeMillis()).apply();android.util.Log.w("TakuMemory","Card pass interrupted",e);}
+   finally{running=false;s.changed();}},"memory-card").start();
+  return true;
  }
  /** What the user deleted from the board or card before; the organizer is told not to write it back. */
  static String suppressed(MemoryStore s,String kind)throws Exception{

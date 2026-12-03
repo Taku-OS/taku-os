@@ -24,7 +24,7 @@ final class Recall {
   * times, whether Taku said it (an "assistant" conversation turn) and one vector per row in plain arrays, so a search scores
   * rows without boxing and keeps only its top LIST.
   */
- static String[] vecIds=new String[0];static long[] vecSeen=new long[0];static float[][] vecs=new float[0][];static boolean[] vecTaku=new boolean[0];static int vecCount;static boolean vecLoaded;
+ static String[] vecIds=new String[0];static long[] vecSeen=new long[0];static float[][] vecs=new float[0][];static boolean[] vecTaku=new boolean[0],vecChat=new boolean[0];static int vecCount;static boolean vecLoaded;
  static final Set<String> vecSet=new HashSet<>();
  // node cache: nid -> versions (oldest first)
  static Map<String,List<JSONObject>> nodes;static Map<String,List<float[]>> nodeVecs;
@@ -83,21 +83,24 @@ final class Recall {
 
  static synchronized void loadVectors(SQLiteDatabase d){
   if(vecLoaded)return;resetVectors();
-  try(Cursor c=d.rawQuery("SELECT v.id,m.first_seen,v.v,m.speaker FROM vectors v JOIN memories m ON m.id=v.id ORDER BY m.first_seen",null)){while(c.moveToNext())append(c.getString(0),c.getLong(1),Embedder.unpack(c.getBlob(2)),c.getString(3).equals("assistant"));}
+  try(Cursor c=d.rawQuery("SELECT v.id,m.first_seen,v.v,m.speaker FROM vectors v JOIN memories m ON m.id=v.id ORDER BY m.first_seen",null)){while(c.moveToNext())append(c.getString(0),c.getLong(1),Embedder.unpack(c.getBlob(2)),c.getString(3).equals("assistant"),!c.getString(3).isEmpty());}
   vecLoaded=true;
  }
- static void append(String id,long seen,float[] v,boolean taku){
+ static void append(String id,long seen,float[] v,boolean taku){append(id,seen,v,taku,taku);}
+ /** @param chat a Taku conversation turn (the user's message or Taku's reply) */
+ static void append(String id,long seen,float[] v,boolean taku,boolean chat){
   if(!vecSet.add(id))return;
-  if(vecCount==vecIds.length){int n=Math.max(256,vecCount*2);vecIds=Arrays.copyOf(vecIds,n);vecSeen=Arrays.copyOf(vecSeen,n);vecs=Arrays.copyOf(vecs,n);vecTaku=Arrays.copyOf(vecTaku,n);}
-  vecIds[vecCount]=id;vecSeen[vecCount]=seen;vecs[vecCount]=v;vecTaku[vecCount]=taku;vecCount++;
+  if(vecCount==vecIds.length){int n=Math.max(256,vecCount*2);vecIds=Arrays.copyOf(vecIds,n);vecSeen=Arrays.copyOf(vecSeen,n);vecs=Arrays.copyOf(vecs,n);vecTaku=Arrays.copyOf(vecTaku,n);vecChat=Arrays.copyOf(vecChat,n);}
+  vecIds[vecCount]=id;vecSeen[vecCount]=seen;vecs[vecCount]=v;vecTaku[vecCount]=taku;vecChat[vecCount]=chat;vecCount++;
  }
- static synchronized void addVector(String id,long seen,float[] v,boolean taku){if(vecLoaded)append(id,seen,v,taku);}
+ static synchronized void addVector(String id,long seen,float[] v,boolean taku){addVector(id,seen,v,taku,taku);}
+ static synchronized void addVector(String id,long seen,float[] v,boolean taku,boolean chat){if(vecLoaded)append(id,seen,v,taku,chat);}
  static synchronized void removeVector(String id){
   if(!vecSet.remove(id))return;
-  for(int i=0;i<vecCount;i++)if(vecIds[i].equals(id)){int tail=vecCount-i-1;System.arraycopy(vecIds,i+1,vecIds,i,tail);System.arraycopy(vecSeen,i+1,vecSeen,i,tail);System.arraycopy(vecs,i+1,vecs,i,tail);System.arraycopy(vecTaku,i+1,vecTaku,i,tail);vecCount--;vecIds[vecCount]=null;vecs[vecCount]=null;return;}
+  for(int i=0;i<vecCount;i++)if(vecIds[i].equals(id)){int tail=vecCount-i-1;System.arraycopy(vecIds,i+1,vecIds,i,tail);System.arraycopy(vecSeen,i+1,vecSeen,i,tail);System.arraycopy(vecs,i+1,vecs,i,tail);System.arraycopy(vecTaku,i+1,vecTaku,i,tail);System.arraycopy(vecChat,i+1,vecChat,i,tail);vecCount--;vecIds[vecCount]=null;vecs[vecCount]=null;return;}
  }
  static synchronized void invalidateNodes(){nodes=null;nodeVecs=null;nodeVers=null;}
- static synchronized void resetVectors(){vecLoaded=false;vecIds=new String[0];vecSeen=new long[0];vecs=new float[0][];vecTaku=new boolean[0];vecCount=0;vecSet.clear();}
+ static synchronized void resetVectors(){vecLoaded=false;vecIds=new String[0];vecSeen=new long[0];vecs=new float[0][];vecTaku=new boolean[0];vecChat=new boolean[0];vecCount=0;vecSet.clear();}
  static synchronized void loadNodes(SQLiteDatabase d)throws Exception{
   if(nodes!=null)return;Map<String,List<JSONObject>> n=new LinkedHashMap<>();Map<String,List<float[]>> nv=new HashMap<>();Map<String,List<NodeVer>> vers=new LinkedHashMap<>();
   try(Cursor c=d.rawQuery("SELECT nid,data,v FROM nodes ORDER BY CAST(SUBSTR(nid,2) AS INTEGER),ver",null)){while(c.moveToNext()){String nid=c.getString(0);JSONObject v=new JSONObject(c.getString(1));float[] vec=c.isNull(2)?null:Embedder.unpack(c.getBlob(2));
@@ -142,7 +145,10 @@ final class Recall {
  static final class Scope{
   static final Scope AUTO=new Scope(null,0,Long.MAX_VALUE);
   final Boolean taku;final long from,to;
-  Scope(Boolean taku,long from,long to){this.taku=taku;this.from=from;this.to=to;}
+  /** Only Taku conversation turns, no graph nodes: what Taku reads without "Agent access" once memory holds other sources. */
+  final boolean chats;
+  Scope(Boolean taku,long from,long to){this(taku,from,to,false);}
+  Scope(Boolean taku,long from,long to,boolean chats){this.taku=taku;this.from=from;this.to=to;this.chats=chats;}
   boolean bounded(){return from>0||to<Long.MAX_VALUE;}
  }
  static JSONArray search(MemoryStore s,String query,int k)throws Exception{return search(s,query,k,Scope.AUTO,null);}
@@ -162,7 +168,7 @@ final class Recall {
   java.util.concurrent.Future<Object[]> vectors=QUERY.submit(()->{
    long a=System.nanoTime();float[] qv=null;try{qv=queryVector(s.context,query);}catch(Exception ignored){}
    long b=System.nanoTime();List<String> vl=null,vt=null;
-   if(qv!=null)synchronized(Recall.class){loadVectors(d);vl=topK(qv,from,until,false,size);if(taku)vt=topK(qv,from,until,true,size);}
+   if(qv!=null)synchronized(Recall.class){loadVectors(d);vl=topK(qv,from,until,false,size,scope.chats);if(taku)vt=topK(qv,from,until,true,size,scope.chats);}
    return new Object[]{qv,vl,b-a,System.nanoTime()-b,vt};
   });
   List<List<String>> lists=new ArrayList<>();
@@ -170,13 +176,13 @@ final class Recall {
   //    Every term must be present. A question ("明天要交什么材料", "when is my dentist appointment") never appears verbatim,
   //    so its terms are its content words instead of its whitespace pieces.
   List<String> words=sentenceWords(query);if(words!=null)ts=words;
-  StringBuilder where=new StringBuilder("first_seen<=? AND first_seen>=?");List<String> args=new ArrayList<>();args.add(""+until);args.add(""+from);
+  StringBuilder where=new StringBuilder("first_seen<=? AND first_seen>=?"+(scope.chats?" AND speaker<>''":""));List<String> args=new ArrayList<>();args.add(""+until);args.add(""+from);
   for(String t:ts)keyword(where,args,t);
   List<String> kw=keywordList(d,where,args,false,size),kt=taku?keywordList(d,where,args,true,size):null;
   lists.add(kw);mark=lap(times,0,mark);
   // 3. graph nodes: keyword now, vectors once the query vector is there; a date-bounded search reads evidence only
   List<NodeVer> nv=new ArrayList<>();
-  if(!scope.bounded()){synchronized(Recall.class){loadNodes(d);}nv=view(now);}
+  if(!scope.bounded()&&!scope.chats){synchronized(Recall.class){loadNodes(d);}nv=view(now);}
   Map<String,NodeVer> byId=new HashMap<>();for(NodeVer n:nv)byId.put(n.nid,n);mark=lap(times,2,mark);
   List<String> kl=nodeKeyword(nv,ts,size);mark=lap(times,3,mark);
   Object[] vr;try{vr=vectors.get(20,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception slow){vectors.cancel(true);vr=new Object[]{null,null,0L,0L,null};}
@@ -316,9 +322,11 @@ final class Recall {
  static List<String> topK(float[] qv,long now){return topK(qv,0,now,false,LIST);}
  static void append(String id,long seen,float[] v){append(id,seen,v,false);}
  /** The size rows closest to the query vector among those first seen in [from, until]: Taku's replies only, or the rest. */
- static List<String> topK(float[] qv,long from,long until,boolean taku,int size){
+ static List<String> topK(float[] qv,long from,long until,boolean taku,int size){return topK(qv,from,until,taku,size,false);}
+ /** @param chats only Taku conversation turns */
+ static List<String> topK(float[] qv,long from,long until,boolean taku,int size,boolean chats){
   int[] best=new int[size];float[] bs=new float[size];int n=0;
-  for(int i=0;i<vecCount;i++)if(vecSeen[i]<=until&&vecSeen[i]>=from&&vecTaku[i]==taku)n=offer(best,bs,n,i,Embedder.dot(vecs[i],qv));
+  for(int i=0;i<vecCount;i++)if(vecSeen[i]<=until&&vecSeen[i]>=from&&vecTaku[i]==taku&&(!chats||vecChat[i]))n=offer(best,bs,n,i,Embedder.dot(vecs[i],qv));
   List<String> out=new ArrayList<>();for(int i=0;i<n;i++)out.add("e:"+vecIds[best[i]]);return out;
  }
 

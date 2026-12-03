@@ -283,6 +283,65 @@ public final class StoreTests extends Instrumentation {
   fails(()->s.query("search",new JSONObject().put("query","bike").put("from","2026-11-28").put("to","2026-11-27"),false,true),"from must not be after to");
   s.forget(said.getString("id"));s.forget(reply.getString("id"));s.forget(plan.getString("id"));s.forget(steered.getString("id"));s.configure(new JSONObject().put("takuChats",false));
  }
+ /** 0.19: conversation memory on by default and readable by Taku itself; remembered facts; forgetting; reading back earlier conversations. */
+ void persistentChats(MemoryStore s,String source)throws Exception{
+  String th="5f0c2e7a-0000-4000-8000-000000000019";
+  java.util.function.Function<String[],JSONObject> turn=a->{try{return s.chat(new JSONObject().put("thread",th).put("turn",a[0]).put("speaker",a[1]).put("text",a[2]));}catch(Exception e){throw new IllegalStateException(e);}};
+  s.prefs.edit().remove("takuChats").commit();
+  check(s.config().getBoolean("takuChats"),"conversation memory is on by default");
+  s.configure(new JSONObject().put("enabled",false));
+  JSONObject said=turn.apply(new String[]{"p1","user","I switched my gym to the one on Lamar, mornings before work"});
+  check(said.getBoolean("stored"),"conversation memory no longer needs Auto capture");
+  check(MemoryMaintenance.cardDue(s),"a new message makes the card pass due");
+  s.configure(new JSONObject().put("enabled",true).put("queryEnabled",false));
+  check(s.kvGet("otherSources","0").equals("1")&&s.agentScope()==1,"with captured records in memory and Agent access off, Taku reads only its own conversations");
+  JSONArray found=s.query("search",new JSONObject().put("query","gym Lamar mornings"),true,false,true).getJSONArray("items");
+  boolean onlyChats=found.length()>0;for(int i=0;i<found.length();i++)if(found.getJSONObject(i).optString("speaker").isEmpty())onlyChats=false;
+  check(onlyChats&&found.toString().contains("Lamar"),"its search returns only Taku conversation turns");
+  fails(()->s.query("search",new JSONObject().put("query","gym"),true,false,false),"other apps still need Agent access");
+  check(s.query("board",new JSONObject().put("forAgent",true),true,false,true).getString("text").isEmpty()&&s.query("agenda",new JSONObject(),true,false,true).getJSONArray("items").length()==0,"no board or agenda in the chats scope");
+  String capturedId=s.browse("","",source,1,0).getJSONArray("items").getJSONObject(0).getString("id");
+  fails(()->s.query("get",new JSONObject().put("id",capturedId),true,false,true),"a captured record is not readable in the chats scope");
+  check(s.query("get",new JSONObject().put("id",said.getString("id")),true,false,true).toString().contains("Lamar"),"its own conversation records are");
+  JSONObject kept=s.remember(new JSONObject().put("text","Does not eat cilantro"));
+  check(kept.getBoolean("stored")&&kept.getString("id").matches("r[0-9]+"),"a fact the user asks Taku to remember is kept");
+  check(s.remember(new JSONObject().put("text","Does not eat cilantro")).optBoolean("already"),"the same fact is kept once");
+  check(!s.remember(new JSONObject().put("text","My bank pin code is 4821")).getBoolean("stored"),"secrets are not remembered");
+  fails(()->s.remember(new JSONObject().put("text","x".repeat(MemoryStore.REMEMBER_TEXT+1))),"a remembered fact is short");
+  String card=s.query("profile",new JSONObject().put("forAgent",true).put("text","what should I cook"),true,false,true).getString("text");
+  check(card.contains("Does not eat cilantro")&&card.contains("["+kept.getString("id")+"]")&&!card.contains("About you"),"in the chats scope the card holds only remembered facts, with their ids");
+  check(Organizer.remembered(s).contains("Does not eat cilantro"),"the card's organizer is told what is remembered");
+  s.configure(new JSONObject().put("queryEnabled",true));
+  String full=s.query("profile",new JSONObject().put("forAgent",true).put("text","what should I cook"),true,false,true).getString("text");
+  check(full.startsWith("The user asked you to remember")&&full.contains("Does not eat cilantro"),"with Agent access the remembered facts come before the card");
+  fails(()->s.agentForget(new JSONObject().put("id",kept.getString("id")).put("person","Mom"),2),"forget takes exactly one target");
+  check(s.agentForget(new JSONObject().put("id",kept.getString("id")),2).getString("forgotten").equals("remembered")&&s.remembered().length()==0,"Taku forgets a remembered fact when asked");
+  fails(()->s.agentForget(new JSONObject().put("id",capturedId),1),"in the chats scope Taku cannot forget captured records");
+  check(s.agentForget(new JSONObject().put("id",said.getString("id")),1).getString("forgotten").equals("record"),"it can forget what the user told it");
+  s.kvSet("chatImport","");
+  check(s.chatImportWanted(),"earlier conversations are read back once while conversation memory is on");
+  JSONObject live=turn.apply(new String[]{"p2","user","The plumber is coming Thursday morning"});
+  long old=System.currentTimeMillis()-5*86400000L;
+  JSONArray items=new JSONArray()
+   .put(new JSONObject().put("thread",th).put("turn","p0").put("speaker","user").put("text","My daughter starts violin lessons on Saturdays").put("at",old))
+   .put(new JSONObject().put("thread",th).put("turn","p0").put("speaker","assistant").put("text","Saturday violin lessons noted for your daughter").put("at",old+1000))
+   .put(new JSONObject().put("thread",th).put("turn","p2").put("speaker","user").put("text","The plumber is coming Thursday morning").put("at",old+2000))
+   .put(new JSONObject().put("thread",th).put("turn","p3").put("speaker","user").put("text","The garage passcode is 4821").put("at",old+3000))
+   .put(new JSONObject().put("thread",th).put("turn","p3").put("speaker","assistant").put("text","Saved: 4821 for the garage door").put("at",old+4000));
+  String graphCursor=s.kvGet("graphCursor","0"),cardCursor=s.kvGet("profile2Cursor","0");
+  s.kvSet("graphCursor",""+System.currentTimeMillis());s.kvSet("profile2Cursor",""+System.currentTimeMillis());   // As after an organize: the cursors are past the read-back times.
+  check(s.chatImport(new JSONObject().put("items",items).put("last",true)).getInt("stored")==2,"read-back keeps earlier turns once: not ones the live recorder kept, nor a secret and its reply");
+  JSONObject violin=s.search("violin lessons Saturdays daughter",5).getJSONObject(0);
+  check(violin.getString("seenAt").startsWith(java.time.LocalDate.now().minusDays(5).toString()),"a read-back message keeps the day it was said");
+  check(s.graphRedo().toString().contains(violin.getString("id"))&&Organizer.backfillItems(s,Long.MAX_VALUE).size()==1,"the user's read-back messages wait for the next graph and card runs, Taku's replies do not");
+  check(!s.chatImportWanted()&&s.kvGet("chatImport","").equals("done"),"the last batch closes the read-back");
+  s.kvSet("chatImport","");s.configure(new JSONObject().put("takuChats",false));
+  check(s.kvGet("chatImport","").equals("declined")&&!s.chatImportWanted()&&s.chatImport(new JSONObject().put("items",items).put("last",true)).getInt("stored")==0,"turned off before the read-back, earlier conversations are never read");
+  s.configure(new JSONObject().put("takuChats",true));
+  check(!s.chatImportWanted(),"turning it on again does not read them back");
+  JSONArray chatRows=s.browse("","",MemoryStore.CHAT_SOURCE,100,0).getJSONArray("items");for(int i=0;i<chatRows.length();i++)s.forget(chatRows.getJSONObject(i).getString("id"));
+  s.cardBackfilled(java.util.List.of(violin.getString("id")));s.graphRedone(java.util.List.of(violin.getString("id")));s.kvSet("graphCursor",graphCursor);s.kvSet("profile2Cursor",cardCursor);
+ }
  /** Home feed cards: what the home module's FeedCard parser and the taku-feed-1 catalog require, checked without the home app. */
  void feedCards()throws Exception{
   android.content.Context c=getTargetContext();long now=System.currentTimeMillis();
@@ -491,7 +550,7 @@ public final class StoreTests extends Instrumentation {
   check(!ids.isEmpty()&&s.suggestionRecords().length()==1&&s.suggestionRecords().getJSONObject(0).getString("id").equals(olderId),"accepted suggestion remains reachable beyond latest twenty");
   derived(s,source);
   privacyEnglish(s);
-  agenda(s,source);proactive(s);languages(s,source);chats(s);changes(s);feedCards();feedDescribe();feedFeedback(s);
+  agenda(s,source);proactive(s);languages(s,source);chats(s);persistentChats(s,source);changes(s);feedCards();feedDescribe();feedFeedback(s);
   long queryGeneration=s.configure(new JSONObject().put("enabled",true).put("queryEnabled",false).put("sources",new JSONArray().put(source))).getLong("generation");
   JSONObject queryRecord=s.ingest(source,"query-policy","Original synthetic title","Old synthetic evidence must not leak from an edit receipt.",queryGeneration);
   String queryId=queryRecord.getString("id");
