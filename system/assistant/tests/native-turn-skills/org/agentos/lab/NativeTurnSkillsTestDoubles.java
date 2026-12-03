@@ -126,6 +126,10 @@ final class HarnessEnvironment {
 final class MemoryBridge {
     static JSONObject provider(String method, JSONObject params) { return new JSONObject(); }
 }
+final class MeetingLookRecommendations {
+    static boolean owns(String threadId) { return false; }
+}
+
 final class MemoryGen {
     static final Set<String> threads = new HashSet<>();
     static boolean owns(String thread) { return threads.contains(thread); }

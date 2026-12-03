@@ -64,6 +64,16 @@ for trusted callers only, like `onboarding/connect`.
 UID 0/1000/2000 retain direct access; the first-party GUI uses the signature-protected
 `AgentGatewayProvider` for these operations. Workspace calls remain local-agent-only.
 
+## Zoom meeting outfit preview
+
+Use the bundled [Meeting Look guide](../taku-meeting-look/SKILL.md) when asked to
+prepare or try on an outfit for a Zoom meeting. The supported Agent tool is
+`taku_phone.prepare_meeting_look`. It asks for a recommendation and opens
+the on-device flow. Only the current user's confirmation may begin the private
+preview or open Zoom. Report the in-app preview and Zoom's own camera view as
+separate verification states. A successful recommendation does not mean the
+camera is active or that another attendee can see the outfit.
+
 ## Default desktop on Taku images
 
 ```sh

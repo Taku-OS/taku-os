@@ -14,6 +14,7 @@ import org.taku.tryon.data.XmaxKeyStore;
 /** One explicit, bounded attempt using this app's Camera2 preview. Never injects third-party cameras. */
 public final class CallTryOnService extends Service {
     private static final StartAdmission ADMISSION = new StartAdmission();
+    private static final TryOnModeGate MODE_GATE = new TryOnModeGate();
     private static final long PRESENTATION_RESPONSE_MS=1_000;
     static final long LIVE_MATTING_WAIT_MS = 25_000;
     private static volatile CallTryOnService current;
@@ -48,9 +49,13 @@ public final class CallTryOnService extends Service {
             this.state=state;this.detail=detail;this.code=code;this.active=active;remainingSeconds=remaining;sourceFrames=source;returnedFrames=returned;this.presentation=presentation;
         }
     }
-    static long reserve(){return ADMISSION.reserve();}
+    static long reserve(){return MODE_GATE.reserveNative(ADMISSION,MeetingLegacyCallTryOnService.snapshot().active);}
+    static long reserveMeetingCamera(){return MODE_GATE.reserveMeetingCamera(ADMISSION);}
+    static void meetingCameraClosed(long owner){MODE_GATE.meetingCameraClosed(owner);}
     static void releaseReservation(long generation){ADMISSION.release(generation);}
-    public static boolean busy(){return ADMISSION.busy();}
+    public static boolean nativeBusy(){return ADMISSION.busy();}
+    public static boolean meetingBusy(){return MODE_GATE.meetingCameraBusy()||MeetingLegacyCallTryOnService.snapshot().active;}
+    public static boolean busy(){return nativeBusy()||meetingBusy();}
     public static Snapshot snapshot(){return last;}
     static final int STARTUP_PENDING=0,STARTUP_ATTACHED=1,STARTUP_ENDED=2;
     /** Same main-thread window state used by the GUI; a different attempt never acknowledges this bridge. */

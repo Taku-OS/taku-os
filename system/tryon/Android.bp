@@ -101,10 +101,10 @@ taku_tryon_java_import {
 taku_tryon_android_app {
     name: "TakuTryOn",
     manifest: "app/AndroidManifest.xml",
-    srcs: ["app/src/**/*.java"],
+    srcs: ["app/src/**/*.java", ":taku-meeting-look-sources"],
     resource_dirs: ["app/res"],
     asset_dirs: ["app/third-party"],
-    static_libs: ["taku-tryon-common", "taku-tryon-contract", "taku-tryon-webrtc", "taku-tryon-agora", "taku-tryon-aosl", "taku-tryon-websocket", "taku-tryon-slf4j"],
+    static_libs: ["taku-tryon-common", "taku-tryon-contract", "taku-meeting-look-assets", "taku-tryon-webrtc", "taku-tryon-agora", "taku-tryon-aosl", "taku-tryon-websocket", "taku-tryon-slf4j"],
     platform_apis: true,
     certificate: "platform",
     system_ext_specific: true,

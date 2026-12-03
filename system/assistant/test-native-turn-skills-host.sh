@@ -16,4 +16,5 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/BuiltinSkillUpdate.java \
  system/assistant/tests/native-turn-skills/android/system/Os.java \
  system/assistant/tests/native-turn-skills/org/agentos/lab/*.java
-"$JDK/bin/java" -cp "$task_out/classes:$task_json" org.agentos.lab.NativeTurnSkillsTest | tee "$task_out/result.txt"
+# The fixture rebinds its static final skills root per case; leave it interpreted.
+"$JDK/bin/java" -Xint -cp "$task_out/classes:$task_json" org.agentos.lab.NativeTurnSkillsTest | tee "$task_out/result.txt"

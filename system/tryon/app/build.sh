@@ -14,13 +14,15 @@ source "$REPO_ROOT/scripts/android-env.sh"
 NATIVE_DEPS="${TAKU_TRYON_NATIVE_DEPS:-$REPO_ROOT/out/tryon-native-deps}"
 python3 "$APP_ROOT/prepare-native-deps.py" --output "$NATIVE_DEPS" >/dev/null
 BUILD_DIR="$REPO_ROOT/out/tryon/app"
+MEETING_ROOT="$REPO_ROOT/system/meeting-look"
 mkdir -p "$BUILD_DIR/classes" "$BUILD_DIR/dex" "$BUILD_DIR/assets/native-dependencies"
 find "$BUILD_DIR/classes" -type f -delete
 cp "$NATIVE_DEPS/verified.json" "$BUILD_DIR/assets/native-dependencies/"
 cp -R "$APP_ROOT/third-party" "$BUILD_DIR/assets/native-dependencies/"
 "$TOOLS/aapt2" compile --dir "$APP_ROOT/res" -o "$BUILD_DIR/resources.zip"
-"$TOOLS/aapt2" link -o "$BUILD_DIR/resources.apk" -I "$ANDROID_JAR" "${MANIFEST_ARGS[@]}" -A "$BUILD_DIR/assets" "$BUILD_DIR/resources.zip"
+"$TOOLS/aapt2" link -o "$BUILD_DIR/resources.apk" -I "$ANDROID_JAR" "${MANIFEST_ARGS[@]}" -A "$BUILD_DIR/assets" -A "$MEETING_ROOT/assets" "$BUILD_DIR/resources.zip"
 find "$APP_ROOT/src" "$MODULE_ROOT/contract" "$MODULE_ROOT/common" -name '*.java' > "$BUILD_DIR/sources.txt"
+find "$MEETING_ROOT/src" "$MEETING_ROOT/contracts" -name '*.java' >> "$BUILD_DIR/sources.txt"
 NATIVE_CLASSPATH="$(cat "$NATIVE_DEPS/classpath.txt")"
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR:$NATIVE_CLASSPATH" -d "$BUILD_DIR/classes" @"$BUILD_DIR/sources.txt"
 "$JDK/bin/jar" --create --file "$BUILD_DIR/classes.jar" -C "$BUILD_DIR/classes" .

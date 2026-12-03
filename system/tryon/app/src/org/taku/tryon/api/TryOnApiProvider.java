@@ -24,6 +24,8 @@ public final class TryOnApiProvider extends ContentProvider {
     // No queued readers: an OS read slow to observe close cannot accumulate abandoned workers.
     private final ThreadPoolExecutor credentialWorker=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,
             new SynchronousQueue<>(),task->{Thread thread=new Thread(task,"tryon-credential-write");thread.setDaemon(true);return thread;});
+    private final ThreadPoolExecutor garmentWorker=new ThreadPoolExecutor(2,2,0,TimeUnit.MILLISECONDS,
+            new SynchronousQueue<>(),task->{Thread thread=new Thread(task,"meeting-look-garment-read");thread.setDaemon(true);return thread;});
     private final AtomicReference<CredentialPipe> credentialPipe=new AtomicReference<>();
     private static final class CredentialPipe {
         final CredentialWriteGate.Lease lease;
@@ -36,6 +38,8 @@ public final class TryOnApiProvider extends ContentProvider {
     @Override public boolean onCreate(){return true;}
     @Override public Bundle call(String method,String arg,Bundle extras){
         enforce();
+        if(method!=null&&org.taku.tryon.realtime.ZoomMeetingLookGateway.handles(method))
+            return org.taku.tryon.realtime.ZoomMeetingLookGateway.call(getContext(),method,arg,extras,true);
         if(method!=null&&org.taku.tryon.realtime.LegacyCosplayGateway.handles(method))
             return org.taku.tryon.realtime.LegacyCosplayGateway.call(getContext(),method,arg,extras,getCallingPackage());
         Bundle args=extras==null?new Bundle():extras;
@@ -58,7 +62,7 @@ public final class TryOnApiProvider extends ContentProvider {
             default:if(!args.isEmpty())return TryOnController.result(false,"invalid_arguments");
         }
         switch(method){
-            case "describe":{Bundle b=TryOnController.result(true,"describe");b.putString("methods","status,draft,configure,start,retry,stop,minimize,expand,fullscreen,move,diagnostics,clearCredential");b.putString("arguments","configure,draft,start,clearCredential,move accept strict JSON object in arg (32 KiB maximum), mutually exclusive with non-empty extras; same validation");b.putString("moveArguments","Required x,y integer display pixels, each within signed 32-bit range; window top-left, clamped by the GUI geometry. Only a movable active preview accepts move; status.position reads actual bounds and canMove.");b.putString("credentialWrite","content://org.taku.tryon.api/credentials/lucy, /xmax, or /matting; matting uses an independent fal credential; one bounded UTF-8 input at a time; EOF/commit admission within 30 seconds; credential_write_busy or credential_write_timeout; metadata only on read");b.putString("startRequires","Open org.taku.tryon/.realtime.TryOnActivity; camera permission and display-over-apps permission; content referenceUri; explicit billed start");b.putString("voiceMethods","cosplayStatus,cosplayModelStatus,configureCosplay,prepareCosplay,cancelCosplay,reportCosplayVoice");b.putString("voiceProtocol","taku.cosplay.voice.v1; setup at org.taku.tryon/.realtime.TryOnActivity; invocation preparation requires the installed signed org.agentos.agent package and a real current TikTok frame");b.putString("voiceReferencePreparation","status.referencePreparing is true while the XMax TikTok reference is prepared. Call stop with no arguments to cancel.");b.putString("voiceLanguage","Audio Engine settingsScope=assistant-entry; open org.agentos.audio/.DictationSettingsActivity or use content://org.agentos.audio.open-access settings; configureCosplay rejects speechLanguage");return b;}
+            case "describe":{Bundle b=TryOnController.result(true,"describe");b.putString("meetingMethods","zoomMeetingLookOpen,zoomMeetingLookStatus,zoomMeetingLookRespond");b.putString("meetingProtocol","taku.zoom-meeting-look.v1; Meeting preview uses XMax with the saved Outfit region and XMax key. Outfit images use the fal key. Status reports previewProvider, previewRegion and separate key flags. Opening the page does not start camera/model. Respond using the visible requestId and allowedActions; only a displayed current-generation result enables Open Zoom.");b.putString("methods","status,draft,configure,start,retry,stop,minimize,expand,fullscreen,move,diagnostics,clearCredential");b.putString("arguments","configure,draft,start,clearCredential,move accept strict JSON object in arg (32 KiB maximum), mutually exclusive with non-empty extras; same validation");b.putString("moveArguments","Required x,y integer display pixels, each within signed 32-bit range; window top-left, clamped by the GUI geometry. Only a movable active preview accepts move; status.position reads actual bounds and canMove.");b.putString("credentialWrite","content://org.taku.tryon.api/credentials/lucy, /xmax, or /matting; matting uses an independent fal credential; one bounded UTF-8 input at a time; EOF/commit admission within 30 seconds; credential_write_busy or credential_write_timeout; metadata only on read");b.putString("startRequires","Open org.taku.tryon/.realtime.TryOnActivity; camera permission and display-over-apps permission; content referenceUri; explicit billed start");b.putString("voiceMethods","cosplayStatus,cosplayModelStatus,configureCosplay,prepareCosplay,cancelCosplay,reportCosplayVoice");b.putString("voiceProtocol","taku.cosplay.voice.v1; setup at org.taku.tryon/.realtime.TryOnActivity; invocation preparation requires the installed signed org.agentos.agent package and a real current TikTok frame");b.putString("voiceReferencePreparation","status.referencePreparing is true while the XMax TikTok reference is prepared. Call stop with no arguments to cancel.");b.putString("voiceLanguage","Audio Engine settingsScope=assistant-entry; open org.agentos.audio/.DictationSettingsActivity or use content://org.agentos.audio.open-access settings; configureCosplay rejects speechLanguage");return b;}
             case "status":return TryOnController.status(getContext());
             case "diagnostics":return TryOnController.diagnostics(getContext());
             case "draft":return TryOnController.draft(getContext(),arg==null?extras:args);
@@ -74,6 +78,24 @@ public final class TryOnApiProvider extends ContentProvider {
     }
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode)throws FileNotFoundException{
         enforce();String path=uri.getPath();
+        if(uri.getPathSegments().size()==2&&"meeting-look-garments".equals(uri.getPathSegments().get(0))){
+            if(!"r".equals(mode))throw new FileNotFoundException("read_only_garment");
+            byte[] jpeg=org.taku.tryon.realtime.MeetingLookGarmentAssets.read(uri.getLastPathSegment());
+            if(jpeg==null)throw new FileNotFoundException("garment_unavailable");
+            try{
+                ParcelFileDescriptor[] pipe=ParcelFileDescriptor.createReliablePipe();
+                Runnable timeout=()->{try{pipe[1].closeWithError("garment_read_timeout");}catch(IOException ignored){}};
+                credentialTimer.postDelayed(timeout,30000);
+                try{garmentWorker.execute(()->{
+                    try(java.io.OutputStream output=new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])){output.write(jpeg);}
+                    catch(IOException ignored){}finally{credentialTimer.removeCallbacks(timeout);java.util.Arrays.fill(jpeg,(byte)0);}
+                });}catch(RejectedExecutionException busy){
+                    credentialTimer.removeCallbacks(timeout);pipe[0].close();pipe[1].close();
+                    java.util.Arrays.fill(jpeg,(byte)0);throw new FileNotFoundException("garment_read_busy");
+                }
+                return pipe[0];
+            }catch(IOException failed){java.util.Arrays.fill(jpeg,(byte)0);throw new FileNotFoundException("garment_unavailable");}
+        }
         if("/reference/current".equals(path)) {
             if("r".equals(mode)) {
                 try{return ParcelFileDescriptor.open(new File(getContext().getFilesDir(),"imported-reference.jpg"),ParcelFileDescriptor.MODE_READ_ONLY);}
@@ -144,11 +166,13 @@ public final class TryOnApiProvider extends ContentProvider {
     @Override public void shutdown(){
         credentialGate.shutdown();CredentialPipe pending=credentialPipe.getAndSet(null);
         if(pending!=null)closeCredentialPipe(pending,"credential_failed");
-        credentialWorker.shutdownNow();super.shutdown();
+        credentialWorker.shutdownNow();garmentWorker.shutdownNow();super.shutdown();
     }
     @Override public Cursor query(Uri uri,String[] projection,String selection,String[] args,String order){enforce();MatrixCursor c=new MatrixCursor(new String[]{"json"});c.addRow(new Object[]{TryOnController.status(getContext()).getString("json","{}")});return c;}
     @Override public String getType(Uri uri){
         enforce();String path=uri.getPath();
+        if(uri.getPathSegments().size()==2&&"meeting-look-garments".equals(uri.getPathSegments().get(0)))
+            return org.taku.tryon.realtime.MeetingLookGarmentAssets.sha256(uri.getLastPathSegment())==null?null:"image/jpeg";
         return "/reference/current".equals(path)?"image/jpeg":"application/json";
     }
     @Override public Uri insert(Uri uri,ContentValues values){enforce();throw new UnsupportedOperationException();}

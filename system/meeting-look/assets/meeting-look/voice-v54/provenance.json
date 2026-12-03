@@ -1,0 +1,121 @@
+{
+  "figmaFile": "I1Dvy3RgXekaDch8WLImiM",
+  "nodeId": "58:5408",
+  "method": "Original Figma SVGs, rsvg-convert at 3x without changing SVG geometry",
+  "assets": [
+    {
+      "name": "Vector4",
+      "svg": "Vector4.svg",
+      "png": "Vector4.png",
+      "sha256": "872a13832215dca7120da7fd9d00ca5dc6f17159b07b41b1ef90f27c1af3eef5",
+      "pngSha256": "21ecfce805d85b8d813fb8bbd594fe405021dba8aad3b5e53bec8d124df058d3"
+    },
+    {
+      "name": "Vector5",
+      "svg": "Vector5.svg",
+      "png": "Vector5.png",
+      "sha256": "03f5671161402f1a978fc6b75162be21c468afa8037db38090d5641e5dc7fcb9",
+      "pngSha256": "ad09c11eb2a2c9d19c33147c4394151799c99d6898211eaa226af769c5509324"
+    },
+    {
+      "name": "Vector3",
+      "svg": "Vector3.svg",
+      "png": "Vector3.png",
+      "sha256": "f259bddef23c14e37708df34ef8ef8eeb2f09ca86a12d929a2109e3166026119",
+      "pngSha256": "de6d579320dca25b0a6a17f5f44ed21540fb8bb75a78142aab83d845b7b0b040"
+    },
+    {
+      "name": "Vector2",
+      "svg": "Vector2.svg",
+      "png": "Vector2.png",
+      "sha256": "4537980c9cbec2f7cbd41e6e52742a5aee8497d93f8d8354ceb44aa969281777",
+      "pngSha256": "f3c37feb58668a605f2d0442cb0f4ccb24de03f1d53a0746f9a425a9fc009da8"
+    },
+    {
+      "name": "LiveRefractiveGlass",
+      "svg": "LiveRefractiveGlass.svg",
+      "png": "LiveRefractiveGlass.png",
+      "sha256": "f693e6257c7a003a5419e7ea8c2d3fc3144e09c4bdcd0de7cf57bb5d5e2aa026",
+      "pngSha256": "0fc6389b9081f1833efe47890c46eccd22398408f4346b7857629e65284687d4"
+    },
+    {
+      "name": "LeftArc64PxGap16Px",
+      "svg": "LeftArc64PxGap16Px.svg",
+      "png": "LeftArc64PxGap16Px.png",
+      "sha256": "2f436d7ab1b8b187a2f493867387ba5c388fa17af5f9c4f6a85dfd6cfa06c8eb",
+      "pngSha256": "4b06f6819414306cd4cc2122937e7a40bbfa1140dfda4e26c44a736ec6cca0ce"
+    },
+    {
+      "name": "RightArc64PxGap16Px",
+      "svg": "RightArc64PxGap16Px.svg",
+      "png": "RightArc64PxGap16Px.png",
+      "sha256": "a84358e173a88929c792c78a53032ef5b81bbf3d8e188980afe55c7c3dc65041",
+      "pngSha256": "b96ff5d54c982eb028480fab89dfc9071daea19fb800b6b3367008504e8b0e74"
+    },
+    {
+      "name": "ExpandAndCollapse",
+      "svg": "ExpandAndCollapse.svg",
+      "png": "ExpandAndCollapse.png",
+      "sha256": "be697cc526db699f36e5c3123983d9682f532eb6805b30caee61847f406480f4",
+      "pngSha256": "1e9a3662fd0b4b3e903fd00e7e7a9612022924aa7dc7346dc705448194fd48e7"
+    }
+  ],
+  "composedDecorativeAsset": {
+    "nodeId": "58:5410",
+    "file": "bottom-art.png",
+    "method": "Figma node.exportAsync PNG contentsOnly=true useAbsoluteBounds=true scale1; no document mutations; retains transparent background, original arc text paths and authored glow/glass",
+    "dimensions": [
+      412,
+      269
+    ],
+    "alphaRange": [
+      0,
+      255
+    ],
+    "sha256": "c4528b53f3d7cdb851e3d8be90b17a5e5522ba2b6a3574756bd90574f91d3510",
+    "includesWholeScreen": false,
+    "runtimeUsed": false
+  },
+  "composition": {
+    "runtime": "MeetingLookVoiceArtwork",
+    "layers": [
+      "Vector4:PLUS",
+      "Vector5:PLUS:flipX",
+      "Vector3:SRC_OVER",
+      "Vector2:PLUS:flipX",
+      "LiveRefractiveGlass:SRC_OVER",
+      "native material highlight: original Figma ellipse, reference HTML 1px white94%",
+      "LeftArc64PxGap16Px:white48%",
+      "RightArc64PxGap16Px:white48%",
+      "label-cancel",
+      "label-continue"
+    ],
+    "reason": "Separate transparent assets preserve white arcs rather than baking the GLASS export backdrop into them."
+  },
+  "labels": [
+    {
+      "file": "label-cancel.png",
+      "nodeId": "58:5419",
+      "method": "Figma exportAsync PNG contentsOnly true useAbsoluteBounds false scale3",
+      "frameBounds": [
+        54.76611328125,
+        709.2236328125,
+        57.064697265625,
+        24.113525390625
+      ],
+      "sha256": "0ee8962f49443c810fd8de63412297a5297a05a0d0d644218df3bbd684afcdd7"
+    },
+    {
+      "file": "label-continue.png",
+      "nodeId": "58:5420",
+      "method": "Figma exportAsync PNG contentsOnly true useAbsoluteBounds false scale3",
+      "frameBounds": [
+        281.77197265625,
+        706.076904296875,
+        98.64501953125,
+        37.732666015625
+      ],
+      "sha256": "5032e49c067412d86e7244ac045b90474e05491def113004af6dac1e1e9eda10"
+    }
+  ]
+}

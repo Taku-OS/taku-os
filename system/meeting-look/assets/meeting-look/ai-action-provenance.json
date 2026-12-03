@@ -1,0 +1,40 @@
+{
+  "schema": "taku.figma-static-asset-provenance.v1",
+  "figmaFile": "I1Dvy3RgXekaDch8WLImiM",
+  "nodeId": "58:5968",
+  "parentNodeId": "58:5965",
+  "sourceUrl": "https://www.figma.com/api/mcp/asset/31d848f3-a0d0-4480-a878-07f4f18d2d07.svg",
+  "fetchedAtUtc": "2026-11-09T12:41:48.660668+00:00",
+  "sourceIntrinsicSize": {
+    "width": 16,
+    "height": 16,
+    "unit": "px"
+  },
+  "displaySizeDp": {
+    "width": 16,
+    "height": 16
+  },
+  "pngSizePx": {
+    "width": 48,
+    "height": 48
+  },
+  "transparentBackground": true,
+  "rasterization": {
+    "renderer": "rsvg-convert version 2.59.2",
+    "command": "rsvg-convert -z 3 ai-action.svg -o ai-action.png",
+    "sourceSvgPreserved": true,
+    "svgPathExtractionOrRedraw": false
+  },
+  "assets": [
+    {
+      "file": "ai-action.svg",
+      "bytes": 2080,
+      "sha256": "1b8a6f39d41a56de3bb4c7c4214859a8774d03444b9333b4ba257c37e22e0758"
+    },
+    {
+      "file": "ai-action.png",
+      "bytes": 1187,
+      "sha256": "4859f5fba682a0d1cebcd2bf12d706b83347cb01ea5bb2be28877bfb854da68c"
+    }
+  ]
+}
