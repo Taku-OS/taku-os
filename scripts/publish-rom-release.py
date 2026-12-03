@@ -46,11 +46,11 @@ EVERGREEN_FULL_FILENAME = "TakuOS-tokay-full.zip"
 EVERGREEN_RECOVERY_FILENAME = "TakuOS-tokay-recovery.zip"
 EVERGREEN_MANIFEST_FILENAME = "latest.json"
 DOWNLOAD_PATH_RE = re.compile(
-    r"^/os-update/v1/download/taku-os/android/tokay/releases/"
+    r"^/os-update/v1/download/taku-os/android/(?P<device>tokay|caiman)/releases/"
     r"(?P<build>\d{14})-(?P<snap>[0-9a-f]{16})/(?P<manifest_sha>[0-9a-f]{64})/full\.zip$"
 )
 FULL_FILENAME_RE = re.compile(
-    r"^TakuOS-(?P<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-tokay-(?P<build>\d{14})-full\.zip$"
+    r"^TakuOS-(?P<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-(?P<device>tokay|caiman)-(?P<build>\d{14})-full\.zip$"
 )
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -65,6 +65,10 @@ FULL_TOKAY_AB_PARTITIONS = frozenset(
     "product pvmfw system system_dlkm system_ext tzsw vbmeta vbmeta_system "
     "vbmeta_vendor vendor vendor_boot vendor_dlkm vendor_kernel_boot".split()
 )
+# Both caimito products share the platform partitions and the same firmware
+# partition names. The firmware bytes and device identities differ.
+MODELS = {"tokay": "Pixel 9", "caiman": "Pixel 9 Pro"}
+FULL_AB_PARTITIONS = {"tokay": FULL_TOKAY_AB_PARTITIONS, "caiman": FULL_TOKAY_AB_PARTITIONS}
 EXPECTED_AB_PARTITIONS = FULL_TOKAY_AB_PARTITIONS
 RECOVERY_PARTITIONS = ("boot", "dtbo", "vendor_kernel_boot", "vendor_boot")
 
@@ -107,7 +111,7 @@ def validate_full_ota_url(url: str) -> dict[str, str]:
         f"Full OTA URL must be an immutable https://worker.taku.ai path without query/credentials: {url}",
     )
     match = DOWNLOAD_PATH_RE.fullmatch(parsed.path)
-    require(match is not None, f"Full OTA URL path outside tokay release allowlist: {url}")
+    require(match is not None, f"Full OTA URL path outside device release allowlist: {url}")
     assert match is not None
     return match.groupdict()
 
@@ -502,6 +506,9 @@ def write_deterministic_recovery_zip(
 def render_release_notes(manifest: dict[str, object], tag: str, repo: str) -> str:
     version = str(manifest["version"])
     build = str(manifest["build"])
+    device = str(manifest["device"])
+    model = MODELS[device]
+    other_device = "caiman" if device == "tokay" else "tokay"
     firmware = str(manifest["firmwareBaseline"])
     sec_patch = str(manifest["platformSecurityPatch"])
     full = manifest["fullOta"]
@@ -517,10 +524,10 @@ def render_release_notes(manifest: dict[str, object], tag: str, repo: str) -> st
         for item in rec_images
     )
 
-    return f"""## TakuOS {version} · Pixel 9 (`tokay`) · Build `{build}`
+    return f"""## TakuOS {version} · {model} (`{device}`) · Build `{build}`
 
-> **Device scope / 适用机型**: Google **Pixel 9 (`tokay`)** only · Android {manifest['androidRelease']} (SDK {manifest['androidSdk']}) · Security patch `{sec_patch}` · Stock firmware baseline `{firmware}` (`development-preview`).
-> Do **not** flash on Pixel 9 Pro (`caiman`), Pixel 9 Pro XL (`komodo`), Pixel 9 Pro Fold (`comet`), other devices, or emulators.
+> **Device scope / 适用机型**: Google **{model} (`{device}`)** only · Android {manifest['androidRelease']} (SDK {manifest['androidSdk']}) · Security patch `{sec_patch}` · Stock firmware baseline `{firmware}` (`development-preview`).
+> Do **not** flash on {MODELS[other_device]} (`{other_device}`), Pixel 9 Pro XL (`komodo`), Pixel 9 Pro Fold (`comet`), other devices, or emulators.
 
 ---
 
@@ -544,17 +551,17 @@ def render_release_notes(manifest: dict[str, object], tag: str, repo: str) -> st
 
 ---
 
-### 2. Zero-to-One First Install (From Stock Pixel 9 / 从 0 首刷步骤)
+### 2. Zero-to-One First Install (From Stock {model} / 从 0 首刷步骤)
 
 > **Data wipe warning / 清空数据提醒**: First-time installation from stock Android unlocks the bootloader and formats `userdata`. Back up all personal data on the phone first. Existing TakuOS users should upgrade via **Settings → System → System updates** without wiping data.
 
 #### Option A — AI-Assisted Setup (Claude Code / Codex)
 
-Copy and paste into your local coding agent after connecting your Pixel 9 via USB:
+Copy and paste into your local coding agent after connecting your {model} via USB:
 
 ```text
-Help me install TakuOS {version} (build {build}) on my Pixel 9 (tokay) following https://github.com/{repo}/releases/tag/{tag} and https://docs.taku.ai/quickstart/mobile/ .
-First inspect connected adb/fastboot devices with explicit -s SERIAL, verify product=tokay and Android 17 firmware baseline ({firmware}), download and verify SHA-256 of both {full['filename']} and {rec['filename']}, and ask for my explicit confirmation before any bootloader unlock or data-wiping step.
+Help me install TakuOS {version} (build {build}) on my {model} ({device}) following https://github.com/{repo}/releases/tag/{tag} and https://docs.taku.ai/quickstart/mobile/ .
+First inspect connected adb/fastboot devices with explicit -s SERIAL, verify product={device} and Android {manifest['androidRelease']} firmware baseline ({firmware}), download and verify SHA-256 of both {full['filename']} and {rec['filename']}, and ask for my explicit confirmation before any bootloader unlock or data-wiping step.
 ```
 
 #### Option B — Manual Command-Line Install (5 Steps)
@@ -571,7 +578,7 @@ First inspect connected adb/fastboot devices with explicit -s SERIAL, verify pro
 3. **Reboot to bootloader & unlock** *(first install only; confirm on phone screen)*:
    ```bash
    adb -s SERIAL reboot bootloader
-   fastboot -s SERIAL getvar product          # must be: tokay
+   fastboot -s SERIAL getvar product          # must be: {device}
    fastboot -s SERIAL flashing unlock         # skip if unlocked: yes
    ```
 4. **Flash matching TakuOS {version} recovery boot stack** *(stop immediately if any command reports `FAILED`)*:
@@ -598,7 +605,7 @@ First inspect connected adb/fastboot devices with explicit -s SERIAL, verify pro
 
 - **Full Mobile Quickstart (中文)**: https://docs.taku.ai/zh/quickstart/mobile/
 - **Full Mobile Quickstart (English)**: https://docs.taku.ai/quickstart/mobile/
-- **Machine-readable Release Manifest**: [`tokay-{build}.json`](https://github.com/{repo}/releases/download/{tag}/tokay-{build}.json)
+- **Machine-readable Release Manifest**: [`{device}-{build}.json`](https://github.com/{repo}/releases/download/{tag}/{device}-{build}.json)
 """
 
 
@@ -659,9 +666,12 @@ def discover_canary_candidates(
                 continue
             filename = str(first.get("filename", ""))
             match = FULL_FILENAME_RE.fullmatch(filename)
-            if not match:
+            if not match or match.group("device") != "tokay":
                 continue
             target_build = match.group("build")
+            url_parts = validate_full_ota_url(str(first["url"]))
+            require(url_parts["device"] == "tokay" and url_parts["build"] == target_build,
+                    "Canary filename and immutable URL differ")
             version = match.group("version")
             if target_build not in queried:
                 queue.append(target_build)
@@ -694,6 +704,8 @@ def package_release(
     include_full_ota: bool = False,
 ) -> dict[str, object]:
     url_parts = validate_full_ota_url(full_url)
+    device = url_parts["device"]
+    model = MODELS[device]
     build = url_parts["build"]
     require(
         re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", version) is not None,
@@ -703,7 +715,7 @@ def package_release(
     if source_commit is not None:
         require(COMMIT_RE.fullmatch(source_commit) is not None, f"Invalid sourceCommit: {source_commit}")
 
-    full_filename = f"TakuOS-{version}-tokay-{build}-full.zip"
+    full_filename = f"TakuOS-{version}-{device}-{build}-full.zip"
     attach_full = include_full_ota and full_bytes <= GITHUB_RELEASE_ASSET_LIMIT_BYTES
     if include_full_ota and not attach_full:
         print(
@@ -761,7 +773,7 @@ def package_release(
     meta_props = parse_ota_metadata(meta_raw)
 
     require(meta_props.get("ota-type") == "AB", "Expected A/B OTA package")
-    require(meta_props.get("pre-device") == "tokay", "Expected tokay pre-device")
+    require(meta_props.get("pre-device") == device, f"Expected {device} pre-device")
     require(
         meta_props.get("post-build-incremental") == build,
         f"Metadata post-build-incremental {meta_props.get('post-build-incremental')} != {build}",
@@ -790,11 +802,11 @@ def package_release(
     partitions = parsed_manifest["partitions"]
     assert isinstance(partitions, dict)
     actual_parts = frozenset(partitions.keys())
-    valid_full_contract = (actual_parts == FULL_TOKAY_AB_PARTITIONS and parsed_manifest["partialUpdate"] is False)
-    valid_partial_contract = (actual_parts == PARTIAL_AB_PARTITIONS and parsed_manifest["partialUpdate"] is True)
+    valid_full_contract = (actual_parts == FULL_AB_PARTITIONS[device] and parsed_manifest["partialUpdate"] is False)
+    valid_partial_contract = (device == "tokay" and actual_parts == PARTIAL_AB_PARTITIONS and parsed_manifest["partialUpdate"] is True)
     require(
         valid_full_contract or valid_partial_contract,
-        "Refusing OTA: partition set does not match tokay full or preserved-firmware A/B contract",
+        f"Refusing OTA: partition set does not match {device} full or preserved-firmware A/B contract",
     )
 
     blob_base = payload_off + 24 + manifest_len + sig_len
@@ -829,8 +841,8 @@ def package_release(
 
         image_records.append((f"{part_name}.img", out_img, expected_sz, expected_sha))
 
-    tag = f"v{version}-{build}"
-    recovery_filename = f"TakuOS-{version}-tokay-{build}-recovery.zip"
+    tag = f"v{version}-{build}" if device == "tokay" else f"v{version}-{device}-{build}"
+    recovery_filename = f"TakuOS-{version}-{device}-{build}-recovery.zip"
     recovery_zip_path = output_dir / recovery_filename
     rec_bytes, rec_sha256 = write_deterministic_recovery_zip(
         recovery_zip_path,
@@ -847,8 +859,8 @@ def package_release(
         "product": "TakuOS",
         "version": version,
         "build": build,
-        "device": "tokay",
-        "model": "Pixel 9",
+        "device": device,
+        "model": model,
         "androidRelease": android_release,
         "androidSdk": sdk_level,
         "platformSecurityPatch": sec_patch,
@@ -884,7 +896,7 @@ def package_release(
         "licenseScope": "Original Taku source is Apache-2.0. Bundled third-party components retain their own terms.",
     }
 
-    manifest_path = output_dir / f"tokay-{build}.json"
+    manifest_path = output_dir / f"{device}-{build}.json"
     manifest_path.write_text(json.dumps(release_manifest, indent=2) + "\n", encoding="utf-8")
 
     sha256sums_lines = [f"{sha}  {fname}" for fname, _p, _sz, sha in image_records]
@@ -898,7 +910,7 @@ def package_release(
 
     return {
         "tag": tag,
-        "title": f"TakuOS {version} (Pixel 9 / tokay · {build})",
+        "title": f"TakuOS {version} ({model} / {device} · {build})",
         "manifest": release_manifest,
         "manifestPath": manifest_path,
         "recoveryZipPath": recovery_zip_path,
@@ -930,11 +942,12 @@ def stage_release_assets(packaged: dict[str, object], *, prerelease: bool = Fals
         assets.append(full_path)
 
     if not prerelease:
+        device = packaged.get("manifest", {}).get("device", "tokay")
         alias_dir = recovery_path.parent / "evergreen-aliases"
-        assets.append(_link_or_copy_alias(recovery_path, alias_dir, EVERGREEN_RECOVERY_FILENAME))
-        assets.append(_link_or_copy_alias(manifest_path, alias_dir, EVERGREEN_MANIFEST_FILENAME))
+        assets.append(_link_or_copy_alias(recovery_path, alias_dir, f"TakuOS-{device}-recovery.zip"))
+        assets.append(_link_or_copy_alias(manifest_path, alias_dir, latest_manifest_filename(device)))
         if isinstance(full_path, Path) and full_path.is_file():
-            assets.append(_link_or_copy_alias(full_path, alias_dir, EVERGREEN_FULL_FILENAME))
+            assets.append(_link_or_copy_alias(full_path, alias_dir, f"TakuOS-{device}-full.zip"))
 
     return assets
 
@@ -991,24 +1004,32 @@ def publish_to_github(
     ]
     if prerelease:
         cmd.append("--prerelease")
-    else:
+    elif packaged["manifest"]["device"] == "tokay":
         cmd.append("--latest")
+    else:
+        cmd.append("--latest=false")
     out = subprocess.check_output(cmd, text=True).strip()
     return out
+
+
+def latest_manifest_filename(device: str) -> str:
+    return EVERGREEN_MANIFEST_FILENAME if device == "tokay" else f"latest-{device}.json"
 
 
 def write_repo_manifests(releases_dir: Path, manifest: dict[str, object]) -> tuple[Path, Path]:
     releases_dir.mkdir(parents=True, exist_ok=True)
     build = str(manifest["build"])
-    versioned = releases_dir / f"tokay-{build}.json"
-    latest = releases_dir / "latest.json"
+    device = str(manifest["device"])
+    require(device in MODELS, "Unsupported release device")
+    versioned = releases_dir / f"{device}-{build}.json"
+    latest = releases_dir / latest_manifest_filename(device)
     serialized = json.dumps(manifest, indent=2) + "\n"
     versioned.write_text(serialized, encoding="utf-8")
 
     existing_builds = sorted(
-        p.stem.removeprefix("tokay-")
-        for p in releases_dir.glob("tokay-*.json")
-        if re.fullmatch(r"tokay-\d{14}\.json", p.name)
+        p.stem.removeprefix(f"{device}-")
+        for p in releases_dir.glob(f"{device}-*.json")
+        if re.fullmatch(rf"{device}-\d{{14}}\.json", p.name)
     )
     if not existing_builds or build >= existing_builds[-1]:
         latest.write_text(serialized, encoding="utf-8")
@@ -1068,7 +1089,10 @@ def main(argv: list[str] | None = None) -> int:
 
     published_summaries: list[dict[str, object]] = []
     for item in targets:
-        build_out = output_dir / str(item.get("build") or validate_full_ota_url(str(item["url"]))["build"])
+        url_parts = validate_full_ota_url(str(item["url"]))
+        build_out = output_dir / url_parts["build"]
+        if url_parts["device"] != "tokay":
+            build_out = output_dir / url_parts["device"] / url_parts["build"]
         packaged = package_release(
             full_url=str(item["url"]),
             full_bytes=int(item["bytes"]),

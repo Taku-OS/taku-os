@@ -71,10 +71,11 @@ def load(path=None):
     return identity
 
 
-def build_identity(config, number):
+def build_identity(config, number, device="tokay"):
+    require(device in ("tokay", "caiman"), "Unsupported image device")
     require(re.fullmatch(r"[0-9]{14}", number) is not None, "Expected the exact immutable build number")
     return {**config, "buildDisplayId": config["displayVersion"] + "-" + number,
-            "fullOtaFileName": f"{config['productName']}-{config['productVersion']}-tokay-{number}-full.zip"}
+            "fullOtaFileName": f"{config['productName']}-{config['productVersion']}-{device}-{number}-full.zip"}
 
 
 def makefile(config):
@@ -186,10 +187,10 @@ def updater_constants(config):
             "}\n")
 
 
-def stage_full_ota(product, number):
-    config = build_identity(load(), number)
+def stage_full_ota(product, number, device="tokay"):
+    config = build_identity(load(), number, device)
     product = pathlib.Path(product)
-    source = product / "lineage_tokay-ota.zip"
+    source = product / f"lineage_{device}-ota.zip"
     require(source.is_file() and not source.is_symlink(), "Missing canonical completed full OTA")
     target = product / config["fullOtaFileName"]
     def checksum(path):
@@ -217,8 +218,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage-full-ota", type=pathlib.Path)
     parser.add_argument("--build-number")
+    parser.add_argument("--device", choices=("tokay", "caiman"), default="tokay")
     args = parser.parse_args()
     if args.stage_full_ota:
-        print(stage_full_ota(args.stage_full_ota, args.build_number))
+        print(stage_full_ota(args.stage_full_ota, args.build_number, args.device))
     else:
         print(json.dumps(load(), indent=2))

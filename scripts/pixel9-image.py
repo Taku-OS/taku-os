@@ -3,7 +3,7 @@
 import argparse,datetime,fcntl,hashlib,json,os,pathlib,shutil,subprocess,sys,runpy
 import time
 import urllib.error,urllib.request
-from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE
+from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE,DEVICE,SOURCE_LOCK_NAME
 def run(*args,**kw):return subprocess.run(args,check=True,**kw)
 def digest(p):
     h=hashlib.sha256()
@@ -102,7 +102,12 @@ def snapshot():
     asset_lock['assets'].append({'path':ime['path'],'sha256':ime['sha256']})
     asset_lock['assets'] += [{'path':i['path'],'sha256':i['sha256']} for i in ime.get('jni',[])]
     audio=json.loads((ROOT/'system/audio-engine/rom-input-lock.json').read_text())
-    runpy.run_path(str(ROOT/'system/audio-engine/prepare-rom.py'))['validate_inputs'](ROOT,audio)
+    audio_module=runpy.run_path(str(ROOT/'system/audio-engine/prepare-rom.py'))
+    audio_module['validate_inputs'](ROOT,audio)
+    model_manifest=json.loads((ROOT/'system/audio-engine/prebuilt/models/manifest.json').read_text())
+    model_names=sorted([item['path'] for item in model_manifest['files']]+['manifest.json'])
+    model_makefile='system/audio-engine/models/rom-files.mk'
+    model_contents=audio_module['model_makefile'](model_names).encode('utf-8')
     asset_lock['assets'] += audio['assets']
     for item in asset_lock['assets']:
         p=ROOT/item['path']
@@ -121,14 +126,19 @@ def snapshot():
             if (ROOT/name).is_file() and not (ROOT/name).is_symlink():files.append(name)
     files+=list(audio['sourceInputs'])
     files+= [x['path'] for x in asset_lock['assets']]
-    records=[{'path':name,'sha256':digest(ROOT/name)} for name in sorted(set(files))]
+    files.append(model_makefile)
+    records=[{'path':name,'sha256':hashlib.sha256(model_contents).hexdigest()
+              if name==model_makefile else digest(ROOT/name)} for name in sorted(set(files))]
     key=hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
     dest=OUT/'snapshots'/key
     if not dest.exists():
         dest.mkdir(parents=True)
         for record in records:
             target=dest/record['path'];target.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copy2(ROOT/record['path'],target)
+            if record['path']==model_makefile:
+                target.write_bytes(model_contents)
+            else:
+                shutil.copy2(ROOT/record['path'],target)
         manifest={'digest':key,'files':records}
         if 'image/branding/manifest.json' in {record['path'] for record in records}:manifest['integrationProfile']='taku-branding-v1'
         elif 'image/updater/manifest.json' in {record['path'] for record in records}:manifest['integrationProfile']='updater-canary'
@@ -583,7 +593,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     run('docker','volume','inspect',REFERENCE,stdout=subprocess.DEVNULL)
     run('docker','volume','inspect',PREVIOUS,stdout=subprocess.DEVNULL)
     snap,key=snapshot_input if snapshot_input else snapshot();OUT.mkdir(exist_ok=True)
-    carrier=validate_carrier_candidate(snap)
+    carrier=validate_carrier_candidate(snap) if DEVICE == "tokay" else None
     import runpy
     google=None
     if (snap/'image/google-services.lock.json').is_file():
@@ -616,6 +626,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     if apps:
         inputs['googleApps']={k:v for k,v in apps.items() if k!='path'}
         inputs['distribution']='internal-test-only'
+    if DEVICE != 'tokay':inputs['device']=DEVICE
     inputs['previousSourceVolume']=PREVIOUS
     cache_mount=[]
     launch_image=IMAGE
@@ -644,6 +655,8 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
         '--mount',f'type=bind,source={snap},target=/taku,readonly',
         '--mount',f'type=bind,source={OUT},target=/results',
         *google_mount,*apps_mount,*cache_mount,*host_timing,launch_image,'bash','-c',('bash /taku/image/build.sh'+(' --incremental' if incremental else ' --verify-only' if verify else ' --resume' if resume else '')+' > /results/build.log 2>&1'))
+    if DEVICE != 'tokay':
+        return
     with (OUT/'publication.log').open('a') as publication:
         publisher=subprocess.Popen([sys.executable,str(ROOT/'scripts/publish-image-status.py'),'--watch'],stdout=publication,stderr=publication,start_new_session=True)
     ensure_report_server()
@@ -738,7 +751,7 @@ def _export():
             source=snapshot/'image/carrier-defaults'/name
             copy_verified(dest/'carrier-defaults'/name,digest(source),
                           lambda partial,source=source:shutil.copy2(source,partial),'carrier contract')
-    evidence += [snapshot/'input-manifest.json',snapshot/'image/source-lock.json',
+    evidence += [snapshot/'input-manifest.json',snapshot/'image'/SOURCE_LOCK_NAME,
                  snapshot/'image/kernel-source-lock.json']
     for source in evidence:
         target=dest/source.name
@@ -960,6 +973,8 @@ def main():
     parser.add_argument('--minimum-runtime-versions',type=json.loads,help='Reviewed JSON version floors for explicit source repair only')
     parser.add_argument('--kernel-cache-dir',type=pathlib.Path,help='Opt-in persistent host kernel prebuilt cache for start')
     args=parser.parse_args()
+    if DEVICE == 'caiman' and args.action not in ('start', 'status', 'logs', 'export'):
+        parser.error('caiman supports cold builds and artifact export only')
     if args.kernel_cache_dir is not None and args.action!='start':
         parser.error('--kernel-cache-dir requires start')
     runtime=(args.runtime_handoff,args.runtime_manifest_sha256,args.runtime_packet,args.runtime_packet_sha256)

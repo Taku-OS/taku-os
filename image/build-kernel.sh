@@ -63,6 +63,6 @@ if [[ -n "${TAKU_KERNEL_CACHE_DIR:-}" ]]; then
         unset TAKU_KERNEL_CACHE_DIR
     fi
 fi
-python3 /taku/image/kernel_cache.py --product lineage_tokay --target caimito \
+python3 /taku/image/kernel_cache.py --product "${TAKU_BUILD_PRODUCT:-lineage_tokay}" --target caimito \
     "$kernel_root/out/caimito/dist" /src/device/google/caimito-kernels/6.1 /results \
     ./build_caimito.sh --jobs=4 --local_ram_resources=24576

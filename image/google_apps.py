@@ -50,9 +50,16 @@ PUBLISHERS = {
 }
 
 
+def stream_digest(stream):
+    checksum = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+        checksum.update(chunk)
+    return checksum.hexdigest()
+
+
 def digest(path):
     with Path(path).open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        return stream_digest(stream)
 
 
 def require(condition, message):
@@ -293,7 +300,7 @@ def artifact_records(archive, lock):
                 'Google app must remain PRESIGNED: ' + app['id'])
         require(name in names and archive.getinfo(name).file_size == app['bytes'], 'Missing Google app: ' + app['id'])
         with archive.open(name) as stream:
-            checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
+            checksum = stream_digest(stream)
         require(checksum == app['sha256'], 'Archived Google app bytes differ: ' + app['id'])
         result.append({'id': app['id'], 'path': name, 'bytes': app['bytes'], 'sha256': checksum})
     return result

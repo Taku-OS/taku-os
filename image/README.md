@@ -198,3 +198,51 @@ excluding idle time between build and export. Repeated runs of signature verific
 accumulate measured time. The kernel section and `kernel-timing.json` report
 Bazel wall time, cache verification and installation wall time on a hit, and
 cache publication time on a miss.
+
+## Pixel 9 Pro cold build
+
+Set `TAKU_BUILD_DEVICE=caiman` when using the image controller. It uses
+`out/pixel9pro-android17`, container `taku-pixel9pro-android17-build`, and
+writable volume `taku-pixel9pro-lineage24-source`. The existing reference
+volumes are mounted read-only. The controller supports `start`, `status`,
+`logs`, and `export` for this cold-build path.
+
+The [caiman lock](source-lock-caiman.json) shares the pinned LineageOS 24.0
+platform and GS 6.1 caimito kernel with the Pixel 9. Its own
+[device manifest](manifests/caiman.xml) selects the caiman device shim and
+vendor tree, including the CP2A.260805.005 firmware. The pinned
+[caimito product](https://github.com/LineageOS/android_device_google_caimito/blob/030b8ea15f58ffbeb28504eb490dbca674d26e3f/lineage_caiman.mk)
+inherits the caiman vendor tree. The
+[device shim](https://github.com/LineageOS/android_device_google_caiman/blob/bd163078309538d6da13a1fd13f796079506c17f/README)
+points to caimito. LineageOS and TheMuppets also expose 22.0, 22.1, and
+22.2 refs, but this image uses the Android 17 patch and verification
+baseline. The vendor lock identifies proprietary build inputs. Check
+redistribution rights separately.
+
+The cloud-control workflow starts the existing VM from `main`. It does
+not select a source branch or run a compile. After the VM starts, run
+these commands in a shell on the builder with its existing Docker image,
+reference volumes, Node 22.18+, and access to pinned private runtime assets.
+
+```sh
+git clone --single-branch --branch feat/caiman-multi-device-build \
+  https://github.com/Taku-OS/taku-os.git /mnt/taku-build/caiman-multi-device-build
+cd /mnt/taku-build/caiman-multi-device-build
+npm --prefix system/agent-app ci
+python3 scripts/prepare-image-assets.py
+python3 scripts/google-services.py fetch
+TAKU_BUILD_DEVICE=caiman python3 scripts/pixel9-image.py start
+TAKU_BUILD_DEVICE=caiman python3 scripts/pixel9-image.py status
+TAKU_BUILD_DEVICE=caiman python3 scripts/pixel9-image.py logs
+# After successful build and artifact verification:
+TAKU_BUILD_DEVICE=caiman python3 scripts/pixel9-image.py export
+```
+
+The first full candidate requires a separate Worker upload and canary
+configuration. Once an immutable caiman Worker URL exists, supply it
+explicitly to `publish-rom-release.py --full-url ... --full-bytes ...
+--full-sha256 ... --version ...` or the `sync-release` workflow.
+The publisher validates caiman metadata and the complete A/B partition
+set before packaging recovery images. GitHub caiman release tags carry
+the device name and use separate asset aliases. Existing automatic
+canary discovery continues to use the tokay feed.
