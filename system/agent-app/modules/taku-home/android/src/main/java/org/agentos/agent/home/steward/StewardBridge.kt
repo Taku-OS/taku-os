@@ -59,7 +59,7 @@ object StewardComputers {
       val candidates = value.optJSONArray("urls") ?: JSONArray()
       val loopback = paired.host.lowercase() in setOf("localhost", "127.0.0.1", "[::1]")
       val urls = ((0 until candidates.length()).map { candidates.optString(it) }.filter {
-        it == origin || (loopback && Regex("""https?://[a-zA-Z0-9.-]+\\.local(:[0-9]+)?""").matches(it))
+        it == origin || (loopback && Regex("""https?://[a-zA-Z0-9.-]+\.local(:[0-9]+)?""").matches(it))
       } + origin).distinct()
       Computer(value.optString("computerId"), value.optString("name"), value.optString("token"),
         urls)
