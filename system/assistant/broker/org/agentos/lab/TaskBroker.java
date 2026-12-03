@@ -2,6 +2,7 @@ package org.agentos.lab;
 
 import android.os.Process;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.*;
@@ -47,15 +48,78 @@ public final class TaskBroker {
     }
 
     static void state(File dir, JSONObject r, String s, String m) throws Exception {
-        write(
-                new File(dir, "state.json"),
-                new JSONObject()
-                        .put("id", r.getString("id"))
-                        .put("state", s)
-                        .put("prompt", r.getString("prompt"))
-                        .put("message", m)
-                        .put("updatedAt", System.currentTimeMillis())
-                        .toString());
+        JSONObject value = new JSONObject()
+                .put("id", r.getString("id"))
+                .put("state", s)
+                .put("prompt", r.getString("prompt"))
+                .put("message", m)
+                .put("updatedAt", System.currentTimeMillis());
+        // Taku's own messages also carry a stable code, so the GUI shows them in the user's
+        // language; `message` stays the English text the Agent and CLI read (BUG-0057).
+        // Notes appended after the message (history not synced, Harness receipts) carry codes too.
+        String base = m;
+        LinkedList<String> notes = new LinkedList<>();
+        for (boolean found = base != null; found; ) {
+            found = false;
+            for (Map.Entry<String, String> note : NOTE_CODES.entrySet()) if (base.endsWith(note.getKey())) {
+                base = base.substring(0, base.length() - note.getKey().length());
+                notes.addFirst(note.getValue());
+                found = true;
+            }
+        }
+        String code = messageCode(base);
+        if (code != null) {
+            value.put("messageCode", code);
+            if (!notes.isEmpty()) value.put("messageNotes", new JSONArray(notes));
+        }
+        write(new File(dir, "state.json"), value.toString());
+    }
+
+    /** Appended to a finished chat turn's message when its history view could not refresh. */
+    static final String HISTORY_UNSYNCED = " History has not fully synchronized. Reopen the conversation to refresh.";
+    /** Appended when some Harness receipts of the turn could not be saved. */
+    static final String HARNESS_INCOMPLETE = " Some Harness receipts have not been saved; native execution results are unchanged.";
+    private static final Map<String, String> NOTE_CODES = Map.of(HISTORY_UNSYNCED, "HISTORY_UNSYNCED", HARNESS_INCOMPLETE, "HARNESS_INCOMPLETE");
+
+    private static final Map<String, String> MESSAGE_CODES = Map.ofEntries(
+            Map.entry("This turn failed. Please retry.", "TURN_FAILED"),
+            Map.entry("Execution timed out. Check the results of any actions.", "TURN_TIMED_OUT"),
+            Map.entry("Stopped. Completed actions will not be automatically undone.", "TURN_STOPPED"),
+            Map.entry("The conversation was interrupted, but the underlying process has not confirmed stopping. Check the results of any actions.", "STOP_UNCONFIRMED"),
+            Map.entry("This turn has ended. See the reply for the actual results.", "TURN_ENDED"),
+            Map.entry("The background service restarted without confirming this turn completed. Check any actions already taken before resubmitting.", "BROKER_RESTARTED"),
+            Map.entry("Background execution failed. Check the results before retrying.", "BACKGROUND_FAILED"),
+            Map.entry("Assistant network connection failed. Check the phone network and local proxy.", "NETWORK_FAILED"),
+            Map.entry("The current model does not support images. Select a model that supports images, or remove images and screenshots before sending.", "IMAGE_MODEL_REQUIRED"),
+            Map.entry("Cannot confirm the current model's image capability. Refresh the model catalog and retry.", "IMAGE_CAPABILITY_UNKNOWN"),
+            Map.entry("Cancelled before execution.", "CANCELLED_BEFORE_START"),
+            Map.entry("Taku is working. You can continue using your phone.", "WORKING"),
+            Map.entry("Stopping. Completed actions will not be automatically undone.", "STOPPING"),
+            Map.entry("Preparing the independent execution screen…", "PREPARING_SCREEN"),
+            Map.entry("This device has no connected account. Connect an account to start a conversation; your message draft remains on the phone.", "NO_ACCOUNT"),
+            Map.entry("The local task record is damaged. It was preserved and this turn was stopped. Check the results before resubmitting.", "RECORD_DAMAGED"));
+
+    /** The code of one of Taku's own task messages, or null for any other text (a model's own result). */
+    static String messageCode(String message) {
+        return message == null ? null : MESSAGE_CODES.get(message);
+    }
+
+    private interface Binding { void bind() throws IOException; }
+
+    private static void bindEarly(String name, Binding binding) throws IOException {
+        try { binding.bind(); }
+        catch (IOException taken) { throw new IOException(name + " is held by another process; retrying on restart", taken); }
+    }
+
+    private static void waitForUnlock() throws InterruptedException {
+        while (true) {
+            try {
+                if (command("/system/bin/am", "get-started-user-state", "0").contains("RUNNING_UNLOCKED")) return;
+            } catch (Exception notReady) {
+                // Activity manager not ready yet.
+            }
+            Thread.sleep(3000);
+        }
     }
 
     static String command(String... a) throws Exception {
@@ -129,11 +193,20 @@ public final class TaskBroker {
                         .put("state", "failed")
                         .put("prompt", "")
                         .put("message", message)
+                        .put("messageCode", messageCode(message))
                         .toString());
         write(new File(directory, "done"), "invalid-record");
     }
 
     public static void main(String[] args) throws Exception {
+        // Any app can bind an abstract socket name, and apps can run before the user unlocks. Take
+        // the broker's names first, then wait for credential-encrypted storage.
+        bindEarly("taku-agent-account", AccountBridge::bindEarly);
+        bindEarly("taku-agent-native", NativeBridge::bindEarly);
+        try { AudioConfigBridge.bindEarly(); } catch (IOException unavailable) { System.err.println("audio config socket unavailable: " + unavailable); }
+        waitForUnlock();
+        try { command("/system_ext/bin/taku-runtime-start", "broker-setup"); }
+        catch (Exception setup) { System.err.println("broker setup failed: " + setup.getMessage()); }
         ROOT.mkdirs();
         TASKS.mkdirs();
         guard = new FileOutputStream(new File(ROOT, "broker.lock"));
