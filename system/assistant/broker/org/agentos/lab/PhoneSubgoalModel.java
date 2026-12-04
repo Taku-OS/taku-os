@@ -276,9 +276,9 @@ final class PhoneSubgoalModel {
     private static final String WS = "[ \\t\\r\\n]*";
     private static final Pattern FENCE = Pattern.compile("\\A" + WS
             + "```(?:json)?[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n[ \\t]*```" + WS + "\\z");
-    private static final Pattern OPEN = Pattern.compile("\\G" + WS + "\\{" + WS);
+    private static final Pattern OPEN = Pattern.compile(WS + "\\{" + WS);
     private static final String JSON_NUMBER = "-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?";
-    private static final Pattern FIELD = Pattern.compile("\\G(" + JSON_STRING + ")" + WS + ":" + WS
+    private static final Pattern FIELD = Pattern.compile("(" + JSON_STRING + ")" + WS + ":" + WS
             + "(?:(" + JSON_STRING + ")|(" + JSON_NUMBER + ")|(null))" + WS + "([,}])" + WS);
 
     static Action parseAction(String text) throws IOException {
@@ -287,10 +287,11 @@ final class PhoneSubgoalModel {
         Map<String, Object> fields = new HashMap<>();
         Matcher open = OPEN.matcher(text);
         Matcher field = FIELD.matcher(text);
-        if (!open.find()) throw reject("action_bad_open");
+        if (!open.lookingAt()) throw reject("action_bad_open");
         int position = open.end();
         while (true) {
-            if (!field.find(position)) throw reject("action_bad_field:keys=" + fields.size());
+            field.region(position, text.length());
+            if (!field.lookingAt()) throw reject("action_bad_field:keys=" + fields.size());
             try {
                 String key = decodeString(field.group(1));
                 Object value;
