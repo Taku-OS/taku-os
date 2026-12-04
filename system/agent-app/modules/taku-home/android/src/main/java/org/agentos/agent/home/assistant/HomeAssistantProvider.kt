@@ -33,7 +33,7 @@ class HomeAssistantProvider : ContentProvider() {
     var showContent = true
     if (appCtx != null) {
       // The wake handoff is accepted only from the platform-signed Audio Engine, never via a grant.
-      val allowed = if (method == "assistant/live-wake") callingPackage == "org.agentos.audio" &&
+      val allowed = if (method == "assistant/live-attach") callingPackage == "org.agentos.audio" &&
         appCtx.packageManager.getPackagesForUid(callerUid)?.contains("org.agentos.audio") == true &&
         appCtx.packageManager.checkSignatures("android", "org.agentos.audio") == android.content.pm.PackageManager.SIGNATURE_MATCH
       else allowsHomeAssistantCall(method,
@@ -112,7 +112,7 @@ class HomeAssistantProvider : ContentProvider() {
           "gesture/event" -> session.gestureEvent(p)
           "gesture/activate" -> session.activateHold(p.getString("id"))
           "assistant/voice-continue" -> session.keepTalking()
-          "assistant/live-wake" -> session.wakeLiveTalk(p.requiredString("wakeToken"))
+          "assistant/live-attach" -> session.attachLiveTalk(p.requiredString("sessionId"))
           "assistant/live-start" -> session.startLiveTalk(p.optionalString("threadId").orEmpty(),
             if (!p.has("detached")) false else p.opt("detached") as? Boolean
               ?: throw AssistantException("INVALID_ARGUMENT", "detached must be a boolean"))
