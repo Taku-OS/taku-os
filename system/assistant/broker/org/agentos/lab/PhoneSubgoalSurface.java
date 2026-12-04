@@ -211,14 +211,6 @@ public final class PhoneSubgoalSurface {
             return total < 2 * pixels.length;
         }
 
-        boolean neighborhoodUnchanged(Luma other, int x, int y) {
-            if (width != other.width || height != other.height) return false;
-            int left = Math.max(0, x - 16) * width / 720, top = Math.max(0, y - 16) * height / 1280;
-            int right = Math.min(width, (Math.min(720, x + 17) * width + 719) / 720);
-            int bottom = Math.min(height, (Math.min(1280, y + 17) * height + 1279) / 1280);
-            return difference(other, left, top, right, bottom) < 6 * (right - left) * (bottom - top);
-        }
-
         private int difference(Luma other, int left, int top, int right, int bottom) {
             int result = 0;
             for (int y = top; y < bottom; y++) {

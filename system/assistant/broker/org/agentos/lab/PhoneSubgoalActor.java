@@ -407,20 +407,10 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
 
     private PhoneSubgoalSurface.Snapshot checkScene(DedicatedScreens.ActorSnapshot snapshot, WatchedFrame expected,
                                                     PhoneSubgoalModel.Action action) throws Exception {
-        PhoneSubgoalDeadline verify = budget.cap(2 * PhoneSubgoalSurface.INSPECT_MS + 1500);
+        PhoneSubgoalDeadline verify = budget.cap(PhoneSubgoalSurface.INSPECT_MS);
         PhoneSubgoalSurface.Snapshot current = inspect(snapshot, verify);
         PhoneSubgoalSurface.verify(expected.surface, current, action);
-        WatchedFrame pixels = checkedFrame(PhoneGestures.capture(snapshot.screen(), "compact", -1, 0, verify.cap(1500)), current);
-        PhoneSubgoalSurface.Snapshot fresh = inspect(snapshot, verify);
-        PhoneSubgoalSurface.verify(current, fresh, action);
-        boolean unchanged = switch (action.kind()) {
-            case TAP -> expected.luma.neighborhoodUnchanged(pixels.luma, action.x(), action.y());
-            case SWIPE -> expected.luma.neighborhoodUnchanged(pixels.luma, action.x(), action.y())
-                    && expected.luma.neighborhoodUnchanged(pixels.luma, action.swipe().toX(), action.swipe().toY());
-            default -> expected.luma.unchanged(pixels.luma);
-        };
-        if (!unchanged) throw PhoneSubgoalSurface.sceneChanged("input_pixels");
-        return fresh;
+        return current;
     }
 
     private PhoneActionObservation dispatch(WatchedFrame current, Signature signature) throws Exception {

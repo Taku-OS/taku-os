@@ -266,12 +266,22 @@ public final class CapCutSurfaceProfileTest {
             for (String action : List.of(tap(640, 35), tap(510, 35), tap(500, 1190), swipe(440, 1240, 560, 1240)))
                 deny(() -> surface.region(PhoneSubgoalModel.parseAction(action)), "dynamic editor reserved control");
         }
+        JSONObject movedDelete = new JSONObject(editor.toString());
         Snapshot editorBeforeMove = inspect(editor, profiles);
-        nodes(editor).getJSONObject(delete).put("bounds", rect(450, 1175, 550, 1280));
-        Snapshot editorAfterMove = inspect(editor, profiles);
+        nodes(movedDelete).getJSONObject(delete).put("bounds", rect(450, 1175, 550, 1280));
+        Snapshot editorAfterMove = inspect(movedDelete, profiles);
         check(editorBeforeMove.regions().equals(editorAfterMove.regions())
                 && !editorBeforeMove.exclusions().equals(editorAfterMove.exclusions()), "only the Delete exclusion moved");
-        sceneChanged(() -> verify(editorBeforeMove, editorAfterMove, null), "moving a reserved control fails stability");
+        try (var actor = new Fixture(PACKAGE)) {
+            actor.settings = SETTINGS.toString();
+            actor.probeScene = editor.put("displayId", 7);
+            actor.reply(exchange -> {
+                actor.probeScene = movedDelete.put("displayId", 7);
+                send(exchange, 200, envelope(tap(240, 1244)));
+            });
+            expect(actor.run(args()), "needs_brain", "SCENE_CHANGED", 0, "rejected_before_input", false);
+            check(actor.inputCount() == 0, "moving a reserved control blocks even an otherwise allowed input");
+        }
     }
 
     private static int indexOf(JSONObject scene, String id) {
@@ -444,6 +454,7 @@ public final class CapCutSurfaceProfileTest {
                 var changed = new JSONObject(text.toString());
                 find(changed, "tv_export_resolution", null).put("text", "4K");
                 actor.probeScene = changed;
+                actor.color++;
                 send(exchange, 200, envelope(TYPE));
             });
             actor.model(DONE);
@@ -462,7 +473,7 @@ public final class CapCutSurfaceProfileTest {
                 actor.model(tap(240, 1244));
                 expect(actor.run(args()), "needs_brain", "SURFACE_UNVERIFIED", 1, "dispatched", false);
                 check(actor.bodies.size() == before + 1 && actor.inputCount() == inputs + 1
-                        && actor.frames.get() == captures + 3 && actor.surfaceReads.get() == probes + 5,
+                        && actor.frames.get() == captures + 2 && actor.surfaceReads.get() == probes + 4,
                         "the fenced frame stays private when the post-input probe sees an unsafe surface");
             }
 
@@ -472,18 +483,30 @@ public final class CapCutSurfaceProfileTest {
             actor.beforeInput = () -> actor.probeScene = picker;
             actor.afterFencedCapture = () -> actor.color++;
             long captures = actor.frames.get(), probes = actor.surfaceReads.get();
-            actor.model(tap(228, 560), DONE);
+            actor.reply(exchange -> {
+                actor.color++;
+                send(exchange, 200, envelope(tap(228, 560)));
+            });
+            actor.model(DONE);
             JSONObject opened = actor.run(args());
             expect(opened, "done", "GOAL_VISIBLE", 1, "dispatched", true);
-            check(actor.frames.get() == captures + 3 && actor.surfaceReads.get() == probes + 6
+            check(actor.frames.get() == captures + 2 && actor.surfaceReads.get() == probes + 5
                     && body(opened).getJSONObject("finalFrame").getLong("frameSequence") == actor.frames.get(),
-                    "a changing picture keeps the fenced frame without another post-input or terminal capture");
+                    "New video works through carousel motion with one pre-input probe and no extra capture");
             actor.afterFencedCapture = null;
             actor.beforeInput = null;
-            actor.model(swipe(160, 804, 160, 220), DONE);
+            actor.reply(exchange -> {
+                actor.color++;
+                send(exchange, 200, envelope(swipe(160, 804, 160, 220)));
+            });
+            actor.model(DONE);
             expect(actor.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
             actor.beforeInput = () -> actor.probeScene = home;
-            actor.model(BACK, DONE);
+            actor.reply(exchange -> {
+                actor.color++;
+                send(exchange, 200, envelope(BACK));
+            });
+            actor.model(DONE);
             expect(actor.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
             check(actor.delivered.equals(List.of("type_text", "tap 240,1244", "tap 240,1244", "tap 228,560", "swipe", "back")),
                     "real page rules authorize the four action types through the actor");
@@ -521,7 +544,6 @@ public final class CapCutSurfaceProfileTest {
         deny(() -> inspect(shortId, profiles), "short id cannot prove a fully qualified editing control");
         checkActions(scenes, profiles);
         checkSceneStability(scenes, profiles);
-        checkDynamicLayouts(scenes, profiles);
         checkRedactedDiagnostic(scenes.get(1), profiles);
         checkVersionCache();
         var selectedCaption = new JSONObject(pages.getJSONObject("tts").toString());
@@ -532,8 +554,12 @@ public final class CapCutSurfaceProfileTest {
         deny(() -> editingCaption.region(PhoneSubgoalModel.parseAction(swipe(440, 1240, 550, 1240))), "swipe crosses Delete");
 
         TaskBroker.ROOT = Files.createTempDirectory("capcut-subgoal-").toFile();
-        try { checkActor(scenes); }
-        finally { SkillUninstall.deleteTree(TaskBroker.ROOT.toPath()); }
+        try {
+            checkDynamicLayouts(scenes, profiles);
+            checkActor(scenes);
+        } finally {
+            SkillUninstall.deleteTree(TaskBroker.ROOT.toPath());
+        }
         System.out.println("CapCutSurfaceProfileTest: 5 surveyed pages and 1 production probe, " + ObservedActionTest.checks + " host checks passed");
     }
 }

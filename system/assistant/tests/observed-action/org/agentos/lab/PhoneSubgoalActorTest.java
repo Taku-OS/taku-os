@@ -83,8 +83,8 @@ public final class PhoneSubgoalActorTest {
         final int startInjections;
         final PhoneSubgoalActor.Dependencies deps;
         final List<String> delivered = new CopyOnWriteArrayList<>();
-        volatile int page, progress, color, localChange, tapFailure;
-        volatile boolean still, missing, black, unsafe, taskMissing, repeatProgress;
+        volatile int page, progress, color, tapFailure;
+        volatile boolean still, missing, black, localMotion, unsafe, taskMissing, repeatProgress;
         volatile String settings;
         volatile JSONObject probeScene;
         volatile boolean probeTimeout;
@@ -201,7 +201,7 @@ public final class PhoneSubgoalActorTest {
             var selection = ModelCapture.parse(new String[]{"model-capture", screen.generation, mode,
                     Long.toString(sequence), Long.toString(end)});
             check(sequence < 0 || end >= lastInputNanos && selection.accepts(next, now, now), "production frame-selection fence");
-            byte[] jpeg = jpeg(black ? 0 : 32 + (color % 10) * 20, localChange != 0);
+            byte[] jpeg = jpeg(black ? 0 : 32 + (color % 10) * 20, localMotion);
             JSONObject metadata = screen.json().put("pid", 41).put("uid", 0)
                     .put("name", "Taku-Independent-Screen-" + screen.screenKey)
                     .put("width", 720).put("height", 1280).put("frameSequence", next)
@@ -524,8 +524,7 @@ public final class PhoneSubgoalActorTest {
             expect(fixture.run(args()), "done", "GOAL_VISIBLE", 2, "dispatched", true);
         }
         PhoneSubgoalSurface.Luma plain = decode(jpeg(32, false)), local = decode(jpeg(32, true));
-        check(!plain.unchanged(local) && !plain.neighborhoodUnchanged(local, 100, 200)
-                && plain.neighborhoodUnchanged(local, 600, 1000), "local badge movement beats global average");
+        check(!plain.unchanged(local), "the progress check detects local visual changes");
         cases++;
     }
 

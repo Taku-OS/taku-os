@@ -283,9 +283,27 @@ public final class NativeBridgeSubgoalTest {
         cases++;
     }
 
+    private static void pixelsChangeWhileModelWaits() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.probeScene = scene(DiningBookingInput.PACKAGE, false);
+            fixture.still = true;
+            fixture.reply(exchange -> {
+                fixture.localMotion = true;
+                send(exchange, 200, envelope(tap(100, 200)));
+            });
+            fixture.model(DONE);
+            expect(start(fixture).reply(), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            check(fixture.delivered.equals(List.of("tap 100,200")),
+                    "pixel changes under the tap during model inference permit exactly one input");
+        }
+        cases++;
+    }
+
     private static void revokedSceneAndPermission() throws Exception {
-        for (String change : List.of("interleaved", "page", "pixels", "overlay", "permission", "card", "policy")) {
+        String pkg = DiningBookingInput.PACKAGE;
+        for (String change : List.of("interleaved", "page", "window", "region", "overlay", "risk", "permission", "card", "policy")) {
             try (var fixture = new Fixture()) {
+                if (!change.equals("page")) fixture.probeScene = scene(pkg, false);
                 CountDownLatch arrived = new CountDownLatch(1), release = new CountDownLatch(1);
                 fixture.reply(exchange -> {
                     arrived.countDown();
@@ -302,8 +320,24 @@ public final class NativeBridgeSubgoalTest {
                             yield "SCENE_CHANGED";
                         }
                         case "page" -> { fixture.page++; yield "SCENE_CHANGED"; }
-                        case "pixels" -> { fixture.localChange++; yield "SCENE_CHANGED"; }
-                        case "overlay" -> { fixture.unsafe = true; yield "SURFACE_UNVERIFIED"; }
+                        case "window" -> {
+                            fixture.probeScene.getJSONArray("windows").getJSONObject(0).put("windowId", 23);
+                            yield "SCENE_CHANGED";
+                        }
+                        case "region" -> {
+                            nodes(fixture.probeScene).getJSONObject(1).put("bounds", rect(50, 160, 280, 250));
+                            yield "SCENE_CHANGED";
+                        }
+                        case "overlay" -> {
+                            JSONArray windows = fixture.probeScene.getJSONArray("windows");
+                            windows.put(new JSONObject(windows.getJSONObject(0).toString()).put("windowId", 23)
+                                    .put("layer", 1).put("type", 3).put("packageName", "com.android.permissioncontroller"));
+                            yield "SURFACE_UNVERIFIED";
+                        }
+                        case "risk" -> {
+                            nodes(fixture.probeScene).getJSONObject(2).put("contentDesc", "Subscribe");
+                            yield "SURFACE_UNVERIFIED";
+                        }
                         case "permission" -> {
                             NativeBridge.setPhonePermission(thread, "readOnly");
                             NativeBridge.setPhonePermission(thread, "full");
@@ -461,6 +495,7 @@ public final class NativeBridgeSubgoalTest {
             unsafeProbeStaysLocal();
             boundedBackAndType();
             whileModelWaits();
+            pixelsChangeWhileModelWaits();
             revokedSceneAndPermission();
             stopTurn();
             timeLimitsAndUnconfirmed();
