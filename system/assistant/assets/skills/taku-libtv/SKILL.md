@@ -52,6 +52,7 @@ Carry the user's request through in one turn. Keep track of the exact source scr
 
 ## Background screen restrictions
 
+- If `type_text` with `target: "web"` returns `WEB_CLIPBOARD_UNAVAILABLE`, clipboard paste is unavailable on that build or in that lock state. Use the configured LibTV MCP for script or prompt fields it exposes, then continue the real Chrome editing and export steps. For a browser-only request that requires text entry, report the failed step and keep the saved canvas.
 - Use `screen_status` to distinguish an off or locked display from a black frame on an awake display. For an unlocked display with `SCREEN_BLACK_FRAME`, use the Chrome launch order above and recheck. If the display is off or shows the Android clock or keyguard, retry after the device is awake and unlocked. If the held display still fails to render, report the observed state. Leave any saved project or task intact.
 - On device builds with the main and workspace displays in the same power group, sleep or keyguard can affect the workspace display. The display's reported `alwaysUnlocked` and `keptAwake` flags alone do not establish independent operation. For system diagnosis, use the standard read-only `dumpsys display`, `dumpsys power`, and `cmd statusbar lockscreen state` interfaces documented in `taku-open-access`.
 - Use the same scoped tools to resume from the last verified canvas or node. If a new login, CAPTCHA, purchase or new service agreement requires a decision, stop at that step and report the real requirement.

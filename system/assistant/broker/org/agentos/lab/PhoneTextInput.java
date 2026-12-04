@@ -1,9 +1,11 @@
 package org.agentos.lab;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.AppOpsManager;
 import android.app.UiAutomation;
 import android.content.ClipData;
 import android.content.ClipDescription;
+import android.content.pm.PackageManager;
 import android.os.*;
 import android.os.Process;
 import android.system.Os;
@@ -221,7 +223,7 @@ public final class PhoneTextInput {
                 .invoke(systemService("user", users), user, false);
         if (profiles.length != 1 || profiles[0] != user) throw new IOException("WEB_CLIPBOARD_SHARED_PROFILE");
         Clipboard clipboard = new Clipboard(user);
-        ClipDescription before = clipboard.description();
+        ClipDescription before = clipboard.descriptionForBorrow();
         ClipData saved = null;
         if (before != null) {
             if (before.getMimeTypeCount() != 1 || !before.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)
@@ -242,7 +244,7 @@ public final class PhoneTextInput {
         PersistableBundle extras = new PersistableBundle();
         extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
         temporary.getDescription().setExtras(extras);
-        if (!sameClip(before, clipboard.description())) throw new IOException("WEB_CLIPBOARD_CHANGED");
+        if (!sameClip(before, clipboard.descriptionForBorrow())) throw new IOException("WEB_CLIPBOARD_CHANGED");
         if (Thread.currentThread().isInterrupted()) throw new IOException("WEB_INPUT_CANCELLED");
         try {
             clipboard.write(temporary);
@@ -275,7 +277,7 @@ public final class PhoneTextInput {
                 Objects.toString(first.getLabel(), null), Objects.toString(second.getLabel(), null));
     }
 
-    private static Object systemService(String name, Class<?> contract) throws Exception {
+    private static Object systemService(String name, Class<?> contract) throws ReflectiveOperationException {
         var serviceManager = Class.forName("android.os.ServiceManager");
         var binder = serviceManager.getMethod("getService", String.class).invoke(null, name);
         return Class.forName(contract.getName() + "$Stub").getMethod("asInterface", IBinder.class).invoke(null, binder);
@@ -283,6 +285,9 @@ public final class PhoneTextInput {
 
     private static final class Clipboard {
         private static final Class<?>[] CALLER_TYPES = {String.class, String.class, int.class, int.class};
+        private static final String BACKGROUND_PERMISSION = "android.permission.READ_CLIPBOARD_IN_BACKGROUND";
+        private final String callingPackage;
+        private final int user;
         private final Object[] caller;
         private final Object remote;
         private final Method describe;
@@ -291,7 +296,8 @@ public final class PhoneTextInput {
         private final Method clear;
 
         Clipboard(int user) throws Exception {
-            String callingPackage = switch (Process.myUid()) {
+            this.user = user;
+            callingPackage = switch (Process.myUid()) {
                 case Process.SYSTEM_UID -> "android";
                 case Process.SHELL_UID -> "com.android.shell";
                 default -> throw new IOException("WEB_CLIPBOARD_CALLER_UNSUPPORTED");
@@ -303,6 +309,38 @@ public final class PhoneTextInput {
             read = contract.getMethod("getPrimaryClip", CALLER_TYPES);
             set = contract.getMethod("setPrimaryClip", ClipData.class, String.class, String.class, int.class, int.class);
             clear = contract.getMethod("clearPrimaryClip", CALLER_TYPES);
+        }
+
+        // ClipboardService returns null both for an empty clipboard and for a denied read. Verify the
+        // background permission, read app-op and unlock state before borrowing an apparently empty one.
+        ClipDescription descriptionForBorrow() throws Exception {
+            requireReadable();
+            ClipDescription description = description();
+            if (description == null) requireReadable();
+            return description;
+        }
+
+        private void requireReadable() throws IOException {
+            try {
+                var packages = Class.forName("android.content.pm.IPackageManager");
+                Object packageService = systemService("package", packages);
+                int permission = (int) packages.getMethod("checkPermission", String.class, String.class, int.class)
+                        .invoke(packageService, BACKGROUND_PERMISSION, callingPackage, user);
+                if (permission != PackageManager.PERMISSION_GRANTED) throw new IOException("WEB_CLIPBOARD_UNAVAILABLE");
+                int uid = (int) packages.getMethod("getPackageUid", String.class, long.class, int.class)
+                        .invoke(packageService, callingPackage, 0L, user);
+                if (uid < 0) throw new IOException("WEB_CLIPBOARD_UNAVAILABLE");
+                var appOps = Class.forName("com.android.internal.app.IAppOpsService");
+                int readOp = AppOpsManager.class.getField("OP_READ_CLIPBOARD").getInt(null);
+                int mode = (int) appOps.getMethod("checkOperation", int.class, int.class, String.class)
+                        .invoke(systemService("appops", appOps), readOp, uid, callingPackage);
+                var trust = Class.forName("android.app.trust.ITrustManager");
+                boolean locked = (boolean) trust.getMethod("isDeviceLocked", int.class, int.class)
+                        .invoke(systemService("trust", trust), user, 0);
+                if (mode != AppOpsManager.MODE_ALLOWED || locked) throw new IOException("WEB_CLIPBOARD_UNAVAILABLE");
+            } catch (ReflectiveOperationException | SecurityException unavailable) {
+                throw new IOException("WEB_CLIPBOARD_UNAVAILABLE", unavailable);
+            }
         }
 
         ClipDescription description() throws Exception { return (ClipDescription) describe.invoke(remote, caller); }
