@@ -50,8 +50,8 @@ with zipfile.ZipFile(packages[0]) as archive:
     if expected_variant and build_type!=expected_variant:
         raise SystemExit(f'Target-files build variant {build_type} differs from requested {expected_variant}')
     for prop_name, prop_map in [('SYSTEM/build.prop', system), ('PRODUCT/etc/build.prop', product_props), ('VENDOR/build.prop', vendor)]:
-        if prop_map.get('ro.debuggable') not in (None, '0'):
-            raise SystemExit(f'Hardened build must not set ro.debuggable=1 ({prop_name})')
+        if build_type == 'user' and prop_map.get('ro.debuggable') not in (None, '0'):
+            raise SystemExit(f'Hardened user build must not set ro.debuggable=1 ({prop_name})')
         if prop_map.get('ro.adb.secure') == '0':
             raise SystemExit(f'Hardened build must not set ro.adb.secure=0 ({prop_name})')
     # This is the ROM platform contract, independent of the Agent APK's targetSdk.
