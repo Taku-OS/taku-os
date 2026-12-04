@@ -6,6 +6,11 @@ binder_use(taku_ui_inspect)
 userfaultfd_use(taku_ui_inspect)
 binder_call(taku_ui_inspect, system_server)
 binder_call(system_server, taku_ui_inspect)
+# The FLAG_SECURE check returns its HardwareBuffer through a direct
+# SurfaceFlinger callback. The helper immediately closes the buffer.
+binder_call(surfaceflinger, taku_ui_inspect)
+allow taku_ui_inspect surfaceflinger:fd use;
+gpu_sphal_use(taku_ui_inspect)
 allow appdomain taku_ui_inspect:binder { call transfer };
 allow taku_ui_inspect appdomain:binder transfer;
 allow taku_ui_inspect { accessibility_service display_service }:service_manager find;
