@@ -21,6 +21,7 @@ allow taku_display {
     permission_service
     permissionmgr_service
     power_service
+    thermal_service
     settings_service
     surfaceflinger_service
     user_service

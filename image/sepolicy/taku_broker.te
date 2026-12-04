@@ -7,6 +7,7 @@ userfaultfd_use(taku_broker)
 binder_call(taku_broker, { system_server surfaceflinger servicemanager platform_app_all taku_system_app priv_app })
 allow taku_broker {
     activity_service
+    activity_task_service
     package_service
     package_native_service
     role_service
@@ -18,6 +19,7 @@ allow taku_broker {
     window_service
     notification_service
     power_service
+    thermal_service
     audio_service
     connectivity_service
     wifi_service
