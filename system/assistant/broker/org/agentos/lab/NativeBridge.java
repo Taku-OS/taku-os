@@ -12,6 +12,12 @@ import java.util.zip.ZipFile;
 final class NativeBridge {
     private static final java.util.concurrent.locks.ReentrantLock stateLock = new java.util.concurrent.locks.ReentrantLock();
     static CleanupWork.Held lock() { return CleanupWork.lock(stateLock); }
+    static CleanupWork.Held lockInspection(long deadlineNanos) throws InterruptedException, IOException {
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0 || !stateLock.tryLock(remaining, TimeUnit.NANOSECONDS))
+            throw new IOException("UI_INSPECT_TIMEOUT");
+        return new CleanupWork.Held(stateLock);
+    }
     static boolean lockHeld() { return stateLock.isHeldByCurrentThread(); }
 
  static final class SteerNotSubmitted extends IOException { SteerNotSubmitted(){super("TURN_CHANGED");} }
@@ -228,12 +234,19 @@ final class NativeBridge {
    }
    default:throw new IOException("Unsupported native operation");
   } } catch(Exception failure) {
-   JSONObject error=new JSONObject().put("ok",false).put("message",publicError(failure));
-   Throwable cause=failure;
-   while(cause.getCause()!=null)cause=cause.getCause();
-   if(cause instanceof SteerNotSubmitted)error.put("code","STEER_NOT_SUBMITTED");
-   if("systemAi".equals(input.optString("op")) && cause instanceof ImeReplyError ai
-           && "rate_limited".equals(ai.code))error.put("code",ai.code);
+   JSONObject error=new JSONObject().put("ok",false);
+   if("workspaces".equals(input.optString("op")) && "inspectUi".equals(input.optString("action"))){
+    String code=failure instanceof IOException?failure.getMessage():null;
+    if(code==null||!code.matches("[A-Z_]+"))code="UI_INSPECT_UNAVAILABLE";
+    error.put("code",code).put("message",code);
+   }else{
+    error.put("message",publicError(failure));
+    Throwable cause=failure;
+    while(cause.getCause()!=null)cause=cause.getCause();
+    if(cause instanceof SteerNotSubmitted)error.put("code","STEER_NOT_SUBMITTED");
+    if("systemAi".equals(input.optString("op")) && cause instanceof ImeReplyError ai
+            && "rate_limited".equals(ai.code))error.put("code",ai.code);
+   }
    s.getOutputStream().write(error.toString().getBytes(StandardCharsets.UTF_8));
    return;
   }
@@ -474,14 +487,19 @@ final class NativeBridge {
   }
   android.util.Log.w("TakuDedicatedScreens", "closed screen not told to " + thread + ": " + why);
  }
- static void request(CodexAppServer server,JSONObject event)throws Exception { try (CleanupWork.Held held13 = lock()) {
+ static void request(CodexAppServer server,JSONObject event)throws Exception {
   String method=event.getString("method");JSONObject params=event.getJSONObject("params");
+  String tool=params.optString("tool");
+  boolean phoneTool=method.equals("item/tool/call")&&(tool.startsWith("taku_phone")||params.optString("namespace").equals("taku_phone"));
+  boolean inspectTool=phoneTool&&matchesTool(tool,"inspect_ui");
+  long inspectionDeadline=inspectTool?WorkspaceInspection.deadlineNanos():0;
+  try (CleanupWork.Held held13 = lock()) {
   if(method.equals("currentTime/read")){server.nativeReply(event.get("id"),new JSONObject().put("currentTimeAt",System.currentTimeMillis()/1000));return;}
   if(method.equals("item/tool/call")&&retiredPanelTool(params)){server.nativeReply(event.get("id"),PhoneNativeTools.failure("Scenario panel tools have been retired. Answer directly or use existing native capabilities."));return;}
-  if(method.equals("item/tool/call")&&(params.optString("tool").startsWith("taku_phone")||params.optString("namespace").equals("taku_phone"))){
-   if(!phoneTurnActive(params)){server.nativeReply(event.get("id"),matchesTool(params.optString("tool"),"surf")?PhoneSurf.toolResult(PhoneSurf.error("TURN_NOT_ACTIVE","The execution turn has stopped")):PhoneNativeTools.failure("This execution turn has stopped; the late phone operation was not performed"));return;}
-   if(phonePolicyChanges.containsKey(params.optString("threadId")+"\n"+params.optString("turnId"))){executePhone(server,event.get("id"),params);return;}
-   String tool=params.optString("tool"), mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+  if(phoneTool){
+   if(!phoneTurnActive(params)){server.nativeReply(event.get("id"),inactivePhoneTool(tool,"This execution turn has stopped; the late phone operation was not performed"));return;}
+   if(phonePolicyChanges.containsKey(params.optString("threadId")+"\n"+params.optString("turnId"))){executePhone(server,event.get("id"),params,false,inspectionDeadline);return;}
+   String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
    PhoneSurf.Prepared surf=null;
    if(matchesTool(tool,"surf")){
     try{params=new JSONObject(params.toString());surf=PhoneSurf.prepare(params);surfCalls.put(params,surf);}
@@ -500,7 +518,7 @@ final class NativeBridge {
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
     String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",confirmation?"phone/confirmAction":"phone/askUser").put("params",snapshot));return;
    }
-   boolean observation=tool.endsWith("device_info")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   boolean observation=inspectTool||tool.endsWith("device_info")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    if(surf!=null)observation=!surf.request().action().write;
    if(!observation&&mode.equals("readOnly")){server.nativeReply(event.get("id"),PhoneNativeTools.failure("This conversation is read-only; the phone operation was blocked"));return;}
    if(!observation&&hasPhoneQuestion(params.optString("threadId"))){server.nativeReply(event.get("id"),surf==null?PhoneNativeTools.failure("Wait for the user to handle the current confirmation before continuing phone operations"):PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","Wait for the current confirmation before another Surf write")));return;}
@@ -509,7 +527,7 @@ final class NativeBridge {
     if(surf!=null)surfCalls.put(visible,surf);
     requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method","phone/action/requestApproval").put("params",visible));return;
    }
-   executePhone(server,event.get("id"),params);return;
+   executePhone(server,event.get("id"),params,false,inspectionDeadline);return;
   }
   String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",method).put("params",params));
  } }
@@ -541,16 +559,27 @@ final class NativeBridge {
  } }
  static boolean hasPhoneQuestion(String thread){return requests.values().stream().anyMatch(q->q.optJSONObject("params")!=null && thread.equals(q.optJSONObject("params").optString("threadId")) && (q.optString("method").equals("phone/askUser")||q.optString("method").equals("phone/confirmAction")||q.optString("method").equals("phone/action/requestApproval")));}
  static void executePhone(CodexAppServer server,Object id,JSONObject params){executePhone(server,id,params,false);}
- static void executePhone(CodexAppServer server,Object id,JSONObject params,boolean approved){ try (CleanupWork.Held held14 = lock()) {
-  if(!phoneTurnActive(params)){try{server.nativeReply(id,matchesTool(params.optString("tool"),"surf")?PhoneSurf.toolResult(PhoneSurf.error("TURN_NOT_ACTIVE","The execution turn has stopped")):PhoneNativeTools.failure("This execution turn has stopped; the phone operation was not performed"));}catch(Exception ignored){}return;}
+ static void executePhone(CodexAppServer server,Object id,JSONObject params,boolean approved){
+  long inspectionDeadline=matchesTool(params.optString("tool"),"inspect_ui")?WorkspaceInspection.deadlineNanos():0;
+  executePhone(server,id,params,approved,inspectionDeadline);
+ }
+ private static void executePhone(CodexAppServer server,Object id,JSONObject params,boolean approved,long inspectionDeadline){ try (CleanupWork.Held held14 = lock()) {
+  String tool=params.optString("tool");
+  if(!phoneTurnActive(params)){try{server.nativeReply(id,inactivePhoneTool(tool,"This execution turn has stopped; the phone operation was not performed"));}catch(Exception ignored){}return;}
   String owner=params.optString("threadId")+"\n"+params.optString("turnId");
+  boolean inspectTool=matchesTool(tool,"inspect_ui");
+  if(inspectTool&&phonePolicyChanges.containsKey(owner)){
+   try{server.nativeReply(id,WorkspaceInspection.toolFailure("PERMISSION_DENIED"));}catch(Exception ignored){}
+   return;
+  }
   List<CompletableFuture<String>> changes=phonePolicyChanges.containsKey(owner)?new ArrayList<>(phonePolicyChanges.get(owner)):List.of();
   PhoneSurf.Prepared surf=surfCalls.remove(params);
-  boolean surfTool=matchesTool(params.optString("tool"),"surf");
+  boolean surfTool=matchesTool(tool,"surf");
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params);
   Thread worker=new Thread(()->{
    try{
     if(Thread.currentThread().isInterrupted())return;
+    if(inspectTool){publishInspection(server,id,params,owner,inspectionDeadline);return;}
     JSONObject result;
     if(changes.isEmpty())result=surf==null?dispatch.run():PhoneSurf.execute(surf,approved);
     else {StringJoiner text=new StringJoiner("\n");for(CompletableFuture<String> change:changes)text.add(change.get());result=surfTool?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED",text.toString())):PhoneNativeTools.failure(text.toString());}
@@ -562,12 +591,38 @@ final class NativeBridge {
      }
     }
    }catch(Exception error){if(!Thread.currentThread().isInterrupted() && !(error instanceof InterruptedException))try{
-     try(CleanupWork.Held held=lock()){if(!surfTool||phoneTurnActive(params))server.nativeReply(id,surfTool?PhoneSurf.failure(error):PhoneNativeTools.failure(publicError(error)));}
+     try(CleanupWork.Held held=lock()){
+      if((surfTool||inspectTool)&&(!phoneTurnActive(params)||Thread.currentThread().isInterrupted()))return;
+      server.nativeReply(id,inspectTool?WorkspaceInspection.toolFailure("UI_INSPECT_UNAVAILABLE"):surfTool?PhoneSurf.failure(error):PhoneNativeTools.failure(publicError(error)));
+     }
     }catch(Exception ignored){}
    }finally{try (CleanupWork.Held held24 = lock()){Set<Thread> workers=phoneWorkers.get(owner);if(workers!=null){workers.remove(Thread.currentThread());if(workers.isEmpty())phoneWorkers.remove(owner);}}}
   },"phone-native-tool");
   phoneWorkers.computeIfAbsent(owner,k->new HashSet<>()).add(worker);worker.start();
  } }
+ private static JSONObject inactivePhoneTool(String tool,String fallback)throws Exception {
+  if(matchesTool(tool,"inspect_ui"))return WorkspaceInspection.toolFailure("TURN_NOT_ACTIVE");
+  if(matchesTool(tool,"surf"))return PhoneSurf.toolResult(PhoneSurf.error("TURN_NOT_ACTIVE","The execution turn has stopped"));
+  return PhoneNativeTools.failure(fallback);
+ }
+ private static void publishInspection(CodexAppServer server,Object id,JSONObject call,String owner,long deadlineNanos)throws Exception {
+  WorkspaceInspection.ToolResult captured=WorkspaceInspection.prepareTool(call,deadlineNanos);
+  long remaining=Math.max(0,deadlineNanos-System.nanoTime());
+  if(!stateLock.tryLock(remaining,TimeUnit.NANOSECONDS)){
+   captured=null;
+   // A timeout reply still belongs to the original turn and must pass the cancellation fence.
+   stateLock.lockInterruptibly();
+  }
+  try(CleanupWork.Held held=new CleanupWork.Held(stateLock)){
+   if(Thread.currentThread().isInterrupted()||!phoneTurnActive(call))return;
+   JSONObject reply=captured==null?WorkspaceInspection.toolFailure("UI_INSPECT_TIMEOUT")
+           :phonePolicyChanges.containsKey(owner)?WorkspaceInspection.toolFailure("SCREEN_CHANGED"):captured.reply();
+   if(Thread.currentThread().isInterrupted()||!phoneTurnActive(call))return;
+   if(reply.optBoolean("success")&&deadlineNanos-System.nanoTime()<=0)
+    reply=WorkspaceInspection.toolFailure("UI_INSPECT_TIMEOUT");
+   server.nativeReply(id,reply);
+  }
+ }
  static void cancelPhoneWorkers(String thread,String turn){ try (CleanupWork.Held held16 = lock()) {
   for(Map.Entry<String,Set<Thread>> entry:phoneWorkers.entrySet())if(entry.getKey().equals(thread+"\n"+turn) || (turn.isEmpty()&&entry.getKey().startsWith(thread+"\n")))for(Thread worker:entry.getValue())worker.interrupt();
   PhoneSurf.turnEnded(thread,turn);

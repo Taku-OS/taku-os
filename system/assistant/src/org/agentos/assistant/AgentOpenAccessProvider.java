@@ -35,6 +35,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup");
     private static final Set<String> TURN_CONTROL = Set.of("interrupt", "cancelQueued");
     private static final int INLINE_BYTES = 256 * 1024, MAX_RESULT_BYTES = 8 * 1024 * 1024, TOTAL_BYTES = 16 * 1024 * 1024;
+    private static final int INLINE_INSPECTION_BYTES = 24 * 1024;
     private final LinkedHashMap<String, Payload> payloads = new LinkedHashMap<>();
     private final ScheduledExecutorService expiry = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "open-access-result-expiry"); thread.setDaemon(true); return thread;
@@ -67,7 +68,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         }
         android.content.Context ctx = getContext();
         if (ctx == null) {
-            out.putString("result", error("SOURCE_UNAVAILABLE").toString());
+            out.putString("result", error(WorkspaceCommands.INSPECT_UI.equals(method)
+                    ? "UI_INSPECT_UNAVAILABLE" : "SOURCE_UNAVAILABLE").toString());
             return out;
         }
         boolean diningPoll = method.startsWith("dining/poll/");
@@ -76,6 +78,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
         }
+        if (WorkspaceCommands.INSPECT_UI.equals(method)) return inspectUi(out, ctx, caller, arg);
         if (method.equals("workspaces/list") || method.equals("workspaces/configure") || method.equals("workspaces/release")) {
             if (caller != 0 && caller != android.os.Process.SYSTEM_UID && caller != android.os.Process.SHELL_UID) {
                 out.putString("result", error("WORKSPACE_PERMISSION_DENIED").toString());
@@ -293,6 +296,31 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error(code).toString());
             return out;
         } finally { Binder.restoreCallingIdentity(identity); }
+    }
+    private Bundle inspectUi(Bundle out, Context context, int caller, String arg) {
+        if (!AppPermissionCatalog.isTrustedSubject(context, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL)) {
+            out.putString("result", error("PERMISSION_DENIED").toString());
+            return out;
+        }
+        long identity = Binder.clearCallingIdentity();
+        try {
+            JSONObject result = WorkspaceCommands.call(context, WorkspaceCommands.INSPECT_UI,
+                    WorkspaceCommands.inspectionInput(arg), caller);
+            String json = new JSONObject().put("ok", true).put("result", result).toString();
+            if (json.getBytes(StandardCharsets.UTF_8).length > INLINE_INSPECTION_BYTES)
+                throw new IOException("UI_INSPECT_UNAVAILABLE");
+            String userError = ComposerState.userError(context, caller);
+            if (userError != null) throw new IOException(userError);
+            out.putString("result", json);
+        } catch (NativeClient.Failure failure) {
+            out.putString("result", error(failure.getCode()).toString());
+        } catch (Exception failure) {
+            String code = failure.getMessage();
+            if (!("INVALID_ARGUMENT".equals(code) || "USER_LOCKED".equals(code) || "USER_UNAVAILABLE".equals(code)))
+                code = "UI_INSPECT_UNAVAILABLE";
+            out.putString("result", error(code).toString());
+        } finally { Binder.restoreCallingIdentity(identity); }
+        return out;
     }
     private static JSONObject error(String code) { return error(code, null); }
     private static JSONObject error(String code, String revision) {

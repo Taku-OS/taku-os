@@ -131,6 +131,7 @@ public final class DedicatedScreensTest {
      */
     static final class Tasks implements PhoneTasks {
         final List<Task> tasks = new CopyOnWriteArrayList<>();
+        List<AppActivity> activities;
         int next = 100;
         volatile CountDownLatch removeGate, removing;
         volatile String removeFailure = "";
@@ -142,6 +143,11 @@ public final class DedicatedScreensTest {
 
         public List<Task> list() {
             return List.copyOf(tasks);
+        }
+
+        public List<AppActivity> appActivities() {
+            if (activities != null) return activities;
+            return tasks.stream().map(task -> new AppActivity(task.displayId(), task.packageName(), "")).toList();
         }
 
         public void remove(int id) throws Exception {
@@ -805,6 +811,35 @@ public final class DedicatedScreensTest {
                 "R2: title follows the request");
         rig.screens.turnEnded(session(1)).join(5_000);
         check(rig.screens.list().isEmpty(), "R2: idle screens are not listed");
+    }
+
+    static void workspaceAppBadges() throws Exception {
+        Rig rig = new Rig();
+        int display = rig.request(1, "Settings and Clock", "com.android.settings", "com.android.deskclock")
+                .getInt("displayId");
+        rig.tasks.tasks.addAll(PhoneTasks.parse("""
+                RootTask id=53 bounds=[0,0][720,1280] displayId=%1$d userId=0
+                  taskId=53: com.android.settings/.Settings bounds=[0,0][720,1280] userId=0 visible=true topActivity=ComponentInfo{com.android.settings/.Settings}
+                RootTask id=54 bounds=[0,0][720,1280] displayId=%1$d userId=0
+                  taskId=54: com.android.deskclock/.DeskClock bounds=[0,0][720,1280] userId=0 visible=false topActivity=ComponentInfo{com.android.deskclock/.DeskClock}
+                RootTask id=58 bounds=[0,0][720,1280] displayId=%1$d userId=0
+                  taskId=58: com.android.contacts/com.android.contacts.activities.PeopleActivity bounds=[0,0][720,1280] userId=0 visible=false topActivity=ComponentInfo{com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}
+                """.formatted(display)));
+        rig.tasks.activities = List.of(
+                new PhoneTasks.AppActivity(display, "com.android.settings", "com.android.settings.Settings"),
+                new PhoneTasks.AppActivity(display, "com.android.deskclock", "com.android.deskclock.DeskClock"),
+                new PhoneTasks.AppActivity(display, "com.android.permissioncontroller",
+                        "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity"));
+        JSONArray packages = rig.screens.list(session(1)).getJSONObject(0).getJSONArray("taskPackages");
+        check(packages.toList().equals(List.of("com.android.settings", "com.android.deskclock")),
+                "Home badges should mark Settings and Clock, not the leftover Contacts prompt: " + packages);
+        rig.tasks.activities = List.of(
+                rig.tasks.activities.get(0), rig.tasks.activities.get(1),
+                new PhoneTasks.AppActivity(display, "com.android.contacts",
+                        "com.android.contacts.activities.PeopleActivity"));
+        packages = rig.screens.list(session(1)).getJSONObject(0).getJSONArray("taskPackages");
+        check(packages.toList().equals(List.of("com.android.settings", "com.android.deskclock", "com.android.contacts")),
+                "Home should mark Contacts while its own activity is still in the task: " + packages);
     }
 
     /** A5: bad arguments and policy refusals use the existing codes and start no screen. */
@@ -2916,6 +2951,7 @@ public final class DedicatedScreensTest {
         surfRelease();
         turnEnds();
         listRows();
+        workspaceAppBadges();
         queue();
         allOrNone();
         append();
