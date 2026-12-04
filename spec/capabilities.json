@@ -898,14 +898,15 @@
           "kind": "device_shell",
           "environment": "Root shell on the phone",
           "preconditions": "Authorized ADB/shell; the current root host sends events with input -d; ordinary JavaScript cannot call it directly",
-          "code": "agent_display_id=$(phone-display id)\ninput -d \"$agent_display_id\" tap 360 1210\ninput -d \"$agent_display_id\" keyevent 4",
+          "code": "# Focus caveat: input -d to a display without OWN_FOCUS and STEAL_TOP_FOCUS_DISABLED moved global top focus off display 0 on an API 36 emulator.\n# Check it with: tooling/diagnostics/focus-check.sh <displayId> tap 360 1210\nagent_display_id=$(phone-display id)\ninput -d \"$agent_display_id\" tap 360 1210\ninput -d \"$agent_display_id\" keyevent 4",
           "expected": "Input reaches that logical display; verify through its image/target state",
           "executedThisRun": false
         }
       ],
       "limitations": [
         "Successful injection is not business success; do not hard-code dynamic DisplayIDs.",
-        "Same-app task migration, rotation, focus and touch regions all affect results."
+        "Same-app task migration, rotation, focus and touch regions all affect results.",
+        "Focus: on a Google API 36 x86_64 emulator, input -d to a display created without OWN_FOCUS and STEAL_TOP_FOCUS_DISABLED (including the scrcpy and overlay displays tried) moved global top focus (mTopFocusedDisplayId) to that display. A display created with TRUSTED, OWN_FOCUS and STEAL_TOP_FOCUS_DISABLED (flags 0x1ddc9) did not, and still received the input. Not verified on the Taku ROM or a physical device; tooling/diagnostics/focus-check.sh repeats the check."
       ],
       "status": "emulator_verified",
       "verificationScope": "Historical native preview taps paused DeskClock, and timing continued after hiding the main-screen view; this does not guarantee all apps or multi-touch.",

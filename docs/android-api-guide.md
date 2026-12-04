@@ -265,6 +265,8 @@ Log.i("TakuProbe", "nodes=${root.childCount}")
 **Example (Root shell on the phone): **
 
 ```sh
+# Focus caveat: input -d to a display without OWN_FOCUS and STEAL_TOP_FOCUS_DISABLED moved global top focus off display 0 on an API 36 emulator.
+# Check it with: tooling/diagnostics/focus-check.sh <displayId> tap 360 1210
 agent_display_id=$(phone-display id)
 input -d "$agent_display_id" tap 360 1210
 input -d "$agent_display_id" keyevent 4
@@ -276,6 +278,7 @@ input -d "$agent_display_id" keyevent 4
 
 - Successful injection is not business success; do not hard-code dynamic DisplayIDs.
 - Same-app task migration, rotation, focus and touch regions all affect results.
+- Focus: on a Google API 36 x86_64 emulator, input -d to a display created without OWN_FOCUS and STEAL_TOP_FOCUS_DISABLED (including the scrcpy and overlay displays tried) moved global top focus (mTopFocusedDisplayId) to that display. A display created with TRUSTED, OWN_FOCUS and STEAL_TOP_FOCUS_DISABLED (flags 0x1ddc9) did not, and still received the input. Not verified on the Taku ROM or a physical device; tooling/diagnostics/focus-check.sh repeats the check.
 
 **Evidence:** [native-ui-test.txt](../evidence/api-inventory/historical/mirror-screen/evidence/native-ui-test.txt); [native-video-test.txt](../evidence/api-inventory/historical/mirror-screen/evidence/native-video-test.txt)
 **Primary sources:** [Android 16 InputShellCommand source](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/services/core/java/com/android/server/input/InputShellCommand.java); [Android 16 DisplayManagerService](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/services/core/java/com/android/server/display/DisplayManagerService.java). Access/registration date 2026-10-10.
