@@ -334,8 +334,8 @@ final class DiningPollBooking {
     private static synchronized void discardInactiveRecovery(Context context) throws Exception {
         JSONObject all = ledger(context);
         boolean changed = false;
-        for (String id : all.keySet()) {
-            JSONObject watch = all.optJSONObject(id);
+        for (Iterator<String> ids = all.keys(); ids.hasNext();) {
+            JSONObject watch = all.optJSONObject(ids.next());
             if (watch != null) changed |= discardInactiveRecovery(watch);
         }
         if (changed) saveLedger(context, all);
@@ -615,8 +615,8 @@ final class DiningPollBooking {
 
     private static JSONObject snapshot(Context context) throws Exception {
         JSONObject watches = ledger(context);
-        for (String id : watches.keySet()) {
-            JSONObject watch = watches.optJSONObject(id);
+        for (Iterator<String> ids = watches.keys(); ids.hasNext();) {
+            JSONObject watch = watches.optJSONObject(ids.next());
             if (watch != null) {
                 discardInactiveRecovery(watch);
                 watch.remove(DiningBookingRecovery.NOTICE);
