@@ -24,4 +24,6 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/BuiltinSkillUpdate.java \
  system/assistant/tests/native-turn-skills/android/system/Os.java \
  system/assistant/tests/native-turn-skills/org/agentos/lab/*.java
-"$JDK/bin/java" -cp "$task_out/classes:$task_json" org.agentos.lab.NativeTurnSkillsTest | tee "$task_out/result.txt"
+# The fixture redirects the final AgentSkills.HOME for each rig. Keep those reads interpreted
+# so the JVM cannot fold the path from an earlier rig into compiled code.
+"$JDK/bin/java" -Xint -cp "$task_out/classes:$task_json" org.agentos.lab.NativeTurnSkillsTest | tee "$task_out/result.txt"
