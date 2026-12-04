@@ -1,191 +1,234 @@
 <h1 align="center">Taku OS</h1>
 
-<p align="center"><img src="docs/media/taku-os-banner.gif" alt="Taku OS — どの時代にも、その時代の OS がある" width="100%"></p>
+<p align="center"><img src="docs/media/taku-os-banner.webp" alt="Taku OS — どの時代にも、その時代の OS がある" width="100%"></p>
 
 <p align="center"><strong>AI時代に向けた、オープンソースのスマートフォン OS。</strong></p>
 
-<p align="center">AI はシステムの一部です。エージェントは対応アプリをまたいでタスクを実行し、新しいアプリを作成し、カメラやセンサーを使い、接続されたデバイスと連携できます。利用できる機能は、デバイスの対応状況と権限によって異なります。</p>
+<p align="center">AI は OS の一部として動作します。端末上のエージェントは対応アプリをまたいでタスクを実行し、必要なアプリをオンデマンドで作成し、カメラやセンサー、バックグラウンドワークスペースを明示的な権限のもとで利用できます。</p>
 
-<p align="center"><a href="#はじめる">はじめる</a> · <a href="https://docs.taku.ai">ドキュメント</a> · <a href="https://github.com/Taku-OS/taku-os/releases">リリース</a> · <a href="https://taku.ai">公式サイト</a> · <a href="https://discord.gg/NYK47Ngucm">Discord</a> · <a href="LICENSE">ライセンス</a> · <a href="https://github.com/Taku-OS/taku-os/stargazers">Stars</a></p>
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/Taku-OS/taku-os/releases/latest"><img src="https://img.shields.io/github/v/release/Taku-OS/taku-os?label=Latest%20Release" alt="Latest Release"></a>
+  <a href="https://github.com/Taku-OS/taku-os/actions/workflows/ci.yml"><img src="https://github.com/Taku-OS/taku-os/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://discord.gg/NYK47Ngucm"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://trendshift.io/repositories/374755"><img src="https://img.shields.io/badge/Trendshift-Trending-orange" alt="Trendshift"></a>
+</p>
+
+<p align="center"><a href="#はじめる">はじめる</a> · <a href="https://docs.taku.ai/os/">ドキュメント（英語）</a> · <a href="https://github.com/Taku-OS/taku-os/releases">リリース</a> · <a href="https://taku.ai">公式サイト</a> · <a href="https://discord.gg/NYK47Ngucm">Discord</a> · <a href="LICENSE">ライセンス</a></p>
 
 <p align="center"><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | 日本語</p>
 
-## Research Preview
-
-Taku OS は現在、開発の初期段階にあり、テストと開発を目的としています。プレビューイメージはアンロック済みブートローダー向けの公開 AOSP 開発キー（`test-keys`）で署名された `userdebug` ビルドです。**インストール後にブートローダーを再ロック（`fastboot flashing lock`）しないでください**。信頼できない APK のサイドロードや、メイン端末・業務端末・バンキング端末での利用は避けてください。
+---
 
 ## Taku OS とは？
 
-Taku OS は Android をベースに構築されており、一般的な Android アプリに対応しています。エージェントには、ご自身の API キー（BYOK）を使うか、ChatGPT のサブスクリプションでログインしてモデルを利用できます。
+Taku OS は Android 17 をベースにしており、一般的な Android アプリが動作します。ご自身のモデル API キー（BYOK）を使うか、ChatGPT サブスクリプションでログインして端末上のエージェントを動かせます。
 
-多くのスマートフォンアシスタントは、ひとつのアプリの中で質問を待っています。Taku OS では、エージェントがスマートフォン上で動作し、システムの機能を直接利用できます。そのため、対応アプリ、カメラ、システム設定をまたいでタスクを進められます。システムのコードを確認し、仕組みを理解し、自分の用途に合わせて変更することもできます。
+従来のスマホアシスタントは 1 つのアプリ内に閉じていますが、Taku OS のエージェントは OS レイヤーで動作し、標準 Android インターフェース、バックグラウンドディスプレイ、ハードウェアサービスを直接利用します。GUI で変更できるシステム設定は、同じデータソースを通じてエージェントからも操作できます。
 
-このリポジトリには、Taku OS のシステム ROM とドキュメントが含まれます。サーバー側のサービスは含まれません。Taku for Mac と Marketplace は別製品であり、オープンソースではありません。
+このリポジトリは Taku OS のシステムコンポーネント、エージェント UI、SDK、プラグインホスト、ROM 統合ツール、技術ドキュメントを Apache-2.0 で公開しています。上流の AOSP/LineageOS ソースツリー全体、ホスト型サーバーサービス、Taku for Mac、ホスト型 Marketplace は別管理であり、このリポジトリには含まれません。
 
-## 自分の使い方に合わせて、自由に形づくる
+| 試し方 | 対応環境 | 入口 |
+| --- | --- | --- |
+| **実機（Pixel 9）** | Pixel 9（`tokay`）、Android 17 | [モバイル導入ガイド](https://docs.taku.ai/quickstart/mobile/)（英語） · [最新リリース](https://github.com/Taku-OS/taku-os/releases/latest) |
+| **ARM64 エミュレーター** | Apple Silicon（M1+）または KVM 対応 ARM64 Linux | [ARM64 イメージ](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz) · [エミュレーターガイド](https://docs.taku.ai/os/install/emulator/)（英語） |
+| **Windows x86_64 エミュレーター** | Windows x86_64 プレビュー（一部 ARM64 専用モジュール除く） | [x86_64 プレビュー](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) |
+| **ローカル SDK（30 秒）** | macOS / Linux / Windows（Node.js 22+） | [`docs/first-change.md`](docs/first-change.md)（英語） |
 
-欲しいものを伝えて、使えるものを残す。動画をクリックすると全編を再生できます。
-
-### あなたのためのホーム画面
-
-「気分を変えたい」と言えば、Taku が壁紙を描き直し、ちゃんと使えるウィジェットをそろえます。会話しながら調整して保存し、あとからいつでも使えます。
-
-https://github.com/user-attachments/assets/17dd630e-1bea-4340-9280-8a2630877ad0
-
-<p align="right"><sub>ウェブデモ · サンプルデータ</sub></p>
-
-### 自分で形づくる Feed
-
-植物日記を頼むと、Taku が水やりリマインダー付きのカードを Feed の一番上に置きます。
-
-https://github.com/user-attachments/assets/bec68954-5b38-4f4f-813b-d6c0a3f7e257
-
-<p align="right"><sub>ウェブデモ · サンプルデータ</sub></p>
-
-「Instagram は控えめに、京都旅行をもっと」と言えば、Taku が Instagram の表示を減らし、旅行までのカウントダウンを代わりに置きます。
-
-https://github.com/user-attachments/assets/f94146e8-47ea-4c48-89a7-1bcca74d9b9a
-
-<p align="right"><sub>ウェブデモ · サンプルデータ</sub></p>
-
-### 欲しいアプリがない？ 自分で作ろう。
-
-メニューを撮影してアプリを頼むと、エージェントがコードを書き、コンパイルし、インストールして、料理写真、栄養の目安、食事記録を備えた注文アプリを開きます。
-
-https://github.com/user-attachments/assets/5259f48b-9422-4ec7-885e-80bacade1df6
-
-<p align="right"><sub>Pixel 9 · 実機で録画 · カメラとメニューキットはレビュー中：<a href="https://github.com/Taku-OS/taku-os/pull/58">#58</a></sub></p>
-
-### 設定を探さずに変更
-
-メニューを探し回る必要はありません。対応しているシステム設定の変更をエージェントに依頼できます。
-
-## 見る、聞く、感じ取る
-
-Taku OS では、エージェントがスマートフォンのハードウェアを使い、周囲の世界とやり取りできます。
-
-- **イメージを伝えて、カメラフィルターに。** 撮りたい雰囲気を伝えると、エージェントが撮影中にカメラフィルターを調整します。
-- **会話をリアルタイムで翻訳。** たとえば東京では、相手の日本語を英語に翻訳してイヤホンで聞けます。英語で返答すると、日本語の訳がスマートフォンのスピーカーから流れます。
-- **スマートフォンのハードウェアにアクセス。** カメラ、マイク、Wi-Fi、Bluetooth、モーションセンサーは、対応するインターフェースを通じてエージェントから利用できます。利用できる範囲は、デバイス、ドライバー、権限によって異なります。
-
-## いつでも、どこでも、エージェントと
-
-エージェントは 1 つのアプリに閉じ込められていません。アプリをまたいで動き、頼む前に準備を整え、いつでも呼び出せます。
-
-### アプリをまたいで
-
-4 人で行けるお店を頼むと、Taku が WhatsApp のグループを読み、Google Maps と TableCheck で全員に合うお店を探して、選んだら予約まで済ませます。
-
-https://github.com/user-attachments/assets/b3a4a4d5-6325-4d3f-8904-c79df1dbfa70
-
-<p align="right"><sub>ウェブデモ · サンプルデータ</sub></p>
-
-実機では、エージェントがバックグラウンド画面でこれを進めるので、その間もスマートフォンを使い続けられます。グループで投票を取り、予約し、カレンダーに登録して、配車も準備します。
-
-https://github.com/user-attachments/assets/2917a0b2-f791-42c5-bc9c-efa541d0e5e1
-
-<p align="right"><sub>Pixel 9 · 実機で録画</sub></p>
-
-### 頼む前に、準備しておく
-
-京都の投稿をスクリーンショットすると、Taku がフライトのチェックインを済ませ、祇園近くのホテルを探し、旅行全体を 1 つのパネルにまとめます。
-
-https://github.com/user-attachments/assets/1b206f6d-68fb-427c-a6eb-e47d8a5633ff
-
-<p align="right"><sub>ウェブデモ · サンプルデータ</sub></p>
-
-投稿を Notebook に保存しておくと、あとでその場所の近くに来たとき、Taku が投稿を呼び戻して道順を案内します。
-
-https://github.com/user-attachments/assets/38ebb70f-53e5-4d67-9aa1-c3a06513d6c3
-
-<p align="right"><sub>Pixel 9 · 実機で録画</sub></p>
-
-### 作業を見守る
-
-ファイルアップロードのアニメーションを頼むと、エージェントが保存しておいたモーションの参考を見つけ、見守れるバックグラウンド画面で Figma のプロトタイプを作ります。
-
-https://github.com/user-attachments/assets/405f5043-d434-43f2-9cd4-7b5eeee0f415
-
-<p align="right"><sub>Pixel 9 · 実機で録画 · Figma 関連はレビュー中：<a href="https://github.com/Taku-OS/taku-os/pull/82">#82</a>、<a href="https://github.com/Taku-OS/taku-os/pull/75">#75</a></sub></p>
-
-### いつでも呼び出せる
-
-- **タップして話す。** 画面下部の音声入力をタップして、必要なことを伝えます。
-- **サイドボタンを長押し。** 音声モードに入り、そのまま会話を続けられます。
-- **Live を使う。** エージェントとリアルタイムで会話し、タスクを任せながらスマートフォンを使い続けられます。
-
-**あなたなら、何を作る？** AI がシステムレベルの機能を使えるようになったら、何ができるでしょうか。私たちもその可能性を探っています。あなたのアイデアを Taku OS で試し、スマートフォンにできることを一緒に広げてください。実機動画の裏側のコードは [docs/cases.md](docs/cases.md)（英語）にまとめています。
+---
 
 ## はじめる
 
-環境を準備し、コーディングエージェントの案内に沿ってセットアップしたら、実際に使って開発を始めましょう。
+> [!WARNING]
+> **開発プレビュー（Research Preview）：** Taku OS はテスト・開発向けの初期段階です。プレビューイメージはアンロック済みブートローダー向けの公開 AOSP 開発キー（`test-keys`）で署名された `userdebug` ビルドです。**インストール後にブートローダーを再ロック（`fastboot flashing lock`）しないでください**。信頼できない APK のサイドロードや、メイン端末・業務端末・バンキング端末での利用は避けてください。
 
 ### 試す方法を選ぶ
 
-**スマートフォンで試す**
+**Pixel 9（`tokay`）で試す**
 
-パソコン、Taku OS をインストールできるスマートフォン、データ転送に対応した USB ケーブルが必要です。現在のテスト端末である Pixel 9 を推奨します。他の Android 端末でも動作する可能性はありますが、互換性はまだ検証されていません。作業を始める前にデバイスの対応状況を確認し、スマートフォンをバックアップしてください。
+パソコン、ブートローダーをアンロックした Pixel 9（`tokay`）、データ転送対応 USB ケーブルが必要です。他の Android 機種は未検証です。作業前にバックアップを取り、[対応状況](https://docs.taku.ai/os/capabilities/status/)（英語、または [docs/current-status.md](docs/current-status.md)）を確認してください。
 
-[Pixel 9（`tokay`）向け Taku OS をダウンロード](https://github.com/Taku-OS/taku-os/releases/latest) · [Recovery パッケージ](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-tokay-recovery.zip) · [最新メタデータ JSON](https://github.com/Taku-OS/taku-os/releases/latest/download/latest.json)
+[モバイル導入ガイド](https://docs.taku.ai/quickstart/mobile/)（英語） · [Pixel 9 最新リリース](https://github.com/Taku-OS/taku-os/releases/latest) · [Recovery パッケージ](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-tokay-recovery.zip) · [メタデータ（`latest.json`）](https://github.com/Taku-OS/taku-os/releases/latest/download/latest.json)
 
 **エミュレーターで試す**
 
-対応するスマートフォンがなくても、エミュレーターで Taku OS を試せます。お使いのスマートフォンを変更する必要はありません。パソコンで Android ARM64 仮想デバイスを実行できることを確認し、エミュレーターイメージをダウンロードしてください。
+- **Apple Silicon Mac（M1+）または KVM 対応 ARM64 Linux：** [ARM64 エミュレーターイメージをダウンロード](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz)（[SHA-256](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz.sha256)）し、[エミュレーターガイド](https://docs.taku.ai/os/install/emulator/)（英語）を参照してください。
+- **Windows x86_64（プレビュー）：** [Windows x86_64 エミュレータープレビュー](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738)（注：GMS、IME、Audio Engine、端末上 Codex/Magpie など ARM64 専用モジュールは省略されます。詳細は [image/emulator/README.md](image/emulator/README.md)、英語）。
 
-[ARM64 エミュレーターイメージをダウンロード](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz)
+**端末なしで 30 秒 SDK を試す**
+
+```sh
+git clone https://github.com/Taku-OS/taku-os.git && cd taku-os
+node sdk/cli/taku.mjs call methods.list
+```
+
+*（シェルに `TAKU_OS_TRANSPORT` や `TAKU_OS_SERIAL` が設定済みの場合は解除するか、macOS/Linux で `env -u TAKU_OS_TRANSPORT -u TAKU_OS_SERIAL` を付けて実行してください。）*
 
 ### コーディングエージェントの案内でセットアップする
 
-準備ができたら、Claude Code、Codex、または他のコーディングエージェントに次の内容を貼り付けます。案内に沿って進め、操作や確認を求められた手順はご自身で行ってください。
+以下のプロンプトを Claude Code、Codex、または他のコーディングエージェントに貼り付けて進めてください。アンロックやフラッシュの手順は必ずコマンド内容を確認してから承認してください。
 
 ```text
 https://github.com/Taku-OS/taku-os/blob/main/docs/agent-setup.md を読んで、スマートフォンまたはエミュレーターに Taku OS をセットアップしてください。
 ```
 
-### モデルに接続して使ってみる
+### モデル接続とカスタマイズ
 
-Taku OS が起動したら、ログインしてモデルを選びます。ご自身の API キーを使うか、ChatGPT のサブスクリプションでログインしてください。
+起動後、ご自身の API キー（BYOK）または ChatGPT サブスクリプションでログインします。Google アプリと Play ストアは任意です。アンロック・変更済み端末では一部のサードパーティアプリが正常に動作しない場合があります。
 
-Root 化された端末やシステムが変更された端末では、一部のアプリが正常に動作しない場合があります。Google アプリと Play ストアの利用は任意です。
+次は [最初の SDK 変更](docs/first-change.md)（英語）、[Skill / MCP プラグインチュートリアル](https://docs.taku.ai/os/extensions/first-plugin/)（英語）、[システム God Mode プラグイン](docs/plugins/README.md)（英語）、または [ビルドガイド](docs/getting-started.md)（英語）へ進めます。
 
-### 自分の使い方に合わせて変える
+---
 
-Taku OS を試したら、システムのコードを直接変更することも、最初のプラグインを作って独自の機能を追加することもできます。
+## 生成 UI とオンデバイスアプリ作成
+
+欲しいものを伝えて、使えるものを残せます。以下は **Pixel 9 実機録画**の厳選デモです。コードの詳細は [docs/cases.md](docs/cases.md)（英語）を参照してください。
+
+### 端末上でアプリを自動生成・インストール
+
+メニューを撮影してアプリを頼むと、エージェントがコードを書いてコンパイル・インストールし、料理写真・栄養目安・食事記録付きの注文アプリを開きます。
+
+https://github.com/user-attachments/assets/5259f48b-9422-4ec7-885e-80bacade1df6
+
+<p align="center"><sub>Pixel 9 · 実機録画 · <code>main</code> にマージ済み（<a href="docs/cases.md#menu-scan-to-ordering-app">コード詳細</a>）</sub></p>
+
+---
+
+## ハードウェアとシステム設定への直接アクセス
+
+Taku OS は明示的な権限のもとで、標準 Android インターフェース経由でハードウェアとシステム設定をエージェントに開放します（利用可能範囲は機種・ドライバー・権限に依存）：
+
+- **メニューを探さずにシステム設定を変更：** GUI に公開されている設定は標準の `settings`、`cmd`、`content` インターフェース経由でエージェントからも操作できます（例：`content call --uri content://org.agentos.assistant.open-access --method workspaces/list --arg '{}'`）。詳細は [docs/agent-open-access.md](docs/agent-open-access.md)（英語）。
+- **イメージ指定のカメラフィルター：** 撮りたい雰囲気を伝えると、撮影中にフィルターを調整します。
+- **リアルタイム会話翻訳：** イヤホンで相手の言語の訳を聞き、スピーカーから翻訳した返答を再生します（[system/audio-engine](system/audio-engine/README.md)、英語）。
+- **センサーと通信：** カメラ、マイク、Wi-Fi、Bluetooth、位置情報、モーションセンサーのインターフェースは [docs/raw-android-interfaces.en.md](docs/raw-android-interfaces.en.md)（英語）に整理されています。
+
+---
+
+## アプリ横断とプロアクティブ・エージェント
+
+エージェントは 1 つのアプリに閉じず、バックグラウンド画面で複数アプリを操作し、保存済みコンテキストを適切なタイミングで呼び出します。
+
+### バックグラウンド画面でのアプリ横断タスク
+
+4 人の食事を依頼すると、普段通りスマートフォンを使っている間にバックグラウンドワークスペース上で WhatsApp 投票・予約・カレンダー登録・配車準備を進めます。
+
+https://github.com/user-attachments/assets/2917a0b2-f791-42c5-bc9c-efa541d0e5e1
+
+<p align="center"><sub>Pixel 9 · 実機録画 · <code>main</code> にマージ済み（<a href="docs/cases.md#group-dinner">コード詳細</a>）</sub></p>
+
+---
+
+### Notebook による場所連動リコール
+
+投稿を Notebook に保存しておくと、あとで記載された場所の近くに来たときに元投稿を呼び戻して経路を案内します。
+
+https://github.com/user-attachments/assets/38ebb70f-53e5-4d67-9aa1-c3a06513d6c3
+
+<p align="center"><sub>Pixel 9 · 実機録画 · <code>main</code> にマージ済み（<a href="docs/cases.md#save-a-post-get-reminded-nearby">コード詳細</a>）</sub></p>
+
+---
+
+### バックグラウンド作業をリアルタイムで見守る
+
+ファイルアップロードのアニメーションを頼むと、Notebook のモーション参考を呼び出し、見守れるバックグラウンド画面上で Figma プロトタイプを作成します。
+
+https://github.com/user-attachments/assets/405f5043-d434-43f2-9cd4-7b5eeee0f415
+
+<p align="center"><sub>Pixel 9 · 実機録画 · Notebook・モーションスキルは <code>main</code> にマージ済み · デスクトップブリッジはレビュー中：<a href="https://github.com/Taku-OS/taku-os/pull/75">#75</a>（<a href="docs/cases.md#saved-post-to-figma-prototype">コード詳細</a>）</sub></p>
+
+---
+
+### 音声と Live エントリー
+
+- **下部音声バーをタップ**してそのまま話しかける。
+- **サイドボタンを長押し**してどの画面からでも音声モードに入る。
+- **Live を開始**してリアルタイムに会話しながらバックグラウンド作業を任せる。
+
+<details>
+<summary>その他のウェブデモ動画を見る（サンプルデータ 5 シーン）</summary>
+
+インタラクティブなウェブデモ（サンプルデータ）の録画です（詳細は [docs/cases.md](docs/cases.md#what-taku-os-can-do-web-demo-recordings) と [docs.taku.ai/os/capabilities/cases/](https://docs.taku.ai/os/capabilities/cases/)、英語）：
+
+- **ダイナミックホーム画面：** [playground-mood.mp4](docs/media/cases/playground-mood.mp4)
+- **Feed の植物日記：** [playground-plant.mp4](docs/media/cases/playground-plant.mp4)
+- **Feed 優先度調整（京都旅行）：** [playground-less.mp4](docs/media/cases/playground-less.mp4)
+- **グループ食事予約フロー：** [playground-dinner.mp4](docs/media/cases/playground-dinner.mp4)
+- **スクリーンショットから京都旅行パネル：** [playground-kyoto.mp4](docs/media/cases/playground-kyoto.mp4)
+
+</details>
+
+---
+
+## アーキテクチャ
+
+```mermaid
+flowchart TD
+    Surfaces["操作インターフェース<br/>(Home / Feed、Agent UI、ウィジェット、音声、ミラー UI)"]
+    TaskService["タスクサービス<br/>(単一キュー・統一ライフサイクル)"]
+    Runtime["端末上エージェントランタイム<br/>(Codex App Server)"]
+    Gateway["モデルゲートウェイ<br/>(ChatGPT / ローカル Magpie)"]
+    CloudAPI["オンラインモデル API"]
+    Android["Android システム層<br/>(Shell、Binder、Framework、VirtualDisplayHost、ハードウェア)"]
+    SDK["CLI / SDK / ローカル拡張<br/>(12 メソッドのケイパビリティファサード)"]
+
+    Surfaces --> TaskService
+    TaskService --> Runtime
+    Runtime --> Gateway --> CloudAPI
+    Runtime --> Android
+    SDK --> Android
+```
+
+すべての操作入口は単一のタスクサービスとライフサイクルを共有します。端末上のランタイムはモデルゲートウェイ経由でオンラインモデル API に接続（要ネットワーク）し、Android システムツール・仮想ディスプレイ・ハードウェアを直接呼び出します。詳細は [ARCHITECTURE.md](ARCHITECTURE.md)（英語）を参照してください。
+
+---
 
 ## ドキュメント
 
 | 内容 | リンク |
 | --- | --- |
-| ガイドと API リファレンス | [docs.taku.ai](https://docs.taku.ai) |
-| デバイスごとの現在の状況 | [docs/current-status.md](docs/current-status.md) |
-| プラグイン開発 | [docs/plugins/README.md](docs/plugins/README.md) |
-| 実機デモ | [docs/cases.md](docs/cases.md) |
-| 設計思想 | [PHILOSOPHY.md](PHILOSOPHY.md) |
+| ガイド・インストール・API リファレンス | [docs.taku.ai/os](https://docs.taku.ai/os/)（英語） |
+| デバイス別の対応状況 | [docs.taku.ai/os/capabilities/status](https://docs.taku.ai/os/capabilities/status/)（英語） · [docs/current-status.md](docs/current-status.md)（英語） |
+| 実機デモと実装コード | [docs/cases.md](docs/cases.md)（英語） · [docs.taku.ai/os/capabilities/cases](https://docs.taku.ai/os/capabilities/cases/)（英語） |
+| Skill / MCP プラグインチュートリアル | [docs.taku.ai/os/extensions/first-plugin](https://docs.taku.ai/os/extensions/first-plugin/)（英語） |
+| システム God Mode プラグインホスト | [docs/plugins/README.md](docs/plugins/README.md)（英語） |
+| リポジトリ技術ドキュメント一覧 | [docs/README.md](docs/README.md)（英語） |
+| エージェント開放アクセス契約 | [docs/agent-open-access.md](docs/agent-open-access.md)（英語） · [AGENTS.md](AGENTS.md)（英語） |
+| アーキテクチャ・設計思想 | [ARCHITECTURE.md](ARCHITECTURE.md)（英語） · [PHILOSOPHY.md](PHILOSOPHY.md)（英語） |
 
-## アーキテクチャ
+---
 
-```text
-Home / Feed、エージェントアプリ、ウィジェット、通知
-                 ↓
-タスクサービス（1 つのキュー、1 つのタスクライフサイクル）
-                 ↓
-スマートフォン上のエージェントランタイム → モデルゲートウェイ → オンラインのモデル API
-                 ↓
-Android のシステムツール、フレームワーク、アプリ、ハードウェア
-```
+## 開発とコントリビューション
 
-すべての操作入口で、共通のタスクサービスを使用します。デバイス上のエージェントランタイムは、モデルゲートウェイを通じてモデルサービスに接続します。モデルの推論はオンラインで行うため、エージェントにはネットワーク接続が必要です。詳しくは [ARCHITECTURE.md](ARCHITECTURE.md) をご覧ください。
+[Getting Started Guide](docs/getting-started.md)（英語）で依存ツール（`Node.js 22+`、`Python 3.11+`、`JDK 17+`、`kotlinc`、`Android SDK 36`）を整え、検証テスト（`npm run verify`）や各コンポーネントのビルドを確認してください。
 
-## 開発
+- [最初の変更を試す](docs/first-change.md)（英語）— 実機なしで SDK とプロトコルを体験できます。
+- [プロジェクト構成](docs/project-structure.md)（英語）— `system/`、`core/`、`sdk/`、`adapters/`、`image/`、`tooling/` の配置を確認できます。
+- [開発ガイド](docs/development.md)（英語）— 検証チェック・ツールチェーン・モジュール依存関係。
+- [コントリビューションガイド](CONTRIBUTING.md)（英語）— PR 作成前にワークフローとテスト規約をご確認ください。
+- [最初に取り組みやすいタスク](docs/contributing-first-tasks.md)（英語）— スコープが明確な入門タスク一覧。
 
-システムや各コンポーネントのビルド方法は、[docs/getting-started.md](docs/getting-started.md) をご覧ください。プルリクエストを作成する前に、[CONTRIBUTING.md](CONTRIBUTING.md) をお読みください。
+---
 
-## コミュニティ
+## コミュニティとサポート
 
-不具合は [Issues](https://github.com/Taku-OS/taku-os/issues) で報告し、質問は [Discussions](https://github.com/Taku-OS/taku-os/discussions) に投稿してください。[Discord](https://discord.gg/NYK47Ngucm) での交流も歓迎します。
+フィードバックや開発相談は以下からご参加ください：
 
-サポートについては [SUPPORT.md](SUPPORT.md) をご覧ください。セキュリティ上の脆弱性を報告する場合は、[SECURITY.md](SECURITY.md) の手順に従ってください。すべての参加者に [行動規範](CODE_OF_CONDUCT.md) の遵守をお願いしています。
+- **[Discord](https://discord.gg/NYK47Ngucm)** — メンテナーや開発者との交流・デモ共有。
+- **[GitHub Discussions](https://github.com/Taku-OS/taku-os/discussions)** — 設計相談・質問・アイデア提案。
+- **[GitHub Issues](https://github.com/Taku-OS/taku-os/issues)** — バグ報告と機能リクエスト。
+
+サポート窓口は [SUPPORT.md](SUPPORT.md)（英語）、脆弱性の非公開報告は [SECURITY.md](SECURITY.md)（英語）、行動指針は [行動規範](CODE_OF_CONDUCT.md)（英語）をご覧ください。
+
+<details>
+<summary>Star History</summary>
+
+[![Star History Chart](https://api.star-history.com/svg?repos=Taku-OS/taku-os&type=Date)](https://www.star-history.com/#Taku-OS/taku-os&Date)
+
+</details>
+
+---
 
 ## ライセンス
 
-Taku OS は [Apache-2.0](LICENSE) ライセンスで公開されています。サードパーティのコンポーネントには、それぞれのライセンスが適用されます。詳しくは [NOTICE](NOTICE) をご覧ください。
+Taku OS のオリジナルソースコードとドキュメントは [Apache-2.0](LICENSE) でライセンスされています。サードパーティコンポーネントのライセンスは [NOTICE](NOTICE) に記載しています。

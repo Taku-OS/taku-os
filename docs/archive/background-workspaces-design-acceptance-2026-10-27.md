@@ -72,6 +72,6 @@ Local device evidence: `out/workspaces-pixel-20261027/`.
 
 Receipts and screenshots remain in local output; device-private data and generated artifacts were not added to the repository.
 
-See the [usage and developer guide](background-workspaces.en.md) ([Chinese version](background-workspaces.md)) for interface and permission boundaries.
+See the [usage and developer guide](../background-workspaces.en.md) ([Chinese version](../background-workspaces.md)) for interface and permission boundaries.
 
 The interface and authorization boundaries are unchanged. This record does not claim completed automatic parent-task decomposition, cross-app aggregation, or automatic queueing.

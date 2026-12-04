@@ -10,17 +10,27 @@ The bus does five things only: identify the producer, deduplicate, run timers, r
 
 ## Model
 
-```text
-producer ──► publish(source, matchKey, dedupeKey, payload)
-  system (native op / events/publish)        │ dedupe (source, matchKey, dedupeKey), 7 days
-  firstParty (P0 sources, verified producer) │ route: one delivery per conversation, most exact binding
-  thread (agent emit, never to itself)       │        never to the producer's origin conversation
-  cron   (cron binding, scheduled minute)    ▼
-  timer  (wait timeout)               deliveries ── immediate / batch ──► flushDue (bus timer, 1 s)
-                                             │                                  │
-                                             └─ silent_buffer ──► Harness       ├─ preauthorized ─► TaskBroker job (ready)
-                                                 context of the next turn       └─ proposal ─────► job without ready
-                                                                                                   user confirms / declines
+```mermaid
+flowchart LR
+    subgraph Producers["Producers"]
+        P1["system (native op / events/publish)"]
+        P2["firstParty (P0 sources, verified)"]
+        P3["thread (agent emit, never self)"]
+        P4["cron / timer"]
+    end
+
+    Pub["publish(source, matchKey, dedupeKey, payload)<br/>7-day dedupe · most-exact binding per thread"]
+    Del["deliveries"]
+    Flush["flushDue (1s bus timer)<br/>immediate / batch"]
+    Preauth["preauthorized → TaskBroker job (ready)"]
+    Prop["proposal → job without ready<br/>(user confirms / declines)"]
+    Silent["silent_buffer → Harness context<br/>(next turn)"]
+
+    Producers --> Pub --> Del
+    Del --> Flush
+    Flush --> Preauth
+    Flush --> Prop
+    Del --> Silent
 ```
 
 | Concept | Meaning |
@@ -63,17 +73,21 @@ producer ──► publish(source, matchKey, dedupeKey, payload)
 
 Five sources come from real device modules. Producers are thin: each sends the fields it observed; [`ProactiveEventSources`](../system/assistant/broker/org/agentos/lab/ProactiveEventSources.java) is the single place that checks the producer, clips every field (so the 8 KiB bus limit can never drop an event), derives `matchKey` and `dedupeKey`, and applies the loop guards. `events/status` lists the registry under `firstPartySources`.
 
-```text
-Memory NotificationTap ─┐                                   ┌─ notification
-Memory ProactiveNotice ─┤ content://org.agentos.assistant.  ├─ memory_nudge (origin memory)
-Proactivity accepted   ─┤  event-sources  call("publish")   ├─ memory_nudge (origin proactivity)
-Arrival host (Agent    ─┘  Binder UID → one platform-signed │
-  watches only)              package = producer             └─ location_arrival
-Assistant CalendarEventSource (in process, UID 1000) ──────────── calendar
-        │ native op proactiveEventSource (UID 0/1000 only)
-TaskBroker.finish(dir, outcome) (in process, producer broker) ──── subagent
-        ▼
-ProactiveEventSources.publish → ProactiveEventBus.publish(Producer.firstParty(id, originThread), …)
+```mermaid
+flowchart LR
+    MemNotif["Memory NotificationTap"] --> Prov
+    MemNotice["Memory ProactiveNotice"] --> Prov
+    Proact["Proactivity accepted"] --> Prov
+    Arrival["Arrival host (Agent watches only)"] --> Prov
+
+    Prov["content://org.agentos.assistant.event-sources<br/>call('publish') · Binder UID → platform-signed package"]
+    Cal["Assistant CalendarEventSource<br/>(in process, UID 1000)"]
+    Broker["TaskBroker.finish(dir, outcome)<br/>(in process, producer broker)"]
+
+    Prov -->|"notification / memory_nudge / location_arrival"| Sources
+    Cal -->|"native op proactiveEventSource (UID 0/1000) · calendar"| Sources
+    Broker -->|"subagent"| Sources
+    Sources["ProactiveEventSources.publish"] --> Bus["ProactiveEventBus.publish(Producer.firstParty(...))"]
 ```
 
 **Producer identity.** The [event-source provider](../system/assistant/src/org/agentos/assistant/EventSourceProvider.java) takes the caller from Binder, requires exactly one package behind the UID and that package's signature to match the Assistant's platform key, and forwards it as `producer` over the native socket (`proactiveEventSource` op, UID 0/1000 only; shell cannot name a producer). A request body never names its producer. The bus then requires that producer to be registered for the source. The in-process identity `broker` is refused from the socket.

@@ -1,8 +1,8 @@
 # System calls and on-phone native app development acceptance
 
-Scope: dedicated Android 16 / API 36 / ARM64 emulator, existing device account, sole TaskBroker / Codex 0.161.0 App Server; no physical Pixel was operated. See the [redacted results](../evidence/builds/2026-10-15-agent-system-app.json).
+Scope: dedicated Android 16 / API 36 / ARM64 emulator, existing device account, sole TaskBroker / Codex 0.161.0 App Server; no physical Pixel was operated. See the [redacted results](../../evidence/builds/2026-10-15-agent-system-app.json).
 
-Subsequent progress: the child processes left behind after stopping, which still occurred when this record was written, were fixed later the same day and verified on the dedicated emulator; see [cancellation and process-cleanup acceptance](agent-cancellation-2026-10-15.md). This update does not change the original results of this app acceptance; see [current status](current-status.md) for the overall project state.
+Subsequent progress: the child processes left behind after stopping, which still occurred when this record was written, were fixed later the same day and verified on the dedicated emulator; see [cancellation and process-cleanup acceptance](agent-cancellation-2026-10-15.md). This update does not change the original results of this app acceptance; see [current status](../current-status.md) for the overall project state.
 
 ## System entry points tested
 
@@ -28,8 +28,8 @@ The Provider is protected by Android's built-in DUMP permission. A separate unpr
 
 ## Reproduction entry points and boundaries
 
-- [System-service request](../examples/scenarios/system-services-probe.txt), [native-development request](../examples/scenarios/native-system-app-probe.txt), [update request](../examples/scenarios/native-system-app-iteration.txt), [app API request](../examples/scenarios/native-system-app-api-probe.txt).
-- The [chat-request driver](../scripts/run-agent-request.py) accepts only the specified dedicated AVD, reuses its existing device account, and makes no authentication changes.
-- The [on-device native builder](../tooling/app-kit/build-native.sh) requires an explicit background display ID; dependency tools and new test signing material remain in ignored out/device development directories, outside Git.
+- [System-service request](../../examples/scenarios/system-services-probe.txt), [native-development request](../../examples/scenarios/native-system-app-probe.txt), [update request](../../examples/scenarios/native-system-app-iteration.txt), [app API request](../../examples/scenarios/native-system-app-api-probe.txt).
+- The [chat-request driver](../../scripts/run-agent-request.py) accepts only the specified dedicated AVD, reuses its existing device account, and makes no authentication changes.
+- The [on-device native builder](../../tooling/app-kit/build-native.sh) requires an explicit background display ID; dependency tools and new test signing material remain in ignored out/device development directories, outside Git.
 
 The compiler toolchain was prepared separately for this round and is not yet integrated into the ROM or a cross-device one-step installer. This proves only the creation, update, permission, and API loop for one small native app, not arbitrary app development, access to every system permission, an implemented plugin marketplace, or accepted production isolation. Child-process cleanup after stopping was not yet fixed during this app acceptance; see the opening note for the later fix's scope and independent verification.

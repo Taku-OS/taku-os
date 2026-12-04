@@ -307,7 +307,7 @@ Branch `vela/safe-review`. One commit per finding.
 - This was a component update with runtime mounts, not a flashed ROM. Full-image
   cold boot/before-unlock sequencing, private-key release signing and REA upgrade
   behavior with an installed pack remain unverified. The emulator has no REA pack.
-- See the [acceptance report and screenshots](reviews/safe-review-671d5952-2026-11-30/README.md)
+- See the [acceptance report and screenshots](../reviews/safe-review-671d5952-2026-11-30/README.md)
   for per-finding scope, results, four follow-up corrections and remaining limits.
 
 **Acceptance follow-up corrections:**
