@@ -211,7 +211,7 @@ public final class CodexAppServer implements AutoCloseable {
         magpie = ModelConnection.local();
         ProcessBuilder builder = new ProcessBuilder(ModelConnection.command())
                 .redirectError(new File("/dev/null"));
-        if (magpie) builder.environment().put("TAKU_MAGPIE_KEY", "taku-android");
+        if (magpie) builder.environment().put("TAKU_MAGPIE_KEY", MagpieGatewayAuth.waitForToken(5_000L));
         builder.environment().put(TurnProcesses.OWNER_ENV, instance);
         process = builder.start();
         try { processes = new TurnProcesses(instance); }
@@ -899,7 +899,7 @@ public final class CodexAppServer implements AutoCloseable {
                 }
             }
             if (cancelledBeforeTurn(directory, request)) return;
-            JSONObject params = ComposerInput.turnParams(TaskBroker.ROOT.getParentFile(), activeThread,
+            JSONObject params = ComposerInput.turnParams(TaskBroker.ROOT, activeThread,
                     request.getString("prompt"), content, request.optJSONArray("attachments"));
             for (String key : new String[]{"model", "effort", "multiAgentMode", "serviceTier"})
                 if (request.has(key)) params.put(key, request.opt(key));

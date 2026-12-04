@@ -10,6 +10,7 @@ public final class AgentOpenAccessPolicy {
             // Gate the entire multiplexed endpoint, including future inner operations.
             "manageAssistant", "manageSystemAi", "setSystemAi", "bindSystemAi",
             "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup",
+            "panels/continue", "matter/dispatch", "sessions/removals",
             "interrupt", "cancelQueued", "readTaskDetail",
             // Reads another App's visible controls, as capture/ reads screen content.
             "workspaces/inspectUi");
