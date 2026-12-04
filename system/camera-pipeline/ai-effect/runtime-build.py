@@ -20,6 +20,17 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def source_inputs(lut_sources):
+    mlkit = HERE / 'mlkit-runtime'
+    sources = sorted(path for path in (HERE / 'java').rglob('*.java') if path.name != 'MediaPipeEngine.java')
+    sources += lut_sources
+    sources += sorted(path for path in mlkit.rglob('*') if path.is_file() and
+                      not {'.gradle', 'build'}.intersection(path.relative_to(mlkit).parts))
+    sources += [HERE / name for name in ('build-service.py', 'runtime-build.py', 'fetch-dependencies.py',
+                                        'mlkit-dependencies.lock.json')]
+    return sources
+
+
 def build(deps, output, gradle_cache=None):
     # Verify generated first-party textures/catalogue against their source manifest.
     # Build never rewrites the resources it is about to snapshot and package.
@@ -57,11 +68,7 @@ def build(deps, output, gradle_cache=None):
         destination = gradle_home / 'caches/modules-2'
         if source != destination:
             shutil.copytree(source, destination, dirs_exist_ok=True, ignore=shutil.ignore_patterns('*.lock'))
-    sources = sorted(path for path in (HERE / 'java').rglob('*.java') if path.name != 'MediaPipeEngine.java')
-    sources += service_tools.lut_sources()
-    sources += sorted(path for path in (HERE / 'mlkit-runtime').rglob('*') if path.is_file() and
-                      '.gradle' not in path.parts and 'build' not in path.parts)
-    sources += [HERE / 'build-service.py', HERE / 'runtime-build.py', HERE / 'fetch-dependencies.py', lock_file]
+    sources = source_inputs(service_tools.lut_sources())
     before = {path: sha(path) for path in sources}
     output.mkdir(parents=True, exist_ok=True)
     commands = []

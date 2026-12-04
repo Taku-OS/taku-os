@@ -74,12 +74,8 @@ def config_bytes(config):
 
 
 def source_hashes(tools):
-    files = [path for path in (SERVICE / 'java').rglob('*.java') if path.name != 'MediaPipeEngine.java']
-    files += tools['lut_sources']()
-    files += [path for path in (SERVICE / 'mlkit-runtime').rglob('*') if path.is_file() and
-              not {'.gradle', 'build'}.intersection(path.parts)]
-    files += [SERVICE / name for name in ('build-service.py', 'runtime-build.py', 'fetch-dependencies.py',
-                                          'mlkit-dependencies.lock.json')]
+    runtime_build = runpy.run_path(str(SERVICE / 'runtime-build.py'))
+    files = runtime_build['source_inputs'](tools['lut_sources']())
     return {path.relative_to(ROOT).as_posix(): digest(regular(ROOT, path.relative_to(ROOT))) for path in files}
 
 

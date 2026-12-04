@@ -8,6 +8,7 @@ import shutil
 import struct
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 import runtime
@@ -59,6 +60,22 @@ class PixelRuntimeTest(unittest.TestCase):
     def test_default_image_has_no_optional_inputs(self):
         self.assertEqual(runtime.snapshot_paths(self.root), [])
         self.assertIsNone(runtime.verify_image(self.root, self.root / 'product'))
+
+    def test_mlkit_hashes_ignore_only_generated_paths_inside_the_project(self):
+        checkout = (self.build / '.gradle' / 'checkout').resolve()
+        service = checkout / runtime.SERVICE.relative_to(runtime.ROOT)
+        service.mkdir(parents=True)
+        for name in ('build-service.py', 'runtime-build.py', 'fetch-dependencies.py', 'mlkit-dependencies.lock.json'):
+            shutil.copyfile(runtime.SERVICE / name, service / name)
+        for name in ('settings.gradle', 'src/main/Tracked.java', 'build/output.apk', '.gradle/cache'):
+            path = service / 'mlkit-runtime' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        with mock.patch.multiple(runtime, ROOT=checkout, SERVICE=service):
+            hashes = runtime.source_hashes({'lut_sources': lambda: []})
+        mlkit = (service / 'mlkit-runtime').relative_to(checkout).as_posix() + '/'
+        self.assertEqual({name for name in hashes if name.startswith(mlkit)},
+                         {mlkit + 'settings.gradle', mlkit + 'src/main/Tracked.java'})
 
     def test_default_integration_accepts_unrelated_framework_changes(self):
         framework = self.build / 'frameworks/av/services/camera/libcameraservice'

@@ -38,7 +38,10 @@ The regular Pixel image builder picks up this directory when present, applies
 the pinned framework patch, builds the system-ext SELinux policy and checks the
 compiled bridge, policy and byte-preserved payload. The APK is a system-ext
 `app_process` payload. Use a fresh framework checkout for a default image if the
-builder already contains the camera patch.
+builder already contains the camera patch. Incremental builds can update the
+runtime payload with the same framework integration. Changing the reviewed
+framework patch, lock, or copied sources requires a cold build on a clean
+checkout.
 
 ## Host checks
 
