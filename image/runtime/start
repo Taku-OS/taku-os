@@ -38,7 +38,7 @@ case "${1:-}" in
         if pm list packages -s 2>/dev/null | grep -qx 'package:com.follow.clash'; then
             if [ ! -f "$proxy" ]; then
                 mkdir -p /data/local/agentos
-                (umask 077; printf '%s\n' "$auto_value" > "$proxy"; : > "$auto")
+                (umask 037; printf '%s\n' "$auto_value" > "$proxy"; : > "$auto")
             fi
         elif [ -f "$auto" ] && [ "$current" = "$auto_value" ]; then
             rm -f "$proxy" "$auto"
