@@ -840,6 +840,26 @@ public final class DedicatedScreensTest {
         packages = rig.screens.list(session(1)).getJSONObject(0).getJSONArray("taskPackages");
         check(packages.toList().equals(List.of("com.android.settings", "com.android.deskclock", "com.android.contacts")),
                 "Home should mark Contacts while its own activity is still in the task: " + packages);
+        rig.tasks.activities = List.of(
+                rig.tasks.activities.get(0), rig.tasks.activities.get(1),
+                new PhoneTasks.AppActivity(display, "android", "com.android.internal.app.ResolverActivity"),
+                new PhoneTasks.AppActivity(display, "com.android.intentresolver",
+                        "com.android.intentresolver.ChooserActivity"),
+                new PhoneTasks.AppActivity(display, "com.google.android.permissioncontroller",
+                        "com.android.permissioncontroller.permission.ui.ReviewPermissionsActivity"));
+        packages = rig.screens.list(session(1)).getJSONObject(0).getJSONArray("taskPackages");
+        check(packages.toList().equals(List.of("com.android.settings", "com.android.deskclock")),
+                "Home badges should skip leftover resolver, chooser, and permission dialogs: " + packages);
+        List<PhoneTasks.AppActivity> parsed = PhoneTasks.activities("""
+                RootTask id=1 bounds=[0,0][720,1280] displayId=0 userId=0
+                  taskId=1: com.android.launcher3/.Launcher bounds=[0,0][720,1280] userId=0 visible=true topActivity=ComponentInfo{com.android.launcher3/.Launcher}
+                RootTask id=53 bounds=[0,0][720,1280] displayId=%1$d userId=0
+                  taskId=53: com.android.settings/.Settings bounds=[0,0][720,1280] userId=0 visible=true topActivity=ComponentInfo{com.android.settings/.Settings}
+                  taskId=54: unknown bounds=[0,0][720,1280] userId=0 visible=false topActivity=null
+                """.formatted(display));
+        check(parsed.equals(List.of(new PhoneTasks.AppActivity(display, "com.android.settings",
+                        "com.android.settings.Settings"))),
+                "The am stack list fallback should keep background-display Apps only: " + parsed);
     }
 
     /** A5: bad arguments and policy refusals use the existing codes and start no screen. */

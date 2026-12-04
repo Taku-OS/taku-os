@@ -2509,8 +2509,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         for (int display : displays) packages.putIfAbsent(display, new LinkedHashSet<>());
         for (PhoneTasks.AppActivity activity : listedTasks(items, tasks::appActivities)) {
             Set<String> onScreen = packages.get(activity.displayId());
-            if (onScreen != null && !activity.className().equals(
-                    "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity")) {
+            if (onScreen != null && !PhoneTasks.SYSTEM_DIALOG_PACKAGES.contains(activity.packageName())) {
                 onScreen.add(activity.packageName());
             }
         }

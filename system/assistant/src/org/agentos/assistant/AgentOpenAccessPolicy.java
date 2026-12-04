@@ -10,7 +10,9 @@ public final class AgentOpenAccessPolicy {
             // Gate the entire multiplexed endpoint, including future inner operations.
             "manageAssistant", "manageSystemAi", "setSystemAi", "bindSystemAi",
             "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup",
-            "interrupt", "cancelQueued", "readTaskDetail");
+            "interrupt", "cancelQueued", "readTaskDetail",
+            // Reads another App's visible controls, as capture/ reads screen content.
+            "workspaces/inspectUi");
     private static final Set<String> CONTROL_READS = Set.of(
             "requests/list", "requests/read", "accounts/read", "accounts/keys", "accounts/agyRead",
             "taku_account/status", "taku_account_status",

@@ -568,10 +568,6 @@ final class NativeBridge {
   if(!phoneTurnActive(params)){try{server.nativeReply(id,inactivePhoneTool(tool,"This execution turn has stopped; the phone operation was not performed"));}catch(Exception ignored){}return;}
   String owner=params.optString("threadId")+"\n"+params.optString("turnId");
   boolean inspectTool=matchesTool(tool,"inspect_ui");
-  if(inspectTool&&phonePolicyChanges.containsKey(owner)){
-   try{server.nativeReply(id,WorkspaceInspection.toolFailure("PERMISSION_DENIED"));}catch(Exception ignored){}
-   return;
-  }
   List<CompletableFuture<String>> changes=phonePolicyChanges.containsKey(owner)?new ArrayList<>(phonePolicyChanges.get(owner)):List.of();
   PhoneSurf.Prepared surf=surfCalls.remove(params);
   boolean surfTool=matchesTool(tool,"surf");
@@ -579,13 +575,13 @@ final class NativeBridge {
   Thread worker=new Thread(()->{
    try{
     if(Thread.currentThread().isInterrupted())return;
-    if(inspectTool){publishInspection(server,id,params,owner,inspectionDeadline);return;}
+    if(inspectTool&&changes.isEmpty()){publishInspection(server,id,params,owner,inspectionDeadline);return;}
     JSONObject result;
     if(changes.isEmpty())result=surf==null?dispatch.run():PhoneSurf.execute(surf,approved);
-    else {StringJoiner text=new StringJoiner("\n");for(CompletableFuture<String> change:changes)text.add(change.get());result=surfTool?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED",text.toString())):PhoneNativeTools.failure(text.toString());}
+    else {StringJoiner text=new StringJoiner("\n");for(CompletableFuture<String> change:changes)text.add(change.get());result=surfTool?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED",text.toString())):inspectTool?WorkspaceInspection.toolFailure("PERMISSION_DENIED",text.toString()):PhoneNativeTools.failure(text.toString());}
     if(!Thread.currentThread().isInterrupted()){
      try (CleanupWork.Held held23 = lock()){
-      if(surfTool&&!phoneTurnActive(params))return;
+      if((surfTool||inspectTool)&&!phoneTurnActive(params))return;
       server.nativeReply(id,result);
       List<CompletableFuture<String>> pending=phonePolicyChanges.get(owner);if(pending!=null){pending.removeAll(changes);if(pending.isEmpty())phonePolicyChanges.remove(owner);}
      }
@@ -606,18 +602,18 @@ final class NativeBridge {
   return PhoneNativeTools.failure(fallback);
  }
  private static void publishInspection(CodexAppServer server,Object id,JSONObject call,String owner,long deadlineNanos)throws Exception {
-  WorkspaceInspection.ToolResult captured=WorkspaceInspection.prepareTool(call,deadlineNanos);
+  // The ledger lease check waits on the DedicatedScreens lock, so it runs before this bridge's
+  // lock is held; the fence below still rechecks the turn and any policy change under it.
+  JSONObject reply=WorkspaceInspection.prepareTool(call,deadlineNanos).reply();
   long remaining=Math.max(0,deadlineNanos-System.nanoTime());
   if(!stateLock.tryLock(remaining,TimeUnit.NANOSECONDS)){
-   captured=null;
+   reply=WorkspaceInspection.toolFailure("UI_INSPECT_TIMEOUT");
    // A timeout reply still belongs to the original turn and must pass the cancellation fence.
    stateLock.lockInterruptibly();
   }
   try(CleanupWork.Held held=new CleanupWork.Held(stateLock)){
    if(Thread.currentThread().isInterrupted()||!phoneTurnActive(call))return;
-   JSONObject reply=captured==null?WorkspaceInspection.toolFailure("UI_INSPECT_TIMEOUT")
-           :phonePolicyChanges.containsKey(owner)?WorkspaceInspection.toolFailure("SCREEN_CHANGED"):captured.reply();
-   if(Thread.currentThread().isInterrupted()||!phoneTurnActive(call))return;
+   if(phonePolicyChanges.containsKey(owner))reply=WorkspaceInspection.toolFailure("SCREEN_CHANGED");
    if(reply.optBoolean("success")&&deadlineNanos-System.nanoTime()<=0)
     reply=WorkspaceInspection.toolFailure("UI_INSPECT_TIMEOUT");
    server.nativeReply(id,reply);

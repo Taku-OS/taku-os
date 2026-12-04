@@ -23,6 +23,13 @@ object WorkspaceInspection {
         TIMEOUT, UNAVAILABLE,
     )
     private val rootTaskLine = Regex("""^RootTask id=(\d+) .*\bdisplayId=(-?\d+) userId=(\d+)$""")
+    private val userStateField = Regex("""\bstate=([A-Z_]+)""")
+    private const val SECTION = "--taku-workspace-inspection--"
+    // $1 is the owner user and $2 a validated screen key; neither reaches the script text.
+    private const val DEVICE_READ = "/system/bin/am get-current-user || exit 11; echo; echo $SECTION; " +
+        "/system/bin/am get-started-user-state \"$1\" || exit 11; echo; echo $SECTION; " +
+        "/system_ext/bin/phone-display removal-read \"$2\" || exit 12; echo; echo $SECTION; " +
+        "/system/bin/am stack list || exit 13"
     private val topActivityLine = Regex("""\buserId=(\d+) visible=(?:true|false) topActivity=ComponentInfo\{([^/\s}]+)/([^\s}]+)\}$""")
 
     private sealed interface Target {
@@ -99,7 +106,7 @@ object WorkspaceInspection {
     fun prepareTool(call: JSONObject, deadlineNanos: Long): ToolResult {
         try {
             val tool = call.opt("tool") as? String ?: throw IOException("INVALID_ARGUMENT")
-            if (call.optJSONObject("arguments")?.length() != 0 || tool !in toolNames)
+            if (!emptyArguments(call.opt("arguments")) || tool !in toolNames)
                 throw IOException("INVALID_ARGUMENT")
             val thread = selector(call, "threadId", uuid)
             val turn = call.opt("turnId") as? String ?: throw IOException("INVALID_ARGUMENT")
@@ -120,11 +127,16 @@ object WorkspaceInspection {
     }
 
     @JvmStatic
-    fun toolFailure(code: String): JSONObject {
+    @JvmOverloads
+    fun toolFailure(code: String, message: String? = null): JSONObject {
         val safeCode = if (code in errorCodes) code else UNAVAILABLE
-        val envelope = JSONObject().put("ok", false).put("code", safeCode).put("message", safeCode)
+        val envelope = JSONObject().put("ok", false).put("code", safeCode).put("message", message ?: safeCode)
         return PhoneNativeTools.failure(envelope.toString())
     }
+
+    /** Like the other phone tools, an omitted or null `arguments` is the empty call. */
+    private fun emptyArguments(arguments: Any?): Boolean =
+        arguments == null || arguments == JSONObject.NULL || arguments is JSONObject && arguments.length() == 0
 
     private fun selector(request: JSONObject, field: String, pattern: Regex): String {
         val value = request.opt(field) as? String ?: throw IOException("INVALID_ARGUMENT")
@@ -142,9 +154,7 @@ object WorkspaceInspection {
             is Target.Turn -> registry.inspectionLease(target.thread, target.turn, null, null, null, deadline)
         }
         if (lease.userId() != OWNER) throw IOException("USER_UNAVAILABLE")
-        requireOwner(deadline)
-        requireHost(lease, deadline)
-        val top = readTopTask(lease, deadline) ?: throw IOException(UNAVAILABLE)
+        val top = readDevice(lease, deadline)
         val blocked = blockedPackages(deadline)
         registry.checkInspectionLease(lease, top.packageName, blocked, deadline)
         requireTurn(target, deadline)
@@ -152,9 +162,7 @@ object WorkspaceInspection {
             .put("generation", lease.generation()).put("allocationId", lease.allocationId())
             .put("displayId", lease.displayId()).put("controlRevision", lease.controlRevision())
         val snapshot = PhoneUiInspector.capture(screen, top.packageName, deadline)
-        requireOwner(deadline)
-        requireHost(lease, deadline)
-        if (readTopTask(lease, deadline) != top) throw IOException("SCREEN_CHANGED")
+        if (readDevice(lease, deadline) != top) throw IOException("SCREEN_CHANGED")
         requireTurn(target, deadline)
         return Capture(registry, lease, top.packageName, snapshot).also { it.checkLease(deadline) }
     }
@@ -163,44 +171,61 @@ object WorkspaceInspection {
         if (target !is Target.Turn) return
         NativeBridge.lockInspection(deadline).use {
             if (!NativeBridge.phoneTurnActive(target.identity)) throw IOException("TURN_NOT_ACTIVE")
+            // The pending notice stays queued; the turn's next phone call delivers its text.
             if (NativeBridge.phonePolicyChanges.containsKey(target.thread + "\n" + target.turn))
-                throw IOException("PERMISSION_DENIED")
+                throw IOException("SCREEN_CHANGED")
         }
     }
 
-    private fun requireOwner(deadline: Long) {
-        if (command(deadline, "USER_UNAVAILABLE", 256, "/system/bin/am", "get-current-user").trim() != OWNER.toString())
-            throw IOException("USER_UNAVAILABLE")
-        val state = command(deadline, "USER_UNAVAILABLE", 256, "/system/bin/am", "get-started-user-state", OWNER.toString()).trim()
-        when (state) {
-            "RUNNING_UNLOCKED" -> return
+    /**
+     * Owner, host and top task from one process: `am` user state, `phone-display` and `am stack
+     * list` run in one shell, and each exit status keeps its own failure code.
+     */
+    private fun readDevice(lease: DedicatedScreens.InspectionLease, deadline: Long): TopTask {
+        val (exit, output) = command(deadline, UNAVAILABLE, 1024 * 1024 + 32 * 1024,
+            "/system/bin/sh", "-c", DEVICE_READ, "workspace-inspection", OWNER.toString(), lease.screenKey())
+        when (exit) {
+            0 -> Unit
+            11 -> throw IOException("USER_UNAVAILABLE")
+            12 -> throw IOException("SCREEN_CHANGED")
+            else -> throw IOException(UNAVAILABLE)
+        }
+        val sections = output.split("\n$SECTION\n")
+        if (sections.size != 4) throw IOException(UNAVAILABLE)
+        if (sections[0].trim() != OWNER.toString()) throw IOException("USER_UNAVAILABLE")
+        when (userState(sections[1])) {
+            "RUNNING_UNLOCKED" -> Unit
             "BOOTING", "RUNNING_LOCKED", "RUNNING_UNLOCKING" -> throw IOException("USER_LOCKED")
             else -> throw IOException("USER_UNAVAILABLE")
         }
-    }
-
-    private fun requireHost(lease: DedicatedScreens.InspectionLease, deadline: Long) {
-        val status = command(deadline, "SCREEN_CHANGED", 16 * 1024,
-            "/system_ext/bin/phone-display", "removal-read", lease.screenKey())
         val live = try {
-            PhoneExecutionScreens.descriptor(lease.screenKey(), JSONObject(status), false)
+            PhoneExecutionScreens.descriptor(lease.screenKey(), JSONObject(sections[2].trim()), false)
         } catch (_: Exception) {
             throw IOException("SCREEN_CHANGED")
         }
         if (live.generation != lease.generation() || live.displayId != lease.displayId())
             throw IOException("SCREEN_CHANGED")
+        return topTask(sections[3], lease) ?: throw IOException(UNAVAILABLE)
     }
 
-    private fun readTopTask(lease: DedicatedScreens.InspectionLease, deadline: Long): TopTask? {
-        val stack = command(deadline, UNAVAILABLE, 1024 * 1024, "/system/bin/am", "stack", "list")
+    /** Android prints either the bare state or `[UserState: id=0, state=RUNNING_UNLOCKED, ...]`. */
+    private fun userState(output: String): String {
+        val text = output.trim()
+        if (Regex("[A-Z_]+").matches(text)) return text
+        return userStateField.find(text)?.groupValues?.get(1) ?: ""
+    }
+
+    private fun topTask(stack: String, lease: DedicatedScreens.InspectionLease): TopTask? {
         var rootId: Int? = null
         var top: TopTask? = null
-        // Android lists roots top to bottom and each root's leaf tasks bottom to top.
+        // Android lists roots top to bottom and each root's leaf tasks bottom to top. Roots on
+        // other displays only need a display ID, so their format cannot fail this screen's read.
         for (line in stack.lineSequence()) {
             if (line.startsWith("RootTask ")) {
                 if (rootId != null) break
+                val display = PhoneTasks.ROOT.matcher(line)
+                if (!display.find() || display.group(1)?.toIntOrNull() != lease.displayId()) continue
                 val root = rootTaskLine.matchEntire(line) ?: return null
-                if (root.groupValues[2].toIntOrNull() != lease.displayId()) continue
                 if (root.groupValues[3].toIntOrNull() != lease.userId()) return null
                 rootId = root.groupValues[1].toIntOrNull() ?: return null
             } else if (rootId != null) {
@@ -235,7 +260,7 @@ object WorkspaceInspection {
         return remaining
     }
 
-    private fun command(deadline: Long, failureCode: String, limit: Int, vararg args: String): String {
+    private fun command(deadline: Long, failureCode: String, limit: Int, vararg args: String): Pair<Int, String> {
         remainingNanos(deadline)
         val process = try {
             ProcessBuilder(*args).redirectErrorStream(true).start()
@@ -249,8 +274,7 @@ object WorkspaceInspection {
             val bytes = output.get(remainingNanos(deadline), TimeUnit.NANOSECONDS)
             if (bytes.size > limit) throw IOException(failureCode)
             if (!process.waitFor(remainingNanos(deadline), TimeUnit.NANOSECONDS)) throw IOException(TIMEOUT)
-            if (process.exitValue() != 0) throw IOException(failureCode)
-            return String(bytes, Charsets.UTF_8)
+            return process.exitValue() to String(bytes, Charsets.UTF_8)
         } catch (_: TimeoutException) {
             throw IOException(TIMEOUT)
         } catch (_: ExecutionException) {

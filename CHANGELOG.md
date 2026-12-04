@@ -32,7 +32,7 @@ Versioned, user-facing records. Source-project versions are distinct from ROM re
 - Add `taku_phone.inspect_ui` and `workspaces/inspectUi` for on-demand reading of visible Android controls on an Agent-controlled BScreen.
 - Close an individual BScreen from its Home preview. The expanded sidebar blurs Home behind the preview cards.
 - Home marks apps open on a BScreen. Tap a marked icon to confirm takeover of its screen.
-- Clear a Home BScreen badge when the app has closed and only its Android permission prompt remains. Apps still open behind another app on the same BScreen keep their badges.
+- Clear a Home BScreen badge when the app has closed and only an Android permission prompt, resolver, or chooser remains. Apps still open behind another app on the same BScreen keep their badges.
 - In the live viewer, **Stop** releases a BScreen after takeover. Home updates the count after the screen closes.
 - Fade the Home backdrop blur in and out with the BScreen preview cards. The cards and their controls stay sharp (#27).
 - Match the BScreen instruction editor to the Agent chat composer in light and dark appearances (#28).

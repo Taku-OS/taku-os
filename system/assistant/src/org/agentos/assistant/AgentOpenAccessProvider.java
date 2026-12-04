@@ -78,7 +78,6 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
         }
-        if (WorkspaceCommands.INSPECT_UI.equals(method)) return inspectUi(out, ctx, caller, arg);
         if (method.equals("workspaces/list") || method.equals("workspaces/configure") || method.equals("workspaces/release")) {
             if (caller != 0 && caller != android.os.Process.SYSTEM_UID && caller != android.os.Process.SHELL_UID) {
                 out.putString("result", error("WORKSPACE_PERMISSION_DENIED").toString());
@@ -92,6 +91,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 return out;
             }
         }
+        if (WorkspaceCommands.INSPECT_UI.equals(method)) return inspectUi(out, ctx, caller, arg);
         int callerPid = Binder.getCallingPid();
         // The on-device Agent, as opposed to a third-party app holding a granted scope.
         boolean agent = caller == 0 || caller == android.os.Process.SYSTEM_UID || caller == android.os.Process.SHELL_UID;
@@ -297,11 +297,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             return out;
         } finally { Binder.restoreCallingIdentity(identity); }
     }
+    /** The App Permission Center has already admitted the caller with taku.root. */
     private Bundle inspectUi(Bundle out, Context context, int caller, String arg) {
-        if (!AppPermissionCatalog.isTrustedSubject(context, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL)) {
-            out.putString("result", error("PERMISSION_DENIED").toString());
-            return out;
-        }
         long identity = Binder.clearCallingIdentity();
         try {
             JSONObject result = WorkspaceCommands.call(context, WorkspaceCommands.INSPECT_UI,
