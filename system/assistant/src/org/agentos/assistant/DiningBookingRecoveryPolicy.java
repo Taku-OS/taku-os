@@ -11,7 +11,9 @@ final class DiningBookingRecoveryPolicy {
     private static final long BASE_BACKOFF_MS = 15_000;
     private static final long MAX_BACKOFF_MS = 5 * 60 * 1_000L;
     private static final long READINESS_BACKOFF_MS = 30_000;
+    static final long LOCKED_BACKOFF_MS = 15 * 60 * 1_000L;
     static final int MAX_ATTEMPTS = 9;
+    static final String DEVICE_LOCKED = "BOOKING_RECOVERY_DEVICE_LOCKED";
     private static final String FIRST_ABSENCE = "OPENTABLE_ABSENCE_UNCORROBORATED";
 
     private static final Set<String> MISSING_RECEIPT =
@@ -35,7 +37,6 @@ final class DiningBookingRecoveryPolicy {
             Set.of(
                     "BOOKING_RECONCILE_TASK_NOT_ENDED",
                     "BOOKING_RECEIPT_BUSY",
-                    "BOOKING_RECOVERY_DEVICE_LOCKED",
                     "BOOKING_RECOVERY_OFFLINE",
                     "AUTOMATION_CLEANUP_UNVERIFIED",
                     "POLL_AUTOMATION_CLEANUP_UNCONFIRMED");
@@ -92,7 +93,18 @@ final class DiningBookingRecoveryPolicy {
             return failed(now, FIRST_ABSENCE);
         }
 
+        Recovery deferLocked(long now) {
+            Recovery settled = settle(now);
+            long retryAt = Math.min(expiresAt, now + LOCKED_BACKOFF_MS);
+            if (!settled.pending() || attempts >= MAX_ATTEMPTS || nextAttemptAt >= retryAt)
+                return settled;
+            return new Recovery(Status.PENDING, attempts, retryAt, expiresAt, DEVICE_LOCKED);
+        }
+
         Recovery failed(long now, String code) {
+            if (DEVICE_LOCKED.equals(code))
+                return new Recovery(Status.PENDING, attempts - 1, nextAttemptAt, expiresAt, lastError)
+                        .deferLocked(now);
             if (now >= expiresAt) return close(Status.EXPIRED, "BOOKING_RECOVERY_EXPIRED");
             // No lookup happened while the task, device or connection was unavailable.
             if (NOT_READY.contains(code))

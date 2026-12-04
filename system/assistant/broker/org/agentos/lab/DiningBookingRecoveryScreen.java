@@ -19,17 +19,18 @@ final class DiningBookingRecoveryScreen implements AutoCloseable {
     static final String KEY = "dining-booking-recovery";
     static final String TASK_OWNER = "org.agentos.assistant.BOOKING_RECOVERY_SCREEN";
     private static final String PACKAGE = DiningBookingInput.PACKAGE;
-    private static final PhoneExecutionScreens.Host HOST = PhoneExecutionScreens.DEVICE_HOST;
     private static final int MAX_RECENT_TASKS = 200;
+    private final PhoneExecutionScreens.Host host;
     private final PhoneExecutionScreens.Screen screen;
 
     interface Guard {
         void verify() throws Exception;
     }
 
-    private DiningBookingRecoveryScreen(JSONObject status, int user) throws Exception {
-        PhoneExecutionScreens.Screen host = PhoneExecutionScreens.descriptor(KEY, status, false);
-        screen = new PhoneExecutionScreens.Screen(KEY, host.generation, host.displayId, false, PACKAGE, user);
+    private DiningBookingRecoveryScreen(PhoneExecutionScreens.Host host, JSONObject status, int user) throws Exception {
+        this.host = host;
+        PhoneExecutionScreens.Screen descriptor = PhoneExecutionScreens.descriptor(KEY, status, false);
+        screen = new PhoneExecutionScreens.Screen(KEY, descriptor.generation, descriptor.displayId, false, PACKAGE, user);
     }
 
     static void requireAvailable(int user) throws Exception {
@@ -47,16 +48,20 @@ final class DiningBookingRecoveryScreen implements AutoCloseable {
     }
 
     static DiningBookingRecoveryScreen open(int user) throws Exception {
+        return open(PhoneExecutionScreens.DEVICE_HOST, user);
+    }
+
+    static DiningBookingRecoveryScreen open(PhoneExecutionScreens.Host host, int user) throws Exception {
         // Only the automation-lock owner may reclaim this reserved slot left by an interrupted run.
         JSONObject previous = null;
         try {
-            previous = HOST.status(KEY);
+            previous = host.status(KEY);
         } catch (IOException unavailable) {
             if (unavailable.getMessage() == null
                     || !unavailable.getMessage().contains("phone-display: No live host in this slot")) throw unavailable;
         }
-        if (previous != null) new DiningBookingRecoveryScreen(previous, user).close();
-        return new DiningBookingRecoveryScreen(HOST.start(KEY), user);
+        if (previous != null) new DiningBookingRecoveryScreen(host, previous, user).close();
+        return new DiningBookingRecoveryScreen(host, host.start(KEY), user);
     }
 
     DiningBookingReconciliation.Target launch(Guard guard) throws Exception {
@@ -115,15 +120,15 @@ final class DiningBookingRecoveryScreen implements AutoCloseable {
     @Override
     public void close() throws Exception {
         boolean interrupted = Thread.interrupted();
-        try {
-            String state = HOST.removalState(KEY, screen.generation);
+        long deadline = DiningBookingReconciliation.deadlineAfter(DiningBookingReconciliation.CLEANUP_LIMIT_MS);
+        try (CleanupWork waits = DiningBookingReconciliation.boundedWaits(deadline)) {
+            String state = host.removalState(KEY, screen.generation);
             if ("gone".equals(state) || "replaced".equals(state)) return;
             if (!"current".equals(state)) throw error("BOOKING_RECOVERY_SCREEN_BUSY");
-            // Stopping the display releases its contents. Refuse to close it if an unowned
-            // activity/task ended up there. Never remove, move or stop any external task.
-            ownedTask(DiningPollInput.taskInventory(screen.generation),
-                    screen.displayId, screen.userId, false);
-            HOST.stop(KEY, screen.generation);
+            // A browser or other unexpected activity blocks reading but must not keep the
+            // reserved screen alive. Release only this slot/generation and let Android
+            // dispose of its contents. No task ID or other display is affected directly.
+            host.stopRemoval(KEY, screen.generation);
         } finally {
             if (interrupted) Thread.currentThread().interrupt();
         }

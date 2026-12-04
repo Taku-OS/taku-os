@@ -6,6 +6,11 @@ import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.agentos.assistant.DiningWatchFixture;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -303,6 +308,102 @@ public final class DiningBrokerTest {
                 new JSONArray().put(loading).put(appTask(82, 0, 9, WHATSAPP)), 9, 0, true));
     }
 
+    private static final class RecoveryHost implements PhoneExecutionScreens.Host {
+        private static final int DISPLAY = 9;
+        private final List<JSONObject> inventory = new ArrayList<>();
+        private final List<String> stopped = new ArrayList<>();
+        private String generation;
+        private int starts;
+
+        @Override public JSONObject start(String key) {
+            check(generation == null, "old generation must be released before starting another");
+            generation = new UUID(0, ++starts).toString();
+            return statusRecord(key);
+        }
+
+        @Override public JSONObject status(String key) throws IOException {
+            if (generation == null) throw new IOException("phone-display: No live host in this slot");
+            return statusRecord(key);
+        }
+
+        private JSONObject statusRecord(String key) {
+            check(DiningBookingRecoveryScreen.KEY.equals(key), "only resolve the recovery slot");
+            return new JSONObject().put("screenKey", key).put("generation", generation)
+                    .put("displayId", DISPLAY);
+        }
+
+        @Override public String removalState(String key, String expected) {
+            check(DiningBookingRecoveryScreen.KEY.equals(key), "only inspect the recovery slot");
+            if (generation == null) return "gone";
+            return generation.equals(expected) ? "current" : "replaced";
+        }
+
+        @Override public void stop(String key, String expected) {
+            check(DiningBookingRecoveryScreen.KEY.equals(key) && expected.equals(generation),
+                    "only release the exact owned recovery generation");
+            check(CleanupWork.active() && CleanupWork.timeout() > 0,
+                    "teardown receives a fresh cleanup budget even when lookup has expired");
+            stopped.add(expected);
+            // Model Android removing only the contents of the closed virtual display.
+            inventory.removeIf(task -> task.optInt("displayId") == DISPLAY);
+            generation = null;
+        }
+    }
+
+    private static void bookingRecoveryReleasesCollidedScreenAndPreservesOtherDisplays()
+            throws Exception {
+        var host = new RecoveryHost();
+        JSONObject foreground = appTask(87, 0, 0, "com.opentable");
+        JSONObject unrelated = appTask(88, 0, 7, WHATSAPP);
+        host.inventory.addAll(List.of(foreground, unrelated));
+        var reading = DiningBookingRecoveryScreen.open(host, 0);
+        try (var expired = DiningBookingReconciliation.boundedWaits(System.nanoTime() - 1); reading) {
+            host.inventory.add(appTask(89, 0, RecoveryHost.DISPLAY, "com.android.chrome"));
+            rejects("BOOKING_RECOVERY_SCREEN_BUSY", () -> DiningBookingRecoveryScreen.ownedTask(
+                    new JSONArray(host.inventory), RecoveryHost.DISPLAY, 0, true));
+        }
+        check(host.stopped.size() == 1 && host.inventory.equals(List.of(foreground, unrelated)),
+                "an unexpected task blocks reading but cleanup releases only the recovery display");
+
+        var interrupted = DiningBookingRecoveryScreen.open(host, 0);
+        String stranded = host.generation;
+        host.inventory.add(appTask(90, 0, RecoveryHost.DISPLAY, "com.android.chrome"));
+        try (var next = DiningBookingRecoveryScreen.open(host, 0)) {
+            check(host.stopped.size() == 2 && host.stopped.get(1).equals(stranded)
+                            && host.inventory.equals(List.of(foreground, unrelated)),
+                    "a retry reclaims the previous collided generation before reading");
+            String replacement = host.generation;
+            interrupted.close();
+            check(replacement.equals(host.generation) && host.stopped.size() == 2,
+                    "stale cleanup leaves the new generation alone even when Android reuses the display ID");
+        }
+        check(host.stopped.size() == 3 && host.inventory.equals(List.of(foreground, unrelated)),
+                "both successful and failed recovery runs preserve other displays");
+    }
+
+    private static void bookingRecoveryBudgetBoundsCallbackAndLeavesTimeForCleanup() throws Exception {
+        long started = System.nanoTime();
+        long shortDeadline = started + TimeUnit.SECONDS.toNanos(2);
+        check(DiningPollInput.callbackDeadline(started, shortDeadline) == shortDeadline,
+                "slow startup leaves the callback only the remaining recovery budget");
+        check(DiningPollInput.callbackDeadline(started, Long.MAX_VALUE) - started == TimeUnit.SECONDS.toNanos(35),
+                "ordinary poll IPC keeps its existing timeout");
+        try (var waits = DiningBookingReconciliation.boundedWaits(
+                DiningBookingReconciliation.deadlineAfter(DiningBookingReconciliation.WORK_LIMIT_MS))) {
+            check(CleanupWork.timeout() == DiningBookingReconciliation.STEP_LIMIT_MS,
+                    "no single command or lock receives the full recovery budget");
+        }
+        try {
+            DiningPollInput.nativeCall(new JSONObject(), started - 1);
+            throw new AssertionError("an expired recovery budget must never start a native callback");
+        } catch (TimeoutException expected) {
+            check("BOOKING_RECOVERY_TIMEOUT".equals(expected.getMessage()), "the timeout is diagnosed");
+        }
+        check(DiningBookingReconciliation.WORK_LIMIT_MS + DiningBookingReconciliation.CLEANUP_LIMIT_MS
+                + 4 * DiningBookingReconciliation.STEP_LIMIT_MS < 90_000,
+                "command admission and forced termination grace stay below the client socket timeout");
+    }
+
     private static void uberEvidenceRequiresNativeRideDispatch() throws Exception {
         JSONObject nativeDispatch = new JSONObject().put("diningRideKey", INTENT).put("composerRequestId", INTENT);
         check(PhoneRideReview.authorizedRideRequest(nativeDispatch), "native ride task carries the exact dispatch key");
@@ -372,6 +473,8 @@ public final class DiningBrokerTest {
         bookingInputStaysScopedAfterDispatch();
         bookingRecoveryIsReadOnlyAndBoundToVisibleScope();
         bookingLookupRequiresItsOwnReadOnlyBackgroundTask();
+        bookingRecoveryReleasesCollidedScreenAndPreservesOtherDisplays();
+        bookingRecoveryBudgetBoundsCallbackAndLeavesTimeForCleanup();
         uberEvidenceRequiresNativeRideDispatch();
         rideCalendarObservationUsesBrokerForegroundScope();
         System.out.println("DiningBrokerTest: Yelp routing, poll ownership and observation, OpenTable binding, Uber dispatch, calendar probe, and cleanup passed");

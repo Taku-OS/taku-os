@@ -32,9 +32,11 @@ tests=system/assistant/tests/dining-island/org/agentos/assistant
   "$main"/DiningPollSendAutomation.java "$main"/DiningPollBookingCodec.java \
   "$main"/DiningBookingClaim.java "$main"/DiningBookingNavigation.java \
   "$main"/DiningBookingRecoveryNavigation.java "$main"/DiningBookingRecoveryPolicy.java \
+  "$main"/DiningPollExecutors.java "$main"/DiningBookingApkAttestation.java \
   "$tests"/DiningPollIslandTest.java "$tests"/DiningPollReceiptTargetTest.java "$tests"/DiningPollBookingFlowTest.java \
   "$tests"/DiningPollReceiptDateTest.java "$tests"/DiningBookingClaimTest.java \
-  "$tests"/DiningBookingRecoveryNavigationTest.java "$tests"/DiningBookingRecoveryPolicyTest.java
+  "$tests"/DiningBookingRecoveryNavigationTest.java "$tests"/DiningBookingRecoveryPolicyTest.java \
+  "$tests"/DiningBookingRecoveryConcurrencyTest.java "$tests"/DiningBookingApkAttestationTest.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_json" org.agentos.assistant.DiningPollIslandTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json" org.agentos.assistant.DiningPollReceiptTargetTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json" org.agentos.assistant.DiningPollBookingFlowTest
@@ -42,3 +44,5 @@ tests=system/assistant/tests/dining-island/org/agentos/assistant
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.assistant.DiningBookingClaimTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.assistant.DiningBookingRecoveryNavigationTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.assistant.DiningBookingRecoveryPolicyTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.assistant.DiningBookingRecoveryConcurrencyTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.assistant.DiningBookingApkAttestationTest

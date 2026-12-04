@@ -1433,7 +1433,10 @@ Recovery statuses are `PENDING`, `CONFIRMED`, `NOT_FOUND`, `EXHAUSTED`, and
 `EXPIRED`. The record supplies the attempt count `attempts`, the timestamps
 `nextAttemptAt` and `expiresAt` in epoch milliseconds, and a diagnostic
 `lastError` code when available. A pending attempt
-wakes on usable network. Taku first reads the original receipt when available.
+wakes on usable network. A locked phone defers the lookup by 15 minutes or
+until expiry, without using a retry. The pending notice appears when checkout
+or receipt inspection fails, or the device is offline. It clears after
+confirmation or when the watch leaves recovery. Taku first reads the original receipt when available.
 Otherwise it can open the signed-in OpenTable app on an isolated execution
 display, navigate to the existing reservation detail, and run the same
 verification. Recovery can read and navigate only. It cannot submit, modify,

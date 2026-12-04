@@ -14,15 +14,11 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.zone.ZoneOffsetTransition;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 
@@ -39,12 +35,14 @@ final class DiningBookingRead {
                     "displayId",
                     "userId",
                     "taskId");
+    // The broker bounds background work and display teardown separately.
+    private static final int RECOVERY_SOCKET_TIMEOUT_MS = 90_000;
 
     // OpenTable 26.27.0, versionCode 2116293. This exact base APK renders a bare
     // weekday only for future local day distances 2–6 in its confirmed details.
-    private static final String WEEKDAY_FORMAT_APK =
-            "c22c164293d4ce0bc98af5420f366d3e304622233fe1e929582d4c6b6953894e";
-    private static final long WEEKDAY_FORMAT_APK_BYTES = 54_877_536;
+    private static final DiningBookingApkAttestation WEEKDAY_FORMAT_APK =
+            new DiningBookingApkAttestation(
+                    54_877_536, "c22c164293d4ce0bc98af5420f366d3e304622233fe1e929582d4c6b6953894e");
 
     private DiningBookingRead() {}
 
@@ -78,7 +76,9 @@ final class DiningBookingRead {
             JSONObject binding = retainedBinding(watch);
             if (binding != null) request.put("binding", binding);
         }
-        return NativeClient.exchange(request);
+        return "booking-recover".equals(action)
+                ? NativeClient.exchange(request, RECOVERY_SOCKET_TIMEOUT_MS)
+                : NativeClient.exchange(request);
     }
 
     private static JSONObject retainedBinding(JSONObject watch) throws Exception {
@@ -103,7 +103,13 @@ final class DiningBookingRead {
             DiningBookingContinuation.drain(context, watch);
             return watch;
         }
-        return forward(watch, "booking-inspect").getJSONObject("watch");
+        try {
+            return forward(watch, "booking-inspect").getJSONObject("watch");
+        } catch (Exception unavailable) {
+            DiningPollBooking.noteUncertainCheckout(
+                    context, watch.getString("id"), DiningPollBooking.checkoutToken(watch));
+            throw unavailable;
+        }
     }
 
     static JSONObject reconcile(Context context, JSONObject watch, boolean dateOnly)
@@ -205,12 +211,13 @@ final class DiningBookingRead {
             return readStableReceipt(context, target, state, ui, date);
         } catch (IOException missingDate) {
             if (date != null || !"RECEIPT_FULL_DATE_REQUIRED".equals(missingDate.getMessage())
-                    || clock == null || !clock.stable(context) || !knownWeekdayFormat(clock.apk())) {
+                    || clock == null) {
                 throw missingDate;
             }
-            if (!clock.stable(context)) throw missingDate;
+            var apk = WEEKDAY_FORMAT_APK.verify(clock.apk());
+            if (apk == null || !clock.stable(context)) throw missingDate;
             var read = readStableReceipt(context, target, state, ui, null, clock.today());
-            if (!clock.stable(context)) throw missingDate;
+            if (!clock.stable(context) || !DiningBookingApkAttestation.isCurrent(apk)) throw missingDate;
             return read;
         }
     }
@@ -252,26 +259,6 @@ final class DiningBookingRead {
             return source == null ? null : Path.of(source);
         } catch (PackageManager.NameNotFoundException | SecurityException unavailable) {
             return null;
-        }
-    }
-
-    private static boolean knownWeekdayFormat(Path apk) {
-        try {
-            if (Files.size(apk) != WEEKDAY_FORMAT_APK_BYTES) return false;
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            try (var input = Files.newInputStream(apk)) {
-                long size = 0;
-                byte[] bytes = new byte[64 * 1024];
-                for (int count; (count = input.read(bytes)) != -1; ) {
-                    size += count;
-                    if (size > WEEKDAY_FORMAT_APK_BYTES) return false;
-                    digest.update(bytes, 0, count);
-                }
-                return size == WEEKDAY_FORMAT_APK_BYTES
-                        && WEEKDAY_FORMAT_APK.equals(HexFormat.of().formatHex(digest.digest()));
-            }
-        } catch (IOException | NoSuchAlgorithmException | SecurityException unavailable) {
-            return false;
         }
     }
 
@@ -397,6 +384,7 @@ final class DiningBookingRead {
                                 .put("clickDispatched", true)
                                 .put("reservationVerified", false);
                     } catch (Exception failure) {
+                        DiningPollBooking.noteUncertainCheckout(context, watchId, nonce);
                         throw new IOException("BOOKING_SUBMISSION_UNKNOWN", failure);
                     }
                 });
@@ -483,12 +471,9 @@ final class DiningBookingRead {
             Context context, JSONObject target, JSONObject watch, State state, DiningPollUi.VerifiedReceipt read)
             throws Exception {
         check(context, target, state);
-        Change confirmation = confirmed(state, read.receipt(), Instant.now());
-        watch.put("restaurantAddress", read.address())
-                .put("existingCardId", read.existingCardId())
-                .put("openTableReceiptBinding", binding(target));
-        DiningPollBooking.apply(context, watch, confirmation);
-        return new JSONObject().put("watch", watch);
+        JSONObject current = DiningPollBooking.recordReceipt(context, watch, state, read, binding(target));
+        if (!target.optBoolean("recoveryScreen")) DiningBookingContinuation.drain(context, current);
+        return new JSONObject().put("watch", current);
     }
 
     private static boolean recentProof(JSONObject proof, JSONObject target, State state, long now) {
@@ -510,11 +495,12 @@ final class DiningBookingRead {
     }
 
     private static void check(Context context, JSONObject target, State state) throws Exception {
-        if (Thread.currentThread().isInterrupted()
-                || new File(target.getString("cancelPath")).exists()
-                || context.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) {
+        if (Thread.currentThread().isInterrupted() || new File(target.getString("cancelPath")).exists())
             throw new IOException("BOOKING_RECEIPT_CANCELLED");
-        }
+        var keyguard = context.getSystemService(android.app.KeyguardManager.class);
+        if (keyguard == null || keyguard.isKeyguardLocked())
+            throw new IOException(target.optBoolean("readOnlyBooking")
+                    ? DiningBookingRecoveryPolicy.DEVICE_LOCKED : "BOOKING_RECEIPT_CANCELLED");
         boolean foreground = Boolean.TRUE.equals(target.opt("readOnlyForeground"));
         boolean dedicated = Boolean.TRUE.equals(target.opt("recoveryScreen"));
         int display = target.optInt("displayId", -1), user = target.optInt("userId", -1);

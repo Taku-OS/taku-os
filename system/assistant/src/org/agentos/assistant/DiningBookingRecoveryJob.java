@@ -49,7 +49,7 @@ public final class DiningBookingRecoveryJob extends JobService {
     @Override public boolean onStartJob(JobParameters params) {
         Run run = begin(params);
         if (run == null) return false;
-        DiningPollBooking.execute(() -> {
+        DiningPollExecutors.RECEIPTS.execute(() -> {
             try {
                 UserManager users = getSystemService(UserManager.class);
                 if (!run.stopped && users != null && users.isUserUnlocked()) {
@@ -57,7 +57,7 @@ public final class DiningBookingRecoveryJob extends JobService {
                     Network expected = check ? params.getNetwork() : null;
                     boolean defaultReady = expected != null && expected.equals(validatedDefault(this));
                     if (check && !defaultReady) deferNetwork();
-                    DiningBookingRecovery.run(this, check && defaultReady,
+                    DiningBookingRecovery.run(this, check,
                             () -> !run.stopped && expected != null && expected.equals(validatedDefault(this)));
                 }
             } catch (Exception unavailable) {
@@ -91,7 +91,7 @@ public final class DiningBookingRecoveryJob extends JobService {
         networkThrottleUntil = System.currentTimeMillis() + DEFAULT_NETWORK_RECHECK_MS;
     }
 
-    private static Network validatedDefault(Context context) {
+    static Network validatedDefault(Context context) {
         ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
         if (manager == null) return null;
         Network network = manager.getActiveNetwork();

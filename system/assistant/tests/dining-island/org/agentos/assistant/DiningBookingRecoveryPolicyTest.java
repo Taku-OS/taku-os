@@ -14,8 +14,10 @@ public final class DiningBookingRecoveryPolicyTest {
         absenceAndFailureDoNotConfirm();
         absenceRequiresIndependentRecheck();
         readinessDeferralsDoNotConsumeLookupAttempts();
+        lockedClaimsShareOneDeferredWakeup();
+        lockingDuringLookupDoesNotConsumeAttempt();
         confirmedClaimIgnoresRepeatingReconnects();
-        System.out.println("DiningBookingRecoveryPolicyTest: 8 passed");
+        System.out.println("DiningBookingRecoveryPolicyTest: 10 passed");
     }
 
     private static void offlineClaimPersistsWithoutAttempt() {
@@ -117,6 +119,33 @@ public final class DiningBookingRecoveryPolicyTest {
             check(pending.nextAttemptAt() > now && !pending.due(now, true));
         }
         check(pending.settle(90_000).status() == Status.EXPIRED);
+    }
+
+    private static void lockedClaimsShareOneDeferredWakeup() {
+        long now = 80_000;
+        Recovery due = pending(1_000, 3_600_000).deferLocked(now);
+        Recovery shortlyDue = pending(90_000, 3_600_000).deferLocked(now);
+        for (Recovery deferred : new Recovery[] {due, shortlyDue}) {
+            check(deferred.attempts() == 0 && DEVICE_LOCKED.equals(deferred.lastError()));
+            check(deferred.nextAttemptAt() == now + LOCKED_BACKOFF_MS);
+            check(!deferred.due(now + 30_000, true));
+            check(deferred.due(deferred.nextAttemptAt(), true));
+        }
+        Recovery afterBackoff = pending(now + LOCKED_BACKOFF_MS, 3_600_000);
+        check(afterBackoff.equals(afterBackoff.deferLocked(now)));
+        Recovery expiresWhileLocked = pending(1_000, 90_000).deferLocked(now);
+        check(expiresWhileLocked.nextAttemptAt() == expiresWhileLocked.expiresAt());
+        check(expiresWhileLocked.settle(90_000).status() == Status.EXPIRED);
+    }
+
+    private static void lockingDuringLookupDoesNotConsumeAttempt() {
+        long now = 80_000;
+        Recovery original = pending(1_000, 3_600_000);
+        Recovery deferred = original.start(now).failed(now + 1_000, DEVICE_LOCKED);
+        check(deferred.attempts() == original.attempts());
+        check(DEVICE_LOCKED.equals(deferred.lastError()));
+        check(deferred.nextAttemptAt() == now + 1_000 + LOCKED_BACKOFF_MS);
+        check(!deferred.due(now + 31_000, true));
     }
 
     private static void confirmedClaimIgnoresRepeatingReconnects() {

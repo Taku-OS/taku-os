@@ -56,6 +56,17 @@ adb -s "$serial" shell 'content call --uri content://org.agentos.agent.home-feed
   After a restart between attempts, the watch and claim should still exist.
   Verify the interface agrees with the user-facing status and there is no
   additional booking or card.
+- Lock the phone before a due recovery. Verify that recovery delays the
+  next lookup by 15 minutes or stops at expiry, without using an attempt.
+  Repeat with the phone locking during a read. Unlock before the next
+  scheduled lookup.
+- While a background receipt read waits on OpenTable, use a separate poll
+  to record a vote and open its booking form. The poll state and UI should
+  advance while the receipt read is still pending.
+- On a development emulator, introduce an unowned task onto the reserved
+  recovery display. The broker must stop reading that display, release its
+  own display generation, and allow the next lookup to launch a new one.
+  An app on another display must keep its task.
 - Check the booking list with another branch of the same restaurant, and with a
   different time or party size. The detail must be refused if its full date or
   other required evidence cannot be verified.
@@ -78,7 +89,9 @@ actions.
 
 The dining and native-routing host suites cover durable claims, fallback
 selection, read-only navigation, receipt evidence, idempotent publication and
-retry outcomes. The Assistant and broker builds succeeded. The broker's
+retry outcomes. Host regressions also cover lockscreen deferral, poll vote
+progress while a recovery worker waits, and cleanup and reuse of the reserved
+display after task contamination. The Assistant and broker builds succeeded. The broker's
 Android API check reported zero missing references.
 
 On an isolated Android 36 emulator, an OpenTable test fixture supplied a

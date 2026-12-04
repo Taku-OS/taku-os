@@ -21,7 +21,9 @@ import java.util.function.BooleanSupplier;
 /** Recovers the existing receipt only. Checkout authorization stays in the original task. */
 final class DiningBookingRecovery {
     static final String FIELD = "bookingRecovery";
+    static final String NOTICE = "bookingRecoveryNotice";
     private static final String CHANNEL = "codex_tasks";
+    private static final String NOTICE_TAG = "taku-dining-recovery:";
     private static final int NOTIFICATION_ID = 2806;
 
     private DiningBookingRecovery() {}
@@ -97,62 +99,99 @@ final class DiningBookingRecovery {
         return new Wakeup(connectedAt, settleAt);
     }
 
+    private enum Check { SETTLE, LOOKUP, LOCKED }
+
+    private record Attempt(JSONObject watch, Recovery previous, Recovery started) {}
+
+    /** Called on the poll ledger executor during startup. */
+    static void settle(Context context) throws Exception {
+        prepare(context, Check.SETTLE);
+    }
+
+    /** Called on the worker. The broker can take tens of seconds to return. */
     static void run(Context context, boolean checkReceipts, BooleanSupplier connected) throws Exception {
-        boolean attempted = false;
+        Check check = checkReceipts ? readyForLookup(context, connected) : Check.SETTLE;
+        Attempt attempt = DiningPollBooking.serial(() -> prepare(context, check));
+        if (attempt != null) lookup(context, attempt, connected);
+    }
+
+    private static Check readyForLookup(Context context, BooleanSupplier connected) {
+        if (!unlocked(context)) return Check.LOCKED;
+        return connected.getAsBoolean() ? Check.LOOKUP : Check.SETTLE;
+    }
+
+    private static Attempt prepare(Context context, Check check) throws Exception {
+        Attempt selected = null;
+        long now = System.currentTimeMillis();
         for (Candidate row : pending(DiningPollBooking.ledger(context))) {
             JSONObject watch = row.watch();
             Recovery current = row.recovery();
-            long now = System.currentTimeMillis();
-            Recovery settled = current.settle(now);
+            Recovery settled = check == Check.LOCKED ? current.deferLocked(now) : current.settle(now);
             if (!settled.equals(current) || !watch.has(FIELD)) {
                 JSONObject written = DiningPollBooking.updateRecovery(context, watch, current, settled);
                 if (written == null) continue;
                 watch = written;
             }
-            if (!checkReceipts || attempted || !settled.due(now, connected.getAsBoolean())) continue;
+            if (check != Check.LOOKUP || selected != null || !settled.due(now, true)) continue;
             Recovery started = settled.start(now);
             watch = DiningPollBooking.updateRecovery(context, watch, settled, started);
-            if (watch == null) continue;
-            attempted = true;
-            lookup(context, watch, settled, started, connected);
+            if (watch != null) selected = new Attempt(watch, settled, started);
         }
+        return selected;
     }
 
     private static void lookup(
-            Context context,
-            JSONObject watch,
-            Recovery previous,
-            Recovery started,
-            BooleanSupplier connected)
+            Context context, Attempt attempt, BooleanSupplier connected)
             throws Exception {
+        JSONObject watch = attempt.watch();
         String watchId = watch.getString("id");
         Recovery result;
         try {
-            KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
-            if (keyguard == null || keyguard.isKeyguardLocked())
-                throw new IOException("BOOKING_RECOVERY_DEVICE_LOCKED");
             Reading reading =
                     read(
                             connected,
                             () -> {
+                                requireUnlocked(context);
                                 DiningBookingRead.reconcile(context, watch, false);
                                 return verified(context, watchId);
                             },
                             () -> {
+                                requireUnlocked(context);
                                 JSONObject returned = DiningBookingRead.forward(watch, "booking-recover");
                                 if ("NOT_FOUND".equals(returned.optString("recoveryResult"))
-                                        && returned.length() == 1
-                                        && connected.getAsBoolean()) return Reading.NOT_FOUND;
+                                        && returned.length() == 1) {
+                                    requireUnlocked(context);
+                                    if (!connected.getAsBoolean())
+                                        throw new IOException("BOOKING_RECOVERY_OFFLINE");
+                                    return Reading.NOT_FOUND;
+                                }
                                 return verified(context, watchId);
                             });
             if (reading == Reading.VERIFIED) return;
-            result = started.absent(System.currentTimeMillis(), previous);
+            result = attempt.started().absent(System.currentTimeMillis(), attempt.previous());
         } catch (Exception unavailable) {
-            result = started.failed(System.currentTimeMillis(), code(unavailable));
+            String reason = code(unavailable);
+            if ("BOOKING_RECEIPT_CANCELLED".equals(reason) && !unlocked(context))
+                reason = DEVICE_LOCKED;
+            result = attempt.started().failed(System.currentTimeMillis(), reason);
         }
         // The broker can have committed a verified receipt before a response was interrupted.
         // The compare-and-set refuses to replace that receipt or its completed recovery state.
-        DiningPollBooking.updateRecovery(context, watch, started, result);
+        Recovery outcome = result;
+        DiningPollBooking.serial(() -> {
+            DiningPollBooking.updateRecovery(context, watch, attempt.started(), outcome);
+            if (DEVICE_LOCKED.equals(outcome.lastError())) prepare(context, Check.LOCKED);
+            return null;
+        });
+    }
+
+    private static boolean unlocked(Context context) {
+        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+        return keyguard != null && !keyguard.isKeyguardLocked();
+    }
+
+    private static void requireUnlocked(Context context) throws IOException {
+        if (!unlocked(context)) throw new IOException(DEVICE_LOCKED);
     }
 
     private static Reading verified(Context context, String id) throws Exception {
@@ -167,22 +206,56 @@ final class DiningBookingRecovery {
         return code != null && code.matches("[A-Z][A-Z0-9_]{1,100}") ? code : "BOOKING_RECOVERY_UNVERIFIED";
     }
 
+    static boolean shouldNotifyPending(Recovery recovery) {
+        return recovery.pending() && shouldNotifyPending(recovery.lastError());
+    }
+
+    private static boolean shouldNotifyPending(String error) {
+        return switch (error) {
+            case "", "BOOKING_RECONCILE_TASK_NOT_ENDED", "BOOKING_RECEIPT_BUSY",
+                    "AUTOMATION_CLEANUP_UNVERIFIED", "POLL_AUTOMATION_CLEANUP_UNCONFIRMED" -> false;
+            default -> true;
+        };
+    }
+
+    static String noticeStatus(JSONObject watch) {
+        JSONObject recovery = watch == null ? null : watch.optJSONObject(FIELD);
+        if (recovery == null || !watch.optBoolean("active", true)) return "";
+        return switch (recovery.optString("status")) {
+            case "PENDING" -> watch.optBoolean(NOTICE) || shouldNotifyPending(recovery.optString("lastError"))
+                    ? "PENDING" : "";
+            case "NOT_FOUND", "EXHAUSTED", "EXPIRED" -> recovery.optString("status");
+            default -> "";
+        };
+    }
+
+    static void restoreNotices(Context context) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        for (var notification : manager.getActiveNotifications()) {
+            String tag = notification.getTag();
+            if (notification.getId() == NOTIFICATION_ID && tag != null && tag.startsWith(NOTICE_TAG))
+                show(context, tag.substring(NOTICE_TAG.length()));
+        }
+    }
+
     static void show(Context context, String id) {
         try {
-            JSONObject watch = DiningPollBooking.require(context, id);
-            Recovery state = status(watch);
-            if (state == null) return;
             NotificationManager manager = context.getSystemService(NotificationManager.class);
             if (manager == null) return;
-            String tag = "taku-dining-recovery:" + id;
-            if (state.status() == Status.CONFIRMED) {
+            String tag = NOTICE_TAG + id;
+            JSONObject watch = DiningPollBooking.ledger(context).optJSONObject(id);
+            String visible = noticeStatus(watch);
+            Recovery recovery = visible.isEmpty() ? null : status(watch);
+            if (recovery == null || !recovery.status().name().equals(visible)) {
                 manager.cancel(tag, NOTIFICATION_ID);
                 return;
             }
-            int title = state.pending()
+            Status state = Status.valueOf(visible);
+            int title = state == Status.PENDING
                     ? R.string.dining_recovery_pending
                     : R.string.dining_recovery_unconfirmed;
-            int message = switch (state.status()) {
+            int message = switch (state) {
                 case PENDING -> R.string.dining_recovery_pending_detail;
                 case NOT_FOUND -> R.string.dining_recovery_not_found_detail;
                 case EXHAUSTED -> R.string.dining_recovery_exhausted_detail;

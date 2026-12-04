@@ -294,6 +294,11 @@ final class DiningPollInput {
 
     /** A cancellation never detaches the remote Binder worker from its input/cleanup fence. */
     static JSONObject nativeCall(JSONObject argument) throws Exception {
+        return nativeCall(argument, Long.MAX_VALUE);
+    }
+
+    static JSONObject nativeCall(JSONObject argument, long workDeadline) throws Exception {
+        if (workDeadline != Long.MAX_VALUE) DiningBookingReconciliation.remainingMillis(workDeadline);
         String token = UUID.randomUUID().toString();
         File directory = new File(operationDirectory(), token);
         if (!directory.mkdirs()) throw error("DINING_POLL_OPERATION_UNAVAILABLE");
@@ -311,6 +316,7 @@ final class DiningPollInput {
         markPending(token);
         Process process;
         try {
+            if (workDeadline != Long.MAX_VALUE) DiningBookingReconciliation.remainingMillis(workDeadline);
             process = new ProcessBuilder("/system/bin/content", "call", "--uri",
                     "content://org.agentos.assistant.open-access", "--method", "dining/poll/send-native-v1",
                     "--arg", argument.toString()).redirectErrorStream(true).start();
@@ -318,11 +324,11 @@ final class DiningPollInput {
             forgetPending(token);
             throw notStarted;
         }
-        return awaitNative(process, cancel, cleanup, token, argument);
+        return awaitNative(process, cancel, cleanup, token, argument, workDeadline);
     }
 
     private static JSONObject awaitNative(Process process, File cancel, File cleanup, String token,
-            JSONObject argument) throws Exception {
+            JSONObject argument, long workDeadline) throws Exception {
         boolean interrupted = false;
         boolean confirmed = false;
         try {
@@ -335,7 +341,7 @@ final class DiningPollInput {
             Thread reader = new Thread(output, "dining-poll-native-reply");
             reader.setDaemon(true);
             reader.start();
-            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CALLBACK_MS);
+            long deadline = callbackDeadline(System.nanoTime(), workDeadline);
             for (;;) {
                 if (Thread.interrupted()) {
                     interrupted = true;
@@ -357,7 +363,10 @@ final class DiningPollInput {
                     return result;
                 }
                 if (System.nanoTime() >= deadline) {
-                    if (DiningBookingInput.RECOVER.equals(argument.optString("action"))) cancel(cancel);
+                    if (DiningBookingInput.RECOVER.equals(argument.optString("action"))) {
+                        cancel(cancel);
+                        throw error("BOOKING_RECOVERY_TIMEOUT");
+                    }
                     throw error("DINING_POLL_NATIVE_RESULT_UNKNOWN");
                 }
                 try {
@@ -378,6 +387,10 @@ final class DiningPollInput {
             if (process.isAlive()) process.destroyForcibly();
             if (interrupted) Thread.currentThread().interrupt();
         }
+    }
+
+    static long callbackDeadline(long startedAt, long workDeadline) {
+        return Math.min(workDeadline, startedAt + TimeUnit.MILLISECONDS.toNanos(CALLBACK_MS));
     }
 
     static JSONObject nativeResult(JSONObject envelope, JSONObject argument, String token,
