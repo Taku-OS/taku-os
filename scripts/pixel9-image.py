@@ -578,6 +578,33 @@ def validate_carrier_candidate(snap):
     return runpy.run_path(str(snap/'image/carrier_defaults.py'))['declaration']()
 
 
+def container_resources(inherited=None):
+    """Container limits plus the machine settings recorded for build.sh, kept consistent.
+
+    An explicit TAKU_BUILD_MACHINE means the caller chose a profile for this run, so its
+    limits replace the inherited container's. Otherwise retries keep the previous
+    container's limits, and the current profile's Ninja/Go settings must fit inside them.
+    """
+    explicit=bool(os.environ.get('TAKU_BUILD_MACHINE'))
+    limits={} if explicit or not inherited else inherited
+    gib=1024**3
+    cpus=(limits.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9
+    memory=limits.get('Memory') or CONFIG['memoryGiB']*gib
+    swap=limits.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*gib
+    problems=[]
+    if CONFIG['ninjaJobs']>cpus:problems.append(f"ninjaJobs {CONFIG['ninjaJobs']} > {cpus:g} CPUs")
+    if CONFIG['soongGoMaxProcs']>cpus:problems.append(f"soongGoMaxProcs {CONFIG['soongGoMaxProcs']} > {cpus:g} CPUs")
+    if CONFIG['soongGoMemoryLimitGiB']*gib>=memory:
+        problems.append(f"soongGoMemoryLimitGiB {CONFIG['soongGoMemoryLimitGiB']} >= {memory/gib:g} GiB memory")
+    if swap!=-1 and swap<memory:problems.append('memory plus swap is below memory')
+    if problems:
+        raise SystemExit('Machine profile '+CONFIG['machineProfile']+' does not fit the '
+                         +('inherited container limits' if limits else 'profile limits')+': '+'; '.join(problems)
+                         +'. Set TAKU_BUILD_MACHINE to the profile this run should use.')
+    settings={'machineProfile':CONFIG['machineProfile'],'ninjaJobs':CONFIG['ninjaJobs'],
+              'r8SerialGc':CONFIG['r8SerialGc'],'soongGoMemoryLimitGiB':CONFIG['soongGoMemoryLimitGiB'],
+              'soongGoMaxProcs':CONFIG['soongGoMaxProcs']}
+    return cpus,memory,swap,settings
 def start(resume=False,verify=False,incremental=False,snapshot_input=None,resources=None,kernel_cache_dir=None):
     prepare_started=time.monotonic()
     if subprocess.run(['docker','container','inspect',NAME],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
@@ -606,16 +633,13 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     if (snap/'image/google-apps.lock.json').is_file():
         apps=runpy.run_path(str(snap/'image/google_apps.py'))['build_mount'](snap,ROOT)
     apps_mount=[] if apps is None else ['--mount',f"type=bind,source={apps['path']},target=/src/vendor/taku-google-apps,readonly"]
-    resources=resources or {}
-    cpus=(resources.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9
-    memory=resources.get('Memory') or CONFIG['memoryGiB']*1024**3
-    swap=resources.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*1024**3
+    cpus,memory,swap,machine=container_resources(resources)
     run('docker','volume','create',VOLUME,stdout=subprocess.DEVNULL)
     commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     manifest=json.loads((snap/'input-manifest.json').read_text())
     runtime=manifest.get('runtimeIntegration')
     if runtime and runtime.get('readyForBuild') is not True:raise SystemExit('Runtime preparation is not approved build input')
-    inputs={'snapshotDigest':key,'snapshotPath':str(snap),'sourceCommit':commit,'sourceTreeDirty':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT)),'container':NAME,'volume':VOLUME,'referenceVolume':REFERENCE,'builderImage':IMAGE,'resumeCompile':resume,'verifyOnly':verify,'incrementalIntegration':incremental,'ninjaJobs':None if verify else CONFIG['ninjaJobs'],'cpuQuota':cpus,'memoryGiB':memory/1024**3,'memoryAndSwapGiB':swap/1024**3,'platform':SOURCE_LOCK['platform'],'r8SerialGc':CONFIG['r8SerialGc'],'buildNumber':build_number}
+    inputs={'snapshotDigest':key,'snapshotPath':str(snap),'sourceCommit':commit,'sourceTreeDirty':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT)),'container':NAME,'volume':VOLUME,'referenceVolume':REFERENCE,'builderImage':IMAGE,'resumeCompile':resume,'verifyOnly':verify,'incrementalIntegration':incremental,**machine,'ninjaJobs':None if verify else machine['ninjaJobs'],'cpuQuota':cpus,'memoryGiB':memory/1024**3,'memoryAndSwapGiB':swap/1024**3,'platform':SOURCE_LOCK['platform'],'buildNumber':build_number}
     if any(item['path']=='system/agent-app/out/TakuAgent.apk' for item in manifest['files']):
         ui_gate=runpy.run_path(str(ROOT/'image/agent_ui.py'))
         inputs['agentUi']=ui_gate['input_identity'](ui_gate['validate_inputs'](snap))
@@ -799,12 +823,11 @@ def updater_preview(base,profile):
             'snapshotParentDigest':snapshot_manifest['parentSnapshotDigest'],
             'snapshotOverlayPaths':snapshot_manifest['overlayPaths'],
             'moduleOnly':'Updater','container':preview_name,'parentSnapshotDigest':base}
+    cpus,memory,swap,machine=container_resources(info['HostConfig'])
+    inputs.update(machine,cpuQuota=cpus,memoryGiB=memory/1024**3,memoryAndSwapGiB=swap/1024**3)
     (results/'run-input.json').write_text(json.dumps(inputs,indent=2)+'\n')
-    resources=info['HostConfig']
     command=['docker','run','--name',preview_name,'--platform','linux/amd64',
-             '--cpus='+str((resources.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9),
-             '--memory='+str(resources.get('Memory') or CONFIG['memoryGiB']*1024**3),
-             '--memory-swap='+str(resources.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*1024**3)]
+             '--cpus='+str(cpus),'--memory='+str(memory),'--memory-swap='+str(swap)]
     for mount in [f'type=volume,source={VOLUME},target=/src',
                   f'type=volume,source={REFERENCE},target=/reference,readonly',
                   f'type=volume,source={PREVIOUS},target=/previous,readonly',
@@ -884,12 +907,11 @@ def google_apps_preview(candidate,telephony=False):
             'moduleOnly':'TeleService+Updater' if telephony else 'InternalGoogleApps','container':preview_name,
             'parentSnapshotDigest':current['snapshotDigest']}
     if carrier:inputs['carrierDefaults']=carrier
+    cpus,memory,swap,machine=container_resources(info['HostConfig'])
+    inputs.update(machine,cpuQuota=cpus,memoryGiB=memory/1024**3,memoryAndSwapGiB=swap/1024**3)
     (results/'run-input.json').write_text(json.dumps(inputs,indent=2)+'\n')
-    resources=info['HostConfig']
     command=['docker','run','--name',preview_name,'--platform','linux/amd64',
-        '--cpus='+str((resources.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9),
-        '--memory='+str(resources.get('Memory') or CONFIG['memoryGiB']*1024**3),
-        '--memory-swap='+str(resources.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*1024**3)]
+        '--cpus='+str(cpus),'--memory='+str(memory),'--memory-swap='+str(swap)]
     for mount in [f'type=volume,source={VOLUME},target=/src',
                   f'type=volume,source={REFERENCE},target=/reference,readonly',
                   f'type=volume,source={PREVIOUS},target=/previous,readonly',

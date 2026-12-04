@@ -16,7 +16,7 @@ The target is `tokay`, Pixel 9 12GB/256GB. The source baseline has moved to **Li
 
 ## Building on Mac mini
 
-Run these commands in the Taku workspace on Mac mini. MacBook remains for source development and later artifact downloads. Build parameters come from [build-config.json](build-config.json).
+Run these commands in the Taku workspace on Mac mini. MacBook remains for source development and later artifact downloads. Product build parameters come from [build-config.json](build-config.json); per-host CPU, memory and parallelism come from a [machine profile](../docs/build-machines.md) selected with `TAKU_BUILD_MACHINE`.
 
 Preparing the main reply component catalog requires Node.js 22.18+ and pinned npm dependencies in `system/agent-app` (initially run `npm --prefix system/agent-app ci`). Full asset preparation and the immutable source snapshot created by `start` generate `system/assistant/out/reply-assets/native/reply-contract.json` from the current directory. The snapshot explicitly seals this ignored file's SHA; Soong packages it with the Assistant APK, without depending on Node in the build container or later workspace changes.
 
