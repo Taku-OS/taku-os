@@ -100,7 +100,7 @@ This check needs no npm install, Android SDK, device or model account.
 env -u TAKU_OS_TRANSPORT -u TAKU_OS_SERIAL node sdk/cli/taku.mjs call methods.list
 ```
 
-It exits `0` and prints JSON with `protocol` set to `taku/0.1`, `ok` set to `true` and six methods under `result`. Then follow [your first change](docs/first-change.md), a short exercise that uses only Node.js.
+It exits `0` and prints JSON with `protocol` set to `taku/0.1`, `ok` set to `true` and one entry for each method in `core/methods.json` under `result` (12 on the commit this was checked against). Then follow [your first change](docs/first-change.md), a short exercise that uses only Node.js.
 
 ### Run the tests
 

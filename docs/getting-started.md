@@ -23,7 +23,7 @@ node --version
 env -u TAKU_OS_TRANSPORT -u TAKU_OS_SERIAL node sdk/cli/taku.mjs call methods.list
 ```
 
-Clearing the two environment variables applies only to this command and keeps it from inheriting a device configuration. On success the exit code is `0` and the JSON has `protocol` set to `taku/0.1` and `ok` set to `true`. `result` lists six methods: `methods.list`, `capabilities.list`, `extensions.list`, `system.info`, `displays.status` and `tasks.status`. The command reads [core/methods.json](../core/methods.json).
+Clearing the two environment variables applies only to this command and keeps it from inheriting a device configuration. On success the exit code is `0` and the JSON has `protocol` set to `taku/0.1` and `ok` set to `true`. `result` has one entry for each method in [core/methods.json](../core/methods.json): `system.info`, `displays.status`, `tasks.status`, `methods.list`, `capabilities.list`, `extensions.list` and the six `audio.*` methods (12 entries on the commit this was checked against). The command reads [core/methods.json](../core/methods.json).
 
 Next, try [your first change](first-change.md). It needs only Node.js. The call surface is described in the [protocol](protocol.md).
 
@@ -134,6 +134,6 @@ Run `python3 scripts/doctor.py --rom --network` first. The Dockerfile and pinned
 
 | Problem | What to do |
 | --- | --- |
-| `javac: command not found` or `Set JAVA_HOME to JDK 17 or newer.` | Install JDK 17+ and set `JAVA_HOME`. The SDK steps above work without a JDK |
+| `javac: command not found`, `Set JAVA_HOME to JDK 17 or newer.`, or `FileNotFoundError: [Errno 2] No such file or directory: 'javac'` (for example in `tests/carrier-defaults.test.py` during `npm run verify`, which then exits `1`) | Install JDK 17+ and set `JAVA_HOME`. This is a missing dependency, not a failed feature. The SDK steps above work without a JDK |
 | `Set ANDROID_SDK_ROOT to an Android SDK.` or missing platform or build tools | Install SDK platform 36 and build-tools 36.0.0, then set `ANDROID_SDK_ROOT` |
-| `DEVICE_REQUIRED` | The method needs a device. Use `methods.list`, which runs without one |
+| `DEVICE_REQUIRED` | The method needs a device. Use `methods.list`, which runs without one, or pass `--transport adb --serial ID`. See [troubleshooting errors](protocol.md#troubleshooting-errors) |

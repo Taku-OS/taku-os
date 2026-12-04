@@ -1,6 +1,6 @@
 # Your first change
 
-This exercise uses the SDK to read real repository metadata, then changes one line of a filter so you can see the output change. You need only a cloned repository and Node.js 20+. You do not need `npm install`, Python, a JDK, the Android SDK, a device or a model account.
+This exercise uses the SDK to read real repository metadata, then changes one line of a filter so you can see the output change. You need only a cloned repository and Node.js 22+. You do not need `npm install`, Python, a JDK, the Android SDK, a device or a model account.
 
 Run every command from the repository root. Practice files go in the git-ignored `out/first-change/` directory. If you have done this exercise before, keep a copy of any practice files you edited, because the next step overwrites them.
 
@@ -91,7 +91,7 @@ console.log('PASS: system.info without a transport returns DEVICE_REQUIRED');
 JS
 ```
 
-The command should exit `0` and print `PASS: system.info without a transport returns DEVICE_REQUIRED`. This shows the SDK preserves the protocol error. No current SDK method accepts non-empty parameters, and an unknown method returns `METHOD_NOT_FOUND`. See the [protocol](protocol.md) for the format.
+The command should exit `0` and print `PASS: system.info without a transport returns DEVICE_REQUIRED`. This shows the SDK preserves the protocol error. `methods.list` and the other non-audio methods accept no parameters (`INVALID_PARAMS` otherwise), and an unknown method returns `METHOD_NOT_FOUND`. See the [protocol](protocol.md) for the format and [troubleshooting errors](protocol.md#troubleshooting-errors) for real examples.
 
 ## Where to go next
 
