@@ -101,7 +101,7 @@ Two platform-compatibility issues were addressed before deploying `ec891cd`: And
 
 ## Four-screen recording and editing
 
-The main display uses real Android `screenrecord`; each background display samples its own mirror socket. The background recorder [record-multi-screens.py](../scripts/record-multi-screens.py) sends only `status` and `frame`, without operating the phone.
+The main display uses real Android `screenrecord`; each background display samples its own mirror socket. The background recorder [record-multi-screens.py](../../scripts/record-multi-screens.py) sends only `status` and `frame`, without operating the phone.
 
 Before recording, a controlled ADB connection creates separate loopback forwards for the same device's three named sockets and writes actual bindings into a private output directory:
 

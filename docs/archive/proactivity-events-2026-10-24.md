@@ -4,11 +4,11 @@ The first Taku proactivity release uses events and registrable observers, with p
 
 The code baseline is `codex/power-screen-assist-20261023`, HEAD `81524acaba06356964cbad5017e18c99c59194da`, including `f3180b27b88840fcf0c605a11fd2b7242ec855b4`. The review below also checked the uncommitted Assistant dev68 background-task and Ask User implementation in the working tree. Code and sources were checked on **2026-10-24**. This is a snapshot of branch capabilities, not a statement about main, the version currently installed on the phone or the latest ROM.
 
-The [trigger and policy maintenance design](proactivity-trigger-design.md) adds original-message links for S01–S06 from the Lark “Taku All Staff” group, community maintenance principles, the independent proactivity app and public extension contract, AI edits and rollback, selection of the latest N records needed by a policy, and current code gaps. The 89 events and their sources below are retained; implementation order has been updated to follow that design.
+The [trigger and policy maintenance design](../proactivity-trigger-design.md) adds original-message links for S01–S06 from the Lark “Taku All Staff” group, community maintenance principles, the independent proactivity app and public extension contract, AI edits and rollback, selection of the latest N records needed by a policy, and current code gaps. The 89 events and their sources below are retained; implementation order has been updated to follow that design.
 
 ## 0.1 development progress
 
-An [independent proactivity app](../system/proactivity/README.md), [public API and SDK](../system/proactivity/API.md), [request schema](../spec/proactivity-v1.schema.json) and [independent page observer](../examples/proactivity-observer/README.md) have been added. A plugin can register changes in its own pages, wait for user authorization, coalesce changes after they settle, select the latest N metadata records and publish real system hints. User tuning, disabling, version history, independent APK upgrades and policy rollback are supported. See [acceptance evidence and UI](reviews/proactivity-2026-10-24/README.md).
+An [independent proactivity app](../../system/proactivity/README.md), [public API and SDK](../../system/proactivity/API.md), [request schema](../../spec/proactivity-v1.schema.json) and [independent page observer](../../examples/proactivity-observer/README.md) have been added. A plugin can register changes in its own pages, wait for user authorization, coalesce changes after they settle, select the latest N metadata records and publish real system hints. User tuning, disabling, version history, independent APK upgrades and policy rollback are supported. See [acceptance evidence and UI](../reviews/proactivity-2026-10-24/README.md).
 
 The original 89 rows below remain a **catalog snapshot of Android sources and baseline capabilities**, preserving each source and its conditions. Version 0.1 has not connected every system source to the new host. The example proves only the public integration path from W05-like changes in its own pages to D03-like settling rules; it does not prove global Memory events, Jev processing of original images or Agent execution. The next first-release priorities are independently authorized real event sources and image/model/task adapters, followed by AI policy maintenance across plugins and merging user overrides. U02 still requires a separate ROM change.
 
@@ -38,7 +38,7 @@ Priorities: **P0** covers the first-release automatic original-image flow and ne
 
 | Module | Existing entry points | Remaining proactivity gaps |
 | --- | --- | --- |
-| Independent proactivity 0.1 | [Host and SDK](../system/proactivity/README.md), [independent plugin](../examples/proactivity-observer/README.md); persistent authorization and policies, user tuning, latest N metadata records, settling rules and real Surfaces receipts | Community integration loop implemented for events from a plugin's own pages; global sources, original-image Jev, authorized AI edits across plugins and a public Agent handoff are still missing |
+| Independent proactivity 0.1 | [Host and SDK](../../system/proactivity/README.md), [independent plugin](../../examples/proactivity-observer/README.md); persistent authorization and policies, user tuning, latest N metadata records, settling rules and real Surfaces receipts | Community integration loop implemented for events from a plugin's own pages; global sources, original-image Jev, authorized AI edits across plugins and a public Agent handoff are still missing |
 | Memory observation | [Service configuration][code-memory-config] subscribes to `typeWindowStateChanged`, `typeWindowContentChanged` and `typeViewScrolled`; [ObservationService][code-memory-observer] waits for 900ms of stability and checks source, main display, unlock and interactive state | Still depends on `MemoryStore.observing()` and page text; after `takeScreenshotOfWindow` succeeds, it immediately closes the image buffer without passing the original image to Jev |
 | Memory analysis | [MemoryStore][code-memory-store], [AnalysisJob][code-memory-job] and [module documentation][memory-doc] provide an independent switch, approximately 20-second coalescing, at most 5 records per batch, at most one batch per 15 seconds, 60 batches per hour, backoff and leases | These queues and budgets are for Memory text analysis. Original-image Jev scheduling needs independent configuration; bodies must not substitute for images |
 | Original-image suggestions | `onHandleScreenshot`, `showManualSuggestion` and `JevHintView` in [AssistantSession][code-session]; `analyzeScreen/analyzeJev` in [AgentRepository][code-repository]; [ImageScreenSuggestion][code-image] | Manual and image-bearing Jev branches exist; suggestions before acceptance remain inside the assistant overlay. Production automatic observation, independent scheduling, automatic hint publication and acceptance callbacks are not yet connected |
@@ -47,7 +47,7 @@ Priorities: **P0** covers the first-release automatic original-image flow and ne
 | Background tasks dev68 | [BackgroundScreenTasks][code-background] waits for a publication ACK before creating a new thread and submitting a task, and listens for bottom choices; [NativeBridge][code-native] handles real pending request/respond | Only `phone/askUser` and `phone/action/requestApproval` are connected; other questions, command/file/plugin approvals and free text are not fully covered |
 | TaskBroker | [TaskBroker][code-broker] and [Agent documentation][agent-doc] provide the single persistent queue, separate execution display, cancellation and terminal states; a broker restart does not automatically replay operations that were running | Proactive scheduling only submits and tracks tasks; it must not create another execution queue. Recovery and state validation need strengthening |
 | Input method and voice | [Taku IME][ime-doc] retracts suggestions on input, selection changes and keyboard dismissal; [ComposerToolbar][code-voice] provides callbacks for user-initiated voice input | IME signals are not yet delivered to proactive scheduling. Voice depends on an available local recognition service. IME-specific screenshot authorization does not automatically authorize general Jev observation |
-| Policy registration and context | Memory, Jev and system AI each have local settings and versions; [MemoryStore][code-memory-store] has internal browse, while public Agent queries remain search/get | No general TriggerRegistry, EventJournal, ContextSelector or AI policy tools exist yet. A Memory analysis batch is not the latest N events for a policy; see the [trigger design](proactivity-trigger-design.md) |
+| Policy registration and context | Memory, Jev and system AI each have local settings and versions; [MemoryStore][code-memory-store] has internal browse, while public Agent queries remain search/get | No general TriggerRegistry, EventJournal, ContextSelector or AI policy tools exist yet. A Memory analysis batch is not the latest N events for a policy; see the [trigger design](../proactivity-trigger-design.md) |
 
 ## Event catalog
 
@@ -137,7 +137,7 @@ The catalog covers 89 events in 12 categories, including opportunity sources, ob
 
 | ID and event | Source documentation and entry point | Current status and integration conditions | Priority |
 | --- | --- | --- | --- |
-| L01 Entering a geographic area (integrated) | Android GPS provider | [Location arrival events](../system/environment-signals/arrival/README.md) persist a one-shot arrival event for a registered caller. Callers handle any presentation. | P2 |
+| L01 Entering a geographic area (integrated) | Android GPS provider | [Location arrival events](../../system/environment-signals/arrival/README.md) persist a one-shot arrival event for a registered caller. Callers handle any presentation. | P2 |
 | L02 Leaving a geographic area (integrated) | [Geofencing][android-geofence]: EXIT | **Adapter required**. Exit may invalidate location-related opportunities. | P2 |
 | L03 Remaining within an area (integrated) | [Geofencing][android-geofence]: DWELL, loitering delay | **Adapter required**. A dwell event models remaining inside an area for a configured period. | P2 |
 | L04 Location updated or movement exceeds a threshold (native plus derived) | [LocationListener][android-location]: `onLocationChanged` | **Direct integration, authorization required**. Android location interfaces need not depend on GMS, but available providers, background restrictions and power consumption require real testing; the scheduler defines thresholds | P2 |
@@ -208,7 +208,7 @@ These sources are independent of screen observation. Their structured business d
 
 ### P0: policy maintenance and the original-image proactive flow first
 
-The table below defines delivery order across modules. See the [trigger design](proactivity-trigger-design.md) for interfaces, editing flows, context selection and individual completion criteria.
+The table below defines delivery order across modules. See the [trigger design](../proactivity-trigger-design.md) for interfaces, editing flows, context selection and individual completion criteria.
 
 | Order | Work | Main events | Completion criteria |
 | --- | --- | --- | --- |
@@ -236,7 +236,7 @@ For location, motion, peripherals, files, databases, cloud and browser events, e
 
 ## First-release frequency and scheduling parameters
 
-These are initial values for replay and limited real use, stored as editable policy defaults and global budgets. See the [trigger design](proactivity-trigger-design.md) for user overrides, template upgrades and rollback rules. They still need tuning against missed opportunities, unwanted interruptions, latency, power use and request volume. Existing Memory parameters remain in place and are not overwritten by the new values.
+These are initial values for replay and limited real use, stored as editable policy defaults and global budgets. See the [trigger design](../proactivity-trigger-design.md) for user overrides, template upgrades and rollback rules. They still need tuning against missed opportunities, unwanted interruptions, latency, power use and request volume. Existing Memory parameters remain in place and are not overwritten by the new values.
 
 | Item | Initial value or rule | Relationship to the existing implementation |
 | --- | --- | --- |
@@ -321,7 +321,7 @@ Historical note: the validation table in the [screen-suggestion record][screen-d
 [chrome-navigation]: https://developer.chrome.com/docs/extensions/reference/api/webNavigation
 [attelia]: https://ieeexplore.ieee.org/document/7146515/
 [attelia-paper]: https://www.julian-ramos.com/papers/Okoshi2015.pdf
-[mixed-initiative]: https://erichorvitz.com/chi99horvitz.pdf
+[mixed-initiative]: https://doi.org/10.1145/302979.303030
 [proactive-agent]: https://github.com/thunlp/ProactiveAgent
 [pare]: https://github.com/deepakn97/pare
 [memory-doc]: ../system/memory/README.md

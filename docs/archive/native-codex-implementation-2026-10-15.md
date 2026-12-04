@@ -22,7 +22,7 @@ The native queue uses App Server directly: submitting while idle calls turn/star
 6. Wi-Fi, FlClash, and assistant services recovered after cold boot; sending Hi from the desktop automatically opened the drawer and received a response, and subsequent replies in the same conversation passed.
 7. The latest version retained long-press power invocation and full-screen four-edge animation; stay-awake-while-plugged-in was restored to off.
 
-Full tests and screenshots: out/native-client-2026-10-15/. Structured acceptance record: [2026-10-15-native-codex-client.json](../evidence/builds/2026-10-15-native-codex-client.json). Visual report: [device UI and acceptance](reviews/pixel9-native-codex-2026-10-15.html).
+Full tests and screenshots: out/native-client-2026-10-15/. Structured acceptance record: [2026-10-15-native-codex-client.json](../../evidence/builds/2026-10-15-native-codex-client.json). Visual report: [device UI and acceptance](../reviews/pixel9-native-codex-2026-10-15.html).
 
 ## Service boundaries still incomplete
 
