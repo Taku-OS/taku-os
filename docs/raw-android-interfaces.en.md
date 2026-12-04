@@ -4,7 +4,7 @@
 
 This page answers a specific question: **what interfaces already exist before Taku OS adds agents, wrappers and extensions?** Use the inventory to explore product possibilities before deciding what belongs in the platform or an extension.
 
-The [API reference](https://docs.taku.ai/os/reference/) describes tasks and verification status. This page describes **raw declarations, permissions and source provenance**. The searchable declaration data is the detailed index; the domain table is a navigation aid, not a replacement for all Android APIs.
+The [API reference](https://docs.taku.ai/os/reference/) describes tasks and verification status. This page describes **raw declarations, permissions and source provenance**. The searchable declaration data is the detailed index; the domain table is a navigation aid, not a replacement for all Android APIs. See [current status](current-status.md) for current ROM and component verification status.
 
 ## Pinned baseline and completeness
 

@@ -54,7 +54,12 @@ Use the [capability proposal form](https://github.com/Taku-OS/taku-os/issues/new
 
 ### Write a plugin
 
-Start with [plugin development](docs/plugins/README.md) and the samples in [examples/godmode/](examples/godmode). A good plugin validates against the manifest schema, says which host it was tested on and states what it does not cover. Plugins run as trusted code, so be clear about what yours can reach. Follow the [published first-plugin tutorial](https://docs.taku.ai/os/extensions/first-plugin/).
+Taku OS has two separate plugin tracks—choose the one that matches what you are building:
+
+- **Community Skill / MCP plugins (`.codex-plugin/plugin.json`):** Extend the agent with reusable instructions and MCP tools managed through the Codex marketplace (`taku-plugin`). Follow the [published first-plugin tutorial](https://docs.taku.ai/os/extensions/first-plugin/).
+- **System / God Mode host plugins (`manifest.json`):** Extend the on-device `taku_godmode` host with JVM/Android DEX plugins or local `tool-provider` / `check-provider` MCP packages. Start with [plugin development](docs/plugins/README.md) and the samples in [examples/godmode/](examples/godmode).
+
+A good plugin validates against its manifest schema, says which host it was tested on and states what it does not cover. Both tracks run as trusted code, so be clear about what yours can reach.
 
 ### Improve the documentation
 
@@ -78,8 +83,8 @@ Choose the row that matches what you are changing.
 | --- | --- |
 | Read the SDK method list and make a first change | Git and Node.js 22+. No `npm install` |
 | Run the full offline checks | Node.js 22+, Python 3.11+ (3.12 recommended) and JDK 17+ |
-| Build the React Native UI | Node.js 22.18+ and npm dependencies. Android builds also need a JDK and the Android SDK |
-| Build the native Android components | Bash, Python 3.11+ (3.12 recommended), JDK 17+, Android SDK 36, zip and unzip |
+| Build the React Native UI (`system/agent-app`) | Node.js 22.18+ or 24.x (CI pins `24.22.2` with `npm >= 11.19`) and npm dependencies. Android builds also need a JDK and the Android SDK |
+| Build the native Android components | Bash, Python 3.11+ (3.12 recommended), JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Android SDK 36, zip, unzip, and `npm --prefix system/agent-app ci` (for `export-reply-contract.ts` / `zod` during the Assistant build) |
 | Build the full Pixel 9 image | The Docker builder and pinned inputs described in [getting started](docs/getting-started.md#build-the-full-image) |
 
 ### Get the source
@@ -100,7 +105,7 @@ This check needs no npm install, Android SDK, device or model account.
 env -u TAKU_OS_TRANSPORT -u TAKU_OS_SERIAL node sdk/cli/taku.mjs call methods.list
 ```
 
-It exits `0` and prints JSON with `protocol` set to `taku/0.1`, `ok` set to `true` and six methods under `result`. Then follow [your first change](docs/first-change.md), a short exercise that uses only Node.js.
+It exits `0` and prints JSON with `protocol` set to `taku/0.1`, `ok` set to `true` and 12 methods under `result` from `core/methods.json` (3 metadata methods, 3 read-only device probes and 6 `audio.*` methods). Then follow [your first change](docs/first-change.md), a short exercise that uses only Node.js.
 
 ### Run the tests
 
@@ -136,7 +141,7 @@ npm test
 
 ### Run on an emulator or a device
 
-Runtime behavior has to be checked on an isolated emulator or a named physical device. Use a test environment, not a phone you depend on. Use the [mobile installation guide](https://docs.taku.ai/quickstart/mobile/) and the documented component setup. A distributable clean Taku emulator image remains pending. `scripts/start-emulator.py` starts an existing development AVD. The AVD setup behind the documented results is in the [emulator reference](docs/pitfalls/emulator-reference.md).
+Runtime behavior has to be checked on an isolated emulator or a named physical device. Use a test environment, not a phone you depend on. Use the [mobile installation guide](https://docs.taku.ai/quickstart/mobile/) and the documented component setup. Published emulator images are available on [GitHub Releases](https://github.com/Taku-OS/taku-os/releases), including the ARM64 image (`v1.4.0`) and the Windows x86_64 preview (`emulator-x86_64-202612030738`). Use `image/emulator/start.py` to launch a verified downloaded or locally built Taku emulator image in its own AVD, and `scripts/start-emulator.py` to start an existing development AVD with host keyboard input enabled. The AVD setup behind the documented results is in the [emulator reference](docs/pitfalls/emulator-reference.md).
 
 ## Project layout
 
@@ -150,9 +155,13 @@ Runtime behavior has to be checked on an isolated emulator or a named physical d
 | `adapters/` | Android transport and agent runtime adapters |
 | `system/assistant/` | Native Home and Assistant, task service, settings and preinstalled agent documentation |
 | `system/agent-app/` | React Native session UI, with its own [AGENTS.md](system/agent-app/AGENTS.md) and [README](system/agent-app/README.md) |
+| `system/ai/` | Taku AI public client and scenario interfaces |
+| `system/audio-engine/` | Kotlin Audio Engine (local dictation/reading and experimental media/call translation) |
 | `system/memory/` | Standalone Memory app |
 | `system/plugins/` | Plugin manager, hosts and management page |
-| `system/inputmethod/`, `system/proactivity/`, `system/surfaces/`, `system/display/` | Input method, proactive suggestions, system surfaces and displays |
+| `system/inputmethod/`, `system/proactivity/`, `system/surfaces/`, `system/display/`, `system/overlay/` | Input method, proactive suggestions, system surfaces, virtual displays and resource overlay |
+| `system/island/`, `system/lockscreen/`, `system/desktop-widgets/` | SystemUI island, SystemUI lock screen and standalone Clock/Weather desktop widgets |
+| `system/environment-signals/`, `system/notebook/`, `system/taku-surf/` | Cellular/location environment signals, Taku Notebook collections and Taku Surf web-app browser |
 | `tooling/` | App kit and development diagnostics |
 | `image/` | Pinned source locks, product configuration, patches and image checks |
 | `examples/` | SDK, phone app and plugin examples |
@@ -183,8 +192,6 @@ fix(inputmethod): keep the draft after a failed send
 
 The draft was cleared before the send result came back, so a failed
 send lost the text.
-
-Signed-off-by: Your Name <you@example.com>
 ```
 
 | Part | Common values in this repository |
@@ -213,7 +220,7 @@ Run the checks for what you changed, from the repository root unless noted. [Dev
 | New setting or user-visible feature | The GUI and the agent share the same source of truth and validation. Add preinstalled command docs and verify reads and writes on an isolated emulator. See [Agent parity](#agent-parity) |
 | UI or device behavior | Attach real screenshots or recordings. State the version, Android, API and ABI, the device, UID or permissions, and the steps. Record emulator, physical-device and full-ROM results separately |
 
-CI runs `npm run verify`, shell syntax checks and the app kit API tests on every push and pull request. Check Android builds and device behavior yourself.
+CI runs seven jobs defined in [.github/workflows/ci.yml](.github/workflows/ci.yml) on every push and pull request: `core` (`npm run verify`, display patch tests, shell syntax checks and Frida lockfile audit), `app-api`, `agent-app`, `plugin-host` (Linux and macOS), `assistant-proactive-events`, `android-plugins` and `secret-scan`. Check other Android component builds and device behavior yourself.
 
 If your environment has no JDK, SDK or device, say which checks did not run and why. Documentation-only changes do not need flashing, installing or signing in.
 
@@ -232,7 +239,7 @@ The current project does not require DCO or CLA, as stated in [GOVERNANCE.md](GO
 5. **Check contribution rights.** Follow the current [contribution policy](#commit-sign-off-dco).
 6. **Open the pull request.** Fill in the [pull request template](.github/pull_request_template.md). Describe the final behavior, the problem it solves, what you verified and what is not covered. For documentation, say what a reader can now do. Link the issue with `Closes #123`. Use a draft pull request if it is not ready for review.
 7. **Get CI to pass.** If a failure isn't caused by your change, say so in the pull request.
-8. **Respond to review.** Reviewers come from [CODEOWNERS](.github/CODEOWNERS). Push new signed-off commits to the same branch, and keep the description up to date if the change moves. Leave **Allow edits by maintainers** on, so that a maintainer can help finish the branch.
+8. **Respond to review.** Reviewers come from [CODEOWNERS](.github/CODEOWNERS). Push new commits to the same branch, and keep the description up to date if the change moves. Leave **Allow edits by maintainers** on, so that a maintainer can help finish the branch.
 
 ## AI-assisted contributions
 
