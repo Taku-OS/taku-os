@@ -208,6 +208,12 @@ sh_binary {
 }
 
 sh_binary {
+    name: "taku-display-host",
+    src: "image/runtime/taku-display-host",
+    system_ext_specific: true,
+}
+
+sh_binary {
     name: "taku-ui-inspect",
     src: "image/runtime/taku-ui-inspect",
     system_ext_specific: true,

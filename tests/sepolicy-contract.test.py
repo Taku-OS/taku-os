@@ -9,6 +9,14 @@ SEPOLICY_DIR = ROOT / 'image/sepolicy'
 
 
 class SepolicyContractTests(unittest.TestCase):
+    def test_named_display_hosts_share_the_display_domain(self):
+        display = self.read_te('taku_display.te')
+        self.assertIn('domain_auto_trans({ taku_broker taku_agent_worker shell }, taku_display_host_exec, taku_display)', display)
+        self.assertIn('neverallow taku_display taku_secret_file:', display)
+        wrapper = (ROOT / 'system/display/phone-display').read_text()
+        self.assertIn('setsid /system_ext/bin/taku-display-host "$screen_key" 9>&-', wrapper)
+        self.assertNotIn('org.agentos.lab.VirtualDisplayHost', wrapper)
+
     def test_ui_inspection_callbacks_cannot_reach_broker_or_credentials(self):
         inspector = self.read_te('taku_ui_inspect.te')
         self.assertIn('domain_auto_trans(taku_broker, taku_ui_inspect_exec, taku_ui_inspect)', inspector)
