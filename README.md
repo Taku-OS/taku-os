@@ -1,191 +1,234 @@
 <h1 align="center">Taku OS</h1>
 
-<p align="center"><img src="docs/media/taku-os-banner.gif" alt="Taku OS — Every era needs its OS, for your phone" width="100%"></p>
+<p align="center"><img src="docs/media/taku-os-banner.webp" alt="Taku OS — Every era needs its OS, for your phone" width="100%"></p>
 
 <p align="center"><strong>An open-source operating system for your phone, built for the AI era.</strong></p>
 
-<p align="center">AI is part of the system. The agent can work across supported apps, create new ones, use your camera and sensors, and interact with connected devices, subject to device support and permissions.</p>
+<p align="center">AI runs as part of the operating system. The on-device agent works across supported apps, generates new apps on demand, accesses your camera and sensors, and coordinates background workspaces within explicit permission boundaries.</p>
 
-<p align="center"><a href="#get-started">Get started</a> · <a href="https://docs.taku.ai">Docs</a> · <a href="https://github.com/Taku-OS/taku-os/releases">Releases</a> · <a href="https://taku.ai">Website</a> · <a href="https://discord.gg/NYK47Ngucm">Discord</a> · <a href="LICENSE">License</a></p>
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/Taku-OS/taku-os/releases/latest"><img src="https://img.shields.io/github/v/release/Taku-OS/taku-os?label=Latest%20Release" alt="Latest Release"></a>
+  <a href="https://github.com/Taku-OS/taku-os/actions/workflows/ci.yml"><img src="https://github.com/Taku-OS/taku-os/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://discord.gg/NYK47Ngucm"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://trendshift.io/repositories/374755"><img src="https://img.shields.io/badge/Trendshift-Trending-orange" alt="Trendshift"></a>
+</p>
+
+<p align="center"><a href="#get-started">Get started</a> · <a href="https://docs.taku.ai/os/">Docs</a> · <a href="https://github.com/Taku-OS/taku-os/releases">Releases</a> · <a href="https://taku.ai">Website</a> · <a href="https://discord.gg/NYK47Ngucm">Discord</a> · <a href="LICENSE">License</a></p>
 
 <p align="center">English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a></p>
 
-## Research Preview
-
-Taku OS is currently in an early stage of development and is intended for testing and development. Preview images are `userdebug` builds signed with public AOSP development keys (`test-keys`) for unlocked bootloaders — **do not re-lock the bootloader (`fastboot flashing lock`)**, do not sideload untrusted APKs, and do not use Taku OS on a primary work or banking phone.
+---
 
 ## What is Taku OS?
 
-Taku OS is built on Android and supports common Android apps. You can power the agent with your own API key (BYOK) or sign in with your ChatGPT subscription.
+Taku OS is built on Android 17 and runs regular Android apps. Connect your own model API key (BYOK) or sign in with a ChatGPT subscription to power the on-device agent.
 
-Most phone assistants live inside a single app and wait for a question. In Taku OS, the agent runs on your phone and can use system capabilities directly, allowing tasks to span supported apps, your camera, and system settings. You can explore the system code, understand how it works, and change it to suit your needs.
+Most phone assistants stay inside one app and wait for a question. In Taku OS, the agent lives inside the system and uses standard Android interfaces, background displays, and hardware services directly. Tasks can span apps, camera input, and system settings, and every setting exposed to the GUI is also reachable by the agent through the same source of truth.
 
-This repository contains the Taku OS system ROM and documentation, but not the server-side services. Taku for Mac and Marketplace are separate products and are not open source.
+This repository open-sources the Taku OS system components, agent UI, SDK, plugin host, ROM integration tooling, and engineering documentation under Apache-2.0. The full upstream AOSP/LineageOS source tree, hosted server-side services, Taku for Mac, and the hosted Marketplace are maintained separately and are not part of this repository.
 
-## Yours to shape, everywhere
+| Way to try | Supported target | Where to start |
+| --- | --- | --- |
+| **Physical phone** | Pixel 9 (`tokay`), Android 17 | [Mobile quickstart](https://docs.taku.ai/quickstart/mobile/) · [Latest release](https://github.com/Taku-OS/taku-os/releases/latest) |
+| **ARM64 emulator** | Apple Silicon (M1+) or ARM64 Linux (KVM) | [ARM64 image (`v1.4.0`)](https://github.com/Taku-OS/taku-os/releases/download/v1.4.0-20261118070714/TakuOS-emulator-arm64-images.tar.gz) · [Emulator guide](https://docs.taku.ai/os/install/emulator/) |
+| **Windows x86_64 emulator** | Windows x86_64 preview (subset of ARM64 modules) | [x86_64 preview release](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) |
+| **Local SDK (30 seconds)** | macOS / Linux / Windows with Node.js 22+ | [`docs/first-change.md`](docs/first-change.md) |
 
-Say what you need. Keep what works. Click any video to watch it in full.
-
-### A home screen made for you
-
-Say “I need a change of mood”, and Taku repaints your wallpaper and builds matching widgets that actually work. Refine it through conversation, save it, and come back to it later.
-
-https://github.com/user-attachments/assets/17dd630e-1bea-4340-9280-8a2630877ad0
-
-<p align="right"><sub>Web demo · sample data</sub></p>
-
-### A Feed you shape
-
-Ask for a plant diary, and Taku puts a watering card with reminders at the top of your Feed.
-
-https://github.com/user-attachments/assets/bec68954-5b38-4f4f-813b-d6c0a3f7e257
-
-<p align="right"><sub>Web demo · sample data</sub></p>
-
-Say “Less Instagram, more about my Kyoto trip”, and Taku turns Instagram down and puts a trip countdown in its place.
-
-https://github.com/user-attachments/assets/f94146e8-47ea-4c48-89a7-1bcca74d9b9a
-
-<p align="right"><sub>Web demo · sample data</sub></p>
-
-### Can't find the app you need? Build one.
-
-Photograph a menu and ask for an app. The agent writes the code, compiles it, installs it, and opens an ordering app with dish photos, nutrition estimates, and a meal log.
-
-https://github.com/user-attachments/assets/5259f48b-9422-4ec7-885e-80bacade1df6
-
-<p align="right"><sub>Pixel 9 · real device · camera and menu kit in review: <a href="https://github.com/Taku-OS/taku-os/pull/58">#58</a></sub></p>
-
-### Settings, without the search
-
-No more digging through menus. Ask the agent to change supported system settings for you.
-
-## Eyes and ears
-
-With Taku OS, the agent can use your phone's hardware to interact with the world around you.
-
-- **Describe a look, get a camera filter.** Tell the agent the look you want, and it adjusts the camera filter while you shoot.
-- **Translate a conversation live.** In Tokyo, hear the other person's Japanese translated into English through your earbuds. Reply in English, and the Japanese translation plays through your phone's speaker.
-- **Access your phone's hardware.** The camera, microphone, Wi-Fi, Bluetooth, and motion sensors are accessible to the agent through supported interfaces. Availability depends on the device, drivers, and permissions.
-
-## Intelligence everywhere
-
-The agent isn't stuck inside one app. It works across your apps, gets things ready before you ask, and is always within reach.
-
-### Across apps
-
-Ask for a table for four, and Taku reads the group chat in WhatsApp, finds a place in Google Maps and TableCheck that suits everyone, and books it once you pick.
-
-https://github.com/user-attachments/assets/b3a4a4d5-6325-4d3f-8904-c79df1dbfa70
-
-<p align="right"><sub>Web demo · sample data</sub></p>
-
-On a real phone, the agent does this on a background screen while you keep using yours. It runs a poll in the group, books the table, adds it to your calendar, and prepares a ride.
-
-https://github.com/user-attachments/assets/2917a0b2-f791-42c5-bc9c-efa541d0e5e1
-
-<p align="right"><sub>Pixel 9 · real device</sub></p>
-
-### Ready before you ask
-
-Screenshot a post about Kyoto, and Taku checks you in for your flight, finds a hotel near Gion, and puts the whole trip in one panel.
-
-https://github.com/user-attachments/assets/1b206f6d-68fb-427c-a6eb-e47d8a5633ff
-
-<p align="right"><sub>Web demo · sample data</sub></p>
-
-Save a post to Notebook. When you later walk near the place it mentions, Taku brings back the post and offers directions.
-
-https://github.com/user-attachments/assets/38ebb70f-53e5-4d67-9aa1-c3a06513d6c3
-
-<p align="right"><sub>Pixel 9 · real device</sub></p>
-
-### Watch it work
-
-Ask for a file-upload animation. The agent finds the motion reference you saved and builds a Figma prototype on a background screen you can watch.
-
-https://github.com/user-attachments/assets/405f5043-d434-43f2-9cd4-7b5eeee0f415
-
-<p align="right"><sub>Pixel 9 · real device · Figma pieces in review: <a href="https://github.com/Taku-OS/taku-os/pull/82">#82</a>, <a href="https://github.com/Taku-OS/taku-os/pull/75">#75</a></sub></p>
-
-### Always within reach
-
-- **Tap and speak.** Tap the voice input at the bottom of the screen and say what you need.
-- **Hold the side button.** Enter voice mode and keep the conversation going.
-- **Go Live.** Talk with the agent in real time and let it work while you continue using your phone.
-
-**What would you build?** We're curious what AI can do with access to system-level capabilities. Bring your ideas, experiment with Taku OS, and show us what a phone could do. To see the code behind each real-device video, read [docs/cases.md](docs/cases.md).
+---
 
 ## Get started
 
-Prepare your device, let your coding agent guide the setup, then start exploring and building.
+> [!WARNING]
+> **Research Preview:** Taku OS is in early development for testing and engineering work. Preview ROMs are `userdebug` builds signed with public AOSP development keys (`test-keys`) for unlocked bootloaders. **Never re-lock the bootloader (`fastboot flashing lock`) after flashing**, do not sideload untrusted APKs, and do not install Taku OS on a primary work or banking phone.
 
 ### Choose how to try Taku OS
 
-**On a phone**
+**On a Pixel 9 (`tokay`)**
 
-You'll need a computer, a phone that supports installing Taku OS, and a USB cable that supports data transfer. We recommend Pixel 9, our current test device. Other Android devices may work, but compatibility has not been verified. Check the current device status and back up your phone before proceeding.
+You need a computer, a Pixel 9 (`tokay`) with an unlocked bootloader, and a data-capable USB cable. Other Android models are not verified yet. Back up your phone and check [device status](https://docs.taku.ai/os/capabilities/status/) (or [docs/current-status.md](docs/current-status.md)) before flashing.
 
-[Download Taku OS for Pixel 9 (`tokay`)](https://github.com/Taku-OS/taku-os/releases/latest) · [Recovery helper](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-tokay-recovery.zip) · [Latest metadata JSON](https://github.com/Taku-OS/taku-os/releases/latest/download/latest.json)
+[Mobile quickstart guide](https://docs.taku.ai/quickstart/mobile/) · [Latest Pixel 9 release](https://github.com/Taku-OS/taku-os/releases/latest) · [Recovery helper](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-tokay-recovery.zip) · [Release manifest (`latest.json`)](https://github.com/Taku-OS/taku-os/releases/latest/download/latest.json)
 
 **In an emulator**
 
-Don't have a compatible phone? You can try Taku OS in an emulator without changing your phone. Make sure your computer can run an Android ARM64 virtual device, then download the emulator image.
+- **Apple Silicon Mac (M1+) or ARM64 Linux with KVM:** [Download the ARM64 emulator image (`v1.4.0`)](https://github.com/Taku-OS/taku-os/releases/download/v1.4.0-20261118070714/TakuOS-emulator-arm64-images.tar.gz) and follow the [Emulator guide](https://docs.taku.ai/os/install/emulator/).
+- **Windows x86_64 (Preview):** [Download the Windows x86_64 emulator preview](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) (note: ARM64-only modules such as GMS, IME, Audio Engine, and on-device Codex/Magpie are omitted on x86_64; see [image/emulator/README.md](image/emulator/README.md)).
 
-[Download the ARM64 emulator image](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz)
+**Try the SDK locally in 30 seconds (no phone required)**
+
+```sh
+git clone https://github.com/Taku-OS/taku-os.git && cd taku-os
+node sdk/cli/taku.mjs call methods.list
+```
+
+*(If `TAKU_OS_TRANSPORT` or `TAKU_OS_SERIAL` is already set in your shell, unset them or prefix `env -u TAKU_OS_TRANSPORT -u TAKU_OS_SERIAL` on macOS/Linux.)*
 
 ### Let your coding agent guide the setup
 
-Once you're ready, paste the following into Claude Code, Codex, or another coding agent. Follow its instructions and complete any steps that require your input or confirmation.
+Paste the prompt below into Claude Code, Codex, or another coding agent. Review each command before approving any unlock or flash step.
 
 ```text
 Read https://github.com/Taku-OS/taku-os/blob/main/docs/agent-setup.md and set up Taku OS for me on my phone or in the emulator.
 ```
 
-### Connect a model and start exploring
+### Connect a model and build
 
-Once Taku OS starts, sign in and choose a model. You can use your own API key or sign in with your ChatGPT subscription.
+Once Taku OS boots, sign in with your own API key (BYOK) or ChatGPT subscription. Google apps and the Play Store are optional; some third-party apps behave differently on unlocked or modified devices.
 
-Some apps may not work as expected on rooted or modified devices. Google apps and the Play Store are optional.
+From there, explore [your first SDK change](docs/first-change.md), build a [Skill/MCP plugin](https://docs.taku.ai/os/extensions/first-plugin/), write a [system God Mode plugin](docs/plugins/README.md), or modify OS components using [docs/getting-started.md](docs/getting-started.md).
 
-### Make it your own
+---
 
-After trying Taku OS, you can modify the system code directly or start by building your first plugin to add your own functionality.
+## Generative UI & On-Device Apps
 
-## Documentation
+Describe what you need and keep what works. Below are curated **Pixel 9 real-device recordings**; see [docs/cases.md](docs/cases.md) for the code behind every video.
 
-| Topic | Link |
-| --- | --- |
-| Guides and API reference | [docs.taku.ai](https://docs.taku.ai) |
-| Current status by device | [docs/current-status.md](docs/current-status.md) |
-| Plugin development | [docs/plugins/README.md](docs/plugins/README.md) |
-| Real-device cases | [docs/cases.md](docs/cases.md) |
-| Philosophy | [PHILOSOPHY.md](PHILOSOPHY.md) |
+### Build an app on the phone
+
+Photograph a menu and ask for an app. The agent writes the code, compiles it on device, installs it, and opens an ordering app with dish photos, nutrition estimates, and a meal log.
+
+https://github.com/user-attachments/assets/5259f48b-9422-4ec7-885e-80bacade1df6
+
+<p align="center"><sub>Pixel 9 · real device · code on <code>main</code> (<a href="docs/cases.md#menu-scan-to-ordering-app">code breakdown</a>)</sub></p>
+
+---
+
+## Direct Hardware & System Control
+
+Taku OS exposes phone hardware and system settings to the agent through standard Android interfaces under explicit permission boundaries (availability depends on device drivers and permissions):
+
+- **System settings without hunting through menus:** Every setting exposed in the GUI is also reachable by the agent through standard `settings`, `cmd`, and `content` interfaces (for example, `content call --uri content://org.agentos.assistant.open-access --method workspaces/list --arg '{}'`). See [docs/agent-open-access.md](docs/agent-open-access.md).
+- **Camera filters on demand:** Describe the look you want and the agent adjusts camera filters while you shoot.
+- **Live conversation translation:** Hear another language translated in your earbuds and play translated replies through the speaker, powered by [system/audio-engine](system/audio-engine/README.md).
+- **Sensors & connectivity:** Camera, microphone, Wi-Fi, Bluetooth, location, and motion sensors are reachable through documented interfaces in [docs/raw-android-interfaces.en.md](docs/raw-android-interfaces.en.md).
+
+---
+
+## Cross-App & Proactive Agent
+
+The agent is not confined to one app window. It works across apps on background displays, recalls saved context when relevant, and stays reachable by voice.
+
+### Multi-app tasks on a background screen
+
+Ask for a group dinner. While you keep using your phone, the agent runs a poll in WhatsApp, books a table, adds the event to your calendar, and prepares a ride on a background workspace.
+
+https://github.com/user-attachments/assets/2917a0b2-f791-42c5-bc9c-efa541d0e5e1
+
+<p align="center"><sub>Pixel 9 · real device · code on <code>main</code> (<a href="docs/cases.md#group-dinner">code breakdown</a>)</sub></p>
+
+---
+
+### Location-aware recall from Notebook
+
+Save a social post to Notebook. When you later walk near the place it mentions, Taku brings the original post back and offers directions.
+
+https://github.com/user-attachments/assets/38ebb70f-53e5-4d67-9aa1-c3a06513d6c3
+
+<p align="center"><sub>Pixel 9 · real device · code on <code>main</code> (<a href="docs/cases.md#save-a-post-get-reminded-nearby">code breakdown</a>)</sub></p>
+
+---
+
+### Watch the agent build in real time
+
+Ask for a file-upload animation. The agent recalls your saved motion reference from Notebook and builds a Figma prototype on a background screen you can watch live.
+
+https://github.com/user-attachments/assets/405f5043-d434-43f2-9cd4-7b5eeee0f415
+
+<p align="center"><sub>Pixel 9 · real device · Notebook &amp; motion skill on <code>main</code> · desktop bridge in review: <a href="https://github.com/Taku-OS/taku-os/pull/75">#75</a> (<a href="docs/cases.md#saved-post-to-figma-prototype">code breakdown</a>)</sub></p>
+
+---
+
+### Voice & live entry
+
+- **Tap and speak** from the bottom voice bar.
+- **Hold the side button** to enter voice mode from any screen.
+- **Go Live** to talk in real time while the agent works in the background.
+
+<details>
+<summary>More interactive web-demo clips (5 scripted playground scenes)</summary>
+
+These clips were recorded from the interactive web playground using sample data (see [docs/cases.md](docs/cases.md#what-taku-os-can-do-web-demo-recordings) and [docs.taku.ai/os/capabilities/cases/](https://docs.taku.ai/os/capabilities/cases/) for full context):
+
+- **Dynamic home screen:** [playground-mood.mp4](docs/media/cases/playground-mood.mp4)
+- **Plant diary in Feed:** [playground-plant.mp4](docs/media/cases/playground-plant.mp4)
+- **Feed priority tuning (Kyoto trip):** [playground-less.mp4](docs/media/cases/playground-less.mp4)
+- **Group dinner booking flow:** [playground-dinner.mp4](docs/media/cases/playground-dinner.mp4)
+- **Screenshot to Kyoto travel panel:** [playground-kyoto.mp4](docs/media/cases/playground-kyoto.mp4)
+
+</details>
+
+---
 
 ## Architecture
 
-```text
-Home / Feed, Agent app, widgets, notifications
-                 ↓
-Task service (one queue, one task lifecycle)
-                 ↓
-Agent runtime on the phone → model gateway → online model API
-                 ↓
-Android system tools, framework, apps, and hardware
+```mermaid
+flowchart TD
+    Surfaces["Interaction Surfaces<br/>(Home / Feed, Agent UI, Widgets, Voice, Mirror UI)"]
+    TaskService["Task Service<br/>(Single Queue &amp; Task Lifecycle)"]
+    Runtime["On-Device Agent Runtime<br/>(Codex App Server)"]
+    Gateway["Model Gateway<br/>(ChatGPT / Local Magpie)"]
+    CloudAPI["Online Model APIs"]
+    Android["Android System Layer<br/>(Shell, Binder, Framework, VirtualDisplayHost, Hardware)"]
+    SDK["CLI / SDK / Local Extensions<br/>(12-Method Capability Facade)"]
+
+    Surfaces --> TaskService
+    TaskService --> Runtime
+    Runtime --> Gateway --> CloudAPI
+    Runtime --> Android
+    SDK --> Android
 ```
 
-All interaction surfaces share a single task service. The on-device agent runtime connects to model services through a model gateway. Model inference happens online, so the agent needs a network connection. See [ARCHITECTURE.md](ARCHITECTURE.md) for details.
+All interaction surfaces share one task service and task lifecycle. The on-device runtime routes model requests through the model gateway to online APIs (requiring network connectivity), while calling Android system tools, virtual displays, and hardware directly. See [ARCHITECTURE.md](ARCHITECTURE.md) for component boundaries and extension contracts.
 
-## Development
+---
 
-To build the system or its components, see [docs/getting-started.md](docs/getting-started.md). Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+## Documentation
 
-## Community
+| Audience / Topic | Link |
+| --- | --- |
+| User guides, installation & API reference | [docs.taku.ai/os](https://docs.taku.ai/os/) |
+| Device & feature compatibility status | [docs.taku.ai/os/capabilities/status](https://docs.taku.ai/os/capabilities/status/) · [docs/current-status.md](docs/current-status.md) |
+| Real-device case studies & source map | [docs/cases.md](docs/cases.md) · [docs.taku.ai/os/capabilities/cases](https://docs.taku.ai/os/capabilities/cases/) |
+| Skill & MCP plugin tutorial | [docs.taku.ai/os/extensions/first-plugin](https://docs.taku.ai/os/extensions/first-plugin/) |
+| System / God Mode plugin host | [docs/plugins/README.md](docs/plugins/README.md) |
+| Repository engineering docs index | [docs/README.md](docs/README.md) |
+| Agent open-access contract | [docs/agent-open-access.md](docs/agent-open-access.md) · [AGENTS.md](AGENTS.md) |
+| Architecture & design philosophy | [ARCHITECTURE.md](ARCHITECTURE.md) · [PHILOSOPHY.md](PHILOSOPHY.md) |
 
-Report bugs in [Issues](https://github.com/Taku-OS/taku-os/issues), ask questions in [Discussions](https://github.com/Taku-OS/taku-os/discussions), and join the conversation on [Discord](https://discord.gg/NYK47Ngucm).
+---
 
-For help, see [SUPPORT.md](SUPPORT.md). To report a security vulnerability, follow [SECURITY.md](SECURITY.md). All participants are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+## Development & Contribution
+
+Start with the [Getting Started Guide](docs/getting-started.md) to set up prerequisites (`Node.js 22+`, `Python 3.11+`, `JDK 17+`, `kotlinc`, `Android SDK 36`), run verification tests (`npm run verify`), and build individual system components.
+
+- [Make your first change](docs/first-change.md) — Explore the SDK and protocol without a physical device.
+- [Project structure](docs/project-structure.md) — Navigate `system/`, `core/`, `sdk/`, `adapters/`, `image/`, and `tooling/`.
+- [Development guide](docs/development.md) — Review verification checks, toolchains, and module dependencies.
+- [Contributing guide](CONTRIBUTING.md) — Read workflow, testing, and PR guidelines before opening a pull request.
+- [Good first tasks](docs/contributing-first-tasks.md) — Browse scoped starter contributions.
+
+---
+
+## Community & Support
+
+Join the community to share what you are building, ask questions, or report bugs:
+
+- **[Discord](https://discord.gg/NYK47Ngucm)** — Chat with maintainers, meet other developers, and share demos.
+- **[GitHub Discussions](https://github.com/Taku-OS/taku-os/discussions)** — Ask design questions and propose new capabilities.
+- **[GitHub Issues](https://github.com/Taku-OS/taku-os/issues)** — Report bugs and track feature requests.
+
+For troubleshooting, see [SUPPORT.md](SUPPORT.md). Report security vulnerabilities privately via [SECURITY.md](SECURITY.md). All participants follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+<details>
+<summary>Star History</summary>
+
+[![Star History Chart](https://api.star-history.com/svg?repos=Taku-OS/taku-os&type=Date)](https://www.star-history.com/#Taku-OS/taku-os&Date)
+
+</details>
+
+---
 
 ## License
 
-Taku OS is licensed under [Apache-2.0](LICENSE). Third-party components retain their own licenses, listed in [NOTICE](NOTICE).
+Taku OS original source code and documentation are licensed under [Apache-2.0](LICENSE). Third-party components retain their respective licenses as listed in [NOTICE](NOTICE).
