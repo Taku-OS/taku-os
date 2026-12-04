@@ -2,30 +2,25 @@
 
 Identify the requested environment, inspect it, and follow the current installation guide. A command completing is not proof that the phone booted or the Agent works.
 
-## Current release and authoritative manifest
+## Authoritative evergreen release endpoints
 
-Always resolve the live Pixel 9 (`tokay`) ROM release dynamically from the evergreen release manifest rather than relying on stale cached links:
+Always resolve URLs and SHA-256 checksums dynamically from the live `releases/latest` endpoints rather than relying on hardcoded version strings or digests:
 
-- **Live manifest:** [latest.json](https://github.com/Taku-OS/taku-os/releases/latest/download/latest.json) (mirrored in-repo at [`releases/latest.json`](releases/latest.json))
-- **Checksums:** [SHA256SUMS.txt](https://github.com/Taku-OS/taku-os/releases/latest/download/SHA256SUMS.txt)
-- **GitHub Releases:** [Taku-OS/taku-os/releases/latest](https://github.com/Taku-OS/taku-os/releases/latest)
-
-As of **TakuOS 1.4.4 (`v1.4.4-20261202140001`, Android 17, Pixel 9 `tokay`, build `20261202140001`)** — tracked in [`tokay-20261202140001.json`](releases/tokay-20261202140001.json):
-
-| Artifact | Download | SHA-256 |
+| Artifact | Evergreen download | Checksum source |
 | --- | --- | --- |
-| Full OTA (`tokay`) | [TakuOS-1.4.4-tokay-20261202140001-full.zip](https://worker.taku.ai/os-update/v1/download/taku-os/android/tokay/releases/20261202140001-0d4e1d392f9d852a/ab79e1decaf2159f1858f66146e763adb2725b506ca5d24321024e4733519e33/full.zip) (or reassemble `.full.zip.001` + `.full.zip.002` from GitHub Releases) | `c6265cbf0597978a864ab12541c36d3dd0e0fb06c7030881279332bd861bfbad` |
-| Matching recovery (`tokay`) | [TakuOS-1.4.4-tokay-20261202140001-recovery.zip](https://github.com/Taku-OS/taku-os/releases/download/v1.4.4-20261202140001/TakuOS-1.4.4-tokay-20261202140001-recovery.zip) | `8943696bb8d38549ad4b2d8b2cdd1d0b8c9a154c2df3859649ed5e3cb4f49764` |
-| ARM64 emulator image (`v1.4.0` baseline) | [TakuOS-emulator-arm64-images.tar.gz](https://github.com/Taku-OS/taku-os/releases/download/v1.4.0-20261118070714/TakuOS-emulator-arm64-images.tar.gz) | `1f086efaa4e658079ae83366af4cecb942a11b735964454b7a637caedbf3323d` |
-| Windows x86_64 emulator (preview) | [emulator-x86_64-202612030738](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) (`TakuOS-Emulator-x86_64-Windows-20261203.zip`) | Verify against `.sha256` asset on release page |
+| Live release manifest (`tokay`) | [latest.json](https://github.com/Taku-OS/taku-os/releases/latest/download/latest.json) (in-repo snapshot: [`releases/latest.json`](releases/latest.json)) | Contains exact `fullOta.url`, `fullOta.sha256`, `recovery.url`, `recovery.sha256`, and `verification` flags |
+| Full OTA (`tokay`) | Read `fullOta.url` from `latest.json` (or reassemble `*-full.zip.001` + `*-full.zip.002` from [latest release](https://github.com/Taku-OS/taku-os/releases/latest)) | `fullOta.sha256` in `latest.json` / [SHA256SUMS.txt](https://github.com/Taku-OS/taku-os/releases/latest/download/SHA256SUMS.txt) |
+| Matching recovery (`tokay`) | [TakuOS-tokay-recovery.zip](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-tokay-recovery.zip) | `recovery.sha256` in `latest.json` / [SHA256SUMS.txt](https://github.com/Taku-OS/taku-os/releases/latest/download/SHA256SUMS.txt) |
+| ARM64 emulator image | [TakuOS-emulator-arm64-images.tar.gz](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz) | [TakuOS-emulator-arm64-images.tar.gz.sha256](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz.sha256) |
+| Windows x86_64 emulator (preview) | [emulator-x86_64-202612030738](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) (check [GitHub Releases](https://github.com/Taku-OS/taku-os/releases) for newer `emulator-x86_64-*` tags) | Companion `.sha256` asset on the release page |
 
 > [!NOTE]
-> If downloading the full OTA from GitHub Releases instead of `worker.taku.ai`, concatenate the split parts before verifying the SHA-256 digest:
+> If downloading the full OTA from GitHub Releases instead of `fullOta.url` in `latest.json`, concatenate the split parts before verifying the SHA-256 digest:
 > ```sh
-> cat TakuOS-1.4.4-tokay-20261202140001-full.zip.001 TakuOS-1.4.4-tokay-20261202140001-full.zip.002 > TakuOS-1.4.4-tokay-20261202140001-full.zip
+> cat TakuOS-*-full.zip.001 TakuOS-*-full.zip.002 > TakuOS-full.zip
 > ```
 
-Fetch the live manifest before downloading so you always verify against the newest security-patched release:
+Fetch the live manifest before downloading so you always verify against the latest release:
 
 ```sh
 curl -fsSL https://github.com/Taku-OS/taku-os/releases/latest/download/latest.json -o latest.json
@@ -55,22 +50,23 @@ For an existing compatible Taku installation, prefer the system updater procedur
 
 ### Option A — ARM64 emulator (Apple Silicon Mac M1+ or ARM64 Linux with KVM)
 
-Prerequisites: `git`, `python3`, and Android SDK (`emulator` + `platform-tools`). Clone the repository first if you do not already have a local checkout (needed for `image/emulator/start.py`), then verify, unpack, and boot in an isolated AVD directory without modifying existing AVDs:
+Prerequisites: `git`, `python3`, and Android SDK (`emulator` + `platform-tools`). Clone the repository first if you do not already have a local checkout (needed for `image/emulator/start.py`), then download, verify against the companion `.sha256`, unpack, and boot in an isolated AVD directory without modifying existing AVDs:
 
 ```sh
 git clone --depth 1 https://github.com/Taku-OS/taku-os.git && cd taku-os
-curl -fLO "https://github.com/Taku-OS/taku-os/releases/download/v1.4.0-20261118070714/TakuOS-emulator-arm64-images.tar.gz"
+curl -fLO "https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz"
+curl -fLO "https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz.sha256"
 # Linux:
-echo "1f086efaa4e658079ae83366af4cecb942a11b735964454b7a637caedbf3323d  TakuOS-emulator-arm64-images.tar.gz" | sha256sum -c -
+sha256sum -c TakuOS-emulator-arm64-images.tar.gz.sha256
 # macOS:
-# echo "1f086efaa4e658079ae83366af4cecb942a11b735964454b7a637caedbf3323d  TakuOS-emulator-arm64-images.tar.gz" | shasum -a 256 -c -
+# shasum -a 256 -c TakuOS-emulator-arm64-images.tar.gz.sha256
 mkdir -p taku-emu && tar -xzf TakuOS-emulator-arm64-images.tar.gz -C taku-emu
-python3 image/emulator/start.py --images taku-emu --avd-home ~/.taku-avd --name TakuOS_1_4_0 --port 5580
+python3 image/emulator/start.py --images taku-emu --avd-home ~/.taku-avd --name TakuOS_Latest --port 5580
 ```
 
 ### Option B — Windows x86_64 emulator (Preview)
 
-On Windows x86_64 hosts, download `TakuOS-Emulator-x86_64-Windows-20261203.zip` and its `.sha256` file from [emulator-x86_64-202612030738](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) and follow the bundled launcher instructions (see [image/emulator/README.md](../image/emulator/README.md) for details and the ARM64-only modules omitted on x86_64).
+On Windows x86_64 hosts, download the latest `TakuOS-Emulator-x86_64-Windows-*.zip` and its `.sha256` file from [GitHub Releases](https://github.com/Taku-OS/taku-os/releases) (currently [emulator-x86_64-202612030738](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738)) and follow the bundled launcher instructions (see [image/emulator/README.md](../image/emulator/README.md) for details and the ARM64-only modules omitted on x86_64).
 
 ### Option C — Component source development or phone-free SDK check
 
@@ -81,7 +77,7 @@ For the optional Google-enabled default app experience on a custom development A
 For a phone-free first step with Node.js 22+ and a local checkout:
 
 ```sh
-env -u TAKU_OS_TRANSPORT -u TAKU_OS_SERIAL node sdk/cli/taku.mjs call methods.list
+node sdk/cli/taku.mjs call methods.list
 ```
 
 ## Verify and hand back

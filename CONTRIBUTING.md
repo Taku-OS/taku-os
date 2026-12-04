@@ -141,7 +141,7 @@ npm test
 
 ### Run on an emulator or a device
 
-Runtime behavior has to be checked on an isolated emulator or a named physical device. Use a test environment, not a phone you depend on. Use the [mobile installation guide](https://docs.taku.ai/quickstart/mobile/) and the documented component setup. Published emulator images are available on [GitHub Releases](https://github.com/Taku-OS/taku-os/releases), including the ARM64 image (`v1.4.0`) and the Windows x86_64 preview (`emulator-x86_64-202612030738`). Use `image/emulator/start.py` to launch a verified downloaded or locally built Taku emulator image in its own AVD, and `scripts/start-emulator.py` to start an existing development AVD with host keyboard input enabled. The AVD setup behind the documented results is in the [emulator reference](docs/pitfalls/emulator-reference.md).
+Runtime behavior has to be checked on an isolated emulator or a named physical device. Use a test environment, not a phone you depend on. Use the [mobile installation guide](https://docs.taku.ai/quickstart/mobile/) and the documented component setup. Published emulator images are available on [GitHub Releases](https://github.com/Taku-OS/taku-os/releases), including the evergreen [ARM64 image](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz) and the Windows x86_64 preview (`emulator-x86_64-*`). Use `image/emulator/start.py` to launch a verified downloaded or locally built Taku emulator image in its own AVD, and `scripts/start-emulator.py` to start an existing development AVD with host keyboard input enabled. The AVD setup behind the documented results is in the [emulator reference](docs/pitfalls/emulator-reference.md).
 
 ## Project layout
 

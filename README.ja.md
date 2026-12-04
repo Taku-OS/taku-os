@@ -31,7 +31,7 @@ Taku OS は Android 17 をベースにしており、一般的な Android アプ
 | 試し方 | 対応環境 | 入口 |
 | --- | --- | --- |
 | **実機（Pixel 9）** | Pixel 9（`tokay`）、Android 17 | [モバイル導入ガイド](https://docs.taku.ai/quickstart/mobile/)（英語） · [最新リリース](https://github.com/Taku-OS/taku-os/releases/latest) |
-| **ARM64 エミュレーター** | Apple Silicon（M1+）または KVM 対応 ARM64 Linux | [ARM64 イメージ（`v1.4.0`）](https://github.com/Taku-OS/taku-os/releases/download/v1.4.0-20261118070714/TakuOS-emulator-arm64-images.tar.gz) · [エミュレーターガイド](https://docs.taku.ai/os/install/emulator/)（英語） |
+| **ARM64 エミュレーター** | Apple Silicon（M1+）または KVM 対応 ARM64 Linux | [ARM64 イメージ](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz) · [エミュレーターガイド](https://docs.taku.ai/os/install/emulator/)（英語） |
 | **Windows x86_64 エミュレーター** | Windows x86_64 プレビュー（一部 ARM64 専用モジュール除く） | [x86_64 プレビュー](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) |
 | **ローカル SDK（30 秒）** | macOS / Linux / Windows（Node.js 22+） | [`docs/first-change.md`](docs/first-change.md)（英語） |
 
@@ -52,7 +52,7 @@ Taku OS は Android 17 をベースにしており、一般的な Android アプ
 
 **エミュレーターで試す**
 
-- **Apple Silicon Mac（M1+）または KVM 対応 ARM64 Linux：** [ARM64 エミュレーターイメージ（`v1.4.0`）をダウンロード](https://github.com/Taku-OS/taku-os/releases/download/v1.4.0-20261118070714/TakuOS-emulator-arm64-images.tar.gz)し、[エミュレーターガイド](https://docs.taku.ai/os/install/emulator/)（英語）を参照してください。
+- **Apple Silicon Mac（M1+）または KVM 対応 ARM64 Linux：** [ARM64 エミュレーターイメージをダウンロード](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz)（[SHA-256](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz.sha256)）し、[エミュレーターガイド](https://docs.taku.ai/os/install/emulator/)（英語）を参照してください。
 - **Windows x86_64（プレビュー）：** [Windows x86_64 エミュレータープレビュー](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738)（注：GMS、IME、Audio Engine、端末上 Codex/Magpie など ARM64 専用モジュールは省略されます。詳細は [image/emulator/README.md](image/emulator/README.md)、英語）。
 
 **端末なしで 30 秒 SDK を試す**

@@ -31,7 +31,7 @@ Taku OS 基于 Android 17 构建，兼容常见 Android 应用。你可以接入
 | 体验方式 | 支持环境 | 入口 |
 | --- | --- | --- |
 | **真机刷入** | Pixel 9（`tokay`），Android 17 | [手机安装指南](https://docs.taku.ai/zh/quickstart/mobile/) · [最新版本](https://github.com/Taku-OS/taku-os/releases/latest) |
-| **ARM64 模拟器** | Apple Silicon（M1+）或支持 KVM 的 ARM64 Linux | [ARM64 镜像（`v1.4.0`）](https://github.com/Taku-OS/taku-os/releases/download/v1.4.0-20261118070714/TakuOS-emulator-arm64-images.tar.gz) · [模拟器文档](https://docs.taku.ai/zh/os/install/emulator/) |
+| **ARM64 模拟器** | Apple Silicon（M1+）或支持 KVM 的 ARM64 Linux | [ARM64 镜像](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz) · [模拟器文档](https://docs.taku.ai/zh/os/install/emulator/) |
 | **Windows x86_64 模拟器** | Windows x86_64 预览版（不含部分仅 ARM64 模块） | [x86_64 预览版](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) |
 | **本地 SDK（30 秒）** | macOS / Linux / Windows，Node.js 22+ | [`docs/first-change.md`](docs/first-change.md)（英文） |
 
@@ -52,7 +52,7 @@ Taku OS 基于 Android 17 构建，兼容常见 Android 应用。你可以接入
 
 **在模拟器中体验**
 
-- **Apple Silicon Mac（M1+）或 ARM64 Linux（KVM）：** [下载 ARM64 模拟器镜像（`v1.4.0`）](https://github.com/Taku-OS/taku-os/releases/download/v1.4.0-20261118070714/TakuOS-emulator-arm64-images.tar.gz)，参考[模拟器指南](https://docs.taku.ai/zh/os/install/emulator/)。
+- **Apple Silicon Mac（M1+）或 ARM64 Linux（KVM）：** [下载 ARM64 模拟器镜像](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz)（[SHA-256](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz.sha256)），参考[模拟器指南](https://docs.taku.ai/zh/os/install/emulator/)。
 - **Windows x86_64（预览版）：** [下载 Windows x86_64 模拟器预览版](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738)（注：x86_64 预览版不包含 GMS、输入法、音频引擎和设备端 Codex/Magpie 等仅 ARM64 模块，详见 [image/emulator/README.md](image/emulator/README.md)，英文）。
 
 **30 秒本地体验 SDK（无需手机或模拟器）**

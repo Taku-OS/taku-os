@@ -31,7 +31,7 @@ This repository open-sources the Taku OS system components, agent UI, SDK, plugi
 | Way to try | Supported target | Where to start |
 | --- | --- | --- |
 | **Physical phone** | Pixel 9 (`tokay`), Android 17 | [Mobile quickstart](https://docs.taku.ai/quickstart/mobile/) · [Latest release](https://github.com/Taku-OS/taku-os/releases/latest) |
-| **ARM64 emulator** | Apple Silicon (M1+) or ARM64 Linux (KVM) | [ARM64 image (`v1.4.0`)](https://github.com/Taku-OS/taku-os/releases/download/v1.4.0-20261118070714/TakuOS-emulator-arm64-images.tar.gz) · [Emulator guide](https://docs.taku.ai/os/install/emulator/) |
+| **ARM64 emulator** | Apple Silicon (M1+) or ARM64 Linux (KVM) | [ARM64 image](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz) · [Emulator guide](https://docs.taku.ai/os/install/emulator/) |
 | **Windows x86_64 emulator** | Windows x86_64 preview (subset of ARM64 modules) | [x86_64 preview release](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) |
 | **Local SDK (30 seconds)** | macOS / Linux / Windows with Node.js 22+ | [`docs/first-change.md`](docs/first-change.md) |
 
@@ -52,7 +52,7 @@ You need a computer, a Pixel 9 (`tokay`) with an unlocked bootloader, and a data
 
 **In an emulator**
 
-- **Apple Silicon Mac (M1+) or ARM64 Linux with KVM:** [Download the ARM64 emulator image (`v1.4.0`)](https://github.com/Taku-OS/taku-os/releases/download/v1.4.0-20261118070714/TakuOS-emulator-arm64-images.tar.gz) and follow the [Emulator guide](https://docs.taku.ai/os/install/emulator/).
+- **Apple Silicon Mac (M1+) or ARM64 Linux with KVM:** [Download the ARM64 emulator image](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz) ([SHA-256](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz.sha256)) and follow the [Emulator guide](https://docs.taku.ai/os/install/emulator/).
 - **Windows x86_64 (Preview):** [Download the Windows x86_64 emulator preview](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) (note: ARM64-only modules such as GMS, IME, Audio Engine, and on-device Codex/Magpie are omitted on x86_64; see [image/emulator/README.md](image/emulator/README.md)).
 
 **Try the SDK locally in 30 seconds (no phone required)**
