@@ -4,3 +4,4 @@ type taku_netguard_exec, system_file_type, exec_type, file_type;
 type taku_runtime_exec, system_file_type, exec_type, file_type;
 type taku_magpie_exec, system_file_type, exec_type, file_type;
 type taku_codex_exec, system_file_type, exec_type, file_type;
+type taku_ui_inspect_exec, system_file_type, exec_type, file_type;

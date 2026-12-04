@@ -9,3 +9,4 @@
 /data/local/agentos/magpie(/.*)?                                     u:object_r:taku_secret_file:s0
 /data/local/agentos/ai/credentials(/.*)?                             u:object_r:taku_secret_file:s0
 /data/local/agentos/private(/.*)?                                    u:object_r:taku_secret_file:s0
+/(system_ext|system/system_ext)/bin/taku-ui-inspect u:object_r:taku_ui_inspect_exec:s0

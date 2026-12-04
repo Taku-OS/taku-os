@@ -5,6 +5,7 @@ Versioned, user-facing records. Source-project versions are distinct from ROM re
 ## Unreleased
 
 - Keep background-screen rendering and Assistant resource loading working under enforcing SELinux, including Assistant APK updates installed on an existing device.
+- Read background-app accessibility results in an isolated helper, preserving the broker's third-party access boundary and keeping credentials outside the callback process.
 
 - Add the proactive event bus to the task service. Conversations subscribe to event sources with immediate, batched or silent delivery, one-shot waits and cron schedules; due events become ordinary queued tasks, while bindings an Agent creates ask before each run. Events reach the model as bounded, untrusted Harness context. Manage bindings with `events/*` or the Agent's `events` tool.
 

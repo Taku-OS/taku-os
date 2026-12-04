@@ -45,9 +45,8 @@ object PhoneUiInspector {
             if (stoppingHelper?.isAlive == true) fail("UI_INSPECT_BUSY")
             stoppingHelper = null
             if (System.nanoTime() >= deadlineNanos) fail("UI_INSPECT_TIMEOUT")
-            val helper = ProcessBuilder("/system/bin/app_process", "/system/bin", PhoneUiInspector::class.java.name)
+            val helper = ProcessBuilder("/system_ext/bin/taku-ui-inspect")
                 .apply {
-                    environment()["CLASSPATH"] = System.getProperty("java.class.path")
                     redirectError(File("/dev/null"))
                 }.start()
             try {

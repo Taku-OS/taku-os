@@ -9,6 +9,17 @@ SEPOLICY_DIR = ROOT / 'image/sepolicy'
 
 
 class SepolicyContractTests(unittest.TestCase):
+    def test_ui_inspection_callbacks_cannot_reach_broker_or_credentials(self):
+        inspector = self.read_te('taku_ui_inspect.te')
+        self.assertIn('domain_auto_trans(taku_broker, taku_ui_inspect_exec, taku_ui_inspect)', inspector)
+        self.assertIn('allow appdomain taku_ui_inspect:binder { call transfer };', inspector)
+        self.assertIn('neverallow taku_ui_inspect { taku_secret_file taku_data_file }', inspector)
+        self.assertIn('neverallow taku_ui_inspect { taku_broker taku_system_app }:unix_stream_socket connectto;', inspector)
+        for path in SEPOLICY_DIR.glob('*.te'):
+            text = '\n'.join(line.split('#', 1)[0] for line in path.read_text().splitlines())
+            self.assertNotRegex(text, r'allow\s+appdomain\s+taku_broker:binder')
+            self.assertNotRegex(text, r'binder_call\(appdomain,\s*taku_broker\)')
+
     def read_te(self, name):
         return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
 
