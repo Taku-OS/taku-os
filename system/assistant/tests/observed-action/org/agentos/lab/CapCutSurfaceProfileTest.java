@@ -167,8 +167,59 @@ public final class CapCutSurfaceProfileTest {
         for (String action : List.of(tap(640, 35), tap(510, 35), tap(479, 18), tap(50, 1100), swipe(450, 900, 550, 25)))
             deny(() -> editor.region(PhoneSubgoalModel.parseAction(action)), "editor reserved region");
         for (Snapshot panel : List.of(text, tts)) {
+            check(panel.exclusions().contains(new Bounds(0, 0, 720, 140)), "panel excludes the editor top bar");
             for (String action : List.of(tap(640, 35), tap(510, 35)))
                 deny(() -> panel.region(PhoneSubgoalModel.parseAction(action)), "panel export exclusion");
+        }
+    }
+
+    private static void checkShiftedHeader(List<JSONObject> scenes, List<SurfaceProfile> profiles) throws Exception {
+        for (int page : new int[]{0, 2}) {
+            JSONObject scene = new JSONObject(scenes.get(page).toString());
+            int header = indexOf(scene, "main_activity_header_layout");
+            shiftSubtree(scene, header, 86);
+            nodes(scene).getJSONObject(header).put("bounds", rect(0, 185, 720, 255));
+            find(scene, "fragment_container_topbar", null).put("bounds", rect(0, 185, 720, 255));
+            find(scene, "fl_subscribe_with_text_container", null);
+            find(scene, "marquee_tv_subscribe", "Try Standard 7 days for ¥0");
+
+            Snapshot surface = inspect(scene, profiles);
+            check(surface.page().endsWith("/" + PAGES.get(page)), "shifted subscription header permits the front page");
+            Bounds excluded = page == 0 ? new Bounds(0, 0, 720, 320) : new Bounds(0, 185, 720, 255);
+            check(surface.exclusions().contains(excluded), "shifted header is fully excluded");
+            deny(() -> surface.region(PhoneSubgoalModel.parseAction(tap(130, 220))), "shifted subscription header");
+            if (page == 0) {
+                allow(surface, tap(232, 560));
+                JSONObject overlap = new JSONObject(scene.toString());
+                shiftSubtree(overlap, header, 245);
+                find(overlap, "fragment_container_topbar", null).put("bounds", rect(0, 430, 720, 500));
+                check(rejectionLine(() -> inspect(overlap, profiles), "header covering the card").contains("code=home_card_overlap"),
+                        "an overlapping header is diagnosed as home_card_overlap");
+                int creation = indexOf(scene, "fragment_container_creation");
+                shiftSubtree(scene, creation, -137);
+                check(rejectionLine(() -> inspect(scene, profiles), "card starting at y=319").contains("code=home_card_overlap"),
+                        "the card cannot enter the fixed header exclusion");
+                shiftSubtree(scene, creation, 1);
+                allow(inspect(scene, profiles), tap(232, 320));
+            } else {
+                allow(surface, tap(130, 130), tap(155, 280), swipe(160, 804, 160, 260));
+                deny(() -> surface.region(PhoneSubgoalModel.parseAction(swipe(160, 804, 160, 180))),
+                        "a swipe cannot cross the shifted header");
+            }
+
+            JSONObject blocked = new JSONObject(scene.toString());
+            int risky = appendNode(blocked, header, "subscriptionDialog", "Continue", rect(90, 208, 210, 245), true);
+            JSONObject node = nodes(blocked).getJSONObject(risky);
+            for (String id : List.of("subscriptionDialog", "paywall", "permissionController", "promoPopup")) {
+                node.put("resourceId", PACKAGE + ":id/" + id);
+                deny(() -> inspect(blocked, profiles), "shifted chrome cannot hide " + id);
+            }
+            node.put("resourceId", PACKAGE + ":id/promo").put("className", "android.app.Dialog");
+            deny(() -> inspect(blocked, profiles), "dialog class inside the shifted header");
+            node.put("className", "android.widget.Button").put("contentDesc", "Permission required");
+            deny(() -> inspect(blocked, profiles), "permission prompt inside the shifted header");
+            node.put("parent", indexOf(blocked, "main_root_slide")).put("contentDesc", "").put("text", "Upgrade");
+            deny(() -> inspect(blocked, profiles), "a risky promotion must descend from known chrome");
         }
     }
 
@@ -273,24 +324,27 @@ public final class CapCutSurfaceProfileTest {
         }
     }
 
-    private static void checkDynamicLayouts(List<JSONObject> scenes, List<SurfaceProfile> profiles) throws Exception {
-        JSONObject home = new JSONObject(scenes.get(0).toString());
-        JSONArray homeNodes = nodes(home);
-        int creation = indexOf(home, "fragment_container_creation");
-        for (int i = creation; i < homeNodes.length(); i++) {
-            JSONObject entry = homeNodes.getJSONObject(i);
-            int parent = entry.getInt("parent");
-            while (parent > creation) parent = homeNodes.getJSONObject(parent).getInt("parent");
-            if (i == creation || parent == creation) {
+    private static void shiftSubtree(JSONObject scene, int root, int dy) {
+        JSONArray entries = nodes(scene);
+        for (int i = root; i < entries.length(); i++) {
+            JSONObject entry = entries.getJSONObject(i);
+            int ancestor = i;
+            while (ancestor > root) ancestor = entries.getJSONObject(ancestor).getInt("parent");
+            if (ancestor == root) {
                 JSONArray bounds = entry.getJSONArray("bounds");
-                entry.put("bounds", rect(bounds.getInt(0), bounds.getInt(1) - 48, bounds.getInt(2), bounds.getInt(3) - 48));
+                entry.put("bounds", rect(bounds.getInt(0), bounds.getInt(1) + dy, bounds.getInt(2), bounds.getInt(3) + dy));
             }
         }
+    }
+
+    private static void checkDynamicLayouts(List<JSONObject> scenes, List<SurfaceProfile> profiles) throws Exception {
+        JSONObject home = new JSONObject(scenes.get(0).toString());
+        shiftSubtree(home, indexOf(home, "fragment_container_creation"), -48);
         for (String banner : List.of("Pro", "Standard", "Try Standard 7 days for ¥0", "Upgrade for the full experience")) {
             find(home, "marquee_tv_subscribe", null).put("text", banner);
             Snapshot surface = inspect(home, profiles);
             check(surface.page().equals("capcut_home_v20/home"), "home recognition accepts changed header copy");
-            check(surface.exclusions().contains(new Bounds(0, 99, 720, 165)), "the whole home header is excluded");
+            check(surface.exclusions().contains(new Bounds(0, 0, 720, 320)), "the whole home header is excluded");
             allow(surface, tap(228, 410), tap(228, 512));
             deny(() -> surface.region(PhoneSubgoalModel.parseAction(tap(228, 600))), "tap outside the shifted New video card");
             deny(() -> surface.region(PhoneSubgoalModel.parseAction(tap(120, 137))), "top bar");
@@ -313,9 +367,18 @@ public final class CapCutSurfaceProfileTest {
         appendNode(picker, indexOf(picker, "grid_root"), "selectionDecoration", "", rect(0, 147, 120, 260), false);
         Snapshot pickerSurface = inspect(picker, profiles);
         check(pickerSurface.page().equals("capcut_picker_v20/picker"), "the picker covers the home Pro badge");
-        allow(pickerSurface, tap(120, 155), tap(155, 170), tap(640, 1220), swipe(160, 804, 160, 220));
+        allow(pickerSurface, tap(130, 130), tap(155, 170), tap(640, 1220), swipe(160, 804, 160, 220));
+        deny(() -> pickerSurface.region(PhoneSubgoalModel.parseAction(tap(120, 155))), "header overlapping the picker grid");
 
         JSONObject editor = new JSONObject(scenes.get(1).toString());
+        JSONObject statusBar = find(editor, "status_bar_view", null);
+        for (JSONArray invalid : List.of(rect(0, 0, 720, 0), rect(0, 0, 720, 141),
+                rect(1, 0, 720, 99), rect(0, 1, 720, 99), rect(0, 0, 719, 99))) {
+            statusBar.put("bounds", invalid);
+            deny(() -> inspect(editor, profiles), "status bar cannot cover content outside its reserved bounds");
+        }
+        statusBar.put("bounds", rect(0, 0, 720, 140));
+        shiftSubtree(editor, indexOf(editor, "topBarContainer"), 60);
         int state = indexOf(editor, "editStateUiLayout");
         appendNode(editor, state, "floatingTooltipContainer", "Drag to adjust", rect(180, 800, 340, 830), false);
         appendNode(editor, indexOf(editor, "previewerContainer"), "selectionOutline", "", rect(300, 200, 420, 500), false);
@@ -327,10 +390,10 @@ public final class CapCutSurfaceProfileTest {
             find(editor, "tv_export_resolution", null).put("text", resolution);
             Snapshot surface = inspect(editor, profiles);
             check(surface.page().equals("capcut_editor_v20/editor"), "dynamic toolbar matches editor");
-            check(surface.exclusions().contains(new Bounds(0, 0, 720, 68))
+            check(surface.exclusions().contains(new Bounds(0, 0, 720, 140))
                     && surface.exclusions().contains(new Bounds(460, 1175, 550, 1280)), "editor excludes export and the entire Delete item");
             allow(surface, tap(400, 870), tap(240, 1244));
-            for (String action : List.of(tap(640, 35), tap(510, 35), tap(500, 1190), swipe(440, 1240, 560, 1240)))
+            for (String action : List.of(tap(640, 95), tap(510, 95), tap(500, 1190), swipe(440, 1240, 560, 1240)))
                 deny(() -> surface.region(PhoneSubgoalModel.parseAction(action)), "dynamic editor reserved control");
         }
         JSONObject movedDelete = new JSONObject(editor.toString());
@@ -365,37 +428,51 @@ public final class CapCutSurfaceProfileTest {
         return index;
     }
 
-    private static void checkRedactedDiagnostic(JSONObject original, List<SurfaceProfile> profiles) throws Exception {
-        JSONObject editor = new JSONObject(original.toString());
-        String privateText = "private synthetic caption";
-        int index = appendNode(editor, indexOf(editor, "editStateUiLayout"), "login_sheet_" + privateText,
-                "Log in " + privateText + "\nsecond line", rect(0, 760, 720, 1280), true);
+    private static String rejectionLine(Checked attempted, String message) throws Exception {
         var bytes = new ByteArrayOutputStream();
         PrintStream previous = System.err;
         try (var captured = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
             System.setErr(captured);
-            deny(() -> inspect(editor, profiles), "diagnosed risky node");
+            deny(attempted, message);
         } finally {
             System.setErr(previous);
         }
-        String line = bytes.toString(StandardCharsets.UTF_8).stripTrailing();
-        check(line.matches("phone_subgoal surface_unverified code=risky_node page=editor id=" + index
-                        + " elapsedMs=[0-9]+ timestampMs=[0-9]+"),
-                "one rejection line contains only fixed diagnostics and timing");
+        return bytes.toString(StandardCharsets.UTF_8).stripTrailing();
+    }
 
+    private static void checkRedactedDiagnostic(JSONObject original, List<SurfaceProfile> profiles) throws Exception {
+        JSONObject editor = new JSONObject(original.toString());
+        String sanitized = "login_sheet_" + "aB0_.-".repeat(6);
+        int index = appendNode(editor, indexOf(editor, "editStateUiLayout"),
+                "login_sheet_?\n" + "aB0_.-".repeat(6) + "余tail", "Log in: private synthetic caption",
+                rect(0, 760, 720, 1280), true);
+        JSONObject node = nodes(editor).getJSONObject(index);
+        node.put("contentDesc", "private synthetic description").put("hintText", "private synthetic hint");
         Path runtime = Files.createTempDirectory("surface-reject-test");
         Path directory = runtime.resolve("phone-subgoal");
         Path rejected = directory.resolve("last_surface_reject.txt");
+        var previous = TaskBroker.ROOT;
+        TaskBroker.ROOT = runtime.toFile();
         try {
             writeRejection(rejected, "older rejection");
-            writeRejection(rejected, line);
-            check(Files.readString(rejected).equals(line + "\n"), "latest diagnostic replaces the prior record");
+            String prefix = "phone_subgoal surface_unverified code=risky_node page=editor id=" + index + " rid=";
+            String suffix = " elapsedMs=[0-9]+ timestampMs=[0-9]+";
+            String line = rejectionLine(() -> inspect(editor, profiles), "diagnosed risky node");
+            check(line.matches(java.util.regex.Pattern.quote(prefix + sanitized) + suffix),
+                    "diagnostic contains only the first 48 safe local ID characters and timing");
+            check(Files.readString(rejected).equals(line + "\n"), "same redacted diagnostic replaces the prior record");
+
+            node.put("resourceId", PACKAGE + ":id/※!");
+            String emptyId = rejectionLine(() -> inspect(editor, profiles), "no safe resource ID characters");
+            check(emptyId.matches(java.util.regex.Pattern.quote(prefix + "-") + suffix), "empty resource ID is represented by a dash");
+            check(Files.readString(rejected).equals(emptyId + "\n"), "latest redacted diagnostic is persisted");
             try (var files = Files.list(directory)) {
                 check(files.toList().equals(List.of(rejected)), "no temporary diagnostics are left behind");
             }
             writeRejection(rejected.resolve("child"), line);
-            check(Files.readString(rejected).equals(line + "\n"), "unwritable destination leaves the current record intact");
+            check(Files.readString(rejected).equals(emptyId + "\n"), "unwritable destination leaves the current record intact");
         } finally {
+            TaskBroker.ROOT = previous;
             Files.deleteIfExists(rejected);
             Files.deleteIfExists(directory);
             Files.deleteIfExists(runtime);
@@ -611,6 +688,7 @@ public final class CapCutSurfaceProfileTest {
         find(shortId, "etTextContent", null).put("resourceId", "id/etTextContent");
         deny(() -> inspect(shortId, profiles), "short id cannot prove a fully qualified editing control");
         checkActions(scenes, profiles);
+        checkShiftedHeader(scenes, profiles);
         checkCarouselAndKeyboard(scenes, profiles);
         checkSceneStability(scenes, profiles);
         checkRedactedDiagnostic(scenes.get(1), profiles);

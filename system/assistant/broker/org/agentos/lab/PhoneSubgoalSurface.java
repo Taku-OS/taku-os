@@ -40,6 +40,7 @@ public final class PhoneSubgoalSurface {
             + "注销.{0,4}账号|系统权限|允许访问|分享|发布|登入|密碼|訂閱|發佈|ログイン|パスワード|支払い|購読|共有|公開");
     private static final Pattern CAMEL_CASE = Pattern.compile("([a-z0-9])([A-Z])");
     private static final Pattern SEPARATORS = Pattern.compile("[^\\p{L}\\p{N}]+");
+    private static final Pattern UNSAFE_RESOURCE_ID = Pattern.compile("[^A-Za-z0-9_.-]");
 
     record Bounds(int left, int top, int right, int bottom) {
         boolean usable() { return left < right && top < bottom; }
@@ -512,13 +513,14 @@ public final class PhoneSubgoalSurface {
             SurfaceProfile front = CapCutSurfaceProfiles.frontPage(title, nodes);
             PageRule page = front.pages.get(0);
             if (!capcut.contains(front)) throw reject("profile_disabled", page.mode, "-");
+            List<Target> targets = CapCutSurfaceProfiles.targets(front, nodes);
             List<Bounds> exclusions = exclusions(CapCutSurfaceProfiles.exclusions(front, nodes), windowExclusions);
-            List<Region> regions = resolveTargets(CapCutSurfaceProfiles.targets(front, nodes), exclusions, nodes, false);
+            List<Region> regions = resolveTargets(targets, exclusions, nodes, false);
             if (regions == null) throw reject("required_target_missing", page.mode, "-");
             return new Snapshot(front.name + "/" + page.mode, windowId, signature, regions, exclusions, -1);
         }
         for (Node node : nodes) if (node.hasRisk())
-            throw reject("risky_node", "-", Integer.toString(node.index));
+            throw rejectRiskyNode("-", node);
         List<Snapshot> matches = new ArrayList<>();
         for (SurfaceProfile profile : profiles) {
             if (!profile.packageName.equals(pkg)) continue;
@@ -722,24 +724,34 @@ public final class PhoneSubgoalSurface {
     static IOException unavailable() { return new IOException("SURFACE_UNVERIFIED"); }
 
     static final class SurfaceRejection extends IOException {
-        private final String code, page, id;
+        private final String code, page, id, resourceId;
 
-        private SurfaceRejection(String code, String page, String id) {
+        private SurfaceRejection(String code, String page, String id, String resourceId) {
             super("SURFACE_UNVERIFIED");
             this.code = code;
             this.page = page;
             this.id = id;
+            this.resourceId = resourceId;
         }
     }
 
     static SurfaceRejection reject(String code) { return reject(code, "-", "-"); }
 
-    static SurfaceRejection reject(String code, String page, String id) { return new SurfaceRejection(code, page, id); }
+    static SurfaceRejection reject(String code, String page, String id) {
+        return new SurfaceRejection(code, page, id, null);
+    }
+
+    static SurfaceRejection rejectRiskyNode(String page, Node node) {
+        String localId = UNSAFE_RESOURCE_ID.matcher(node.localId()).replaceAll("");
+        String resourceId = localId.isEmpty() ? "-" : localId.substring(0, Math.min(localId.length(), 48));
+        return new SurfaceRejection("risky_node", page, Integer.toString(node.index()), resourceId);
+    }
 
     private static IOException unverified(SurfaceRejection rejection, PhoneSubgoalDeadline deadline) {
-        // Callers supply fixed rule identifiers and node indices, never captured labels or raw commands.
+        // Only risky-node rejections include a sanitized local resource identifier.
         String line = "phone_subgoal surface_unverified code=" + rejection.code + " page=" + rejection.page
-                + " id=" + rejection.id + " elapsedMs=" + deadline.elapsedMs()
+                + " id=" + rejection.id + (rejection.resourceId == null ? "" : " rid=" + rejection.resourceId)
+                + " elapsedMs=" + deadline.elapsedMs()
                 + " timestampMs=" + System.currentTimeMillis();
         warn(line);
         writeRuntimeRejection("last_surface_reject.txt", line);

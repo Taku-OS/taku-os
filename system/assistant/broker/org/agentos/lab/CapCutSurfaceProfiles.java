@@ -16,9 +16,10 @@ final class CapCutSurfaceProfiles {
     private static final Bounds MEDIA_GRID = new Bounds(0, 147, 720, 1141);
     private static final Bounds PICKER_ADD = new Bounds(591, 1206, 696, 1248);
     private static final Bounds EDITOR_WORKSPACE = new Bounds(0, 771, 720, 1280);
-    private static final Bounds EDITOR_TOP = new Bounds(0, 0, 720, 68);
+    private static final Bounds EDITOR_TOP = new Bounds(0, 0, 720, 140);
     private static final Bounds TONE_PANEL = new Bounds(0, 760, 720, 1280);
-    private static final Bounds HOME_HEADER = new Bounds(0, 99, 720, 165);
+    private static final Bounds HOME_HEADER = new Bounds(0, 0, 720, 320);
+    private static final String HOME_HEADER_ID = "main_activity_header_layout";
     private static final Target BACK = new Target(Kind.BACK, null, null);
 
     private static final Selector TEXT_FIELD = new Selector(id("etTextContent"), null, null, null, null,
@@ -32,7 +33,7 @@ final class CapCutSurfaceProfiles {
     private static final SurfaceProfile TEXT = profile("text_input",
             List.of(TEXT_FIELD, TEXT_OK),
             List.of(new Target(Kind.TYPE_TEXT, TEXT_FIELD, null),
-                    new Target(Kind.TAP, TEXT_FIELD, null), new Target(Kind.TAP, TEXT_OK, null), BACK), List.of());
+                    new Target(Kind.TAP, TEXT_FIELD, null), new Target(Kind.TAP, TEXT_OK, null), BACK), List.of(EDITOR_TOP));
     private static final SurfaceProfile TTS = profile("tts_panel", List.of(TONE_CONFIRM),
             List.of(area(Kind.TAP, TONE_PANEL), area(Kind.SWIPE, TONE_PANEL), BACK), List.of(EDITOR_TOP));
     private static final SurfaceProfile PICKER = profile("picker", List.of(ADD),
@@ -84,12 +85,16 @@ final class CapCutSurfaceProfiles {
         Node label = nodes.stream().filter(node -> matches(node, NEW_VIDEO)).findFirst().orElseThrow();
         Node card = label.ancestor(id("creation_view"));
         Node creation = card.ancestor(id("fragment_container_creation"));
-        boolean overlapsProjects = nodes.stream().anyMatch(node -> id("fragment_container_docker").equals(node.resourceId())
-                && node.bounds().usable() && card.bounds().bottom() > node.bounds().top());
         if (creation == null || creation.ancestor(id("main_root_slide")) == null || !label.enabled() || !card.enabled()
                 || !SCREEN.contains(card.bounds()) || !creation.bounds().contains(card.bounds())
                 || !card.bounds().contains(label.bounds())) throw reject("home_card_geometry", profile);
-        if (card.bounds().top() < HOME_HEADER.bottom() || overlapsProjects) throw reject("home_card_overlap", profile);
+        boolean overlapsHeader = nodes.stream().anyMatch(node -> id(HOME_HEADER_ID).equals(node.resourceId())
+                && node.ancestor(id("main_root_slide")) != null && node.bounds().usable()
+                && node.bounds().intersects(card.bounds()));
+        boolean overlapsProjects = nodes.stream().anyMatch(node -> id("fragment_container_docker").equals(node.resourceId())
+                && node.bounds().usable() && card.bounds().bottom() > node.bounds().top());
+        if (card.bounds().top() < HOME_HEADER.bottom() || overlapsHeader || overlapsProjects)
+            throw reject("home_card_overlap", profile);
         // CapCut exposes the card as non-clickable on some builds even though it handles touch.
         Node clickable = label.clickableTarget();
         if (clickable == card || (clickable != null && below(clickable, card))) {
@@ -110,12 +115,19 @@ final class CapCutSurfaceProfiles {
         for (Node node : nodes) {
             if ((node.editable() || node.className().endsWith("EditText")) && (profile != TEXT || !TEXT_FIELD.matches(node)))
                 throw reject("unexpected_input", profile, node);
-            // The home card is the only tap target above the carousel. The picker covers both.
-            if (!editor && !node.hasStructuralRisk(CHROME_MODAL)
-                    && (inChrome(node, "main_activity_header_layout", "main_root_slide", HOME_HEADER)
-                    || inCarousel(node))) continue;
+            if (!editor && !node.hasRisk(CHROME_MODAL)) {
+                if (inChrome(node, HOME_HEADER_ID, "main_root_slide", HOME_HEADER)) {
+                    // The picker has its own Videos tab above the media grid.
+                    if (profile == PICKER && id(HOME_HEADER_ID).equals(node.resourceId())) {
+                        Bounds overGrid = MEDIA_GRID.clip(node.bounds());
+                        if (overGrid.usable()) excluded.add(overGrid);
+                    }
+                    continue;
+                }
+                if (inCarousel(node)) continue;
+            }
             if (editor && reserveEditorControl(node, nodes, cover, excluded, profile)) continue;
-            if (node.hasRisk(RISK)) throw reject("risky_node", profile, node);
+            if (node.hasRisk(RISK)) throw rejectRiskyNode(profile.pages().get(0).mode(), node);
         }
         return List.copyOf(excluded);
     }
@@ -125,8 +137,10 @@ final class CapCutSurfaceProfiles {
         for (Node ancestor = base; ancestor.parent() != null; ancestor = ancestor.parent()) {
             for (Node sibling : nodes) {
                 if (sibling.parent() != ancestor.parent() || sibling == ancestor) continue;
+                Bounds bounds = sibling.bounds();
                 if (!editor || sibling.parent().parent() != null || !id("status_bar_view").equals(sibling.resourceId())
-                        || !new Bounds(0, 0, 720, 99).equals(sibling.bounds()) || !emptyChrome(sibling)
+                        || bounds.left() != EDITOR_TOP.left() || bounds.top() != EDITOR_TOP.top()
+                        || bounds.right() != EDITOR_TOP.right() || !EDITOR_TOP.contains(bounds) || !emptyChrome(sibling)
                         || hasChildren(nodes, sibling)) throw reject("window_layout_sibling", profile, sibling);
             }
         }
@@ -181,7 +195,7 @@ final class CapCutSurfaceProfiles {
             return true;
         }
         if (capcutId && EXPORT_CONTROLS.contains(local) && inChrome(node, "topBarContainer", "editStateUiLayout", EDITOR_TOP)
-                && !node.hasStructuralRisk(CHROME_MODAL)) return true;
+                && !node.hasRisk(CHROME_MODAL)) return true;
         if (capcutId && local.equals("videoAgentFloatBallV2") && node.className().equals("android.view.ViewGroup")
                 && node.ancestor(id("editParentRoot")) != null && emptyChrome(node)) {
             Bounds bounds = SCREEN.clip(node.bounds());
