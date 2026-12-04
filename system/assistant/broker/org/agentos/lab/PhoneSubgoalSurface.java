@@ -318,8 +318,28 @@ public final class PhoneSubgoalSurface {
     }
 
     static void verify(Snapshot expected, Snapshot current, PhoneSubgoalModel.Action action) throws IOException {
-        if (!expected.equals(current)) throw new IOException("SCENE_CHANGED");
+        if (!expected.samePage(current)) throw sceneChanged("page_or_window");
+        if (!expected.regions().equals(current.regions())) throw sceneChanged("regions");
+        if (!expected.exclusions().equals(current.exclusions())) throw sceneChanged("exclusions");
         if (action != null) current.region(action);
+    }
+
+    static IOException sceneChanged(String reason) {
+        return new SceneChange(reason);
+    }
+
+    static void warnSceneChanged(Exception failure) {
+        String reason = failure instanceof SceneChange change ? change.reason : "actor_binding";
+        warn("phone_subgoal scene_changed code=" + reason);
+    }
+
+    private static final class SceneChange extends IOException {
+        private final String reason;
+
+        private SceneChange(String reason) {
+            super("SCENE_CHANGED");
+            this.reason = reason;
+        }
     }
 
     static Snapshot inspect(PhoneExecutionScreens.Screen screen, String pkg, List<SurfaceProfile> profiles,
@@ -681,14 +701,18 @@ public final class PhoneSubgoalSurface {
         String line = "phone_subgoal surface_unverified code=" + rejection.code + " page=" + rejection.page
                 + " id=" + rejection.id + " elapsedMs=" + deadline.elapsedMs()
                 + " timestampMs=" + System.currentTimeMillis();
+        warn(line);
+        writeRuntimeRejection("last_surface_reject.txt", line);
+        return rejection;
+    }
+
+    private static void warn(String line) {
         System.err.println(line);
         try {
             Log.w("TaskBroker", line);
         } catch (RuntimeException | LinkageError ignored) {
             // The Android SDK Log stub cannot log on a host JVM.
         }
-        writeRuntimeRejection("last_surface_reject.txt", line);
-        return rejection;
     }
 
     static void writeRuntimeRejection(String filename, String line) {

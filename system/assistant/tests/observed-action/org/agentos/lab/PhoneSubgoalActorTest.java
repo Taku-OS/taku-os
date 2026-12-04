@@ -79,6 +79,7 @@ public final class PhoneSubgoalActorTest {
         final List<String> sessions = new CopyOnWriteArrayList<>();
         final AtomicReference<Throwable> failure = new AtomicReference<>();
         final AtomicLong frames = new AtomicLong();
+        final AtomicLong surfaceReads = new AtomicLong();
         final int startInjections;
         final PhoneSubgoalActor.Dependencies deps;
         final List<String> delivered = new CopyOnWriteArrayList<>();
@@ -92,6 +93,7 @@ public final class PhoneSubgoalActorTest {
         volatile CountDownLatch holdTap, tapEntered;
         volatile java.lang.Process unconfirmedProcess;
         volatile Runnable beforeInput;
+        volatile Runnable afterFencedCapture;
 
         Fixture() throws Exception { this(DiningBookingInput.PACKAGE); }
 
@@ -121,6 +123,7 @@ public final class PhoneSubgoalActorTest {
 
         private PhoneSubgoalSurface.Snapshot surface(PhoneExecutionScreens.Screen screen, String pkg,
                 List<PhoneSubgoalSurface.SurfaceProfile> profiles, PhoneSubgoalDeadline deadline) throws Exception {
+            surfaceReads.incrementAndGet();
             check(screen.displayId == 7 && deadline.remainingMs() <= PhoneSubgoalSurface.INSPECT_MS && !NativeBridge.lockHeld()
                     && !DedicatedScreensOnDevice.shared().lockHeld() && PhoneTextInput.AUTOMATION_LOCK.isHeldByCurrentThread(),
                     "bounded probe holds only the input and automation locks");
@@ -205,6 +208,7 @@ public final class PhoneSubgoalActorTest {
                     .put("frameTimestampNanos", now).put("frameElapsedMs", 250)
                     .put("captureRequestId", "route1-host").put("displayState", "ON");
             byte[] packet = selection.packet(metadata, jpeg, output -> { throw new AssertionError("unexpected PNG"); });
+            if (sequence >= 0 && afterFencedCapture != null) afterFencedCapture.run();
             return PhoneExecutionScreens.Frame.decode(packet, screen, 41, 0, mode, sequence, end);
         }
 
@@ -246,8 +250,8 @@ public final class PhoneSubgoalActorTest {
         int inputCount() { return injections - startInjections; }
         @Override public void close() throws Exception {
             server.stop(0);
-            responders.shutdownNow();
-            responders.awaitTermination(2, TimeUnit.SECONDS);
+            responders.shutdown();
+            if (!responders.awaitTermination(2, TimeUnit.SECONDS)) responders.shutdownNow();
             phaseHook = null;
             PhoneGestures.actorFrames = null;
             if (failure.get() != null) throw new AssertionError("HTTP fixture failed", failure.get());

@@ -15,6 +15,7 @@ import java.util.zip.GZIPInputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import static org.agentos.lab.ObservedActionTest.body;
 import static org.agentos.lab.ObservedActionTest.check;
 import static org.agentos.lab.PhoneSubgoalActorTest.*;
 import static org.agentos.lab.PhoneSubgoalSurface.*;
@@ -101,6 +102,15 @@ public final class CapCutSurfaceProfileTest {
         }
     }
 
+    private static void sceneChanged(Checked attempted, String message) throws Exception {
+        try {
+            attempted.run();
+            throw new AssertionError(message);
+        } catch (IOException changed) {
+            check("SCENE_CHANGED".equals(changed.getMessage()), message);
+        }
+    }
+
     private static JSONObject overlay(JSONObject scene, String id, String text, int parent) {
         JSONObject clone = new JSONObject(scene.toString());
         nodes(clone).put(node(PACKAGE + ":id/" + id, text, rect(0, 760, 720, 1280)).put("parent", parent).put("clickable", true));
@@ -158,6 +168,31 @@ public final class CapCutSurfaceProfileTest {
             for (String action : List.of(tap(640, 35), tap(510, 35)))
                 deny(() -> panel.region(PhoneSubgoalModel.parseAction(action)), "panel export exclusion");
         }
+    }
+
+    private static void checkSceneStability(List<JSONObject> scenes, List<SurfaceProfile> profiles) throws Exception {
+        JSONObject home = new JSONObject(Files.readString(FIXTURES.resolve("live_probe_home.json")));
+        Snapshot initial = inspect(home, profiles);
+        var newVideo = PhoneSubgoalModel.parseAction(tap(232, 560));
+        find(home, "home_background_large_title", null).put("text", "Animate photos in AI Lab");
+        find(home, "home_background_indicator_progress", null).put("bounds", rect(633, 413, 680, 418));
+        Snapshot animated = inspect(home, profiles);
+        check(!initial.signature().equals(animated.signature()), "carousel changed the raw tree");
+        verify(initial, animated, newVideo);
+        deny(() -> verify(initial, animated, PhoneSubgoalModel.parseAction(tap(120, 137))), "unchanged header stays excluded");
+
+        JSONObject window = home.getJSONArray("windows").getJSONObject(0);
+        window.put("windowId", initial.window() + 1);
+        sceneChanged(() -> verify(initial, inspect(home, profiles), newVideo), "different window fails stability");
+        window.put("windowId", initial.window());
+        JSONObject picker = new JSONObject(scenes.get(2).toString()).put("displayId", home.getInt("displayId"));
+        picker.getJSONArray("windows").getJSONObject(0).put("windowId", initial.window());
+        sceneChanged(() -> verify(initial, inspect(picker, profiles), null), "different page in the same window fails stability");
+
+        find(home, "creation_view", null).put("bounds", rect(25, 456, 441, 636));
+        Snapshot moved = inspect(home, profiles);
+        allow(moved, tap(232, 560));
+        sceneChanged(() -> verify(initial, moved, newVideo), "moving New video fails stability even when the tap still fits");
     }
 
     private static void closeCapturedPanel(JSONObject node) {
@@ -231,6 +266,12 @@ public final class CapCutSurfaceProfileTest {
             for (String action : List.of(tap(640, 35), tap(510, 35), tap(500, 1190), swipe(440, 1240, 560, 1240)))
                 deny(() -> surface.region(PhoneSubgoalModel.parseAction(action)), "dynamic editor reserved control");
         }
+        Snapshot editorBeforeMove = inspect(editor, profiles);
+        nodes(editor).getJSONObject(delete).put("bounds", rect(450, 1175, 550, 1280));
+        Snapshot editorAfterMove = inspect(editor, profiles);
+        check(editorBeforeMove.regions().equals(editorAfterMove.regions())
+                && !editorBeforeMove.exclusions().equals(editorAfterMove.exclusions()), "only the Delete exclusion moved");
+        sceneChanged(() -> verify(editorBeforeMove, editorAfterMove, null), "moving a reserved control fails stability");
     }
 
     private static int indexOf(JSONObject scene, String id) {
@@ -399,34 +440,52 @@ public final class CapCutSurfaceProfileTest {
             }
             JSONObject text = new JSONObject(scenes.get(4).toString()).put("displayId", 7);
             actor.probeScene = text;
-            actor.model(TYPE, DONE);
+            actor.reply(exchange -> {
+                var changed = new JSONObject(text.toString());
+                find(changed, "tv_export_resolution", null).put("text", "4K");
+                actor.probeScene = changed;
+                send(exchange, 200, envelope(TYPE));
+            });
+            actor.model(DONE);
             expect(actor.run(captionGoal()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
             actor.model(TYPE);
             expect(actor.run(args().put("goal", "Set the caption\nTEXT_JSON=\"different\"")),
                     "needs_brain", "MODEL_INVALID", 0, "rejected_before_input", true);
             check(actor.delivered.equals(List.of("type_text")), "only a byte-exact goal caption is delivered");
 
-            actor.probeScene = editor;
-            actor.beforeInput = () -> actor.probeScene = extraWindow(editor, 4);
-            int before = actor.bodies.size();
-            actor.model(tap(240, 1244));
-            expect(actor.run(args()), "needs_brain", "SURFACE_UNVERIFIED", 1, "dispatched", false);
-            check(actor.bodies.size() == before + 1 && actor.inputCount() == 2,
-                    "the new overlay is never sent after a previously verified action");
+            for (JSONObject interrupted : List.of(overlay(editor, "subscription_sheet", "Subscribe", state),
+                    extraWindow(editor, 4))) {
+                actor.probeScene = editor;
+                actor.beforeInput = () -> actor.probeScene = interrupted;
+                int before = actor.bodies.size(), inputs = actor.inputCount();
+                long captures = actor.frames.get(), probes = actor.surfaceReads.get();
+                actor.model(tap(240, 1244));
+                expect(actor.run(args()), "needs_brain", "SURFACE_UNVERIFIED", 1, "dispatched", false);
+                check(actor.bodies.size() == before + 1 && actor.inputCount() == inputs + 1
+                        && actor.frames.get() == captures + 3 && actor.surfaceReads.get() == probes + 5,
+                        "the fenced frame stays private when the post-input probe sees an unsafe surface");
+            }
 
             JSONObject home = new JSONObject(scenes.get(0).toString()).put("displayId", 7);
             JSONObject picker = new JSONObject(scenes.get(2).toString()).put("displayId", 7);
             actor.probeScene = home;
             actor.beforeInput = () -> actor.probeScene = picker;
+            actor.afterFencedCapture = () -> actor.color++;
+            long captures = actor.frames.get(), probes = actor.surfaceReads.get();
             actor.model(tap(228, 560), DONE);
-            expect(actor.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            JSONObject opened = actor.run(args());
+            expect(opened, "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            check(actor.frames.get() == captures + 3 && actor.surfaceReads.get() == probes + 6
+                    && body(opened).getJSONObject("finalFrame").getLong("frameSequence") == actor.frames.get(),
+                    "a changing picture keeps the fenced frame without another post-input or terminal capture");
+            actor.afterFencedCapture = null;
             actor.beforeInput = null;
             actor.model(swipe(160, 804, 160, 220), DONE);
             expect(actor.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
             actor.beforeInput = () -> actor.probeScene = home;
             actor.model(BACK, DONE);
             expect(actor.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
-            check(actor.delivered.equals(List.of("type_text", "tap 240,1244", "tap 228,560", "swipe", "back")),
+            check(actor.delivered.equals(List.of("type_text", "tap 240,1244", "tap 240,1244", "tap 228,560", "swipe", "back")),
                     "real page rules authorize the four action types through the actor");
         }
     }
@@ -461,6 +520,7 @@ public final class CapCutSurfaceProfileTest {
         find(shortId, "etTextContent", null).put("resourceId", "id/etTextContent");
         deny(() -> inspect(shortId, profiles), "short id cannot prove a fully qualified editing control");
         checkActions(scenes, profiles);
+        checkSceneStability(scenes, profiles);
         checkDynamicLayouts(scenes, profiles);
         checkRedactedDiagnostic(scenes.get(1), profiles);
         checkVersionCache();
