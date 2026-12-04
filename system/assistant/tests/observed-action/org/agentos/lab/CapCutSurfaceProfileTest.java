@@ -1,11 +1,16 @@
 package org.agentos.lab;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.GZIPInputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -166,6 +171,128 @@ public final class CapCutSurfaceProfileTest {
         }
     }
 
+    private static void checkDynamicLayouts(List<JSONObject> scenes, List<SurfaceProfile> profiles) throws Exception {
+        JSONObject home = new JSONObject(scenes.get(0).toString());
+        JSONArray homeNodes = nodes(home);
+        int creation = indexOf(home, "fragment_container_creation");
+        for (int i = creation; i < homeNodes.length(); i++) {
+            JSONObject entry = homeNodes.getJSONObject(i);
+            int parent = entry.getInt("parent");
+            while (parent > creation) parent = homeNodes.getJSONObject(parent).getInt("parent");
+            if (i == creation || parent == creation) {
+                JSONArray bounds = entry.getJSONArray("bounds");
+                entry.put("bounds", rect(bounds.getInt(0), bounds.getInt(1) - 48, bounds.getInt(2), bounds.getInt(3) - 48));
+            }
+        }
+        for (String banner : List.of("Pro", "Standard", "Try Standard 7 days for ¥0", "Upgrade for the full experience")) {
+            find(home, "marquee_tv_subscribe", null).put("text", banner);
+            Snapshot surface = inspect(home, profiles);
+            check(surface.page().equals("capcut_home_v20/home"), "home recognition accepts changed header copy");
+            check(surface.exclusions().contains(new Bounds(0, 99, 720, 165)), "the whole home header is excluded");
+            allow(surface, tap(228, 410), tap(228, 512));
+            deny(() -> surface.region(PhoneSubgoalModel.parseAction(tap(228, 600))), "tap outside the shifted New video card");
+            deny(() -> surface.region(PhoneSubgoalModel.parseAction(tap(120, 137))), "top bar");
+        }
+        appendNode(home, indexOf(home, "main_activity_header_layout"), "memberBadge", "Pro", rect(90, 113, 150, 155), true);
+        allow(inspect(home, profiles), tap(228, 512));
+        var headerModal = new JSONObject(home.toString());
+        appendNode(headerModal, indexOf(headerModal, "main_activity_header_layout"),
+                "subscriptionDialog", "Pro", rect(90, 113, 210, 155), true);
+        deny(() -> inspect(headerModal, profiles), "a modal inside the header cannot be treated as chrome");
+        JSONObject clickableCard = find(home, "creation_view", null);
+        clickableCard.put("clickable", true);
+        allow(inspect(home, profiles), tap(228, 512));
+        clickableCard.put("bounds", rect(24, 408, 440, 950));
+        deny(() -> inspect(home, profiles), "expanded card cannot reach the projects list");
+
+        JSONObject picker = new JSONObject(scenes.get(2).toString());
+        find(picker, "marquee_tv_subscribe", null).put("text", "Pro");
+        find(picker, "sb_media_select_done", "Add").put("enabled", true).put("text", "Add (1)");
+        appendNode(picker, indexOf(picker, "grid_root"), "selectionDecoration", "", rect(0, 147, 120, 260), false);
+        Snapshot pickerSurface = inspect(picker, profiles);
+        check(pickerSurface.page().equals("capcut_picker_v20/picker"), "the picker covers the home Pro badge");
+        allow(pickerSurface, tap(120, 155), tap(155, 170), tap(640, 1220), swipe(160, 804, 160, 220));
+
+        JSONObject editor = new JSONObject(scenes.get(1).toString());
+        int state = indexOf(editor, "editStateUiLayout");
+        appendNode(editor, state, "floatingTooltipContainer", "Drag to adjust", rect(180, 800, 340, 830), false);
+        appendNode(editor, indexOf(editor, "previewerContainer"), "selectionOutline", "", rect(300, 200, 420, 500), false);
+        int secondaryTools = appendNode(editor, indexOf(editor, "dockerContainer"), "secondaryTools",
+                "", rect(100, 1175, 700, 1280), false);
+        int delete = appendNode(editor, secondaryTools, "toolItem", "", rect(460, 1175, 550, 1280), true);
+        appendNode(editor, delete, "toolTitle", "Delete", rect(470, 1225, 540, 1250), false);
+        for (String resolution : List.of("1080P", "720P", "4K", "AI UHD")) {
+            find(editor, "tv_export_resolution", null).put("text", resolution);
+            Snapshot surface = inspect(editor, profiles);
+            check(surface.page().equals("capcut_editor_v20/editor"), "dynamic toolbar matches editor");
+            check(surface.exclusions().contains(new Bounds(0, 0, 720, 68))
+                    && surface.exclusions().contains(new Bounds(460, 1175, 550, 1280)), "editor excludes export and the entire Delete item");
+            allow(surface, tap(400, 870), tap(240, 1244));
+            for (String action : List.of(tap(640, 35), tap(510, 35), tap(500, 1190), swipe(440, 1240, 560, 1240)))
+                deny(() -> surface.region(PhoneSubgoalModel.parseAction(action)), "dynamic editor reserved control");
+        }
+    }
+
+    private static int indexOf(JSONObject scene, String id) {
+        JSONObject target = find(scene, id, null);
+        JSONArray entries = nodes(scene);
+        for (int i = 0; i < entries.length(); i++) if (entries.getJSONObject(i) == target) return i;
+        throw new AssertionError("Missing node index");
+    }
+
+    private static int appendNode(JSONObject scene, int parent, String id, String text, JSONArray bounds, boolean clickable) {
+        JSONArray entries = nodes(scene);
+        int index = entries.length();
+        entries.put(node(PACKAGE + ":id/" + id, text, bounds).put("parent", parent).put("clickable", clickable));
+        return index;
+    }
+
+    private static void checkRedactedDiagnostic(JSONObject original, List<SurfaceProfile> profiles) throws Exception {
+        JSONObject editor = new JSONObject(original.toString());
+        String privateText = "private synthetic caption";
+        int index = appendNode(editor, indexOf(editor, "editStateUiLayout"), "login_sheet_" + privateText,
+                "Log in " + privateText + "\nsecond line", rect(0, 760, 720, 1280), true);
+        var bytes = new ByteArrayOutputStream();
+        PrintStream previous = System.err;
+        try (var captured = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
+            System.setErr(captured);
+            deny(() -> inspect(editor, profiles), "diagnosed risky node");
+        } finally {
+            System.setErr(previous);
+        }
+        check(bytes.toString(StandardCharsets.UTF_8).lines().toList().equals(
+                List.of("phone_subgoal surface_unverified code=risky_node page=editor id=" + index)),
+                "one rejection line contains only reason, known page and numeric node index");
+    }
+
+    private static void checkVersionCache() throws Exception {
+        var clock = new AtomicLong();
+        var probes = new AtomicInteger();
+        VersionProbe named = () -> new InstalledVersion(probes.incrementAndGet(), "20.4.0");
+        clearVersionCacheForTests();
+        try {
+            InstalledVersion first = cachedVersion(0, PACKAGE, true, clock::get, named);
+            clock.set(TimeUnit.SECONDS.toNanos(29));
+            check(cachedVersion(0, PACKAGE, true, clock::get, named).equals(first)
+                    && cachedVersion(0, PACKAGE, false, clock::get, named).equals(first) && probes.get() == 1,
+                    "one installed-version probe serves repeated checks until expiry");
+            check(!cachedVersion(10, PACKAGE, true, clock::get, named).equals(first)
+                    && !cachedVersion(0, "test.example.other", true, clock::get, named).equals(first),
+                    "users and packages do not share a cached version");
+            clock.set(TimeUnit.SECONDS.toNanos(30));
+            check(!cachedVersion(0, PACKAGE, true, clock::get, named).equals(first) && probes.get() == 4,
+                    "an expired version is refreshed at 30 seconds");
+            clearVersionCacheForTests();
+            deny(() -> cachedVersion(0, PACKAGE, true, clock::get, () -> { throw unavailable(); }), "failed probe");
+            var codeOnly = cachedVersion(0, PACKAGE, false, clock::get,
+                    () -> new InstalledVersion(probes.incrementAndGet(), null));
+            check(codeOnly.name() == null && cachedVersion(0, PACKAGE, true, clock::get, named).name().equals("20.4.0")
+                    && probes.get() == 6, "failures are not cached and a code-only probe cannot replace a name check");
+        } finally {
+            clearVersionCacheForTests();
+        }
+    }
+
     private static void checkActor(List<JSONObject> scenes) throws Exception {
         try (var actor = new Fixture(PACKAGE)) {
             actor.settings = SETTINGS.toString();
@@ -181,10 +308,23 @@ public final class CapCutSurfaceProfileTest {
 
             JSONObject tone = new JSONObject(scenes.get(3).toString()).put("displayId", 7);
             JSONObject editor = new JSONObject(scenes.get(1).toString()).put("displayId", 7);
-            for (JSONObject interrupted : List.of(overlay(tone, "upgradeCard", "Try CapCut Pro", 0),
-                    overlay(editor, "login_sheet", "Sign in", 0), overlay(editor, "confirm_sheet", "Delete project", 0),
-                    overlay(editor, "share_sheet", "Share to TikTok", 0), overlay(tone, "unfamiliarView", "Continue", 0),
-                    extraWindow(editor, 1), extraWindow(tone, 4))) {
+            JSONObject hiddenInput = new JSONObject(editor.toString());
+            int state = indexOf(editor, "editStateUiLayout");
+            appendNode(hiddenInput, state, "field", "", rect(20, 760, 700, 820), true);
+            nodes(hiddenInput).getJSONObject(nodes(hiddenInput).length() - 1).put("className", "android.widget.EditText");
+            JSONObject password = new JSONObject(scenes.get(0).toString()).put("displayId", 7);
+            find(password, "marquee_tv_subscribe", null).put("text", "Pro").put("password", true);
+            for (JSONObject interrupted : List.of(
+                    overlay(tone, "upgradeCard", "Try CapCut Pro", indexOf(tone, "editStateUiLayout")),
+                    overlay(editor, "subscription_sheet", "Subscribe", state),
+                    overlay(editor, "login_sheet", "Sign in", state),
+                    overlay(editor, "payment_form", "Pay now", state),
+                    overlay(editor, "confirm_sheet", "Delete project", indexOf(editor, "dockerContainer")),
+                    overlay(editor, "share_sheet", "Share to TikTok", state),
+                    overlay(tone, "unfamiliarView", "Continue", 0),
+                    overlay(editor, "selectionList", "", indexOf(editor, "exportBottomPanelContainer")),
+                    overlay(editor, "configOptions", "", indexOf(editor, "dialog_export_config_layout")),
+                    hiddenInput, password, extraWindow(editor, 1), extraWindow(tone, 4))) {
                 actor.probeScene = interrupted;
                 int before = actor.bodies.size();
                 long capturesBefore = actor.frames.get();
@@ -239,9 +379,9 @@ public final class CapCutSurfaceProfileTest {
         var app = new JSONObject().put("installed", true).put("packageName", PACKAGE).put("versionCode", 200400)
                 .put("versionName", raw.getString("version"));
         var catalog = new JSONObject().put("apps", new JSONArray().put(app));
-        check(installedProfiles(catalog, PACKAGE, profiles).size() == 5, "PackageManager versionName selects all five profiles");
+        check(installedVersion(catalog, PACKAGE).matchingProfiles(PACKAGE, profiles).size() == 5, "PackageManager versionName selects all five profiles");
         app.put("versionName", "20.4.1");
-        check(installedProfiles(catalog, PACKAGE, profiles).isEmpty(), "unmeasured CapCut release is not enabled");
+        check(installedVersion(catalog, PACKAGE).matchingProfiles(PACKAGE, profiles).isEmpty(), "unmeasured CapCut release is not enabled");
         var pages = raw.getJSONObject("pages");
         var scenes = new ArrayList<JSONObject>();
         for (int i = 0; i < PAGES.size(); i++) {
@@ -261,6 +401,9 @@ public final class CapCutSurfaceProfileTest {
         find(shortId, "etTextContent", null).put("resourceId", "id/etTextContent");
         deny(() -> inspect(shortId, profiles), "short id cannot prove a fully qualified editing control");
         checkActions(scenes, profiles);
+        checkDynamicLayouts(scenes, profiles);
+        checkRedactedDiagnostic(scenes.get(1), profiles);
+        checkVersionCache();
         var selectedCaption = new JSONObject(pages.getJSONObject("tts").toString());
         closeCapturedPanel(selectedCaption.getJSONArray("windows").getJSONObject(0).getJSONObject("root"));
         Snapshot editingCaption = inspect(replay(selectedCaption, DISPLAY), profiles);

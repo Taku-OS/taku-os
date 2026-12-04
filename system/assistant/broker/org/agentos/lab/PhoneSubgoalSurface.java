@@ -9,6 +9,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.Normalizer;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 import org.json.*;
 
@@ -18,6 +20,8 @@ public final class PhoneSubgoalSurface {
     static final int INSPECT_MS = 2500;
     private static final int PACKAGE_COMMAND_MS = 800;
     private static final int PROBE_COMMAND_MS = 1600;
+    private static final long VERSION_TTL_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final Map<VersionKey, CachedVersion> INSTALLED_VERSIONS = new HashMap<>();
     static final Bounds SCREEN = new Bounds(0, 0, 720, 1280);
     private static final Pattern RISK = Pattern.compile(
             "\\b(?:password|passcode|pin|otp|credentials?|sign in|log in|login|signin|sign up|authentication|"
@@ -314,85 +318,139 @@ public final class PhoneSubgoalSurface {
                             PhoneSubgoalDeadline deadline) throws Exception {
         List<SurfaceProfile> candidates = new ArrayList<>();
         for (SurfaceProfile profile : profiles) if (profile.packageName.equals(pkg)) candidates.add(profile);
-        if (candidates.isEmpty()) throw unavailable();
+        if (candidates.isEmpty()) throw unverified("no_package_profile");
         File output = new File(TaskBroker.ROOT, "phone-subgoal");
-        String user = Integer.toString(screen.userId);
-        PhoneSubgoalDeadline packageCheck = deadline.cap(PACKAGE_COMMAND_MS);
-        List<SurfaceProfile> matching;
-        if (candidates.stream().anyMatch(profile -> profile.versionName != null)) {
-            String catalog = BoundedCommand.run(output, packageCheck, "/system/bin/env",
-                    "CLASSPATH=" + System.getProperty("java.class.path"), "/system/bin/app_process",
-                    "/system/bin", PhoneAppProbe.class.getName(), user, pkg);
-            matching = installedProfiles(PhoneAppCatalog.parseSnapshot(catalog, screen.userId), pkg, candidates);
-        } else {
-            String version = BoundedCommand.run(output, packageCheck, "/system/bin/cmd", "package", "list", "packages",
-                    "--show-versioncode", "--user", user, pkg);
-            String prefix = "package:" + pkg + " versionCode:";
-            Set<String> packages = new HashSet<>(Arrays.asList(version.split("\n")));
-            matching = candidates.stream().filter(profile -> packages.contains(prefix + profile.version)).toList();
+        boolean checkName = candidates.stream().anyMatch(profile -> profile.versionName != null);
+        String phase = "package_probe_failed";
+        try {
+            deadline.check();
+            InstalledVersion version = cachedVersion(screen.userId, pkg, checkName, System::nanoTime,
+                    () -> probeVersion(output, deadline.cap(PACKAGE_COMMAND_MS), screen.userId, pkg, checkName));
+            List<SurfaceProfile> matching = version.matchingProfiles(pkg, candidates);
+            if (matching.isEmpty()) throw unverified("package_version_mismatch");
+            phase = "window_probe_failed";
+            String result = BoundedCommand.run(output, deadline.cap(PROBE_COMMAND_MS), PhoneTextInput::holdUnconfirmedAutomation,
+                    "/system/bin/env", "CLASSPATH=" + System.getProperty("java.class.path"), "/system/bin/app_process",
+                    "/system/bin", PhoneSubgoalSurfaceProbe.class.getName(), Integer.toString(screen.displayId));
+            return match(result, screen.displayId, pkg, matching);
+        } catch (SurfaceRejection | InterruptedException stopped) {
+            throw stopped;
+        } catch (Exception failed) {
+            throw unverified(phase);
         }
-        if (matching.isEmpty()) throw unavailable();
-        String result = BoundedCommand.run(output, deadline.cap(PROBE_COMMAND_MS), PhoneTextInput::holdUnconfirmedAutomation,
-                "/system/bin/env", "CLASSPATH=" + System.getProperty("java.class.path"), "/system/bin/app_process",
-                "/system/bin", PhoneSubgoalSurfaceProbe.class.getName(), Integer.toString(screen.displayId));
-        return match(result, screen.displayId, pkg, matching);
     }
 
-    static List<SurfaceProfile> installedProfiles(JSONObject catalog, String pkg, List<SurfaceProfile> candidates) throws Exception {
+    record InstalledVersion(long code, String name) {
+        List<SurfaceProfile> matchingProfiles(String pkg, List<SurfaceProfile> candidates) {
+            return candidates.stream().filter(profile -> profile.packageName.equals(pkg) && (profile.versionName == null
+                    ? profile.version == code : profile.versionName.equals(name))).toList();
+        }
+    }
+
+    @FunctionalInterface
+    interface VersionProbe { InstalledVersion read() throws Exception; }
+
+    private record VersionKey(int userId, String packageName) {}
+    private record CachedVersion(InstalledVersion version, boolean checkedName, long expiresAt) {}
+
+    static synchronized InstalledVersion cachedVersion(int userId, String pkg, boolean checkName, LongSupplier clock,
+                                                       VersionProbe probe) throws Exception {
+        long now = clock.getAsLong();
+        INSTALLED_VERSIONS.values().removeIf(entry -> entry.expiresAt - now <= 0);
+        VersionKey key = new VersionKey(userId, pkg);
+        CachedVersion cached = INSTALLED_VERSIONS.get(key);
+        if (cached != null && (!checkName || cached.checkedName)) return cached.version;
+        InstalledVersion version = probe.read();
+        INSTALLED_VERSIONS.put(key, new CachedVersion(version, checkName, clock.getAsLong() + VERSION_TTL_NANOS));
+        return version;
+    }
+
+    static synchronized void clearVersionCacheForTests() { INSTALLED_VERSIONS.clear(); }
+
+    private static InstalledVersion probeVersion(File output, PhoneSubgoalDeadline deadline, int userId, String pkg,
+                                                 boolean checkName) throws Exception {
+        String user = Integer.toString(userId);
+        if (checkName) {
+            String catalog = BoundedCommand.run(output, deadline, "/system/bin/env",
+                    "CLASSPATH=" + System.getProperty("java.class.path"), "/system/bin/app_process",
+                    "/system/bin", PhoneAppProbe.class.getName(), user, pkg);
+            return installedVersion(PhoneAppCatalog.parseSnapshot(catalog, userId), pkg);
+        }
+        String version = BoundedCommand.run(output, deadline, "/system/bin/cmd", "package", "list", "packages",
+                "--show-versioncode", "--user", user, pkg);
+        String prefix = "package:" + pkg + " versionCode:";
+        List<String> codes = version.lines().filter(line -> line.startsWith(prefix)).toList();
+        if (codes.size() != 1) throw unverified("package_installation");
+        long code = Long.parseLong(codes.get(0).substring(prefix.length()));
+        if (code <= 0) throw unverified("package_installation");
+        return new InstalledVersion(code, null);
+    }
+
+    static InstalledVersion installedVersion(JSONObject catalog, String pkg) throws Exception {
         JSONArray apps = catalog.getJSONArray("apps");
-        if (apps.length() != 1) throw unavailable();
+        if (apps.length() != 1) throw unverified("package_installation");
         JSONObject installed = apps.getJSONObject(0);
         Object code = installed.opt("versionCode");
         if (!pkg.equals(installed.opt("packageName")) || !flag(installed, "installed")
                 || !(code instanceof Integer || code instanceof Long) || ((Number) code).longValue() <= 0)
-            throw unavailable();
-        return candidates.stream().filter(profile -> profile.packageName.equals(pkg) && (profile.versionName == null
-                ? profile.version == ((Number) code).longValue() : profile.versionName.equals(installed.opt("versionName")))).toList();
+            throw unverified("package_installation");
+        return new InstalledVersion(((Number) code).longValue(),
+                installed.opt("versionName") instanceof String name ? name : null);
     }
 
     static Snapshot match(String result, int display, String pkg, List<SurfaceProfile> profiles) throws Exception {
         try {
             return matchScene(result, display, pkg, profiles);
-        } catch (JSONException malformed) {
-            throw unavailable();
+        } catch (SurfaceRejection rejected) {
+            throw rejected;
+        } catch (Exception malformed) {
+            throw unverified("malformed_scene");
         }
     }
 
     private static Snapshot matchScene(String result, int display, String pkg, List<SurfaceProfile> profiles) throws Exception {
-        if (display <= 0 || result.getBytes(StandardCharsets.UTF_8).length > PhoneSubgoalSurfaceProbe.MAX_BYTES) throw unavailable();
+        if (display <= 0) throw unverified("invalid_display");
+        if (result.getBytes(StandardCharsets.UTF_8).length > PhoneSubgoalSurfaceProbe.MAX_BYTES)
+            throw unverified("scene_size_limit");
         JSONTokener tokens = new JSONTokener(result);
-        if (!(tokens.nextValue() instanceof JSONObject scene) || tokens.nextClean() != 0
-                || number(scene, "displayId") != display) throw unavailable();
+        if (!(tokens.nextValue() instanceof JSONObject scene) || tokens.nextClean() != 0)
+            throw unverified("malformed_scene");
+        if (number(scene, "displayId") != display) throw unverified("display_mismatch");
         JSONArray windows = scene.getJSONArray("windows");
         // A second window has no approved coverage, even when it belongs to the same package.
-        if (windows.length() != 1) throw unavailable();
+        if (windows.length() != 1) throw unverified("window_count");
         JSONObject window = windows.getJSONObject(0);
         int windowId = number(window, "windowId");
         number(window, "layer");
         // Android can report a focused application on a virtual display as inactive.
         flag(window, "active");
         String title = string(window, "title", PhoneSubgoalSurfaceProbe.MAX_LABEL);
-        if (windowId < 0 || number(window, "type") != AccessibilityWindowInfo.TYPE_APPLICATION
-                || !pkg.equals(string(window, "packageName", 256)) || !flag(window, "focused")
-                || number(window, "childCount") != 0 || !SCREEN.equals(Bounds.read(window.getJSONArray("bounds")))
-                || flag(window, "titleTruncated") || risky(title)) throw unavailable();
+        if (windowId < 0 || number(window, "type") != AccessibilityWindowInfo.TYPE_APPLICATION)
+            throw unverified("window_type");
+        if (!pkg.equals(string(window, "packageName", 256))) throw unverified("window_package");
+        if (!flag(window, "focused")) throw unverified("window_unfocused");
+        if (number(window, "childCount") != 0) throw unverified("child_windows");
+        if (!SCREEN.equals(Bounds.read(window.getJSONArray("bounds")))) throw unverified("window_bounds");
+        if (flag(window, "titleTruncated") || risky(title)) throw unverified("window_title");
 
         List<Node> nodes = new ArrayList<>();
         JSONArray entries = window.getJSONArray("nodes");
-        if (entries.length() == 0 || entries.length() > PhoneSubgoalSurfaceProbe.MAX_NODES) throw unavailable();
+        if (entries.length() == 0 || entries.length() > PhoneSubgoalSurfaceProbe.MAX_NODES)
+            throw unverified("node_count");
         for (int i = 0; i < entries.length(); i++) nodes.add(Node.read(entries.getJSONObject(i), nodes));
         String signature = hash(result.strip());
         List<SurfaceProfile> capcut = profiles.stream().filter(CapCutSurfaceProfiles.registry()::containsValue).toList();
         if (CapCutSurfaceProfiles.PACKAGE.equals(pkg) && !capcut.isEmpty()) {
             SurfaceProfile front = CapCutSurfaceProfiles.frontPage(title, nodes);
-            if (!capcut.contains(front)) throw unavailable();
             PageRule page = front.pages.get(0);
+            if (!capcut.contains(front)) throw unverified("profile_disabled", page.mode, "-");
             List<Bounds> exclusions = CapCutSurfaceProfiles.exclusions(front, nodes);
-            List<Region> regions = resolveTargets(page, exclusions, nodes);
-            if (regions == null) throw unavailable();
+            List<Region> regions = resolveTargets(CapCutSurfaceProfiles.targets(front, nodes), exclusions, nodes, false);
+            if (regions == null) throw unverified("required_target_missing", page.mode, "-");
             return new Snapshot(front.name + "/" + page.mode, windowId, signature, regions, exclusions, -1);
         }
-        for (Node node : nodes) if (node.hasRisk()) throw unavailable();
+        for (Node node : nodes) if (node.hasRisk())
+            throw unverified("risky_node", "-", Integer.toString(node.index));
         List<Snapshot> matches = new ArrayList<>();
         for (SurfaceProfile profile : profiles) {
             if (!profile.packageName.equals(pkg)) continue;
@@ -402,7 +460,7 @@ public final class PhoneSubgoalSurface {
                     matches.add(new Snapshot(profile.name + "/" + page.mode, windowId, signature, regions, page.exclusions, -1));
             }
         }
-        if (matches.size() != 1) throw unavailable();
+        if (matches.size() != 1) throw unverified("profile_match_count");
         return matches.get(0);
     }
 
@@ -410,9 +468,11 @@ public final class PhoneSubgoalSurface {
                 String contentDesc, String hint, Bounds bounds, boolean enabled, boolean focused, boolean clickable,
                 boolean scrollable, boolean editable, boolean selected, boolean checked) {
         static Node read(JSONObject node, List<Node> prior) throws Exception {
-            if (flag(node, "password") || flag(node, "sensitive") || flag(node, "labelsTruncated")) throw unavailable();
+            if (flag(node, "password") || flag(node, "sensitive") || flag(node, "labelsTruncated"))
+                throw unverified("protected_node", "-", Integer.toString(prior.size()));
             int parent = node.has("parent") ? number(node, "parent") : -1;
-            if (parent < -1 || parent >= prior.size()) throw unavailable();
+            if (parent < -1 || parent >= prior.size())
+                throw unverified("node_parent", "-", Integer.toString(prior.size()));
             return new Node(prior.size(), parent < 0 ? null : prior.get(parent), string(node, "className", 256),
                     string(node, "resourceId", 512), string(node, "text", PhoneSubgoalSurfaceProbe.MAX_LABEL),
                     flag(node, "hasText"), string(node, "contentDesc", PhoneSubgoalSurfaceProbe.MAX_LABEL),
@@ -425,8 +485,13 @@ public final class PhoneSubgoalSurface {
 
         boolean hasRisk(Pattern rules) {
             return risky(text, rules) || risky(contentDesc, rules) || risky(hint, rules)
-                    || risky(localId(), rules) || risky(className, rules);
+                    || hasStructuralRisk(rules);
         }
+
+        boolean hasStructuralRisk(Pattern rules) {
+            return risky(localId(), rules) || risky(className, rules);
+        }
+
         String localId() { return resourceId.substring(resourceId.lastIndexOf('/') + 1); }
         String label() { return hasText ? text : contentDesc; }
 
@@ -449,13 +514,13 @@ public final class PhoneSubgoalSurface {
         for (Selector selector : page.anchors) {
             if (unique(nodes, selector, page.legacySignature != null) == null) return null;
         }
-        return resolveTargets(page, page.exclusions, nodes);
+        return resolveTargets(page.targets, page.exclusions, nodes, page.legacySignature != null);
     }
 
-    private static List<Region> resolveTargets(PageRule page, List<Bounds> exclusions, List<Node> nodes) {
+    private static List<Region> resolveTargets(List<Target> targets, List<Bounds> exclusions, List<Node> nodes, boolean legacy) {
         List<Region> regions = new ArrayList<>();
-        for (Target target : page.targets) {
-            Region region = resolve(target, exclusions, nodes, page.legacySignature != null);
+        for (Target target : targets) {
+            Region region = resolve(target, exclusions, nodes, legacy);
             if (region == null && !target.optional && target.kind != Kind.TYPE_TEXT) return null;
             if (region != null) regions.add(region);
         }
@@ -551,4 +616,16 @@ public final class PhoneSubgoalSurface {
     static String hash(String value) throws Exception { return PhoneSubgoalSurfaceProbe.hash(value); }
 
     static IOException unavailable() { return new IOException("SURFACE_UNVERIFIED"); }
+
+    private static final class SurfaceRejection extends IOException {
+        private SurfaceRejection() { super("SURFACE_UNVERIFIED"); }
+    }
+
+    static IOException unverified(String code) { return unverified(code, "-", "-"); }
+
+    static IOException unverified(String code, String page, String id) {
+        // Only fixed rules and tree indices may reach stderr.
+        System.err.println("phone_subgoal surface_unverified code=" + code + " page=" + page + " id=" + id);
+        return new SurfaceRejection();
+    }
 }

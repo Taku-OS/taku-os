@@ -12,7 +12,6 @@ final class CapCutSurfaceProfiles {
     static final String PACKAGE = "com.lemon.lvoverseas";
     private static final String VERSION = "20.4.0";
     private static final String TITLE = "CapCut";
-    private static final Bounds HOME_CARD = new Bounds(24, 456, 440, 636);
     private static final Bounds VIDEO_TAB = new Bounds(0, 75, 360, 147);
     private static final Bounds MEDIA_GRID = new Bounds(0, 147, 720, 1141);
     private static final Bounds PICKER_ADD = new Bounds(591, 1206, 696, 1248);
@@ -26,6 +25,7 @@ final class CapCutSurfaceProfiles {
             id("cl_panel_text"), true);
     private static final Selector TEXT_OK = control("btnOk", null, "cl_panel_text");
     private static final Selector ADD = control("sb_media_select_done", null, "grid_root");
+    private static final Selector NEW_VIDEO = control("tv_creation_new", "New video", "creation_view");
     private static final Selector EXPORT = control("tvExport", "Export", "topBarContainer");
     private static final Selector TONE_CONFIRM = control("iv_tone_confirm_in_tab_line", null, "cl_panel_tone_select_outer");
 
@@ -41,9 +41,7 @@ final class CapCutSurfaceProfiles {
     private static final SurfaceProfile EDITOR = profile("editor",
             List.of(control("mPreview", null, "previewerContainer"), EXPORT),
             List.of(area(Kind.TAP, EDITOR_WORKSPACE), area(Kind.SWIPE, EDITOR_WORKSPACE), BACK), List.of(EDITOR_TOP));
-    private static final SurfaceProfile HOME = profile("home",
-            List.of(control("tv_creation_new", "New video", "creation_view")),
-            List.of(area(Kind.TAP, HOME_CARD)), List.of());
+    private static final SurfaceProfile HOME = profile("home", List.of(NEW_VIDEO), List.of(), List.of(HOME_HEADER));
 
     // Covered nodes may still be visible to accessibility. Settings order cannot change precedence.
     private static final List<SurfaceProfile> PRIORITY = List.of(TEXT, TTS, PICKER, EDITOR, HOME);
@@ -58,198 +56,174 @@ final class CapCutSurfaceProfiles {
             EDITOR, List.of(control("ttvTitle", null, "dockerContainer"),
                     control("ivPlay", null, "playControlContainer")));
 
-    private static final Pattern RISK = withAdditionalRisks(
-            "\\b(?:delete|deletion|export|ai uhd|upgrade|unlock|vip|popup|pop up|dialog|floating|float window|"
-            + "bottom sheet|web view|webview)\\b|删除|刪除|導出|导出");
-
-    private static final Set<String> EDITOR_SLOTS = Set.of("extraContainer", "exportBottomPanelContainer",
-            "panelFragmentContainer", "dialog_export_config_layout", "topBarContainer", "previewerContainer",
-            "playControlContainer", "trackContainer", "dockerContainer");
-
-    private static final Map<String, Set<String>> EDITOR_SHELL = Map.of(
-            "base_container", Set.of("editParentRoot"),
-            "editParentRoot", Set.of("management_container", "videoAgentClickMask", "editStateUiLayout", "videoAgentFloatBallV2"),
-            "editStateUiLayout", EDITOR_SLOTS,
-            "management_container", Set.of(), "videoAgentClickMask", Set.of(), "extraContainer", Set.of(),
-            "exportBottomPanelContainer", Set.of(), "dialog_export_config_layout", Set.of());
-
-    private static final Map<String, Set<String>> HOME_SHELL = Map.of(
-            "main_root_slide", Set.of("main_content"),
-            "main_content", Set.of("template_container", "layout_user_drawer"),
-            "layout_user_drawer", Set.of("fragment_container"),
-            "template_container", Set.of());
-
-    private static final Map<String, Set<String>> PICKER_SHELL = Map.of(
-            "rootView", Set.of("fl_gallery_container"),
-            "fl_gallery_container", Set.of("grid_root"),
-            "grid_root", Set.of("gallery_header_view", "gallery_list_pager2", "gallery_bottom_extra_container"));
-
-    private record Chrome(String type, String text, boolean clickable) {
-        boolean matches(Node node) {
-            return node.className().equals("android." + type) && node.text().equals(text)
-                    && node.clickable() == clickable && !node.scrollable();
-        }
-    }
-
-    private static final Map<String, Chrome> SUBSCRIPTION = Map.of(
-            "fl_subscribe_with_text_container", new Chrome("widget.FrameLayout", "", true),
-            "ic_subscribe_bg_container", new Chrome("widget.FrameLayout", "", false),
-            "ic_subscribe_bg", new Chrome("widget.ImageView", "", false),
-            "ic_subscribe", new Chrome("widget.ImageView", "", false),
-            "marquee_tv_subscribe", new Chrome("widget.TextView", "Try Standard 7 days for ¥0", false));
-
-    private static final Map<String, Chrome> EXPORT_CONTROLS = Map.of(
-            "cl_go_to_export_config", new Chrome("view.ViewGroup", "", true),
-            "tv_export_resolution", new Chrome("widget.TextView", "AI UHD", false),
-            "tvExport", new Chrome("widget.Button", "Export", true));
+    private static final String MODAL = "\\b(?:popup|pop up|dialog|modal|sheet|float window|floating window|web view|webview)\\b";
+    private static final Pattern RISK = withAdditionalRisks(MODAL
+            + "|\\b(?:delete|deletion|export|ai uhd|upgrade|unlock|vip)\\b|删除|刪除|導出|导出");
+    private static final Pattern CHROME_MODAL = Pattern.compile(MODAL);
+    private static final Set<String> EXPORT_CONTROLS = Set.of("cl_go_to_export_config", "tv_export_resolution", "tvExport");
+    private static final Set<String> EXPORT_PANELS = Set.of("exportBottomPanelContainer", "dialog_export_config_layout");
 
     static Map<String, SurfaceProfile> registry() { return REGISTRY; }
 
     static SurfaceProfile frontPage(String title, List<Node> nodes) throws IOException {
-        if (!TITLE.equals(title)) throw unavailable();
+        if (!TITLE.equals(title)) throw unverified("capcut_title");
         for (SurfaceProfile profile : PRIORITY) {
-            PageRule page = profile.pages().get(0);
-            if (!page.anchors().stream().allMatch(anchor -> nodes.stream().filter(node -> matches(node, anchor)).count() == 1))
-                continue;
+            List<Long> counts = profile.pages().get(0).anchors().stream()
+                    .map(anchor -> nodes.stream().filter(node -> matches(node, anchor)).count()).toList();
+            if (counts.contains(0L)) continue;
+            if (counts.stream().anyMatch(count -> count > 1)) throw reject("ambiguous_anchor", profile);
             List<Selector> alternatives = ALTERNATIVES.get(profile);
             if (alternatives == null || alternatives.stream().anyMatch(anchor -> nodes.stream().anyMatch(node -> matches(node, anchor)))) return profile;
+            throw reject("missing_secondary_anchor", profile);
         }
-        throw unavailable();
+        throw unverified("capcut_no_anchors");
+    }
+
+    static List<Target> targets(SurfaceProfile profile, List<Node> nodes) throws IOException {
+        if (profile != HOME) return profile.pages().get(0).targets();
+        Node label = nodes.stream().filter(node -> matches(node, NEW_VIDEO)).findFirst().orElseThrow();
+        Node card = label.ancestor(id("creation_view"));
+        Node creation = card.ancestor(id("fragment_container_creation"));
+        boolean overlapsProjects = nodes.stream().anyMatch(node -> id("fragment_container_docker").equals(node.resourceId())
+                && node.bounds().usable() && card.bounds().bottom() > node.bounds().top());
+        if (creation == null || creation.ancestor(id("main_root_slide")) == null || !label.enabled() || !card.enabled()
+                || !SCREEN.contains(card.bounds()) || !creation.bounds().contains(card.bounds())
+                || !card.bounds().contains(label.bounds())) throw reject("home_card_geometry", profile);
+        if (card.bounds().top() < HOME_HEADER.bottom() || overlapsProjects) throw reject("home_card_overlap", profile);
+        // CapCut exposes the card as non-clickable on some builds even though it handles touch.
+        Node clickable = label.clickableTarget();
+        if (clickable == card || (clickable != null && below(clickable, card))) {
+            if (!clickable.enabled() || !card.bounds().contains(clickable.bounds())
+                    || !clickable.bounds().contains(label.bounds())) throw reject("home_card_touch_target", profile);
+            return List.of(area(Kind.TAP, clickable.bounds()));
+        }
+        return List.of(area(Kind.TAP, card.bounds()));
     }
 
     static List<Bounds> exclusions(SurfaceProfile profile, List<Node> nodes) throws IOException {
         boolean editor = profile == EDITOR || profile == TEXT || profile == TTS;
-        Node base = one(nodes, "base_container");
-        checkWindowLayout(base, nodes, editor);
-        Node front = editor ? editorLayout(profile, nodes) : galleryLayout(profile, nodes);
-        Bounds covered = front == null ? null : SCREEN.clip(front.bounds());
+        Node base = one(nodes, "base_container", profile);
+        checkWindowLayout(base, nodes, editor, profile);
+        Node cover = editor ? editorLayout(profile, nodes, base) : null;
+        if (!editor) checkGalleryLayout(profile, nodes, base);
         Set<Bounds> excluded = new LinkedHashSet<>(profile.pages().get(0).exclusions());
         for (Node node : nodes) {
-            if (node.editable() && (profile != TEXT || !TEXT_FIELD.matches(node))) throw unavailable();
-            Bounds reserved = reservedControl(node, nodes, editor);
-            if (reserved == null) {
-                if (node.hasRisk(RISK)) throw unavailable();
-                continue;
-            }
-            // Only known background controls may be covered. Suspicious descendants are still checked individually.
-            boolean inCoveredBranch = profile == PICKER && node.ancestor(id("main_root_slide")) != null
-                    || profile == TTS && node.ancestor(id("dockerContainer")) != null;
-            if (reserved.usable() && !(inCoveredBranch && covered != null && covered.contains(reserved)))
-                excluded.add(reserved);
+            if ((node.editable() || node.className().endsWith("EditText")) && (profile != TEXT || !TEXT_FIELD.matches(node)))
+                throw reject("unexpected_input", profile, node);
+            // The home header is excluded on home and covered by the verified full-screen picker.
+            if (!editor && inChrome(node, "main_activity_header_layout", "main_root_slide", HOME_HEADER)
+                    && !node.hasStructuralRisk(CHROME_MODAL)) continue;
+            if (editor && reserveEditorControl(node, nodes, cover, excluded, profile)) continue;
+            if (node.hasRisk(RISK)) throw reject("risky_node", profile, node);
         }
         return List.copyOf(excluded);
     }
 
-    private static void checkWindowLayout(Node base, List<Node> nodes, boolean editor) throws IOException {
-        // Decor/content wrappers form a single chain. Any sibling outside that chain must be known chrome.
+    private static void checkWindowLayout(Node base, List<Node> nodes, boolean editor, SurfaceProfile profile) throws IOException {
+        // A sibling outside the app content chain can cover the whole scene.
         for (Node ancestor = base; ancestor.parent() != null; ancestor = ancestor.parent()) {
             for (Node sibling : nodes) {
                 if (sibling.parent() != ancestor.parent() || sibling == ancestor) continue;
                 if (!editor || sibling.parent().parent() != null || !id("status_bar_view").equals(sibling.resourceId())
                         || !new Bounds(0, 0, 720, 99).equals(sibling.bounds()) || !emptyChrome(sibling)
-                        || hasChildren(nodes, sibling)) throw unavailable();
+                        || hasChildren(nodes, sibling)) throw reject("window_layout_sibling", profile, sibling);
             }
         }
-        for (Node node : nodes) if (node != nodes.get(0) && node.parent() == null) throw unavailable();
-        if (base.ancestor("android:id/content") == null || !SCREEN.equals(base.bounds())) throw unavailable();
+        for (Node node : nodes) if (node != nodes.get(0) && node.parent() == null)
+            throw reject("window_multiple_roots", profile, node);
+        if (base.ancestor("android:id/content") == null || !SCREEN.equals(base.bounds()))
+            throw reject("app_content_bounds", profile, base);
     }
 
-    private static Node galleryLayout(SurfaceProfile profile, List<Node> nodes) throws IOException {
-        checkSlots(nodes, HOME_SHELL);
-        Node base = one(nodes, "base_container");
+    private static void checkGalleryLayout(SurfaceProfile profile, List<Node> nodes, Node base) throws IOException {
+        Node picker = profile == PICKER ? one(nodes, "rootView", profile) : null;
         for (Node child : nodes) {
-            if (child.parent() != base) continue;
-            if (id("main_root_slide").equals(child.resourceId())) continue;
-            if (profile == PICKER && id("rootView").equals(child.resourceId())) continue;
+            if (child.parent() != base || child == picker || id("main_root_slide").equals(child.resourceId())) continue;
             if (!child.resourceId().isEmpty() || !child.className().equals("android.widget.FrameLayout")
-                    || !emptyChrome(child) || hasChildren(nodes, child)) throw unavailable();
+                    || !emptyChrome(child) || hasChildren(nodes, child)) throw reject("gallery_root_sibling", profile, child);
         }
-        if (profile == HOME) {
-            Node card = one(nodes, "creation_view");
-            if (!card.bounds().equals(HOME_CARD)) throw unavailable();
-            return null;
-        }
-        Node picker = one(nodes, "rootView");
-        if (picker.parent() != base || !SCREEN.equals(picker.bounds())) throw unavailable();
-        checkSlots(nodes, PICKER_SHELL);
-        return picker;
+        if (picker != null && (picker.parent() != base || !SCREEN.equals(picker.bounds())
+                || !anchorsIn(profile, nodes, picker))) throw reject("picker_layout", profile, picker);
     }
 
-    private static Node editorLayout(SurfaceProfile profile, List<Node> nodes) throws IOException {
-        checkSlots(nodes, EDITOR_SHELL);
-        Node panel = one(nodes, "panelFragmentContainer");
-        if (profile == EDITOR) {
-            if (hasChildren(nodes, panel)) throw unavailable();
-            return null;
-        }
-        Node content = one(nodes, "panelContainer");
-        checkSlots(nodes, Map.of("panelFragmentContainer", Set.of("panelContainer")));
-        if (content.parent() != panel) throw unavailable();
-        if (profile == TTS) {
-            checkSlots(nodes, Map.of("panelContainer", Set.of("cl_panel_tone_select_outer"),
-                    "cl_panel_tone_select_outer", Set.of("cl_panel_tone_select")));
-            Node tone = one(nodes, "cl_panel_tone_select_outer");
-            if (tone.parent() != content || !tone.bounds().contains(TONE_PANEL)) throw unavailable();
-            return tone;
-        }
-        List<Node> children = children(nodes, content);
-        if (children.size() != 1) throw unavailable();
-        Node textPanel = children.get(0);
-        if (!textPanel.resourceId().isEmpty() || !textPanel.className().equals("android.view.ViewGroup")
-                || !textPanel.bounds().equals(content.bounds())
-                || nodes.stream().noneMatch(node -> TEXT_FIELD.matches(node) && below(node, textPanel))
-                || nodes.stream().noneMatch(node -> TEXT_OK.matches(node) && below(node, textPanel))) throw unavailable();
-        return null;
-    }
-
-    private static Bounds reservedControl(Node node, List<Node> nodes, boolean editor) throws IOException {
-        String local = node.localId();
-        if (!id(local).equals(node.resourceId()) || !node.contentDesc().isEmpty() || !node.hint().isEmpty()
-                || node.editable()) return null;
-        Chrome subscriptionControl = SUBSCRIPTION.get(local);
-        if (!editor && subscriptionControl != null && subscriptionControl.matches(node)
-                && node.ancestor(id("main_activity_header_layout")) != null && HOME_HEADER.contains(node.bounds())) {
-            Node subscription = local.equals("fl_subscribe_with_text_container") ? node
-                    : node.ancestor(id("fl_subscribe_with_text_container"));
-            if (subscription == null || !HOME_HEADER.contains(subscription.bounds())) throw unavailable();
-            return subscription.bounds();
-        }
-        if (!editor) return null;
-        Chrome exportControl = EXPORT_CONTROLS.get(local);
-        if (exportControl != null && exportControl.matches(node) && node.ancestor(id("topBarContainer")) != null
-                && EDITOR_TOP.contains(node.bounds())) return EDITOR_TOP;
-        if (local.equals("exportBottomPanelContainer") && node.className().equals("android.widget.FrameLayout")
-                || local.equals("dialog_export_config_layout") && node.className().equals("android.view.ViewGroup")) {
-            if (node.ancestor(id("editStateUiLayout")) != null && emptyChrome(node) && !hasChildren(nodes, node))
-                return EDITOR_TOP;
-        }
-        if (local.equals("videoAgentFloatBallV2") && node.className().equals("android.view.ViewGroup")
-                && node.ancestor(id("editParentRoot")) != null && emptyChrome(node)) return SCREEN.clip(node.bounds());
-        if (local.equals("delete") && node.text().isEmpty() && node.className().equals("android.widget.ImageButton")
-                && node.ancestor(id("select_frame_layout")) != null && node.ancestor(id("previewerContainer")) != null)
-            return SCREEN.clip(node.bounds());
-        if (local.equals("ttvTitle") && node.className().equals("android.widget.TextView") && "Delete".equals(node.text())
-                && node.ancestor(id("dock_spread_view")) != null && node.ancestor(id("dockerContainer")) != null) {
-            Node item = node.clickableTarget();
-            if (item == null || !EDITOR_WORKSPACE.contains(item.bounds()) || !item.bounds().contains(node.bounds()))
-                throw unavailable();
-            return item.bounds();
-        }
-        if (local.equals("vip_group") && node.className().equals("android.view.ViewGroup") && node.ancestor(id("dockerContainer")) != null && emptyChrome(node)) {
-            List<Node> contents = children(nodes, node);
-            if (contents.isEmpty() || contents.size() == 1 && id("divider").equals(contents.get(0).resourceId())
-                    && emptyChrome(contents.get(0)) && !hasChildren(nodes, contents.get(0))) return new Bounds(0, 0, 0, 0);
-        }
-        return null;
-    }
-
-    private static void checkSlots(List<Node> nodes, Map<String, Set<String>> slots) throws IOException {
+    private static Node editorLayout(SurfaceProfile profile, List<Node> nodes, Node base) throws IOException {
+        Node root = one(nodes, "editParentRoot", profile);
+        Node state = one(nodes, "editStateUiLayout", profile);
+        if (root.parent() != base || !below(state, root)) throw reject("editor_layout", profile, root);
         for (Node node : nodes) {
-            if (node.parent() == null) continue;
-            Set<String> allowed = slots.get(node.parent().localId());
-            if (allowed != null && (!allowed.contains(node.localId()) || !id(node.localId()).equals(node.resourceId())))
-                throw unavailable();
+            if (node.parent() == base && node != root) throw reject("editor_root_sibling", profile, node);
         }
+        if (profile == EDITOR) {
+            if (!anchorsIn(profile, nodes, state)) throw reject("editor_anchors", profile, state);
+            return null;
+        }
+        Node panel = one(nodes, "panelFragmentContainer", profile);
+        Node content = one(nodes, "panelContainer", profile);
+        if (!below(panel, state) || !below(content, panel)) throw reject("editor_panel_layout", profile, content);
+        if (profile == TEXT) {
+            if (!anchorsIn(profile, nodes, content)) throw reject("text_panel_anchors", profile, content);
+            return null;
+        }
+        Node tone = one(nodes, "cl_panel_tone_select_outer", profile);
+        if (!below(tone, content) || !tone.bounds().contains(TONE_PANEL) || !anchorsIn(profile, nodes, tone))
+            throw reject("tone_panel_layout", profile, tone);
+        return tone;
+    }
+
+    private static boolean reserveEditorControl(Node node, List<Node> nodes, Node cover, Set<Bounds> excluded,
+                                                SurfaceProfile profile) throws IOException {
+        String local = node.localId();
+        boolean capcutId = id(local).equals(node.resourceId());
+        if (capcutId && EXPORT_PANELS.contains(local)) {
+            if (node.ancestor(id("editStateUiLayout")) == null || !emptyChrome(node) || hasChildren(nodes, node))
+                throw reject("export_panel_open", profile, node);
+            return true;
+        }
+        if (capcutId && EXPORT_CONTROLS.contains(local) && inChrome(node, "topBarContainer", "editStateUiLayout", EDITOR_TOP)
+                && !node.hasStructuralRisk(CHROME_MODAL)) return true;
+        if (capcutId && local.equals("videoAgentFloatBallV2") && node.className().equals("android.view.ViewGroup")
+                && node.ancestor(id("editParentRoot")) != null && emptyChrome(node)) {
+            Bounds bounds = SCREEN.clip(node.bounds());
+            if (bounds.usable()) excluded.add(bounds);
+            return true;
+        }
+        if (capcutId && local.equals("delete") && node.text().isEmpty() && node.className().equals("android.widget.ImageButton")
+                && node.ancestor(id("select_frame_layout")) != null && node.ancestor(id("previewerContainer")) != null
+                && node.contentDesc().isEmpty() && node.hint().isEmpty()) {
+            Bounds bounds = SCREEN.clip(node.bounds());
+            if (bounds.usable()) excluded.add(bounds);
+            return true;
+        }
+        Node toolbar = node.ancestor(id("dockerContainer"));
+        if (toolbar != null && deleteLabel(node.text()) && deleteLabel(node.contentDesc()) && node.hint().isEmpty()
+                && ("Delete".equals(node.text()) || "Delete".equals(node.contentDesc()))
+                && !node.hasStructuralRisk(CHROME_MODAL)) {
+            Node item = node.clickableTarget();
+            if (item == null || !below(item, toolbar) || !toolbar.bounds().contains(item.bounds())
+                    || !EDITOR_WORKSPACE.contains(item.bounds()) || !item.bounds().contains(node.bounds()))
+                throw reject("delete_tool_geometry", profile, node);
+            if (cover == null || !cover.bounds().contains(item.bounds())) excluded.add(item.bounds());
+            return true;
+        }
+        if (capcutId && local.equals("vip_group") && node.className().equals("android.view.ViewGroup") && toolbar != null && emptyChrome(node)) {
+            List<Node> contents = nodes.stream().filter(child -> child.parent() == node).toList();
+            return contents.isEmpty() || contents.size() == 1 && id("divider").equals(contents.get(0).resourceId())
+                    && emptyChrome(contents.get(0)) && !hasChildren(nodes, contents.get(0));
+        }
+        return false;
+    }
+
+    private static boolean deleteLabel(String label) { return label.isEmpty() || "Delete".equals(label); }
+
+    private static boolean inChrome(Node node, String local, String pageRoot, Bounds bounds) {
+        Node chrome = id(local).equals(node.resourceId()) ? node : node.ancestor(id(local));
+        return chrome != null && chrome.ancestor(id(pageRoot)) != null && bounds.contains(chrome.bounds())
+                && chrome.bounds().contains(node.bounds());
+    }
+
+    private static boolean anchorsIn(SurfaceProfile profile, List<Node> nodes, Node container) {
+        return profile.pages().get(0).anchors().stream()
+                .allMatch(anchor -> nodes.stream().anyMatch(node -> matches(node, anchor) && below(node, container)));
     }
 
     private static boolean below(Node node, Node ancestor) {
@@ -262,18 +236,22 @@ final class CapCutSurfaceProfiles {
                 && node.text().isEmpty() && node.contentDesc().isEmpty() && node.hint().isEmpty();
     }
 
-    private static List<Node> children(List<Node> nodes, Node parent) {
-        return nodes.stream().filter(node -> node.parent() == parent).toList();
-    }
-
     private static boolean hasChildren(List<Node> nodes, Node parent) {
         return nodes.stream().anyMatch(node -> node.parent() == parent);
     }
 
-    private static Node one(List<Node> nodes, String local) throws IOException {
+    private static Node one(List<Node> nodes, String local, SurfaceProfile profile) throws IOException {
         List<Node> matches = nodes.stream().filter(node -> id(local).equals(node.resourceId())).toList();
-        if (matches.size() != 1) throw unavailable();
+        if (matches.size() != 1) throw unverified("expected_unique_container", profile.pages().get(0).mode(), local);
         return matches.get(0);
+    }
+
+    private static IOException reject(String code, SurfaceProfile profile) {
+        return reject(code, profile, null);
+    }
+
+    private static IOException reject(String code, SurfaceProfile profile, Node node) {
+        return unverified(code, profile.pages().get(0).mode(), node == null ? "-" : Integer.toString(node.index()));
     }
 
     private static boolean matches(Node node, Selector selector) {
