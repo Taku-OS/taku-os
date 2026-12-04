@@ -343,6 +343,88 @@ class MagpieGateTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 7)
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux /proc listener verification')
+    def test_linux_verifies_upstream_socket_belongs_to_spawned_child(self):
+        key = secrets.token_hex(32)
+        key_file = pathlib.Path(self.tmpdir.name) / 'child-proc.key'
+        key_file.write_text(key + '\n', encoding='utf-8')
+
+        # 1. Real child owns upstream socket -> 200 OK
+        upstream_port = free_port()
+        gate_port = free_port()
+        child_script = (
+            'import http.server, sys\n'
+            'class H(http.server.BaseHTTPRequestHandler):\n'
+            '    def log_message(self, *a): pass\n'
+            '    def do_GET(self):\n'
+            '        b = b"{\\"ok\\":true}"\n'
+            '        self.send_response(200)\n'
+            '        self.send_header("Content-Length", str(len(b)))\n'
+            '        self.send_header("Connection", "close")\n'
+            '        self.end_headers()\n'
+            '        self.wfile.write(b)\n'
+            f'http.server.HTTPServer(("127.0.0.1", {upstream_port}), H).serve_forever()\n'
+        )
+        proc = subprocess.Popen(
+            [str(self.binary), sys.executable, '-c', child_script],
+            env={
+                **os.environ,
+                'TAKU_MAGPIE_GATE_LISTEN': f'127.0.0.1:{gate_port}',
+                'TAKU_MAGPIE_GATE_UPSTREAM': f'127.0.0.1:{upstream_port}',
+                'TAKU_MAGPIE_GATE_KEY_FILE': str(key_file),
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            wait_port(gate_port)
+            wait_port(upstream_port)
+            conn = http.client.HTTPConnection('127.0.0.1', gate_port, timeout=5)
+            conn.request('GET', '/v1/models', headers={'Authorization': f'Bearer {key}'})
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            resp.read()
+            conn.close()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+            proc.stdout.close()
+            proc.stderr.close()
+
+        # 2. Upstream bound by unrelated impostor process while child sleeps -> 502 Bad Gateway
+        impostor = http.server.ThreadingHTTPServer(('127.0.0.1', 0), UpstreamHandler)
+        impostor_port = impostor.server_address[1]
+        t = threading.Thread(target=impostor.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(impostor.shutdown)
+        self.addCleanup(impostor.server_close)
+
+        bad_gate_port = free_port()
+        proc2 = subprocess.Popen(
+            [str(self.binary), '/bin/sh', '-c', 'sleep 30'],
+            env={
+                **os.environ,
+                'TAKU_MAGPIE_GATE_LISTEN': f'127.0.0.1:{bad_gate_port}',
+                'TAKU_MAGPIE_GATE_UPSTREAM': f'127.0.0.1:{impostor_port}',
+                'TAKU_MAGPIE_GATE_KEY_FILE': str(key_file),
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            wait_port(bad_gate_port)
+            conn = http.client.HTTPConnection('127.0.0.1', bad_gate_port, timeout=5)
+            conn.request('GET', '/v1/models', headers={'Authorization': f'Bearer {key}'})
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 502)
+            resp.read()
+            conn.close()
+        finally:
+            proc2.terminate()
+            proc2.wait(timeout=5)
+            proc2.stdout.close()
+            proc2.stderr.close()
+
 
 if __name__ == '__main__':
     unittest.main()
