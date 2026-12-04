@@ -15,6 +15,10 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
+ system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
+ system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
+ system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
+ system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
  system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
@@ -23,6 +27,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/TaskBudget.java \
  system/assistant/broker/org/agentos/lab/QuestionClock.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
+ system/assistant/broker/org/agentos/lab/MagpieGatewayAuth.java \
  system/assistant/broker/org/agentos/lab/AgyGemini.java \
  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \
  system/assistant/broker/org/agentos/lab/SystemAiSettings.java \
@@ -50,6 +55,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/TaskBudget.java \
  system/assistant/broker/org/agentos/lab/PhoneQuestionNotices.java \
  system/assistant/broker/org/agentos/lab/QuestionClock.java \
+ system/assistant/broker/org/agentos/lab/MagpieWorkerRelay.java \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/broker/org/agentos/lab/LiveTaskProgress.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
@@ -58,12 +64,17 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
+ system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
+ system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
+ system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
+ system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
  system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
+ system/assistant/broker/org/agentos/lab/MagpieGatewayAuth.java \
  system/assistant/broker/org/agentos/lab/AgyGemini.java \
  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \
  system/assistant/broker/org/agentos/lab/SystemAiSettings.java \

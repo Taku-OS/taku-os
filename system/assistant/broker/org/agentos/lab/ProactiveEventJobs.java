@@ -22,6 +22,7 @@ final class ProactiveEventJobs {
     static final String QUEUED = "Event wake queued; awaiting execution.";
     static final String PROPOSED = "An event wants to start a turn in this conversation. Confirm or decline it before anything runs.";
     static final String DECLINED = "Event proposal declined. Nothing was run.";
+    static final String SNOOZED = "Event proposal snoozed until %s. It will ask again then; nothing runs before you confirm.";
     final File tasks;
     private final Consumer<String> notify;
     private long last;
@@ -95,6 +96,25 @@ final class ProactiveEventJobs {
         write(new File(directory, "done"), "declined");
     }
 
+    /** The user snoozed a proposal: the job keeps waiting without `ready`, and says until when. */
+    void snoozed(JSONObject wake, long now) throws Exception {
+        File directory = directory(wake.getString("taskId"));
+        File request = new File(directory, "request.json");
+        JSONObject saved = request.isFile() ? new JSONObject(read(request)) : request(wake, now);
+        long until = wake.getLong("snoozeUntil");
+        state(directory, saved, "needs_user", String.format(SNOOZED, java.time.Instant.ofEpochMilli(until)), until);
+    }
+
+    /** A snoozed proposal's time came: it asks the user again exactly like a new proposal. */
+    void resurfaced(JSONObject wake, long now) throws Exception {
+        File directory = directory(wake.getString("taskId"));
+        File request = new File(directory, "request.json");
+        JSONObject saved = request.isFile() ? new JSONObject(read(request)) : request(wake, now);
+        if (new File(directory, "ready").exists() || new File(directory, "done").exists()) return;
+        state(directory, saved, "needs_user", PROPOSED);
+        notify.accept(wake.getString("taskId"));
+    }
+
     /** The job's terminal marker, or null while it has not finished. */
     String outcome(String taskId) throws Exception {
         File done = new File(directory(taskId), "done");
@@ -109,8 +129,14 @@ final class ProactiveEventJobs {
     }
 
     private static void state(File directory, JSONObject request, String state, String message) throws Exception {
-        write(new File(directory, "state.json"), new JSONObject().put("id", request.getString("id")).put("state", state)
-                .put("prompt", request.getString("prompt")).put("message", message).put("updatedAt", System.currentTimeMillis()).toString());
+        state(directory, request, state, message, 0);
+    }
+
+    private static void state(File directory, JSONObject request, String state, String message, long snoozeUntil) throws Exception {
+        JSONObject record = new JSONObject().put("id", request.getString("id")).put("state", state)
+                .put("prompt", request.getString("prompt")).put("message", message).put("updatedAt", System.currentTimeMillis());
+        if (snoozeUntil > 0) record.put("snoozeUntil", snoozeUntil);
+        write(new File(directory, "state.json"), record.toString());
     }
 
     static String read(File file) throws IOException {

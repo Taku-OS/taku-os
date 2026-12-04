@@ -45,9 +45,13 @@ import {ChatSidebar} from '../chat/ChatSidebar';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
 import {TaskStrip} from '../chat/TaskStrip';
 import {TaskCard} from '../chat/TaskCard';
+import {ProposalCard} from '../chat/ProposalCard';
+import {EventWakeMarker} from '../chat/EventWakeMarker';
 import {isMainConversation, partitionThreads} from '../model/singleChat';
 import {DRAWER_TASKS, STRIP_TASKS, liveTasks, taskCards} from '../model/taskStatus';
 import {useTaskStatuses} from '../hooks/useTaskStatuses';
+import {useProactiveProposals} from '../hooks/useProactiveProposals';
+import {proposalsFor} from '../model/proactiveEvents';
 import {sheetSpace, type ImeGeometry} from '../model/sheetGeometry';
 import {emptyPreview, PREVIEW_FRESH_MS, PREVIEW_LOAD_TIMEOUT_MS, PREVIEW_REFRESH_MS, previewReducer} from '../model/preview';
 import {rowDemand, sameBand, visibleBand, type CardDemand, type RowBand} from '../chat/cardDemand';
@@ -254,6 +258,8 @@ function Message({block, language, renderMarkdown, renderCard, demand, onLongPre
     return () => clearTimeout(timer);
   }, [block.id, untrackedPending]);
   if (block.role === 'user') {
+    // A turn the event bus started has no message from the user: the stream marks what woke TAKU.
+    if (block.eventWake) return <EventWakeMarker frame={block.eventWake} language={language}/>;
     const bubble = <View style={styles.userBubble}>
       {!!block.text && <Text selectable style={[chatType.bodyLg(containsChinese(block.text)), styles.userText]}>{block.text}</Text>}
       {block.attachments.map((name, i) => <Label key={`${name}-${i}`} role="caption" style={styles.attachment}>{name === 'image' ? t('image') : name}</Label>)}
@@ -486,6 +492,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Following starts once TAKU's own conversation has loaded, never during its restore.
   const tasks = useTaskStatuses(followedTasks, visible && isMainChat && !props.loading, props.session);
   const capsules = useMemo(() => liveTasks(taskThreads, tasks.board), [taskThreads, tasks.board]);
+  // What the event bus proposes: read while a conversation is on screen, like the Task statuses.
+  const proactive = useProactiveProposals(visible && !props.loading);
   const {onOpenHistory, onStartMainAfresh} = props;
   // TAKU may start or finish a Task during its own turn, and anything may have while the chat was
   // away or on a Task's page: read the Task list again when a TAKU turn ends, when the chat returns
@@ -566,6 +574,17 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const onMainPage = isMainChat && !live.active;
   const stripShown = onMainPage && capsules.length > 0;
   const cards = onMainPage ? taskCards(taskThreads, tasks.board, {allowOnce: t('allowOnce'), decline: t('decline')}) : [];
+  // Proposals show on the page of the conversation they would wake; TAKU's own page gathers them all.
+  const proposals = useMemo(() => live.active ? [] : proposalsFor(proactive.board.views, {threadId: sessionId, main: isMainChat}),
+    [live.active, proactive.board.views, sessionId, isMainChat]);
+  // Their times ("Starts in 12 min", a fold's end) follow the clock while any is shown.
+  const [proposalClock, setProposalClock] = useState(() => Date.now());
+  const showsProposals = proposals.length > 0;
+  useEffect(() => {
+    if (!showsProposals) return;
+    const timer = setInterval(() => setProposalClock(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [showsProposals]);
   // A quick start opens the composer with a line the user finishes; nothing is sent for them.
   const startWith = (prompt: string) => {
     props.onDraftChange(prompt);
@@ -962,6 +981,17 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         status={card.status} askedKey={card.decision?.key ?? ''} prompt={card.decision?.prompt ?? ''} options={card.decision?.options ?? []} answer={card.answer}
         onChoose={option => tasks.answer(card.thread.id, card.decision?.key ?? '', option.label, option.response)}
         onView={() => selectTaskThread(card.thread.id)}/>)}
+      {proposals.map(view => {
+        const own = view.threadId === sessionId;
+        const thread = own ? undefined : props.threads.find(item => item.id === view.threadId);
+        return <ProposalCard key={view.taskId} language={language} view={view} now={Math.max(proposalClock, view.createdAt)}
+          conversation={own ? '' : view.threadId === resolvedPrimaryId ? chatTitle : thread?.title || ct('task')}
+          onConfirm={() => proactive.confirm(view.taskId)} onDismiss={() => proactive.decline(view.taskId)}
+          onLater={() => { const folded = proactive.snooze(view.taskId); if (folded) setProposalClock(Date.now()); return folded; }}
+          onShow={() => proactive.show(view.taskId)} onClear={() => proactive.dismiss(view.taskId)}
+          onView={own || !thread ? undefined : () => selectTaskThread(view.threadId)}
+          onManage={() => router.push('/proactive-events')}/>;
+      })}
       {props.session?.questions.map(question => <PendingCard key={question.key} question={question} language={language} busy={props.busy} onAnswer={props.onAnswer} onOpenRequest={() => openRequests(question.key)}/>)}
       {!!props.session?.nativeOnlyRequests && <View style={styles.question}><Label role="label">{t('needsYou')}</Label><Pressable accessibilityRole="button" onPress={() => openRequests()} style={styles.answerButton}><Label role="meta">{language === 'zh' ? '查看待处理请求' : 'Review pending requests'}</Label></Pressable></View>}
       {taskFailure && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={props.busy || props.loading} draftReady={draftReady} onRestore={props.onRestoreFailedTask}

@@ -10,8 +10,8 @@ Taku OS is a research preview. See [current status](current-status.md) for what 
 | --- | --- | --- |
 | Read the SDK method list and make a first change | Git, Node.js 22+. No `npm install` | A local method list and a small script to edit. No device access |
 | Run the full offline checks | Node.js 22+, Python 3.11+ (3.12 recommended), JDK 17+ | Results from `npm run verify` |
-| Build the React Native UI | Node.js 22.18+, npm dependencies. Android builds also need a JDK and the Android SDK | A local component gallery or the Agent APK |
-| Build the native Android components | Bash, Python 3.11+ (3.12 recommended), JDK 17+, Android SDK 36, zip and unzip | APK, JAR and DEX files for each module |
+| Build the React Native UI (`system/agent-app`) | Node.js 22.18+ or 24.x (CI pins `24.22.2` with `npm >= 11.19`), npm dependencies. Android builds also need a JDK and the Android SDK | A local component gallery or the Agent APK |
+| Build the native Android components | Bash, Python 3.11+ (3.12 recommended), JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Node.js 22.18+ with `npm --prefix system/agent-app ci`, Android SDK 36, zip and unzip | APK, JAR and DEX files for each module |
 | Build the full Pixel 9 image | The Docker builder and the pinned platform, device, kernel and runtime inputs set by the image project | A checked candidate image |
 
 ## Get the source
@@ -23,7 +23,7 @@ node --version
 env -u TAKU_OS_TRANSPORT -u TAKU_OS_SERIAL node sdk/cli/taku.mjs call methods.list
 ```
 
-Clearing the two environment variables applies only to this command and keeps it from inheriting a device configuration. On success the exit code is `0` and the JSON has `protocol` set to `taku/0.1` and `ok` set to `true`. `result` lists six methods: `methods.list`, `capabilities.list`, `extensions.list`, `system.info`, `displays.status` and `tasks.status`. The command reads [core/methods.json](../core/methods.json).
+Clearing the two environment variables applies only to this command and keeps it from inheriting a device configuration. On success the exit code is `0` and the JSON has `protocol` set to `taku/0.1` and `ok` set to `true`. `result` lists 12 methods from [core/methods.json](../core/methods.json): 3 metadata methods (`methods.list`, `capabilities.list`, `extensions.list`), 3 read-only device probes (`system.info`, `displays.status`, `tasks.status`) and 6 `audio.*` methods (`audio.capabilities`, `audio.session.open`, `audio.session.finish`, `audio.session.close`, `audio.session.status`, `audio.session.append`).
 
 Next, try [your first change](first-change.md). It needs only Node.js. The call surface is described in the [protocol](protocol.md).
 
@@ -37,15 +37,18 @@ npm run check
 npm run verify
 ```
 
-`npm test` and `npm run check` need only Node.js. `npm run verify` runs the full offline suite, also needs Python 3.11+ (3.12 recommended) and JDK 17+, and stops at the first failure. [Development](development.md) explains which checks to run for each kind of change.
+`npm test` and `npm run check` need only Node.js. `npm run verify` runs the full host verification suite, also needs Python 3.11+ (3.12 recommended) and JDK 17+, and stops at the first failure. On a completely air-gapped fresh checkout, pass `TAKU_TEST_JSON_JAR=/path/to/json-20240303.jar` so `check:island` does not download `org.json` on first run. [Development](development.md) explains which checks to run for each kind of change.
 
 ## Build the native Android components
 
-The default toolchain is Android SDK `platforms;android-36`, `build-tools;36.0.0`, JDK 17+, Python 3.11+ (3.12 recommended) and zip and unzip. Component scripts resolve these paths through [android-env.sh](../scripts/android-env.sh).
+The default toolchain is Android SDK `platforms;android-36`, `build-tools;36.0.0`, JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Python 3.11+ (3.12 recommended), Node.js 22.18+ (CI pins `24.22.2` for `system/agent-app`), zip and unzip. Component scripts resolve the Android and Kotlin toolchains through [android-env.sh](../scripts/android-env.sh) and [kotlin-env.sh](../scripts/kotlin-env.sh). Before building `system/assistant`, install `system/agent-app` dependencies once (`npm --prefix system/agent-app ci`) so `export-reply-contract.ts` can resolve `zod`.
 
 ```sh
 export ANDROID_SDK_ROOT=/absolute/path/to/android-sdk
 export JAVA_HOME=/absolute/path/to/jdk
+# Optional if kotlinc is not on PATH:
+# export TAKU_KOTLINC=/absolute/path/to/kotlinc/bin/kotlinc
+npm --prefix system/agent-app ci
 npm run build:android
 # Optional development diagnostics
 npm run build:android -- --with-diagnostics
@@ -55,6 +58,7 @@ npm run build:android -- --with-diagnostics
 
 | Module | Main outputs, relative to the repository root |
 | --- | --- |
+| Audio Engine (`system/audio-engine`) | `system/audio-engine/out/TakuAudioEngine.apk`, `system/audio-engine/out/audio-client.jar`, `system/audio-engine/out/audio-bridge.jar` |
 | Assistant and task service | `system/assistant/out/AgentOSAssistant.apk`, `system/assistant/out/task-broker.jar` |
 | Display and overlay | `system/display/out/virtual-display.jar`, `system/overlay/out/AgentOSLabSettingsOverlay.apk` |
 | Surfaces | `system/surfaces/out/TakuSurfaces.apk`, `system/surfaces/out/taku-surfaces-client.jar` |
@@ -62,7 +66,7 @@ npm run build:android -- --with-diagnostics
 | App-kit shell | `tooling/app-kit/apk-shell/out/dex/classes.dex` |
 | Optional diagnostics | `tooling/diagnostics/out/diagnostics.jar` |
 
-This entry point does not build the React Native UI, plugins or the input method. Build the input method with `npm run build:inputmethod`. To rebuild one native component, call its own `build.sh`.
+This entry point does not build the React Native UI, plugins or the input method. Build the input method with `npm run build:inputmethod`; it additionally requires JDK 21, Build Tools `36.1.0`, Android NDK (`28.0.13004108`), CMake (`3.31.6`), host gettext (`msgfmt`) and `extra-cmake-modules` (see [system/inputmethod/README.md](../system/inputmethod/README.md)). To rebuild one native component, call its own `build.sh`.
 
 The first build downloads Markdown dependencies, the Memory vector model and ONNX dependencies, and the public AOSP test signing keys, so it needs network access. The test keys are cached in `out/development-signing/` and are not a production identity.
 
@@ -128,7 +132,7 @@ The full image build currently targets Pixel 9. Its controller is `python3 scrip
 
 Prepare runtime assets with `python3 scripts/prepare-image-assets.py`, which reads [runtime-assets.lock.json](../image/runtime-assets.lock.json). Then run the controller through `start`, `status` and `logs`, `verify`, and `export`.
 
-Run `python3 scripts/doctor.py --rom --network` first. The Dockerfile and pinned runtime source-build script are available, but the current Codex and Agent APK release URLs require private repository access. A complete ROM cold build from anonymous inputs has not yet passed; see [open-source readiness](open-source-readiness.md). Existing release input hashes must not be edited to bless an unbuilt component.
+Run `python3 scripts/doctor.py --rom --network` first. The Dockerfile, pinned runtime source-build script and pinned release assets are publicly accessible, though a complete ROM cold build from anonymous inputs has not yet passed; see [open-source readiness](archive/open-source-readiness.md). Existing release input hashes must not be edited to bless an unbuilt component.
 
 ## Common problems
 

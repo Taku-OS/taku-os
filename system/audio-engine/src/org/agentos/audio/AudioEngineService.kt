@@ -72,6 +72,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         } })
         configuration.start()
         cli=AudioSocket(::receive)
+        AudioCliHost.register(cli)
         restoreWake()
     }
     /**
@@ -889,7 +890,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         pendingReads.remove(binder)?.forEach{it.operation.close()}
         clients.remove(binder)?.let { (owner,death) -> runtime.disconnect(owner); binder.unlinkToDeath(death,0) }
     }
-    override fun onDestroy() { transitions.record("engine","stopped",if(wakeArmed)"wake_armed" else "idle");destroying=true;disarmWake(forget=false);endForeground();unregisterReceiver(hostClosed);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); RecordingCapture.setBusy(this, runtime.microphoneBusy()); clients.keys.toList().forEach(::disconnect)
+    override fun onDestroy() { transitions.record("engine","stopped",if(wakeArmed)"wake_armed" else "idle");destroying=true;disarmWake(forget=false);endForeground();unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); RecordingCapture.setBusy(this, runtime.microphoneBusy()); clients.keys.toList().forEach(::disconnect)
         if(liveHttpCreated) { liveHttp.dispatcher.executorService.shutdown(); liveHttp.connectionPool.evictAll() }
         super.onDestroy() }
 }

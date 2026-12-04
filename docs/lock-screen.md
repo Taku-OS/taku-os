@@ -2,7 +2,7 @@
 
 Status: agreed direction, implementation in phases. Branch: `vela/lock-screen`.
 
-Design: [Figma "Lock screen", node 979:428](https://www.figma.com/design/MdImIDNqePpNZ62C0GLArW/Taku-Mobile-OS?node-id=979-428).
+Design: Taku Mobile OS "Lock screen" specification (archived externally; node reference `979:428`).
 Base: LineageOS 24.0 / Android 17 (`cp2a`) for Pixel 9 (`lineage_tokay`); frameworks/base pinned at
 `7f6de40b6429462d47ba9ba351b99943269c8067` (`image/island/manifest.json`, `image/manifests/*.xml`).
 Source references below are paths under `packages/SystemUI/src/com/android/systemui/` at that revision

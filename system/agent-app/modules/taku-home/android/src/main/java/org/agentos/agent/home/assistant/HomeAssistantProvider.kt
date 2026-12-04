@@ -30,24 +30,22 @@ class HomeAssistantProvider : ContentProvider() {
     // The scope is chosen and checked before any parsing for execution or clearing identity.
     val parsed = try { if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg) } catch (_: Exception) { null }
     val scope = HomeAssistantAccess.requiredScope(method, parsed)
-    var showContent = true
-    if (appCtx != null) {
-      // The wake handoff is accepted only from the platform-signed Audio Engine, never via a grant.
-      val allowed = if (method == "assistant/live-attach") callingPackage == "org.agentos.audio" &&
-        appCtx.packageManager.getPackagesForUid(callerUid)?.contains("org.agentos.audio") == true &&
-        appCtx.packageManager.checkSignatures("android", "org.agentos.audio") == android.content.pm.PackageManager.SIGNATURE_MATCH
-      else allowsHomeAssistantCall(method,
-        systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
-        permitted = { TakuCallerAccess.isAllowed(appCtx, callerUid, scope) },
-      )
-      if (!allowed) {
-        out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
-        return out
-      }
-      // No second check: trusted callers see everything, a third-party app only when it asked
-      // for content and passed the taku.root check above.
-      showContent = scope == HomeAssistantAccess.ROOT || TakuCallerAccess.isTrusted(appCtx, callerUid)
+    // Fail closed when the provider is not attached (main #137); the wake attach is accepted only
+    // from the platform-signed Audio Engine, never via a grant.
+    val allowed = appCtx != null && if (method == "assistant/live-attach") callingPackage == "org.agentos.audio" &&
+      appCtx.packageManager.getPackagesForUid(callerUid)?.contains("org.agentos.audio") == true &&
+      appCtx.packageManager.checkSignatures("android", "org.agentos.audio") == android.content.pm.PackageManager.SIGNATURE_MATCH
+    else allowsHomeAssistantCall(method,
+      systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
+      permitted = { TakuCallerAccess.isAllowed(appCtx, callerUid, scope) },
+    )
+    if (!allowed) {
+      out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
+      return out
     }
+    // No second check: trusted callers see everything, a third-party app only when it asked
+    // for content and passed the taku.root check above.
+    val showContent = scope == HomeAssistantAccess.ROOT || TakuCallerAccess.isTrusted(appCtx, callerUid)
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw AssistantException("UNAVAILABLE", "provider not attached")
