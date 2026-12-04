@@ -71,9 +71,10 @@ export function ProposalCard({language, view, conversation, now, onConfirm, onDi
   const status = view.phase === 'failed' ? {text: t('cardFailed'), color: chatColors.textError}
     : working ? {text: ct('inProgress'), color: chatColors.statusProgress} : {text: ct('needsYou'), color: chatColors.statusAttention};
   const facts = [conversation ? t('inConversation', {name: clip(conversation, 40)}) : '', ...content.facts].filter(Boolean).join(' · ');
-  const closing = view.phase === 'open' && view.expiresAt - now < CLOSING_SOON_MS ? ` ${t('closesAt', {time: localClock(view.expiresAt)})}.` : '';
+  // Sentences follow each other with a space in English and directly in Chinese.
+  const closing = view.phase === 'open' && view.expiresAt - now < CLOSING_SOON_MS ? t('closesAt', {time: localClock(view.expiresAt)}) : '';
   const note = view.phase === 'failed' ? clip(view.message, 200)
-    : working ? t('cardQueued') : `${t(view.binding.permissionMode === 'ask' ? 'cardAsk' : 'cardReadOnly')}${closing}`;
+    : working ? t('cardQueued') : [t(view.binding.permissionMode === 'ask' ? 'cardAsk' : 'cardReadOnly'), closing].filter(Boolean).join(zh ? '' : ' ');
   const confirm = () => {
     if (sending) return;
     if (Platform.OS === 'android') void Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Confirm).catch(() => {});

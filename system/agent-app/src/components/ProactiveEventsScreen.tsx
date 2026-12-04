@@ -116,7 +116,7 @@ function Segmented<T extends string>({label, options, value, onChange, disabled,
     {options.map(option => {
       const checked = option.value === value, target = pending === option.value;
       return <Pressable key={option.value} testID={testID ? `${testID}-${option.value}` : undefined} accessibilityRole="radio" accessibilityLabel={option.label}
-        accessibilityState={{checked, disabled: Boolean(disabled), busy: target}} disabled={disabled || checked} onPress={() => onChange(option.value)}
+        accessibilityState={{checked, disabled: Boolean(disabled), busy: target}} disabled={disabled} onPress={() => { if (!checked) onChange(option.value); }}
         style={({pressed}) => [styles.segment, checked && styles.segmentChecked, pressed && styles.pressed]}>
         {target ? <ActivityIndicator size="small" color={colors.ink}/>
           : <Text numberOfLines={1} style={[type('meta', option.label), checked ? styles.segmentTextChecked : styles.secondary]}>{option.label}</Text>}

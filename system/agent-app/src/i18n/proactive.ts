@@ -77,7 +77,7 @@ const en = {
   'day.0': 'Sun', 'day.1': 'Mon', 'day.2': 'Tue', 'day.3': 'Wed', 'day.4': 'Thu', 'day.5': 'Fri', 'day.6': 'Sat',
 
   confirm: 'Confirm', dismiss: 'Dismiss', later: 'Later', showNow: 'Show now', manage: 'Manage proactivity',
-  laterAt: 'Later · {time}', closesAt: 'Closes {time}',
+  laterAt: 'Later · {time}', closesAt: 'Closes {time}.',
   cardReadOnly: 'Taku will take a look. Read only.', cardAsk: 'Taku will take a look and ask before any change.',
   cardQueued: 'Taku is on it.', cardFailed: 'Couldn’t run', cardRefused: 'That didn’t go through. Try again.',
   inConversation: 'In {name}',
@@ -163,7 +163,7 @@ const zh: Record<ProactiveTextKey, string> = {
   'day.0': '周日', 'day.1': '周一', 'day.2': '周二', 'day.3': '周三', 'day.4': '周四', 'day.5': '周五', 'day.6': '周六',
 
   confirm: '确认执行', dismiss: '忽略', later: '稍后提醒', showNow: '立即查看', manage: '管理主动性',
-  laterAt: '稍后 · {time}', closesAt: '{time} 关闭',
+  laterAt: '稍后 · {time}', closesAt: '{time} 关闭。',
   cardReadOnly: 'Taku 会去看一眼，只读不改动。', cardAsk: 'Taku 会去处理，任何改动都会先问你。',
   cardQueued: 'Taku 正在处理。', cardFailed: '未能执行', cardRefused: '未能送达，请重试。',
   inConversation: '来自 {name}',
