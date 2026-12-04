@@ -2,6 +2,7 @@
 #include "TakuPixelCamera.h"
 #include "TakuAiBridge.h"
 #include <cassert>
+#include <cerrno>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -413,6 +414,7 @@ int main() {
     assert(result->get() != hal->get() && result->signalled);
     assert(fallback.window.cancels == 1 && fallback.released == 1);
     assert(fallback.window.cancelFence == -1 && fallback.window.waitedFdAtCancel == result->get());
+    assert(Fence::waitedTimeoutMs == 3000);
     assert(fallback.closedDuplicate == 81);
     Fence::waitedFd = -1;
     valid.graphic->unlockFd = -1;
@@ -420,15 +422,19 @@ int main() {
     assert(fallback.complete(&valid, result, 82) == OK);
     assert(fallback.window.cancels == 1 && fallback.released == 1 && Fence::waitedFd == -1);
     assert(result.get() == hal.get());
-    // If the wait itself fails, abandon this stream and keep its slot dequeued
-    // with the CPU fence available to framework accounting until disconnect.
-    Fence::waitError = -22;
-    valid.graphic->unlockFd = 23;
-    result = hal;
-    assert(fallback.complete(&valid, result, 83) == ReturnBufferProbe::NO_INIT);
-    assert(fallback.mLock.locked && fallback.mState == ReturnBufferProbe::STATE_ABANDONED);
-    assert(fallback.window.cancels == 1 && fallback.released == 1);
-    assert(Fence::waitedFd == result->get() && fallback.trackedFence.get() == result.get());
+    // A wait error or timeout abandons the stream without handing an
+    // unconfirmed buffer back to the window. Framework accounting keeps its fence.
+    for (int waitError : {-EINVAL, -ETIME}) {
+        ReturnBufferProbe abandoned{&checked};
+        Fence::waitError = waitError;
+        valid.graphic->unlockFd = 23;
+        result = hal;
+        assert(abandoned.complete(&valid, result, 83) == ReturnBufferProbe::NO_INIT);
+        assert(abandoned.mLock.locked && abandoned.mState == ReturnBufferProbe::STATE_ABANDONED);
+        assert(abandoned.window.cancels == 0 && abandoned.released == 0);
+        assert(Fence::waitedTimeoutMs == 3000 && Fence::waitedFd == result->get());
+        assert(abandoned.trackedFence.get() == result.get());
+    }
     Fence::waitError = 0;
     Fence::dupFails = false;
 

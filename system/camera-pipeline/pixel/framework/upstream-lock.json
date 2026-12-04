@@ -2,7 +2,7 @@
   "schema": "taku.pixel-camera-framework.upstream.v1",
   "repository": "https://github.com/LineageOS/android_frameworks_av",
   "commit": "937eb9047ec2f88620f1f6a4d9e407f6c869d91a",
-  "patchSha256": "93f213bb90e9dc6ae46e86546fe54de3dbeb5925ab6d66001df7937c12e4de14",
+  "patchSha256": "9940bcbfaa59660cfe1d2a1acdfdec9ba81890e8f1f6538a358c9e0f970140ef",
   "files": [
     {
       "path": "services/camera/libcameraservice/Android.bp",
@@ -37,7 +37,7 @@
     {
       "path": "services/camera/libcameraservice/device3/Camera3OutputStream.cpp",
       "beforeSha256": "8ab8580991c53480df5f3602ae81e0a8bdeefae1014641b0f3af3dbc371dddbe",
-      "afterSha256": "173b5c6f17ac016e9b9f220b1b61a0a3344bdb5b09ec02c5232bbdfdb88757a0"
+      "afterSha256": "9554cf9ee5312ca087546c192229142438d1e9f7ff2daef4ef79ced3e1def320"
     }
   ],
   "binderApiReference": {

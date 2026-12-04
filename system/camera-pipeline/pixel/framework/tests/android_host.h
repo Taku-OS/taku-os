@@ -59,14 +59,16 @@ public:
     static inline bool mergeFails = false;
     static inline bool dupFails = false;
     static inline int waitedFd = -1;
+    static inline int waitedTimeoutMs = 0;
     static inline int waitError = 0;
     static inline int nextFd = 100;
     int fd; bool signalled;
     explicit Fence(int value, bool ready = true) : fd(value), signalled(ready) {}
     int get() const { return fd; }
-    int wait(int timeout) const { return timeout == 0 && signalled ? 0 : -1; }
     int dup() const { return fd < 0 || dupFails ? -1 : nextFd++; }
-    int waitForever(const char*) {
+    int wait(int timeout) {
+        if (timeout == 0) return signalled ? OK : -1;
+        waitedTimeoutMs = timeout;
         waitedFd = fd;
         if (waitError != OK) return waitError;
         signalled = true;

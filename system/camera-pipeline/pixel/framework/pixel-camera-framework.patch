@@ -263,10 +263,10 @@
 +            if (anwReleaseFence >= 0) close(anwReleaseFence);
 +            anwReleaseFence = releaseFence->dup();
 +            if (releaseFence->get() >= 0 && anwReleaseFence < 0) {
-+                // Sending a fence to a remote window also needs a spare FD. In this
-+                // rare fallback, wait without mLock until the CPU fence signals so
-+                // the window can take the slot back without a fence.
-+                const status_t waitStatus = releaseFence->waitForever(__FUNCTION__);
++                // Sending a fence to a remote window also needs a spare FD.
++                // Wait outside mLock, bounded by Android's slow-fence interval.
++                constexpr int kCpuFenceTimeoutMs = 3000;
++                const status_t waitStatus = releaseFence->wait(kCpuFenceTimeoutMs);
 +                if (waitStatus != OK) {
 +                    ALOGE("%s: Stream %d: Couldn't complete CPU access: %d",
 +                            __FUNCTION__, mId, waitStatus);
