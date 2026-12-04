@@ -77,6 +77,49 @@ and Stop; Stop waits for the last words, adds the text to the draft and Send tak
 or leaving the conversation cancels the recording. Without the engine, or with voice turned
 off in Taku AI, a toast says so and nothing records.
 
+## Proactivity
+
+Settings → **Proactivity** ([route](src/app/proactive-events.tsx), `taku-agent://proactive-events`, optional
+`?source=<source>`) is the user's page over the task service's
+[proactive event bus](../../docs/proactive-event-bus.md): what can wake Taku without a message, and
+what is waiting for the user's word. The app keeps none of these settings. It reads and writes the
+bus through the gateway's `events {operation, args}` action, the same `proactiveEvents` control an
+Agent reaches as `events/<operation>`; the mapping of each control is in
+[the bus document](../../docs/proactive-event-bus.md#user-surface-in-taku-agent).
+
+- **Sources.** The five first-party sources and schedules are rows with a switch: on, paused or off,
+  how it wakes and what it last heard. Private sources (as `events/status` registers them) ask for an
+  explicit grant the first time and start asking before each wake, read only. A source switched on
+  here wakes TAKU's own conversation; with no such conversation yet the page says so and creates
+  nothing. A row opens the source's sheet: what Taku receives, and per subscription whether it asks
+  first, how it delivers (right away, digest, silent), whether a wake may change anything, and
+  Delete. Subscriptions an Agent or a command created appear in the same lists.
+- **Quiet hours.** One window for every subscription, written to each binding's `doNotDisturb`. The
+  bus keeps a window per binding, so the page shows one only while they all agree and otherwise
+  offers to use one for all or turn them off.
+- **Proposals.** In the conversation, a [`ProposalCard`](src/chat/ProposalCard.tsx) names the source,
+  says what the events carried in their own fields (plain, clipped text, never interpreted) and
+  offers Confirm, Dismiss and Later. It shows on the page of the conversation it would wake; TAKU's
+  page gathers them all, and the same proposals are listed under "Waiting for you" in Proactivity.
+  Confirm and Dismiss are the bus's `confirm` and `decline`. After a Confirm the card follows the
+  queued task (`readTaskDetail`) until its reply is in the conversation, and keeps a failed run's own
+  message. Later folds the card on this device for up to an hour (`AsyncStorage`), never past ten
+  minutes before the proposal expires; the proposal itself stays open on the bus.
+- **Wake turns.** A turn the bus started opens with the task service's fixed wake text. The stream
+  shows it as a centred "Woken by …" marker ([`EventWakeMarker`](src/chat/EventWakeMarker.tsx)); only
+  the exact fixed text is recognized, so anything a person wrote stays a message.
+
+[`proposalFollower`](src/hooks/proposalFollower.ts) reads proposals only while a conversation is on
+screen: one status read a minute while nothing is subscribed, every 20 s while sources are on, every
+8 s while a proposal is open and every 3 s while a confirmed job runs, each after the open
+conversation's own gateway calls. An Assistant without the `events` action answers
+`UNSUPPORTED_ACTION` once and is not asked again until the chat returns; the page then asks to
+update Taku. `npm run gallery` renders the page and the cards on a deterministic sample bus:
+`/components?proactive=panel|empty|error|<source>|chat` (`&sample=zh` for Chinese sample content).
+The gallery and the host tests prove parsing, state handling and layout against the bus's own JSON
+(captured from `ProactiveEvents.control`); the installed gateway path, the Android rendering and a
+real wake turn still need an isolated emulator with matching Assistant, task service and app builds.
+
 ## Streaming body
 
 The gateway carries native primary-reply snapshots as atomic `session/reply` events, alongside ordinary text/tool events, with one broker epoch and per-thread sequence. The Expo reader batches display notifications at 40ms. Hidden views unsubscribe without stopping the native task; reconnects replay from the last applied cursor or replace state with an authoritative snapshot. See [the relay contract](../assistant/SESSION_STREAMING.md).
