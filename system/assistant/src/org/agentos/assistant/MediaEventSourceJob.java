@@ -1,0 +1,196 @@
+package org.agentos.assistant;
+
+import android.app.job.JobInfo;
+import android.app.job.JobParameters;
+import android.app.job.JobScheduler;
+import android.app.job.JobService;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.UserManager;
+import android.provider.CallLog;
+import android.provider.MediaStore;
+import android.util.Log;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.agentos.lab.SensitiveAppPolicy;
+import org.json.JSONObject;
+
+/**
+ * The `screenshot`, `file_download` and `missed_call` proactive event sources. A JobScheduler
+ * content-trigger job observes {@code MediaStore.Images}, {@code MediaStore.Downloads} and
+ * {@code CallLog.Calls} (the platform registers the ContentObserver, so no Assistant process has to stay
+ * resident); each run reads only rows newer than the last one handled and reschedules itself.
+ *
+ * <p>Rows still being written ({@code IS_PENDING}) hold the watermark back, so a screenshot or download
+ * is reported once, after it is complete. The first run after install only records where each collection
+ * ends. Reported fields are metadata only; image and file contents are never opened here.
+ */
+public final class MediaEventSourceJob extends JobService {
+    static final int JOB_ID = 0x45564e54;
+    static final String SHOTS = "screenshots", DOWNLOADS = "downloads", CALLS = "missed_calls";
+    /** How long a row still being written may hold back newer rows: screenshots save in seconds, downloads can take hours. */
+    static final long PENDING_IMAGE_SECONDS = 10 * 60, PENDING_DOWNLOAD_SECONDS = 6 * 3600;
+    private static final String[] IMAGE = {
+            MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.RELATIVE_PATH,
+            MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.WIDTH,
+            MediaStore.Images.Media.HEIGHT, MediaStore.Images.Media.SIZE, MediaStore.Images.Media.OWNER_PACKAGE_NAME,
+            MediaStore.Images.Media.IS_PENDING};
+    private static final String[] DOWNLOAD = {
+            MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.MIME_TYPE, MediaStore.Downloads.SIZE,
+            MediaStore.Downloads.RELATIVE_PATH, MediaStore.Downloads.DATE_ADDED, MediaStore.Downloads.OWNER_PACKAGE_NAME,
+            MediaStore.Downloads.IS_PENDING};
+    private static final String[] CALL = {
+            CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.DATE, CallLog.Calls.NUMBER_PRESENTATION};
+    /** Screenshot file names that carry the captured app's label after the timestamp (some device builds add it). */
+    private static final Pattern LABELED = Pattern.compile("Screenshot_\\d{8}[-_]\\d{6}(?:-\\d+)?_(.+)\\.(?:png|jpe?g|webp)", Pattern.CASE_INSENSITIVE);
+
+    static void schedule(Context context) {
+        JobScheduler jobs = context.getSystemService(JobScheduler.class);
+        if (jobs == null) return;
+        JobInfo job = new JobInfo.Builder(JOB_ID, new ComponentName(context, MediaEventSourceJob.class))
+                .addTriggerContentUri(new JobInfo.TriggerContentUri(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS))
+                .addTriggerContentUri(new JobInfo.TriggerContentUri(MediaStore.Downloads.EXTERNAL_CONTENT_URI, JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS))
+                .addTriggerContentUri(new JobInfo.TriggerContentUri(CallLog.Calls.CONTENT_URI, JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS))
+                .setTriggerContentUpdateDelay(1_000).setTriggerContentMaxDelay(10_000).build();
+        try { jobs.schedule(job); }
+        catch (RuntimeException refused) { Log.w(DeviceEventSources.TAG, "Media event observer not scheduled: " + refused.getMessage()); }
+    }
+
+    @Override public boolean onStartJob(JobParameters params) {
+        Context app = getApplicationContext();
+        Thread worker = new Thread(() -> {
+            try { scan(app); }
+            catch (Exception failure) { Log.w(DeviceEventSources.TAG, "Media event scan failed", failure); }
+            finally {
+                jobFinished(params, false);
+                // A content-trigger job fires once; arm it again for the next change.
+                schedule(app);
+            }
+        }, "media-events");
+        worker.setDaemon(true);
+        worker.start();
+        return true;
+    }
+
+    @Override public boolean onStopJob(JobParameters params) { return false; }
+
+    static void scan(Context context) {
+        UserManager users = context.getSystemService(UserManager.class);
+        if (users != null && !users.isUserUnlocked()) return;
+        screenshots(context);
+        downloads(context);
+        missedCalls(context);
+    }
+
+    private static void screenshots(Context context) {
+        long mark = DeviceEventSources.watermark(context, SHOTS);
+        Uri uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+        if (mark < 0) { DeviceEventSources.setWatermark(context, SHOTS, lastId(context, uri, MediaStore.Images.Media._ID)); return; }
+        long handled = mark;
+        try (Cursor row = context.getContentResolver().query(uri, IMAGE, MediaStore.Images.Media._ID + ">?", new String[]{Long.toString(mark)},
+                MediaStore.Images.Media._ID + " ASC")) {
+            while (row != null && row.moveToNext()) {
+                // Still being written: report it, and everything after it, next time. An abandoned pending row stops blocking after a while.
+                if (row.getInt(9) != 0 && System.currentTimeMillis() / 1000 - row.getLong(4) < PENDING_IMAGE_SECONDS) break;
+                if (row.getInt(9) != 0) { handled = row.getLong(0); continue; }
+                handled = row.getLong(0);
+                String path = DeviceEventSources.text(row, 2);
+                if (!path.toLowerCase(java.util.Locale.ROOT).contains("screenshots")) continue;
+                String name = DeviceEventSources.text(row, 1);
+                long taken = row.isNull(3) ? row.getLong(4) * 1000 : row.getLong(3);
+                JSONObject fields = new JSONObject().put("mediaId", handled).put("displayName", name).put("relativePath", path).put("takenAt", taken)
+                        .put("width", row.getInt(5)).put("height", row.getInt(6)).put("sizeBytes", row.getLong(7)).put("ownerPackage", DeviceEventSources.text(row, 8));
+                Matcher labeled = LABELED.matcher(name);
+                if (labeled.matches()) {
+                    String label = labeled.group(1);
+                    fields.put("appLabel", label);
+                    String pkg = packageForLabel(context, label);
+                    if (!pkg.isEmpty()) fields.put("appPackage", pkg);
+                }
+                DeviceEventSources.publish("screenshot", fields);
+            }
+        } catch (Exception unavailable) {
+            Log.w(DeviceEventSources.TAG, "Screenshots unavailable: " + unavailable.getMessage());
+        }
+        if (handled != mark) DeviceEventSources.setWatermark(context, SHOTS, handled);
+    }
+
+    private static void downloads(Context context) {
+        long mark = DeviceEventSources.watermark(context, DOWNLOADS);
+        Uri uri = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        if (mark < 0) { DeviceEventSources.setWatermark(context, DOWNLOADS, lastId(context, uri, MediaStore.Downloads._ID)); return; }
+        long handled = mark;
+        try (Cursor row = context.getContentResolver().query(uri, DOWNLOAD, MediaStore.Downloads._ID + ">?", new String[]{Long.toString(mark)},
+                MediaStore.Downloads._ID + " ASC")) {
+            while (row != null && row.moveToNext()) {
+                if (row.getInt(7) != 0 && System.currentTimeMillis() / 1000 - row.getLong(5) < PENDING_DOWNLOAD_SECONDS) break;
+                if (row.getInt(7) != 0) { handled = row.getLong(0); continue; }
+                handled = row.getLong(0);
+                DeviceEventSources.publish("file_download", new JSONObject().put("mediaId", handled).put("displayName", DeviceEventSources.text(row, 1))
+                        .put("mimeType", DeviceEventSources.text(row, 2)).put("sizeBytes", row.getLong(3)).put("relativePath", DeviceEventSources.text(row, 4))
+                        .put("addedAt", row.getLong(5) * 1000).put("ownerPackage", DeviceEventSources.text(row, 6)));
+            }
+        } catch (Exception unavailable) {
+            Log.w(DeviceEventSources.TAG, "Downloads unavailable: " + unavailable.getMessage());
+        }
+        if (handled != mark) DeviceEventSources.setWatermark(context, DOWNLOADS, handled);
+    }
+
+    private static void missedCalls(Context context) {
+        long mark = DeviceEventSources.watermark(context, CALLS);
+        Uri uri = CallLog.Calls.CONTENT_URI;
+        if (mark < 0) { DeviceEventSources.setWatermark(context, CALLS, lastId(context, uri, CallLog.Calls._ID)); return; }
+        long handled = mark;
+        try (Cursor row = context.getContentResolver().query(uri, CALL, CallLog.Calls._ID + ">? AND " + CallLog.Calls.TYPE + "=?",
+                new String[]{Long.toString(mark), Integer.toString(CallLog.Calls.MISSED_TYPE)}, CallLog.Calls._ID + " ASC")) {
+            while (row != null && row.moveToNext()) {
+                handled = row.getLong(0);
+                String number = DeviceEventSources.text(row, 1);
+                int presentation = row.getInt(4);
+                String name = DeviceEventSources.text(row, 2);
+                if (name.isBlank() && presentation == CallLog.Calls.PRESENTATION_ALLOWED) name = DeviceEventSources.contactName(context, number);
+                DeviceEventSources.publish("missed_call", new JSONObject().put("callId", handled).put("number", number)
+                        .put("contactName", name).put("contactKnown", !name.isBlank()).put("at", row.getLong(3))
+                        .put("presentation", presentation == CallLog.Calls.PRESENTATION_ALLOWED ? "allowed"
+                                : presentation == CallLog.Calls.PRESENTATION_RESTRICTED ? "restricted"
+                                : presentation == CallLog.Calls.PRESENTATION_PAYPHONE ? "payphone" : "unknown"));
+            }
+        } catch (Exception unavailable) {
+            Log.w(DeviceEventSources.TAG, "Call log unavailable: " + unavailable.getMessage());
+        }
+        if (handled != mark) DeviceEventSources.setWatermark(context, CALLS, handled);
+    }
+
+    private static long lastId(Context context, Uri uri, String idColumn) {
+        try (Cursor row = context.getContentResolver().query(uri, new String[]{idColumn}, null, null, idColumn + " DESC")) {
+            if (row != null && row.moveToFirst()) return row.getLong(0);
+        } catch (Exception unavailable) {
+            Log.w(DeviceEventSources.TAG, "Collection unavailable: " + unavailable.getMessage());
+        }
+        return 0;
+    }
+
+    /**
+     * The installed package whose label is {@code label}, among Taku's own and the sensitive packages only:
+     * that is all the task service needs to skip the screenshot. Other apps stay unnamed.
+     */
+    private static String packageForLabel(Context context, String label) {
+        PackageManager pm = context.getPackageManager();
+        try {
+            List<ApplicationInfo> apps = pm.getInstalledApplications(0);
+            for (ApplicationInfo app : apps) {
+                String pkg = app.packageName;
+                boolean relevant = SensitiveAppPolicy.isSensitivePackage(pkg) || pkg.startsWith("org.agentos.") || pkg.startsWith("org.taku.");
+                if (relevant && label.equalsIgnoreCase(String.valueOf(pm.getApplicationLabel(app)))) return pkg;
+            }
+        } catch (Exception unavailable) {
+            Log.w(DeviceEventSources.TAG, "Package labels unavailable: " + unavailable.getMessage());
+        }
+        return "";
+    }
+}

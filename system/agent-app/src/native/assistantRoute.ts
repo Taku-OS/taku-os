@@ -17,7 +17,7 @@ export function redirectSystemPath({path}: {path: string; initial: boolean}): st
   const nativeLink = path.startsWith(scheme);
   const local = nativeLink ? path.slice(scheme.length) : path;
   if (nativeLink && (local === '' || local === '/')) return '/';
-  const match = /^\/?(task-detail|system-ai|workspaces|plugin-market|assistant-suggestion|assistant-management)\/?(?:\?([^#]*))?$/.exec(local);
+  const match = /^\/?(task-detail|system-ai|workspaces|plugin-market|proactive-events|assistant-suggestion|assistant-management)\/?(?:\?([^#]*))?$/.exec(local);
   if (!match) return path;
   const [, name, query] = match;
   const route = `/${name}`;
@@ -32,6 +32,11 @@ export function redirectSystemPath({path}: {path: string; initial: boolean}): st
     if (name === 'system-ai') {
       const section = one(params, 'section');
       return section && Object.hasOwn(sections, section) ? `${route}?section=${section}` : route;
+    }
+    if (name === 'proactive-events') {
+      // Proactivity, optionally opened on one event source.
+      const source = one(params, 'source');
+      return source && /^[a-z][a-z0-9_.-]{1,63}$/.test(source) ? `${route}?source=${source}` : route;
     }
     if (name === 'assistant-suggestion') {
       const captureId = one(params, 'captureId');

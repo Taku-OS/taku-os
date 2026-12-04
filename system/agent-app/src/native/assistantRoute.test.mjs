@@ -24,6 +24,10 @@ test('other assistant links keep their own destinations and validated parameters
   assert.equal(open('taku-agent:///system-ai?section=constructor'), '/system-ai');
   assert.equal(open(`taku-agent:///workspaces?${lease}`), `/workspaces?${lease}`);
   assert.equal(open('taku-agent://plugin-market'), '/plugin-market');
+  assert.equal(open('taku-agent://proactive-events'), '/proactive-events');
+  assert.equal(open('taku-agent:///proactive-events?source=calendar'), '/proactive-events?source=calendar');
+  assert.equal(open('taku-agent:///proactive-events?source=../etc&source=calendar'), '/proactive-events');
+  assert.equal(open('taku-agent:///proactive-events?source=Calendar%0a'), '/proactive-events');
   assert.equal(open(`taku-agent:///assistant-suggestion?captureId=${threadId}`), `/assistant-suggestion?captureId=${threadId}`);
   const management = `section=queue&threadId=${threadId}&taskId=42`;
   assert.equal(open(`taku-agent:///assistant-management?${management}`), `/assistant-management?${management}`);

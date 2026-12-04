@@ -5,6 +5,7 @@ import {parseMainReply} from './genuiCompose.ts';
 import {menuAppReply} from './menuAppReply.ts';
 
 import {mcpPresentation, mcpTool} from './mcpTools.ts';
+import {parseWakeFrame, type WakeFrame} from './proactiveEvents.ts';
 
 export type Json = Record<string, unknown>;
 export type ItemStatus = 'running' | 'completed' | 'failed' | 'stopped' | 'waiting' | 'unknown';
@@ -54,6 +55,11 @@ export interface MessageBlock {
   active: boolean;
   /** Taku's emoji reaction on a user message (Jev's choice, Figma 297:433); absent when none. */
   reaction?: string;
+  /**
+   * The turn was started by the event bus, not by a message: the binding that woke the conversation.
+   * The block then carries no text, because the task service's wake text is not something the user wrote.
+   */
+  eventWake?: WakeFrame;
 }
 export interface PendingQuestion {
   key: string;
@@ -187,14 +193,14 @@ export function activityName(item: Activity, translate: (key: string) => string)
   return item.node === undefined ? title : title.replace('{node}', () => item.node || translate('remoteNode'));
 }
 
-function userContent(item: Json): {text: string; attachments: string[]} {
+function userContent(item: Json): {text: string; attachments: string[]; eventWake?: WakeFrame} {
   const text: string[] = [], attachments: string[] = [];
   for (const content of list(item.content)) {
     const part = record(content);
     if (part.type === 'text') {
       const value = string(part.text);
-      const attachment = /^User-selected attachment: (.+)\nLocal path: \/data\/user\/0\/org\.agentos\.assistant\/files\/composer-attachments\//.exec(value)
-        || /^用户选择的附件：(.+)\n本机路径：\/data\/user\/0\/org\.agentos\.assistant\/files\/composer-attachments\//.exec(value);
+      const attachment = /^User-selected attachment: (.+)\nLocal path: (?:\/data\/local\/agentos\/runtime|\/data\/user\/0\/org\.agentos\.assistant\/files)\/composer-attachments\//.exec(value)
+        || /^用户选择的附件：(.+)\n本机路径：(?:\/data\/local\/agentos\/runtime|\/data\/user\/0\/org\.agentos\.assistant\/files)\/composer-attachments\//.exec(value);
       // The runtime's note for a plugin picked with `@` (ComposerInput.appendPlugins) shows as `@Name`, not typed text.
       const plugin = /^The user attached the plugin "(.*)" \(id: [A-Za-z0-9_.@:-]{1,128}\) to this message\.( Prefer this plugin's tools for this request: .*\.)?$/s.exec(value);
       // The runtime's note for a Panel update (ComposerInput.panelContext) carries the panel's card for the model only.
@@ -208,6 +214,9 @@ function userContent(item: Json): {text: string; attachments: string[]} {
       attachments.push('image');
     }
   }
+  // The event bus's fixed opening of a wake turn (ProactiveEventContext.wakePrompt) is shown as a marker.
+  const eventWake = text.length === 1 && !attachments.length ? parseWakeFrame(text[0]) : null;
+  if (eventWake) return {text: '', attachments, eventWake};
   return {text: text.join('\n'), attachments};
 }
 
@@ -348,8 +357,8 @@ export function projectSession(value: unknown): SessionView {
         anchor = label(item.id) || `user-${itemIndex}`;
         const content = userContent(item);
         const reaction = typeof item.reaction === 'string' && item.reaction.length > 0 && item.reaction.length <= 32 ? item.reaction : undefined;
-        if (content.text || content.attachments.length) blocks.push({id: `${turnId}/${anchor}`, turnId, role: 'user', ...content, parts: [], activity: [], status, active: false,
-          ...(reaction ? {reaction} : {})});
+        if (content.text || content.attachments.length || content.eventWake) blocks.push({id: `${turnId}/${anchor}`, turnId, role: 'user', ...content, parts: [], activity: [], status, active: false,
+          ...(reaction && !content.eventWake ? {reaction} : {})});
       } else if (type === 'agentMessage' || type === 'plan' || toolTypes.has(type)) { segment.push(item); thoughtLast = false; }
       else if (type === 'reasoning') { thoughts.push(item); thoughtLast = true; }
       // Unknown and authentication records never become display text; reasoning shows its public summary only.
