@@ -1,6 +1,8 @@
 package org.agentos.lab;
 
 import android.os.Process;
+import android.system.ErrnoException;
+import android.system.Os;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -14,7 +16,7 @@ import java.util.concurrent.*;
 public final class TaskBroker {
     static FileOutputStream guard;
     static java.nio.channels.FileLock guardLock;
-    static final File ROOT = new File("/data/user/0/org.agentos.assistant/files/runtime"),
+    static final File ROOT = new File("/data/local/agentos/runtime"),
             TASKS = new File(ROOT, "tasks");
 
     static void retirePanelCapabilities() {
@@ -42,9 +44,48 @@ public final class TaskBroker {
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(t.getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
+        } catch (Exception e) {
+            tmp.delete();
+            throw e;
         }
-        if (!tmp.renameTo(f)) throw new IOException("atomic write failed");
-        f.setReadable(true, false);
+        try {
+            restrictPrivateFile(tmp);
+            if (!tmp.renameTo(f)) throw new IOException("atomic write failed");
+        } catch (Exception e) {
+            tmp.delete();
+            throw e;
+        }
+    }
+
+    private static void restrictPrivateFile(File file) throws IOException {
+        file.setReadable(false, false);
+        file.setWritable(false, false);
+        file.setExecutable(false, false);
+        file.setReadable(true, true);
+        file.setWritable(true, true);
+        try {
+            // While the broker still runs as root, TakuAssistant (UID 1000 system) reads
+            // state/policy records directly; 0640 root:system blocks ordinary apps and shell.
+            if (Os.getuid() == 0) {
+                Os.chown(file.getPath(), -1, Process.SYSTEM_UID);
+                Os.chmod(file.getPath(), 0640);
+            } else {
+                Os.chmod(file.getPath(), 0600);
+            }
+        } catch (ErrnoException error) {
+            throw new IOException("failed to set private file permissions", error);
+        } catch (RuntimeException stub) {
+            if (!"Stub!".equals(stub.getMessage())) throw stub;
+        }
+    }
+
+    /**
+     * End a task: the `done` marker, then a `subagent` event for the proactive event bus once the marker
+     * is durable. Every terminal path goes through here, so bindings on `subagent` see each outcome once.
+     */
+    static void finish(File dir, String outcome) throws Exception {
+        write(new File(dir, "done"), outcome);
+        ProactiveEvents.taskFinishedShared(dir, outcome);
     }
 
     static void state(File dir, JSONObject r, String s, String m) throws Exception {
@@ -166,7 +207,7 @@ public final class TaskBroker {
                 if ("running".equals(status.optString("state"))) {
                     JSONObject request = new JSONObject(read(new File(directory, "request.json")));
                     state(directory, request, "failed", "The background service restarted without confirming this turn completed. Check any actions already taken before resubmitting.");
-                    write(new File(directory, "done"), "failed");
+                    finish(directory, "failed");
                     notifyUser(request.getString("id"));
                 }
             } catch (Exception invalidRecord) {
@@ -212,10 +253,16 @@ public final class TaskBroker {
         guard = new FileOutputStream(new File(ROOT, "broker.lock"));
         guardLock = guard.getChannel().tryLock();
         if (guardLock == null) return;
-        command("/system/bin/chown", "system:system", ROOT.getParent());
-        command("/system/bin/chown", "-R", "system:system", ROOT.getPath());
-        command("/system/bin/restorecon", "-R", ROOT.getPath());
+        if (Process.myUid() == Process.ROOT_UID) {
+            command("/system/bin/chown", "system:system", ROOT.getParent());
+            command("/system/bin/chown", "-R", "system:system", ROOT.getPath());
+            command("/system/bin/restorecon", "-R", ROOT.getPath());
+        }
         write(new File(ROOT, "broker.pid"), Integer.toString(Process.myPid()));
+        // Before the native socket: agent tools and the user surface may use the bus as soon as they are served.
+        // The bus runs its own one-second timer, since this loop is blocked while a task runs. Before
+        // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
+        ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
         recoverInterrupted();
         retirePanelCapabilities();
         AccountBridge.start();
@@ -269,7 +316,7 @@ public final class TaskBroker {
                                     ? detail : "Background execution failed. Check the results before retrying.");
                             CodexAppServer.writePanelCompletion(dir, r, "failed");
                             notifyUser(r.getString("id"));
-                            write(new File(dir, "done"), "failed");
+                            finish(dir, "failed");
                         } catch (Exception invalidRecord) {
                             quarantine(dir);
                         }
@@ -317,7 +364,7 @@ public final class TaskBroker {
         if (new File(dir, "cancel").exists()) {
             state(dir, r, "cancelled", "Cancelled before execution.");
             CodexAppServer.writePanelCompletion(dir, r, "cancelled");
-            write(new File(dir, "done"), "cancelled");
+            finish(dir, "cancelled");
             notifyUser(r.getString("id"));
             return;
         }

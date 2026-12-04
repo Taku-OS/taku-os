@@ -40,6 +40,12 @@ finish() {
     if [ "$code" -ne 0 ]; then phase "failed-exit-$code"; fi
 }
 trap finish EXIT
+variant="${TAKU_BUILD_VARIANT:-$(python3 -c "import json; print(json.load(open('/results/run-input.json')).get('buildVariant', 'user'))")}"
+[[ "$variant" = user || "$variant" = userdebug ]] || { echo "Unsupported build variant: $variant" >&2; exit 2; }
+if [[ "$variant" != userdebug && ( -e /taku/out/pixel-camera-runtime || -L /taku/out/pixel-camera-runtime ) ]]; then
+    echo 'The Pixel camera runtime requires TAKU_BUILD_VARIANT=userdebug' >&2
+    exit 2
+fi
 export GIT_TERMINAL_PROMPT=0
 git config --global user.name 'Taku Image Builder'
 git config --global user.email 'taku-image@example.invalid'
@@ -113,6 +119,9 @@ PY
         python3 /taku/image/apply-display-audio-patch.py --source-root /src --results-dir /results
     fi
     python3 /taku/image/apply-display-power-patch.py --source-root /src --results-dir /results
+    if [ -f /taku/image/apply-system-uid-cli-patch.py ]; then
+        python3 /taku/image/apply-system-uid-cli-patch.py --source-root /src --results-dir /results
+    fi
     integrate_home_policy
     # Complete snapshots contain the pinned island implementation; historical narrow snapshots do not.
     if [ -f /taku/image/island/manifest.json ]; then
@@ -143,6 +152,9 @@ elif [[ "${1:-}" = "--resume" || "${1:-}" = "--verify-only" ]]; then
         python3 /taku/image/apply-display-audio-patch.py --source-root /src --results-dir /results --verify-only
     fi
     python3 /taku/image/apply-display-power-patch.py --source-root /src --results-dir /results --verify-only
+    if [ -f /taku/image/apply-system-uid-cli-patch.py ]; then
+        python3 /taku/image/apply-system-uid-cli-patch.py --source-root /src --results-dir /results --verify-only
+    fi
     python3 /taku/image/apply-launcher-patches.py --source-root /src --results-dir /results --verify-only
     if [ -f /taku/image/island/manifest.json ]; then
         python3 /taku/image/apply-island-patches.py --source-root /src --results-dir /results --verify-only
@@ -246,8 +258,8 @@ timing aosp_build
 set +u
 source build/envsetup.sh
 source vendor/lineage/vars/aosp_target_release
-lunch "lineage_tokay-${aosp_target_release}-userdebug"
-[ "$TARGET_BUILD_VARIANT" = userdebug ] || { echo 'Expected userdebug target' >&2; exit 1; }
+lunch "lineage_tokay-${aosp_target_release}-${variant}"
+[ "$TARGET_BUILD_VARIANT" = "$variant" ] || { echo "Expected $variant target" >&2; exit 1; }
 phase compile
 # Android envsetup functions intentionally use optional, unset shell variables.
 # Binfmt's Rosetta interpreter can be outside the container mount namespace.

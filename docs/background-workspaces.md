@@ -6,11 +6,33 @@
 
 Agent 做跨 App 任务前，先确认手机上有哪些应用，再申请后台屏。用户可以从桌面启动 **Taku BScreen**，也可以从 **设置 → Taku AI → 后台工作空间** 管理。两个入口共用同一套工作空间、并行上限和应用授权。
 
-这两部分解决的是“可以用哪个 App”和“谁在操作这块屏幕”。应用发现不会自动拆分任务，工作空间也不是独立账号或第二套 Android 系统。跨 App 父任务编排和结果汇总仍是单独的工作，参见[多屏案例与边界](multi-screen-parallel-case-2026-10-26.md)。
+这两部分解决的是“可以用哪个 App”和“谁在操作这块屏幕”。应用发现不会自动拆分任务，工作空间也不是独立账号或第二套 Android 系统。跨 App 父任务编排和结果汇总仍是单独的工作，参见[多屏案例与边界](archive/multi-screen-parallel-case-2026-10-26.md)。
 
 Agent 成功打开应用并留在当前画面，或「交还并继续」成功完成后，后台工作空间可以保留。点击桌面右边的书签查看预览卡片。如果工作空间已释放，预览会用红色状态点提示断开，显示退出按钮，并保留活动记录。
 
-## 当前状态
+## 助手管理界面迁移
+
+**Taku BScreen** 打开原生 Kotlin 列表与偏好设置。两个入口读写同一份 broker 策略，提供相同的后台工作开关、数量上限与应用授权设置。
+
+助手迁移后的工作空间管理位于 Expo `/workspaces` 路由。可选查询参数 `threadId`、`screenKey` 与 `generation` 用于选中唯一租约，且三者必须同时提供；已替换或已关闭的租约会显示错误，而不会自动选中新的代次。
+
+该页面读取 broker 目录，提供后台工作策略、broker 下发的工作空间上限、应用授权、暂停、实时画面预览、打开原对话以及释放工作空间。应用选择器会保留已保存的禁用包名，即使对应应用已卸载。撤销回执与清理失败信息保持可见。旧管理 Activity 名称现已转发到该路由，以保持已有显式 Intent 兼容。
+
+`WorkspaceCommands` 同时为签名保护的前端网关与公开接口 `content://org.agentos.assistant.open-access` 提供工作空间方法。已解锁 Android user 0 中的普通应用（在应用权限中心授权后）与 GUI 共用同一套操作和校验；其他用户返回 `USER_UNAVAILABLE`，未解锁用户返回 `USER_LOCKED`。broker 原有的策略文件、租约注册表和执行回执仍为唯一权威数据源。
+
+```sh
+content call --uri content://org.agentos.assistant.open-access --method workspaces/list --arg '{}'
+content call --uri content://org.agentos.assistant.open-access --method workspaces/apps --arg '{}'
+content call --uri content://org.agentos.assistant.open-access --method workspaces/preview --arg '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION"}'
+```
+
+实时画面查看器保留接管、点按/滑动与返回键输入、暂停、交还并继续、补充要求编辑、回执核对、最小化和退出。查看画面不会夺取控制权。公开调用方同样可以通过 `workspaces/` 下的 `pause`、`takeControl`、`input`、`returnAndResume`、`addRequirement` 与 `executionStatus` 执行对应操作。发送输入仍要求精确租约、最新控制权版本、已确认的用户控制权以及已停止的 Agent 执行；底层镜像和输入实现未被替换。工作空间释放后，查看器显示红色断开状态与可见退出按钮，且仍可查看活动记录。
+
+`workspaces/open` 在核对当前租约与原生线程后打开该租约对应的原对话。`workspaces/release` 接受可选参数 `returnToThread:true`，Expo 页面在清理成功后用它返回原对话；若释放后导航失败，返回 `opened:false` 与 `returnError`，不会把已成功的清理误报为释放失败。
+
+完整方法、参数和错误见[预装 Agent 命令参考](../system/assistant/assets/skills/taku-open-access/SKILL.md#background-workspace-app-access)。下方的历史验收结果属于旧版 Java 界面，不代表此次 Expo 迁移的验收。
+
+## 历史验收状态
 
 本页描述 2026 年 10 月 27 日的 v73（`20261027-workspaces-design`），已合入 main，并安装到 Pixel 9 完成下述界面验收。v73 在 v72 的后台接口上调整了管理界面的阅读和操作顺序；完整 ROM 与文档网站尚未发布此次更新。
 
@@ -21,7 +43,7 @@ Agent 成功打开应用并留在当前画面，或「交还并继续」成功�
 | 完整 ROM | 尚未集成并验收本次功能 |
 | main 与网站 | 已于 2026-10-27 合入 main（`f947854`），远端 CI 通过；文档网站尚未发布此次更新 |
 
-本次进度见[界面候选记录](background-workspaces-design-acceptance-2026-10-27.md)。上一版证据仍保留在 [v72 验收记录](background-workspaces-acceptance-2026-10-27.md)。Pixel 9 使用临时 bind mount 加载 broker，仅对当前启动周期有效，未刷写 ROM。运行中真实模型回合的取消与跨 App 业务仍需单独验收。
+本次进度见[界面候选记录](archive/background-workspaces-design-acceptance-2026-10-27.md)。上一版证据仍保留在 [v72 验收记录](archive/background-workspaces-acceptance-2026-10-27.md)。Pixel 9 使用临时 bind mount 加载 broker，仅对当前启动周期有效，未刷写 ROM。运行中真实模型回合的取消与跨 App 业务仍需单独验收。
 
 真机查看小红书（rednote）实时画面时，应用提示账号因其他设备登录达到设备数量上限而退出，当前需要重新登录。本轮没有处理账号；管理界面显示“就绪”只表示工作空间状态，不能当作 App 已登录或业务可用的证明。
 
@@ -98,6 +120,6 @@ Harness 在任务准备时加入 `environment.apps` 摘要。摘要最多 12 条
 
 这套授权和交接约束覆盖 **managed phone tools（受管手机工具）** 及其工作空间准入，不是 Android 全局安全沙箱，也不声称拦截任意 root shell、其他无障碍服务或外部 ADB 输入。独立屏共享应用进程、账号和数据，不能宣传为应用数据隔离。
 
-应用目录由 [PhoneAppCatalog](../system/assistant/broker/org/agentos/lab/PhoneAppCatalog.java) 提供，屏幕及控制权由 [PhoneExecutionScreens](../system/assistant/broker/org/agentos/lab/PhoneExecutionScreens.java) 和 [WorkspaceControl](../system/assistant/broker/org/agentos/lab/WorkspaceControl.java) 管理。管理入口在 [Expo 工作区页面](../system/agent-app/src/components/WorkspaceManagementScreen.tsx)，实时画面和触控由 [MirrorActivity](../system/assistant/src/org/agentos/assistant/MirrorActivity.kt) 承载。
+应用目录由 [PhoneAppCatalog](../system/assistant/broker/org/agentos/lab/PhoneAppCatalog.java) 提供，屏幕及控制权由 [PhoneExecutionScreens](../system/assistant/broker/org/agentos/lab/PhoneExecutionScreens.java) 和 [WorkspaceControl](../system/assistant/broker/org/agentos/lab/WorkspaceControl.java) 管理。[WorkspaceCommands](../system/assistant/src/org/agentos/assistant/WorkspaceCommands.kt) 将这些操作连接到 [Expo 工作区页面](../system/agent-app/src/components/WorkspaceManagementScreen.tsx)，实时画面和触控由 [MirrorActivity](../system/assistant/src/org/agentos/assistant/MirrorActivity.kt) 承载。
 
-后台接口的验收范围与复验方法见 [v72 记录](background-workspaces-acceptance-2026-10-27.md)；新界面的验证单独记在 [v73 界面候选记录](background-workspaces-design-acceptance-2026-10-27.md)。
+后台接口的验收范围与复验方法见 [v72 记录](archive/background-workspaces-acceptance-2026-10-27.md)；新界面的验证单独记在 [v73 界面候选记录](archive/background-workspaces-design-acceptance-2026-10-27.md)。

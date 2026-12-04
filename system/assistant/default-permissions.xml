@@ -2,5 +2,10 @@
     <exception package="org.agentos.assistant">
         <permission name="android.permission.READ_CALENDAR" fixed="false"/>
         <permission name="android.permission.WRITE_CALENDAR" fixed="false"/>
+        <permission name="android.permission.RECEIVE_SMS" fixed="false"/>
+        <permission name="android.permission.READ_CALL_LOG" fixed="false"/>
+        <permission name="android.permission.READ_CONTACTS" fixed="false"/>
+        <permission name="android.permission.READ_MEDIA_IMAGES" fixed="false"/>
+        <permission name="android.permission.BLUETOOTH_CONNECT" fixed="false"/>
     </exception>
 </exceptions>

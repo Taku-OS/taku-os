@@ -16,7 +16,7 @@ python3 scripts/doctor.py --rom --network
 
 `docker volume create` does not clear existing volumes. If these names belong to an existing build, continue using its original configuration without deleting or resetting them. The build controller performs its own integrity checks on reference caches; empty caches allow a cold sync.
 
-`doctor` checks only the environment and anonymous URL reachability. It does not download complete runtimes, read login state, or operate devices. Anonymous 404s must be resolved with distributable inputs or source-build paths; current customized Codex and Agent UI release assets still require private-repository read access. While the repository remains private, this cannot count as passed public cold-build acceptance.
+`doctor` checks only the environment and anonymous URL reachability. It does not download complete runtimes, read login state, or operate devices. Any anonymous 404s or unreachable URLs must be resolved with distributable public release assets or source-build paths before counting a build as passed cold-build acceptance.
 
 Next prepare each module's assets following `image/README.md`. Source license changes alter source-file hashes; existing released-ROM input locks and packages must not be overwritten. A new candidate must rebuild affected components from new source and freeze its new inputs with each module's receipt/lock tools.
 

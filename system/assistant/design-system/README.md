@@ -1,9 +1,9 @@
 # Taku mobile design-system resources
 
 This directory records the official design-team handoff used by the Assistant's
-Chat UI. Its source is [Taku-OS/taku-os-mobile-design-system](https://github.com/Taku-OS/taku-os-mobile-design-system)
-at commit `355e8c2d4edc436b6664e30c3edb396f732ad76c` (mobile DS v0.8,
-2026-10-27). The upstream `SOURCE.json` calls this package
+Chat UI. Its upstream source is the Taku Mobile Design System handoff package
+at commit `355e8c2d4edc436b6664e30c3edb396f732ad76c`
+(mobile DS v0.8, 2026-10-27). The upstream `SOURCE.json` calls this package
 `ready-for-developer-review`.
 
 The handoff version is **0.8**, while its unchanged `tokens.json` identifies its

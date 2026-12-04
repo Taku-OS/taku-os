@@ -34,7 +34,9 @@ Supply `mode=lut`, `intensity=0`, `model_rotation`,
 Use the reviewed mapping for the target Pixel, with quarter-turn angles.
 Staging checks the complete runtime source receipt, exact ARM64 JNI closure,
 and calibration, then seals only those inputs into `out/pixel-camera-runtime/`.
-The regular Pixel image builder picks up this directory when present, applies
+Run new Pixel image builds with `TAKU_BUILD_VARIANT=userdebug` when this
+directory is staged. Resume and verify use the recorded snapshot and variant.
+The builder applies
 the pinned framework patch, builds the system-ext SELinux policy and checks the
 compiled bridge, policy and byte-preserved payload. The APK is a system-ext
 `app_process` payload. Use a fresh framework checkout for a default image if the
