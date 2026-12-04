@@ -60,7 +60,7 @@ public final class NativeBridgeSubgoalTest {
         check(properties.length() == 6 && properties.getJSONObject("maxSteps").getInt("default") == 6
                 && properties.getJSONObject("maxSteps").getInt("maximum") == 10
                 && properties.getJSONObject("timeoutMs").getInt("default") == 25000
-                && properties.getJSONObject("timeoutMs").getInt("maximum") == 45000
+                && properties.getJSONObject("timeoutMs").getInt("maximum") == 60000
                 && properties.getJSONObject("model").getString("default").equals("chatgpt-api/gpt-6.1-terra")
                 && properties.getJSONObject("effort").getString("default").equals("low")
                 && properties.getJSONObject("returnFinalFrame").getBoolean("default"), "all dynamic schema defaults");

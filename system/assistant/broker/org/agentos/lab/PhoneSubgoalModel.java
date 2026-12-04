@@ -362,7 +362,7 @@ final class PhoneSubgoalModel {
         String marker = "TEXT_JSON=";
         int index = goal.indexOf(marker);
         if (index < 0 || goal.indexOf(marker, index + marker.length()) >= 0) return false;
-        Matcher token = Pattern.compile("(" + JSON_STRING + ")[ \t]*(?:\\r?\\n|\\z)")
+        Matcher token = Pattern.compile("(" + JSON_STRING + ")(?=\\z|\\s|[,.;:!?)}\\]])")
                 .matcher(goal);
         token.region(index + marker.length(), goal.length());
         return token.lookingAt() && value.equals(decodeString(token.group(1)));

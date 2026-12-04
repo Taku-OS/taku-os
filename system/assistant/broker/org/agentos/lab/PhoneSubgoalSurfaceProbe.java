@@ -8,11 +8,16 @@ import android.os.Looper;
 import android.text.InputType;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import org.json.JSONArray;
@@ -27,22 +32,70 @@ public final class PhoneSubgoalSurfaceProbe {
 
     record Reading(JSONObject json, List<AccessibilityNodeInfo> nodes) {}
 
+    static String[] command(String argument) {
+        return new String[]{"/system/bin/env", "CLASSPATH=" + System.getProperty("java.class.path"),
+                "/system/bin/app_process", "/system/bin", PhoneSubgoalSurfaceProbe.class.getName(), argument};
+    }
+
     public static void main(String[] args) {
+        boolean looping = args.length == 1 && "--loop".equals(args[0]);
         int exit = 1;
         try {
-            if (args.length != 1 || !args[0].matches("[1-9][0-9]{0,9}")) throw unavailable();
-            int display = Integer.parseInt(args[0]);
-            JSONObject summary;
+            if (args.length != 1) throw unavailable();
             Looper.prepareMainLooper();
-            try (Automation automation = new Automation()) {
-                summary = read(automation.ui, display).json();
+            if (looping) {
+                try (Automation automation = new Automation()) {
+                    loop(System.in, System.out, display -> read(automation.ui, display).json());
+                }
+            } else {
+                int display = display(args[0]);
+                JSONObject summary;
+                try (Automation automation = new Automation()) {
+                    summary = read(automation.ui, display).json();
+                }
+                System.out.println(summary);
             }
-            System.out.println(summary);
             exit = 0;
-        } catch (Exception unavailable) {
-            System.out.println("{\"error\":\"SURFACE_UNVERIFIED\"}");
+        } catch (Exception failed) {
+            if (!looping) System.out.println("{\"error\":\"SURFACE_UNVERIFIED\"}");
         }
         System.exit(exit);
+    }
+
+    @FunctionalInterface
+    interface DisplayReader {
+        JSONObject read(int display) throws Exception;
+    }
+
+    static void loop(InputStream input, OutputStream output, DisplayReader reader) throws Exception {
+        var requests = new BufferedInputStream(input);
+        String line;
+        while ((line = readLine(requests, 10)) != null) {
+            JSONObject scene = reader.read(display(line));
+            byte[] bytes = scene.toString().getBytes(StandardCharsets.UTF_8);
+            if (bytes.length > MAX_BYTES) throw unavailable();
+            output.write(bytes);
+            output.write('\n');
+            output.flush();
+            if (output instanceof java.io.PrintStream stream && stream.checkError()) throw unavailable();
+        }
+    }
+
+    static String readLine(InputStream input, int limit) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        int value;
+        while ((value = input.read()) != -1) {
+            if (value == '\n') return bytes.toString("UTF-8");
+            if (bytes.size() == limit) throw unavailable();
+            bytes.write(value);
+        }
+        if (bytes.size() != 0) throw unavailable();
+        return null;
+    }
+
+    private static int display(String value) throws IOException {
+        if (!value.matches("[1-9][0-9]{0,9}")) throw unavailable();
+        return Integer.parseInt(value);
     }
 
     static final class Automation implements AutoCloseable {
@@ -77,8 +130,11 @@ public final class PhoneSubgoalSurfaceProbe {
     }
 
     static Reading read(UiAutomation ui, int display) throws Exception {
-        List<AccessibilityWindowInfo> windows = ui.getWindowsOnAllDisplays().get(display);
-        if (display <= 0 || windows == null || windows.isEmpty() || windows.size() > MAX_WINDOWS) throw unavailable();
+        ui.clearCache();
+        List<AccessibilityWindowInfo> reported = ui.getWindowsOnAllDisplays().get(display);
+        if (display <= 0 || reported == null || reported.isEmpty() || reported.size() > MAX_WINDOWS) throw unavailable();
+        List<AccessibilityWindowInfo> windows = new ArrayList<>(reported);
+        windows.sort(Comparator.comparingInt(AccessibilityWindowInfo::getType).thenComparingInt(AccessibilityWindowInfo::getId));
         JSONArray summaries = new JSONArray();
         List<AccessibilityNodeInfo> visible = new ArrayList<>();
         var traversal = new Traversal();
@@ -86,6 +142,11 @@ public final class PhoneSubgoalSurfaceProbe {
             if (window.getDisplayId() != display) throw unavailable();
             Rect bounds = new Rect();
             window.getBoundsInScreen(bounds);
+            if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                summaries.put(new JSONObject().put("windowId", window.getId()).put("type", window.getType())
+                        .put("bounds", bounds(bounds)));
+                continue;
+            }
             AccessibilityNodeInfo root = window.getRoot();
             if (root != null && !root.refresh()) throw unavailable();
             String pkg = root == null ? "" : Objects.toString(root.getPackageName(), "");

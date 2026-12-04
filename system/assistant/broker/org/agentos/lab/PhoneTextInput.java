@@ -141,14 +141,19 @@ public final class PhoneTextInput {
     private static void enterVerifiedWindow(int display, String text, String signature, int index) throws Exception {
         try (var automation = new PhoneSubgoalSurfaceProbe.Automation()) {
             var reading = PhoneSubgoalSurfaceProbe.read(automation.ui, display);
-            if (!signature.equals(PhoneSubgoalSurfaceProbe.hash(reading.json().toString()))
-                    || index < 0 || index >= reading.nodes().size()) throw new IOException("SCENE_CHANGED");
+            int windowId = verifiedApplicationWindow(reading.json(), signature);
+            if (index < 0 || index >= reading.nodes().size()) throw new IOException("SCENE_CHANGED");
             AccessibilityNodeInfo editor = reading.nodes().get(index);
-            if (!editor.isEditable() || !editor.isEnabled() || !editor.isVisibleToUser()
+            if (editor.getWindowId() != windowId || !editor.isEditable() || !editor.isEnabled() || !editor.isVisibleToUser()
                     || PhoneSubgoalSurfaceProbe.password(editor) || editor.isAccessibilityDataSensitive())
                 throw new IOException("SCENE_CHANGED");
             setText(editor, text);
         }
+    }
+
+    static int verifiedApplicationWindow(JSONObject scene, String signature) throws Exception {
+        if (!signature.equals(PhoneSubgoalSurface.sceneSignature(scene.toString()))) throw new IOException("SCENE_CHANGED");
+        return PhoneSubgoalSurface.sceneWindows(scene.getJSONArray("windows")).application().getInt("windowId");
     }
 
     private static void setText(AccessibilityNodeInfo node, String text) throws Exception {

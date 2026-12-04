@@ -57,9 +57,9 @@ final class CapCutSurfaceProfiles {
                     control("ivPlay", null, "playControlContainer")));
 
     private static final String MODAL = "\\b(?:popup|pop up|dialog|modal|sheet|float window|floating window|web view|webview)\\b";
-    private static final Pattern RISK = withAdditionalRisks(MODAL
+    private static final Pattern CHROME_MODAL = Pattern.compile(MODAL + "|\\b(?:paywall|pay wall|permissions?)\\b");
+    private static final Pattern RISK = withAdditionalRisks(CHROME_MODAL.pattern()
             + "|\\b(?:delete|deletion|export|ai uhd|upgrade|unlock|vip)\\b|删除|刪除|導出|导出");
-    private static final Pattern CHROME_MODAL = Pattern.compile(MODAL);
     private static final Set<String> EXPORT_CONTROLS = Set.of("cl_go_to_export_config", "tv_export_resolution", "tvExport");
     private static final Set<String> EXPORT_PANELS = Set.of("exportBottomPanelContainer", "dialog_export_config_layout");
 
@@ -110,9 +110,10 @@ final class CapCutSurfaceProfiles {
         for (Node node : nodes) {
             if ((node.editable() || node.className().endsWith("EditText")) && (profile != TEXT || !TEXT_FIELD.matches(node)))
                 throw reject("unexpected_input", profile, node);
-            // The home header is excluded on home and covered by the verified full-screen picker.
-            if (!editor && inChrome(node, "main_activity_header_layout", "main_root_slide", HOME_HEADER)
-                    && !node.hasStructuralRisk(CHROME_MODAL)) continue;
+            // The home card is the only tap target above the carousel. The picker covers both.
+            if (!editor && !node.hasStructuralRisk(CHROME_MODAL)
+                    && (inChrome(node, "main_activity_header_layout", "main_root_slide", HOME_HEADER)
+                    || inCarousel(node))) continue;
             if (editor && reserveEditorControl(node, nodes, cover, excluded, profile)) continue;
             if (node.hasRisk(RISK)) throw reject("risky_node", profile, node);
         }
@@ -214,6 +215,12 @@ final class CapCutSurfaceProfiles {
     }
 
     private static boolean deleteLabel(String label) { return label.isEmpty() || "Delete".equals(label); }
+
+    private static boolean inCarousel(Node node) {
+        String background = id("fragment_container_background");
+        Node container = background.equals(node.resourceId()) ? node : node.ancestor(background);
+        return container != null && container.ancestor(id("main_root_slide")) != null;
+    }
 
     private static boolean inChrome(Node node, String local, String pageRoot, Bounds bounds) {
         Node chrome = id(local).equals(node.resourceId()) ? node : node.ancestor(id(local));

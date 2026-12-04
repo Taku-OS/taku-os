@@ -82,12 +82,14 @@ public final class PhoneSubgoalActorTest {
         final AtomicLong surfaceReads = new AtomicLong();
         final int startInjections;
         final PhoneSubgoalActor.Dependencies deps;
+        final PhoneSubgoalProbeSession hotProbe;
         final List<String> delivered = new CopyOnWriteArrayList<>();
         volatile int page, progress, color, tapFailure;
         volatile boolean still, missing, black, localMotion, unsafe, taskMissing, repeatProgress;
         volatile String settings;
         volatile JSONObject probeScene;
         volatile boolean probeTimeout;
+        boolean probeConnected;
         volatile IOException probeFailure;
         volatile boolean allowAuxiliary;
         volatile CountDownLatch holdTap, tapEntered;
@@ -97,7 +99,10 @@ public final class PhoneSubgoalActorTest {
 
         Fixture() throws Exception { this(DiningBookingInput.PACKAGE); }
 
-        Fixture(String pkg) throws Exception {
+        Fixture(String pkg) throws Exception { this(pkg, null); }
+
+        Fixture(String pkg, PhoneSubgoalProbeSession hotProbe) throws Exception {
+            this.hotProbe = hotProbe;
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.setExecutor(responders);
             server.createContext("/v1/responses", this::request);
@@ -110,8 +115,27 @@ public final class PhoneSubgoalActorTest {
             }, pkg);
             startInjections = injections;
             PhoneGestures.actorFrames = this;
+            PhoneSubgoalSurface.Probe probe = this::surface;
+            if (hotProbe != null) {
+                probe = new PhoneSubgoalSurface.Probe() {
+                    @Override
+                    public Snapshot inspect(PhoneExecutionScreens.Screen screen, String pkg, List<SurfaceProfile> profiles,
+                                            PhoneSubgoalDeadline deadline) throws Exception {
+                        JSONObject response = new JSONObject(hotProbe.read(screen.displayId, deadline.cap(PROBE_COMMAND_MS)));
+                        probeConnected = true;
+                        check(response.getInt("displayId") == screen.displayId, "hot probe reads the bound display");
+                        return surface(screen, pkg, profiles, deadline);
+                    }
+
+                    @Override
+                    public void close() throws IOException {
+                        try { hotProbe.close(); }
+                        finally { probeConnected = false; }
+                    }
+                };
+            }
             deps = new PhoneSubgoalActor.Dependencies(deadline -> settings, new PhoneSubgoalModel(server.getAddress().getPort()),
-                    this::surface, PhoneSubgoalActorTest::decode, this::tap, this::auxiliary);
+                    probe, PhoneSubgoalActorTest::decode, this::tap, this::auxiliary);
             phases.clear();
             phaseHook = phase -> {
                 if (phase.equals("UP")) {
@@ -194,7 +218,8 @@ public final class PhoneSubgoalActorTest {
         public PhoneExecutionScreens.Frame capture(PhoneExecutionScreens.Screen screen, String mode, long sequence, long end)
                 throws Exception {
             check(!NativeBridge.lockHeld() && !DedicatedScreensOnDevice.shared().lockHeld()
-                    && !PhoneTextInput.AUTOMATION_LOCK.isHeldByCurrentThread(), "capture avoids global locks");
+                    && PhoneTextInput.AUTOMATION_LOCK.isHeldByCurrentThread() == probeConnected,
+                    "capture holds no broker lock and preserves live probe ownership");
             check(mode.equals("compact"), "every actor frame uses compact capture");
             if (sequence >= 0 && missing) return null;
             long now = System.nanoTime(), next = frames.incrementAndGet();
@@ -363,9 +388,15 @@ public final class PhoneSubgoalActorTest {
     private static void argumentAndOutputValidation() throws Exception {
         var defaults = PhoneSubgoalActor.parse(args());
         check(defaults.maxSteps() == 6 && defaults.timeoutMs() == 25000 && defaults.returnFinalFrame(), "runtime defaults");
+        var timeout = PhoneSubgoalActor.definition().getJSONObject("inputSchema").getJSONObject("properties")
+                .getJSONObject("timeoutMs");
+        check(timeout.getInt("maximum") == 60000 && timeout.getInt("default") == 25000,
+                "tool schema advertises the runtime timeout boundary");
+        check(PhoneSubgoalActor.parse(args().put("timeoutMs", 60000)).timeoutMs() == 60000,
+                "runtime accepts the inclusive 60-second boundary");
         try (var fixture = new Fixture()) {
             for (JSONObject args : List.of(new JSONObject(), args().put("goal", "  "), args().put("goal", "😀".repeat(1001)),
-                    args().put("timeoutMs", 45001), args().put("timeoutMs", 999), args().put("maxSteps", 0),
+                    args().put("timeoutMs", 60001), args().put("timeoutMs", 999), args().put("maxSteps", 0),
                     args().put("maxSteps", 11), args().put("maxSteps", 1.0), args().put("maxSteps", "1"),
                     args().put("returnFinalFrame", "true"), args().put("displayId", 7))) {
                 expect(fixture.run(args), "rejected_before_input", "INVALID_ARGUMENT", 0, "rejected_before_input", false);
@@ -506,11 +537,22 @@ public final class PhoneSubgoalActorTest {
                 new String[]{SWIPE, swipe(125, 330, 545, 325)},
                 new String[]{SWIPE, swipe(550, 320, 120, 320)})) {
             try (var fixture = new Fixture()) {
+                fixture.still = repeated[0].equals(SWIPE);
                 fixture.model(repeated);
                 int previous = repeated.length - 1;
                 expect(fixture.run(args()), "blocked", "REPEATED_ACTION", previous, "dispatched", true);
                 check(fixture.inputCount() == previous, "repeated candidate never sent");
             }
+        }
+        try (var fixture = new Fixture()) {
+            fixture.model(SWIPE, swipe(125, 330, 545, 325), SWIPE, DONE);
+            expect(fixture.run(args().put("timeoutMs", 60000)), "done", "GOAL_VISIBLE", 3, "dispatched", true);
+            check(fixture.delivered.equals(List.of("swipe", "swipe", "swipe")), "visual progress permits consecutive same-direction swipes");
+        }
+        try (var fixture = new Fixture()) {
+            fixture.still = true;
+            fixture.model(SWIPE, swipe(120, 440, 550, 440));
+            expect(fixture.run(args()), "blocked", "NO_VISUAL_PROGRESS", 2, "dispatched", true);
         }
         try (var fixture = new Fixture()) {
             fixture.beforeInput = () -> fixture.page++;
@@ -529,6 +571,15 @@ public final class PhoneSubgoalActorTest {
     }
 
     private static void handBack() throws Exception {
+        String token = "Type TEXT_JSON=" + JSONObject.quote(CAPTION);
+        for (String boundary : List.of("", " then confirm", ", then confirm", ". Confirm", "\nConfirm", ";", ":", "!", "?", ")", "]", "}")) {
+            check(PhoneSubgoalModel.authorizedText(token + boundary, CAPTION), "common goal punctuation preserves exact text authorization");
+        }
+        check(!PhoneSubgoalModel.authorizedText(token + "continue", CAPTION)
+                && !PhoneSubgoalModel.authorizedText(token + ", TEXT_JSON=\"second\"", CAPTION)
+                && !PhoneSubgoalModel.authorizedText(token + ".", CAPTION + "!")
+                && !PhoneSubgoalModel.authorizedText("TEXT_JSON=\"unterminated", "unterminated"),
+                "the marker must be unique, delimited, well-formed and exact");
         try (var fixture = new Fixture()) {
             fixture.model(BLOCKED);
             JSONObject blocked = fixture.run(args());
@@ -751,7 +802,115 @@ public final class PhoneSubgoalActorTest {
         exchange.getResponseBody().write(bytes);
     }
 
+    private static Process probeChild() throws IOException {
+        return new ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-cp", System.getProperty("java.class.path"),
+                PhoneSubgoalActorTest.class.getName(), "probe-loop").redirectError(ProcessBuilder.Redirect.INHERIT).start();
+    }
+
+    private static void hotProbeLifecycle() throws Exception {
+        List<Process> children = new ArrayList<>();
+        var probe = new PhoneSubgoalProbeSession(() -> {
+            Process child = probeChild();
+            children.add(child);
+            return child;
+        });
+        try (var fixture = new Fixture(DiningBookingInput.PACKAGE, probe)) {
+            fixture.allowAuxiliary = true;
+            fixture.probeScene = scene(DiningBookingInput.PACKAGE, true);
+            fixture.beforeInput = () -> check(children.size() == 1 && !children.get(0).isAlive()
+                    && children.get(0).exitValue() == 0, "the warm probe disconnects before ACTION_SET_TEXT");
+            fixture.model(TYPE, DONE);
+            expect(fixture.run(captionGoal().put("goal", "Type TEXT_JSON=" + JSONObject.quote(CAPTION) + ", then confirm")),
+                    "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            check(fixture.surfaceReads.get() == 5 && children.size() == 2 && children.stream().noneMatch(Process::isAlive),
+                    "the actor reuses the probe, restarts it after text and closes it after the final verification");
+            check(!PhoneTextInput.AUTOMATION_LOCK.isHeldByCurrentThread(), "actor cleanup releases probe ownership");
+        }
+
+        for (String invalid : List.of("0\n", "7", "2147483648\n", "10000000000\n")) {
+            try {
+                PhoneSubgoalSurfaceProbe.loop(new ByteArrayInputStream(invalid.getBytes(StandardCharsets.UTF_8)),
+                        new ByteArrayOutputStream(), display -> { throw new AssertionError("invalid display reached the reader"); });
+                throw new AssertionError("invalid request accepted by loop");
+            } catch (IOException | NumberFormatException rejected) {
+                checks++;
+            }
+        }
+
+        var automation = PhoneTextInput.AUTOMATION_LOCK;
+        automation.lock();
+        try {
+            Process hung = new ProcessBuilder("/bin/sleep", "10").start();
+            try (var unresponsive = new PhoneSubgoalProbeSession(() -> hung)) {
+                try {
+                    unresponsive.read(7, new PhoneSubgoalDeadline(System.nanoTime(), 60));
+                    throw new AssertionError("unresponsive probe returned a scene");
+                } catch (TimeoutException | IOException | CancellationException rejected) {
+                    check(!hung.isAlive() && automation.getHoldCount() == 1,
+                            "request timeout kills the helper and drops its lock hold");
+                    PhoneTextInput.requireAutomationQuiescent();
+                }
+            }
+            Process broken = new ProcessBuilder("/usr/bin/true").start();
+            try (var disconnected = new PhoneSubgoalProbeSession(() -> broken)) {
+                try {
+                    disconnected.read(7, new PhoneSubgoalDeadline(System.nanoTime(), 1000));
+                    throw new AssertionError("a helper exiting without a complete response cannot verify a scene");
+                } catch (IOException rejected) {
+                    check(!broken.isAlive() && automation.getHoldCount() == 1, "unexpected EOF releases probe ownership");
+                }
+            }
+            checkUnconfirmedProbeExit();
+        } finally {
+            automation.unlock();
+        }
+        cases++;
+    }
+
+    private static void checkUnconfirmedProbeExit() throws Exception {
+        var alive = new AtomicBoolean(true);
+        var killed = new AtomicBoolean();
+        Process stuck = new Process() {
+            @Override public OutputStream getOutputStream() { return OutputStream.nullOutputStream(); }
+            @Override public InputStream getInputStream() {
+                return new ByteArrayInputStream("{\"displayId\":7}\n".getBytes(StandardCharsets.UTF_8));
+            }
+            @Override public InputStream getErrorStream() { return InputStream.nullInputStream(); }
+            @Override public int waitFor() { throw new AssertionError("wait must be bounded"); }
+            @Override public boolean waitFor(long timeout, TimeUnit unit) { return !isAlive(); }
+            @Override public int exitValue() { return 0; }
+            @Override public boolean isAlive() { return alive.get(); }
+            @Override public void destroy() { killed.set(true); }
+        };
+        try (var probe = new PhoneSubgoalProbeSession(() -> stuck)) {
+            probe.read(7, new PhoneSubgoalDeadline(System.nanoTime(), 1000));
+            Thread.currentThread().interrupt();
+            try {
+                probe.close();
+                throw new AssertionError("unconfirmed exit released the automation gate");
+            } catch (IOException cleanup) {
+                check("AUTOMATION_CLEANUP_UNVERIFIED".equals(cleanup.getMessage()) && killed.get()
+                        && Thread.currentThread().isInterrupted(), "cleanup tries a forced exit and preserves interruption");
+            } finally {
+                Thread.interrupted();
+            }
+            try {
+                PhoneTextInput.requireAutomationQuiescent();
+                throw new AssertionError("replacement helper started before previous exit");
+            } catch (IOException unavailable) {
+                check("AUTOMATION_CLEANUP_UNVERIFIED".equals(unavailable.getMessage()), "unconfirmed exit prevents another helper");
+            }
+        } finally {
+            alive.set(false);
+        }
+        PhoneTextInput.requireAutomationQuiescent();
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && args[0].equals("probe-loop")) {
+            PhoneSubgoalSurfaceProbe.loop(System.in, System.out, display -> new JSONObject().put("displayId", display));
+            return;
+        }
         TaskBroker.ROOT = Files.createTempDirectory("subgoal-actor-").toFile();
         try {
             whiteList();
@@ -759,6 +918,7 @@ public final class PhoneSubgoalActorTest {
             actionFormatsAndDiagnostics();
             budget();
             repetitionAndProgress();
+            hotProbeLifecycle();
             handBack();
             configuredSurface();
             namedSurfaceRules();

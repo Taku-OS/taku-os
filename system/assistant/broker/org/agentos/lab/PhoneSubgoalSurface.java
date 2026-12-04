@@ -24,7 +24,7 @@ import static org.agentos.lab.PhoneSubgoalModel.Kind;
 public final class PhoneSubgoalSurface {
     static final int INSPECT_MS = 3500;
     private static final int PACKAGE_COMMAND_MS = 2000;
-    private static final int PROBE_COMMAND_MS = 2500;
+    static final int PROBE_COMMAND_MS = 2500;
     private static final Pattern PACKAGE_HEADER = Pattern.compile("^( +)Package \\[([^\\]]+)] \\([0-9a-f]+\\):$");
     private static final Pattern VERSION_CODE = Pattern.compile("versionCode=([0-9]+)(?: .*)?");
     private static final Pattern INSTALLED = Pattern.compile("(?:^| )installed=([^ ]*)");
@@ -177,9 +177,17 @@ public final class PhoneSubgoalSurface {
     }
 
     @FunctionalInterface
-    interface Probe {
+    interface Probe extends AutoCloseable {
         Snapshot inspect(PhoneExecutionScreens.Screen screen, String packageName, List<SurfaceProfile> profiles,
                          PhoneSubgoalDeadline deadline) throws Exception;
+
+        @Override
+        default void close() throws IOException {}
+    }
+
+    @FunctionalInterface
+    interface WindowProbe {
+        String read(int display, PhoneSubgoalDeadline deadline) throws Exception;
     }
 
     @FunctionalInterface
@@ -336,6 +344,14 @@ public final class PhoneSubgoalSurface {
 
     static Snapshot inspect(PhoneExecutionScreens.Screen screen, String pkg, List<SurfaceProfile> profiles,
                             PhoneSubgoalDeadline deadline) throws Exception {
+        File output = new File(TaskBroker.ROOT, "phone-subgoal");
+        return inspect(screen, pkg, profiles, deadline, (display, probeDeadline) ->
+                BoundedCommand.run(output, probeDeadline, PhoneTextInput::holdUnconfirmedAutomation,
+                        PhoneSubgoalSurfaceProbe.command(Integer.toString(display))));
+    }
+
+    static Snapshot inspect(PhoneExecutionScreens.Screen screen, String pkg, List<SurfaceProfile> profiles,
+                            PhoneSubgoalDeadline deadline, WindowProbe probe) throws Exception {
         List<SurfaceProfile> candidates = new ArrayList<>();
         for (SurfaceProfile profile : profiles) if (profile.packageName.equals(pkg)) candidates.add(profile);
         File output = new File(TaskBroker.ROOT, "phone-subgoal");
@@ -350,14 +366,13 @@ public final class PhoneSubgoalSurface {
             matching = version.matchingProfiles(pkg, candidates);
             if (matching.isEmpty()) throw reject("package_version_mismatch");
             phase = "window_probe_failed";
-            result = BoundedCommand.run(output, deadline.cap(PROBE_COMMAND_MS), PhoneTextInput::holdUnconfirmedAutomation,
-                    "/system/bin/env", "CLASSPATH=" + System.getProperty("java.class.path"), "/system/bin/app_process",
-                    "/system/bin", PhoneSubgoalSurfaceProbe.class.getName(), Integer.toString(screen.displayId));
+            result = probe.read(screen.displayId, deadline.cap(PROBE_COMMAND_MS));
         } catch (InterruptedException stopped) {
             throw stopped;
         } catch (SurfaceRejection rejected) {
             throw unverified(rejected, deadline);
         } catch (Exception failed) {
+            if ("AUTOMATION_CLEANUP_UNVERIFIED".equals(failed.getMessage())) throw failed;
             throw unverified(reject(phase), deadline);
         }
         return match(result, screen.displayId, pkg, matching, deadline);
@@ -472,17 +487,14 @@ public final class PhoneSubgoalSurface {
         if (!(tokens.nextValue() instanceof JSONObject scene) || tokens.nextClean() != 0)
             throw reject("malformed_scene");
         if (number(scene, "displayId") != display) throw reject("display_mismatch");
-        JSONArray windows = scene.getJSONArray("windows");
-        // A second window has no approved coverage, even when it belongs to the same package.
-        if (windows.length() != 1) throw reject("window_count");
-        JSONObject window = windows.getJSONObject(0);
+        SceneWindows windows = sceneWindows(scene.getJSONArray("windows"));
+        JSONObject window = windows.application;
+        List<Bounds> windowExclusions = windows.keyboard == null ? List.of() : List.of(windows.keyboard);
         int windowId = number(window, "windowId");
         number(window, "layer");
         // Android can report a focused application on a virtual display as inactive.
         flag(window, "active");
         String title = string(window, "title", PhoneSubgoalSurfaceProbe.MAX_LABEL);
-        if (windowId < 0 || number(window, "type") != AccessibilityWindowInfo.TYPE_APPLICATION)
-            throw reject("window_type");
         if (!pkg.equals(string(window, "packageName", 256))) throw reject("window_package");
         if (!flag(window, "focused")) throw reject("window_unfocused");
         if (number(window, "childCount") != 0) throw reject("child_windows");
@@ -494,13 +506,13 @@ public final class PhoneSubgoalSurface {
         if (entries.length() == 0 || entries.length() > PhoneSubgoalSurfaceProbe.MAX_NODES)
             throw reject("node_count");
         for (int i = 0; i < entries.length(); i++) nodes.add(Node.read(entries.getJSONObject(i), nodes));
-        String signature = hash(result.strip());
+        String signature = sceneSignature(result);
         List<SurfaceProfile> capcut = profiles.stream().filter(CapCutSurfaceProfiles.registry()::containsValue).toList();
         if (CapCutSurfaceProfiles.PACKAGE.equals(pkg) && !capcut.isEmpty()) {
             SurfaceProfile front = CapCutSurfaceProfiles.frontPage(title, nodes);
             PageRule page = front.pages.get(0);
             if (!capcut.contains(front)) throw reject("profile_disabled", page.mode, "-");
-            List<Bounds> exclusions = CapCutSurfaceProfiles.exclusions(front, nodes);
+            List<Bounds> exclusions = exclusions(CapCutSurfaceProfiles.exclusions(front, nodes), windowExclusions);
             List<Region> regions = resolveTargets(CapCutSurfaceProfiles.targets(front, nodes), exclusions, nodes, false);
             if (regions == null) throw reject("required_target_missing", page.mode, "-");
             return new Snapshot(front.name + "/" + page.mode, windowId, signature, regions, exclusions, -1);
@@ -511,14 +523,49 @@ public final class PhoneSubgoalSurface {
         for (SurfaceProfile profile : profiles) {
             if (!profile.packageName.equals(pkg)) continue;
             for (PageRule page : profile.pages) {
-                List<Region> regions = regions(page, title, nodes);
+                List<Bounds> exclusions = exclusions(page.exclusions, windowExclusions);
+                List<Region> regions = regions(page, title, nodes, exclusions);
                 if (regions != null)
-                    matches.add(new Snapshot(profile.name + "/" + page.mode, windowId, signature, regions, page.exclusions, -1));
+                    matches.add(new Snapshot(profile.name + "/" + page.mode, windowId, signature, regions, exclusions, -1));
             }
         }
         if (matches.size() != 1) throw reject("profile_match_count");
         return matches.get(0);
     }
+
+    record SceneWindows(JSONObject application, Bounds keyboard) {}
+
+    static SceneWindows sceneWindows(JSONArray windows) throws Exception {
+        if (windows.length() < 1 || windows.length() > 2) throw reject("window_count");
+        JSONObject application = null;
+        Bounds keyboard = null;
+        Set<Integer> ids = new HashSet<>();
+        for (int i = 0; i < windows.length(); i++) {
+            JSONObject window = windows.getJSONObject(i);
+            int id = number(window, "windowId");
+            if (id < 0 || !ids.add(id)) throw reject("window_id");
+            int type = number(window, "type");
+            if (type == AccessibilityWindowInfo.TYPE_APPLICATION && application == null) {
+                application = window;
+            } else if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && keyboard == null) {
+                keyboard = SCREEN.clip(Bounds.read(window.getJSONArray("bounds")));
+                if (!keyboard.usable()) throw reject("ime_bounds");
+            } else {
+                throw reject("window_type");
+            }
+        }
+        if (application == null) throw reject("window_type");
+        return new SceneWindows(application, keyboard);
+    }
+
+    private static List<Bounds> exclusions(List<Bounds> page, List<Bounds> windows) {
+        if (windows.isEmpty()) return page;
+        List<Bounds> combined = new ArrayList<>(page);
+        combined.addAll(windows);
+        return List.copyOf(combined);
+    }
+
+    static String sceneSignature(String result) throws Exception { return hash(result.strip()); }
 
     record Node(int index, Node parent, String className, String resourceId, String text, boolean hasText,
                 String contentDesc, String hint, Bounds bounds, boolean enabled, boolean focused, boolean clickable,
@@ -564,13 +611,14 @@ public final class PhoneSubgoalSurface {
         }
     }
 
-    private static List<Region> regions(PageRule page, String title, List<Node> nodes) throws Exception {
+    private static List<Region> regions(PageRule page, String title, List<Node> nodes, List<Bounds> exclusions)
+            throws Exception {
         if (page.windowTitle != null && !page.windowTitle.equals(title)) return null;
         if (page.legacySignature != null && !page.legacySignature.equals(legacySignature(nodes))) return null;
         for (Selector selector : page.anchors) {
             if (unique(nodes, selector, page.legacySignature != null) == null) return null;
         }
-        return resolveTargets(page.targets, page.exclusions, nodes, page.legacySignature != null);
+        return resolveTargets(page.targets, exclusions, nodes, page.legacySignature != null);
     }
 
     private static List<Region> resolveTargets(List<Target> targets, List<Bounds> exclusions, List<Node> nodes, boolean legacy) {

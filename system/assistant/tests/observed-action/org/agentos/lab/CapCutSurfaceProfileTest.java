@@ -1,5 +1,6 @@
 package org.agentos.lab;
 
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -18,6 +19,7 @@ import org.json.JSONObject;
 import static org.agentos.lab.ObservedActionTest.body;
 import static org.agentos.lab.ObservedActionTest.check;
 import static org.agentos.lab.PhoneSubgoalActorTest.*;
+import static org.agentos.lab.PhoneSubgoalModel.Kind;
 import static org.agentos.lab.PhoneSubgoalSurface.*;
 
 public final class CapCutSurfaceProfileTest {
@@ -168,6 +170,71 @@ public final class CapCutSurfaceProfileTest {
             for (String action : List.of(tap(640, 35), tap(510, 35)))
                 deny(() -> panel.region(PhoneSubgoalModel.parseAction(action)), "panel export exclusion");
         }
+    }
+
+    private static void checkCarouselAndKeyboard(List<JSONObject> scenes, List<SurfaceProfile> profiles) throws Exception {
+        for (int page : new int[]{0, 2}) {
+            JSONObject scene = new JSONObject(scenes.get(page).toString());
+            int carousel = indexOf(scene, "fragment_container_background");
+            int offer = appendNode(scene, carousel, "carousel_offer", "", rect(500, 300, 700, 400), true);
+            JSONObject promo = nodes(scene).getJSONObject(offer);
+            for (String label : List.of("Pro", "VIP", "Free trial", "Share")) {
+                promo.put("text", label).put("contentDesc", label);
+                Snapshot snapshot = inspect(scene, profiles);
+                check(snapshot.page().endsWith(page == 0 ? "/home" : "/picker"), "the covered carousel copy is harmless");
+                allow(snapshot, page == 0 ? tap(232, 560) : tap(155, 170));
+                if (page == 0) deny(() -> snapshot.region(PhoneSubgoalModel.parseAction(tap(600, 350))), "carousel has no home tap region");
+            }
+            promo.put("parent", indexOf(scene, "main_root_slide"));
+            deny(() -> inspect(scene, profiles), "the promo exception requires carousel ancestry");
+            promo.put("parent", carousel);
+            for (String id : List.of("subscriptionDialog", "paywall", "permissionController")) {
+                promo.put("resourceId", PACKAGE + ":id/" + id).put("text", "Continue").put("contentDesc", "");
+                deny(() -> inspect(scene, profiles), "structural " + id + " within carousel");
+            }
+        }
+
+        JSONObject keyboardScene = new JSONObject(scenes.get(4).toString());
+        JSONArray windows = keyboardScene.getJSONArray("windows");
+        JSONObject app = windows.getJSONObject(0);
+        JSONObject ime = keyboard();
+        keyboardScene.put("windows", new JSONArray().put(ime).put(app));
+        Snapshot input = inspect(keyboardScene, profiles);
+        check(input.exclusions().contains(new Bounds(0, 460, 720, 1280)), "IME bounds are clipped to the verified display");
+        allow(input, tap(300, 420), tap(671, 420), TYPE);
+        deny(() -> input.region(PhoneSubgoalModel.parseAction(tap(300, 500))), "keyboard key tap");
+        int editorIndex = input.region(PhoneSubgoalModel.parseAction(TYPE)).nodeIndex();
+        check(app.getJSONArray("nodes").getJSONObject(editorIndex).getString("resourceId").endsWith(":id/etTextContent")
+                && PhoneTextInput.verifiedApplicationWindow(keyboardScene, input.signature()) == app.getInt("windowId"),
+                "text input verifies the same signed scene and uses the application-local node index");
+
+        JSONObject coveredEditor = new JSONObject(scenes.get(1).toString());
+        coveredEditor.getJSONArray("windows").put(keyboard().put("bounds", rect(300, 800, 720, 1280)));
+        Snapshot editor = inspect(coveredEditor, profiles);
+        allow(editor, tap(240, 1244));
+        deny(() -> editor.region(PhoneSubgoalModel.parseAction(tap(400, 870))), "IME overrides an approved tap region");
+        deny(() -> editor.region(PhoneSubgoalModel.parseAction(swipe(240, 874, 390, 874))), "swipe cannot cross the keyboard");
+
+        ime.put("bounds", rect(0, 410, 720, 1280));
+        try {
+            PhoneTextInput.verifiedApplicationWindow(keyboardScene, input.signature());
+            throw new AssertionError("a moving keyboard invalidates the verified text signature");
+        } catch (IOException stale) {
+            check(stale.getMessage().equals("SCENE_CHANGED"), "the text helper verifies keyboard geometry again");
+        }
+        check(inspect(keyboardScene, profiles).regions().stream().noneMatch(region -> region.kind() == Kind.TYPE_TEXT),
+                "an editor partially covered by the keyboard cannot receive text");
+        for (int type : new int[]{AccessibilityWindowInfo.TYPE_APPLICATION, AccessibilityWindowInfo.TYPE_SYSTEM,
+                AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY}) {
+            deny(() -> inspect(extraWindow(scenes.get(4), type), profiles), "only an IME can accompany the app");
+        }
+        keyboardScene.put("windows", new JSONArray().put(app).put(keyboard()).put(keyboard().put("windowId", 1000)));
+        deny(() -> inspect(keyboardScene, profiles), "another window is rejected even when two are valid");
+    }
+
+    private static JSONObject keyboard() {
+        return new JSONObject().put("windowId", 999).put("type", AccessibilityWindowInfo.TYPE_INPUT_METHOD)
+                .put("bounds", rect(-10, 460, 730, 1320));
     }
 
     private static void checkSceneStability(List<JSONObject> scenes, List<SurfaceProfile> profiles) throws Exception {
@@ -449,6 +516,7 @@ public final class CapCutSurfaceProfileTest {
                         "unverified initial surface sends no screenshot and injects nothing");
             }
             JSONObject text = new JSONObject(scenes.get(4).toString()).put("displayId", 7);
+            text.getJSONArray("windows").put(keyboard());
             actor.probeScene = text;
             actor.reply(exchange -> {
                 var changed = new JSONObject(text.toString());
@@ -543,6 +611,7 @@ public final class CapCutSurfaceProfileTest {
         find(shortId, "etTextContent", null).put("resourceId", "id/etTextContent");
         deny(() -> inspect(shortId, profiles), "short id cannot prove a fully qualified editing control");
         checkActions(scenes, profiles);
+        checkCarouselAndKeyboard(scenes, profiles);
         checkSceneStability(scenes, profiles);
         checkRedactedDiagnostic(scenes.get(1), profiles);
         checkVersionCache();

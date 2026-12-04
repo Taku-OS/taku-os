@@ -20,6 +20,8 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
     private static final String DISPATCHED = "dispatched";
     private static final Executor TIMEOUT_REPLIES = Executors.newSingleThreadExecutor(
             task -> PhoneSubgoalDeadline.daemon(task, "phone-subgoal-timeout-reply"));
+    private static final int MAX_TIMEOUT_MS = 60000;
+    private static final int DEFAULT_TIMEOUT_MS = 25000;
     private static final Set<String> ARGUMENTS = Set.of("goal", "maxSteps", "timeoutMs", "model", "effort", "returnFinalFrame");
 
     record Options(String goal, int maxSteps, int timeoutMs, String model, String effort, boolean returnFinalFrame) {}
@@ -48,16 +50,18 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
         return stdin == null ? BoundedCommand.run(directory, deadline, unconfirmed, command)
                 : BoundedCommand.runWithInput(directory, deadline, unconfirmed, stdin, command);
     };
-    private static final Dependencies DEVICE = new Dependencies(SystemAi::phoneSubgoalConfig, new PhoneSubgoalModel(3425),
-            PhoneSubgoalSurface::inspect, PhoneSubgoalSurface::decode, (screen, x, y, deadline, unconfirmed) ->
-            BOUNDED_INPUT.run(deadline.cap(1500), unconfirmed, null, "/system/bin/input", "-d", Integer.toString(screen.displayId),
-                    "tap", Integer.toString(x), Integer.toString(y)), BOUNDED_INPUT);
+    private static Dependencies deviceDependencies() {
+        return new Dependencies(SystemAi::phoneSubgoalConfig, new PhoneSubgoalModel(3425),
+                new PhoneSubgoalProbeSession(), PhoneSubgoalSurface::decode, (screen, x, y, deadline, unconfirmed) ->
+                BOUNDED_INPUT.run(deadline.cap(1500), unconfirmed, null, "/system/bin/input", "-d", Integer.toString(screen.displayId),
+                        "tap", Integer.toString(x), Integer.toString(y)), BOUNDED_INPUT);
+    }
 
     static JSONObject definition() throws Exception {
         JSONObject properties = new JSONObject()
                 .put("goal", PhoneNativeTools.string(1000))
                 .put("maxSteps", integerSchema(1, 10, 6))
-                .put("timeoutMs", integerSchema(1000, 45000, 25000))
+                .put("timeoutMs", integerSchema(1000, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS))
                 .put("model", PhoneNativeTools.string(160).put("default", PhoneSubgoalModel.DEFAULT_MODEL))
                 .put("effort", PhoneNativeTools.string(16).put("default", PhoneSubgoalModel.DEFAULT_EFFORT))
                 .put("returnFinalFrame", new JSONObject().put("type", "boolean").put("default", true));
@@ -80,7 +84,7 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
         if (goal.isEmpty() || goal.codePointCount(0, goal.length()) > 1000
                 || goal.getBytes(StandardCharsets.UTF_8).length > 4096) throw error("INVALID_ARGUMENT");
         int steps = integer(args, "maxSteps", 1, 10, 6);
-        int timeout = integer(args, "timeoutMs", 1000, 45000, 25000);
+        int timeout = integer(args, "timeoutMs", 1000, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
         Object frame = args.opt("returnFinalFrame");
         if (args.has("returnFinalFrame") && !(frame instanceof Boolean)) throw error("INVALID_ARGUMENT");
         return new Options(goal, steps, timeout, override(args, "model", 160), override(args, "effort", 16),
@@ -103,7 +107,7 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
     }
 
     static PhoneNativeTools.Dispatch bind(JSONObject call, boolean booking, File receipts, long received) {
-        return bind(call, booking, receipts, received, DEVICE);
+        return bind(call, booking, receipts, received, deviceDependencies());
     }
 
     static PhoneNativeTools.Dispatch bind(JSONObject call, boolean booking, File receipts, long received, Dependencies deps) {
@@ -191,8 +195,12 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
 
     @Override
     public void close() {
-        if (expiry != null) expiry.cancel(false);
-        if (enrolled) screens.endActor(target);
+        try {
+            closeProbe();
+        } finally {
+            if (expiry != null) expiry.cancel(false);
+            if (enrolled) screens.endActor(target);
+        }
     }
 
     @Override
@@ -287,6 +295,16 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
                 }
             }
             return result("needs_brain", code, retainFrame);
+        } finally {
+            closeProbe();
+        }
+    }
+
+    private void closeProbe() {
+        try {
+            deps.probe.close();
+        } catch (IOException cleanup) {
+            System.err.println("phone_subgoal automation cleanup failed");
         }
     }
 
@@ -439,6 +457,7 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
                         if (action.kind() == Kind.TYPE_TEXT) {
                             acquireAutomation(budget);
                             ownsAutomation = true;
+                            deps.probe.close();
                             DiningPollInput.requireAutomationAvailable();
                         }
                         try (CleanupWork.Held held = NativeBridge.lock()) {
@@ -509,6 +528,7 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
     }
 
     private boolean repeated(Signature candidate) {
+        if (candidate.action.kind() == Kind.SWIPE && stillSteps == 0) return false;
         for (Signature previous : attempts) {
             if (!previous.surface.samePage(candidate.surface)) continue;
             if (candidate.surface.progress() > previous.surface.progress()
