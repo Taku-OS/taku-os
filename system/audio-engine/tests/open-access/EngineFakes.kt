@@ -52,3 +52,8 @@ class LiveTransitionLog {
     fun read(): org.json.JSONObject = org.json.JSONObject().put("entries", org.json.JSONArray())
     companion object { fun shared(context: Context) = LiveTransitionLog() }
 }
+/** The CLI socket transport has its own tests; openFile is not exercised here. */
+internal object AudioSocket { fun isCallerAuthorized(uid: Int) = false }
+internal object AudioCliHost {
+    fun attachPipe(context: Context, uid: Int): android.os.ParcelFileDescriptor = error("CLI attach not under test")
+}
