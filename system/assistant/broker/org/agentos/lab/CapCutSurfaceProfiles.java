@@ -66,7 +66,7 @@ final class CapCutSurfaceProfiles {
     static Map<String, SurfaceProfile> registry() { return REGISTRY; }
 
     static SurfaceProfile frontPage(String title, List<Node> nodes) throws IOException {
-        if (!TITLE.equals(title)) throw unverified("capcut_title");
+        if (!TITLE.equals(title)) throw PhoneSubgoalSurface.reject("capcut_title");
         for (SurfaceProfile profile : PRIORITY) {
             List<Long> counts = profile.pages().get(0).anchors().stream()
                     .map(anchor -> nodes.stream().filter(node -> matches(node, anchor)).count()).toList();
@@ -76,7 +76,7 @@ final class CapCutSurfaceProfiles {
             if (alternatives == null || alternatives.stream().anyMatch(anchor -> nodes.stream().anyMatch(node -> matches(node, anchor)))) return profile;
             throw reject("missing_secondary_anchor", profile);
         }
-        throw unverified("capcut_no_anchors");
+        throw PhoneSubgoalSurface.reject("capcut_no_anchors");
     }
 
     static List<Target> targets(SurfaceProfile profile, List<Node> nodes) throws IOException {
@@ -242,7 +242,8 @@ final class CapCutSurfaceProfiles {
 
     private static Node one(List<Node> nodes, String local, SurfaceProfile profile) throws IOException {
         List<Node> matches = nodes.stream().filter(node -> id(local).equals(node.resourceId())).toList();
-        if (matches.size() != 1) throw unverified("expected_unique_container", profile.pages().get(0).mode(), local);
+        if (matches.size() != 1)
+            throw PhoneSubgoalSurface.reject("expected_unique_container", profile.pages().get(0).mode(), local);
         return matches.get(0);
     }
 
@@ -251,7 +252,8 @@ final class CapCutSurfaceProfiles {
     }
 
     private static IOException reject(String code, SurfaceProfile profile, Node node) {
-        return unverified(code, profile.pages().get(0).mode(), node == null ? "-" : Integer.toString(node.index()));
+        return PhoneSubgoalSurface.reject(code, profile.pages().get(0).mode(),
+                node == null ? "-" : Integer.toString(node.index()));
     }
 
     private static boolean matches(Node node, Selector selector) {

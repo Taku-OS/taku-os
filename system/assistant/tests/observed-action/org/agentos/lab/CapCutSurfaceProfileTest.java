@@ -260,34 +260,99 @@ public final class CapCutSurfaceProfileTest {
         } finally {
             System.setErr(previous);
         }
-        check(bytes.toString(StandardCharsets.UTF_8).lines().toList().equals(
-                List.of("phone_subgoal surface_unverified code=risky_node page=editor id=" + index)),
-                "one rejection line contains only reason, known page and numeric node index");
+        String line = bytes.toString(StandardCharsets.UTF_8).stripTrailing();
+        check(line.matches("phone_subgoal surface_unverified code=risky_node page=editor id=" + index
+                        + " elapsedMs=[0-9]+ timestampMs=[0-9]+"),
+                "one rejection line contains only fixed diagnostics and timing");
+
+        Path runtime = Files.createTempDirectory("surface-reject-test");
+        Path directory = runtime.resolve("phone-subgoal");
+        Path rejected = directory.resolve("last_surface_reject.txt");
+        try {
+            writeRejection(rejected, "older rejection");
+            writeRejection(rejected, line);
+            check(Files.readString(rejected).equals(line + "\n"), "latest diagnostic replaces the prior record");
+            try (var files = Files.list(directory)) {
+                check(files.toList().equals(List.of(rejected)), "no temporary diagnostics are left behind");
+            }
+            writeRejection(rejected.resolve("child"), line);
+            check(Files.readString(rejected).equals(line + "\n"), "unwritable destination leaves the current record intact");
+        } finally {
+            Files.deleteIfExists(rejected);
+            Files.deleteIfExists(directory);
+            Files.deleteIfExists(runtime);
+        }
+    }
+
+    private static void checkPackageDump(List<SurfaceProfile> profiles) throws Exception {
+        String dump = """
+                Activity Resolver Table:
+                  Non-Data Actions:
+                      android.intent.action.MAIN:
+
+                Packages:
+                 Package [com.lemon.lvoverseas] (c9b3f7):
+                  appId=10421
+                  versionCode=20400000 minSdk=24 targetSdk=35
+                  minExtensionVersions=[]
+                  versionName=20.4.0
+                  User 0: ceDataInode=548 deDataInode=250 installed=true hidden=false suspended=false stopped=false enabled=0
+                   installReason=0
+                  User 10: ceDataInode=0 deDataInode=0 installed=false hidden=false suspended=false stopped=true enabled=0
+                """;
+        InstalledVersion installed = installedVersion(dump, PACKAGE, 0);
+        check(installed.equals(new InstalledVersion(20400000L, "20.4.0")), "Android package dump provides both versions");
+        check(installed.matchingProfiles(PACKAGE, profiles).size() == 5, "the measured version selects all five profiles");
+        check(installedVersion(dump.replace("versionName=20.4.0", "versionName=20.4.1"), PACKAGE, 0)
+                .matchingProfiles(PACKAGE, profiles).isEmpty(), "an unmeasured release enables no CapCut profiles");
+        check(installedVersion(dump.replace("20400000", "4294967297").replace("versionName=20.4.0", "versionName=null"),
+                PACKAGE, 0).equals(new InstalledVersion(4294967297L, null)), "full version code survives a null version name");
+
+        deny(() -> installedVersion(dump, PACKAGE, 10), "uninstalled user");
+        deny(() -> installedVersion(dump.replace("installed=false", "installed=true"), PACKAGE, 1),
+                "absent user ID cannot match installed user 10");
+        deny(() -> installedVersion(dump.replace("User 0:", "User 20:"), PACKAGE, 0), "another installed user");
+        deny(() -> installedVersion(dump.replace(PACKAGE, PACKAGE + ".clone"), PACKAGE, 0), "package name prefix");
+        deny(() -> installedVersion(dump.replace(PACKAGE, "clone." + PACKAGE), PACKAGE, 0), "package name suffix");
+        deny(() -> installedVersion(dump.replace("Packages:", "Hidden system packages:"), PACKAGE, 0), "inactive system copy");
+        deny(() -> installedVersion(dump.replace("installed=true", "notinstalled=true"), PACKAGE, 0), "installation key boundary");
+        deny(() -> installedVersion(dump.replace("installed=true", "installed=trueish"), PACKAGE, 0), "installation value boundary");
+        deny(() -> installedVersion(dump.replace("installed=true", "installed=true installed=false"), PACKAGE, 0),
+                "duplicate installation values");
+        deny(() -> installedVersion(dump.replace("versionCode=20400000", "versionCode=20400000oops"), PACKAGE, 0),
+                "version code must be numeric");
+        deny(() -> installedVersion(dump.replace("versionName=20.4.0", "split=A"), PACKAGE, 0), "missing version field");
+        deny(() -> installedVersion(dump.replace("  versionName=20.4.0", "    versionName=20.4.0"), PACKAGE, 0),
+                "nested fields cannot provide the package version");
+
+        String block = dump.substring(dump.indexOf(" Package ["));
+        String other = block.replace(PACKAGE, PACKAGE + ".clone");
+        check(installedVersion(dump + other, PACKAGE, 0).equals(installed), "sibling package does not affect exact match");
+        deny(() -> installedVersion(dump.replace("User 0:", "User 20:") + other, PACKAGE, 0),
+                "sibling cannot supply the target package installation");
+        deny(() -> installedVersion(dump + block, PACKAGE, 0), "duplicate exact-package records");
     }
 
     private static void checkVersionCache() throws Exception {
         var clock = new AtomicLong();
         var probes = new AtomicInteger();
-        VersionProbe named = () -> new InstalledVersion(probes.incrementAndGet(), "20.4.0");
+        VersionProbe probe = () -> new InstalledVersion(probes.incrementAndGet(), "20.4.0");
         clearVersionCacheForTests();
         try {
-            InstalledVersion first = cachedVersion(0, PACKAGE, true, clock::get, named);
+            InstalledVersion first = cachedVersion(0, PACKAGE, clock::get, probe);
             clock.set(TimeUnit.SECONDS.toNanos(29));
-            check(cachedVersion(0, PACKAGE, true, clock::get, named).equals(first)
-                    && cachedVersion(0, PACKAGE, false, clock::get, named).equals(first) && probes.get() == 1,
+            check(cachedVersion(0, PACKAGE, clock::get, probe).equals(first) && probes.get() == 1,
                     "one installed-version probe serves repeated checks until expiry");
-            check(!cachedVersion(10, PACKAGE, true, clock::get, named).equals(first)
-                    && !cachedVersion(0, "test.example.other", true, clock::get, named).equals(first),
+            check(!cachedVersion(10, PACKAGE, clock::get, probe).equals(first)
+                    && !cachedVersion(0, "test.example.other", clock::get, probe).equals(first),
                     "users and packages do not share a cached version");
             clock.set(TimeUnit.SECONDS.toNanos(30));
-            check(!cachedVersion(0, PACKAGE, true, clock::get, named).equals(first) && probes.get() == 4,
+            check(!cachedVersion(0, PACKAGE, clock::get, probe).equals(first) && probes.get() == 4,
                     "an expired version is refreshed at 30 seconds");
             clearVersionCacheForTests();
-            deny(() -> cachedVersion(0, PACKAGE, true, clock::get, () -> { throw unavailable(); }), "failed probe");
-            var codeOnly = cachedVersion(0, PACKAGE, false, clock::get,
-                    () -> new InstalledVersion(probes.incrementAndGet(), null));
-            check(codeOnly.name() == null && cachedVersion(0, PACKAGE, true, clock::get, named).name().equals("20.4.0")
-                    && probes.get() == 6, "failures are not cached and a code-only probe cannot replace a name check");
+            deny(() -> cachedVersion(0, PACKAGE, clock::get, () -> { throw unavailable(); }), "failed probe");
+            check(cachedVersion(0, PACKAGE, clock::get, probe).name().equals("20.4.0") && probes.get() == 5,
+                    "failed probes are retried");
         } finally {
             clearVersionCacheForTests();
         }
@@ -376,12 +441,7 @@ public final class CapCutSurfaceProfileTest {
         var profiles = PhoneSubgoalModel.Config.read(SETTINGS.toString()).profiles();
         checkLiveHome(profiles);
         check(PhoneSubgoalModel.Config.read(null).profiles().isEmpty() && profiles.size() == 5, "all five profiles are private opt-ins");
-        var app = new JSONObject().put("installed", true).put("packageName", PACKAGE).put("versionCode", 200400)
-                .put("versionName", raw.getString("version"));
-        var catalog = new JSONObject().put("apps", new JSONArray().put(app));
-        check(installedVersion(catalog, PACKAGE).matchingProfiles(PACKAGE, profiles).size() == 5, "PackageManager versionName selects all five profiles");
-        app.put("versionName", "20.4.1");
-        check(installedVersion(catalog, PACKAGE).matchingProfiles(PACKAGE, profiles).isEmpty(), "unmeasured CapCut release is not enabled");
+        checkPackageDump(profiles);
         var pages = raw.getJSONObject("pages");
         var scenes = new ArrayList<JSONObject>();
         for (int i = 0; i < PAGES.size(); i++) {
