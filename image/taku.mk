@@ -7,6 +7,16 @@ ifeq ($(TAKU_PREINSTALL_PERSONAL_PROXY),true)
 _taku_device_debug_packages := TakuPersonalProxy
 endif
 
+# Optional TikTok LIVE outfit preview for the Pixel product.
+# The observer uses the approved Proactivity prompt and the native Try-On receiver.
+ifeq ($(TAKU_PREINSTALL_LIVE_TRYON),true)
+_taku_device_debug_packages += TakuProactivity TakuShoppingObserver
+ifneq ($(TAKU_PREINSTALL_TRYON),true)
+$(call soong_config_set,taku_tryon,preinstall,true)
+_taku_device_debug_packages += TakuTryOn
+endif
+endif
+
 ifneq ($(filter userdebug eng,$(TARGET_BUILD_VARIANT)),)
 TAKU_ENABLE_PIXEL_OTA ?= true
 ifeq ($(TAKU_ENABLE_PIXEL_OTA),true)
