@@ -485,3 +485,19 @@ or crashing spec (never a blank card).
 * **Ask Taku handoff**. The Feed creates a conversation and saves the prompt as its editable draft.
   The Feed opens `org.agentos.agent/.MainActivity` with the saved `threadId` after the commit.
   A successful action returns the `threadId`, `draft`, and `eventCursor`. The handoff never submits a request.
+
+
+## TikTok character confirmation
+
+A real bottom navigation gesture on TikTok captures the current screen through
+Android's assistant. The reference is bound to that hold or text entry and is
+never returned as pixels through the Home provider. A matching outfit request
+opens the native card. Only the user's `Try on` action may hand the current
+reference to Try-On and open the front camera.
+
+Trusted Taku callers can read the current metadata with `assistant/get`.
+`assistant/character-request` opens the confirmation for the fresh invocation.
+`assistant/character-confirm` and `assistant/character-cancel` are bound to its
+current request ID. These actions do not change the scopes of ordinary Home
+methods. Run `scripts/test-character-tryon.sh` for host-side matching and
+invocation-admission checks.

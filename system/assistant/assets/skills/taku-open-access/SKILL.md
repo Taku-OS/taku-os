@@ -1,6 +1,6 @@
 ---
 name: taku-open-access
-description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels, Feed, widgets, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse.
+description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels, Feed, widgets, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse. Also use this for TikTok character or outfit try-on requests, including “Change me to this character” and “帮我换成这个角色”.
 ---
 
 # TakuOS open access
@@ -1107,6 +1107,21 @@ Replace the example time with current device uptime in milliseconds.
 taku_call "$A" gesture/event '{"action":"prepare","id":"my-gesture-001","source":"agent","time":1234567}'
 taku_call "$A" gesture/activate '{"id":"my-gesture-001"}'
 ```
+
+### TikTok character try-on
+
+When the user asks to become the character or try on the outfit they are pointing to in TikTok, open the native confirmation. This applies to natural-language requests such as “Change me to this character”, “Turn me into this character”, “Help me put on this outfit”, or “帮我换成这个角色”. The user can invoke Taku by holding the bottom navigation handle on the video, waiting for the listening cue, speaking, and releasing, or by double-tapping on the video and sending the request from the opened input.
+
+Read `assistant/get` first. Use `assistant/character-request` only when `characterReference` is present and its `sourcePackage` is TikTok (`com.zhiliaoapp.musically` or `com.ss.android.ugc.trill`). This reference comes from the real system invocation on the user's screen. If the reference is absent or the request returns `NO_FRESH_REFERENCE`, ask the user to invoke Taku again from the video. A screenshot attachment or a synthetic gesture cannot supply this reference.
+
+```sh
+taku_call "$A" assistant/get
+taku_call "$A" assistant/character-request '{}'
+```
+
+Send an empty JSON object unless a short label is useful. The only supported field is `label`, an optional string of up to 60 characters (the displayed label is limited to 48). A successful request returns `phase:"confirming"`, `requestId`, `sourcePackage`, `label` and `message`. On that response, stop and wait for the user to tap **Try on** or **Not now** on the card. The request itself only opens the confirmation. It does not open the camera or start a model session. If the call returns `BUSY`, leave the existing confirmation in place. On `CHARACTER_UNAVAILABLE`, explain the returned reason.
+
+`assistant/get.characterReference` exposes only the source, input mode and expiry. `characterTryOn` exposes `requestId`, `phase`, `label` and `message`. Neither field contains a screenshot or launch ticket. The card's **Try on** and **Not now** actions use `assistant/character-confirm` and `assistant/character-cancel` with the current 32-character lowercase hexadecimal `requestId`. Only the user's **Try on** selection hands the reference to Taku Try-On, which can open the front camera and start a billable model session. An action for a replaced request returns `STALE_REQUEST`. An expired reference cannot start a preview. All three character actions require a trusted Taku caller, system, root or ADB shell.
 
 ### Open-access boundary and request behavior
 

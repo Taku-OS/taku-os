@@ -49,6 +49,8 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
   private var assistBlocked = false
   private var foreground: String? = null
   private var shown = false
+  private var invokedAt = 0L
+  private var capturedAt = 0L
   private var menuVoiceHold = false
   /** The assistant UI is already open for this invocation; the capture follows it to the gateway. */
   private var uiStarted = false
@@ -60,6 +62,8 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
   override fun onPrepareShow(args: Bundle?, flags: Int) {
     super.onPrepareShow(args, flags)
     val version = ++generation
+    invokedAt = SystemClock.elapsedRealtime()
+    capturedAt = 0L
     request = args?.let(::Bundle) ?: Bundle()
     showFlags = flags
     capture = null
@@ -121,14 +125,14 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       // The UI does not wait for slow or missing page context (BUG-0037): it opens after a short
       // grace, which normally covers the screenshot, so the overlay is not what gets captured.
       val version = generation
-      main.postDelayed({ if (shown && version == generation) startUi() }, CAPTURE_GRACE_MS)
+      main.postDelayed({ if (shown && version == generation && !isTikTokNavigation()) startUi() }, CAPTURE_GRACE_MS)
       main.postDelayed({ if (shown && version == generation) deliverCapture() }, CAPTURE_TIMEOUT_MS)
     }
   }
 
   /** Everything the system was asked for has arrived: open the assistant and hand the capture off. */
   private fun proceed() {
-    startUi()
+    if (!isTikTokNavigation()) startUi()
     deliverCapture()
   }
 
@@ -180,8 +184,17 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     super.onHandleScreenshot(screenshot)
     if (menuVoiceHold || request == null) return
     capture = screenshot
+    capturedAt = SystemClock.elapsedRealtime()
     screenshotReceived = true
     if (shown && captureReady()) proceed()
+  }
+
+  private fun isTikTokNavigation(): Boolean {
+    val args = request ?: return false
+    val source = CharacterTryOnPolicy.source(foreground) ?: return false
+    return !isSuggestion(args) && !menuVoiceHold &&
+      CharacterTryOnPolicy.isTikTokSource(source) &&
+      SystemAssistantEntry.routeFor(args.getString(SystemAssistantEntry.TRIGGER)).navGesture
   }
 
   private fun captureReady(): Boolean = showFlags and SHOW_WITH_SCREENSHOT == 0 ||
@@ -196,11 +209,22 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     val suggestion = isSuggestion(args)
     val menuHold = menuVoiceHold
     val opened = uiStarted
+    val invoked = invokedAt
+    val captured = capturedAt
+    val route = SystemAssistantEntry.routeFor(args.getString(SystemAssistantEntry.TRIGGER))
+    val characterSource = CharacterTryOnPolicy.source(foreground)?.takeIf {
+      isTikTokNavigation() && CharacterTryOnPolicy.acceptsEntry(
+        args.getString(SystemAssistantEntry.TRIGGER), args.getString(SystemAssistantEntry.GESTURE_ID),
+        args.keySet(), showFlags and (SHOW_SOURCE_ASSIST_GESTURE or SHOW_SOURCE_PUSH_TO_TALK) != 0)
+    }
+    val characterInvocation = args.getString(SystemAssistantEntry.GESTURE_ID).orEmpty()
+      .ifEmpty { "sys_${UUID.randomUUID().toString().replace("-", "")}" }
     request = null
     shown = false
     handoffInFlight = opened
     IO.execute {
       var file: File? = null
+      var characterJpeg: ByteArray? = null
       var target: Intent? = if (suggestion || opened) null else SystemAssistantEntry.launch(ctx, args)
       try {
         // A menu submit names this invocation, but its only image is the staged camera photo.
@@ -228,6 +252,9 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
               .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
           }
         }
+        if (characterSource != null && image != null && version == generation) {
+          characterJpeg = runCatching { CharacterReferenceEncoder.encode(image) }.getOrNull()
+        }
       } catch (failure: Exception) {
         Log.w("TakuSystemAssistant", "Native capture handoff failed", failure)
         // Once the assistant is open the screenshot is optional: no retry prompt over a usable input.
@@ -240,16 +267,31 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
         }
       } finally {
         file?.delete()
-        main.post {
+        if (!main.post {
           if (version == generation) {
             handoffInFlight = false
-            try { target?.let(::startAssistantActivity) }
+            var characterOwner: AssistantSession? = null
+            try {
+              target?.let { intent ->
+                if (characterSource != null) characterJpeg?.let { jpeg ->
+                  val session = AssistantSession.get(ctx)
+                  session.offerCharacterReference(characterInvocation, characterSource, invoked, captured, jpeg,
+                    forSystemText = route == SystemAssistantEntry.Route.NavDoubleTap)?.let {
+                    intent.putExtra(SystemAssistantEntry.EXTRA_CHARACTER_TEXT_INVOCATION, it)
+                  }
+                  characterJpeg = null
+                  characterOwner = session
+                }
+                startAssistantActivity(intent)
+              }
+            }
             catch (failure: RuntimeException) {
+              characterOwner?.discardCharacterReference(characterInvocation)
               Log.w("TakuSystemAssistant", "Assistant UI unavailable", failure)
               android.widget.Toast.makeText(ctx, "Assistant could not open. Retry from Taku", android.widget.Toast.LENGTH_LONG).show()
-            } finally { hide() }
-          }
-        }
+            } finally { characterJpeg?.fill(0); hide() }
+          } else characterJpeg?.fill(0)
+        }) characterJpeg?.fill(0)
       }
     }
   }
