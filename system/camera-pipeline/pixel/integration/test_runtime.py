@@ -60,6 +60,31 @@ class PixelRuntimeTest(unittest.TestCase):
         self.assertEqual(runtime.snapshot_paths(self.root), [])
         self.assertIsNone(runtime.verify_image(self.root, self.root / 'product'))
 
+    def test_default_integration_accepts_unrelated_framework_changes(self):
+        framework = self.build / 'frameworks/av/services/camera/libcameraservice'
+        framework.mkdir(parents=True)
+        (framework / 'CameraService.cpp').write_text('// A different camera baseline\n')
+        for verify_only in (False, True):
+            with self.subTest(verify_only=verify_only):
+                report = runtime.integrate(self.root, self.build, verify_only=verify_only)
+                self.assertIsNone(report['profile'])
+                self.assertEqual(report['framework']['state'], 'disabled')
+
+    def test_default_integration_rejects_camera_residue(self):
+        framework = Path('frameworks/av/services/camera/libcameraservice')
+        for relative, content in (
+            (runtime.VENDOR / 'Android.bp', 'camera vendor overlay'),
+            (framework / 'utils/TakuPixelCamera.cpp', 'stale camera source'),
+            (framework / 'CameraService.cpp', 'taku_pixel::attachBridge(cameraService);'),
+        ):
+            with self.subTest(path=relative), tempfile.TemporaryDirectory(dir=self.build) as temporary:
+                build = Path(temporary)
+                path = build / relative
+                path.parent.mkdir(parents=True)
+                path.write_text(content)
+                with self.assertRaisesRegex(SystemExit, 'requires a clean source checkout'):
+                    runtime.integrate(self.root, build, verify_only=False)
+
     def test_staging_and_image_verify_exact_payload_files(self):
         self.stage()
         inputs = runtime.snapshot_paths(self.root)

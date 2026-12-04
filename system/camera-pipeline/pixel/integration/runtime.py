@@ -156,16 +156,15 @@ def integrate(snapshot, build, verify_only):
     inputs = snapshot_paths(snapshot)
     framework = build / 'frameworks/av'
     adapter = runpy.run_path(str(HERE.parent / 'framework/apply.py'))
-    report = adapter['inspect'](framework)
-    overlay_paths = [framework / item['destination'] for item in report['overlays']]
     vendor = build / VENDOR
     if not inputs:
-        require(report['state'] == 'original' and not any(path.exists() for path in overlay_paths)
-                and not vendor.exists() and not vendor.is_symlink(),
+        require(not vendor.exists() and not vendor.is_symlink() and not adapter['has_integration'](framework),
                 'Camera-enabled checkout requires a clean source checkout for a default image')
-        return {'profile': None, 'framework': report}
+        return {'profile': None, 'framework': {'state': 'disabled'}}
     files = vendor_files(snapshot, inputs)
     if verify_only:
+        report = adapter['inspect'](framework)
+        overlay_paths = [framework / item['destination'] for item in report['overlays']]
         require(report['state'] == 'patched' and all(path.is_file() for path in overlay_paths),
                 'Pixel camera framework checkpoint is incomplete')
         for name, source in files.items():

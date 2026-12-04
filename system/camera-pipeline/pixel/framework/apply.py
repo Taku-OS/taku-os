@@ -9,7 +9,18 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 PIPELINE = HERE.parents[1]
-DESTINATION = Path("services/camera/libcameraservice/utils")
+CAMERA_SERVICE = Path("services/camera/libcameraservice")
+DESTINATION = CAMERA_SERVICE / "utils"
+HOOK_FILES = (
+    "Android.bp",
+    "CameraService.cpp",
+    "common/Camera2ClientBase.cpp",
+    "device3/Camera3Device.cpp",
+    "device3/Camera3Device.h",
+    "device3/Camera3OutputStream.cpp",
+    "device3/Camera3OutputStream.h",
+)
+HOOK_MARKERS = (b"TakuPixel", b"taku_pixel", b"TakuAiBridge", b'"taku-pixel"')
 
 
 def sha(path: Path) -> str:
@@ -37,6 +48,21 @@ def overlays() -> dict[str, Path]:
         "TakuAiBridge.h": PIPELINE / "ai-effect/native/TakuAiBridge.h",
         "TakuYuvLayout.h": PIPELINE / "ai-effect/native/TakuYuvLayout.h",
     }
+
+
+def has_integration(framework: Path) -> bool:
+    """Detect bridge residue without depending on the opt-in compatibility lock."""
+    if framework.is_symlink():
+        raise ValueError("Symlinked frameworks/av checkout")
+    if any(safe_child(framework, DESTINATION / name).exists() for name in overlays()):
+        return True
+    for name in HOOK_FILES:
+        path = safe_child(framework, CAMERA_SERVICE / name)
+        if path.is_file():
+            data = path.read_bytes()
+            if any(marker in data for marker in HOOK_MARKERS):
+                return True
+    return False
 
 
 def inspect(framework: Path, verify_commit: bool = True) -> dict:

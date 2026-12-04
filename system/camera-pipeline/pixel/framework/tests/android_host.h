@@ -35,6 +35,7 @@ public:
     sp& operator=(T* value) { p.reset(value); return *this; }
     T* get() const { return p.get(); }
     T* operator->() const { return p.get(); }
+    bool operator!=(const sp& other) const { return p != other.p; }
     explicit operator bool() const { return bool(p); }
 };
 class BBinder;
@@ -56,11 +57,21 @@ public:
 class Fence {
 public:
     static inline bool mergeFails = false;
+    static inline bool dupFails = false;
+    static inline int waitedFd = -1;
+    static inline int waitError = 0;
     static inline int nextFd = 100;
     int fd; bool signalled;
     explicit Fence(int value, bool ready = true) : fd(value), signalled(ready) {}
     int get() const { return fd; }
     int wait(int timeout) const { return timeout == 0 && signalled ? 0 : -1; }
+    int dup() const { return fd < 0 || dupFails ? -1 : nextFd++; }
+    int waitForever(const char*) {
+        waitedFd = fd;
+        if (waitError != OK) return waitError;
+        signalled = true;
+        return OK;
+    }
     static sp<Fence> merge(const char*, const sp<Fence>& hal, const sp<Fence>& cpu) {
         if (mergeFails) return {};
         return new Fence(nextFd++, hal->signalled && cpu->signalled);
@@ -127,3 +138,4 @@ inline int AIBinder_setExtension(AIBinder* parent, AIBinder*) {
 }
 #define ALOGI(...) android::testLog(__VA_ARGS__)
 #define ALOGE(...) android::testLog(__VA_ARGS__)
+#define ALOGV(...) android::testLog(__VA_ARGS__)

@@ -73,6 +73,7 @@ class FrameworkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="taku-framework-patch-") as tmp:
             checkout = Path(tmp)
             self.checkout(checkout)
+            self.assertFalse(adapter.has_integration(checkout))
             blueprint = checkout / "services/camera/libcameraservice/Android.bp"
             upstream_modules = blueprint_modules(blueprint.read_text())
             original = adapter.inspect(checkout, verify_commit=False)
@@ -80,6 +81,7 @@ class FrameworkTests(unittest.TestCase):
             # inspect runs real git apply --check, then apply executes the actual patch.
             result = adapter.apply(checkout, verify_commit=False)
             self.assertEqual(result["state"], "patched")
+            self.assertTrue(adapter.has_integration(checkout))
             modules = blueprint_modules(blueprint.read_text())
             bridge_name = "libtaku_pixel_camera_bridge"
             bridge_literal = json.dumps(bridge_name)
@@ -113,6 +115,9 @@ class FrameworkTests(unittest.TestCase):
             self.assertEqual(again["state"], "patched")
             subprocess.run(["git", "-C", str(checkout), "apply", "--reverse", "--check",
                             str(HERE / "pixel-camera-framework.patch")], check=True)
+            for name in adapter.overlays():
+                (checkout / adapter.DESTINATION / name).unlink()
+            self.assertTrue(adapter.has_integration(checkout))
 
     def test_different_existing_source_and_overlay_are_preserved(self):
         with tempfile.TemporaryDirectory(prefix="taku-framework-preserve-") as tmp:
@@ -159,6 +164,10 @@ class FrameworkTests(unittest.TestCase):
                 end = text.index("    res = native_window_set_scaling_mode(", start)
                 self.assertGreater(start, text.index("mConsumer->connect(", method))
                 (root / filename).write_text(text[start:end])
+            text = (checkout / output_name).read_text()
+            start = text.index("    if (mTakuPixelStream && !wrongSurfaceId")
+            end = text.index(" else {\n        if (mTraceFirstBuffer", start)
+            (root / "TakuReturnBuffer.inc").write_text(text[start:end] + "\n")
             includes = ["binder/IBinder.h", "binder/Binder.h", "ui/Fence.h", "utils/StrongPointer.h",
                         "android-base/properties.h", "android/binder_ibinder.h",
                         "android/binder_ibinder_platform.h", "android/binder_auto_utils.h",

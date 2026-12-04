@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cinttypes>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -43,6 +44,73 @@ struct QueueAllocationProbe {
         android::status_t res;
 #include "TakuQueueAllocation.inc"
         return android::OK;
+    }
+};
+
+namespace flags {
+constexpr bool return_buffers_outside_locks() { return true; }
+}
+
+// Run the actual patched fence branch and upstream cancel path together.
+struct ReturnBufferProbe {
+    static constexpr int OK = android::OK;
+    static constexpr int NO_INIT = -19;
+    static constexpr int STATE_CONFIGURED = 0;
+    static constexpr int STATE_ABANDONED = 1;
+    static constexpr int CAMERA_BUFFER_STATUS_OK = 0;
+    static constexpr int CAMERA_BUFFER_STATUS_ERROR = 1;
+    android::taku_pixel::Stream* mTakuPixelStream;
+    bool mDropBuffers = false, mIsShared = false, mUseBufferManager = false;
+    void* mPreviewFrameSpacer = nullptr;
+    int mId = 0, released = 0, closedDuplicate = -1;
+    int mState = STATE_CONFIGURED;
+    android::sp<android::Fence> trackedFence;
+    struct Lock {
+        bool locked = false;
+        void lock() { assert(!locked); locked = true; }
+    } mLock;
+    explicit ReturnBufferProbe(android::taku_pixel::Stream* stream) : mTakuPixelStream(stream) {}
+    struct Listener { void onBufferReleased() { assert(false); } };
+    Listener* mBufferProducerListener = nullptr;
+    struct Window {
+        int cancels = 0, cancelFence = -2, waitedFdAtCancel = -1;
+        int cancelBuffer(Window* window, ANativeWindowBuffer*, int fence) {
+            assert(window == this);
+            ++cancels;
+            cancelFence = fence;
+            waitedFdAtCancel = android::Fence::waitedFd;
+            return OK;
+        }
+    } window;
+    struct WindowRef {
+        Window* ptr;
+        Window* get() const { return ptr; }
+        Window* operator->() const { return ptr; }
+        bool operator!=(std::nullptr_t) const { return ptr != nullptr; }
+        bool operator==(const WindowRef& other) const { return ptr == other.ptr; }
+    } mConsumer{&window};
+    void close(int fd) { closedDuplicate = fd; }
+    bool cancelOldBuffer(const std::vector<size_t>&, ANativeWindowBuffer*, int) {
+        assert(false);
+        return false;
+    }
+    bool shouldLogError(android::status_t status, int) { return status != OK; }
+    void notifyBufferReleased(ANativeWindowBuffer*) { ++released; }
+    int complete(ANativeWindowBuffer* anwBuffer, android::sp<android::Fence>& releaseFence,
+                 int anwReleaseFence) {
+        using android::Fence;
+        using android::sp;
+        using android::status_t;
+        int bufferStatus = CAMERA_BUFFER_STATUS_OK;
+        const bool wrongSurfaceId = false;
+        const int64_t timestamp = 1;
+        android::status_t res = OK;
+        const std::vector<size_t> surface_ids;
+        const WindowRef currentConsumer = mConsumer;
+        const int state = mState;
+        auto* releaseFenceOut = &trackedFence;
+#include "TakuReturnBuffer.inc"
+        return res;
     }
 };
 
@@ -334,6 +402,36 @@ int main() {
             {640, 480, 35, 0, true, false, true, true}, {});
     rejected(FrameGate::SessionMissing, false,
             [&] { assert(noSession.process(&valid, hal, &result, true)); });
+
+    // Failing to copy a valid CPU fence returns the slot after waiting. An unlock
+    // that returns no fence leaves the normal queue path alone.
+    checked.resume();
+    ReturnBufferProbe fallback{&checked};
+    Fence::dupFails = true;
+    result = hal;
+    assert(fallback.complete(&valid, result, 81) == OK);
+    assert(result->get() != hal->get() && result->signalled);
+    assert(fallback.window.cancels == 1 && fallback.released == 1);
+    assert(fallback.window.cancelFence == -1 && fallback.window.waitedFdAtCancel == result->get());
+    assert(fallback.closedDuplicate == 81);
+    Fence::waitedFd = -1;
+    valid.graphic->unlockFd = -1;
+    result = hal;
+    assert(fallback.complete(&valid, result, 82) == OK);
+    assert(fallback.window.cancels == 1 && fallback.released == 1 && Fence::waitedFd == -1);
+    assert(result.get() == hal.get());
+    // If the wait itself fails, abandon this stream and keep its slot dequeued
+    // with the CPU fence available to framework accounting until disconnect.
+    Fence::waitError = -22;
+    valid.graphic->unlockFd = 23;
+    result = hal;
+    assert(fallback.complete(&valid, result, 83) == ReturnBufferProbe::NO_INIT);
+    assert(fallback.mLock.locked && fallback.mState == ReturnBufferProbe::STATE_ABANDONED);
+    assert(fallback.window.cancels == 1 && fallback.released == 1);
+    assert(Fence::waitedFd == result->get() && fallback.trackedFence.get() == result.get());
+    Fence::waitError = 0;
+    Fence::dupFails = false;
+
     assert(statusJson() == statusJson()); // Reading does not mutate counters/configuration.
     const auto json = statusJson();
     assert(json.find("us.zoom") == std::string::npos && json.find("org.taku") == std::string::npos);

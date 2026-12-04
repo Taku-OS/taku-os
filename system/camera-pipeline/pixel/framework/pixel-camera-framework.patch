@@ -247,7 +247,7 @@
  Camera3OutputStream::~Camera3OutputStream() {
      disconnectLocked();
      if (flags::seamless_transitions()) {
-@@ -466,6 +475,25 @@
+@@ -466,6 +475,39 @@
  
      ANativeWindowBuffer *anwBuffer = container_of(buffer.buffer, ANativeWindowBuffer, handle);
      bool bufferDeferred = false;
@@ -263,17 +263,31 @@
 +            if (anwReleaseFence >= 0) close(anwReleaseFence);
 +            anwReleaseFence = releaseFence->dup();
 +            if (releaseFence->get() >= 0 && anwReleaseFence < 0) {
-+                // Never queue a modified buffer without CPU completion fencing.
-+                *releaseFenceOut = releaseFence;
-+                mLock.lock();
-+                return NO_MEMORY;
++                // Sending a fence to a remote window also needs a spare FD. In this
++                // rare fallback, wait without mLock until the CPU fence signals so
++                // the window can take the slot back without a fence.
++                const status_t waitStatus = releaseFence->waitForever(__FUNCTION__);
++                if (waitStatus != OK) {
++                    ALOGE("%s: Stream %d: Couldn't complete CPU access: %d",
++                            __FUNCTION__, mId, waitStatus);
++                    // Without confirmed completion, keep the slot dequeued until
++                    // disconnect and stop requesting buffers on this connection.
++                    mLock.lock();
++                    if (mState == STATE_CONFIGURED && mConsumer == currentConsumer) {
++                        mState = STATE_ABANDONED;
++                    }
++                    *releaseFenceOut = releaseFence;
++                    return NO_INIT;
++                }
++                // Drop the frame through the regular cancel and release-notification path.
++                bufferStatus = CAMERA_BUFFER_STATUS_ERROR;
 +            }
 +        }
 +    }
      /**
       * Return buffer back to ANativeWindow
       */
-@@ -672,6 +700,7 @@
+@@ -672,6 +714,7 @@
          mConsumer->setDequeueTimeout(kDequeueBufferTimeout);
      }
  
@@ -281,7 +295,7 @@
      return OK;
  }
  
-@@ -693,10 +722,18 @@
+@@ -693,10 +736,18 @@
          return res;
      }
  
@@ -302,7 +316,7 @@
          return res;
      }
  
-@@ -1027,6 +1064,7 @@
+@@ -1027,6 +1078,7 @@
  }
  
  status_t Camera3OutputStream::disconnectLocked(bool force) {
@@ -310,7 +324,7 @@
      status_t res;
  
      if ((res = Camera3IOStreamBase::disconnectLocked(force)) != OK) {
-@@ -1107,6 +1145,7 @@
+@@ -1107,6 +1159,7 @@
      }
  
      res = getEndpointUsageForSurface(usage, mConsumer);
