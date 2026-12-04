@@ -16,7 +16,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.system.ErrnoException;
 import android.system.Os;
+import android.system.StructStat;
 import android.view.Display;
 import java.io.*;
 import java.nio.ByteBuffer;
@@ -36,6 +38,8 @@ import org.json.JSONObject;
 
 /** Owns a real independent Android display. The local socket exposes its actual frames and display-scoped input. */
 public final class VirtualDisplayHost {
+    private static final int SHELL_UID = 2000;
+    private static final int SHELL_GID = 2000;
     static DisplaySlot slot;
     static File DIR;
     static String SOCKET;
@@ -128,9 +132,35 @@ public final class VirtualDisplayHost {
         lastRewakeAt=now;
         try { lock.release(); lock.acquire(); } catch(RuntimeException e) { System.err.println("screen wake: "+e); }
     }
+    private static void shareWithShell(File path, int systemMode, int shellMode, int privateMode) throws IOException {
+        try {
+            int myUid = Os.getuid();
+            StructStat st = Os.stat(path.getPath());
+            if (st.st_uid != myUid) return;
+            if (myUid == SHELL_UID) {
+                Os.chmod(path.getPath(), shellMode);
+                return;
+            }
+            try {
+                Os.chown(path.getPath(), -1, SHELL_GID);
+                Os.chmod(path.getPath(), systemMode);
+            } catch (ErrnoException chownFailed) {
+                if (Os.stat(path.getPath()).st_gid == SHELL_GID) {
+                    Os.chmod(path.getPath(), systemMode);
+                } else {
+                    Os.chmod(path.getPath(), privateMode);
+                }
+            }
+        } catch (ErrnoException error) {
+            throw new IOException("Failed to set permissions on " + path, error);
+        } catch (RuntimeException stub) {
+            if (!"Stub!".equals(stub.getMessage())) throw stub;
+        }
+    }
     static void write(File file, String text) throws Exception {
         File temp=new File(file.getPath()+".tmp");
         try(FileOutputStream out=new FileOutputStream(temp)){out.write(text.getBytes(StandardCharsets.UTF_8));}
+        shareWithShell(temp, 0640, 0644, 0600);
         if(!temp.renameTo(file)) throw new IOException("rename failed: "+file);
     }
     static int coordinate(String value,int limit){return Math.max(0,Math.min(limit-1,Integer.parseInt(value)));}
@@ -229,7 +259,7 @@ public final class VirtualDisplayHost {
         LocalSocket raw = new LocalSocket(LocalSocket.SOCKET_STREAM);
         try {
             raw.bind(new LocalSocketAddress(slot.socketFile.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
-            Os.chmod(slot.socketFile.getPath(), 0600);
+            shareWithShell(slot.socketFile, 0660, 0666, 0600);
             server = new LocalServerSocket(raw.getFileDescriptor());
             boundSocket = raw;
         } catch (Exception failure) {
@@ -276,9 +306,12 @@ public final class VirtualDisplayHost {
         slot.checkDirectory();
         DIR.mkdirs();
         slot.checkDirectory();
+        if (!slot.key.equals("default")) shareWithShell(DIR.getParentFile(), 0770, 0775, 0700);
+        shareWithShell(DIR, 0770, 0775, 0700);
         owner=new FileOutputStream(new File(DIR,"host.lock"));
         ownerLock=owner.getChannel().tryLock();
         if(ownerLock==null){System.err.println("Display host already owns the lock");System.exit(0);return;}
+        shareWithShell(new File(DIR,"host.lock"), 0660, 0660, 0600);
         // Only the new lock owner may clear stale requests from a previous run.
         new File(DIR,"capture.request").delete();
         new File(DIR,"display.id").delete();
@@ -335,6 +368,7 @@ public final class VirtualDisplayHost {
             try(FileOutputStream out=new FileOutputStream(temp)){
                 if(!latest[0].compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("PNG encoding failed");
             }
+            shareWithShell(temp, 0640, 0644, 0600);
             if(!temp.renameTo(new File(DIR,"screen.png")))throw new IOException("PNG rename failed");
             JSONObject result=new JSONObject(info.toString())
                 .put("capturedAt",System.currentTimeMillis()).put("frameAt",frameAt)

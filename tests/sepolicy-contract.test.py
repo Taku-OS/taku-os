@@ -49,9 +49,11 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertIn('allow taku_broker self:unix_stream_socket { create_stream_socket_perms connectto };', broker)
         netguard = self.read_te('taku_netguard.te')
         self.assertIn('allow taku_netguard taku_data_file:dir search;', netguard)
-        self.assertIn('allow taku_netguard taku_data_file:file getattr;', netguard)
+        self.assertIn('allow taku_netguard taku_data_file:file { getattr open read };', netguard)
         runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
-        self.assertRegex(runtime_rc, r'service taku_netguard\b[\s\S]*?\bgroup root system\b')
+        self.assertRegex(runtime_rc, r'service taku_netguard\b[\s\S]*?\bgroup root system shell\b')
+        self.assertRegex(runtime_rc, r'service taku_broker\b[\s\S]*?\bgroup system shell inet input graphics\b')
+        self.assertRegex(runtime_rc, r'service taku_display\b[\s\S]*?\bgroup system shell inet input graphics\b')
 
     def test_generic_system_app_and_untrusted_app_have_no_broker_or_data_access(self):
         """C2 (P1-5b) & C3 (P1-6): scope system_app to taku_system_app and block untrusted_app_all."""
@@ -134,6 +136,36 @@ class SepolicyContractTests(unittest.TestCase):
         magpie_rc = (ROOT / 'adapters/magpie-runtime/taku-magpie.rc').read_text(encoding='utf-8')
         self.assertRegex(magpie_rc, r'service taku_magpie\b[\s\S]*?\bgroup 2950 system inet\b')
         self.assertIn('rm /data/local/agentos/magpie/gateway.key', magpie_rc)
+        self.assertIn('allow taku_magpie proc_net_tcp_udp:file r_file_perms;', self.read_te('taku_magpie.te'))
+
+        # P1-4: ADB shell direct display access while locked out of secrets and token socket.
+        display = self.read_te('taku_display.te')
+        self.assertIn('allow shell taku_data_file:dir create_dir_perms;', display)
+        self.assertIn('allow shell taku_data_file:{ file lnk_file sock_file } create_file_perms;', display)
+        self.assertIn('allow { taku_broker taku_agent_worker taku_system_app } shell:unix_stream_socket connectto;', display)
+        self.assertIn('neverallow shell taku_secret_file:', worker)
+        self.assertIn('neverallow shell taku_system_app:unix_stream_socket connectto;', worker)
+        for line in (
+            'mkdir /data/local/agentos 0750 system shell',
+            'mkdir /data/local/agentos/virtual-display 0770 system shell',
+            'chmod 3770 /data/local/agentos/virtual-display',
+            'mkdir /data/local/agentos/virtual-display/screens 0770 system shell',
+            'mkdir /data/local/agentos/runtime 0750 system shell',
+            'mkdir /data/local/agentos/runtime/sockets 0770 system shell',
+            'chmod 3770 /data/local/agentos/runtime/sockets',
+            'chmod 0640 /data/local/agentos/network-proxy',
+        ):
+            self.assertIn(line, runtime_rc[:restore_idx])
+
+        # P1-6: Broker strips TAKU_MAGPIE_KEY from Codex worker and routes via MagpieWorkerRelay.
+        codex_server = (ROOT / 'system/assistant/broker/org/agentos/lab/CodexAppServer.java').read_text(encoding='utf-8')
+        model_conn = (ROOT / 'system/assistant/broker/org/agentos/lab/ModelConnection.java').read_text(encoding='utf-8')
+        self.assertIn('builder.environment().remove("TAKU_MAGPIE_KEY")', codex_server)
+        self.assertIn('TAKU_MAGPIE_WORKER_TOKEN', codex_server)
+        self.assertIn('MagpieWorkerRelay.shared()', codex_server)
+        self.assertNotIn('MagpieGatewayAuth.waitForToken', codex_server)
+        self.assertIn('MagpieWorkerRelay.BASE_URL', model_conn)
+        self.assertIn('"TAKU_MAGPIE_WORKER_TOKEN"', model_conn)
 
 
 if __name__ == '__main__':
