@@ -13,12 +13,13 @@ import sun.misc.Unsafe;
 public final class NativeTurnSkillsTest {
     private static final String NAME = "taku-open-access";
     private static final String LIBTV = "taku-libtv";
+    private static final String HIGGSFIELD = "taku-higgsfield";
     private static final String V1 = "---\nname: taku-open-access\ndescription: Old device access.\n---\nVersion one.\n";
     private static final String V2 = V1.replace("Old device access.", "New device access.") + "New command.\n";
     private static final String V3 = V2 + "Another new command.\n";
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings",
-            NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV);
+            NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, HIGGSFIELD);
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -40,7 +41,9 @@ public final class NativeTurnSkillsTest {
         unsafe.putObject(unsafe.staticFieldBase(target), unsafe.staticFieldOffset(target), home);
     }
     private static String document(String name) throws IOException {
-        if (name.equals(LIBTV)) return Files.readString(Path.of("system/assistant/assets/skills/taku-libtv/SKILL.md"));
+        if (name.equals(LIBTV) || name.equals(HIGGSFIELD)) {
+            return Files.readString(Path.of("system/assistant/assets/skills", name, "SKILL.md"));
+        }
         return "---\nname: " + name + "\ndescription: Fixture skill.\n---\n";
     }
     private static JSONArray scan(File home) throws Exception {
@@ -60,16 +63,16 @@ public final class NativeTurnSkillsTest {
         final CodexAppServer server;
 
         Rig(boolean existingBase, String retainedReason) throws Exception {
-            this(existingBase, retainedReason, false);
+            this(existingBase, retainedReason, null);
         }
-        Rig(boolean existingBase, String retainedReason, boolean addLibTvOnUpgrade) throws Exception {
+        Rig(boolean existingBase, String retainedReason, String newBuiltin) throws Exception {
             TaskBroker.ROOT = root;
             skillsHome(home);
             field(HarnessContext.class, "store", null);
             NativeBridge.state.clear();
             MemoryGen.threads.clear();
             for (String name : BUILTINS) {
-                if (addLibTvOnUpgrade && name.equals(LIBTV)) continue;
+                if (name.equals(newBuiltin)) continue;
                 TaskBroker.write(new File(home, name + "/SKILL.md"), name.equals(NAME) ? V1 : document(name));
             }
             JSONObject receipt = new JSONObject().put("name", NAME).put("path", body.getPath())
@@ -84,22 +87,22 @@ public final class NativeTurnSkillsTest {
             }
             field(AgentSkills.class, "discovered", old);
             if (existingBase) HarnessContext.started(thread, HarnessContext.seed());
-            bundle(V1, !addLibTvOnUpgrade);
+            bundle(V1, newBuiltin);
             server = new CodexAppServer(root, event -> {
                 if (event.optString("method").equals("turn/completed"))
                     CodexAppServer.completion = event.getJSONObject("params").getJSONObject("turn").getString("status");
             });
             CodexAppServer.shared = server;
             server.initialize(); // The RPC fixture caches V1 here, before the APK changes.
-            bundle(addLibTvOnUpgrade ? V1 : V2);
+            bundle(newBuiltin == null ? V2 : V1);
         }
         void bundle(String text) throws Exception {
-            bundle(text, true);
+            bundle(text, null);
         }
-        private void bundle(String text, boolean includeLibTv) throws Exception {
+        private void bundle(String text, String excludedSkill) throws Exception {
             try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(new File(root, "assistant.apk")))) {
                 for (String name : BUILTINS) {
-                    if (name.equals(LIBTV) && !includeLibTv) continue;
+                    if (name.equals(excludedSkill)) continue;
                     zip.putNextEntry(new ZipEntry("assets/skills/" + name + "/SKILL.md"));
                     zip.write((name.equals(NAME) ? text : document(name)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     zip.closeEntry();
@@ -147,21 +150,21 @@ public final class NativeTurnSkillsTest {
         for (int i = 0; i < rows.length(); i++) if (rows.getJSONObject(i).optString("name").equals(name)) return rows.getJSONObject(i);
         throw new AssertionError("builtin missing from catalog");
     }
-    private static void installLibTvOnNativeTurn() throws Exception {
-        try (Rig rig = new Rig(true, "", true)) {
-            File body = new File(rig.home, LIBTV + "/SKILL.md");
-            check(!body.exists(), "earlier skill cache has no LibTV entry");
+    private static void installBuiltinOnNativeTurn(String name) throws Exception {
+        try (Rig rig = new Rig(true, "", name)) {
+            File body = new File(rig.home, name + "/SKILL.md");
+            check(!body.exists(), "earlier skill cache has no " + name + " entry");
             rig.start("turn/start");
             JSONArray catalog = HarnessContext.read(rig.thread).getJSONObject("current").getJSONArray("skills");
-            JSONObject libtv = find(catalog, LIBTV);
-            check(TaskBroker.read(body).equals(document(LIBTV)), "the packaged LibTV skill is installed before the first turn");
-            check(libtv.getBoolean("enabled") && libtv.getString("path").equals(body.getPath()),
-                    "first native turn receives the discovered LibTV metadata without a selected skill");
+            JSONObject skill = find(catalog, name);
+            check(TaskBroker.read(body).equals(document(name)), "the packaged " + name + " skill is installed before the first turn");
+            check(skill.getBoolean("enabled") && skill.getString("path").equals(body.getPath()),
+                    "first native turn receives the discovered " + name + " metadata without a selected skill");
             check(rig.requests("skills/list").get(0).getJSONObject("params").getBoolean("forceReload"),
-                    "LibTV installation alone refreshes a warm skill cache");
+                    name + " installation alone refreshes a warm skill cache");
             rig.start("turn/start");
             check(!rig.requests("skills/list").get(1).getJSONObject("params").getBoolean("forceReload"),
-                    "unchanged LibTV skill reuses native cache");
+                    "unchanged " + name + " skill reuses native cache");
         }
     }
     private static void upgrade(String method, boolean existingBase, String retainedReason) throws Exception {
@@ -312,7 +315,8 @@ public final class NativeTurnSkillsTest {
         File original = AgentSkills.HOME;
         try {
             installsFigmaMotionFromBundle();
-            installLibTvOnNativeTurn();
+            installBuiltinOnNativeTurn(LIBTV);
+            installBuiltinOnNativeTurn(HIGGSFIELD);
             for (String method : List.of("turn/start", "thread/realtime/start")) {
                 for (boolean existing : new boolean[]{false, true})
                     for (String reason : List.of("", "LOCAL_MODIFIED", "UNVERIFIED_BASELINE")) upgrade(method, existing, reason);

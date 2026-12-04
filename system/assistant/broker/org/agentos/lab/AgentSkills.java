@@ -9,7 +9,7 @@ import java.util.zip.*;
 final class AgentSkills {
     static final File HOME=new File("/data/local/agentos/home/.codex/skills");
     private static final List<String> BUILTINS=List.of("taku-app-development","taku-system-ai-settings",
-            "taku-open-access","taku-plugin-creator","taku-figma-motion","taku-libtv");
+            "taku-open-access","taku-plugin-creator","taku-figma-motion","taku-libtv","taku-higgsfield");
     private static JSONArray discovered=new JSONArray();
     static File staging() throws Exception {
         File parent=new File(HOME.getParentFile(),"taku-skill-staging");parent.mkdirs();
