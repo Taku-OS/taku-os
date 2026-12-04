@@ -26,6 +26,7 @@ abstract class ContentProvider {
     var context: Context? = null
     abstract fun onCreate(): Boolean
     open fun call(method: String, arg: String?, extras: Bundle?): Bundle? = null
+    open fun openFile(uri: Uri, mode: String): android.os.ParcelFileDescriptor = throw java.io.FileNotFoundException(uri.toString())
     abstract fun getType(uri: Uri): String?
     abstract fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor?
     abstract fun insert(uri: Uri, values: ContentValues?): Uri?

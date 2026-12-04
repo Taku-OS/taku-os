@@ -23,3 +23,5 @@ class Process {
         fun myUid() = 10_050
     }
 }
+/** Only named by AudioOpenAccessProvider.openFile (CLI attach), which this test does not exercise. */
+class ParcelFileDescriptor
