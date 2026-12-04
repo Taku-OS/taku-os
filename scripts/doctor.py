@@ -31,8 +31,9 @@ def main():
         min_tuple = minimum if isinstance(minimum, tuple) else (minimum, 0)
         try:
             result = subprocess.run(argv, capture_output=True, text=True, timeout=10)
-            version = re.search(r'(\d+)\.(\d+)', result.stdout + result.stderr)
-            ok = result.returncode == 0 and version and (int(version.group(1)), int(version.group(2))) >= min_tuple
+            # GA releases drop trailing zeros (`javac 21`), so the minor part is optional.
+            version = re.search(r'(\d+)(?:\.(\d+))?', result.stdout + result.stderr)
+            ok = result.returncode == 0 and version and (int(version.group(1)), int(version.group(2) or 0)) >= min_tuple
         except (OSError, subprocess.TimeoutExpired):
             ok = False
         record(name, ok, hint)
