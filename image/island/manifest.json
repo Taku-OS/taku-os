@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "5b11a31237cf54369db6f792b1252dac7e7e2870a2a14aabbeaa286afbfdbf08",
+  "patchSha256": "bc8c6c1e3004ca80461d05cf26f54e771ccfcf3d430698e119979034412272ff",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -87,7 +87,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandEngine.kt",
       "beforeSha256": null,
-      "afterSha256": "a55f8654fc772b4f83f6121065954479529419e69f5302ada091d732ea1c32d2",
+      "afterSha256": "46128ded12dda318b1c56054d14a27a117f124a29876e355da43f859ebdefa6e",
       "source": "system/island/src/com/android/systemui/taku/island/IslandEngine.kt"
     },
     {
@@ -117,7 +117,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandLockScreenPolicy.java",
       "beforeSha256": null,
-      "afterSha256": "ea014a547a4083f967e243553b303b85999fb65a7da6ff4cb0f8d0f9cbe7fbdd",
+      "afterSha256": "d570cfa0ab684145a110ec48155907e23e74198db2fe4b25545c367be1d117b6",
       "source": "system/island/src/com/android/systemui/taku/island/IslandLockScreenPolicy.java"
     },
     {

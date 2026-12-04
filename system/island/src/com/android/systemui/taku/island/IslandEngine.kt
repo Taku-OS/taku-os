@@ -407,7 +407,10 @@ class IslandEngine @Inject constructor(
                 val request = JSONObject(extra ?: throw IllegalArgumentException("missing_action"))
                 val id = request.getString("id")
                 val native = activity.nativeActions[id]
-                require(!locked() || IslandLockScreenPolicy.actionWhileLocked(activity.tier, native != null, activity.category)) { LOCKED }
+                val app = if (native == null) activity.actions[id] else null
+                // The button's own isAuthenticationRequired holds on every card, media, call and alarm ones too.
+                require(!locked() || IslandLockScreenPolicy.actionWhileLocked(activity.tier, native != null, activity.category,
+                    app?.isAuthenticationRequired == true)) { LOCKED }
                 // The lock screen's card takes no keyboard focus; a reply waits for the unlocked card.
                 require(!request.has("reply") || !keyguard.isShowing) { "reply_unavailable_on_lock_screen" }
                 if (native != null) {
@@ -415,7 +418,7 @@ class IslandEngine @Inject constructor(
                     native.run()
                     return@mutate
                 }
-                val action = activity.actions[id] ?: throw IllegalArgumentException("action_unavailable")
+                val action = app ?: throw IllegalArgumentException("action_unavailable")
                 val fill = Intent()
                 if (request.has("reply")) {
                     val reply = request.getString("reply")

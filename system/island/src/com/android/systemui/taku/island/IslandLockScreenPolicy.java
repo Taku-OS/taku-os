@@ -66,6 +66,16 @@ public final class IslandLockScreenPolicy {
      * actions, so an Agent's `action` on it answers `action_unavailable`, not `locked`.
      */
     public static boolean actionWhileLocked(int tier, boolean nativeAction, String category) {
+        return actionWhileLocked(tier, nativeAction, category, false);
+    }
+
+    /**
+     * As above, for one button: an app button that asks for the user itself
+     * ({@code Notification.Action#isAuthenticationRequired}) waits for authentication even on a
+     * call, alarm or Now Playing card, as the stock shade's buttons do.
+     */
+    public static boolean actionWhileLocked(int tier, boolean nativeAction, String category, boolean authenticationRequired) {
+        if (authenticationRequired) return false;
         return nativeAction || tier < IslandStore.TIER_ACTIVITY || MEDIA.equals(category);
     }
 

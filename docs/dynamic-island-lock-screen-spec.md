@@ -208,6 +208,7 @@ The rule for buttons while locked is `IslandLockScreenPolicy.actionWhileLocked`.
 | System controller actions (stop recording, stop casting) | Run | Run |
 | Call and alarm actions (answer, decline, hang up, snooze, dismiss) | Run, through the notification's own `PendingIntent` | Run |
 | Now Playing transport buttons | Run | Run |
+| A button its app marked `isAuthenticationRequired`, on any card (call, alarm and Now Playing included) | Waits for authentication, as any other publisher button. An Agent gets `locked`. | Runs |
 | Any other publisher button | The GUI asks for the credential, then runs it. An Agent gets `locked`. | Runs. A button that starts an activity leaves the lock screen (`ActivityStarter.startPendingIntentDismissingKeyguard`). |
 | Tap on the card body or capsule (`open`, `tap` with `tap: open`) for a call or alarm | Opens its screen over the keyguard, as stock does | Opens |
 | Tap on the card body (`open`) for anything else | The GUI asks for the credential, then opens. An Agent gets `locked`. | Opens, leaving the lock screen |

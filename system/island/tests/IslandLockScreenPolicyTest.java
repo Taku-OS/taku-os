@@ -69,6 +69,11 @@ public final class IslandLockScreenPolicyTest {
         check(IslandLockScreenPolicy.actionWhileLocked(activity, false, IslandLockScreenPolicy.MEDIA), "media control runs");
         check(!IslandLockScreenPolicy.actionWhileLocked(activity, false, null), "publisher action needs authentication");
         check(!IslandLockScreenPolicy.actionWhileLocked(activity, false, "delivery"), "unknown category needs authentication");
+        // A button that asks for authentication itself waits for it on every card.
+        check(!IslandLockScreenPolicy.actionWhileLocked(activity, false, IslandLockScreenPolicy.MEDIA, true), "media button requiring authentication waits");
+        check(!IslandLockScreenPolicy.actionWhileLocked(IslandStore.TIER_CALL, false, null, true), "call button requiring authentication waits");
+        check(!IslandLockScreenPolicy.actionWhileLocked(IslandStore.TIER_ALARM, false, null, true), "alarm button requiring authentication waits");
+        check(IslandLockScreenPolicy.actionWhileLocked(IslandStore.TIER_CALL, false, null, false), "an ordinary call button still runs");
 
         // Taku AI work carries no notification content: full while locked, whatever the privacy inputs.
         int ai = IslandStore.TIER_TAKU_AI;

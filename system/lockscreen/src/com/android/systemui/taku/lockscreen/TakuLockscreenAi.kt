@@ -121,10 +121,11 @@ constructor(
         val agent = action?.agent ?: return TakuLockscreenNotifications.Result.error("NOT_AI_ACTION")
         val previous = _runs.value[key]
         previous?.id?.let { cancelRemote(it) }
+        val request = runRequest(card, action, agent)
         val run = TakuAiRun(key, index, action.title.toString(), agent.result, TakuAiRun.State.WORKING,
-            generation = (previous?.generation ?: 0) + 1)
+            generation = (previous?.generation ?: 0) + 1, source = fingerprint(request))
         put(run)
-        start(run, "run", runRequest(card, action, agent))
+        start(run, "run", request)
         return TakuLockscreenNotifications.Result.OK
     }
 
@@ -145,6 +146,7 @@ constructor(
         }
         val action = card.actions.firstOrNull { it.index == run.actionIndex }
         val agent = action?.agent ?: return TakuLockscreenNotifications.Result.error("NOT_AI_ACTION")
+        if (fingerprint(runRequest(card, action, agent)) != run.source) return changed(key)
         val next = run.copy(state = TakuAiRun.State.WORKING, error = null, consented = true, generation = run.generation + 1)
         put(next)
         val grant = JSONObject().put("uid", card.sbn.uid).put("package", card.packageName)
@@ -196,6 +198,7 @@ constructor(
             return TakuLockscreenNotifications.Result.error("NOT_READY")
         }
         if (tone !in TONES) return TakuLockscreenNotifications.Result.error("INVALID_TONE")
+        if (!current(run)) return changed(key)
         val next = run.copy(state = TakuAiRun.State.WORKING, text = draft, error = null, generation = run.generation + 1)
         put(next)
         start(next, "rewrite", JSONObject().put("id", run.id).put("tone", tone).put("draft", draft))
@@ -208,9 +211,28 @@ constructor(
         if (run.mode != TakuAgentAction.RESULT_REPLY || run.state != TakuAiRun.State.READY) {
             return TakuLockscreenNotifications.Result.error("NOT_READY")
         }
+        // The draft answers the notification it was written for: when the app has since reused the key
+        // for other content (another chat, new messages), it is not sent there.
+        if (!current(run)) return changed(key)
         val result = notifications.reply(key, run.actionIndex, text ?: run.text.orEmpty())
         if (result.ok) remove(key)
         return result
+    }
+
+    /** Whether [run]'s card still shows what the run was made from (its notification and action). */
+    private fun current(run: TakuAiRun): Boolean = sourceOf(run.key, run.actionIndex) == run.source
+
+    private fun sourceOf(key: String, index: Int): String? {
+        val card = notifications.cards.value.firstOrNull { it.key == key } ?: return null
+        val action = card.actions.firstOrNull { it.index == index } ?: return null
+        val agent = action.agent ?: return null
+        return fingerprint(runRequest(card, action, agent))
+    }
+
+    /** The run's notification changed under it: the run and its draft end, as when the card goes. */
+    private fun changed(key: String): TakuLockscreenNotifications.Result {
+        cancel(key)
+        return TakuLockscreenNotifications.Result.error(NOTIFICATION_CHANGED)
     }
 
     /** Cancel, Close, or the card leaving: stops the run and drops its text. */
@@ -229,9 +251,18 @@ constructor(
         granted.clear()
     }
 
-    /** Runs whose card is gone end with it. */
-    fun retain(keys: Set<String>) {
-        _runs.value.keys.filter { it !in keys }.forEach { cancel(it) }
+    /**
+     * Runs whose card is gone end with it, and so do runs whose card now shows other content: an app
+     * that reuses a notification key for another message or conversation must not get the old draft.
+     */
+    fun retain(cards: List<TakuNotificationCard>) {
+        val byKey = cards.associateBy { it.key }
+        _runs.value.values.filter { run ->
+            val card = byKey[run.key] ?: return@filter true
+            val action = card.actions.firstOrNull { it.index == run.actionIndex }
+            val agent = action?.agent ?: return@filter true
+            fingerprint(runRequest(card, action, agent)) != run.source
+        }.forEach { cancel(it.key) }
     }
 
     private fun start(run: TakuAiRun, method: String, request: JSONObject) {
@@ -317,6 +348,13 @@ constructor(
         private const val TAG = "TakuLockscreenAi"
         const val SCOPE = "taku.agent.invoke"
         const val CONSENT_REQUIRED = "CONSENT_REQUIRED"
+        /** The card's notification or AI action changed since the run started; the run has ended. */
+        const val NOTIFICATION_CHANGED = "NOTIFICATION_CHANGED"
+
+        /** What a run was made from: its full request (notification content, action, prompt), hashed. */
+        fun fingerprint(request: JSONObject): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(request.toString().toByteArray())
+                .joinToString("") { "%02x".format(it) }
         /** The consents the assistant names: the app's scope, and the assistant's Taku AI switch. */
         const val NEED_SCOPE = "scope"
         const val NEED_AI = "ai"
@@ -360,6 +398,8 @@ data class TakuAiRun(
     val reason: String? = null,
     /** The user (or an Agent) already allowed this run: it is not asked again. */
     val consented: Boolean = false,
+    /** [TakuLockscreenAi.fingerprint] of the notification and action the run was made from. */
+    val source: String = "",
 ) {
     /** CONSENT: waiting for the user's Allow or Don't allow. */
     enum class State { WORKING, READY, FAILED, CONSENT }

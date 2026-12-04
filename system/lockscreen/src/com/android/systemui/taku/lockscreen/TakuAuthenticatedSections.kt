@@ -236,8 +236,8 @@ constructor(
                 launch {
                     notifications.cards.collect { cards ->
                         list.submit(cards)
-                        // A run ends with its card.
-                        ai.retain(cards.mapTo(HashSet()) { it.key })
+                        // A run ends with its card, or when the card's notification changes under it.
+                        ai.retain(cards)
                     }
                 }
                 launch { ai.runs.collect { list.aiRuns = it } }
