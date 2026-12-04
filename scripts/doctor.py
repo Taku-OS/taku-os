@@ -50,6 +50,11 @@ def main():
         build_tools = Path(sdk) / 'build-tools' / os.environ.get('TAKU_BUILD_TOOLS', '36.0.0')
         record('Android SDK', bool(sdk) and platform.is_file() and (build_tools / 'aapt2').is_file(), 'Install platforms;android-36 and build-tools;36.0.0; set ANDROID_SDK_ROOT.')
         record('adb', shutil.which('adb') or (Path(sdk) / 'platform-tools/adb').is_file(), 'Install Android platform-tools. This check does not connect to a device.')
+        kotlinc = os.environ.get('TAKU_KOTLINC') or shutil.which('kotlinc')
+        if not kotlinc:
+            kotlinc = next((str(p) for p in sorted((ROOT / 'out/toolchains').glob('kotlin-*/bin/kotlinc')) if p.is_file()), '')
+        record('kotlinc', bool(kotlinc) and Path(kotlinc).is_file(), 'Install Kotlin JVM compiler (kotlinc) or set TAKU_KOTLINC (required by system/audio-engine/build.sh).')
+        record('agent-app node_modules', (ROOT / 'system/agent-app/node_modules/zod').is_dir(), 'Run `npm --prefix system/agent-app ci` (required by system/assistant/build.sh reply-contract export).')
     if args.rom:
         config = json.loads((ROOT / 'image/build-config.json').read_text())
         image = os.environ.get('TAKU_BUILDER_IMAGE', config['builderImage'])
