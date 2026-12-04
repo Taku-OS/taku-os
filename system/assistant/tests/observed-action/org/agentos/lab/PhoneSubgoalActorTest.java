@@ -310,10 +310,12 @@ public final class PhoneSubgoalActorTest {
         check(request.length() == 6 && model.equals(request.getString("model"))
                 && effort.equals(request.getJSONObject("reasoning").getString("effort"))
                 && !request.getBoolean("stream") && !request.getBoolean("store")
-                && request.getInt("max_output_tokens") == 256, "pinned stateless route and generation settings");
+                && request.getInt("max_output_tokens") == 1024, "pinned stateless route and generation settings");
         JSONArray inputs = request.getJSONArray("input");
         JSONArray content = inputs.getJSONObject(1).getJSONArray("content");
         check(inputs.length() == 2 && inputs.getJSONObject(0).getString("role").equals("system")
+                && inputs.getJSONObject(0).getString("content")
+                        .contains("Return raw JSON only, no markdown fences, reason under 80 chars.")
                 && content.length() == 2 && content.getJSONObject(0).getString("type").equals("input_text")
                 && content.getJSONObject(1).getString("type").equals("input_image"), "one JPEG and current text");
         String text = content.getJSONObject(0).getString("text");
@@ -371,7 +373,10 @@ public final class PhoneSubgoalActorTest {
                     "{\"action\":\"done\",\"action\":\"tap\",\"reason\":\"x\"}",
                     tap(720, 200), tap(42, -1), tap(110, 200).replace("110", "1.0"), tap(110, 200).replace("110", "01"),
                     tap(110, 200).replace("110", "1e2"), tap(110, 200).replace("110", "\"110\""),
-                    SWIPE.replace("100}", "1201}"), DONE.replace("visible", "x".repeat(121)))) {
+                    SWIPE.replace("100}", "1201}"), DONE.replace("visible", "😀".repeat(241)),
+                    "```json\n" + DONE + "\n```\nextra text", "```\n```json\n" + DONE + "\n```\n```",
+                    "```json\n" + DONE + " {}\n```",
+                    "```json\n{\"action\":\"done\",\"\\u0061ction\":\"done\",\"reason\":\"x\"}\n```")) {
                 fixture.model(bad);
                 expect(fixture.run(args()), "needs_brain", "MODEL_INVALID", 0, "rejected_before_input", true);
             }
@@ -386,6 +391,58 @@ public final class PhoneSubgoalActorTest {
             check(!body(failed).toString().contains("private model text"), "upstream body omitted from result");
         }
         cases++;
+    }
+
+    private static void actionFormatsAndDiagnostics() throws Exception {
+        String reason = "😀".repeat(150);
+        try (var fixture = new Fixture()) {
+            fixture.model("```json\n" + tap(100, 200).replace("visible", reason) + "\n```",
+                    " \r\n```\r\n" + DONE + "\r\n```\r\n ");
+            JSONObject result = expect(fixture.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            check(fixture.delivered.equals(List.of("tap 100,200")) && !result.getJSONArray("trace").toString().contains(reason),
+                    "one fenced action and a fenced verdict parse, while the model reason stays out of the trace");
+
+            String privateText = "private caption\nsecond line";
+            assertModelReject(fixture, envelope(new JSONObject(DONE).put("y", 1).put("x", 2)
+                    .put(privateText, privateText).toString()), "action_extra_keys:unknown=1,x,y");
+            assertModelReject(fixture, envelope(tap(720, 200)), "action_bad_coords");
+            assertModelReject(fixture, envelope(swipe(0, 100, 500, 1280)), "action_bad_coords");
+            assertModelReject(fixture, envelope(DONE.replace("visible", "😀".repeat(241))), "action_reason_too_long:241");
+            assertModelReject(fixture, envelope(DONE).put("status", "incomplete")
+                    .put("incomplete_details", new JSONObject().put("reason", "max_output_tokens")),
+                    "status_not_completed:incomplete:max_output_tokens");
+            assertModelReject(fixture, envelope(DONE).put("status", privateText)
+                    .put("incomplete_details", new JSONObject().put("reason", privateText)),
+                    "status_not_completed:unknown:unknown");
+            assertModelReject(fixture, envelope(DONE).put("output", new JSONArray()
+                    .put(new JSONObject().put("type", privateText))), "output_item_unexpected:unknown");
+            JSONObject refusal = envelope(DONE);
+            refusal.getJSONArray("output").getJSONObject(1).getJSONArray("content").getJSONObject(0)
+                    .put("type", "refusal").put("refusal", privateText);
+            assertModelReject(fixture, refusal, "content_part_unexpected:refusal");
+            check(fixture.inputCount() == 1, "rejected responses never dispatch input");
+        }
+        cases++;
+    }
+
+    private static void assertModelReject(Fixture fixture, JSONObject envelope, String code) throws Exception {
+        fixture.reply(http -> send(http, 200, envelope));
+        var bytes = new ByteArrayOutputStream();
+        PrintStream previous = System.err;
+        try (var captured = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
+            System.setErr(captured);
+            expect(fixture.run(args()), "needs_brain", "MODEL_INVALID", 0, "rejected_before_input", true);
+        } finally {
+            System.setErr(previous);
+        }
+        List<String> diagnostics = bytes.toString(StandardCharsets.UTF_8).lines()
+                .filter(line -> line.startsWith("phone_subgoal model_invalid ")).toList();
+        check(diagnostics.size() == 1 && diagnostics.get(0).matches("phone_subgoal model_invalid code="
+                        + java.util.regex.Pattern.quote(code) + " timestampMs=[0-9]+"),
+                "stderr contains one redacted diagnostic for " + code);
+        check(Files.readString(TaskBroker.ROOT.toPath().resolve("phone-subgoal/last_model_reject.txt"))
+                        .equals(diagnostics.get(0) + "\n"),
+                "diagnostic file contains exactly the latest rejection");
     }
 
     private static void budget() throws Exception {
@@ -627,18 +684,34 @@ public final class PhoneSubgoalActorTest {
             check(fixture.delivered.equals(List.of("tap 647,34")), "recorded Terra envelope produces the asserted tap");
             requestShape(fixture.bodies.get(0), PhoneSubgoalModel.DEFAULT_MODEL, "low", 0);
 
-            fixture.reply(exchange -> sendSse(exchange, delta + terminal));
+            String keepalive = ": " + "x".repeat(160 * 1024) + "\r\n";
+            int eventEnd = terminal.indexOf('\n') + 1;
+            fixture.reply(exchange -> sendSse(exchange, ": initial keepalive\n\n" + delta
+                    + terminal.substring(0, eventEnd) + keepalive + terminal.substring(eventEnd)));
             fixture.model(DONE);
             expect(fixture.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
-            check(fixture.delivered.equals(List.of("tap 647,34", "tap 647,34")), "only the complete SSE event supplies an action");
-            fixture.reply(exchange -> sendSse(exchange, terminal.substring(terminal.indexOf('\n') + 1)));
+            check(fixture.delivered.equals(List.of("tap 647,34", "tap 647,34")),
+                    "SSE ignores keepalive comments inside an event and accepts a response above the old byte limit");
+            fixture.reply(exchange -> sendSse(exchange, terminal.substring(eventEnd)));
             fixture.model(DONE);
             expect(fixture.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+
+            JSONObject largeJson = envelope(DONE);
+            largeJson.getJSONArray("output").getJSONObject(0).put("summary", "x".repeat(160 * 1024));
+            fixture.reply(exchange -> send(exchange, 200, largeJson));
+            expect(fixture.run(args()), "done", "GOAL_VISIBLE", 0, "rejected_before_input", true);
+
             for (String truncated : List.of(delta + "data: [DONE]\n\n",
-                    delta + terminal.substring(0, terminal.length() - 1), ": " + "x".repeat(128 * 1024) + "\n\n")) {
+                    delta + terminal.substring(0, terminal.length() - 1))) {
                 fixture.reply(exchange -> sendSse(exchange, truncated));
                 expect(fixture.run(args()), "needs_brain", "MODEL_INVALID", 0, "rejected_before_input", true);
+                check(Files.readString(TaskBroker.ROOT.toPath().resolve("phone-subgoal/last_model_reject.txt"))
+                        .contains("code=sse_no_completed "), "partial stream records the missing terminal event");
             }
+            fixture.reply(exchange -> sendSse(exchange, ": " + "x".repeat(512 * 1024) + "\n\n"));
+            expect(fixture.run(args()), "needs_brain", "MODEL_INVALID", 0, "rejected_before_input", true);
+            check(Files.readString(TaskBroker.ROOT.toPath().resolve("phone-subgoal/last_model_reject.txt"))
+                    .contains("code=sse_size_limit "), "oversized stream records the byte limit rejection");
             check(fixture.inputCount() == 3, "partial and oversized streams never inject input");
         }
         cases++;
@@ -656,6 +729,7 @@ public final class PhoneSubgoalActorTest {
         try {
             whiteList();
             argumentAndOutputValidation();
+            actionFormatsAndDiagnostics();
             budget();
             repetitionAndProgress();
             handBack();

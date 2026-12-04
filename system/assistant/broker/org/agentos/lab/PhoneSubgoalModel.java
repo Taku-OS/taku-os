@@ -1,6 +1,9 @@
 package org.agentos.lab;
 
+import android.util.Log;
+
 import java.io.*;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
@@ -19,7 +22,19 @@ final class PhoneSubgoalModel {
             reason. Use tap with x,y; swipe with fromX,fromY,toX,toY,durationMs; type_text with text; or back,
             done, blocked with no extra fields. Use done only if the visible goal is already satisfied.
             Use blocked for ambiguity, credentials, consent, purchase, publish, destructive actions, or any
-            unexplained popup. Never guess or repeat a failed action.""";
+            unexplained popup. Never guess or repeat a failed action.
+            Return raw JSON only, no markdown fences, reason under 80 chars.""";
+    private static final Set<String> RESPONSE_STATUSES = Set.of(
+            "completed", "incomplete", "failed", "cancelled", "in_progress", "queued");
+    private static final Set<String> INCOMPLETE_REASONS = Set.of("max_output_tokens", "content_filter");
+    private static final Set<String> OUTPUT_TYPES = Set.of(
+            "reasoning", "message", "function_call", "web_search_call", "file_search_call", "computer_call",
+            "code_interpreter_call", "image_generation_call", "mcp_call", "mcp_list_tools", "mcp_approval_request",
+            "custom_tool_call", "local_shell_call", "shell_call", "shell_call_output", "apply_patch_call",
+            "apply_patch_call_output", "tool_search_call", "tool_search_output");
+    private static final Set<String> CONTENT_TYPES = Set.of("output_text", "refusal");
+    private static final Set<String> ACTION_KEYS = Set.of(
+            "action", "reason", "x", "y", "fromX", "fromY", "toX", "toY", "durationMs", "text");
     private static final ExecutorService requests = new ThreadPoolExecutor(0, WorkspacePolicy.MAX_ACTIVE_SCREENS,
             30, TimeUnit.SECONDS, new SynchronousQueue<>(),
             work -> PhoneSubgoalDeadline.daemon(work, "phone-subgoal-http"));
@@ -111,11 +126,7 @@ final class PhoneSubgoalModel {
         var options = new SystemAi.HttpOptions(port, flight, tag.session(), tag.request());
         Future<Action> pending;
         try {
-            pending = requests.submit(() -> {
-                JSONObject response = SystemAi.http("/v1/responses", body, options);
-                try { return parseResponse(response); }
-                catch (Exception invalid) { throw new IOException("MODEL_INVALID"); }
-            });
+            pending = requests.submit(() -> parseResponse(SystemAi.http("/v1/responses", body, options)));
         } catch (RejectedExecutionException busy) {
             throw new IOException("UPSTREAM_BUSY");
         }
@@ -133,7 +144,7 @@ final class PhoneSubgoalModel {
             Throwable cause = failed.getCause();
             if (flight.expired() || cause instanceof java.net.SocketTimeoutException)
                 throw new IOException(budget.expired() ? "TIME_LIMIT" : "UPSTREAM_TIMEOUT");
-            if (cause instanceof JSONException || "MODEL_INVALID".equals(cause.getMessage())) throw new IOException("MODEL_INVALID");
+            if (cause instanceof ModelRejection rejection) throw rejection;
             throw new IOException("UPSTREAM_ERROR");
         } finally {
             if (!pending.isDone()) {
@@ -150,121 +161,186 @@ final class PhoneSubgoalModel {
                 .put(new JSONObject().put("type", "input_image").put("detail", "auto")
                         .put("image_url", "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(frame.image())));
         return new JSONObject().put("model", route.model()).put("reasoning", new JSONObject().put("effort", route.effort()))
-                .put("store", false).put("stream", false).put("max_output_tokens", 256)
+                .put("store", false).put("stream", false).put("max_output_tokens", 1024)
                 .put("input", new JSONArray().put(new JSONObject().put("role", "system").put("content", PROMPT))
                         .put(new JSONObject().put("role", "user").put("content", content)));
     }
 
-    static Action parseResponse(JSONObject response) throws Exception {
-        if (!"completed".equals(response.opt("status"))) throw new IOException("MODEL_INVALID");
-        JSONArray output = response.getJSONArray("output");
+    static Action parseResponse(JSONObject response) throws IOException {
+        if (!"completed".equals(response.opt("status"))) {
+            throw reject("status_not_completed:" + protocolValue(response.opt("status"), RESPONSE_STATUSES)
+                    + ":" + incompleteReason(response));
+        }
+        JSONArray output = response.optJSONArray("output");
+        if (output == null) throw reject("output_bad_array");
         String text = null;
         for (int i = 0; i < output.length(); i++) {
-            JSONObject item = output.getJSONObject(i);
-            if ("reasoning".equals(item.opt("type"))) continue;
-            if (text != null || !"message".equals(item.opt("type")) || !"assistant".equals(item.opt("role")))
-                throw new IOException("MODEL_INVALID");
-            JSONArray content = item.getJSONArray("content");
-            if (content.length() != 1) throw new IOException("MODEL_INVALID");
-            JSONObject part = content.getJSONObject(0);
-            if (!"output_text".equals(part.opt("type")) || !(part.opt("text") instanceof String value))
-                throw new IOException("MODEL_INVALID");
+            JSONObject item = output.optJSONObject(i);
+            if (item == null) throw reject("output_item_bad_object");
+            Object type = item.opt("type");
+            if ("reasoning".equals(type)) continue;
+            if (!"message".equals(type)) throw reject("output_item_unexpected:" + protocolValue(type, OUTPUT_TYPES));
+            if (text != null) throw reject("output_multiple_messages");
+            if (!"assistant".equals(item.opt("role"))) throw reject("output_bad_role");
+            JSONArray content = item.optJSONArray("content");
+            if (content == null) throw reject("content_bad_array");
+            if (content.length() != 1) throw reject("content_bad_count:" + content.length());
+            JSONObject part = content.optJSONObject(0);
+            if (part == null) throw reject("content_part_bad_object");
+            if (!"output_text".equals(part.opt("type")))
+                throw reject("content_part_unexpected:" + protocolValue(part.opt("type"), CONTENT_TYPES));
+            if (!(part.opt("text") instanceof String value)) throw reject("content_bad_text");
             text = value;
         }
-        if (text == null || text.getBytes(StandardCharsets.UTF_8).length > 8192) throw new IOException("MODEL_INVALID");
+        if (text == null) throw reject("output_no_text");
+        if (text.getBytes(StandardCharsets.UTF_8).length > 8192) throw reject("output_text_size_limit");
         return parseAction(text);
     }
 
-    static JSONObject readCompletedSse(InputStream input, int limit) throws Exception {
-        InputStream bounded = new FilterInputStream(input) {
+    static JSONObject readJsonResponse(InputStream input, int limit) throws IOException {
+        try {
+            return new JSONObject(NativeBridge.read(boundedResponse(input, limit, "response_size_limit"), limit));
+        } catch (JSONException malformed) {
+            throw reject("response_bad_json");
+        }
+    }
+
+    private static InputStream boundedResponse(InputStream input, int limit, String code) {
+        return new FilterInputStream(input) {
             private int remaining = limit;
 
             @Override public int read(byte[] buffer, int offset, int length) throws IOException {
                 int count = in.read(buffer, offset, Math.min(length, remaining + 1));
-                if (count > remaining) throw new IOException("MODEL_INVALID");
+                if (count > remaining) throw reject(code);
                 if (count > 0) remaining -= count;
                 return count;
             }
         };
+    }
+
+    static JSONObject readCompletedSse(InputStream input, int limit) throws IOException {
+        InputStream bounded = boundedResponse(input, limit, "sse_size_limit");
         var utf8 = StandardCharsets.UTF_8.newDecoder();
         var lines = new BufferedReader(new InputStreamReader(bounded, utf8));
         String event = "";
         StringBuilder data = new StringBuilder();
-        for (String line; (line = lines.readLine()) != null;) {
-            if (line.isEmpty()) {
-                if (data.length() > 0 && !data.toString().strip().equals("[DONE]")) {
-                    JSONTokener tokens = new JSONTokener(data.toString());
-                    if (!(tokens.nextValue() instanceof JSONObject payload) || tokens.nextClean() != 0)
-                        throw new IOException("MODEL_INVALID");
-                    String type = payload.optString("type");
-                    if (!event.isEmpty() && !event.equals(type)) throw new IOException("MODEL_INVALID");
-                    if (type.equals("response.completed")) return payload.getJSONObject("response");
-                    if (type.equals("error") || type.equals("response.failed") || type.equals("response.incomplete")) break;
+        try {
+            for (String line; (line = lines.readLine()) != null;) {
+                if (line.startsWith(":")) continue;
+                if (line.isEmpty()) {
+                    if (data.length() > 0) {
+                        String message = data.toString();
+                        if (message.strip().equals("[DONE]")) break;
+                        JSONTokener tokens = new JSONTokener(message);
+                        if (!(tokens.nextValue() instanceof JSONObject payload) || tokens.nextClean() != 0)
+                            throw reject("sse_bad_payload");
+                        if (!(payload.opt("type") instanceof String type) || type.isEmpty())
+                            throw reject("sse_bad_type");
+                        if (!event.isEmpty() && !event.equals(type)) throw reject("sse_event_type_mismatch");
+                        JSONObject response = payload.optJSONObject("response");
+                        switch (type) {
+                            case "response.completed" -> {
+                                if (response == null) throw reject("sse_bad_response");
+                                return response;
+                            }
+                            case "response.incomplete" -> throw reject("status_not_completed:incomplete:"
+                                    + incompleteReason(response));
+                            case "response.failed" -> throw reject("status_not_completed:failed:"
+                                    + incompleteReason(response));
+                            case "error" -> throw reject("sse_error");
+                        }
+                    }
+                    event = "";
+                    data.setLength(0);
+                } else if (line.startsWith("event:")) {
+                    event = line.substring(6).strip();
+                } else if (line.startsWith("data:")) {
+                    if (data.length() > 0) data.append('\n');
+                    data.append(line.substring(5));
                 }
-                if (data.toString().strip().equals("[DONE]")) break;
-                event = "";
-                data.setLength(0);
-            } else if (line.startsWith("event:")) {
-                event = line.substring(6).strip();
-            } else if (line.startsWith("data:")) {
-                if (data.length() > 0) data.append('\n');
-                data.append(line.substring(5));
             }
+        } catch (JSONException malformed) {
+            throw reject("sse_bad_json");
+        } catch (CharacterCodingException malformed) {
+            throw reject("sse_bad_utf8");
         }
-        throw new IOException("MODEL_INVALID");
+        throw reject("sse_no_completed");
     }
 
     // Tokenize the flat action object before handing validated string escapes to org.json.
     private static final String JSON_STRING = "\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F]{4}))*+\"";
     private static final String WS = "[ \\t\\r\\n]*";
+    private static final Pattern FENCE = Pattern.compile("\\A" + WS
+            + "```(?:json)?[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n[ \\t]*```" + WS + "\\z");
     private static final Pattern OPEN = Pattern.compile("\\G" + WS + "\\{" + WS);
     private static final Pattern FIELD = Pattern.compile("\\G(" + JSON_STRING + ")" + WS + ":" + WS
             + "(?:(" + JSON_STRING + ")|(-?(?:0|[1-9][0-9]*)))" + WS + "([,}])" + WS);
 
-    static Action parseAction(String text) throws Exception {
+    static Action parseAction(String text) throws IOException {
+        Matcher fence = FENCE.matcher(text);
+        if (fence.matches()) text = fence.group(1);
         Map<String, Object> fields = new HashMap<>();
         Matcher open = OPEN.matcher(text);
         Matcher field = FIELD.matcher(text);
-        if (!open.find()) throw new IOException("MODEL_INVALID");
+        if (!open.find()) throw reject("action_bad_open");
         int position = open.end();
         while (true) {
-            if (!field.find(position)) throw new IOException("MODEL_INVALID");
-            String key = decodeString(field.group(1));
-            Object value;
-            if (field.group(2) == null) value = Integer.valueOf(field.group(3));
-            else value = decodeString(field.group(2));
-            if (fields.putIfAbsent(key, value) != null) throw new IOException("MODEL_INVALID");
+            if (!field.find(position)) throw reject("action_bad_field");
+            try {
+                String key = decodeString(field.group(1));
+                Object value = field.group(2) == null ? Integer.valueOf(field.group(3)) : decodeString(field.group(2));
+                if (fields.putIfAbsent(key, value) != null) throw reject("action_duplicate_key");
+            } catch (NumberFormatException overflow) {
+                throw reject("action_bad_integer");
+            } catch (JSONException malformed) {
+                throw reject("action_bad_string");
+            }
             position = field.end();
             if ("}".equals(field.group(4))) break;
         }
-        if (position != text.length()) throw new IOException("MODEL_INVALID");
-        if (!(fields.get("action") instanceof String name) || !(fields.get("reason") instanceof String reason)
-                || reason.codePointCount(0, reason.length()) > 120) throw new IOException("MODEL_INVALID");
+        if (position != text.length()) throw reject("action_trailing_text");
+        if (!(fields.get("action") instanceof String name)) throw reject("action_bad_name");
+        if (!(fields.get("reason") instanceof String reason)) throw reject("action_bad_reason");
+        int reasonLength = reason.codePointCount(0, reason.length());
+        if (reasonLength > 240) throw reject("action_reason_too_long:" + reasonLength);
         return switch (name) {
             case "tap" -> {
                 exact(fields, "x", "y");
                 int x = (Integer) fields.get("x"), y = (Integer) fields.get("y");
-                PhoneGestureSession.coordinates(x, y);
+                checkCoordinates(x, y);
                 yield new Action(Kind.TAP, x, y, null, null);
             }
             case "swipe" -> {
                 exact(fields, "fromX", "fromY", "toX", "toY", "durationMs");
-                PhoneSwipe swipe = PhoneSwipe.parse(new JSONObject(fields));
-                if (swipe.durationMs() > 1200) throw new IOException("MODEL_INVALID");
+                int fromX = (Integer) fields.get("fromX"), fromY = (Integer) fields.get("fromY");
+                int toX = (Integer) fields.get("toX"), toY = (Integer) fields.get("toY");
+                int duration = (Integer) fields.get("durationMs");
+                checkCoordinates(fromX, fromY);
+                checkCoordinates(toX, toY);
+                if (duration < PhoneSwipe.MIN_DURATION_MS || duration > 1200) throw reject("action_bad_duration");
+                PhoneSwipe swipe = new PhoneSwipe(fromX, fromY, toX, toY, duration);
                 yield new Action(Kind.SWIPE, swipe.fromX(), swipe.fromY(), swipe, null);
             }
             case "type_text" -> {
                 exact(fields, "text");
                 String value = (String) fields.get("text");
-                if (value.isEmpty() || value.codePointCount(0, value.length()) > 512) throw new IOException("MODEL_INVALID");
+                if (value.isEmpty() || value.codePointCount(0, value.length()) > 512) throw reject("action_bad_text_length");
                 yield new Action(Kind.TYPE_TEXT, 0, 0, null, value);
             }
             case "back", "done", "blocked" -> {
                 exact(fields);
                 yield new Action(Kind.valueOf(name.toUpperCase(Locale.ROOT)), 0, 0, null, null);
             }
-            default -> throw new IOException("MODEL_INVALID");
+            default -> throw reject("action_unknown_name");
         };
+    }
+
+    private static void checkCoordinates(int x, int y) throws IOException {
+        try {
+            PhoneGestureSession.coordinates(x, y);
+        } catch (IOException invalid) {
+            throw reject("action_bad_coords");
+        }
     }
 
     static boolean authorizedText(String goal, String value) throws JSONException {
@@ -285,7 +361,48 @@ final class PhoneSubgoalModel {
         Set<String> names = new HashSet<>(List.of(actionFields));
         names.add("action");
         names.add("reason");
-        if (!fields.keySet().equals(names)) throw new IOException("MODEL_INVALID");
+        if (!names.containsAll(fields.keySet())) {
+            Set<String> extra = new TreeSet<>(fields.keySet());
+            extra.removeAll(names);
+            int count = extra.size();
+            extra.retainAll(ACTION_KEYS);
+            int unknown = count - extra.size();
+            if (unknown > 0) extra.add("unknown=" + unknown);
+            throw reject("action_extra_keys:" + String.join(",", extra));
+        }
+        for (String key : actionFields) {
+            Object value = fields.get(key);
+            if (value == null) throw reject("action_missing_field:" + key);
+            if (!("text".equals(key) ? value instanceof String : value instanceof Integer))
+                throw reject("action_bad_field_type:" + key);
+        }
+    }
+
+    private static String incompleteReason(JSONObject response) {
+        JSONObject details = response == null ? null : response.optJSONObject("incomplete_details");
+        return protocolValue(details == null ? null : details.opt("reason"), INCOMPLETE_REASONS);
+    }
+
+    private static String protocolValue(Object value, Set<String> allowed) {
+        if (value == null || value == JSONObject.NULL) return "missing";
+        return value instanceof String name && allowed.contains(name) ? name : "unknown";
+    }
+
+    private static final class ModelRejection extends IOException {
+        private ModelRejection() { super("MODEL_INVALID"); }
+    }
+
+    private static ModelRejection reject(String code) {
+        // Only fixed protocol identifiers and numeric counts may reach the diagnostic sinks.
+        String line = "phone_subgoal model_invalid code=" + code + " timestampMs=" + System.currentTimeMillis();
+        System.err.println(line);
+        try {
+            Log.w("TaskBroker", line);
+        } catch (RuntimeException | LinkageError ignored) {
+            // The Android SDK Log stub cannot log on a host JVM.
+        }
+        PhoneSubgoalSurface.writeRejection(new File(TaskBroker.ROOT, "phone-subgoal/last_model_reject.txt").toPath(), line);
+        return new ModelRejection();
     }
 
     static void requireFields(JSONObject object, Set<String> allowed) throws IOException {

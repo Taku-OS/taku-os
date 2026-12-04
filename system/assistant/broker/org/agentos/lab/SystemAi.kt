@@ -545,7 +545,7 @@ internal class SystemAi {
                 options.attach(c)
                 val expiry = options.deadline.onExpiry { options.cancel() }
                 try {
-                    return exchange(c, body, 128 * 1024, false, responses = true)
+                    return exchange(c, body, 512 * 1024, false, responses = true)
                 } finally {
                     expiry.cancel(false)
                 }
@@ -573,8 +573,11 @@ internal class SystemAi {
             }
             val responsesSse = responses && "text/event-stream".equals(c.contentType?.substringBefore(';')?.trim(), true)
             c.inputStream.use { input ->
-                return if (responsesSse) PhoneSubgoalModel.readCompletedSse(input, limit)
-                else JSONObject(NativeBridge.read(input, limit))
+                return when {
+                    responsesSse -> PhoneSubgoalModel.readCompletedSse(input, limit)
+                    responses -> PhoneSubgoalModel.readJsonResponse(input, limit)
+                    else -> JSONObject(NativeBridge.read(input, limit))
+                }
             }
         }
 
