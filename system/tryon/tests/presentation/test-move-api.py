@@ -6,6 +6,12 @@ import os,re,subprocess,tempfile
 MODULE=Path(__file__).resolve().parents[2]
 provider=(MODULE/'app/src/org/taku/tryon/api/TryOnApiProvider.java').read_text()
 controller=(MODULE/'app/src/org/taku/tryon/realtime/TryOnController.java').read_text()
+input_limit=re.search(r'private static final int MAX_CREDENTIAL_INPUT_BYTES\s*=[^;]+;',provider).group()
+store_limits=''
+for name in ['FalKeyStore','XmaxKeyStore']:
+    store=(MODULE/f'app/src/org/taku/tryon/data/{name}.java').read_text()
+    limit=re.search(r'public static final int MAX_KEY_LENGTH = \d+;',store).group()
+    store_limits+=f'class {name} {{ {limit} }}\n'
 
 def member(source,signature):
     start=source.index(signature)
@@ -19,7 +25,7 @@ import java.util.*;
 import java.util.function.Predicate;
 public final class TryOnApiProvider extends ProviderBase {
  private void enforce(){AgentAccess.enforce(getContext(),Binder.getCallingUid());}
-'''+member(provider,'private boolean canReadReference(')+'\n'+member(provider,'public Bundle call(')+r'''
+'''+input_limit+'\n'+member(provider,'private boolean canReadReference(')+'\n'+member(provider,'public Bundle call(')+r'''
  static int checks;static void check(boolean value,String why){checks++;if(!value)throw new AssertionError(why);}
  static Bundle point(Object x,Object y){Bundle b=new Bundle();b.values.put("x",x);b.values.put("y",y);return b;}
  static void reject(TryOnApiProvider p,String method,String json,Bundle extras){int before=CallTryOnService.moves;Bundle b=p.call(method,json,extras);check(!b.getBoolean("ok")&&b.getString("code").equals("invalid_arguments")&&CallTryOnService.moves==before,"invalid carrier/fields cannot mutate: "+method+" "+json);}
@@ -55,6 +61,9 @@ public final class TryOnApiProvider extends ProviderBase {
   for(String method:new String[]{"configure","draft","start","clearCredential","minimize","expand","fullscreen","status"})reject(p,method,"{\"x\":1,\"y\":2}",null);
   Bundle describe=p.call("describe",null,null);check(describe.getString("methods").contains(",move,")&&describe.getString("moveArguments").contains("canMove"),"describe makes the operation and geometry discoverable");
   check(describe.getString("startRequires").contains("reference_permission_denied"),"describe exposes the reference permission result");
+  String credential=describe.getString("credentialWrite");
+  check(credential.contains("4098 bytes")&&credential.contains("1024 ASCII characters for Lucy and matting")
+        &&credential.contains("4096 for XMax"),"describe exposes transport and shared store limits");
   referenceGrants(p);
   CallTryOnService.accepted=false;Bundle unavailable=p.call("move",null,point(10,20));check(!unavailable.getBoolean("ok")&&unavailable.getString("code").equals("presentation_unavailable"),"closed/nonmovable window cannot claim successful movement");
   int previous=CallTryOnService.moves;AgentAccess.allowed=false;boolean denied=false;try{p.call("move",null,point(10,20));}catch(SecurityException expected){denied=true;}
@@ -95,6 +104,7 @@ class TryOnController {
 # The real Provider uses the legacy gateway's fully-qualified name. The test only
 # replaces that unrelated delegation type; move still runs the real call body.
 fixture=fixture.replace('org.taku.tryon.realtime.LegacyCosplayGateway','LegacyCosplayGateway')
+fixture+='\n'+store_limits
 fixture+='\nclass LegacyCosplayGateway {static boolean handles(String method){return false;}static Bundle call(Object c,String m,String a,Bundle e,String p){throw new AssertionError("Unexpected legacy route");}}\n'
 jdk=Path(os.environ.get('JAVA_HOME','/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home'))
 with tempfile.TemporaryDirectory(prefix='taku-move-api-') as temporary:

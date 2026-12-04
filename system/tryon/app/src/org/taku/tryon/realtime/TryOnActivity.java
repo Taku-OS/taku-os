@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
 import android.text.InputType;
+import android.view.View;
 import android.widget.*;
 import org.taku.tryon.ui.Ui;
 import org.taku.cosplay.api.CosplayContract;
@@ -17,7 +18,7 @@ import org.taku.cosplay.api.CosplayContract;
 public class TryOnActivity extends Activity {
     private Ui ui;
     private TextView status,reference;
-    private EditText prompt,key;
+    private EditText prompt,key,mattingKey;
     private Spinner mode,provider,region;
     private Switch voiceEnabled,voicePreview;
     private TextView voiceStatus;
@@ -42,6 +43,19 @@ public class TryOnActivity extends Activity {
         key=new EditText(this);key.setHint("Provider key");key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);key.setSingleLine(true);ui.add(column,key);
         button(column,"Save encrypted key",()->{show(TryOnController.credential(this,providerId(),key.getText().toString(),false));key.setText("");});
         button(column,"Remove key",()->show(TryOnController.credential(this,providerId(),null,true)));
+        mattingKey=new EditText(this);
+        mattingKey.setHint("fal key for reference preparation");
+        mattingKey.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        mattingKey.setSingleLine(true);
+        mattingKey.setSaveEnabled(false);
+        mattingKey.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        ui.add(column,mattingKey);
+        button(column,"Save fal matting key",()->{
+            Bundle result=TryOnController.credential(this,"matting",mattingKey.getText().toString(),false);
+            mattingKey.setText("");
+            show(result);
+        });
+        button(column,"Remove fal matting key",()->show(TryOnController.credential(this,"matting",null,true)));
         button(column,"Video diagnostics",()->{
             try {
                 org.json.JSONObject snapshot=new org.json.JSONObject(TryOnController.diagnostics(this).getString("json","{}"));
@@ -116,6 +130,7 @@ public class TryOnActivity extends Activity {
         if(status==null)return;
         renderVoiceSettings();
         boolean editable=!CallTryOnService.busy();mode.setEnabled(editable);provider.setEnabled(editable);region.setEnabled(editable);prompt.setEnabled(editable);key.setEnabled(editable);
+        mattingKey.setEnabled(editable);
         Bundle draft=TryOnController.draft(this,null);if(draft.getLong("revision")!=draftRevision)loadDraft();
         RealtimeCallConfiguration config=TryOnController.configuration(this,modeId());
         if(!storedConfiguration.equals(modeId()+":"+config.providerId()+":"+config.environment))loadConfiguration();
@@ -123,6 +138,7 @@ public class TryOnActivity extends Activity {
             org.json.JSONObject s=new org.json.JSONObject(TryOnController.status(this).getString("json","{}"));
             status.setText(s.optString("detail")+"\n"+(s.optBoolean("active")?s.optLong("remainingSeconds")+" seconds remaining\n":"")
                     +"Lucy key: "+(s.optBoolean("lucyKeyConfigured")?"configured":"not configured")+"\nXMax key: "+(s.optBoolean("xmaxKeyConfigured")?"configured":"not configured")
+                    +"\nfal matting key: "+(s.optBoolean("mattingKeyConfigured")?"configured":"not configured")
                     +(s.optBoolean("cleanupPending")?"\nFinishing the previous connection. Wait before starting again.":""));
         }catch(Exception ignored){status.setText("State unavailable");}
     }

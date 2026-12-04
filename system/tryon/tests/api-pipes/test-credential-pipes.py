@@ -2,7 +2,7 @@
 """Exercise production credential-pipe methods with deterministic FD/time/controller doubles.
 
 Descriptor duplication models Binder transfer; native Android/Binder acceptance is separate.
-No device, SDK runtime, credential store, or model is invoked.
+Store validation runs without Android Keystore or a device.
 """
 from pathlib import Path
 import os,re,subprocess,tempfile
@@ -17,10 +17,18 @@ def method(name):
         depth+=(source[end]=='{')-(source[end]=='}');end+=1
     return source[match.start():end]
 fields=source[source.index('    private final CredentialWriteGate'):source.index('    private void enforce()')]
+fields=fields.replace('new ThreadPoolExecutor(', 'new PausingExecutor(')
+
+def store_validation(name):
+    store=(SRC.parent/'data'/f'{name}.java').read_text()
+    limit=re.search(r'public static final int MAX_KEY_LENGTH = \d+;',store).group()
+    validation=store[store.index('        String key ='):store.index('        Cipher cipher =')]
+    return f'class {name} {{ {limit}\n static String validate(String value) {{\n{validation} return key;\n }}\n}}\n'
+
 fixture=r'''package org.taku.tryon.api;
 import java.io.*;import java.nio.charset.StandardCharsets;import java.util.*;import java.util.concurrent.*;import java.util.concurrent.atomic.*;
 public final class CredentialPipeTest extends ProviderBase {
-'''+fields+'\n'+'\n'.join(method(n) for n in ['openCredentialPipe','readCredentialPipe','closeCredentialPipe','shutdown'])+r'''
+'''+fields+'\n'+'\n'.join(method(n) for n in ['openCredentialPipe','readCredentialPipe','closeCredentialPipe','releaseCredentialPipe','shutdown'])+r'''
  static int checks;static void check(boolean ok,String message){checks++;if(!ok)throw new AssertionError(message);}
  interface Condition {boolean ok();}static void until(Condition condition,String message)throws Exception{long deadline=System.nanoTime()+2_000_000_000L;while(!condition.ok()&&System.nanoTime()<deadline)Thread.sleep(1);check(condition.ok(),message);}
  static CredentialPipeTest fresh(){SystemClock.now=1000;Handler.reset();ParcelFileDescriptor.failCreate=false;TryOnController.calls.set(0);TryOnController.key="previous-key";return new CredentialPipeTest();}
@@ -28,6 +36,12 @@ public final class CredentialPipeTest extends ProviderBase {
  static void expectCode(String code,Throwing action)throws Exception{try{action.run();throw new AssertionError("expected "+code);}catch(FileNotFoundException error){check(code.equals(error.getMessage()),"fixed error: "+code);}}
  interface Throwing {void run()throws Exception;}
  static void writeAndClose(ParcelFileDescriptor client,String text)throws IOException{client.write(text.getBytes(StandardCharsets.UTF_8));client.close();}
+ static ParcelFileDescriptor completeWrite(CredentialPipeTest f,String provider,String text)throws Exception{
+  ParcelFileDescriptor remote=client(f.openCredentialPipe(provider)),read=ParcelFileDescriptor.lastRead;
+  writeAndClose(remote,text);
+  until(()->f.credentialPipe.get()==null&&f.credentialWorker.getActiveCount()==0,"payload settles");
+  return read;
+ }
  public static void main(String[] args)throws Exception{
   CredentialPipeTest f=fresh();try{
    ParcelFileDescriptor local=f.openCredentialPipe("lucy"),read=ParcelFileDescriptor.lastRead,remote=client(local);
@@ -38,6 +52,32 @@ public final class CredentialPipeTest extends ProviderBase {
    check(TryOnController.calls.get()==1&&TryOnController.key.equals("sample-key-one"),"normal transferred EOF preserves trimmed authoritative credential write");
    check(f.credentialPipe.get()==null&&Handler.size()==0,"normal completion clears gate owner and timer");
   }finally{f.shutdown();}
+  CredentialPipeTest handoff=fresh();PausingExecutor worker=(PausingExecutor)handoff.credentialWorker;
+  try{
+   worker.pauseOnce=true;
+   writeAndClose(client(handoff.openCredentialPipe("lucy")),"first-key");
+   check(worker.readerFinished.await(2,TimeUnit.SECONDS),"first reader releases its lease before returning worker to queue");
+   ParcelFileDescriptor next=client(handoff.openCredentialPipe("xmax"));
+   check(worker.getQueue().size()==1,"next pipe is accepted while the worker completes its handoff");
+   expectCode("credential_write_busy",()->handoff.openCredentialPipe("matting"));
+   writeAndClose(next,"second-key");worker.finishHandoff.countDown();
+   until(()->TryOnController.calls.get()==2&&worker.getActiveCount()==0,"next pipe commits from the bounded handoff");
+   check(TryOnController.key.equals("second-key"),"second credential is saved");
+  }finally{worker.finishHandoff.countDown();handoff.shutdown();}
+  CredentialPipeTest bounds=fresh();try{
+   String xmax="x".repeat(4096);
+   check(completeWrite(bounds,"xmax",xmax+"\r\n").state.error==null&&TryOnController.key.equals(xmax),"full GUI length XMax key accepts CRLF framing");
+   check("invalid_credential".equals(completeWrite(bounds,"xmax",xmax+"x").state.error)
+       &&TryOnController.calls.get()==2&&TryOnController.key.equals(xmax),"the XMax store rejects a key over its normalized limit");
+   check("invalid_credential".equals(completeWrite(bounds,"xmax",xmax+"\r\n\n").state.error)
+       &&TryOnController.calls.get()==2&&TryOnController.key.equals(xmax),"transport rejects a raw oversized payload before storage");
+   String fal="y".repeat(1024);
+   for(String provider:new String[]{"lucy","matting"}){
+    check(completeWrite(bounds,provider,fal+"\n").state.error==null&&TryOnController.key.equals(fal),"full Fal length plus newline is accepted by "+provider);
+    check("invalid_credential".equals(completeWrite(bounds,provider,fal+"y").state.error)
+        &&TryOnController.key.equals(fal),"the Fal store rejects a key over its normalized limit for "+provider);
+   }
+  }finally{bounds.shutdown();}
   CredentialPipeTest timeout=fresh();try{
    ParcelFileDescriptor remote=client(timeout.openCredentialPipe("lucy")),read=ParcelFileDescriptor.lastRead;
    remote.write("partial".getBytes(StandardCharsets.UTF_8));Handler.fireAt(31000);
@@ -56,8 +96,8 @@ public final class CredentialPipeTest extends ProviderBase {
    ParcelFileDescriptor oldRemote=client(reject.openCredentialPipe("lucy")),oldRead=ParcelFileDescriptor.lastRead;
    oldRead.state.holdReadOnClose=true;until(()->oldRead.state.entered,"first reader entered blocking read");Handler.fireAt(31000);
    check(oldRead.closed&&"credential_write_timeout".equals(oldRead.state.error),"timeout invalidates old generation even if native read exits slowly");
-   expectCode("credential_write_busy",()->reject.openCredentialPipe("xmax"));ParcelFileDescriptor rejectedRead=ParcelFileDescriptor.lastRead;
-   check(rejectedRead.closed&&rejectedRead.state.writers==0,"rejected worker closes both new descriptors");
+   expectCode("credential_write_busy",()->reject.openCredentialPipe("xmax"));
+   check(ParcelFileDescriptor.lastRead==oldRead,"stalled reader holds its lease without allocating another pipe");
    check(reject.credentialWorker.getPoolSize()<=1&&reject.credentialWorker.getQueue().isEmpty(),"expired native reader cannot accumulate queued threads");
    oldRead.state.release();oldRemote.close();until(()->reject.credentialWorker.getActiveCount()==0,"slow old reader finally exits");
    ParcelFileDescriptor fresh=client(reject.openCredentialPipe("xmax"));writeAndClose(fresh,"after-worker-rejection");
@@ -82,7 +122,27 @@ class Handler {
  static void fireAt(long now){SystemClock.now=now;List<Runnable> run;synchronized(jobs){run=new ArrayList<>(jobs);jobs.clear();}for(Runnable r:run)r.run();}
 }
 class Bundle {boolean ok=true;String code="configured";boolean getBoolean(String name){return ok;}String getString(String name,String fallback){return code==null?fallback:code;}}
-class TryOnController {static AtomicInteger calls=new AtomicInteger();static volatile String key;static Bundle credential(Object context,String provider,String value,boolean clear){calls.incrementAndGet();key=value;return new Bundle();}}
+class TryOnController {
+ static AtomicInteger calls=new AtomicInteger();static volatile String key;
+ static Bundle credential(Object context,String provider,String value,boolean clear){
+  calls.incrementAndGet();Bundle result=new Bundle();
+  try{key=provider.equals("xmax")?XmaxKeyStore.validate(value):FalKeyStore.validate(value);}
+  catch(IllegalArgumentException invalid){result.ok=false;result.code="invalid_credential";}
+  return result;
+ }
+}
+class PausingExecutor extends ThreadPoolExecutor {
+ final CountDownLatch readerFinished=new CountDownLatch(1),finishHandoff=new CountDownLatch(1);
+ volatile boolean pauseOnce;
+ PausingExecutor(int core,int max,long keepAlive,TimeUnit unit,BlockingQueue<Runnable> queue,ThreadFactory threads){
+  super(core,max,keepAlive,unit,queue,threads);
+ }
+ @Override protected void afterExecute(Runnable task,Throwable failure){
+  if(!pauseOnce)return;
+  pauseOnce=false;readerFinished.countDown();
+  try{finishHandoff.await();}catch(InterruptedException shutdown){Thread.currentThread().interrupt();}
+ }
+}
 class ParcelFileDescriptor implements AutoCloseable {
  static volatile boolean failCreate;static volatile ParcelFileDescriptor lastRead;final State state;final boolean reader;volatile boolean closed;
  private ParcelFileDescriptor(State state,boolean reader){this.state=state;this.reader=reader;if(!reader)synchronized(state){state.writers++;}}
@@ -107,7 +167,7 @@ class ParcelFileDescriptor implements AutoCloseable {
  }
  static class AutoCloseInputStream extends InputStream {final ParcelFileDescriptor descriptor;AutoCloseInputStream(ParcelFileDescriptor d){descriptor=d;}public int read()throws IOException{byte[] one=new byte[1];return read(one,0,1)<0?-1:one[0]&255;}public int read(byte[] b,int off,int len)throws IOException{return descriptor.state.read(b,off,len);}public void close()throws IOException{descriptor.close();}}
 }
-'''
+'''+''.join(store_validation(name) for name in ['FalKeyStore','XmaxKeyStore'])
 jdk=os.environ.get('JAVA_HOME','/opt/homebrew/opt/openjdk@23/libexec/openjdk.jdk/Contents/Home')
 with tempfile.TemporaryDirectory(prefix='taku-credential-pipes-') as tmp:
     target=Path(tmp)/'CredentialPipeTest.java';target.write_text(fixture)

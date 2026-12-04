@@ -14,6 +14,7 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /** Device-owned BYOK credential. Never serialized into business/API state. */
 public final class FalKeyStore {
+    public static final int MAX_KEY_LENGTH = 1024;
     private static final String MATTING_PREFERENCES = "private-matting-credentials";
     private static final String MATTING_ALIAS = "tryon-fal-matting-v1";
 
@@ -45,7 +46,7 @@ public final class FalKeyStore {
     public synchronized boolean hasKey() { return prefs.contains("ciphertext"); }
     public synchronized void set(String value) throws Exception {
         String key = value == null ? "" : value.trim();
-        if (key.length() < 8 || key.length() > 1024 || !key.matches("[A-Za-z0-9_:.-]+")) throw new IllegalArgumentException("请检查 fal Key 的格式");
+        if (key.length() < 8 || key.length() > MAX_KEY_LENGTH || !key.matches("[A-Za-z0-9_:.-]+")) throw new IllegalArgumentException("请检查 fal Key 的格式");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, secret());
         if (!prefs.edit().putString("iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
             .putString("ciphertext", Base64.encodeToString(cipher.doFinal(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)), Base64.NO_WRAP)).commit())

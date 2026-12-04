@@ -21,6 +21,13 @@ A setting change, reference import, or status read never starts the camera or a
 provider session. The explicit start path validates camera and overlay
 permissions, source expiry, configured credentials and exclusive ownership.
 Provider credentials use bounded write-only pipes and encrypted device storage.
+For XMax reference preparation, save or remove the independent fal matting key
+in Try-On settings. Agents write it to `content://org.taku.tryon.api/credentials/matting`
+or remove it with `clearCredential` using `provider=matting`. Both surfaces use
+the same store and show its configured state as `mattingKeyConfigured` in the
+API. Lucy and matting keys accept up to 1,024 ASCII characters after trimming,
+and XMax accepts up to 4,096. The pipe limit is 4,098 bytes.
+
 A valid result requires a decoded returned model frame. Retry is explicit.
 Stop, expiry, screen-off, and terminal failures release resources or hold the
 admission until cleanup is confirmed.

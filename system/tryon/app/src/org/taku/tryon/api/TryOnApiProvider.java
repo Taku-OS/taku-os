@@ -9,27 +9,32 @@ import android.net.Uri;
 import android.os.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.taku.tryon.common.AgentAccess;
+import org.taku.tryon.data.FalKeyStore;
+import org.taku.tryon.data.XmaxKeyStore;
 import org.taku.tryon.realtime.TryOnController;
 
 /** Standard Android Agent entry. All operations delegate to the GUI's controller. */
 public final class TryOnApiProvider extends ContentProvider {
     private final CredentialWriteGate credentialGate=new CredentialWriteGate();
     private final Handler credentialTimer=new Handler(Looper.getMainLooper());
-    // No queued readers: an OS read slow to observe close cannot accumulate abandoned workers.
+    // Only a completed reader releases its lease. One slot allows the next reader
+    // to arrive before the worker returns to the queue.
     private final ThreadPoolExecutor credentialWorker=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,
-            new SynchronousQueue<>(),task->{Thread thread=new Thread(task,"tryon-credential-write");thread.setDaemon(true);return thread;});
+            new ArrayBlockingQueue<>(1),task->{Thread thread=new Thread(task,"tryon-credential-write");thread.setDaemon(true);return thread;});
     private final AtomicReference<CredentialPipe> credentialPipe=new AtomicReference<>();
+    // Storage accepts ASCII keys after trimming. Leave room for CRLF at the largest key length.
+    private static final int MAX_CREDENTIAL_INPUT_BYTES =
+            Math.max(FalKeyStore.MAX_KEY_LENGTH, XmaxKeyStore.MAX_KEY_LENGTH) + 2;
     private static final class CredentialPipe {
         final CredentialWriteGate.Lease lease;
         final ParcelFileDescriptor read,write;
-        final AtomicBoolean closed=new AtomicBoolean();
+        boolean closed;
         Runnable timeout;
         CredentialPipe(CredentialWriteGate.Lease lease,ParcelFileDescriptor[] pipe){this.lease=lease;read=pipe[0];write=pipe[1];}
     }
@@ -71,7 +76,11 @@ public final class TryOnApiProvider extends ContentProvider {
             default:if(!args.isEmpty())return TryOnController.result(false,"invalid_arguments");
         }
         switch(method){
-            case "describe":{Bundle b=TryOnController.result(true,"describe");b.putString("methods","status,draft,configure,start,retry,stop,minimize,expand,fullscreen,move,diagnostics,clearCredential");b.putString("arguments","configure,draft,start,clearCredential,move accept strict JSON object in arg (32 KiB maximum), mutually exclusive with non-empty extras; same validation");b.putString("moveArguments","Required x,y integer display pixels, each within signed 32-bit range; window top-left, clamped by the GUI geometry. Only a movable active preview accepts move; status.position reads actual bounds and canMove.");b.putString("credentialWrite","content://org.taku.tryon.api/credentials/lucy, /xmax, or /matting; matting uses an independent fal credential; one bounded UTF-8 input at a time; EOF/commit admission within 30 seconds; credential_write_busy or credential_write_timeout; metadata only on read");b.putString("startRequires","Open org.taku.tryon/.realtime.TryOnActivity. Requires camera and display-over-apps permissions, plus " + TryOnController.IMPORTED_REFERENCE + " or a caller URI read grant (reference_permission_denied). Start is explicit and billed.");b.putString("voiceMethods","cosplayStatus,cosplayModelStatus,configureCosplay,prepareCosplay,cancelCosplay,reportCosplayVoice");b.putString("voiceProtocol","taku.cosplay.voice.v1; setup at org.taku.tryon/.realtime.TryOnActivity; invocation preparation requires the installed signed org.agentos.agent package and a real current TikTok frame");b.putString("voiceReferencePreparation","status.referencePreparing is true while the XMax TikTok reference is prepared. Call stop with no arguments to cancel.");b.putString("voiceLanguage","Audio Engine settingsScope=assistant-entry; open org.agentos.audio/.DictationSettingsActivity or use content://org.agentos.audio.open-access settings; configureCosplay rejects speechLanguage");return b;}
+            case "describe":{Bundle b=TryOnController.result(true,"describe");b.putString("methods","status,draft,configure,start,retry,stop,minimize,expand,fullscreen,move,diagnostics,clearCredential");b.putString("arguments","configure,draft,start,clearCredential,move accept strict JSON object in arg (32 KiB maximum), mutually exclusive with non-empty extras; same validation");b.putString("moveArguments","Required x,y integer display pixels, each within signed 32-bit range; window top-left, clamped by the GUI geometry. Only a movable active preview accepts move; status.position reads actual bounds and canMove.");b.putString("credentialWrite","content://org.taku.tryon.api/credentials/lucy, /xmax, or /matting; matting uses an independent fal credential. "
+                    + "One UTF-8 input up to " + MAX_CREDENTIAL_INPUT_BYTES + " bytes (including line endings). "
+                    + "Maximum trimmed key length: " + FalKeyStore.MAX_KEY_LENGTH + " ASCII characters for Lucy and matting, "
+                    + XmaxKeyStore.MAX_KEY_LENGTH + " for XMax. EOF and commit admission within 30 seconds. "
+                    + "Errors: invalid_credential, credential_write_busy, credential_write_timeout. Only configured metadata is readable.");b.putString("startRequires","Open org.taku.tryon/.realtime.TryOnActivity. Requires camera and display-over-apps permissions, plus " + TryOnController.IMPORTED_REFERENCE + " or a caller URI read grant (reference_permission_denied). Start is explicit and billed.");b.putString("voiceMethods","cosplayStatus,cosplayModelStatus,configureCosplay,prepareCosplay,cancelCosplay,reportCosplayVoice");b.putString("voiceProtocol","taku.cosplay.voice.v1; setup at org.taku.tryon/.realtime.TryOnActivity; invocation preparation requires the installed signed org.agentos.agent package and a real current TikTok frame");b.putString("voiceReferencePreparation","status.referencePreparing is true while the XMax TikTok reference is prepared. Call stop with no arguments to cancel.");b.putString("voiceLanguage","Audio Engine settingsScope=assistant-entry; open org.agentos.audio/.DictationSettingsActivity or use content://org.agentos.audio.open-access settings; configureCosplay rejects speechLanguage");return b;}
             case "status":return TryOnController.status(getContext());
             case "diagnostics":return TryOnController.diagnostics(getContext());
             case "draft":return TryOnController.draft(getContext(),arg==null?extras:args,this::canReadReference);
@@ -113,15 +122,23 @@ public final class TryOnApiProvider extends ContentProvider {
         CredentialPipe pending=null;ParcelFileDescriptor[] endpoints=null;
         try{
             endpoints=ParcelFileDescriptor.createReliablePipe();pending=new CredentialPipe(lease,endpoints);
-            final CredentialPipe pipe=pending;credentialPipe.set(pipe);
-            if(!credentialGate.reading(lease))throw new IOException("provider_closed");
+            final CredentialPipe pipe=pending;
             pipe.timeout=()->{if(credentialGate.expire(lease,SystemClock.elapsedRealtime()))closeCredentialPipe(pipe,"credential_write_timeout");};
-            if(!credentialTimer.postDelayed(pipe.timeout,Math.max(1,lease.deadline-SystemClock.elapsedRealtime())))throw new IOException("timer_unavailable");
+            credentialPipe.set(pipe);
+            synchronized(pipe){
+                if(!credentialGate.reading(lease))throw new IOException("provider_closed");
+                if(!credentialTimer.postDelayed(pipe.timeout,Math.max(1,lease.deadline-SystemClock.elapsedRealtime())))throw new IOException("timer_unavailable");
+            }
             credentialWorker.execute(()->readCredentialPipe(pipe,provider));return pipe.write;
         }catch(RejectedExecutionException busy){
-            closeCredentialPipe(pending,"credential_write_busy");throw new FileNotFoundException("credential_write_busy");
+            closeCredentialPipe(pending,"credential_write_busy");
+            releaseCredentialPipe(pending);
+            throw new FileNotFoundException("credential_write_busy");
         }catch(IOException|RuntimeException|OutOfMemoryError failed){
-            if(pending!=null)closeCredentialPipe(pending,"credential_pipe_failed");else{
+            if(pending!=null){
+                closeCredentialPipe(pending,"credential_pipe_failed");
+                releaseCredentialPipe(pending);
+            }else{
                 if(endpoints!=null)for(ParcelFileDescriptor endpoint:endpoints)try{endpoint.close();}catch(IOException ignored){}
                 credentialGate.release(lease);
             }
@@ -131,27 +148,36 @@ public final class TryOnApiProvider extends ContentProvider {
     private void readCredentialPipe(CredentialPipe pipe,String provider){
         InputStream input=null;byte[] bytes=null;String error=null;
         try{
-            input=new ParcelFileDescriptor.AutoCloseInputStream(pipe.read);bytes=input.readNBytes(1026);
-            if(bytes.length>1024){error="invalid_credential";return;}
-            // A timeout or shutdown may already have released this generation's descriptors.
+            input=new ParcelFileDescriptor.AutoCloseInputStream(pipe.read);
+            bytes=input.readNBytes(MAX_CREDENTIAL_INPUT_BYTES + 1);
+            if(bytes.length>MAX_CREDENTIAL_INPUT_BYTES){error="invalid_credential";return;}
+            // A timeout or shutdown may already have closed this generation's descriptors.
             if(!credentialGate.beginCommit(pipe.lease,SystemClock.elapsedRealtime())){
                 error=SystemClock.elapsedRealtime()>=pipe.lease.deadline?"credential_write_timeout":"credential_failed";return;
             }
             credentialTimer.removeCallbacks(pipe.timeout);
-            Bundle result=TryOnController.credential(getContext(),provider,new String(bytes,StandardCharsets.UTF_8).trim(),false);
+            Bundle result=TryOnController.credential(getContext(),provider,new String(bytes,StandardCharsets.UTF_8),false);
             if(!result.getBoolean("ok"))error=result.getString("code","credential_failed");
         }catch(Exception|OutOfMemoryError ignored){error="credential_failed";}
         finally{
             if(bytes!=null)java.util.Arrays.fill(bytes,(byte)0);
-            closeCredentialPipe(pipe,error);
-            try{if(input!=null)input.close();}catch(IOException ignored){}
+            try{
+                closeCredentialPipe(pipe,error);
+                if(input!=null)input.close();
+            }catch(IOException ignored){}
+            finally{releaseCredentialPipe(pipe);}
         }
     }
     private void closeCredentialPipe(CredentialPipe pipe,String error){
-        if(!pipe.closed.compareAndSet(false,true))return;
-        if(pipe.timeout!=null)credentialTimer.removeCallbacks(pipe.timeout);
-        try{if(error==null)pipe.read.close();else pipe.read.closeWithError(error);}catch(IOException|RuntimeException ignored){}
-        try{pipe.write.close();}catch(IOException|RuntimeException ignored){}
+        synchronized(pipe){
+            if(pipe.closed)return;
+            pipe.closed=true;
+            if(pipe.timeout!=null)credentialTimer.removeCallbacks(pipe.timeout);
+            try{if(error==null)pipe.read.close();else pipe.read.closeWithError(error);}catch(IOException|RuntimeException ignored){}
+            try{pipe.write.close();}catch(IOException|RuntimeException ignored){}
+        }
+    }
+    private void releaseCredentialPipe(CredentialPipe pipe){
         credentialPipe.compareAndSet(pipe,null);credentialGate.release(pipe.lease);
     }
     @Override public void shutdown(){

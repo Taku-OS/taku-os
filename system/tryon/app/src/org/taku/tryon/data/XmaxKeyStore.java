@@ -14,6 +14,7 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /** Separate BYOK credential; neither the fal credential nor public state is touched. */
 public final class XmaxKeyStore {
+    public static final int MAX_KEY_LENGTH = 4096;
     private static final String ALIAS = "tryon-xmax-v1";
     private final SharedPreferences prefs;
     public XmaxKeyStore(Context context) { prefs = context.getSharedPreferences("private-xmax-credentials", Context.MODE_PRIVATE); }
@@ -28,7 +29,7 @@ public final class XmaxKeyStore {
     public synchronized boolean hasKey() { return prefs.contains("ciphertext"); }
     public synchronized void set(String value) throws Exception {
         String key = value == null ? "" : value.trim();
-        if (key.length() < 8 || key.length() > 4096 || !key.matches("[A-Za-z0-9_.~:/+=-]+"))
+        if (key.length() < 8 || key.length() > MAX_KEY_LENGTH || !key.matches("[A-Za-z0-9_.~:/+=-]+"))
             throw new IllegalArgumentException("请检查 XMax Key 的格式");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, secret());
         if (!prefs.edit().putString("iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
