@@ -110,12 +110,18 @@ final class PhoneAppCatalog {
             if(!helper.waitFor(8,TimeUnit.SECONDS))throw new IOException("APP_DISCOVERY_TIMEOUT");
             String value=output.get(1,TimeUnit.SECONDS).trim();
             if(helper.exitValue()!=0)throw new IOException("APP_DISCOVERY_UNAVAILABLE");
-            // app_process can prepend framework diagnostics. Only accept the unique result marker.
-            String marker="TAKU_APP_CATALOG:";int at=value.indexOf(marker);
-            if(at<0||value.indexOf(marker,at+marker.length())>=0)throw new IOException("APP_DISCOVERY_INVALID_RESULT");
-            JSONObject result=new JSONObject(value.substring(at+marker.length()));
-            if(result.getInt("userId")!=user||currentUser()!=user)throw new IOException("ANDROID_USER_CHANGED");
+            JSONObject result=parseSnapshot(value,user);
+            if(currentUser()!=user)throw new IOException("ANDROID_USER_CHANGED");
             return result;
         } finally {if(helper.isAlive())helper.destroyForcibly();output.cancel(true);reader.shutdownNow();}
     }
+    static JSONObject parseSnapshot(String value,int user)throws Exception {
+        // app_process can prepend framework diagnostics. Only accept the unique result marker.
+        String marker="TAKU_APP_CATALOG:";int at=value.indexOf(marker);
+        if(at<0||value.indexOf(marker,at+marker.length())>=0)throw new IOException("APP_DISCOVERY_INVALID_RESULT");
+        JSONObject result=new JSONObject(value.substring(at+marker.length()));
+        if(result.getInt("userId")!=user)throw new IOException("ANDROID_USER_CHANGED");
+        return result;
+    }
+
 }

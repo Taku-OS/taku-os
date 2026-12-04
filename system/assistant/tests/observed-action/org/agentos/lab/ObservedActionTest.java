@@ -67,13 +67,15 @@ public final class ObservedActionTest {
 
     static void startTurn() throws Exception { startTurn(PhoneTasks.DEVICE); }
 
-    static void startTurn(PhoneTasks tasks) throws Exception {
+    static void startTurn(PhoneTasks tasks) throws Exception { startTurn(tasks, DiningBookingInput.PACKAGE); }
+
+    static void startTurn(PhoneTasks tasks, String pkg) throws Exception {
         thread = UUID.randomUUID().toString();
         turn = UUID.randomUUID().toString();
         NativeBridge.state.put(thread, new JSONObject().put("activeTurnId", turn));
         DedicatedScreens ledger = DedicatedScreensOnDevice.reset(tasks);
         ledger.nativeTurnStarted(thread, turn, false);
-        ledger.request(thread, Map.of(DiningBookingInput.PACKAGE, "OpenTable"), "test", turn);
+        ledger.request(thread, Map.of(pkg, pkg), "test", turn);
     }
 
     static void injected() throws IOException {

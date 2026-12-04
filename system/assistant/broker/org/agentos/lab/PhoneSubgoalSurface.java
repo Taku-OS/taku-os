@@ -15,10 +15,10 @@ import org.json.*;
 import static org.agentos.lab.PhoneSubgoalModel.Kind;
 
 public final class PhoneSubgoalSurface {
-    // Reserve the last 100 ms for BoundedCommand to confirm a timed-out child has exited.
-    private static final int PROBE_COMMAND_MS = 1400;
-    private static final Bounds SCREEN = new Bounds(0, 0, 720, 1280);
-    private static final Map<String, SurfaceProfile> REGISTRY = Map.of();
+    static final int INSPECT_MS = 2500;
+    private static final int PACKAGE_COMMAND_MS = 800;
+    private static final int PROBE_COMMAND_MS = 1600;
+    static final Bounds SCREEN = new Bounds(0, 0, 720, 1280);
     private static final Pattern RISK = Pattern.compile(
             "\\b(?:password|passcode|pin|otp|credentials?|sign in|log in|login|signin|sign up|authentication|"
             + "verification code|one time code|payment|pay now|purchase|checkout|billing|credit card|card number|"
@@ -87,9 +87,14 @@ public final class PhoneSubgoalSurface {
         }
     }
 
-    record Selector(String resourceId, String text, String contentDesc, Bounds bounds, String legacyLabel) {
+    record Selector(String resourceId, String text, String contentDesc, Bounds bounds, String legacyLabel,
+                    String ancestorId, boolean editable) {
         Selector(String resourceId, String text, String contentDesc, Bounds bounds) {
             this(resourceId, text, contentDesc, bounds, null);
+        }
+
+        Selector(String resourceId, String text, String contentDesc, Bounds bounds, String legacyLabel) {
+            this(resourceId, text, contentDesc, bounds, legacyLabel, null, false);
         }
 
         Selector {
@@ -102,11 +107,15 @@ public final class PhoneSubgoalSurface {
                     && (text == null || text.equals(node.text))
                     && (contentDesc == null || contentDesc.equals(node.contentDesc))
                     && (bounds == null || bounds.equals(node.bounds))
-                    && (legacyLabel == null || legacyLabel.equals(node.label()));
+                    && (legacyLabel == null || legacyLabel.equals(node.label()))
+                    && (ancestorId == null || node.ancestor(ancestorId) != null)
+                    && (!editable || node.editable);
         }
     }
 
-    record Target(Kind kind, Selector selector, Bounds safeArea) {
+    record Target(Kind kind, Selector selector, Bounds safeArea, boolean optional) {
+        Target(Kind kind, Selector selector, Bounds safeArea) { this(kind, selector, safeArea, false); }
+
         Target {
             switch (kind) {
                 case BACK -> {
@@ -141,10 +150,15 @@ public final class PhoneSubgoalSurface {
         }
     }
 
-    record SurfaceProfile(String name, String packageName, long version, List<PageRule> pages) {
+    record SurfaceProfile(String name, String packageName, long version, String versionName, List<PageRule> pages) {
+        SurfaceProfile(String name, String packageName, long version, List<PageRule> pages) {
+            this(name, packageName, version, null, pages);
+        }
+
         SurfaceProfile {
             pages = List.copyOf(pages);
-            if (name == null || name.isBlank() || !validPackage(packageName) || version <= 0 || pages.isEmpty()
+            boolean pinned = versionName == null ? version > 0 : version == 0 && !versionName.isBlank();
+            if (name == null || name.isBlank() || !validPackage(packageName) || !pinned || pages.isEmpty()
                     || pages.stream().map(PageRule::mode).distinct().count() != pages.size())
                 throw new IllegalArgumentException("Invalid surface profile");
         }
@@ -231,7 +245,7 @@ public final class PhoneSubgoalSurface {
     }
 
     static List<SurfaceProfile> profiles(Object stored) throws Exception {
-        return profiles(stored, REGISTRY);
+        return profiles(stored, CapCutSurfaceProfiles.registry());
     }
 
     static List<SurfaceProfile> profiles(Object stored, Map<String, SurfaceProfile> registry) throws Exception {
@@ -301,19 +315,39 @@ public final class PhoneSubgoalSurface {
         List<SurfaceProfile> candidates = new ArrayList<>();
         for (SurfaceProfile profile : profiles) if (profile.packageName.equals(pkg)) candidates.add(profile);
         if (candidates.isEmpty()) throw unavailable();
-        PhoneSubgoalDeadline probe = deadline.cap(PROBE_COMMAND_MS);
         File output = new File(TaskBroker.ROOT, "phone-subgoal");
-        String version = BoundedCommand.run(output, probe, "/system/bin/cmd", "package", "list", "packages",
-                "--show-versioncode", "--user", Integer.toString(screen.userId), pkg);
-        String prefix = "package:" + pkg + " versionCode:";
-        Set<String> packages = new HashSet<>(Arrays.asList(version.split("\n")));
-        List<SurfaceProfile> matching = new ArrayList<>();
-        for (SurfaceProfile profile : candidates) if (packages.contains(prefix + profile.version)) matching.add(profile);
+        String user = Integer.toString(screen.userId);
+        PhoneSubgoalDeadline packageCheck = deadline.cap(PACKAGE_COMMAND_MS);
+        List<SurfaceProfile> matching;
+        if (candidates.stream().anyMatch(profile -> profile.versionName != null)) {
+            String catalog = BoundedCommand.run(output, packageCheck, "/system/bin/env",
+                    "CLASSPATH=" + System.getProperty("java.class.path"), "/system/bin/app_process",
+                    "/system/bin", PhoneAppProbe.class.getName(), user, pkg);
+            matching = installedProfiles(PhoneAppCatalog.parseSnapshot(catalog, screen.userId), pkg, candidates);
+        } else {
+            String version = BoundedCommand.run(output, packageCheck, "/system/bin/cmd", "package", "list", "packages",
+                    "--show-versioncode", "--user", user, pkg);
+            String prefix = "package:" + pkg + " versionCode:";
+            Set<String> packages = new HashSet<>(Arrays.asList(version.split("\n")));
+            matching = candidates.stream().filter(profile -> packages.contains(prefix + profile.version)).toList();
+        }
         if (matching.isEmpty()) throw unavailable();
-        String result = BoundedCommand.run(output, probe, PhoneTextInput::holdUnconfirmedAutomation, "/system/bin/env",
-                "CLASSPATH=" + System.getProperty("java.class.path"), "/system/bin/app_process",
+        String result = BoundedCommand.run(output, deadline.cap(PROBE_COMMAND_MS), PhoneTextInput::holdUnconfirmedAutomation,
+                "/system/bin/env", "CLASSPATH=" + System.getProperty("java.class.path"), "/system/bin/app_process",
                 "/system/bin", PhoneSubgoalSurfaceProbe.class.getName(), Integer.toString(screen.displayId));
         return match(result, screen.displayId, pkg, matching);
+    }
+
+    static List<SurfaceProfile> installedProfiles(JSONObject catalog, String pkg, List<SurfaceProfile> candidates) throws Exception {
+        JSONArray apps = catalog.getJSONArray("apps");
+        if (apps.length() != 1) throw unavailable();
+        JSONObject installed = apps.getJSONObject(0);
+        Object code = installed.opt("versionCode");
+        if (!pkg.equals(installed.opt("packageName")) || !flag(installed, "installed")
+                || !(code instanceof Integer || code instanceof Long) || ((Number) code).longValue() <= 0)
+            throw unavailable();
+        return candidates.stream().filter(profile -> profile.packageName.equals(pkg) && (profile.versionName == null
+                ? profile.version == ((Number) code).longValue() : profile.versionName.equals(installed.opt("versionName")))).toList();
     }
 
     static Snapshot match(String result, int display, String pkg, List<SurfaceProfile> profiles) throws Exception {
@@ -344,8 +378,19 @@ public final class PhoneSubgoalSurface {
         List<Node> nodes = new ArrayList<>();
         JSONArray entries = window.getJSONArray("nodes");
         if (entries.length() == 0 || entries.length() > PhoneSubgoalSurfaceProbe.MAX_NODES) throw unavailable();
-        for (int i = 0; i < entries.length(); i++) nodes.add(Node.read(entries.getJSONObject(i), i));
+        for (int i = 0; i < entries.length(); i++) nodes.add(Node.read(entries.getJSONObject(i), nodes));
         String signature = hash(result.strip());
+        List<SurfaceProfile> capcut = profiles.stream().filter(CapCutSurfaceProfiles.registry()::containsValue).toList();
+        if (CapCutSurfaceProfiles.PACKAGE.equals(pkg) && !capcut.isEmpty()) {
+            SurfaceProfile front = CapCutSurfaceProfiles.frontPage(title, nodes);
+            if (!capcut.contains(front)) throw unavailable();
+            PageRule page = front.pages.get(0);
+            List<Bounds> exclusions = CapCutSurfaceProfiles.exclusions(front, nodes);
+            List<Region> regions = resolveTargets(page, exclusions, nodes);
+            if (regions == null) throw unavailable();
+            return new Snapshot(front.name + "/" + page.mode, windowId, signature, regions, exclusions, -1);
+        }
+        for (Node node : nodes) if (node.hasRisk()) throw unavailable();
         List<Snapshot> matches = new ArrayList<>();
         for (SurfaceProfile profile : profiles) {
             if (!profile.packageName.equals(pkg)) continue;
@@ -359,25 +404,41 @@ public final class PhoneSubgoalSurface {
         return matches.get(0);
     }
 
-    private record Node(int index, String resourceId, String text, boolean hasText, String contentDesc,
-                        Bounds bounds, boolean enabled, boolean focused, boolean clickable,
-                        boolean scrollable, boolean editable, boolean selected, boolean checked) {
-        static Node read(JSONObject node, int index) throws Exception {
-            String id = string(node, "resourceId", 512);
-            String text = string(node, "text", PhoneSubgoalSurfaceProbe.MAX_LABEL);
-            String desc = string(node, "contentDesc", PhoneSubgoalSurfaceProbe.MAX_LABEL);
-            String hint = string(node, "hintText", PhoneSubgoalSurfaceProbe.MAX_LABEL);
-            String className = string(node, "className", 256);
-            String localId = id.substring(id.lastIndexOf('/') + 1);
-            if (flag(node, "password") || flag(node, "sensitive") || flag(node, "labelsTruncated")
-                    || risky(text) || risky(desc) || risky(hint) || risky(localId) || risky(className))
-                throw unavailable();
-            return new Node(index, id, text, flag(node, "hasText"), desc, Bounds.read(node.getJSONArray("bounds")),
+    record Node(int index, Node parent, String className, String resourceId, String text, boolean hasText,
+                String contentDesc, String hint, Bounds bounds, boolean enabled, boolean focused, boolean clickable,
+                boolean scrollable, boolean editable, boolean selected, boolean checked) {
+        static Node read(JSONObject node, List<Node> prior) throws Exception {
+            if (flag(node, "password") || flag(node, "sensitive") || flag(node, "labelsTruncated")) throw unavailable();
+            int parent = node.has("parent") ? number(node, "parent") : -1;
+            if (parent < -1 || parent >= prior.size()) throw unavailable();
+            return new Node(prior.size(), parent < 0 ? null : prior.get(parent), string(node, "className", 256),
+                    string(node, "resourceId", 512), string(node, "text", PhoneSubgoalSurfaceProbe.MAX_LABEL),
+                    flag(node, "hasText"), string(node, "contentDesc", PhoneSubgoalSurfaceProbe.MAX_LABEL),
+                    string(node, "hintText", PhoneSubgoalSurfaceProbe.MAX_LABEL), Bounds.read(node.getJSONArray("bounds")),
                     flag(node, "enabled"), flag(node, "focused"), flag(node, "clickable"), flag(node, "scrollable"),
                     flag(node, "editable"), flag(node, "selected"), flag(node, "checked"));
         }
 
+        boolean hasRisk() { return hasRisk(RISK); }
+
+        boolean hasRisk(Pattern rules) {
+            return risky(text, rules) || risky(contentDesc, rules) || risky(hint, rules)
+                    || risky(localId(), rules) || risky(className, rules);
+        }
+        String localId() { return resourceId.substring(resourceId.lastIndexOf('/') + 1); }
         String label() { return hasText ? text : contentDesc; }
+
+        Node ancestor(String id) {
+            for (Node node = parent; node != null; node = node.parent) {
+                if (id.equals(node.resourceId)) return node;
+            }
+            return null;
+        }
+
+        Node clickableTarget() {
+            for (Node node = this; node != null; node = node.parent) if (node.clickable) return node;
+            return null;
+        }
     }
 
     private static List<Region> regions(PageRule page, String title, List<Node> nodes) throws Exception {
@@ -386,11 +447,14 @@ public final class PhoneSubgoalSurface {
         for (Selector selector : page.anchors) {
             if (unique(nodes, selector, page.legacySignature != null) == null) return null;
         }
+        return resolveTargets(page, page.exclusions, nodes);
+    }
+
+    private static List<Region> resolveTargets(PageRule page, List<Bounds> exclusions, List<Node> nodes) {
         List<Region> regions = new ArrayList<>();
         for (Target target : page.targets) {
-            Region region = resolve(target, page.exclusions, nodes, page.legacySignature != null);
-            // Missing navigation targets invalidate the mapping. An absent editor simply disables typing.
-            if (region == null && target.kind != Kind.TYPE_TEXT) return null;
+            Region region = resolve(target, exclusions, nodes, page.legacySignature != null);
+            if (region == null && !target.optional && target.kind != Kind.TYPE_TEXT) return null;
             if (region != null) regions.add(region);
         }
         return List.copyOf(regions);
@@ -405,7 +469,7 @@ public final class PhoneSubgoalSurface {
         if (target.safeArea != null) bounds = bounds.clip(target.safeArea);
         if (!bounds.usable()) return null;
         if (target.kind == Kind.TYPE_TEXT) {
-            if (!node.equals(editor(nodes)) || !SCREEN.contains(node.bounds)
+            if (node != editor(nodes) || !SCREEN.contains(node.bounds)
                     || (target.safeArea != null && !target.safeArea.contains(node.bounds))) return null;
             for (Bounds exclusion : exclusions) if (exclusion.intersects(node.bounds)) return null;
         }
@@ -456,10 +520,15 @@ public final class PhoneSubgoalSurface {
         return Base64.getEncoder().encodeToString(digest.digest());
     }
 
-    private static boolean risky(String value) {
+    static Pattern withAdditionalRisks(String risks) { return Pattern.compile(RISK.pattern() + "|" + risks); }
+
+    private static boolean risky(String value) { return risky(value, RISK); }
+
+    private static boolean risky(String value, Pattern rules) {
+        if (value.isEmpty()) return false;
         String normalized = Normalizer.normalize(value, Normalizer.Form.NFKC);
         normalized = CAMEL_CASE.matcher(normalized).replaceAll("$1 $2").toLowerCase(Locale.ROOT);
-        return RISK.matcher(SEPARATORS.matcher(normalized).replaceAll(" ")).find();
+        return rules.matcher(SEPARATORS.matcher(normalized).replaceAll(" ")).find();
     }
 
     private static boolean flag(JSONObject object, String key) throws IOException {
@@ -479,5 +548,5 @@ public final class PhoneSubgoalSurface {
 
     static String hash(String value) throws Exception { return PhoneSubgoalSurfaceProbe.hash(value); }
 
-    private static IOException unavailable() { return new IOException("SURFACE_UNVERIFIED"); }
+    static IOException unavailable() { return new IOException("SURFACE_UNVERIFIED"); }
 }

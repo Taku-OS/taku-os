@@ -101,6 +101,7 @@ mkdir -p "$task_out/observed-action" "$task_out/legacy-text-input"
  system/display/src/org/agentos/lab/ModelCapture.java \
  system/assistant/tests/observed-action/org/agentos/lab/ObservedActionTest.java \
  system/assistant/tests/observed-action/org/agentos/lab/PhoneSubgoalActorTest.java \
+ system/assistant/tests/observed-action/org/agentos/lab/CapCutSurfaceProfileTest.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeHostServer.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeObservedActionTest.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeSubgoalTest.java
@@ -109,7 +110,7 @@ mkdir -p "$task_out/observed-action" "$task_out/legacy-text-input"
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" \
  -cp "$task_out/legacy-text-input:$task_out/observed-action:$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
  org.agentos.lab.NativeBridgeObservedActionTest | tee -a "$task_out/result.txt"
-for test in PhoneSubgoalActorTest NativeBridgeSubgoalTest; do
+for test in PhoneSubgoalActorTest NativeBridgeSubgoalTest CapCutSurfaceProfileTest; do
  "$JDK/bin/java" -Djava.io.tmpdir="$task_out" \
   -cp "$task_out/observed-action:$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
   "org.agentos.lab.$test" | tee -a "$task_out/result.txt"

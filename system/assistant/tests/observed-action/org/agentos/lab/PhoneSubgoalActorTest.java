@@ -93,17 +93,19 @@ public final class PhoneSubgoalActorTest {
         volatile java.lang.Process unconfirmedProcess;
         volatile Runnable beforeInput;
 
-        Fixture() throws Exception {
+        Fixture() throws Exception { this(DiningBookingInput.PACKAGE); }
+
+        Fixture(String pkg) throws Exception {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.setExecutor(responders);
             server.createContext("/v1/responses", this::request);
             server.start();
             startTurn(new PhoneTasks() {
                 @Override public List<Task> list() {
-                    return taskMissing ? List.of() : List.of(new Task(42, DiningBookingInput.PACKAGE, 7));
+                    return taskMissing ? List.of() : List.of(new Task(42, pkg, 7));
                 }
                 @Override public void remove(int id) {}
-            });
+            }, pkg);
             startInjections = injections;
             PhoneGestures.actorFrames = this;
             deps = new PhoneSubgoalActor.Dependencies(deadline -> settings, new PhoneSubgoalModel(server.getAddress().getPort()),
@@ -119,7 +121,7 @@ public final class PhoneSubgoalActorTest {
 
         private PhoneSubgoalSurface.Snapshot surface(PhoneExecutionScreens.Screen screen, String pkg,
                 List<PhoneSubgoalSurface.SurfaceProfile> profiles, PhoneSubgoalDeadline deadline) throws Exception {
-            check(screen.displayId == 7 && deadline.remainingMs() <= 1500 && !NativeBridge.lockHeld()
+            check(screen.displayId == 7 && deadline.remainingMs() <= PhoneSubgoalSurface.INSPECT_MS && !NativeBridge.lockHeld()
                     && !DedicatedScreensOnDevice.shared().lockHeld() && PhoneTextInput.AUTOMATION_LOCK.isHeldByCurrentThread(),
                     "bounded probe holds only the input and automation locks");
             deadline.check();
@@ -127,7 +129,10 @@ public final class PhoneSubgoalActorTest {
             if (probeFailure != null) throw probeFailure;
             if (unsafe) throw new IOException("SURFACE_UNVERIFIED");
             JSONObject scene = probeScene;
-            if (scene != null) return match(scene.toString(), screen.displayId, pkg, List.of(profile(pkg, allowAuxiliary)));
+            if (scene != null) {
+                var rules = pkg.equals(CapCutSurfaceProfiles.PACKAGE) ? profiles : List.of(profile(pkg, allowAuxiliary));
+                return match(scene.toString(), screen.displayId, pkg, rules);
+            }
             return new PhoneSubgoalSurface.Snapshot("page-" + page, 42, "page-" + page + "-selected-" + progress,
                     List.of(new PhoneSubgoalSurface.Region("tap-" + (repeatProgress ? progress : page), 10, 10, 710, 1270,
                                     PhoneSubgoalModel.Kind.TAP),
@@ -164,9 +169,12 @@ public final class PhoneSubgoalActorTest {
                 delivered.add("back");
             } else {
                 JSONObject request = new JSONObject(new String(stdin, StandardCharsets.UTF_8));
+                var editor = nodes(probeScene).getJSONObject(request.getInt("nodeIndex"));
+                String editorId = editor.getString("resourceId");
                 check(command[command.length - 1].equals(PhoneTextInput.class.getName())
                         && !String.join(" ", command).contains(CAPTION) && request.getInt("displayId") == 7
-                        && request.getInt("nodeIndex") == 2 && request.getString("text").equals(CAPTION)
+                        && (editorId.endsWith(":id/caption") || editorId.equals(CapCutSurfaceProfiles.PACKAGE + ":id/etTextContent"))
+                        && editor.getBoolean("editable") && request.getString("text").equals(CAPTION)
                         && request.getString("sceneSignature").equals(hash(probeScene.toString()))
                         && PhoneTextInput.AUTOMATION_LOCK.isHeldByCurrentThread(), "only the verified editor gets exact text on stdin");
                 delivered.add("type_text");

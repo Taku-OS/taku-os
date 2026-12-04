@@ -20,8 +20,9 @@ import org.json.JSONObject;
 
 public final class PhoneSubgoalSurfaceProbe {
     static final int MAX_WINDOWS = 12;
-    static final int MAX_NODES = 450;
-    static final int MAX_BYTES = 128 * 1024;
+    static final int MAX_NODES = 1024;
+    static final int MAX_DEPTH = 48;
+    static final int MAX_BYTES = 512 * 1024;
     static final int MAX_LABEL = 256;
 
     record Reading(JSONObject json, List<AccessibilityNodeInfo> nodes) {}
@@ -80,7 +81,7 @@ public final class PhoneSubgoalSurfaceProbe {
         if (display <= 0 || windows == null || windows.isEmpty() || windows.size() > MAX_WINDOWS) throw unavailable();
         JSONArray summaries = new JSONArray();
         List<AccessibilityNodeInfo> visible = new ArrayList<>();
-        int[] visited = {0};
+        var traversal = new Traversal();
         for (AccessibilityWindowInfo window : windows) {
             if (window.getDisplayId() != display) throw unavailable();
             Rect bounds = new Rect();
@@ -89,7 +90,7 @@ public final class PhoneSubgoalSurfaceProbe {
             if (root != null && !root.refresh()) throw unavailable();
             String pkg = root == null ? "" : Objects.toString(root.getPackageName(), "");
             JSONArray nodes = new JSONArray();
-            if (root != null) collect(root, pkg, window.getId(), 0, visited, visible, nodes);
+            if (root != null) collect(root, pkg, window.getId(), 0, -1, traversal, visible, nodes);
             summaries.put(new JSONObject().put("windowId", window.getId()).put("type", window.getType())
                     .put("layer", window.getLayer()).put("packageName", pkg).put("title", label(window.getTitle()))
                     .put("titleTruncated", tooLong(window.getTitle())).put("bounds", bounds(bounds))
@@ -97,37 +98,61 @@ public final class PhoneSubgoalSurfaceProbe {
                     .put("childCount", window.getChildCount()).put("nodes", nodes));
         }
         JSONObject result = new JSONObject().put("displayId", display).put("windows", summaries);
-        if (result.toString().getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) throw unavailable();
+        checkSize(result);
         return new Reading(result, List.copyOf(visible));
     }
 
-    private static void collect(AccessibilityNodeInfo node, String pkg, int window, int depth, int[] visited,
-                                List<AccessibilityNodeInfo> visible, JSONArray nodes) throws Exception {
-        if (node == null || ++visited[0] > MAX_NODES || depth > 30) throw unavailable();
+    static final class Traversal {
+        private int visited;
+
+        void enter(int depth) throws IOException {
+            if (++visited > MAX_NODES || depth > MAX_DEPTH) throw unavailable();
+        }
+
+        void checkChildren(int children) throws IOException {
+            if (children > MAX_NODES - visited) throw unavailable();
+        }
+    }
+
+    static void checkSize(JSONObject result) throws IOException {
+        if (result.toString().getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) throw unavailable();
+    }
+
+    private static void collect(AccessibilityNodeInfo node, String pkg, int window, int depth, int parent,
+                                Traversal traversal, List<AccessibilityNodeInfo> visible, JSONArray nodes) throws Exception {
+        if (node == null) throw unavailable();
+        traversal.enter(depth);
         if (node.isVisibleToUser()) {
             if (node.getWindowId() != window || !pkg.contentEquals(Objects.toString(node.getPackageName(), "")))
                 throw unavailable();
             Rect rect = new Rect();
             node.getBoundsInScreen(rect);
             boolean password = password(node), sensitive = node.isAccessibilityDataSensitive();
-            CharSequence text = password || sensitive ? null : node.getText();
-            CharSequence description = password || sensitive ? null : node.getContentDescription();
-            CharSequence hint = password || sensitive ? null : node.getHintText();
-            String className = Objects.toString(node.getClassName(), "");
-            String resourceId = Objects.toString(node.getViewIdResourceName(), "");
-            if (className.length() > 256 || resourceId.length() > 512) throw unavailable();
+            JSONObject summary = nodeLabels(Objects.toString(node.getClassName(), ""),
+                    Objects.toString(node.getViewIdResourceName(), ""), password || sensitive ? null : node.getText(),
+                    password || sensitive ? null : node.getContentDescription(),
+                    password || sensitive ? null : node.getHintText(), password, sensitive);
+            summary.put("parent", parent).put("bounds", bounds(rect)).put("clickable", node.isClickable())
+                    .put("editable", node.isEditable()).put("enabled", node.isEnabled()).put("focused", node.isFocused())
+                    .put("scrollable", node.isScrollable()).put("selected", node.isSelected()).put("checked", node.isChecked());
+            parent = nodes.length();
             visible.add(node);
-            nodes.put(new JSONObject().put("className", className).put("resourceId", resourceId)
-                    .put("text", label(text)).put("hasText", text != null).put("contentDesc", label(description))
-                    .put("hintText", label(hint)).put("labelsTruncated", tooLong(text) || tooLong(description) || tooLong(hint))
-                    .put("bounds", bounds(rect)).put("clickable", node.isClickable()).put("editable", node.isEditable())
-                    .put("enabled", node.isEnabled()).put("focused", node.isFocused()).put("scrollable", node.isScrollable())
-                    .put("password", password).put("sensitive", sensitive).put("selected", node.isSelected())
-                    .put("checked", node.isChecked()));
+            nodes.put(summary);
         }
         int children = node.getChildCount();
-        if (children > MAX_NODES - visited[0]) throw unavailable();
-        for (int i = 0; i < children; i++) collect(node.getChild(i), pkg, window, depth + 1, visited, visible, nodes);
+        traversal.checkChildren(children);
+        for (int i = 0; i < children; i++)
+            collect(node.getChild(i), pkg, window, depth + 1, parent, traversal, visible, nodes);
+    }
+
+    static JSONObject nodeLabels(String className, String id, CharSequence text, CharSequence description,
+                                 CharSequence hint, boolean password, boolean sensitive) throws Exception {
+        if (className.length() > 256 || id.length() > 512) throw unavailable();
+        if (password || sensitive) text = description = hint = null;
+        return new JSONObject().put("className", className).put("resourceId", id)
+                .put("text", label(text)).put("hasText", text != null).put("contentDesc", label(description))
+                .put("hintText", label(hint)).put("labelsTruncated", tooLong(text) || tooLong(description) || tooLong(hint))
+                .put("password", password).put("sensitive", sensitive);
     }
 
     static boolean password(AccessibilityNodeInfo node) {

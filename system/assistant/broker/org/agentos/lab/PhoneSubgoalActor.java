@@ -323,7 +323,7 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
         acquireAutomation(deadline);
         try {
             DiningPollInput.requireAutomationAvailable();
-            return deps.probe.inspect(snapshot.screen(), task.packageName(), profiles, deadline.cap(1500));
+            return deps.probe.inspect(snapshot.screen(), task.packageName(), profiles, deadline.cap(PhoneSubgoalSurface.INSPECT_MS));
         } catch (InterruptedException stopped) {
             throw stopped;
         } catch (Exception unavailable) {
@@ -412,10 +412,10 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
 
     private void checkScene(DedicatedScreens.ActorSnapshot snapshot, WatchedFrame expected,
                             PhoneSubgoalModel.Action action) throws Exception {
-        PhoneSubgoalDeadline verify = budget.cap(1500);
+        PhoneSubgoalDeadline verify = budget.cap(2 * PhoneSubgoalSurface.INSPECT_MS + 1500);
         PhoneSubgoalSurface.Snapshot current = inspect(snapshot, verify);
         PhoneSubgoalSurface.verify(expected.surface, current, action);
-        WatchedFrame pixels = checkedFrame(PhoneGestures.capture(snapshot.screen(), "compact", -1, 0, verify), current);
+        WatchedFrame pixels = checkedFrame(PhoneGestures.capture(snapshot.screen(), "compact", -1, 0, verify.cap(1500)), current);
         PhoneSubgoalSurface.verify(current, inspect(snapshot, verify), action);
         boolean unchanged = switch (action.kind()) {
             case TAP -> expected.luma.neighborhoodUnchanged(pixels.luma, action.x(), action.y());

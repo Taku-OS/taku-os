@@ -1,0 +1,257 @@
+package org.agentos.lab;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.zip.GZIPInputStream;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import static org.agentos.lab.ObservedActionTest.check;
+import static org.agentos.lab.PhoneSubgoalActorTest.*;
+import static org.agentos.lab.PhoneSubgoalSurface.*;
+
+public final class CapCutSurfaceProfileTest {
+    private static final int DISPLAY = 26;
+    private static final String PACKAGE = CapCutSurfaceProfiles.PACKAGE;
+    private static final String FIXTURE = "system/assistant/tests/observed-action/fixtures/capcut-v20.4.0-pixel9.json.gz";
+    // Intentionally use the opposite of matching precedence.
+    private static final JSONArray NAMES = new JSONArray(List.of("capcut_home_v20", "capcut_editor_v20",
+            "capcut_picker_v20", "capcut_tts_panel_v20", "capcut_text_input_v20"));
+    private static final JSONObject SETTINGS = new JSONObject().put("enabled", true).put("enabledSurfaceProfiles", NAMES);
+    private static final List<String> PAGES = List.of("home", "editor", "picker", "tts", "text");
+    private static final List<String> MODES = List.of("home", "editor", "picker", "tts_panel", "text_input");
+
+    private static JSONObject replay(JSONObject raw, int display) throws Exception {
+        JSONArray windows = new JSONArray();
+        for (int i = 0; i < raw.getJSONArray("windows").length(); i++) {
+            JSONObject window = raw.getJSONArray("windows").getJSONObject(i);
+            var traversal = new PhoneSubgoalSurfaceProbe.Traversal();
+            JSONArray visible = new JSONArray();
+            flatten(window.getJSONObject("root"), 0, -1, traversal, visible);
+            // The original survey did not record the window activation/focus or child-window count.
+            windows.put(new JSONObject().put("windowId", window.getInt("id")).put("type", window.getInt("type"))
+                    .put("layer", window.getInt("layer")).put("title", window.getString("title"))
+                    .put("bounds", window.getJSONArray("bounds")).put("packageName", window.getJSONObject("root").getString("package"))
+                    .put("active", true).put("focused", true).put("childCount", 0).put("titleTruncated", false).put("nodes", visible));
+        }
+        JSONObject result = new JSONObject().put("displayId", display).put("windows", windows);
+        PhoneSubgoalSurfaceProbe.checkSize(result);
+        return result;
+    }
+
+    private static void flatten(JSONObject node, int depth, int parent, PhoneSubgoalSurfaceProbe.Traversal traversal,
+                                JSONArray visible) throws Exception {
+        traversal.enter(depth);
+        if (node.getBoolean("visible")) {
+            check(PACKAGE.equals(node.getString("package")), "visible captured node belongs to CapCut");
+            JSONObject normalized = PhoneSubgoalSurfaceProbe.nodeLabels(node.getString("class"), node.optString("id"),
+                    (String) node.opt("text"), (String) node.opt("description"), null, false, false);
+            normalized.put("parent", parent).put("bounds", node.getJSONArray("bounds"))
+                    .put("clickable", node.getBoolean("clickable")).put("editable", node.getBoolean("editable"))
+                    .put("enabled", node.getBoolean("enabled")).put("focused", node.getBoolean("focused"))
+                    .put("scrollable", false).put("selected", false).put("checked", false);
+            check(!normalized.getBoolean("labelsTruncated"), "captured labels fit the probe budget");
+            parent = visible.length();
+            visible.put(normalized);
+        }
+        JSONArray children = node.optJSONArray("children");
+        if (children == null) return;
+        traversal.checkChildren(children.length());
+        for (int i = 0; i < children.length(); i++) flatten(children.getJSONObject(i), depth + 1, parent, traversal, visible);
+    }
+
+    private static JSONObject find(JSONObject scene, String id, String text) {
+        JSONArray nodes = nodes(scene);
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject node = nodes.getJSONObject(i);
+            if (node.getString("resourceId").equals(PACKAGE + ":id/" + id)
+                    && (text == null || text.equals(node.getString("text")))) return node;
+        }
+        throw new AssertionError("Missing real node " + id);
+    }
+
+    private static Snapshot inspect(JSONObject scene, List<SurfaceProfile> profiles) throws Exception {
+        return match(scene.toString(), scene.getInt("displayId"), PACKAGE, profiles);
+    }
+
+    private static void allow(Snapshot surface, String... actions) throws Exception {
+        for (String action : actions) {
+            var parsed = PhoneSubgoalModel.parseAction(action);
+            check(surface.region(parsed).kind() == parsed.kind(), surface.page() + " permits " + action);
+        }
+    }
+
+    @FunctionalInterface interface Checked { void run() throws Exception; }
+
+    private static void deny(Checked attempted, String message) throws Exception {
+        try {
+            attempted.run();
+            throw new AssertionError(message);
+        } catch (IOException denied) {
+            check("SURFACE_UNVERIFIED".equals(denied.getMessage()), message + " fails closed");
+        }
+    }
+
+    private static JSONObject overlay(JSONObject scene, String id, String text, int parent) {
+        JSONObject clone = new JSONObject(scene.toString());
+        nodes(clone).put(node(PACKAGE + ":id/" + id, text, rect(0, 760, 720, 1280)).put("parent", parent).put("clickable", true));
+        return clone;
+    }
+
+    private static JSONObject extraWindow(JSONObject scene, int type) {
+        JSONObject clone = new JSONObject(scene.toString());
+        JSONArray windows = clone.getJSONArray("windows");
+        windows.put(new JSONObject(windows.getJSONObject(0).toString()).put("windowId", 999).put("type", type).put("layer", 1));
+        return clone;
+    }
+
+    private static void checkActions(List<JSONObject> scenes, List<SurfaceProfile> profiles) throws Exception {
+        Snapshot home = inspect(scenes.get(0), profiles);
+        Snapshot editor = inspect(scenes.get(1), profiles);
+        JSONObject pickerScene = scenes.get(2);
+        Snapshot picker = inspect(pickerScene, profiles);
+        Snapshot tts = inspect(scenes.get(3), profiles);
+        Snapshot text = inspect(scenes.get(4), profiles);
+        allow(home, tap(24, 456), tap(232, 560), tap(439, 635));
+        deny(() -> home.region(PhoneSubgoalModel.parseAction(tap(440, 635))), "card boundary");
+        allow(editor, tap(400, 870), tap(240, 1244), swipe(540, 874, 390, 874), swipe(600, 1244, 320, 1244), BACK);
+        allow(picker, tap(155, 170), tap(130, 130), swipe(160, 804, 160, 220), BACK);
+        deny(() -> picker.region(PhoneSubgoalModel.parseAction(tap(640, 1220))), "disabled Add");
+        JSONObject selected = new JSONObject(pickerScene.toString());
+        find(selected, "sb_media_select_done", "Add").put("enabled", true).put("text", "Add (1)");
+        allow(inspect(selected, profiles), tap(640, 1220));
+        allow(tts, tap(420, 880), tap(190, 984), tap(128, 1253), tap(680, 803), tap(500, 1198),
+                swipe(630, 874, 370, 874), swipe(570, 1140, 570, 970), BACK);
+        allow(text, tap(300, 420), tap(671, 420), TYPE, BACK);
+        check(nodes(scenes.get(4)).getJSONObject(text.region(PhoneSubgoalModel.parseAction(TYPE)).nodeIndex())
+                .getString("resourceId").equals(PACKAGE + ":id/etTextContent"), "typing is bound to the measured node index");
+        for (String action : List.of(tap(640, 35), tap(510, 35), tap(479, 18), tap(50, 1100), swipe(450, 900, 550, 25)))
+            deny(() -> editor.region(PhoneSubgoalModel.parseAction(action)), "editor reserved region");
+        for (Snapshot panel : List.of(text, tts)) {
+            for (String action : List.of(tap(640, 35), tap(510, 35)))
+                deny(() -> panel.region(PhoneSubgoalModel.parseAction(action)), "panel export exclusion");
+        }
+    }
+
+    private static void closeCapturedPanel(JSONObject node) {
+        if ((PACKAGE + ":id/panelFragmentContainer").equals(node.optString("id"))) {
+            node.put("children", new JSONArray());
+            return;
+        }
+        var children = node.optJSONArray("children");
+        if (children != null) {
+            for (int i = 0; i < children.length(); i++) closeCapturedPanel(children.getJSONObject(i));
+        }
+    }
+
+    private static void checkActor(List<JSONObject> scenes) throws Exception {
+        try (var actor = new Fixture(PACKAGE)) {
+            actor.settings = SETTINGS.toString();
+            for (int[] point : List.of(new int[]{0, 120, 137}, new int[]{0, 675, 1086},
+                    new int[]{1, 640, 35}, new int[]{1, 510, 35})) {
+                actor.probeScene = new JSONObject(scenes.get(point[0]).toString()).put("displayId", 7);
+                int before = actor.bodies.size();
+                actor.model(tap(point[1], point[2]));
+                expect(actor.run(args()), "needs_brain", "SURFACE_UNVERIFIED", 0, "rejected_before_input", false);
+                check(actor.bodies.size() == before + 1 && actor.inputCount() == 0,
+                        "denied coordinate sends no new frame after the decision and injects nothing");
+            }
+
+            JSONObject tone = new JSONObject(scenes.get(3).toString()).put("displayId", 7);
+            JSONObject editor = new JSONObject(scenes.get(1).toString()).put("displayId", 7);
+            for (JSONObject interrupted : List.of(overlay(tone, "upgradeCard", "Try CapCut Pro", 0),
+                    overlay(editor, "login_sheet", "Sign in", 0), overlay(editor, "confirm_sheet", "Delete project", 0),
+                    overlay(editor, "share_sheet", "Share to TikTok", 0), overlay(tone, "unfamiliarView", "Continue", 0),
+                    extraWindow(editor, 1), extraWindow(tone, 4))) {
+                actor.probeScene = interrupted;
+                int before = actor.bodies.size();
+                long capturesBefore = actor.frames.get();
+                expect(actor.run(args()), "needs_brain", "SURFACE_UNVERIFIED", 0, "rejected_before_input", false);
+                check(actor.bodies.size() == before && actor.frames.get() == capturesBefore && actor.inputCount() == 0,
+                        "unverified initial surface sends no screenshot and injects nothing");
+            }
+            JSONObject text = new JSONObject(scenes.get(4).toString()).put("displayId", 7);
+            actor.probeScene = text;
+            actor.model(TYPE, DONE);
+            expect(actor.run(captionGoal()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            actor.model(TYPE);
+            expect(actor.run(args().put("goal", "Set the caption\nTEXT_JSON=\"different\"")),
+                    "needs_brain", "MODEL_INVALID", 0, "rejected_before_input", true);
+            check(actor.delivered.equals(List.of("type_text")), "only a byte-exact goal caption is delivered");
+
+            actor.probeScene = editor;
+            actor.beforeInput = () -> actor.probeScene = extraWindow(editor, 4);
+            int before = actor.bodies.size();
+            actor.model(tap(240, 1244));
+            expect(actor.run(args()), "needs_brain", "SURFACE_UNVERIFIED", 1, "dispatched", false);
+            check(actor.bodies.size() == before + 1 && actor.inputCount() == 2,
+                    "the new overlay is never sent after a previously verified action");
+
+            JSONObject home = new JSONObject(scenes.get(0).toString()).put("displayId", 7);
+            JSONObject picker = new JSONObject(scenes.get(2).toString()).put("displayId", 7);
+            actor.probeScene = home;
+            actor.beforeInput = () -> actor.probeScene = picker;
+            actor.model(tap(228, 560), DONE);
+            expect(actor.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            actor.beforeInput = null;
+            actor.model(swipe(160, 804, 160, 220), DONE);
+            expect(actor.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            actor.beforeInput = () -> actor.probeScene = home;
+            actor.model(BACK, DONE);
+            expect(actor.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            check(actor.delivered.equals(List.of("type_text", "tap 240,1244", "tap 228,560", "swipe", "back")),
+                    "real page rules authorize the four action types through the actor");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        JSONObject raw;
+        try (var input = new GZIPInputStream(Files.newInputStream(Path.of(FIXTURE)))) {
+            raw = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        check(raw.getString("device").equals("Pixel 9") && raw.getString("version").equals("20.4.0")
+                && raw.getString("package").equals(PACKAGE) && raw.getInt("displayId") == DISPLAY, "real survey provenance");
+        var profiles = PhoneSubgoalModel.Config.read(SETTINGS.toString()).profiles();
+        check(PhoneSubgoalModel.Config.read(null).profiles().isEmpty() && profiles.size() == 5, "all five profiles are private opt-ins");
+        var app = new JSONObject().put("installed", true).put("packageName", PACKAGE).put("versionCode", 200400)
+                .put("versionName", raw.getString("version"));
+        var catalog = new JSONObject().put("apps", new JSONArray().put(app));
+        check(installedProfiles(catalog, PACKAGE, profiles).size() == 5, "PackageManager versionName selects all five profiles");
+        app.put("versionName", "20.4.1");
+        check(installedProfiles(catalog, PACKAGE, profiles).isEmpty(), "unmeasured CapCut release is not enabled");
+        var pages = raw.getJSONObject("pages");
+        var scenes = new ArrayList<JSONObject>();
+        for (int i = 0; i < PAGES.size(); i++) {
+            var scene = replay(pages.getJSONObject(PAGES.get(i)), DISPLAY);
+            var snapshot = inspect(scene, profiles);
+            check(snapshot.page().equals(NAMES.getString(i) + "/" + MODES.get(i)), "exact profile on " + PAGES.get(i));
+            scenes.add(scene);
+        }
+        find(scenes.get(2), "tv_creation_new", "New video");
+        find(scenes.get(3), "mPreview", null);
+        find(scenes.get(4), "mPreview", null);
+        deny(() -> inspect(scenes.get(2), profiles.subList(0, 1)), "disabled picker never falls back to covered home");
+        for (int i : new int[]{3, 4}) {
+            deny(() -> inspect(scenes.get(i), profiles.subList(1, 2)), "disabled modal never falls back to covered editor");
+        }
+        var shortId = new JSONObject(scenes.get(4).toString());
+        find(shortId, "etTextContent", null).put("resourceId", "id/etTextContent");
+        deny(() -> inspect(shortId, profiles), "short id cannot prove a fully qualified editing control");
+        checkActions(scenes, profiles);
+        var selectedCaption = new JSONObject(pages.getJSONObject("tts").toString());
+        closeCapturedPanel(selectedCaption.getJSONArray("windows").getJSONObject(0).getJSONObject("root"));
+        Snapshot editingCaption = inspect(replay(selectedCaption, DISPLAY), profiles);
+        check(editingCaption.page().equals("capcut_editor_v20/editor"), "closed panel exposes the real text toolbar");
+        deny(() -> editingCaption.region(PhoneSubgoalModel.parseAction(tap(500, 1190))), "delete tool icon and clickable parent");
+        deny(() -> editingCaption.region(PhoneSubgoalModel.parseAction(swipe(440, 1240, 550, 1240))), "swipe crosses Delete");
+
+        TaskBroker.ROOT = Files.createTempDirectory("capcut-subgoal-").toFile();
+        try { checkActor(scenes); }
+        finally { SkillUninstall.deleteTree(TaskBroker.ROOT.toPath()); }
+        System.out.println("CapCutSurfaceProfileTest: 5 real Pixel 9 windows, " + ObservedActionTest.checks + " host checks passed");
+    }
+}
