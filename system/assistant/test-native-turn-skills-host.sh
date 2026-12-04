@@ -18,6 +18,9 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
+ system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
+ system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
+ system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
  system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
  system/assistant/broker/org/agentos/lab/HarnessStore.java \

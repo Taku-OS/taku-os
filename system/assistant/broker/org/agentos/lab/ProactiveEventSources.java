@@ -5,8 +5,12 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -17,12 +21,19 @@ import org.json.JSONObject;
  * <p>Producers stay thin: they send the fields they observed. This class is the one place that decides
  * the schema, so every field is clipped here before the bus sees it (the bus would otherwise refuse a
  * payload above 8 KiB and the event would be lost). Like the bus, it never reads a payload to decide
- * whether an event matters; the only content it inspects is producer identity (Taku's own packages and
- * tasks) to stop event loops.
+ * whether an event matters. The content it inspects is limited to safety rules: producer identity (Taku's
+ * own packages and tasks) to stop event loops, sensitive packages, one-time codes in text messages (which
+ * are dropped, never stored), and a fixed keyword category for text messages that becomes the match key.
  */
 final class ProactiveEventSources {
     static final String NOTIFICATION = "notification", LOCATION_ARRIVAL = "location_arrival", CALENDAR = "calendar",
             SUBAGENT = "subagent", MEMORY_NUDGE = "memory_nudge";
+    /** Android device sources, observed by the Assistant app (system UID) and published in process order. */
+    static final String SCREENSHOT = "screenshot", FILE_DOWNLOAD = "file_download", SMS = "sms", DEVICE_CONTEXT = "device_context",
+            MISSED_CALL = "missed_call";
+    /** Every first-party source, in the order `events/status` lists them. */
+    static final String[] SOURCES = {NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, SUBAGENT, MEMORY_NUDGE,
+            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL};
     /** The task service itself. Only in-process code may use it; the native socket refuses it. */
     static final String BROKER = "broker";
     static final String MEMORY_APP = "org.agentos.memory", ARRIVAL_APP = "org.agentos.environment.arrival",
@@ -34,14 +45,41 @@ final class ProactiveEventSources {
             LOCATION_ARRIVAL, Set.of(ARRIVAL_APP),
             CALENDAR, Set.of(ASSISTANT_APP),
             SUBAGENT, Set.of(BROKER),
-            MEMORY_NUDGE, Set.of(MEMORY_APP, PROACTIVITY_APP));
+            MEMORY_NUDGE, Set.of(MEMORY_APP, PROACTIVITY_APP),
+            SCREENSHOT, Set.of(ASSISTANT_APP),
+            FILE_DOWNLOAD, Set.of(ASSISTANT_APP),
+            SMS, Set.of(ASSISTANT_APP),
+            DEVICE_CONTEXT, Set.of(ASSISTANT_APP),
+            MISSED_CALL, Set.of(ASSISTANT_APP));
 
     /**
      * Sources that carry other apps' messages or the user's whereabouts, schedule and memory. Only the
      * user surface may bind them (silent buffers included): an agent cannot grant itself a feed of the
      * user's notifications. `subagent` reports the assistant's own tasks and stays open to agents.
      */
-    static final Set<String> USER_GRANT = Set.of(NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, MEMORY_NUDGE);
+    static final Set<String> USER_GRANT = Set.of(NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, MEMORY_NUDGE,
+            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL);
+
+    /**
+     * Sources whose bindings may carry sender selectors ({@code allowSenders}, {@code allowPatterns},
+     * {@code denySenders}, {@code denyPatterns}), and the match keys that are delivered only to a binding
+     * whose allow list names the sender: a personal text message or a call from an unknown number reaches
+     * nobody unless the user listed that sender.
+     */
+    static final Set<String> SELECTOR_SOURCES = Set.of(NOTIFICATION, SMS, MISSED_CALL);
+    static final Map<String, Set<String>> SENDER_GRANT_KEYS = Map.of(SMS, Set.of("personal"), MISSED_CALL, Set.of("unknown"));
+    static final String[] SELECTOR_FIELDS = {"allowSenders", "allowPatterns", "denySenders", "denyPatterns"};
+    static final int MAX_SELECTOR_ENTRIES = 32, MAX_SELECTOR_LENGTH = 120;
+
+    /** Device signals the `device_context` source accepts, with their two states. */
+    static final Map<String, Set<String>> DEVICE_SIGNALS = Map.of(
+            "charging", Set.of("connected", "disconnected"),
+            "bluetooth_audio", Set.of("connected", "disconnected"),
+            "car_bluetooth", Set.of("connected", "disconnected"),
+            "driving", Set.of("started", "stopped"));
+
+    /** `file_download` categories that are announced; images, videos, packages and unknown types are not. */
+    static final Set<String> DOWNLOAD_CATEGORIES = Set.of("document", "pdf", "spreadsheet", "presentation", "text", "audio", "archive");
 
     /** Package prefixes of Taku itself. Their notifications never become events (wake -> notify -> wake). */
     static final String[] TAKU_PACKAGE_PREFIXES = {"org.agentos.", "org.taku."};
@@ -60,9 +98,13 @@ final class ProactiveEventSources {
     /** The registry as data, for `events/status`: which producer may publish each source and who may bind it. */
     static JSONArray describe() throws Exception {
         JSONArray out = new JSONArray();
-        for (String source : new String[]{NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, SUBAGENT, MEMORY_NUDGE})
-            out.put(new JSONObject().put("source", source).put("producers", new JSONArray(PRODUCERS.get(source).stream().sorted().toList()))
-                    .put("bindableBy", USER_GRANT.contains(source) ? "user" : "user_or_agent"));
+        for (String source : SOURCES) {
+            JSONObject row = new JSONObject().put("source", source).put("producers", new JSONArray(PRODUCERS.get(source).stream().sorted().toList()))
+                    .put("bindableBy", USER_GRANT.contains(source) ? "user" : "user_or_agent");
+            if (SELECTOR_SOURCES.contains(source)) row.put("selectors", new JSONArray(SELECTOR_FIELDS));
+            if (SENDER_GRANT_KEYS.containsKey(source)) row.put("senderGrantKeys", new JSONArray(SENDER_GRANT_KEYS.get(source).stream().sorted().toList()));
+            out.put(row);
+        }
         return out;
     }
 
@@ -90,6 +132,14 @@ final class ProactiveEventSources {
      * (signed package from the event-source provider, or {@link #BROKER} in process).
      */
     static JSONObject publish(ProactiveEventBus bus, String producer, String source, JSONObject fields, long now) throws Exception {
+        return publish(bus, null, producer, source, fields, now);
+    }
+
+    /**
+     * Same, with the {@code device_context} debounce gate. A device transition is not published here:
+     * it waits in {@code gate} until it settles and {@link #publishSettled} releases it from the bus timer.
+     */
+    static JSONObject publish(ProactiveEventBus bus, DeviceContextGate gate, String producer, String source, JSONObject fields, long now) throws Exception {
         if (!firstParty(source)) throw new IllegalArgumentException("EVENT_SOURCE_INVALID");
         if (!allowed(producer, source)) throw new SecurityException("EVENT_PRODUCER_NOT_AUTHORIZED");
         JSONObject in = fields == null ? new JSONObject() : fields;
@@ -99,6 +149,11 @@ final class ProactiveEventSources {
             case LOCATION_ARRIVAL: event = arrival(in); break;
             case CALENDAR: event = calendar(in, now); break;
             case MEMORY_NUDGE: event = nudge(producer, in); break;
+            case SCREENSHOT: event = screenshot(in); break;
+            case FILE_DOWNLOAD: event = download(in); break;
+            case SMS: event = sms(in); break;
+            case MISSED_CALL: event = missedCall(in); break;
+            case DEVICE_CONTEXT: return deviceContext(gate, producer, in, now);
             default: event = subagent(in); break;
         }
         if (event.skip != null) return skipped(event.skip);
@@ -220,6 +275,263 @@ final class ProactiveEventSources {
         return new Normalized(normalized.replace('-', '_'), "task:" + taskId + ":" + normalized, payload, thread.matches("[a-f0-9-]{36}") ? thread : null, null);
     }
 
+    // ---------------------------------------------------------------- screenshot
+
+    /**
+     * A new image in the screenshots collection. Only metadata: the image itself stays in MediaStore and
+     * an agent that needs it reads it through the normal, permission-checked media path.
+     */
+    static Normalized screenshot(JSONObject in) throws Exception {
+        long mediaId = in.optLong("mediaId", -1);
+        if (mediaId <= 0) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+        String relativePath = clip(in.optString("relativePath"), MAX_NAME, false);
+        if (!relativePath.toLowerCase(Locale.ROOT).contains("screenshots")) return Normalized.skip("not_screenshot");
+        String owner = in.optString("ownerPackage"), app = in.optString("appPackage");
+        // Taku's own captures (notebook, agent screen reads) would turn every agent screenshot into a wake.
+        if (takuPackage(owner) || takuPackage(app)) return Normalized.skip("taku_self");
+        if (SensitiveAppPolicy.isSensitivePackage(app) || SensitiveAppPolicy.isSensitivePackage(owner)) return Normalized.skip("sensitive_app");
+        JSONObject payload = new JSONObject().put("mediaId", mediaId).put("uri", "content://media/external/images/media/" + mediaId)
+                .put("displayName", clip(in.optString("displayName"), MAX_NAME, false)).put("relativePath", relativePath)
+                .put("takenAt", in.optLong("takenAt")).put("width", Math.max(0, in.optInt("width"))).put("height", Math.max(0, in.optInt("height")))
+                .put("sizeBytes", Math.max(0, in.optLong("sizeBytes")));
+        boolean appKnown = validPackage(app);
+        if (appKnown) payload.put("appPackage", app);
+        String appLabel = clip(in.optString("appLabel"), MAX_NAME, false);
+        if (!appLabel.isEmpty()) payload.put("appLabel", appLabel);
+        return new Normalized(appKnown ? app : "unknown_app", "shot:" + mediaId, payload, null, null);
+    }
+
+    // ---------------------------------------------------------------- file download
+
+    /** A finished file in Downloads. Metadata only; the task service never opens the file. */
+    static Normalized download(JSONObject in) throws Exception {
+        long mediaId = in.optLong("mediaId", -1);
+        String name = in.optString("displayName");
+        if (mediaId <= 0 || name.isBlank()) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+        if (in.optBoolean("pending")) return Normalized.skip("pending");
+        String owner = in.optString("ownerPackage");
+        if (takuPackage(owner)) return Normalized.skip("taku_self");
+        if (SensitiveAppPolicy.isSensitivePackage(owner)) return Normalized.skip("sensitive_app");
+        String mime = in.optString("mimeType").toLowerCase(Locale.ROOT);
+        if (!mime.matches("[a-z0-9.+-]{1,40}/[a-z0-9.+_-]{1,80}")) mime = "application/octet-stream";
+        String category = downloadCategory(mime, name);
+        if (!DOWNLOAD_CATEGORIES.contains(category)) return Normalized.skip("unsupported_type");
+        long size = Math.max(0, in.optLong("sizeBytes"));
+        String displayName = clip(name, MAX_NAME, false);
+        JSONObject payload = new JSONObject().put("mediaId", mediaId).put("uri", "content://media/external/downloads/" + mediaId)
+                .put("displayName", displayName).put("mimeType", mime).put("category", category).put("sizeBytes", size)
+                .put("relativePath", clip(in.optString("relativePath", "Download/"), MAX_NAME, false)).put("addedAt", in.optLong("addedAt"));
+        if (validPackage(owner)) payload.put("ownerPackage", owner);
+        // The same row seen again is one event; a row whose name or size changed (a replaced file) is a new one.
+        return new Normalized(category, "dl:" + mediaId + ":" + digest(name + "\n" + size + "\n" + mime).substring(0, 16), payload, null, null);
+    }
+
+    static String downloadCategory(String mime, String name) {
+        String extension = name.contains(".") ? name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT) : "";
+        if (mime.equals("application/pdf") || extension.equals("pdf")) return "pdf";
+        if (mime.contains("spreadsheet") || mime.contains("excel") || mime.equals("text/csv") || Set.of("xls", "xlsx", "csv", "ods", "numbers").contains(extension)) return "spreadsheet";
+        if (mime.contains("presentation") || mime.contains("powerpoint") || Set.of("ppt", "pptx", "odp", "key").contains(extension)) return "presentation";
+        if (mime.contains("msword") || mime.contains("wordprocessing") || mime.contains("opendocument.text") || mime.equals("application/rtf")
+                || Set.of("doc", "docx", "odt", "rtf", "pages", "epub").contains(extension)) return "document";
+        if (mime.startsWith("audio/") || Set.of("mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "amr").contains(extension)) return "audio";
+        if (mime.contains("zip") || mime.contains("compressed") || mime.contains("x-tar") || mime.contains("x-7z") || mime.contains("x-rar")
+                || Set.of("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz").contains(extension)) return "archive";
+        if (mime.equals("text/plain") || mime.equals("text/markdown") || Set.of("txt", "md").contains(extension)) return "text";
+        if (mime.startsWith("image/")) return "image";
+        if (mime.startsWith("video/")) return "video";
+        if (mime.equals("application/vnd.android.package-archive") || extension.equals("apk")) return "package";
+        return "other";
+    }
+
+    // ---------------------------------------------------------------- sms
+
+    /**
+     * A received text message. One-time codes never pass: {@link OneTimeCodeFilter} drops them before
+     * anything is stored (the Assistant's receiver drops them before the call too). The category is the
+     * match key; a `personal` message is delivered only to a binding whose allow list names the sender.
+     */
+    static Normalized sms(JSONObject in) throws Exception {
+        String sender = in.optString("sender").trim(), body = in.optString("body");
+        if (sender.isEmpty() || sender.length() > 64) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+        if (OneTimeCodeFilter.matches(body) || OneTimeCodeFilter.matches(sender)) return Normalized.skip("one_time_code");
+        String text = clip(body, MAX_TEXT, true);
+        if (text.isEmpty()) return Normalized.skip("empty");
+        String category = smsCategory(body);
+        long receivedAt = in.optLong("receivedAt");
+        JSONObject payload = new JSONObject().put("sender", clip(sender, 64, false)).put("category", category).put("body", text).put("receivedAt", receivedAt);
+        String contact = clip(in.optString("contactName"), MAX_NAME, false);
+        if (!contact.isEmpty()) payload.put("contactName", contact);
+        if (body.length() > text.length()) payload.put("bodyTruncated", true).put("bodyLength", body.length());
+        return new Normalized(category, "sms:" + digest(sender + "\n" + receivedAt + "\n" + body), payload, null, null);
+    }
+
+    private static final Pattern SMS_BILL = Pattern.compile("账单|帳單|还款|還款|扣款|消费|消費|余额|餘額|缴费|繳費|话费|話費|欠费|欠費|bill|statement|payment due|amount due|charged|invoice|balance");
+    private static final Pattern SMS_DELIVERY = Pattern.compile("快递|快遞|包裹|派送|签收|簽收|物流|驿站|驛站|配送|运单|運單|parcel|package|delivered|delivery|shipment|shipped|tracking|courier");
+    private static final Pattern SMS_TRAVEL = Pattern.compile("航班|登机|登機|值机|值機|列车|列車|车次|車次|高铁|高鐵|火车|火車|酒店|入住|行程|出行|flight|boarding|gate|train|hotel|check-in|itinerary|reservation|booking");
+    private static final Pattern SMS_NOTICE = Pattern.compile("通知|提醒|公告|预约|預約|notice|reminder|appointment|alert|scheduled");
+
+    /** Mechanical keyword category of a message; anything else is `personal`. */
+    static String smsCategory(String body) {
+        String lower = body == null ? "" : body.toLowerCase(Locale.ROOT);
+        if (SMS_BILL.matcher(lower).find()) return "bill";
+        if (SMS_DELIVERY.matcher(lower).find()) return "delivery";
+        if (SMS_TRAVEL.matcher(lower).find()) return "travel";
+        if (SMS_NOTICE.matcher(lower).find()) return "notice";
+        return "personal";
+    }
+
+    // ---------------------------------------------------------------- missed call
+
+    /**
+     * A missed call from the system call log. Withheld and unknown numbers are dropped; a number that is
+     * not a contact is keyed `unknown` and delivered only to a binding whose allow list names it.
+     */
+    static Normalized missedCall(JSONObject in) throws Exception {
+        long callId = in.optLong("callId", -1);
+        if (callId <= 0) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+        String number = in.optString("number").trim(), presentation = in.optString("presentation", "allowed");
+        if (!"allowed".equals(presentation) || number.isEmpty() || number.equals("-1") || number.equals("-2")) return Normalized.skip("anonymous");
+        if (number.length() > 40) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+        String contact = clip(in.optString("contactName"), MAX_NAME, false);
+        boolean known = in.optBoolean("contactKnown") && !contact.isEmpty();
+        JSONObject payload = new JSONObject().put("callId", callId).put("number", clip(number, 40, false)).put("contactKnown", known)
+                .put("at", in.optLong("at"));
+        if (known) payload.put("contactName", contact);
+        int rings = in.optInt("ringSeconds", -1);
+        if (rings >= 0) payload.put("ringSeconds", Math.min(rings, 600));
+        return new Normalized(known ? "contact" : "unknown", "call:" + callId, payload, null, null);
+    }
+
+    // ---------------------------------------------------------------- device context
+
+    /** Record a raw device state in the gate; the event follows from {@link #publishSettled} once it held. */
+    static JSONObject deviceContext(DeviceContextGate gate, String producer, JSONObject in, long now) throws Exception {
+        if (gate == null) throw new IllegalStateException("EVENT_SOURCE_UNAVAILABLE");
+        String signal = in.optString("signal"), state = in.optString("state");
+        Set<String> states = DEVICE_SIGNALS.get(signal);
+        if (states == null || !states.contains(state)) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+        String device = in.optString("deviceId");
+        if (!device.isEmpty() && !device.matches("[a-f0-9]{8,64}")) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+        JSONObject payload = new JSONObject().put("signal", signal).put("state", state).put("changedAt", in.optLong("changedAt", now));
+        String plug = in.optString("plugType");
+        if (signal.equals("charging") && Set.of("ac", "usb", "wireless", "dock").contains(plug)) payload.put("plugType", plug);
+        String name = clip(in.optString("deviceName"), 80, false);
+        if (signal.endsWith("bluetooth_audio") || signal.equals("car_bluetooth")) {
+            if (!name.isEmpty()) payload.put("deviceName", name);
+            if (!device.isEmpty()) payload.put("deviceId", device.substring(0, Math.min(16, device.length())));
+        }
+        String channel = signal + (device.isEmpty() ? "" : ":" + device);
+        String verdict = gate.observe(new DeviceContextGate.Observation(producer, channel, state, signal + "." + state, payload, now));
+        return skipped(verdict).put("settleMs", DeviceContextGate.SETTLE_MS);
+    }
+
+    /** Publish the device transitions that settled. Called from the bus timer; a failure only drops that transition. */
+    static int publishSettled(ProactiveEventBus bus, DeviceContextGate gate, long now) {
+        int published = 0;
+        for (DeviceContextGate.Transition transition : gate.due(now)) {
+            DeviceContextGate.Observation o = transition.observation();
+            try {
+                JSONObject payload = new JSONObject(o.payload().toString()).put("previousState", transition.previous()).put("settledAt", transition.settledAt());
+                bus.publish(ProactiveEventBus.Producer.firstParty(o.producer(), null), DEVICE_CONTEXT, o.matchKey(),
+                        "ctx:" + digest(o.channel()).substring(0, 12) + ":" + o.state() + ":" + transition.settledAt(), payload);
+                published++;
+            } catch (Exception failure) {
+                System.err.println("Device context event not published: " + failure.getMessage());
+            }
+        }
+        return published;
+    }
+
+    // ---------------------------------------------------------------- sender selectors
+
+    /**
+     * Validate a binding's selector lists. Returns the normalized lists (empty lists omitted), or throws.
+     * Senders match a whole field case-insensitively; patterns are globs ({@code *} any run, {@code ?} one
+     * character) over the same fields. Matching is mechanical: no field is interpreted.
+     */
+    static JSONObject selectors(String source, JSONObject spec, JSONObject before) throws Exception {
+        JSONObject out = new JSONObject();
+        boolean any = false;
+        for (String field : SELECTOR_FIELDS) {
+            Object raw = spec.has(field) ? spec.opt(field) : before == null ? null : before.opt(field);
+            if (raw == null || raw == JSONObject.NULL) continue;
+            if (!(raw instanceof JSONArray list) || list.length() > MAX_SELECTOR_ENTRIES) throw new IllegalArgumentException("EVENT_SELECTOR_INVALID");
+            JSONArray clean = new JSONArray();
+            for (int i = 0; i < list.length(); i++) {
+                Object entry = list.get(i);
+                if (!(entry instanceof String text)) throw new IllegalArgumentException("EVENT_SELECTOR_INVALID");
+                String value = ProactiveEventBus.line(text, MAX_SELECTOR_LENGTH);
+                if (value.isEmpty() || field.endsWith("Patterns") && value.replace("*", "").replace("?", "").isEmpty())
+                    throw new IllegalArgumentException("EVENT_SELECTOR_INVALID");
+                clean.put(value);
+            }
+            if (clean.length() == 0) continue;
+            any = true;
+            out.put(field, clean);
+        }
+        if (any && !SELECTOR_SOURCES.contains(source)) throw new IllegalArgumentException("EVENT_SELECTOR_UNSUPPORTED");
+        return out;
+    }
+
+    /** The sender and title fields a selector compares, per source. */
+    static List<String> selectorValues(String source, JSONObject payload) {
+        List<String> values = new ArrayList<>();
+        String[] fields = switch (source) {
+            case NOTIFICATION -> new String[]{"title", "conversation"};
+            case SMS -> new String[]{"sender", "contactName"};
+            case MISSED_CALL -> new String[]{"number", "contactName"};
+            default -> new String[0];
+        };
+        for (String field : fields) {
+            String value = payload.optString(field).trim();
+            if (!value.isEmpty()) values.add(value.toLowerCase(Locale.ROOT));
+        }
+        return values;
+    }
+
+    /**
+     * Whether {@code binding} takes this event: deny lists win, then a non-empty allow list must match, and
+     * a sender-grant key (personal SMS, unknown caller) needs an allow-list match even without one.
+     */
+    static boolean selects(JSONObject binding, String source, String matchKey, Object payload) {
+        boolean grantKey = SENDER_GRANT_KEYS.getOrDefault(source, Set.of()).contains(matchKey);
+        if (!SELECTOR_SOURCES.contains(source)) return true;
+        boolean hasAllow = binding.has("allowSenders") || binding.has("allowPatterns");
+        boolean hasDeny = binding.has("denySenders") || binding.has("denyPatterns");
+        if (!hasAllow && !hasDeny && !grantKey) return true;
+        List<String> values = payload instanceof JSONObject object ? selectorValues(source, object) : List.of();
+        if (matchesAny(values, binding.optJSONArray("denySenders"), false) || matchesAny(values, binding.optJSONArray("denyPatterns"), true)) return false;
+        if (!hasAllow) return !grantKey;
+        return matchesAny(values, binding.optJSONArray("allowSenders"), false) || matchesAny(values, binding.optJSONArray("allowPatterns"), true);
+    }
+
+    private static boolean matchesAny(List<String> values, JSONArray entries, boolean glob) {
+        if (entries == null) return false;
+        for (int i = 0; i < entries.length(); i++) {
+            String entry = entries.optString(i).toLowerCase(Locale.ROOT);
+            for (String value : values) if (glob ? globMatch(entry, value) : normalizedSender(entry).equals(normalizedSender(value))) return true;
+        }
+        return false;
+    }
+
+    /** Senders compare without spaces and dashes so "+86 138-0000-0000" equals "+8613800000000". */
+    private static String normalizedSender(String value) {
+        return value.replaceAll("[\\s()-]", "");
+    }
+
+    /** Linear-time glob match ({@code *} and {@code ?}); no regular expression is built from user text. */
+    static boolean globMatch(String pattern, String text) {
+        int p = 0, t = 0, star = -1, mark = 0;
+        while (t < text.length()) {
+            if (p < pattern.length() && (pattern.charAt(p) == '?' || pattern.charAt(p) == text.charAt(t))) { p++; t++; }
+            else if (p < pattern.length() && pattern.charAt(p) == '*') { star = p++; mark = t; }
+            else if (star >= 0) { p = star + 1; t = ++mark; }
+            else return false;
+        }
+        while (p < pattern.length() && pattern.charAt(p) == '*') p++;
+        return p == pattern.length();
+    }
+
     /**
      * Fields of a finished TaskBroker task, read from its directory (request, state, result). Never
      * throws for a damaged record: a record that cannot be read reports nothing.
@@ -250,6 +562,10 @@ final class ProactiveEventSources {
         int cut = max - 1;
         if (Character.isHighSurrogate(text.charAt(cut - 1))) cut--;
         return text.substring(0, cut) + "…";
+    }
+
+    static boolean validPackage(String pkg) {
+        return pkg != null && pkg.length() <= MAX_NAME && pkg.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+");
     }
 
     /** {@code value} as a match key when it is one, otherwise a stable hashed key with {@code prefix}. */

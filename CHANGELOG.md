@@ -7,6 +7,9 @@ Versioned, user-facing records following Keep a Changelog conventions. Source-pr
 ### Added
 - Add an x86_64 Windows emulator build target, export script, and cloud build driver (`emulator-x86_64-202612030738` preview).
 - Add a durable proactive event bus to the task service and wire the five P0 proactive event sources with CI gating. Conversations can subscribe to event sources with immediate, batched, or silent delivery, one-shot waits, and cron schedules; due events become queued tasks, while Agent-created bindings ask before each run. Events arrive as bounded, untrusted Harness context and can be managed via `events/*` or the Agent `events` tool.
+- Add five Android device proactive event sources to the event bus: `screenshot` and `file_download` (MediaStore metadata only, Taku's own and sensitive-app files skipped), `sms` (verification codes and other one-time codes are always dropped before the bus; bills, deliveries, travel and notices pass, personal messages only from allow-listed senders), `device_context` (charging, Bluetooth audio, car and driving transitions with a 10 s settle window and 60 s cooldown) and `missed_call` (contacts by default, unknown numbers only when allow-listed). All are private: only the user can bind them.
+- Add sender selectors (`allowSenders`, `allowPatterns`, `denySenders`, `denyPatterns`) to `notification`, `sms` and `missed_call` bindings, so chat notifications can wake a conversation for chosen people or groups only; existing bindings are unchanged.
+- Add server-side snooze for event proposals (`events/snooze` with `delayMinutes` or `snoozeUntil`): the snooze time is persisted, survives restarts, and the proposal asks again with a fresh notification when it is due.
 
 ### Fixed
 - Keep model connection switches and composer send reservation in one synchronization boundary; after a lost switch response, reconcile the connection before accepting another send.
