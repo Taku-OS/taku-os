@@ -58,7 +58,7 @@ public final class NativeBridgeSubgoalTest {
                 && subgoal.getJSONArray("required").similar(new JSONArray().put("goal")), "real thread/start exposes strict dynamic schema");
         JSONObject properties = subgoal.getJSONObject("properties");
         check(properties.length() == 6 && properties.getJSONObject("maxSteps").getInt("default") == 6
-                && properties.getJSONObject("maxSteps").getInt("maximum") == 10
+                && properties.getJSONObject("maxSteps").getInt("maximum") == 16
                 && properties.getJSONObject("timeoutMs").getInt("default") == 25000
                 && properties.getJSONObject("timeoutMs").getInt("maximum") == 60000
                 && properties.getJSONObject("model").getString("default").equals("chatgpt-api/gpt-6.1-terra")
@@ -485,12 +485,44 @@ public final class NativeBridgeSubgoalTest {
         cases++;
     }
 
+    private static void batchedRouting() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.model(batch(tap(100, 200), SWIPE, tap(320, 420)), DONE);
+            var request = call("act_subgoal", args().put("maxSteps", 2));
+            var result = expect(request(fixture, request).reply(), "done", "GOAL_VISIBLE", 2, "dispatched", true);
+            check(fixture.delivered.equals(List.of("tap 100,200", "swipe")) && fixture.frames.get() == 2
+                    && fixture.bodies.size() == 2 && result.getJSONArray("trace").getString(0).endsWith("→ batched"),
+                    "remaining action budget truncates the batch and preserves per-input receipts");
+            var last = fixture.bodies.get(1).getJSONArray("input").getJSONObject(1).getJSONArray("content").getJSONObject(0);
+            check(last.getString("text").contains("Remaining steps: 0"), "final model call can only report a verdict");
+            expect(request(fixture, request).reply(), "rejected_before_input", "DUPLICATE_CALL", 0, "unknown", false);
+            check(fixture.inputCount() == 2, "batch receipts prevent replay");
+        }
+        try (var fixture = new Fixture()) {
+            fixture.beforeInput = () -> {
+                try (CleanupWork.Held held = NativeBridge.lock()) { NativeBridge.phonePermissions.put(thread, "readOnly"); }
+            };
+            fixture.model(batch(tap(100, 200), tap(320, 420)));
+            expect(start(fixture).reply(), "needs_brain", "ACTION_PERMISSION_CHANGED", 1, "dispatched", false);
+            check(fixture.inputCount() == 1 && fixture.frames.get() == 1, "permission revoked between actions stops the batch");
+        }
+        try (var fixture = new Fixture()) {
+            fixture.beforeInput = () -> fixture.page++;
+            fixture.model(batch(tap(100, 200), tap(320, 420)), DONE);
+            expect(start(fixture).reply(), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            check(fixture.inputCount() == 1 && fixture.frames.get() == 2 && fixture.bodies.size() == 2,
+                    "a different verified page requires a new model frame before more input");
+        }
+        cases++;
+    }
+
     public static void main(String[] args) throws Exception {
         TaskBroker.ROOT = Files.createTempDirectory("native-subgoal-").toFile();
         CodexAppServer.shared = server;
         try {
             schema();
             threeStepsAndNoReplay();
+            batchedRouting();
             guardPreflight();
             unsafeProbeStaysLocal();
             boundedBackAndType();

@@ -37,6 +37,20 @@ public final class PhoneSubgoalActorTest {
                 + ",\"toX\":" + toX + ",\"toY\":" + toY + ",\"durationMs\":100}";
     }
 
+    static PhoneSubgoalModel.Action singleAction(String text) throws IOException {
+        return PhoneSubgoalModel.parsePlan(text).actions().get(0);
+    }
+
+    static String batch(String... singleActions) {
+        JSONArray items = new JSONArray();
+        for (String single : singleActions) {
+            JSONObject item = new JSONObject(single);
+            item.remove("reason");
+            items.put(item);
+        }
+        return new JSONObject().put("actions", items).put("reason", "same-page actions").toString();
+    }
+
     static JSONObject args() { return new JSONObject().put("goal", "Go to the next verified page"); }
     static JSONObject envelope(String action) {
         return new JSONObject().put("status", "completed").put("output", new JSONArray()
@@ -95,7 +109,7 @@ public final class PhoneSubgoalActorTest {
         volatile CountDownLatch holdTap, tapEntered;
         volatile java.lang.Process unconfirmedProcess;
         volatile Runnable beforeInput;
-        volatile Runnable afterFencedCapture;
+        volatile Runnable afterFencedCapture, beforeCapture;
 
         Fixture() throws Exception { this(DiningBookingInput.PACKAGE); }
 
@@ -222,6 +236,7 @@ public final class PhoneSubgoalActorTest {
                     "capture holds no broker lock and preserves live probe ownership");
             check(mode.equals("compact"), "every actor frame uses compact capture");
             if (sequence >= 0 && missing) return null;
+            if (beforeCapture != null) beforeCapture.run();
             long now = System.nanoTime(), next = frames.incrementAndGet();
             var selection = ModelCapture.parse(new String[]{"model-capture", screen.generation, mode,
                     Long.toString(sequence), Long.toString(end)});
@@ -348,6 +363,7 @@ public final class PhoneSubgoalActorTest {
                 && content.length() == 2 && content.getJSONObject(0).getString("type").equals("input_text")
                 && content.getJSONObject(1).getString("type").equals("input_image"), "one JPEG and current text");
         String text = content.getJSONObject(0).getString("text");
+        check(text.contains("\nRemaining steps: "), "fast model sees the remaining input budget");
         String history = text.substring(text.indexOf("\nRecent: ") + "\nRecent: ".length());
         check(history.lines().count() == recent && !text.contains("private model text"), "last two broker summaries only");
         String url = content.getJSONObject(1).getString("image_url"), prefix = "data:image/jpeg;base64,";
@@ -397,7 +413,7 @@ public final class PhoneSubgoalActorTest {
         try (var fixture = new Fixture()) {
             for (JSONObject args : List.of(new JSONObject(), args().put("goal", "  "), args().put("goal", "😀".repeat(1001)),
                     args().put("timeoutMs", 60001), args().put("timeoutMs", 999), args().put("maxSteps", 0),
-                    args().put("maxSteps", 11), args().put("maxSteps", 1.0), args().put("maxSteps", "1"),
+                    args().put("maxSteps", 17), args().put("maxSteps", 1.0), args().put("maxSteps", "1"),
                     args().put("returnFinalFrame", "true"), args().put("displayId", 7))) {
                 expect(fixture.run(args), "rejected_before_input", "INVALID_ARGUMENT", 0, "rejected_before_input", false);
             }
@@ -429,10 +445,10 @@ public final class PhoneSubgoalActorTest {
     }
 
     private static void actionFormatsAndDiagnostics() throws Exception {
-        var whole = PhoneSubgoalModel.parseAction(tap(232, 540).replace("232", "232.0"));
-        var half = PhoneSubgoalModel.parseAction(tap(232, 540).replace("232", "232.5"));
+        var whole = singleAction(tap(232, 540).replace("232", "232.0"));
+        var half = singleAction(tap(232, 540).replace("232", "232.5"));
         check(whole.x() == 232 && half.x() == 233 && half.y() == 540, "tap coordinates round to pixels");
-        var swipe = PhoneSubgoalModel.parseAction("""
+        var swipe = singleAction("""
                 {"action":"swipe","reason":"scroll","fromX":120.5,"fromY":3.2e2,
                  "toX":550.1,"toY":320.5,"durationMs":300.5}
                 """).swipe();
@@ -504,8 +520,91 @@ public final class PhoneSubgoalActorTest {
                 "diagnostic file contains exactly the latest rejection");
     }
 
+    private static void batchFormats() throws Exception {
+        String edgeTap = tap(719, 1279);
+        for (int size = 1; size <= 6; size++) {
+            var actions = PhoneSubgoalModel.parsePlan(batch(Collections.nCopies(size, edgeTap).toArray(String[]::new))).actions();
+            check(actions.size() == size && actions.stream().allMatch(action -> action.x() == 719 && action.y() == 1279),
+                    "batch length and edge coordinates");
+        }
+        check(PhoneSubgoalModel.parsePlan(batch(edgeTap, SWIPE, TYPE, BACK)).actions().stream()
+                .map(PhoneSubgoalModel.Action::kind).toList().equals(List.of(Kind.TAP, Kind.SWIPE, Kind.TYPE_TEXT, Kind.BACK)),
+                "all four actionable kinds preserve order");
+        check(PhoneSubgoalModel.parsePlan(DONE).actions().equals(List.of(singleAction(DONE)))
+                && PhoneSubgoalModel.parsePlan(edgeTap).actions().equals(List.of(singleAction(edgeTap))), "legacy input is a singleton plan");
+        String valid = batch(edgeTap);
+        for (String invalid : List.of(batch(), batch(edgeTap, edgeTap, edgeTap, edgeTap, edgeTap, edgeTap, edgeTap),
+                batch(edgeTap, DONE), batch(BLOCKED), batch(tap(720, 200)), batch(swipe(40, 50, 60, 1280)), batch(tap(-1, 200)),
+                valid.replace("719", "719.1"), valid.replace("\"x\":719", "\"x\":719,\"x\":20"),
+                valid.replace("\"x\":719", "\"x\":{\"nested\":719}"),
+                valid.replace("\"x\":719", "\"x\":719,\"extra\":null"),
+                valid.replace("\"x\":719", "\"x\":719,\"reason\":\"nested\""),
+                "{\"action\":\"back\",\"actions\":[{\"action\":\"back\"}],\"reason\":\"mixed\"}",
+                "{\"reason\":\"two arrays\",\"actions\":[{\"action\":\"back\"}],\"actions\":[{\"action\":\"back\"}]}",
+                valid + " trailing")) {
+            try {
+                PhoneSubgoalModel.parsePlan(invalid);
+                throw new AssertionError("invalid batch was accepted: " + invalid);
+            } catch (IOException rejected) {
+                check("MODEL_INVALID".equals(rejected.getMessage()), "malformed batch is rejected");
+            }
+        }
+        cases++;
+    }
+
+    private static void settledObservation() throws Exception {
+        for (int recoveredAt : new int[]{3, 4, -1}) {
+            try (var fixture = new Fixture()) {
+                fixture.beforeInput = () -> fixture.unsafe = true;
+                fixture.beforeCapture = () -> {
+                    if (fixture.frames.get() + 1 == recoveredAt) {
+                        fixture.color = 6;
+                        fixture.unsafe = false;
+                    }
+                };
+                fixture.model(tap(100, 200));
+                if (recoveredAt > 0) fixture.model(DONE);
+                JSONObject reply = fixture.run(args());
+                if (recoveredAt > 0) {
+                    var result = expect(reply, "done", "GOAL_VISIBLE", 1, "dispatched", true);
+                    String settledImage = "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(jpeg(152, false));
+                    check(fixture.frames.get() == recoveredAt && result.getJSONObject("finalFrame").getInt("frameSequence") == recoveredAt
+                            && fixture.bodies.get(1).getJSONArray("input").getJSONObject(1).getJSONArray("content")
+                                    .getJSONObject(1).getString("image_url").equals(settledImage)
+                            && reply.getJSONArray("contentItems").getJSONObject(1).getString("imageUrl").equals(settledImage),
+                            "the newly captured settled frame is used by the model and caller");
+                } else {
+                    expect(reply, "needs_brain", "SURFACE_UNVERIFIED", 1, "dispatched", false);
+                    check(fixture.frames.get() == 4 && fixture.bodies.size() == 1 && fixture.surfaceReads.get() == 6,
+                            "two retries are bounded and unsafe images stay local");
+                }
+            }
+        }
+        try (var fixture = new Fixture()) {
+            AtomicInteger captures = new AtomicInteger();
+            fixture.beforeInput = () -> fixture.unsafe = true;
+            fixture.beforeCapture = () -> {
+                if (captures.incrementAndGet() == 3) {
+                    fixture.frames.decrementAndGet();
+                    fixture.unsafe = false;
+                }
+            };
+            fixture.model(tap(100, 200), DONE);
+            var result = expect(fixture.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            check(captures.get() == 4 && result.getJSONObject("finalFrame").getInt("frameSequence") == 3,
+                    "a new capture request must not return the rejected animation frame again");
+        }
+        try (var fixture = new Fixture()) {
+            fixture.beforeInput = () -> fixture.probeFailure = new IOException("AUTOMATION_CLEANUP_UNVERIFIED");
+            fixture.model(tap(100, 200));
+            expect(fixture.run(args()), "needs_brain", "INPUT_BUSY", 1, "dispatched", false);
+            check(fixture.frames.get() == 2, "cleanup failures do not retry");
+        }
+        cases++;
+    }
+
     private static void budget() throws Exception {
-        for (int limit : List.of(1, 10)) {
+        for (int limit : List.of(1, 16)) {
             try (var fixture = new Fixture()) {
                 for (int step = 0; step <= limit; step++) fixture.model(tap(25 + step * 30, 100));
                 expect(fixture.run(args().put("maxSteps", limit).put("timeoutMs", 45000)), "budget_exhausted", "STEP_LIMIT",
@@ -564,6 +663,18 @@ public final class PhoneSubgoalActorTest {
             fixture.still = true;
             fixture.model(tap(100, 200), tap(100, 200), DONE);
             expect(fixture.run(args()), "done", "GOAL_VISIBLE", 2, "dispatched", true);
+        }
+        try (var fixture = new Fixture()) {
+            fixture.model(batch(SWIPE, SWIPE), DONE);
+            expect(fixture.run(args()), "done", "GOAL_VISIBLE", 2, "dispatched", true);
+            check(fixture.frames.get() == 2, "same-direction swipe batch progresses without intermediate frames");
+        }
+        for (String repeated : List.of(batch(tap(100, 200), tap(104, 207)), batch(SWIPE, swipe(550, 320, 120, 320)))) {
+            try (var fixture = new Fixture()) {
+                fixture.model(repeated);
+                expect(fixture.run(args()), "blocked", "REPEATED_ACTION", 1, "dispatched", true);
+                check(fixture.inputCount() == 1 && fixture.frames.get() == 2, "intra-batch repetition stops at the first action");
+            }
         }
         PhoneSubgoalSurface.Luma plain = decode(jpeg(32, false)), local = decode(jpeg(32, true));
         check(!plain.unchanged(local), "the progress check detects local visual changes");
@@ -680,10 +791,10 @@ public final class PhoneSubgoalActorTest {
                 .put(node(button, "Details", rect(10, 120, 220, 220)).put("clickable", true)));
         JSONObject scene = new JSONObject().put("displayId", 7).put("windows", new JSONArray().put(window));
         var safe = match(scene.toString(), 7, pkg, profiles);
-        check(safe.region(PhoneSubgoalModel.parseAction(tap(100, 200))).identity().startsWith(button), "approved static window and control");
+        check(safe.region(singleAction(tap(100, 200))).identity().startsWith(button), "approved static window and control");
         for (String invalid : List.of("coordinate", "overlay", "disabled")) {
             try {
-                if (invalid.equals("coordinate")) safe.region(PhoneSubgoalModel.parseAction(tap(350, 460)));
+                if (invalid.equals("coordinate")) safe.region(singleAction(tap(350, 460)));
                 if (invalid.equals("overlay")) {
                     window.put("layer", 1);
                     window.put("nodes", new JSONArray().put(node(anchor, "Different", rect(0, 0, 720, 120))));
@@ -715,18 +826,18 @@ public final class PhoneSubgoalActorTest {
         }
         var safe = match(scene(pkg, true).toString(), 7, pkg, enabled);
         check(safe.page().equals("fixture/editor") && safe.window() == 22, "title, description, resource ID and bounds select a mode");
-        check(safe.region(PhoneSubgoalModel.parseAction(TYPE)).nodeIndex() == 2
-                && safe.region(PhoneSubgoalModel.parseAction(BACK)).kind() == Kind.BACK
-                && safe.region(PhoneSubgoalModel.parseAction(swipe(60, 575, 500, 575))).kind() == Kind.SWIPE,
+        check(safe.region(singleAction(TYPE)).nodeIndex() == 2
+                && safe.region(singleAction(BACK)).kind() == Kind.BACK
+                && safe.region(singleAction(swipe(60, 575, 500, 575))).kind() == Kind.SWIPE,
                 "explicit actions resolve on a verified mode");
         try {
-            safe.region(PhoneSubgoalModel.parseAction(swipe(60, 650, 500, 650)));
+            safe.region(singleAction(swipe(60, 650, 500, 650)));
             throw new AssertionError("swipe crossed excluded area");
         } catch (IOException denied) { check("SURFACE_UNVERIFIED".equals(denied.getMessage()), "entire swipe stays outside exclusions"); }
         var moved = scene(pkg, true);
         nodes(moved).getJSONObject(1).put("bounds", rect(50, 160, 280, 250));
         try {
-            verify(safe, match(moved.toString(), 7, pkg, enabled), PhoneSubgoalModel.parseAction(tap(100, 200)));
+            verify(safe, match(moved.toString(), 7, pkg, enabled), singleAction(tap(100, 200)));
             throw new AssertionError("target movement accepted");
         } catch (IOException changed) { check("SCENE_CHANGED".equals(changed.getMessage()), "moving a target invalidates its proof"); }
         deniesSurface("malformed JSON", "{", pkg, enabled);
@@ -817,13 +928,20 @@ public final class PhoneSubgoalActorTest {
         try (var fixture = new Fixture(DiningBookingInput.PACKAGE, probe)) {
             fixture.allowAuxiliary = true;
             fixture.probeScene = scene(DiningBookingInput.PACKAGE, true);
-            fixture.beforeInput = () -> check(children.size() == 1 && !children.get(0).isAlive()
-                    && children.get(0).exitValue() == 0, "the warm probe disconnects before ACTION_SET_TEXT");
-            fixture.model(TYPE, DONE);
+            fixture.beforeInput = () -> {
+                if (fixture.delivered.size() == 1)
+                    check(children.size() == 1 && children.get(0).isAlive(), "initial capture and first tap reuse the warm probe");
+                if (fixture.delivered.size() == 2)
+                    check(children.size() == 1 && !children.get(0).isAlive()
+                            && children.get(0).exitValue() == 0, "the warm probe disconnects before ACTION_SET_TEXT");
+                if (fixture.delivered.size() == 3)
+                    check(children.size() == 2 && children.get(1).isAlive(), "one replacement probe is reused after ACTION_SET_TEXT");
+            };
+            fixture.model(batch(tap(100, 200), TYPE, tap(205, 215)), DONE);
             expect(fixture.run(captionGoal().put("goal", "Type TEXT_JSON=" + JSONObject.quote(CAPTION) + ", then confirm")),
-                    "done", "GOAL_VISIBLE", 1, "dispatched", true);
-            check(fixture.surfaceReads.get() == 5 && children.size() == 2 && children.stream().noneMatch(Process::isAlive),
-                    "the actor reuses the probe, restarts it after text and closes it after the final verification");
+                    "done", "GOAL_VISIBLE", 3, "dispatched", true);
+            check(fixture.surfaceReads.get() == 7 && children.size() == 2 && children.stream().noneMatch(Process::isAlive),
+                    "the final frame and verdict reuse the replacement probe until cleanup");
             check(!PhoneTextInput.AUTOMATION_LOCK.isHeldByCurrentThread(), "actor cleanup releases probe ownership");
         }
 
@@ -916,6 +1034,8 @@ public final class PhoneSubgoalActorTest {
             whiteList();
             argumentAndOutputValidation();
             actionFormatsAndDiagnostics();
+            batchFormats();
+            settledObservation();
             budget();
             repetitionAndProgress();
             hotProbeLifecycle();

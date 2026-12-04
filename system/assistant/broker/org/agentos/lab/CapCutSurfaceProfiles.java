@@ -210,14 +210,15 @@ final class CapCutSurfaceProfiles {
             return true;
         }
         Node toolbar = node.ancestor(id("dockerContainer"));
-        if (toolbar != null && deleteLabel(node.text()) && deleteLabel(node.contentDesc()) && node.hint().isEmpty()
+        if (toolbar != null && toolbar.ancestor(id("editStateUiLayout")) != null
+                && deleteLabel(node.text()) && deleteLabel(node.contentDesc()) && node.hint().isEmpty()
                 && ("Delete".equals(node.text()) || "Delete".equals(node.contentDesc()))
-                && !node.hasStructuralRisk(CHROME_MODAL)) {
+                && !node.hasRisk() && !node.hasStructuralRisk(CHROME_MODAL)) {
             Node item = node.clickableTarget();
             if (item == null || !below(item, toolbar) || !toolbar.bounds().contains(item.bounds())
                     || !EDITOR_WORKSPACE.contains(item.bounds()) || !item.bounds().contains(node.bounds()))
                 throw reject("delete_tool_geometry", profile, node);
-            if (cover == null || !cover.bounds().contains(item.bounds())) excluded.add(item.bounds());
+            if (profile != EDITOR && (cover == null || !cover.bounds().contains(item.bounds()))) excluded.add(item.bounds());
             return true;
         }
         if (capcutId && local.equals("vip_group") && node.className().equals("android.view.ViewGroup") && toolbar != null && emptyChrome(node)) {

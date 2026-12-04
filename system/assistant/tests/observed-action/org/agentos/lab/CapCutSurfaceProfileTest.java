@@ -88,7 +88,7 @@ public final class CapCutSurfaceProfileTest {
 
     private static void allow(Snapshot surface, String... actions) throws Exception {
         for (String action : actions) {
-            var parsed = PhoneSubgoalModel.parseAction(action);
+            var parsed = singleAction(action);
             check(surface.region(parsed).kind() == parsed.kind(), surface.page() + " permits " + action);
         }
     }
@@ -132,9 +132,9 @@ public final class CapCutSurfaceProfileTest {
         Snapshot home = match(raw, display, PACKAGE, profiles);
         check(home.page().equals("capcut_home_v20/home"), "production probe matches the CapCut home profile");
         allow(home, tap(232, 560));
-        deny(() -> home.region(PhoneSubgoalModel.parseAction(tap(120, 137))), "live subscription bar");
-        deny(() -> home.region(PhoneSubgoalModel.parseAction(tap(675, 1086))), "live first project menu");
-        deny(() -> home.region(PhoneSubgoalModel.parseAction(tap(675, 1222))), "live second project menu");
+        deny(() -> home.region(singleAction(tap(120, 137))), "live subscription bar");
+        deny(() -> home.region(singleAction(tap(675, 1086))), "live first project menu");
+        deny(() -> home.region(singleAction(tap(675, 1222))), "live second project menu");
 
         var scene = new JSONObject(raw);
         deny(() -> match(raw, DISPLAY, PACKAGE, profiles), "live scene on a different display");
@@ -152,24 +152,24 @@ public final class CapCutSurfaceProfileTest {
         Snapshot tts = inspect(scenes.get(3), profiles);
         Snapshot text = inspect(scenes.get(4), profiles);
         allow(home, tap(24, 456), tap(232, 560), tap(439, 635));
-        deny(() -> home.region(PhoneSubgoalModel.parseAction(tap(440, 635))), "card boundary");
+        deny(() -> home.region(singleAction(tap(440, 635))), "card boundary");
         allow(editor, tap(400, 870), tap(240, 1244), swipe(540, 874, 390, 874), swipe(600, 1244, 320, 1244), BACK);
         allow(picker, tap(155, 170), tap(130, 130), swipe(160, 804, 160, 220), BACK);
-        deny(() -> picker.region(PhoneSubgoalModel.parseAction(tap(640, 1220))), "disabled Add");
+        deny(() -> picker.region(singleAction(tap(640, 1220))), "disabled Add");
         JSONObject selected = new JSONObject(pickerScene.toString());
         find(selected, "sb_media_select_done", "Add").put("enabled", true).put("text", "Add (1)");
         allow(inspect(selected, profiles), tap(640, 1220));
         allow(tts, tap(420, 880), tap(190, 984), tap(128, 1253), tap(680, 803), tap(500, 1198),
                 swipe(630, 874, 370, 874), swipe(570, 1140, 570, 970), BACK);
         allow(text, tap(300, 420), tap(671, 420), TYPE, BACK);
-        check(nodes(scenes.get(4)).getJSONObject(text.region(PhoneSubgoalModel.parseAction(TYPE)).nodeIndex())
+        check(nodes(scenes.get(4)).getJSONObject(text.region(singleAction(TYPE)).nodeIndex())
                 .getString("resourceId").equals(PACKAGE + ":id/etTextContent"), "typing is bound to the measured node index");
         for (String action : List.of(tap(640, 35), tap(510, 35), tap(479, 18), tap(50, 1100), swipe(450, 900, 550, 25)))
-            deny(() -> editor.region(PhoneSubgoalModel.parseAction(action)), "editor reserved region");
+            deny(() -> editor.region(singleAction(action)), "editor reserved region");
         for (Snapshot panel : List.of(text, tts)) {
             check(panel.exclusions().contains(new Bounds(0, 0, 720, 140)), "panel excludes the editor top bar");
             for (String action : List.of(tap(640, 35), tap(510, 35)))
-                deny(() -> panel.region(PhoneSubgoalModel.parseAction(action)), "panel export exclusion");
+                deny(() -> panel.region(singleAction(action)), "panel export exclusion");
         }
     }
 
@@ -187,7 +187,7 @@ public final class CapCutSurfaceProfileTest {
             check(surface.page().endsWith("/" + PAGES.get(page)), "shifted subscription header permits the front page");
             Bounds excluded = page == 0 ? new Bounds(0, 0, 720, 320) : new Bounds(0, 185, 720, 255);
             check(surface.exclusions().contains(excluded), "shifted header is fully excluded");
-            deny(() -> surface.region(PhoneSubgoalModel.parseAction(tap(130, 220))), "shifted subscription header");
+            deny(() -> surface.region(singleAction(tap(130, 220))), "shifted subscription header");
             if (page == 0) {
                 allow(surface, tap(232, 560));
                 JSONObject overlap = new JSONObject(scene.toString());
@@ -203,7 +203,7 @@ public final class CapCutSurfaceProfileTest {
                 allow(inspect(scene, profiles), tap(232, 320));
             } else {
                 allow(surface, tap(130, 130), tap(155, 280), swipe(160, 804, 160, 260));
-                deny(() -> surface.region(PhoneSubgoalModel.parseAction(swipe(160, 804, 160, 180))),
+                deny(() -> surface.region(singleAction(swipe(160, 804, 160, 180))),
                         "a swipe cannot cross the shifted header");
             }
 
@@ -234,7 +234,7 @@ public final class CapCutSurfaceProfileTest {
                 Snapshot snapshot = inspect(scene, profiles);
                 check(snapshot.page().endsWith(page == 0 ? "/home" : "/picker"), "the covered carousel copy is harmless");
                 allow(snapshot, page == 0 ? tap(232, 560) : tap(155, 170));
-                if (page == 0) deny(() -> snapshot.region(PhoneSubgoalModel.parseAction(tap(600, 350))), "carousel has no home tap region");
+                if (page == 0) deny(() -> snapshot.region(singleAction(tap(600, 350))), "carousel has no home tap region");
             }
             promo.put("parent", indexOf(scene, "main_root_slide"));
             deny(() -> inspect(scene, profiles), "the promo exception requires carousel ancestry");
@@ -253,8 +253,8 @@ public final class CapCutSurfaceProfileTest {
         Snapshot input = inspect(keyboardScene, profiles);
         check(input.exclusions().contains(new Bounds(0, 460, 720, 1280)), "IME bounds are clipped to the verified display");
         allow(input, tap(300, 420), tap(671, 420), TYPE);
-        deny(() -> input.region(PhoneSubgoalModel.parseAction(tap(300, 500))), "keyboard key tap");
-        int editorIndex = input.region(PhoneSubgoalModel.parseAction(TYPE)).nodeIndex();
+        deny(() -> input.region(singleAction(tap(300, 500))), "keyboard key tap");
+        int editorIndex = input.region(singleAction(TYPE)).nodeIndex();
         check(app.getJSONArray("nodes").getJSONObject(editorIndex).getString("resourceId").endsWith(":id/etTextContent")
                 && PhoneTextInput.verifiedApplicationWindow(keyboardScene, input.signature()) == app.getInt("windowId"),
                 "text input verifies the same signed scene and uses the application-local node index");
@@ -263,8 +263,8 @@ public final class CapCutSurfaceProfileTest {
         coveredEditor.getJSONArray("windows").put(keyboard().put("bounds", rect(300, 800, 720, 1280)));
         Snapshot editor = inspect(coveredEditor, profiles);
         allow(editor, tap(240, 1244));
-        deny(() -> editor.region(PhoneSubgoalModel.parseAction(tap(400, 870))), "IME overrides an approved tap region");
-        deny(() -> editor.region(PhoneSubgoalModel.parseAction(swipe(240, 874, 390, 874))), "swipe cannot cross the keyboard");
+        deny(() -> editor.region(singleAction(tap(400, 870))), "IME overrides an approved tap region");
+        deny(() -> editor.region(singleAction(swipe(240, 874, 390, 874))), "swipe cannot cross the keyboard");
 
         ime.put("bounds", rect(0, 410, 720, 1280));
         try {
@@ -291,13 +291,13 @@ public final class CapCutSurfaceProfileTest {
     private static void checkSceneStability(List<JSONObject> scenes, List<SurfaceProfile> profiles) throws Exception {
         JSONObject home = new JSONObject(Files.readString(FIXTURES.resolve("live_probe_home.json")));
         Snapshot initial = inspect(home, profiles);
-        var newVideo = PhoneSubgoalModel.parseAction(tap(232, 560));
+        var newVideo = singleAction(tap(232, 560));
         find(home, "home_background_large_title", null).put("text", "Animate photos in AI Lab");
         find(home, "home_background_indicator_progress", null).put("bounds", rect(633, 413, 680, 418));
         Snapshot animated = inspect(home, profiles);
         check(!initial.signature().equals(animated.signature()), "carousel changed the raw tree");
         verify(initial, animated, newVideo);
-        deny(() -> verify(initial, animated, PhoneSubgoalModel.parseAction(tap(120, 137))), "unchanged header stays excluded");
+        deny(() -> verify(initial, animated, singleAction(tap(120, 137))), "unchanged header stays excluded");
 
         JSONObject window = home.getJSONArray("windows").getJSONObject(0);
         window.put("windowId", initial.window() + 1);
@@ -346,8 +346,8 @@ public final class CapCutSurfaceProfileTest {
             check(surface.page().equals("capcut_home_v20/home"), "home recognition accepts changed header copy");
             check(surface.exclusions().contains(new Bounds(0, 0, 720, 320)), "the whole home header is excluded");
             allow(surface, tap(228, 410), tap(228, 512));
-            deny(() -> surface.region(PhoneSubgoalModel.parseAction(tap(228, 600))), "tap outside the shifted New video card");
-            deny(() -> surface.region(PhoneSubgoalModel.parseAction(tap(120, 137))), "top bar");
+            deny(() -> surface.region(singleAction(tap(228, 600))), "tap outside the shifted New video card");
+            deny(() -> surface.region(singleAction(tap(120, 137))), "top bar");
         }
         appendNode(home, indexOf(home, "main_activity_header_layout"), "memberBadge", "Pro", rect(90, 113, 150, 155), true);
         allow(inspect(home, profiles), tap(228, 512));
@@ -368,7 +368,7 @@ public final class CapCutSurfaceProfileTest {
         Snapshot pickerSurface = inspect(picker, profiles);
         check(pickerSurface.page().equals("capcut_picker_v20/picker"), "the picker covers the home Pro badge");
         allow(pickerSurface, tap(130, 130), tap(155, 170), tap(640, 1220), swipe(160, 804, 160, 220));
-        deny(() -> pickerSurface.region(PhoneSubgoalModel.parseAction(tap(120, 155))), "header overlapping the picker grid");
+        deny(() -> pickerSurface.region(singleAction(tap(120, 155))), "header overlapping the picker grid");
 
         JSONObject editor = new JSONObject(scenes.get(1).toString());
         JSONObject statusBar = find(editor, "status_bar_view", null);
@@ -390,28 +390,27 @@ public final class CapCutSurfaceProfileTest {
             find(editor, "tv_export_resolution", null).put("text", resolution);
             Snapshot surface = inspect(editor, profiles);
             check(surface.page().equals("capcut_editor_v20/editor"), "dynamic toolbar matches editor");
-            check(surface.exclusions().contains(new Bounds(0, 0, 720, 140))
-                    && surface.exclusions().contains(new Bounds(460, 1175, 550, 1280)), "editor excludes export and the entire Delete item");
-            allow(surface, tap(400, 870), tap(240, 1244));
-            for (String action : List.of(tap(640, 95), tap(510, 95), tap(500, 1190), swipe(440, 1240, 560, 1240)))
-                deny(() -> surface.region(PhoneSubgoalModel.parseAction(action)), "dynamic editor reserved control");
+            check(surface.exclusions().contains(new Bounds(0, 0, 720, 140)), "editor excludes export");
+            allow(surface, tap(400, 870), tap(240, 1244), tap(500, 1190));
+            for (String action : List.of(tap(640, 95), tap(510, 95)))
+                deny(() -> surface.region(singleAction(action)), "dynamic editor reserved control");
         }
+        JSONObject previewDelete = new JSONObject(editor.toString());
+        int selection = appendNode(previewDelete, indexOf(previewDelete, "previewerContainer"),
+                "select_frame_layout", "", rect(440, 825, 550, 980), false);
+        int previewButton = appendNode(previewDelete, selection, "delete", "", rect(470, 865, 500, 900), true);
+        nodes(previewDelete).getJSONObject(previewButton).put("className", "android.widget.ImageButton");
+        deny(() -> inspect(previewDelete, profiles).region(singleAction(tap(485, 880))), "preview Delete stays reserved");
         JSONObject movedDelete = new JSONObject(editor.toString());
-        Snapshot editorBeforeMove = inspect(editor, profiles);
-        nodes(movedDelete).getJSONObject(delete).put("bounds", rect(450, 1175, 550, 1280));
-        Snapshot editorAfterMove = inspect(movedDelete, profiles);
-        check(editorBeforeMove.regions().equals(editorAfterMove.regions())
-                && !editorBeforeMove.exclusions().equals(editorAfterMove.exclusions()), "only the Delete exclusion moved");
-        try (var actor = new Fixture(PACKAGE)) {
-            actor.settings = SETTINGS.toString();
-            actor.probeScene = editor.put("displayId", 7);
-            actor.reply(exchange -> {
-                actor.probeScene = movedDelete.put("displayId", 7);
-                send(exchange, 200, envelope(tap(240, 1244)));
-            });
-            expect(actor.run(args()), "needs_brain", "SCENE_CHANGED", 0, "rejected_before_input", false);
-            check(actor.inputCount() == 0, "moving a reserved control blocks even an otherwise allowed input");
-        }
+        nodes(movedDelete).getJSONObject(delete).put("bounds", rect(450, 760, 550, 1280));
+        deny(() -> inspect(movedDelete, profiles), "Delete outside the toolbar is unsafe");
+        JSONObject deleteDialog = overlay(editor, "confirmation_dialog", "Delete", secondaryTools);
+        deny(() -> inspect(deleteDialog, profiles), "Delete in a dialog is unsafe");
+        JSONObject accountDelete = new JSONObject(editor.toString());
+        appendNode(accountDelete, secondaryTools, "delete_account", "Delete", rect(460, 1175, 550, 1280), true);
+        deny(() -> inspect(accountDelete, profiles), "account Delete cannot be treated as a segment tool");
+        JSONObject homeDelete = overlay(home, "project_menu_delete", "Delete", indexOf(home, "base_container"));
+        deny(() -> inspect(homeDelete, profiles), "home project Delete is unsafe");
     }
 
     private static int indexOf(JSONObject scene, String id) {
@@ -615,11 +614,11 @@ public final class CapCutSurfaceProfileTest {
                 actor.beforeInput = () -> actor.probeScene = interrupted;
                 int before = actor.bodies.size(), inputs = actor.inputCount();
                 long captures = actor.frames.get(), probes = actor.surfaceReads.get();
-                actor.model(tap(240, 1244));
+                actor.model(batch(tap(240, 1244), tap(400, 870)));
                 expect(actor.run(args()), "needs_brain", "SURFACE_UNVERIFIED", 1, "dispatched", false);
                 check(actor.bodies.size() == before + 1 && actor.inputCount() == inputs + 1
-                        && actor.frames.get() == captures + 2 && actor.surfaceReads.get() == probes + 4,
-                        "the fenced frame stays private when the post-input probe sees an unsafe surface");
+                        && actor.frames.get() == captures + 4 && actor.surfaceReads.get() == probes + 7,
+                        "an unsafe transition stops the rest of the batch and keeps every retry frame private");
             }
 
             JSONObject home = new JSONObject(scenes.get(0).toString()).put("displayId", 7);
@@ -655,6 +654,49 @@ public final class CapCutSurfaceProfileTest {
             expect(actor.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
             check(actor.delivered.equals(List.of("type_text", "tap 240,1244", "tap 240,1244", "tap 228,560", "swipe", "back")),
                     "real page rules authorize the four action types through the actor");
+        }
+    }
+
+    private static void checkBatches(List<JSONObject> scenes) throws Exception {
+        try (var actor = new Fixture(PACKAGE)) {
+            actor.settings = SETTINGS.toString();
+            var picker = new JSONObject(scenes.get(2).toString()).put("displayId", 7);
+            find(picker, "sb_media_select_done", "Add").put("enabled", true).put("text", "Add (1)");
+            var editor = new JSONObject(scenes.get(1).toString()).put("displayId", 7);
+            actor.probeScene = picker;
+            actor.beforeInput = () -> { if (actor.delivered.size() == 6) actor.probeScene = editor; };
+            actor.model(batch(tap(155, 170), tap(380, 180), tap(620, 190), tap(155, 400), tap(380, 410),
+                    tap(640, 1220)), DONE);
+            var result = expect(actor.run(args()), "done", "GOAL_VISIBLE", 6, "dispatched", true);
+            check(actor.frames.get() == 2 && actor.surfaceReads.get() == 10 && actor.bodies.size() == 2
+                    && result.getJSONArray("trace").getString(0).endsWith("→ batched")
+                    && result.getJSONArray("trace").getString(5).equals("6 tap 640,1220 → fresh_frame"),
+                    "six picker steps use one model plan and one final observation");
+        }
+        try (var actor = new Fixture(PACKAGE)) {
+            actor.settings = SETTINGS.toString();
+            var text = new JSONObject(scenes.get(4).toString()).put("displayId", 7);
+            var focused = new JSONObject(text.toString());
+            find(focused, "etTextContent", null).put("focused", true).put("text", "Previously visible");
+            focused.getJSONArray("windows").put(keyboard());
+            actor.probeScene = text;
+            actor.beforeInput = () -> {
+                if (actor.delivered.size() == 1) actor.probeScene = focused;
+            };
+            actor.model(batch(tap(300, 420), TYPE, tap(671, 420)), DONE);
+            expect(actor.run(captionGoal()), "done", "GOAL_VISIBLE", 3, "dispatched", true);
+            check(actor.delivered.equals(List.of("tap 300,420", "type_text", "tap 671,420"))
+                    && actor.frames.get() == 2 && actor.bodies.size() == 2,
+                    "text is entered against the refreshed editor signature and all three actions share one observation");
+        }
+        try (var actor = new Fixture(PACKAGE)) {
+            actor.settings = SETTINGS.toString();
+            actor.probeScene = new JSONObject(scenes.get(1).toString()).put("displayId", 7);
+            actor.model(batch(tap(240, 1244), tap(640, 35), tap(400, 870)), DONE);
+            var result = expect(actor.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            check(actor.delivered.equals(List.of("tap 240,1244")) && actor.frames.get() == 2
+                    && result.getJSONArray("trace").getString(0).endsWith("→ fresh_frame"),
+                    "Export and later actions stop at the safe batch prefix");
         }
     }
 
@@ -697,13 +739,13 @@ public final class CapCutSurfaceProfileTest {
         closeCapturedPanel(selectedCaption.getJSONArray("windows").getJSONObject(0).getJSONObject("root"));
         Snapshot editingCaption = inspect(replay(selectedCaption, DISPLAY), profiles);
         check(editingCaption.page().equals("capcut_editor_v20/editor"), "closed panel exposes the real text toolbar");
-        deny(() -> editingCaption.region(PhoneSubgoalModel.parseAction(tap(500, 1190))), "delete tool icon and clickable parent");
-        deny(() -> editingCaption.region(PhoneSubgoalModel.parseAction(swipe(440, 1240, 550, 1240))), "swipe crosses Delete");
+        allow(editingCaption, tap(500, 1190));
 
         TaskBroker.ROOT = Files.createTempDirectory("capcut-subgoal-").toFile();
         try {
             checkDynamicLayouts(scenes, profiles);
             checkActor(scenes);
+            checkBatches(scenes);
         } finally {
             SkillUninstall.deleteTree(TaskBroker.ROOT.toPath());
         }
