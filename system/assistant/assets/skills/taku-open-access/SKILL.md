@@ -285,11 +285,16 @@ taku_call "$D" events/authorize '{"id":"bnd_12","authorization":"preauthorized",
 taku_call "$D" events/publish '{"source":"mail","matchKey":"inbox","dedupeKey":"MESSAGE_ID","payload":{"subject":"Hello"}}'
 taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"notification","matchKey":"com.tencent.mm","cadence":"batch","label":"WeChat"}'
 taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"calendar","matchKey":"*","label":"Meetings in 15 min"}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"notification","matchKey":"com.example.chat","allowSenders":["Mom"],"allowPatterns":["*Weekend Hike*"],"denyPatterns":["*promo*"]}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"sms","matchKey":"delivery","cadence":"batch","label":"Parcels"}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"missed_call","matchKey":"contact","label":"Missed calls"}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"device_context","matchKey":"car_bluetooth.connected","label":"In the car"}'
 taku_call "$D" events/buffer '{"threadId":"THREAD_UUID","limit":20,"clear":false}'
 taku_call "$D" events/clearBuffer '{"threadId":"THREAD_UUID","eventIds":["evt_7"]}'
 taku_call "$D" events/proposals '{}'
 taku_call "$D" events/confirm '{"taskId":"TASK_ID","permissionMode":"readOnly"}'
 taku_call "$D" events/decline '{"taskId":"TASK_ID"}'
+taku_call "$D" events/snooze '{"taskId":"TASK_ID","delayMinutes":30}'
 taku_call "$D" events/log '{"limit":50,"payloads":false}'
 taku_call "$D" events/delete '{"id":"bnd_12"}'
 taku_call "$D" events/purge '{"threadId":"THREAD_UUID"}'
@@ -300,14 +305,16 @@ taku_call "$D" events/purge '{"threadId":"THREAD_UUID"}'
 | `status` | `firstPartySources` (each P0 source with its only allowed `producers` and `bindableBy`), counts and the real limits (`limits`): 32 bindings per conversation, 256 total, payload 8192 bytes, 50 events per wake, 200 buffered per conversation, 120 events per source per minute, 30 emits per conversation per hour, 24 wait wakes per conversation per day. |
 | `list` | Optional `threadId`. Bindings with `pending` and `buffered` counts. |
 | `set` | Create (requires `threadId`, `source`, `matchKey` or `cron {expr,timeZone}`) or update by `id` (optional `expectedRevision`; a mismatch returns `EVENT_BINDING_STALE_REVISION`). `cadence`: `immediate` (optional `debounceMs` ≤ 10000; at most 30 s after the first event), `batch` (`batchWindowMs` 10000–21600000, `quietWindowMs` 5000–3600000, default 60000 window) or `silent_buffer`. `doNotDisturb` uses `HH:mm`. `authorization`: `preauthorized` (default for user bindings) or `proposal`. `permissionMode`: `readOnly` (default) or `ask`; `full` is rejected. Reserved sources `cron`/`timer` need the `cron` form. Disabling drops pending deliveries. |
+| `set` selectors | Bindings on `notification`, `sms` and `missed_call` take optional `allowSenders`, `allowPatterns`, `denySenders`, `denyPatterns` (arrays of ≤ 32 strings, 1–120 characters). Senders match the whole field case-insensitively (spaces, dashes and parentheses ignored); patterns are globs (`*`, `?`). Compared fields: notification `title` and `conversation`; sms `sender` and `contactName`; missed_call `number` and `contactName`. Deny wins; with an allow list an event must match it. On update an omitted list is kept and `[]` or `null` clears it. `EVENT_SELECTOR_INVALID`, `EVENT_SELECTOR_UNSUPPORTED` (other sources). |
 | `authorize` | `id`, `authorization`, optional `permissionMode`, optional `expectedRevision`. Use it to preauthorize a binding an agent created. |
 | `publish` | `source` (`[a-z][a-z0-9_.-]{1,63}`, not `cron`/`timer`/`thread` and not a first-party source below), `matchKey` (`[A-Za-z0-9_.:@/+=-]{1,120}`), optional `dedupeKey` (printable ASCII ≤ 200; a repeat within 7 days returns `duplicate:true` and the original `eventId`), `payload` (JSON). Returns `deliveries:0` and `eventId:null` when nothing subscribes; nothing is stored then. |
 | `buffer`, `clearBuffer` | `threadId`; buffer takes `limit` (≤ 100) and `clear`; clearBuffer takes optional `eventIds`. |
-| `proposals`, `confirm`, `decline` | A due proposal is a task in state `needs_user` without the `ready` marker and a task notification. Confirm writes `ready` with optional `permissionMode`; decline cancels it. Either on a closed proposal returns `EVENT_PROPOSAL_NOT_OPEN`. Proposals expire after 24 hours. |
+| `proposals`, `confirm`, `decline` | A due proposal is a task in state `needs_user` without the `ready` marker and a task notification. Confirm writes `ready` with optional `permissionMode`; decline cancels it. Either on a closed proposal returns `EVENT_PROPOSAL_NOT_OPEN`. Proposals expire after 24 hours. `proposals` lists `proposed` and `snoozed` ones (with `snoozeUntil`). |
+| `snooze` | `taskId` and exactly one of `delayMinutes` (1–1440) or `snoozeUntil` (epoch ms, 1 minute to 24 hours ahead). The proposal becomes `snoozed`; its task keeps `needs_user` without `ready`, `state.json` carries `snoozeUntil`, and no notification is posted. At `snoozeUntil` it is `proposed` again with a new 24-hour window and a fresh notification. Confirm or decline still work while snoozed. Errors: `EVENT_SNOOZE_OUT_OF_RANGE`, `EVENT_PROPOSAL_NOT_OPEN`, `EVENT_WAKE_NOT_FOUND`. `status` reports `snoozedProposals`. |
 | `log` | Recent events, newest first; payloads only with `payloads:true`. |
 | `purge` | Removes a conversation's bindings, buffer and open proposals (also done automatically when a conversation is deleted or archived). |
 
-**First-party sources.** Five sources are published only by their real Taku producer and are rejected from `events/publish` with `EVENT_SOURCE_RESERVED`. Bind them with `events/set`:
+**First-party sources.** Ten sources are published only by their real Taku producer and are rejected from `events/publish` with `EVENT_SOURCE_RESERVED`. Bind them with `events/set`:
 
 | `source` | Producer | `matchKey` | Payload (strings clipped; `*` matches any key) |
 |---|---|---|---|
@@ -316,8 +323,13 @@ taku_call "$D" events/purge '{"threadId":"THREAD_UUID"}'
 | `calendar` | Assistant, from the system calendar; once per meeting within 15 minutes of its start | `cal-<calendarId>` | `eventId`, `title`, `begin`, `end`, `allDay`, `startsInMinutes`, `location`, `organizer`, `calendarName`, `attendees` (≤10, `attendeeCount`). All-day and declined events are skipped. |
 | `subagent` | The task service when a background task ends | status: `completed`, `failed`, `needs_user`, `cancelled` | `taskId`, `status`, `summary` (≤1000), `parentTaskId`, `threadId`, `finishedAt`. Never sent to the task's own conversation; tasks started by an event never publish. |
 | `memory_nudge` | Taku Memory (due reminders) and Taku Proactivity (accepted hints) | `memory:<kind>` or `proactivity:<observerId>` | memory: `origin`, `nudgeId`, `kind`, `title`, `summary`, `anchor`, `createdAt`; proactivity: `origin`, `candidateId`, `observerId`, `sourcePackage`, `policyRevision`, `acceptedAt`, `recordCount` |
+| `screenshot` | Assistant, from new `MediaStore.Images` rows under `Screenshots` | captured app package, else `unknown_app` | `mediaId`, `uri`, `displayName`, `relativePath`, `takenAt`, `width`, `height`, `sizeBytes`, `appPackage`, `appLabel`. Metadata only. Taku's own and sensitive-app (banking, payment, password, authenticator) screenshots are skipped. |
+| `file_download` | Assistant, from finished `MediaStore.Downloads` rows | `pdf`, `document`, `spreadsheet`, `presentation`, `text`, `audio`, `archive` | `mediaId`, `uri`, `displayName`, `mimeType`, `category`, `sizeBytes`, `relativePath`, `addedAt`, `ownerPackage`. The file is never read. Images, videos, packages, Taku's own and sensitive-app downloads are skipped. |
+| `sms` | Assistant, from `SMS_RECEIVED` | `bill`, `delivery`, `travel`, `notice`, `personal` | `sender`, `contactName`, `category`, `body` (≤1000), `receivedAt`. Verification codes, dynamic passwords, PINs and pickup codes are always dropped before the bus. `personal` reaches only bindings whose `allowSenders`/`allowPatterns` name the sender. |
+| `device_context` | Assistant, from charger, car mode and Bluetooth audio broadcasts | `charging.connected`/`disconnected`, `bluetooth_audio.*`, `car_bluetooth.*`, `driving.started`/`stopped` | `signal`, `state`, `previousState`, `changedAt`, `settledAt`, `plugType`, `deviceName`, hashed `deviceId`. A change is published after it held 10 s, at most once per 60 s per signal; quick flaps produce nothing. |
+| `missed_call` | Assistant, from missed `CallLog.Calls` rows | `contact` or `unknown` | `callId`, `number`, `contactKnown`, `contactName`, `at`. Withheld numbers are dropped; `unknown` reaches only bindings whose allow list names the number. |
 
-`notification`, `location_arrival`, `calendar` and `memory_nudge` can be bound only through `events/set` (the user surface); the Agent's `subscribe` and `wait` return `EVENT_SOURCE_USER_GRANT_REQUIRED`. The Agent may subscribe to `subagent`.
+`notification`, `location_arrival`, `calendar`, `memory_nudge`, `screenshot`, `file_download`, `sms`, `device_context` and `missed_call` can be bound only through `events/set` (the user surface); the Agent's `subscribe` and `wait` return `EVENT_SOURCE_USER_GRANT_REQUIRED`. The Agent may subscribe to `subagent`.
 
 Errors are stable codes in `message`: `EVENT_SOURCE_USER_GRANT_REQUIRED`, `EVENT_PRODUCER_NOT_AUTHORIZED`, `EVENT_BINDING_NOT_FOUND`, `EVENT_BINDING_CAPACITY`, `EVENT_SOURCE_INVALID`, `EVENT_SOURCE_RESERVED`, `EVENT_MATCH_KEY_INVALID`, `EVENT_PAYLOAD_TOO_LARGE`, `EVENT_PAYLOAD_TOO_DEEP`, `EVENT_RATE_LIMITED`, `EVENT_CRON_INVALID`, `EVENT_CRON_NEVER_FIRES`, `EVENT_TIMEZONE_INVALID`, `EVENT_DND_INVALID`, `EVENT_FIELD_OUT_OF_RANGE`, `EVENT_PERMISSION_MODE_INVALID`, `EVENT_STORE_FULL`, `EVENT_BUS_UNAVAILABLE`.
 
