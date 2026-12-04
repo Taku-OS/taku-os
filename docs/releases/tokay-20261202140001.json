@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "product": "TakuOS",
+  "version": "1.4.4",
+  "build": "20261202140001",
+  "device": "tokay",
+  "model": "Pixel 9",
+  "androidRelease": "17",
+  "androidSdk": 37,
+  "platformSecurityPatch": "2026-10-01",
+  "firmwareBaseline": "CP2A.260805.005",
+  "releaseType": "development-preview",
+  "githubReleaseTag": "v1.4.4-20261202140001",
+  "fullOta": {
+    "filename": "TakuOS-1.4.4-tokay-20261202140001-full.zip",
+    "url": "https://worker.taku.ai/os-update/v1/download/taku-os/android/tokay/releases/20261202140001-0d4e1d392f9d852a/ab79e1decaf2159f1858f66146e763adb2725b506ca5d24321024e4733519e33/full.zip",
+    "bytes": 2770232132,
+    "sha256": "c6265cbf0597978a864ab12541c36d3dd0e0fb06c7030881279332bd861bfbad"
+  },
+  "recovery": {
+    "filename": "TakuOS-1.4.4-tokay-20261202140001-recovery.zip",
+    "url": "https://github.com/Taku-OS/taku-os/releases/download/v1.4.4-20261202140001/TakuOS-1.4.4-tokay-20261202140001-recovery.zip",
+    "bytes": 42016641,
+    "sha256": "8943696bb8d38549ad4b2d8b2cdd1d0b8c9a154c2df3859649ed5e3cb4f49764"
+  },
+  "recoveryImages": [
+    {
+      "file": "boot.img",
+      "bytes": 67108864,
+      "sha256": "29b73dfdcdfb61d5d4f67b245c44b4027cdf281d7011e0ceb91c583b632138cc"
+    },
+    {
+      "file": "dtbo.img",
+      "bytes": 16777216,
+      "sha256": "b394a2ba49c42f4bd5f77f303b768a2c274d824a122e879b7d9cad8e9cf21230"
+    },
+    {
+      "file": "vendor_kernel_boot.img",
+      "bytes": 67108864,
+      "sha256": "e8b3f30595a0c1da83d384883849874e380534be80b9d9531c9873ac72191115"
+    },
+    {
+      "file": "vendor_boot.img",
+      "bytes": 67108864,
+      "sha256": "7150fe49597f6a809c897cd6c98214722d137bcaee6b85f421b1f99f7810eac8"
+    }
+  ],
+  "verification": {
+    "nativeUpdateTargetBuild": "20261202140001",
+    "nativeUpdateAndRebootVerified": false,
+    "firstInstallFromStockVerified": false,
+    "emulatorImagePublished": false,
+    "recoverySignerMatchesOta": true
+  },
+  "sourceCommit": "6846b285362e571fb5a30596864b1aaaf22524b9",
+  "documentationUrl": "https://docs.taku.ai/quickstart/mobile/",
+  "licenseScope": "Original Taku source is Apache-2.0. Bundled third-party components retain their own terms."
+}
