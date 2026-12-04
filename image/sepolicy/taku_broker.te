@@ -64,6 +64,9 @@ dontaudit taku_broker { dalvikcache_data_file apex_art_data_file }:file execute;
 allow taku_broker self:memfd_file { create read write getattr map execute };
 allow taku_broker self:process execmem;
 allow taku_broker proc_meminfo:file r_file_perms;
+# HarnessEnvironment reports the global enforcing state before starting a task.
+# Reading it must not imply permission to change enforcement or load policy.
+allow taku_broker selinuxfs:file r_file_perms;
 allow taku_broker tmpfs:file rw_file_perms;
 dontaudit taku_broker tmpfs:file execute;
 
