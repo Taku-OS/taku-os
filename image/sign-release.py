@@ -27,6 +27,7 @@ import re
 import shutil
 import ssl
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -236,11 +237,16 @@ def verify_signed_target_files(path: Path, certificates: dict[str, str], develop
     v2_stripped_presigned: list[str] = []
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
+        require(len(names) == len(set(names)), "Duplicate target-files entries")
         build = parse_properties(zip_text(archive, "SYSTEM/build.prop"))
         require(build.get("ro.build.tags") == "release-keys", "Signed system does not report release-keys")
         require("SYSTEM/etc/security/otacerts.zip" in names, "Missing OTA certificates")
         with zipfile.ZipFile(io.BytesIO(archive.read("SYSTEM/etc/security/otacerts.zip"))) as otacerts:
-            trusted = sorted({certificate_sha256(otacerts.read(n).decode("ascii")) for n in otacerts.namelist()})
+            trusted = sorted({
+                certificate_sha256(otacerts.read(n).decode("ascii"))
+                for n in otacerts.namelist()
+                if not n.endswith("/")
+            })
         require(trusted == [certificates["releasekey"]], "Signed system trusts OTA certificates other than the release key")
         platform_apks = {name: None for name in ("framework-res.apk", *PLATFORM_PRESIGNED)}
         scratch.mkdir(parents=True, exist_ok=True)
@@ -279,13 +285,227 @@ def verify_signed_target_files(path: Path, certificates: dict[str, str], develop
     }
 
 
-def verify_ota(path: Path, certificates: dict[str, str]) -> dict[str, str]:
+def stream_sha256(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> tuple[int, str]:
+    """Stream an archive member to compute byte count and SHA-256 while checking its ZIP CRC."""
+    digest = hashlib.sha256()
+    total = 0
+    with archive.open(info, "r") as stream:
+        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+            total += len(chunk)
+    return total, digest.hexdigest()
+
+
+def verify_ota(path: Path, certificates: dict[str, str], release_cert: Path,
+               check_ota_tool: Path, env: dict[str, str]) -> dict[str, object]:
+    """Verify OTA metadata, certificate, CrAU v2 payload bounds, and cryptographic signature layers."""
     with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        require(len(names) == len(set(names)), "Duplicate OTA entries")
         metadata = parse_properties(zip_text(archive, "META-INF/com/android/metadata"))
         require(metadata.get("post-build", "").endswith("/release-keys"), "Signed OTA fingerprint is not release-keys")
+        require(metadata.get("ota-type") == "AB" and "pre-build" not in metadata and
+                "pre-build-incremental" not in metadata, "Expected a full A/B OTA")
         signer = certificate_sha256(zip_text(archive, "META-INF/com/android/otacert"))
         require(signer == certificates["releasekey"], "OTA is not signed with the release key")
-    return {"postBuild": metadata["post-build"], "signerCertificateSha256": signer}
+        require("payload.bin" in names, "Missing payload.bin in OTA")
+        with archive.open("payload.bin") as stream:
+            header = stream.read(24)
+        require(len(header) == 24, "Truncated payload header")
+        magic, version, metadata_size, signature_size = struct.unpack(">4sQQI", header)
+        require(magic == b"CrAU" and version == 2 and metadata_size > 0 and signature_size > 0,
+                "Missing signed v2 payload metadata")
+        require(24 + metadata_size + signature_size < archive.getinfo("payload.bin").file_size,
+                "Payload metadata extends beyond payload")
+    completed = subprocess.run([str(check_ota_tool), str(release_cert), str(path)],
+                               env=env, check=True, capture_output=True, text=True)
+    output = (completed.stdout or "") + "\n" + (completed.stderr or "")
+    require("Whole package signature VERIFIED" in output and "Payload signatures VERIFIED" in output,
+            "OTA checker did not confirm both signature layers")
+    return {
+        "postBuild": metadata["post-build"],
+        "signerCertificateSha256": signer,
+        "otaType": metadata["ota-type"],
+        "metadataSignatureBytes": signature_size,
+        "signatureVerified": True,
+    }
+
+
+def avb_node(path: Path) -> dict[str, object]:
+    """Read bounded AVB metadata and chain descriptors without trusting image signatures."""
+    with path.open("rb") as stream:
+        size = path.stat().st_size
+        require(size >= 256, "Truncated AVB image: " + path.name)
+        require(stream.read(4) != b"\x3a\xff\x26\xed", "Sparse chain VBMeta image is unsupported: " + path.name)
+        offset, limit = 0, size
+        # Match avbtool: a valid footer wins even when the image also begins with AVB0.
+        stream.seek(-64, os.SEEK_END)
+        footer = stream.read(64)
+        if footer[:4] == b"AVBf":
+            offset, limit = struct.unpack_from(">QQ", footer, 20)
+            require(offset + limit <= size - 64 and limit >= 256, "Invalid AVB footer extent")
+        stream.seek(offset)
+        header = stream.read(256)
+        require(header[:4] == b"AVB0", "Missing VBMeta header: " + path.name)
+        auth, aux, algorithm = struct.unpack_from(">QQI", header, 12)
+        fields = struct.unpack_from(">11Q", header, 32)
+        signature_offset, signature_size = fields[2:4]
+        key_offset, key_size = fields[4:6]
+        descriptors_offset, descriptors_size = fields[8:10]
+        require(algorithm != 0 and key_size > 0 and signature_size > 0, "Unsigned AVB node: " + path.name)
+        require(256 + auth + aux <= limit and aux <= 16 * 1024 * 1024 and
+                signature_offset + signature_size <= auth and key_offset + key_size <= aux and
+                descriptors_offset + descriptors_size <= aux, "Invalid VBMeta data bounds")
+        stream.seek(offset + 256 + auth)
+        auxiliary = stream.read(aux)
+        require(len(auxiliary) == aux, "Truncated VBMeta auxiliary block")
+    public_key = auxiliary[key_offset:key_offset + key_size]
+    require(public_key and any(public_key), "Empty AVB public key: " + path.name)
+    descriptors = auxiliary[descriptors_offset:descriptors_offset + descriptors_size]
+    chains, cursor = [], 0
+    while cursor < len(descriptors):
+        require(cursor + 16 <= len(descriptors), "Truncated AVB descriptor")
+        tag, following = struct.unpack_from(">QQ", descriptors, cursor)
+        end = cursor + 16 + following
+        require(end <= len(descriptors) and following % 8 == 0, "Invalid AVB descriptor bounds")
+        if tag == 4:
+            require(following >= 76, "Truncated chain descriptor")
+            rollback_slot, name_size, chain_key_size, chain_flags = struct.unpack_from(">4I", descriptors, cursor + 16)
+            data_offset = cursor + 92
+            require(name_size > 0 and chain_key_size > 0 and data_offset + name_size + chain_key_size <= end,
+                    "Empty or invalid AVB chain public key")
+            name = descriptors[data_offset:data_offset + name_size].decode("ascii")
+            require(re.fullmatch(r"[A-Za-z0-9_]+", name) is not None, "Invalid AVB chain partition name")
+            key = descriptors[data_offset + name_size:data_offset + name_size + chain_key_size]
+            require(any(key), "Empty AVB chain public key")
+            require(name not in [c["partition"] for c in chains], "Duplicate AVB chain partition")
+            chains.append({"partition": name, "rollbackIndexLocation": rollback_slot,
+                           "flags": chain_flags, "publicKey": key})
+        cursor = end
+    flags, location = struct.unpack_from(">II", header, 120)
+    return {"algorithmId": algorithm, "flags": flags, "rollbackIndex": fields[10],
+            "rollbackIndexLocation": location, "publicKey": public_key, "chains": chains}
+
+
+def verify_avb(signed_target_files: Path, avb_key: Path, avbtool: Path,
+               scratch: Path, env: dict[str, str]) -> dict[str, object]:
+    """Cryptographically verify vbmeta and its chained AVB partitions via avbtool."""
+    scratch.mkdir(parents=True, exist_ok=True)
+    try:
+        expected = scratch / "expected-root.avbpubkey"
+        subprocess.run([str(avbtool), "extract_public_key", "--key", str(avb_key), "--output", str(expected)],
+                       env=env, check=True, capture_output=True, text=True)
+        root_public_key = expected.read_bytes()
+        require(root_public_key and any(root_public_key), "Empty expected AVB root public key")
+        with zipfile.ZipFile(signed_target_files) as archive:
+            names = archive.namelist()
+            require(len(names) == len(set(names)), "Duplicate target-files entries")
+            for entry in archive.infolist():
+                parts = Path(entry.filename).parts
+                if len(parts) != 2 or parts[0] not in ("IMAGES", "RADIO") or entry.is_dir():
+                    continue
+                require(re.fullmatch(r"[A-Za-z0-9_.-]+", parts[1]) is not None and parts[1] not in (".", ".."),
+                        f"Invalid image archive path: {entry.filename}")
+                out_path = scratch / parts[0] / parts[1]
+                out_path.parent.mkdir(exist_ok=True)
+                with archive.open(entry) as src, out_path.open("wb") as dst:
+                    shutil.copyfileobj(src, dst, 8 * 1024 * 1024)
+        images = scratch / "IMAGES"
+        images.mkdir(exist_ok=True)
+        radio = scratch / "RADIO"
+        if radio.exists():
+            for path in radio.iterdir():
+                if not (images / path.name).exists():
+                    (images / path.name).symlink_to(path)
+        nodes: dict[str, dict[str, object]] = {}
+        active: set[str] = set()
+
+        def visit(name: str, expected_key: bytes) -> None:
+            require(name not in active, "Cycle in AVB chain")
+            path = images / f"{name}.img"
+            require(path.is_file(), f"Missing AVB image: {path.name}")
+            node = avb_node(path)
+            require(node["publicKey"] == expected_key, f"AVB parent/root public key mismatch: {name}")
+            if name in nodes:
+                return
+            active.add(name)
+            args = [str(avbtool), "verify_image", "--image", str(path)]
+            chains = []
+            for chain in node["chains"]:
+                key_file = scratch / f"chain-{name}-{chain['partition']}.avbpubkey"
+                key_file.write_bytes(chain["publicKey"])
+                args += ["--expected_chain_partition",
+                         f"{chain['partition']}:{chain['rollbackIndexLocation']}:{key_file}"]
+                visit(chain["partition"], chain["publicKey"])
+                chains.append({k: v for k, v in chain.items() if k != "publicKey"} |
+                              {"publicKeySha256": hashlib.sha256(chain["publicKey"]).hexdigest()})
+            completed = subprocess.run(args, env=env, check=True, capture_output=True, text=True)
+            output = (completed.stdout or "") + "\n" + (completed.stderr or "")
+            require("Successfully verified" in output, f"AVB tool did not confirm signature verification: {name}")
+            nodes[name] = {k: v for k, v in node.items() if k not in ("publicKey", "chains")} | {
+                "partition": name,
+                "publicKeySha256": hashlib.sha256(node["publicKey"]).hexdigest(),
+                "chains": chains,
+            }
+            active.remove(name)
+
+        visit("vbmeta", root_public_key)
+        digest_cmd = subprocess.run(
+            [str(avbtool), "calculate_vbmeta_digest", "--image", str(images / "vbmeta.img"), "--hash_algorithm", "sha256"],
+            env=env, check=True, capture_output=True, text=True,
+        )
+        digest = digest_cmd.stdout.strip()
+        require(re.fullmatch(r"[0-9a-f]{64}", digest) is not None, f"Invalid calculated VBMeta digest: {digest}")
+        return {
+            "expectedRootPublicKeySha256": hashlib.sha256(root_public_key).hexdigest(),
+            "nodes": [nodes[name] for name in sorted(nodes)],
+            "vbmetaDigestSha256": digest,
+        }
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def verify_signed_images(signed_target_files: Path, images_zip: Path,
+                         expected_images: set[str] | None = None) -> dict[str, object]:
+    """Verify signed-img.zip entries match IMAGES/RADIO in signed-target_files.zip byte-for-byte."""
+    with zipfile.ZipFile(signed_target_files) as tgt_archive, zipfile.ZipFile(images_zip) as img_archive:
+        tgt_names = tgt_archive.namelist()
+        require(len(tgt_names) == len(set(tgt_names)), "Duplicate target-files entries")
+        img_names = img_archive.namelist()
+        require(len(img_names) == len(set(img_names)), "Duplicate signed-img entries")
+        target_images: dict[str, zipfile.ZipInfo] = {}
+        images_dir_names: set[str] = set()
+        for prefix in ("RADIO/", "IMAGES/"):
+            for entry in tgt_archive.infolist():
+                if entry.is_dir() or not entry.filename.startswith(prefix):
+                    continue
+                rel = entry.filename[len(prefix):]
+                require(re.fullmatch(r"[A-Za-z0-9_.-]+", rel) is not None and rel not in (".", ".."),
+                        f"Invalid target-files image path: {entry.filename}")
+                target_images[rel] = entry
+                if prefix == "IMAGES/":
+                    images_dir_names.add(rel)
+        matched: list[str] = []
+        for entry in img_archive.infolist():
+            if entry.is_dir():
+                continue
+            name = entry.filename
+            require(re.fullmatch(r"[A-Za-z0-9_.-]+", name) is not None and name not in (".", ".."),
+                    f"Invalid signed-img entry path: {name}")
+            img_size, img_hash = stream_sha256(img_archive, entry)
+            if name.endswith(".img"):
+                target_info = target_images.get(name)
+                require(target_info is not None, f"signed-img.zip contains unexpected image: {name}")
+                tgt_size, tgt_hash = stream_sha256(tgt_archive, target_info)
+                require(img_size == tgt_size and img_hash == tgt_hash,
+                        f"signed-img.zip image differs from signed target-files: {name}")
+                matched.append(name)
+        require(matched, "signed-img.zip contains no partition images")
+        matched_set = set(matched)
+        for name in sorted(expected_images or ()):
+            if name in images_dir_names:
+                require(name in matched_set, f"signed-img.zip is missing verified AVB image: {name}")
+    return {"imagesChecked": len(matched), "images": sorted(matched)}
 
 
 def file_record(path: Path) -> dict[str, object]:
@@ -330,8 +550,13 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"ok": True, "plan": plan, "certificates": certificates}, indent=2))
             return 0
         host = args.source_root / "out/host/linux-x86"
-        tools = {name: host / "bin" / name for name in
-                 ("sign_target_files_apks", "ota_from_target_files", "img_from_target_files", "apksigner")}
+        needed = ["apksigner", "check_ota_package_signature"] if args.verify_only else [
+            "sign_target_files_apks", "ota_from_target_files", "img_from_target_files",
+            "apksigner", "check_ota_package_signature",
+        ]
+        if plan["avbPartitions"]:
+            needed.append("avbtool")
+        tools = {name: host / "bin" / name for name in needed}
         missing = [name for name, path in tools.items() if not os.access(path, os.X_OK)]
         require(not missing, "Missing AOSP host tools (build them with `m otatools`): " + ", ".join(missing))
         env = dict(os.environ)
@@ -357,8 +582,19 @@ def main(argv: list[str] | None = None) -> int:
                 subprocess.run([str(tools["ota_from_target_files"]), "-p", str(host), "-k", str(staging / "releasekey"),
                                 str(signed), str(ota)], env=env, check=True)
             subprocess.run([str(tools["img_from_target_files"]), str(signed), str(images)], env=env, check=True)
+        avb_evidence = (
+            verify_avb(signed, args.keys / AVB_KEY, tools["avbtool"], args.output / "avb-scratch", env)
+            if plan["avbPartitions"]
+            else None
+        )
+        expected_avb_images = (
+            {f"{node['partition']}.img" for node in avb_evidence["nodes"]}
+            if avb_evidence
+            else set()
+        )
         evidence = {
             "schema": "taku.release-signing/1",
+            "verifyOnly": args.verify_only,
             "input": file_record(args.target_files),
             "outputs": [file_record(path) for path in (signed, ota, images)],
             "releaseCertificates": certificates,
@@ -369,7 +605,10 @@ def main(argv: list[str] | None = None) -> int:
             "targetFiles": verify_signed_target_files(signed, certificates, development_certificates(args.source_root),
                                                       tools["apksigner"], args.output / "scratch", env,
                                                       presigned=set(plan["presigned"])),
-            "ota": verify_ota(ota, certificates),
+            "ota": verify_ota(ota, certificates, args.keys / "releasekey.x509.pem",
+                              tools["check_ota_package_signature"], env),
+            "avb": avb_evidence,
+            "images": verify_signed_images(signed, images, expected_images=expected_avb_images),
             "physicalDeviceVerified": False,
         }
         (args.output / "release-signing.json").write_text(json.dumps(evidence, indent=2) + "\n")

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import shutil
+import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -40,6 +43,79 @@ APEXKEYS = "\n".join([
     'name="com.google.mainline.apex" public_key="PRESIGNED" private_key="PRESIGNED" container_certificate="PRESIGNED" container_private_key="PRESIGNED" partition="system"',
 ])
 MISC = "avb_enable=true\navb_vbmeta_key_path=external/avb/test/data/testkey_rsa4096.pem\navb_boot_key_path=x.pem\nab_update=true\n"
+
+
+FAKE_TOOL = """#!__PYTHON__
+import hashlib, os, pathlib, sys
+name = pathlib.Path(sys.argv[0]).name
+cmd = name + (":" + sys.argv[1] if name == "avbtool" and len(sys.argv) > 1 else "")
+if os.environ.get("TAKU_SIGN_TEST_FAIL") == cmd:
+    print("injected failure", file=sys.stderr)
+    raise SystemExit(2)
+if name == "apksigner":
+    path = pathlib.Path(sys.argv[-1])
+    cert = (os.environ.get("TAKU_SIGN_TEST_PLATFORM_SHA")
+            if path.read_bytes() in (b"framework", b"agent")
+            else os.environ.get("TAKU_SIGN_TEST_RELEASE_SHA", "r" * 64))
+    print(f"Signer #1 certificate SHA-256 digest: {cert}")
+elif name == "check_ota_package_signature":
+    print("Whole package signature VERIFIED")
+    if not os.environ.get("TAKU_SIGN_TEST_MISSING_PAYLOAD"):
+        print("Payload signatures VERIFIED")
+elif name == "avbtool":
+    args = sys.argv[1:]
+    if args[0] == "extract_public_key":
+        pathlib.Path(args[args.index("--output") + 1]).write_bytes(
+            pathlib.Path(args[args.index("--key") + 1]).read_bytes())
+    elif args[0] == "verify_image":
+        print("vbmeta: Successfully verified fixture signature")
+    elif args[0] == "calculate_vbmeta_digest":
+        print(hashlib.sha256(b"release-signing-vbmeta").hexdigest())
+"""
+
+
+def _chain_descriptor(name: str, key: bytes) -> bytes:
+    raw = name.encode("ascii")
+    following = (76 + len(raw) + len(key) + 7) // 8 * 8
+    blob = struct.pack(">QQ4I60s", 4, following, 1, len(raw), len(key), 0, b"\0" * 60) + raw + key
+    return blob + b"\0" * (16 + following - len(blob))
+
+
+def _vbmeta(key: bytes, chains: list[tuple[str, bytes]] = (), algorithm: int = 1, footer: bool = False) -> bytes:
+    descriptors = b"".join(_chain_descriptor(name, public) for name, public in chains)
+    key_area = (len(key) + 63) // 64 * 64
+    auxiliary = key + b"\0" * (key_area - len(key)) + descriptors
+    auxiliary += b"\0" * (-len(auxiliary) % 64)
+    header = bytearray(256)
+    struct.pack_into(">4sIIQQI", header, 0, b"AVB0", 1, 0, 64, len(auxiliary), algorithm)
+    struct.pack_into(">11QII", header, 32, 0, 32, 32, 32, 0, len(key), 0, 0, key_area, len(descriptors), 12345, 0, 0)
+    blob = bytes(header) + b"\0" * 64 + auxiliary
+    if footer:
+        prefix = b"boot-partition-payload" * 8
+        return prefix + blob + struct.pack(">4sIIQQQ28s", b"AVBf", 1, 0, len(prefix), len(prefix), len(blob), b"\0" * 28)
+    return blob
+
+
+def _write_ota(path: Path, metadata: str, cert_pem: str, payload: bytes | None = None, duplicate: bool = False) -> None:
+    if payload is None:
+        payload = struct.pack(">4sQQI", b"CrAU", 2, 4, 8) + b"meta" + b"s" * 8 + b"payload-body"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("META-INF/com/android/metadata", metadata)
+        archive.writestr("META-INF/com/android/otacert", cert_pem)
+        archive.writestr("payload.bin", payload)
+        if duplicate:
+            archive.writestr("payload.bin", payload)
+
+
+def _install_fake_tools(source: Path) -> dict[str, Path]:
+    host_bin = source / "out/host/linux-x86/bin"
+    host_bin.mkdir(parents=True, exist_ok=True)
+    for name in ("sign_target_files_apks", "ota_from_target_files", "img_from_target_files",
+                 "apksigner", "check_ota_package_signature", "avbtool"):
+        tool = host_bin / name
+        tool.write_text(FAKE_TOOL.replace("__PYTHON__", sys.executable))
+        tool.chmod(0o755)
+    return {name: host_bin / name for name in ("apksigner", "check_ota_package_signature", "avbtool")}
 
 
 def plan(apkcerts: str = APKCERTS) -> dict:
@@ -123,17 +199,30 @@ class ReleaseSigningTests(unittest.TestCase):
             self.assertEqual(KEYS.main([str(ROOT / "out" / "release-keys-test"), "--bits", "2048"]), 1)
             self.assertFalse((ROOT / "out" / "release-keys-test").exists())
 
-            # The signed OTA must report release-keys and carry the release certificate.
+            # The signed OTA must report release-keys, full A/B CrAU v2 payload, and pass check_ota_package_signature.
+            source_tools = _install_fake_tools(source)
             ota = base / "ota.zip"
-            with zipfile.ZipFile(ota, "w") as archive:
-                archive.writestr("META-INF/com/android/metadata", "post-build=Taku/x/tokay:17/ID/1:userdebug/release-keys\n")
-                archive.writestr("META-INF/com/android/otacert", (keys / "releasekey.x509.pem").read_text())
-            self.assertEqual(SIGN.verify_ota(ota, certificates)["signerCertificateSha256"], certificates["releasekey"])
-            with zipfile.ZipFile(ota, "w") as archive:
-                archive.writestr("META-INF/com/android/metadata", "post-build=Taku/x/tokay:17/ID/1:userdebug/test-keys\n")
-                archive.writestr("META-INF/com/android/otacert", (keys / "releasekey.x509.pem").read_text())
+            release_cert = keys / "releasekey.x509.pem"
+            release_pem = release_cert.read_text()
+            ab_meta = "ota-type=AB\npost-build=Taku/x/tokay:17/ID/1:userdebug/release-keys\n"
+            _write_ota(ota, ab_meta, release_pem)
+            verified_ota = SIGN.verify_ota(ota, certificates, release_cert, source_tools["check_ota_package_signature"], {})
+            self.assertEqual(verified_ota["signerCertificateSha256"], certificates["releasekey"])
+            self.assertTrue(verified_ota["signatureVerified"])
+
+            _write_ota(ota, "ota-type=AB\npost-build=Taku/x/tokay:17/ID/1:userdebug/test-keys\n", release_pem)
             with self.assertRaisesRegex(SIGN.SigningError, "release-keys"):
-                SIGN.verify_ota(ota, certificates)
+                SIGN.verify_ota(ota, certificates, release_cert, source_tools["check_ota_package_signature"], {})
+            _write_ota(ota, ab_meta, release_pem, payload=b"not-crau-payload-at-all!!")
+            with self.assertRaisesRegex(SIGN.SigningError, "v2 payload"):
+                SIGN.verify_ota(ota, certificates, release_cert, source_tools["check_ota_package_signature"], {})
+            _write_ota(ota, ab_meta, release_pem, duplicate=True)
+            with self.assertRaisesRegex(SIGN.SigningError, "Duplicate OTA"):
+                SIGN.verify_ota(ota, certificates, release_cert, source_tools["check_ota_package_signature"], {})
+            _write_ota(ota, ab_meta, release_pem)
+            with self.assertRaisesRegex(SIGN.SigningError, "both signature layers"):
+                SIGN.verify_ota(ota, certificates, release_cert, source_tools["check_ota_package_signature"],
+                               {"TAKU_SIGN_TEST_MISSING_PAYLOAD": "1"})
 
     def test_presigned_v2_stripped_jar_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -190,6 +279,119 @@ class ReleaseSigningTests(unittest.TestCase):
                         signed_zip, certs, {dev_cert}, Path("/bin/apksigner"), base / "scratch", {},
                         presigned=set(),
                     )
+
+    def test_verify_only_checks_avb_ota_and_signed_images(self) -> None:
+        if shutil.which("openssl") is None:
+            self.skipTest("openssl not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "src"
+            (source / DEV).mkdir(parents=True)
+            tools = _install_fake_tools(source)
+
+            unsigned = base / "unsigned-target_files.zip"
+            with zipfile.ZipFile(unsigned, "w") as archive:
+                archive.writestr("META/apkcerts.txt", APKCERTS)
+                archive.writestr("META/apexkeys.txt", APEXKEYS)
+                archive.writestr("META/misc_info.txt", MISC)
+
+            keys = base / "keys"
+            self.assertEqual(KEYS.main([str(keys), "--target-files", str(unsigned), "--bits", "2048"]), 0)
+            target_plan = SIGN.read_plan(unsigned)
+            certs = SIGN.check_not_development_keys(keys, source, target_plan)
+            avb_pub = (keys / "avb.pem").read_bytes()
+            boot_img = _vbmeta(avb_pub, footer=True)
+            vbmeta_img = _vbmeta(avb_pub, chains=[("boot", avb_pub)])
+
+            out_dir = base / "out"
+            out_dir.mkdir()
+            otacerts_buf = io.BytesIO()
+            with zipfile.ZipFile(otacerts_buf, "w") as otacerts:
+                otacerts.writestr("releasekey.x509.pem", (keys / "releasekey.x509.pem").read_text())
+
+            signed = out_dir / "signed-target_files.zip"
+            with zipfile.ZipFile(signed, "w") as archive:
+                archive.writestr("SYSTEM/build.prop", "ro.build.tags=release-keys\n")
+                archive.writestr("SYSTEM/etc/security/otacerts.zip", otacerts_buf.getvalue())
+                archive.writestr("SYSTEM/framework/framework-res.apk", b"framework")
+                archive.writestr("SYSTEM_EXT/priv-app/TakuAgent/TakuAgent.apk", b"agent")
+                archive.writestr("IMAGES/vbmeta.img", vbmeta_img)
+                archive.writestr("IMAGES/boot.img", boot_img)
+
+            ota = out_dir / "signed-full-ota.zip"
+            _write_ota(
+                ota,
+                "ota-type=AB\npost-build=Taku/x/tokay:17/ID/1:userdebug/release-keys\n",
+                (keys / "releasekey.x509.pem").read_text(),
+            )
+            images = out_dir / "signed-img.zip"
+            with zipfile.ZipFile(images, "w") as archive:
+                archive.writestr("android-info.txt", "require board=tokay\n")
+                archive.writestr("vbmeta.img", vbmeta_img)
+                archive.writestr("boot.img", boot_img)
+
+            env_patch = {
+                "TAKU_SIGN_TEST_RELEASE_SHA": certs["releasekey"],
+                "TAKU_SIGN_TEST_PLATFORM_SHA": certs["platform"],
+            }
+            with mock.patch.dict(os.environ, env_patch):
+                rc = SIGN.main([
+                    "--verify-only",
+                    "--target-files", str(unsigned),
+                    "--keys", str(keys),
+                    "--source-root", str(source),
+                    "--output", str(out_dir),
+                ])
+            self.assertEqual(rc, 0)
+            evidence = json.loads((out_dir / "release-signing.json").read_text())
+            self.assertTrue(evidence["verifyOnly"])
+            self.assertTrue(evidence["ota"]["signatureVerified"])
+            self.assertEqual([n["partition"] for n in evidence["avb"]["nodes"]], ["boot", "vbmeta"])
+            self.assertEqual(evidence["images"]["images"], ["boot.img", "vbmeta.img"])
+
+            # Tampered signed-img.zip must fail byte-for-byte consistency check.
+            with zipfile.ZipFile(images, "w") as archive:
+                archive.writestr("vbmeta.img", vbmeta_img)
+                archive.writestr("boot.img", boot_img + b"tampered")
+            with mock.patch.dict(os.environ, env_patch):
+                self.assertEqual(SIGN.main([
+                    "--verify-only", "--target-files", str(unsigned), "--keys", str(keys),
+                    "--source-root", str(source), "--output", str(out_dir),
+                ]), 1)
+
+            # Restore signed-img.zip, then fail AVB verification on wrong key / unsigned node / tool error.
+            with zipfile.ZipFile(images, "w") as archive:
+                archive.writestr("vbmeta.img", vbmeta_img)
+                archive.writestr("boot.img", boot_img)
+            with self.assertRaisesRegex(SIGN.SigningError, "public key mismatch"):
+                with zipfile.ZipFile(signed, "w") as archive:
+                    archive.writestr("SYSTEM/build.prop", "ro.build.tags=release-keys\n")
+                    archive.writestr("SYSTEM/etc/security/otacerts.zip", otacerts_buf.getvalue())
+                    archive.writestr("IMAGES/vbmeta.img", _vbmeta(b"other-avb-key" * 4, chains=[("boot", avb_pub)]))
+                    archive.writestr("IMAGES/boot.img", boot_img)
+                SIGN.verify_avb(signed, keys / "avb.pem", tools["avbtool"], base / "avb-s", {})
+            with self.assertRaisesRegex(SIGN.SigningError, "Unsigned AVB node"):
+                with zipfile.ZipFile(signed, "w") as archive:
+                    archive.writestr("IMAGES/vbmeta.img", vbmeta_img)
+                    archive.writestr("IMAGES/boot.img", _vbmeta(avb_pub, algorithm=0, footer=True))
+                SIGN.verify_avb(signed, keys / "avb.pem", tools["avbtool"], base / "avb-s", {})
+            with zipfile.ZipFile(signed, "w") as archive:
+                archive.writestr("SYSTEM/build.prop", "ro.build.tags=release-keys\n")
+                archive.writestr("SYSTEM/etc/security/otacerts.zip", otacerts_buf.getvalue())
+                archive.writestr("SYSTEM/framework/framework-res.apk", b"framework")
+                archive.writestr("SYSTEM_EXT/priv-app/TakuAgent/TakuAgent.apk", b"agent")
+                archive.writestr("IMAGES/vbmeta.img", vbmeta_img)
+                archive.writestr("IMAGES/boot.img", boot_img)
+            with mock.patch.dict(os.environ, env_patch | {"TAKU_SIGN_TEST_FAIL": "avbtool:verify_image"}):
+                self.assertEqual(SIGN.main([
+                    "--verify-only", "--target-files", str(unsigned), "--keys", str(keys),
+                    "--source-root", str(source), "--output", str(out_dir),
+                ]), 1)
+            with mock.patch.dict(os.environ, env_patch | {"TAKU_SIGN_TEST_FAIL": "check_ota_package_signature"}):
+                self.assertEqual(SIGN.main([
+                    "--verify-only", "--target-files", str(unsigned), "--keys", str(keys),
+                    "--source-root", str(source), "--output", str(out_dir),
+                ]), 1)
 
 
 if __name__ == "__main__":
