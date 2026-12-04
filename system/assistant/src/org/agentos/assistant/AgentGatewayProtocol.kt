@@ -54,12 +54,19 @@ internal class AgentGatewayProtocol private constructor() {
             "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "readAccount", "openAssistantConnection",
             "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
-            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission",
+            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
             LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL,
             "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev")
+        /**
+         * What the Proactivity page and the chat's proposal cards do on the event bus's user surface
+         * (`proactiveEvents`, the open-access `events/<operation>` calls). Producing events and purging
+         * a conversation stay with the Agent interface: the GUI does neither.
+         */
+        @JvmField val EVENT_OPERATIONS: Set<String> = java.util.Set.of("status", "list", "set", "delete",
+            "authorize", "proposals", "confirm", "decline", "log")
         @JvmField val QUESTIONS: Set<String> = java.util.Set.of("phone/askUser", "phone/confirmAction",
             "phone/action/requestApproval", "item/tool/requestUserInput")
         private val SECRET_KEYS: Set<String> = java.util.Set.of("accesstoken", "refreshtoken", "idtoken",
@@ -272,7 +279,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
                 "decide" -> java.util.Set.of("state", "questions")
                 "generateUi" -> java.util.Set.of("requestId", "instructions", "prompt", "catalogVersion")
-                "panels", "cardView" -> java.util.Set.of("operation", "args")
+                "panels", "cardView", "events" -> java.util.Set.of("operation", "args")
                 "setSystemAi" -> java.util.Set.of("enabled")
                 "bindSystemAi" -> java.util.Set.of("scene", "group")
                 "bindSystemAiModel" -> java.util.Set.of("scene", "model")
@@ -327,6 +334,13 @@ internal class AgentGatewayProtocol private constructor() {
             if (action == "panels" || action == "cardView") {
                 text(input, "operation", 32)
                 input.getJSONObject("args")
+            }
+            if (action == "events") {
+                if (text(input, "operation", 16) !in EVENT_OPERATIONS) throw IOException("UNSUPPORTED_EVENT_OPERATION")
+                // The gateway names the native operation and its action; a request never does. The task
+                // service validates every other field of `args`, as it does for `events/<operation>`.
+                val args = input.getJSONObject("args")
+                if (args.has("op") || args.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
             }
             if (action == "mainReply") {
                 if (input.optString("action") != "read") throw IOException("INVALID_ARGUMENT")
