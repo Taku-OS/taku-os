@@ -4,10 +4,6 @@ Versioned, user-facing records following Keep a Changelog conventions. Source-pr
 
 ## Unreleased
 
-### Fixed
-- Keep background-screen rendering and Assistant resource loading working under enforcing SELinux, including Assistant APK updates installed on an existing device.
-- Read background-app accessibility results in an isolated helper, preserving the broker's third-party access boundary and keeping credentials outside the callback process.
-
 ### Added
 - Add an x86_64 Windows emulator build target, export script, and cloud build driver (`emulator-x86_64-202612030738` preview).
 - Add a durable proactive event bus to the task service and wire the five P0 proactive event sources with CI gating. Conversations can subscribe to event sources with immediate, batched, or silent delivery, one-shot waits, and cron schedules; due events become queued tasks, while Agent-created bindings ask before each run. Events arrive as bounded, untrusted Harness context and can be managed via `events/*` or the Agent `events` tool.
@@ -15,8 +11,11 @@ Versioned, user-facing records following Keep a Changelog conventions. Source-pr
 - Add sender selectors (`allowSenders`, `allowPatterns`, `denySenders`, `denyPatterns`) to `notification`, `sms` and `missed_call` bindings, so chat notifications can wake a conversation for chosen people or groups only; existing bindings are unchanged.
 - Add server-side snooze for event proposals (`events/snooze` with `delayMinutes` or `snoozeUntil`): the snooze time is persisted, survives restarts, and the proposal asks again with a fresh notification when it is due.
 - Add Proactivity to Taku Agent's settings. See what can wake Taku without a message from you (notifications, arrivals, calendar, finished tasks, Memory nudges and schedules), switch each source on or off, set quiet hours, and choose per subscription whether it asks first, delivers right away, as a digest or silently, and whether a wake may change anything. The four private sources ask for your permission the first time. What the event bus proposes now appears as a card in the conversation with Confirm, Dismiss and Later, and a turn an event started is marked in the stream instead of looking like your own message.
+- Add `taku_phone.inspect_ui` and `workspaces/inspectUi` for on-demand reading of visible Android controls on an Agent-controlled BScreen. The read runs in an isolated short-lived helper, so app accessibility callbacks never reach the broker or its credentials.
+- Clear a Home BScreen badge when the app has closed and only an Android permission prompt, package installer, resolver, or chooser remains. Apps still open behind another app on the same BScreen keep their badges.
 
 ### Fixed
+- Keep background-screen rendering and Assistant resource loading working under enforcing SELinux, including Assistant APK updates installed on an existing device.
 - Keep model connection switches and composer send reservation in one synchronization boundary; after a lost switch response, reconcile the connection before accepting another send.
 - Pass menu-scan context as photo attachment metadata instead of text framing, and restore a failed spoken menu request into the shared editable input draft after a busy rejection or expired photo without overwriting existing drafts.
 - Keep bundled white Feed glyphs visible on light cards, including the Feed Lab illustration and header sparkle.
@@ -37,23 +36,6 @@ Versioned, user-facing records following Keep a Changelog conventions. Source-pr
 - Add Notebook video reading, live background presentation, and the Figma motion skill.
 - Add screen-owner focus check for extensions.
 
-- When a background app needs you to log in or enter a code, Taku keeps that screen open and shows it as a card in the conversation, so you can open it and finish there instead of only being told to go to the app.
-- Keep background screens working while the phone is locked: the lock screen no longer stops the apps on them, so a task continues after the power key instead of seeing only black frames.
-- Keep each background screen awake while it exists. It no longer turns off after the screen-off timeout while the Agent is working, so observing an app it just opened no longer keeps failing with `SCREEN_OFF`.
-- Reorganize Taku BScreen into active workspaces, settings, and app permissions. Adjust the workspace limit directly with minus and plus buttons.
-- Keep the Taku Home BScreen handle visible while its preview cards open and collapse.
-- Keep ready BScreen workspaces and their Home previews after a read-only follow-up. BScreen defaults to asking Jev before automatically closing eligible workspaces. It preserves saved choices and uses a model only when Taku AI Jev is enabled and a route is configured.
-- Put the expand action over the live floating preview and show a green dot for Ready in the full-screen preview.
-- Use **Open With BScreen** in the Taku Home app menu or `workspaces/launch` to launch an app on a background screen.
-- Add `taku_phone.inspect_ui` and `workspaces/inspectUi` for on-demand reading of visible Android controls on an Agent-controlled BScreen.
-- Close an individual BScreen from its Home preview. The expanded sidebar blurs Home behind the preview cards.
-- Home marks apps open on a BScreen. Tap a marked icon to confirm takeover of its screen.
-- Clear a Home BScreen badge when the app has closed and only an Android permission prompt, resolver, or chooser remains. Apps still open behind another app on the same BScreen keep their badges.
-- In the live viewer, **Stop** releases a BScreen after takeover. Home updates the count after the screen closes.
-- Fade the Home backdrop blur in and out with the BScreen preview cards. The cards and their controls stay sharp (#27).
-- Match the BScreen instruction editor to the Agent chat composer in light and dark appearances (#28).
-- Keep BScreen instruction drafts when model preflight fails and show the connection problem in the viewer (#35).
-- Close long-running BScreen workspaces from Home after sustained rendering. Frame capture releases its graphics fences, and the display host can stop without creating a file (#29).
 ### Fixed
 - Scope power-key screenshots to their overlay's own message and reject unknown screenshot invocation triggers.
 - Address Notebook migration, source lookup, clipboard, and performance issues.

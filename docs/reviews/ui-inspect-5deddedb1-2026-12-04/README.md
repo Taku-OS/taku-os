@@ -5,12 +5,12 @@ Tested on December 4, 2026. The final ARM64 image passes the checks below, inclu
 ## Build and installation
 
 - Branch: `vela/ui-inspect`; tested source: `5deddedb1c1021d5caf43adb12fe6601704022d5`.
-- Merged main: `03b4cf0821b5774f4a13b47d622089aa58ac41cb`. The two permission-policy conflicts retain both the UI Inspect scope and main's sensitive-operation restrictions.
+- Merged main: `03b4cf0821b5774f4a13b47d622089aa58ac41cb`. The merges conflicted in the permission policy and its test, `system/agent-app/app.json`, and `CHANGELOG.md`. The policy resolution keeps both the UI Inspect scope and main's sensitive-operation restrictions, and `app.json` took main's pinned `0.5.21` / code `33`. The CHANGELOG resolution misplaced entries in the released 1.4.4 notes and was corrected after this acceptance; it does not affect the image.
 - Main advanced to `bd43480c8b10f443d3adf14bf0fa90e3e2a89684` during the build. Those later event-source/proactivity changes are **not included in this acceptance**; integration with a newer main needs its own checks.
 - Cloud target: `lineage_taku_emu_arm64-cp2a-userdebug`, build `20261204190000`. Native x86 build host, ARM64 output, existing AOSP source/cache, 56 build jobs.
 - Installed on the existing Android 17 AVD `Taku_PR27_Fresh`, serial `emulator-5596`, after backing up its data. No additional emulator or control window was created.
 - Image hashes and the paired Assistant APK were checked locally. See [build receipt](cloud-artifacts.json).
-- TakuAgent remains the source-matching pinned `0.5.21` / code `33` APK, SHA-256 `ab03624250df8359a919de4dd47523c58f496470e3d62676d6e8e043c349f380`. `python3 image/agent_ui.py check` passes. This branch does not change compiled TakuAgent sources relative to the merged main; the changed Assistant backend and system policy were built in the cloud.
+- TakuAgent remains the source-matching pinned `0.5.21` / code `33` APK, SHA-256 `ab03624250df8359a919de4dd47523c58f496470e3d62676d6e8e043c349f380`. `python3 image/agent_ui.py check` passed at the tested source. After main's later Taku Agent Proactivity change (#151) was merged, that pin no longer matched the Agent sources, and the branch moved to a newly published `0.5.22` pin, which this acceptance did not test. At the tested source, this branch does not change compiled TakuAgent sources relative to the merged main; the changed Assistant backend and system policy were built in the cloud.
 - Local artifacts: `out/ui-inspect-enforcing-20261204/release/` (Git-ignored). Cloud source/cache remains under `/mnt/taku-build`. After checking that no containers/builds were running and the worker lock was free, the Mac control script stopped the builder; state `TERMINATED` was confirmed at `2026-12-04T14:29:51Z`.
 
 ## Device results
@@ -65,6 +65,15 @@ The two “UI Inspect” apps are offline **synthetic fixtures**, not production
 | Real model result | System Clock |
 | --- | --- |
 | <img src="screenshots/11-model-inspection-reply.png" width="300" alt="Model correctly identifies the enabled notification switch and one editable control"> | <img src="screenshots/12-clock-native-controls.png" width="300" alt="System Clock rendered in the background screen viewer"> |
+
+## Changes after this acceptance
+
+These review fixes landed after the tested source and are covered by host tests only, not by this device run:
+
+- Third-party Apps with `taku.root` can call `workspaces/list`, so they can obtain the lease `workspaces/inspectUi` needs. `configure` and `release` remain limited to ADB shell, system and root.
+- A top window whose App differs from the one the broker checked returns `SCREEN_CHANGED` instead of `UI_INSPECT_UNAVAILABLE`. A failed accessibility disconnect no longer replaces the read's result.
+- Home badges and `screen_status.topApp` use the same task source and both skip leftover package-installer dialogs and the Google chooser, as well as permission prompts and the AOSP resolver/chooser.
+- Image artifact checks require `bin/taku-ui-inspect` and `bin/taku-display-host`. Device and emulator inputs unpack the Codex executables with one shared helper.
 
 ## Limits and cleanup
 

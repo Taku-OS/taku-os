@@ -131,7 +131,9 @@ object PhoneUiInspector {
                 val connectionId = UiAutomation::class.java.getMethod("getConnectionId").invoke(automation) as Int
                 val gate = WindowProtection(client, connectionId)
                 val (window, root) = awaitWindow(automation, clearCache, displayId)
-                if (root.windowId != window.id || root.packageName?.toString() != packageName) fail("UI_INSPECT_UNAVAILABLE")
+                // The broker checked the top App just before starting this helper; another App or window
+                // on top now means the screen moved on, as in the checks after the read.
+                if (root.windowId != window.id || root.packageName?.toString() != packageName) fail("SCREEN_CHANGED")
                 gate.requireReadable(window.id)
                 val snapshot = Snapshot(screen, window.id, packageName, displayBounds)
                 snapshot.collect(root, 0, null)
@@ -147,7 +149,12 @@ object PhoneUiInspector {
                 if (topWindow(automation, displayId)?.id != window.id) fail("SCREEN_CHANGED")
                 return snapshot.finish(capturedAtMs)
             } finally {
-                UiAutomation::class.java.getMethod("disconnect").invoke(automation)
+                // A failed disconnect must not replace the read's result or failure. The helper exits
+                // right after replying, and Android drops the connection with the process.
+                try {
+                    UiAutomation::class.java.getMethod("disconnect").invoke(automation)
+                } catch (_: Exception) {
+                }
             }
         } finally {
             callbacks.quitSafely()

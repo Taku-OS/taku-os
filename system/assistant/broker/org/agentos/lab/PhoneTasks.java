@@ -16,10 +16,13 @@ interface PhoneTasks {
 
     /**
      * Android dialogs that can be left as a task's base activity after the App itself closed:
-     * permission prompts (AOSP and Google builds) and the resolver and chooser.
+     * permission prompts, install and uninstall confirmations, and the resolver and chooser
+     * (AOSP and Google builds of each).
      */
     Set<String> SYSTEM_DIALOG_PACKAGES = Set.of("com.android.permissioncontroller",
-            "com.google.android.permissioncontroller", "android", "com.android.intentresolver");
+            "com.google.android.permissioncontroller", "com.android.packageinstaller",
+            "com.google.android.packageinstaller", "android", "com.android.intentresolver",
+            "com.google.android.intentresolver");
 
     List<Task> list() throws Exception;
 

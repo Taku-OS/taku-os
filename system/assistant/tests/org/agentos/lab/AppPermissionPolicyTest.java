@@ -28,7 +28,7 @@ public final class AppPermissionPolicyTest {
                 "capture/read", "capture/request", "capture/accept", "capture/dismiss",
                 "capture/openConversation", "capture/futureOperation",
                 "panels/continue", "matter/dispatch", "sessions/removals",
-                "interrupt", "cancelQueued", "readTaskDetail", "workspaces/inspectUi",
+                "interrupt", "cancelQueued", "readTaskDetail", "workspaces/list", "workspaces/inspectUi",
                 "requests/futureMutation", "accounts/futureMutation", "composer/futureMutation"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
                 try { return store.check(app, scope).getBoolean("allowed"); }

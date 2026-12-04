@@ -12,6 +12,8 @@ public final class AgentOpenAccessPolicy {
             "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup",
             "panels/continue", "matter/dispatch", "sessions/removals",
             "interrupt", "cancelQueued", "readTaskDetail",
+            // Lists every conversation's screen, task title and apps; inspectUi needs one of its leases.
+            "workspaces/list",
             // Reads another App's visible controls, as capture/ reads screen content.
             "workspaces/inspectUi");
     private static final Set<String> CONTROL_READS = Set.of(

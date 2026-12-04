@@ -71,7 +71,8 @@ class ArtifactBoundary(unittest.TestCase):
                 if name=='vbmeta':
                     content=bytearray(256);content[:4]=b'AVB0';struct.pack_into('>I',content,120,vbmeta_flags)
                 if name!=omit:z.writestr('IMAGES/'+name+'.img',content)
-            for name in ['priv-app/TakuAssistant/TakuAssistant.apk','framework/agentos-task-broker.jar','framework/agentos-virtual-display.jar','framework/agentos-resolver-bridge.jar','bin/phone-display','bin/taku-device','bin/device-probe.sh','bin/taku-runtime-start','bin/taku-netguard','bin/codex-aarch64-unknown-linux-musl','bin/codex-code-mode-host','bin/magpie','bin/taku-magpie-gate','bin/magpie-runtime','etc/init/taku-magpie.rc','etc/magpie-LICENSE']:
+            for name in ['priv-app/TakuAssistant/TakuAssistant.apk','framework/agentos-task-broker.jar','framework/agentos-virtual-display.jar','framework/agentos-resolver-bridge.jar','bin/phone-display','bin/taku-device','bin/device-probe.sh','bin/taku-runtime-start','bin/taku-ui-inspect','bin/taku-display-host','bin/taku-netguard','bin/codex-aarch64-unknown-linux-musl','bin/codex-code-mode-host','bin/magpie','bin/taku-magpie-gate','bin/magpie-runtime','etc/init/taku-magpie.rc','etc/magpie-LICENSE']:
+                if omit=='SYSTEM_EXT/'+name:continue
                 content=b'contract fixture only'
                 if name=='etc/init/taku-magpie.rc' and init_rc_text is not None:
                     content=init_rc_text.encode()
@@ -131,6 +132,15 @@ class ArtifactBoundary(unittest.TestCase):
         self.assertNotEqual(result.returncode,0)
         self.assertIn('Missing Taku integration: '+entry,result.stderr)
         self.assertFalse((results/'baseline-receipt.json').exists())
+
+    def test_runtime_launchers_are_part_of_the_image(self):
+        # Named background screens and UI inspection enter their SELinux domains only through these.
+        for entry in ['SYSTEM_EXT/bin/taku-ui-inspect','SYSTEM_EXT/bin/taku-display-host']:
+            with self.subTest(entry=entry):
+                result,results=self.invoke(omit=entry)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn('Missing Taku integration: /bin/'+entry.rsplit('/',1)[1],result.stderr)
+                self.assertFalse((results/'baseline-receipt.json').exists())
 
     def test_menu_builder_must_be_in_target_files(self):
         entry = 'SYSTEM_EXT/etc/taku/app-kit/menu-app/build.sh'

@@ -78,7 +78,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
         }
-        if (method.equals("workspaces/list") || method.equals("workspaces/configure") || method.equals("workspaces/release")) {
+        // Settings changes and force-close stay with the Agent and ADB. Listing is a read: other Apps
+        // need taku.root, the same scope as workspaces/inspectUi, which needs a listed lease.
+        if (method.equals("workspaces/configure") || method.equals("workspaces/release")) {
             if (caller != 0 && caller != android.os.Process.SYSTEM_UID && caller != android.os.Process.SHELL_UID) {
                 out.putString("result", error("WORKSPACE_PERMISSION_DENIED").toString());
                 return out;

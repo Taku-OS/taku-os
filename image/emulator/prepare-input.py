@@ -8,10 +8,10 @@ import runpy
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 
 sys.dont_write_bytecode = True
+CODEX_PREBUILT = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'scripts/codex_prebuilt.py'))
 
 
 def sha(path):
@@ -25,26 +25,7 @@ def git(root, *args):
 
 def stage_runtime_executables(root, assets):
     """Derive the installed binaries from the already locked runtime archives."""
-    directory = 'adapters/codex-runtime/downloads/'
-    for archive_name, member_name, output_name in (
-        ('codex.tar.gz', 'codex-aarch64-unknown-linux-musl', 'codex-aarch64-unknown-linux-musl'),
-        ('code-mode-host.tar.gz', 'codex-code-mode-host-aarch64-unknown-linux-musl', 'codex-code-mode-host'),
-    ):
-        name = directory + archive_name
-        item = next(a for a in assets if a['path'] == name)
-        archive_path = root / name
-        if sha(archive_path) != item['sha256']:
-            raise ValueError('Runtime archive differs from lock: ' + name)
-        with tarfile.open(archive_path, 'r:gz') as archive:
-            matches = [m for m in archive.getmembers() if m.name == member_name]
-            if len(matches) != 1 or not matches[0].isfile():
-                raise ValueError('Expected one regular runtime executable: ' + member_name)
-            raw = archive.extractfile(matches[0]).read()
-        if item.get('executableSha256') and hashlib.sha256(raw).hexdigest() != item['executableSha256']:
-            raise ValueError('Runtime executable differs from lock: ' + member_name)
-        target = root / directory / output_name
-        target.write_bytes(raw)
-        target.chmod(0o755)
+    CODEX_PREBUILT['stage'](root, assets)
 
 
 def main():

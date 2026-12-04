@@ -12,7 +12,13 @@ class SepolicyContractTests(unittest.TestCase):
     def test_broker_can_report_enforcement_without_changing_it(self):
         broker = self.read_te('taku_broker.te')
         self.assertIn('allow taku_broker selinuxfs:file r_file_perms;', broker)
-        self.assertNotRegex(broker, r'allow taku_broker\s+\S+:security[^;]*(?:setenforce|load_policy)')
+        # Any target form, including brace sets such as `{ kernel }`, and any source set naming the broker.
+        security = re.compile(r'allow\s+(?:taku_broker|\{[^}]*\btaku_broker\b[^}]*\})\s[^;]*:\s*security\b[^;]*\b(?:setenforce|load_policy)\b')
+        for path in SEPOLICY_DIR.glob('*.te'):
+            text = '\n'.join(line.split('#', 1)[0] for line in path.read_text().splitlines())
+            self.assertNotRegex(text, security, path.name)
+        for probe in ('allow taku_broker { kernel }:security setenforce;', 'allow { taku_broker shell } kernel:security { load_policy };'):
+            self.assertRegex(probe, security)
         self.assertNotRegex(broker, r'allow taku_broker selinuxfs:file[^;]*(?:write|w_file_perms)')
 
     def test_named_display_hosts_share_the_display_domain(self):
