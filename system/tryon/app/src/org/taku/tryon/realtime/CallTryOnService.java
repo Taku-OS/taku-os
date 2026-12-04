@@ -291,11 +291,12 @@ public final class CallTryOnService extends Service {
                     public void onDiagnostic(Map<String,Object> evidence){if(journal!=null)journal.rtc(1,evidence);}
                     public void onFailure(String failure){main.post(()->{String message=CallTryOnFailures.cloud(failure,transport==null?null:transport.diagnosticSnapshot());finish("session_limit".equals(failure)?"stopped":"failed",message,CallTryOnFailures.safeCode(failure));});}
                     public void onCleanup(boolean confirmed){main.post(()->{
+                        boolean wasPending=cleanupNeedsRetry;
                         owner.cloudClosed(confirmed);
                         cleanupNeedsRetry=!confirmed&&request.configuration.provider==RealtimeCallConfiguration.Provider.XMAX;
                         if(journal!=null)journal.cloudCleanup(confirmed);
-                        if(cleanupNeedsRetry)publish();
                         releaseIfClosed();
+                        if(!released&&wasPending!=cleanupNeedsRetry)publish();
                     });}
                 };
                 String credential;
@@ -386,7 +387,7 @@ public final class CallTryOnService extends Service {
     private void publish() {
         boolean active=!terminating.get();long remaining=began==0?60:Math.max(0,(60000-(SystemClock.elapsedRealtime()-began)+999)/1000);
         String statusDetail=cleanupNeedsRetry&&!active
-                ? detail+"\nCloud cleanup is unconfirmed. Check the connection, then tap Stop to retry."
+                ? detail+"\nCloud cleanup is pending. Retrying automatically. Tap Stop to retry now."
                 : detail;
         last=new Snapshot(state,statusDetail,code,active,remaining,inputs,outputs,window==null?"closed":window.presentation());
         if(window!=null&&active)window.render(last);
@@ -404,7 +405,7 @@ public final class CallTryOnService extends Service {
         try{unregisterReceiver(screen);}catch(RuntimeException ignored){}
         network.shutdown();frames.shutdownNow();
         if(owner.closed())releaseAdmission();
-        // An unfinished XMax owner must remain reachable for explicit cleanup retries.
+        // An unfinished XMax owner must remain reachable so Stop can expedite cleanup.
         else if(current==this&&(request==null||request.configuration.provider!=RealtimeCallConfiguration.Provider.XMAX))current=null;
         super.onDestroy();
     }

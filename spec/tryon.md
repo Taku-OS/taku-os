@@ -32,9 +32,11 @@ A valid result requires a decoded returned model frame. Retry is explicit.
 Stop, expiry, screen-off, and terminal failures release resources or hold the
 admission until cleanup is confirmed.
 
-Stopping an XMax attempt stops local capture and starts cloud cleanup with
-automatic retries. If confirmation is still pending after those retries, Stop
-retries cleanup of the same attempt with the camera off.
+Stopping an XMax attempt stops local capture and starts cloud cleanup. After three
+quick attempts, the try-on process retries cleanup of the same attempt with the
+camera off, starting at 30 seconds between attempts and backing off to five
+minutes. Stop can bring forward a scheduled retry. A new attempt within the
+process requires confirmed cleanup.
 
 Use `npm run check:tryon` for SDK-free host tests, or prepare the pinned
 dependencies and run `npm run build:tryon` for the standalone Android app.

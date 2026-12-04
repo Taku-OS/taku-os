@@ -13,6 +13,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -32,6 +34,7 @@ import io.agora.rtc2.video.VideoEncoderConfiguration;
 final class XmaxCallTransport implements RealtimeCallTransport {
     private static final XmaxEngineLease ENGINE = new XmaxEngineLease();
     private static final int CLEANUP_ATTEMPTS = 3;
+    private static final long MAX_CLEANUP_RETRY_SECONDS = 300;
     private final Context context;
     private final CallTryOnRtc.Listener listener;
     private final XmaxSessionClient client;
@@ -40,7 +43,6 @@ final class XmaxCallTransport implements RealtimeCallTransport {
     private final AtomicBoolean started = new AtomicBoolean(), stopped = new AtomicBoolean(), inputBusy = new AtomicBoolean(), outputBusy = new AtomicBoolean();
     private final AtomicBoolean firstFrame = new AtomicBoolean();
     private final AtomicBoolean heartbeatBusy = new AtomicBoolean();
-    private final AtomicBoolean cleanupRetryAvailable = new AtomicBoolean();
     private final AtomicLong lastStatsPublishNs = new AtomicLong();
     private volatile long diagnosticStartedNs;
     private final ScheduledExecutorService worker;
@@ -56,10 +58,19 @@ final class XmaxCallTransport implements RealtimeCallTransport {
     private String prompt, reference, task;
     private int dataStream = -1, sourceWidth, sourceHeight;
     private long lastSourceNs;
+    // Guard the delayed retry separately from the worker's cleanup requests.
+    private ScheduledFuture<?> cleanupRetry;
+    private long cleanupRetrySeconds = 30;
+    private boolean cleanupPendingReported;
 
     XmaxCallTransport(Context context, String environment, CallTryOnRtc.Listener listener) {
-        this(context, listener, new XmaxSessionClient(environment),
-                Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "xmax-native-owner")));
+        this(context, listener, new XmaxSessionClient(environment), newWorker());
+    }
+    private static ScheduledExecutorService newWorker() {
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(
+                1, task -> new Thread(task, "xmax-native-owner"));
+        executor.setRemoveOnCancelPolicy(true);
+        return executor;
     }
     XmaxCallTransport(Context context, CallTryOnRtc.Listener listener, XmaxSessionClient client,
             ScheduledExecutorService worker) {
@@ -311,8 +322,10 @@ final class XmaxCallTransport implements RealtimeCallTransport {
     @Override public String updateAvailability() { return "unsupported"; }
     @Override public Map<String, Object> diagnosticSnapshot() { return diagnostics.snapshot(); }
     @Override public void stop() { finish(null); }
-    @Override public void retryCleanup() {
-        if (cleanupRetryAvailable.compareAndSet(true, false)) worker.execute(() -> cleanup(CLEANUP_ATTEMPTS));
+    @Override public synchronized void retryCleanup() {
+        if (cleanupRetry == null || !cleanupRetry.cancel(false)) return;
+        cleanupRetry = null;
+        worker.execute(() -> cleanup(CLEANUP_ATTEMPTS));
     }
     private void providerFailure(XmaxSessionClient.Failure failure) {
         diagnostics.providerFailure(failure.providerStep, failure.providerFailureKind,
@@ -345,8 +358,30 @@ final class XmaxCallTransport implements RealtimeCallTransport {
             worker.schedule(() -> cleanup(attemptsLeft - 1), 1, TimeUnit.SECONDS);
             return;
         }
-        if (confirmed) worker.shutdown();
-        else cleanupRetryAvailable.set(true);
+        if (confirmed) {
+            worker.shutdown();
+            publishCleanup(true);
+            return;
+        }
+        scheduleCleanupRetry();
+        if (!cleanupPendingReported) {
+            cleanupPendingReported = true;
+            publishCleanup(false);
+        }
+    }
+    private synchronized void scheduleCleanupRetry() {
+        cleanupRetry = worker.schedule(this::runCleanupRetry, cleanupRetrySeconds, TimeUnit.SECONDS);
+        cleanupRetrySeconds = Math.min(cleanupRetrySeconds * 2, MAX_CLEANUP_RETRY_SECONDS);
+    }
+    private void runCleanupRetry() {
+        synchronized (this) {
+            // Stop may have replaced the delayed task just as it became runnable.
+            if (cleanupRetry == null) return;
+            cleanupRetry = null;
+        }
+        cleanup(1);
+    }
+    private void publishCleanup(boolean confirmed) {
         try { listener.onCleanup(confirmed); } catch (Throwable ignored) { }
     }
     private void enqueue(Runnable action) {

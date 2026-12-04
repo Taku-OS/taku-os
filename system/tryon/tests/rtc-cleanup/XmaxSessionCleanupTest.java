@@ -3,12 +3,16 @@ package org.taku.tryon.realtime;
 
 import android.content.Context;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
@@ -26,6 +30,7 @@ public final class XmaxSessionCleanupTest {
         publishesRecoveryAfterTermination();
         distinguishesHttpNotFoundFromProviderAbsence();
         retriesTransportAfterExhaustingAutomaticAttempts();
+        recoversAutomaticallyWithCappedBackoff();
         System.out.println("XmaxSessionCleanupTest passed");
     }
 
@@ -113,12 +118,7 @@ public final class XmaxSessionCleanupTest {
         BlockingQueue<Boolean> results = new LinkedBlockingQueue<>();
         ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
         try {
-            XmaxCallTransport transport = new XmaxCallTransport(new Context(), new CallTryOnRtc.Listener() {
-                @Override public void onState(String state) {}
-                @Override public void onRemoteFrame(byte[] jpeg, int width, int height) {}
-                @Override public void onFailure(String code) {}
-                @Override public void onCleanup(boolean confirmed) { results.add(confirmed); }
-            }, client, worker);
+            XmaxCallTransport transport = new XmaxCallTransport(new Context(), cleanupListener(results), client, worker);
             transport.stop();
             check(Boolean.FALSE.equals(results.poll(10, TimeUnit.SECONDS)),
                     "transport reports unconfirmed cleanup after its automatic retries");
@@ -135,6 +135,45 @@ public final class XmaxSessionCleanupTest {
         } finally {
             worker.shutdownNow();
         }
+    }
+
+    private static void recoversAutomaticallyWithCappedBackoff() throws Exception {
+        Cloud cloud = new Cloud();
+        XmaxSessionClient client = open(cloud);
+        for (int attempt = 0; attempt < 8; attempt++) cloud.expect("DELETE", SESSION, TEMPORARY, null);
+        cloud.expect("DELETE", SESSION, TEMPORARY, success("CLOSED"));
+        cloud.expect("PUT", KEY + "/inactive", ACCOUNT, success(null));
+        BlockingQueue<Boolean> results = new LinkedBlockingQueue<>();
+        List<Long> delays = new ArrayList<>();
+        ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1) {
+            @Override public ScheduledFuture<?> schedule(Runnable action, long delay, TimeUnit unit) {
+                if (delay > 0) delays.add(unit.toSeconds(delay));
+                return super.schedule(action, 0, TimeUnit.SECONDS);
+            }
+        };
+        try {
+            XmaxCallTransport transport = new XmaxCallTransport(new Context(), cleanupListener(results), client, worker);
+            transport.stop();
+            check(Boolean.FALSE.equals(results.poll(10, TimeUnit.SECONDS)), "offline cleanup remains pending");
+            check(Boolean.TRUE.equals(results.poll(10, TimeUnit.SECONDS)),
+                    "cleanup confirms automatically when the provider becomes reachable");
+            check(worker.awaitTermination(10, TimeUnit.SECONDS), "confirmed cleanup terminates its worker");
+            check(delays.equals(List.of(1L, 1L, 30L, 60L, 120L, 240L, 300L, 300L)),
+                    "cleanup backoff grows to a five-minute cap");
+            check(results.isEmpty(), "pending and confirmed cleanup are each reported once");
+            cloud.done();
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    private static CallTryOnRtc.Listener cleanupListener(BlockingQueue<Boolean> results) {
+        return new CallTryOnRtc.Listener() {
+            @Override public void onState(String state) {}
+            @Override public void onRemoteFrame(byte[] jpeg, int width, int height) {}
+            @Override public void onFailure(String code) {}
+            @Override public void onCleanup(boolean confirmed) { results.add(confirmed); }
+        };
     }
 
     private static XmaxSessionClient open(Cloud cloud) throws Exception {
