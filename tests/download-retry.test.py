@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Transient downloads recover; permanent errors and bad signing inputs fail closed."""
-import base64
+"""Transient downloads recover; permanent errors and bad JAR inputs fail closed."""
 import io
 from pathlib import Path
-import runpy
 import sys
 import tempfile
 import unittest
@@ -50,13 +48,15 @@ class DownloadRetryTest(unittest.TestCase):
             self.assertEqual(request.call_count, 4)
             self.assertEqual([c.args[0] for c in sleep.call_args_list], [30, 30, 30])
 
-    def test_bad_signing_bytes_after_retry_are_not_written(self):
+    def test_bad_jar_bytes_after_retry_are_not_written(self):
+        script = (ROOT / 'system/assistant/test-proactive-events-host.sh').read_text()
+        fetch = script.split("<<'PY'\n", 1)[1].split('\nPY', 1)[0]
         with tempfile.TemporaryDirectory() as folder, \
-                patch.object(sys, 'argv', ['aosp-test-keys.py', folder]), \
-                patch('urllib.request.urlopen', side_effect=[http_error(503), io.BytesIO(base64.b64encode(b'bad'))]), \
+                patch.object(sys, 'argv', ['-', str(Path(folder) / 'dependency.jar')]), \
+                patch('urllib.request.urlopen', side_effect=[http_error(429), io.BytesIO(b'bad')]), \
                 patch('download_retry.time.sleep'):
-            with self.assertRaisesRegex(SystemExit, 'integrity mismatch'):
-                runpy.run_path(str(ROOT / 'scripts/aosp-test-keys.py'), run_name='__main__')
+            with self.assertRaises(AssertionError):
+                exec(compile(fetch, 'proactive-jar-download', 'exec'), {})
             self.assertEqual(list(Path(folder).iterdir()), [])
 
 
