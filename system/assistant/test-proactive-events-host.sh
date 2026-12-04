@@ -1,7 +1,8 @@
 #!/bin/bash
-# Host tests for the proactive event bus: engine semantics, file store, TaskBroker jobs, Harness context
-# and the five first-party (P0) event sources. Needs only a JDK 17+ and network access for the pinned
-# org.json jar (or TAKU_TEST_JSON_JAR); CI runs it in the assistant-proactive-events job.
+# Host tests for the proactive event bus: engine semantics, file store, TaskBroker jobs, Harness context,
+# the first-party event sources (P0 and Android device sources), sender selectors and proposal snooze.
+# Needs only a JDK 17+ and network access for the pinned org.json jar (or TAKU_TEST_JSON_JAR); CI runs it
+# in the assistant-proactive-events job.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 JDK="${JAVA_HOME:-}"
@@ -34,14 +35,18 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
+ system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
+ system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
+ system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
  system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
  system/assistant/tests/org/agentos/lab/ProactiveEventBusTest.java \
  system/assistant/tests/org/agentos/lab/ProactiveEventsTest.java \
  system/assistant/tests/org/agentos/lab/ProactiveEventSourcesTest.java \
+ system/assistant/tests/org/agentos/lab/ProactiveNativeSourcesTest.java \
  system/assistant/tests/org/agentos/assistant/CalendarEventWindowTest.java
 for test in org.agentos.lab.ProactiveEventBusTest org.agentos.lab.ProactiveEventsTest \
- org.agentos.lab.ProactiveEventSourcesTest org.agentos.assistant.CalendarEventWindowTest; do
+ org.agentos.lab.ProactiveEventSourcesTest org.agentos.lab.ProactiveNativeSourcesTest org.agentos.assistant.CalendarEventWindowTest; do
   "$JDK/bin/java" -cp "$task_out/classes:$task_json" "$test"
 done

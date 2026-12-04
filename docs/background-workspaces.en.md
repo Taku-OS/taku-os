@@ -6,7 +6,7 @@
 
 Before choosing apps for a task, the agent checks which apps are available on the phone. Open **Taku BScreen** from the Android launcher or open **Settings → Taku AI → Background workspaces** to manage workspaces.
 
-These features answer “Which app can I use?” and “Who controls this screen?” Discovery does not split tasks automatically. A workspace is not another account or a separate Android system. Parent-task orchestration and cross-app result aggregation remain separate work; see the [multi-screen case and its limits](multi-screen-parallel-case-2026-10-26.md).
+These features answer “Which app can I use?” and “Who controls this screen?” Discovery does not split tasks automatically. A workspace is not another account or a separate Android system. Parent-task orchestration and cross-app result aggregation remain separate work; see the [multi-screen case and its limits](archive/multi-screen-parallel-case-2026-10-26.md).
 
 ## Assistant management migration
 
@@ -26,8 +26,9 @@ forward to this route so existing explicit intents keep working.
 
 `WorkspaceCommands` supplies both the signed frontend gateway and the public
 `content://org.agentos.assistant.open-access` workspace methods. Ordinary apps
-in unlocked Android user 0 have the same operations and validation as the GUI.
-Other users receive `USER_UNAVAILABLE`; locked users receive `USER_LOCKED`.
+in unlocked Android user 0 (once authorized in the App Permission Center; see
+[agent open access](agent-open-access.md)) have the same operations and validation
+as the GUI. Other users receive `USER_UNAVAILABLE`; locked users receive `USER_LOCKED`.
 The broker's original policy file, lease registry, and execution receipts
 remain authoritative.
 
@@ -67,7 +68,7 @@ This page describes v73 (`20261027-workspaces-design`) as of October 27, 2026. I
 | Full ROM | These changes have not been integrated and accepted in a full ROM |
 | main and website | Merged into main on October 27, 2026 (`f947854`), with remote CI passing. This update has not yet been published to the documentation website. |
 
-Follow the [UI candidate record](background-workspaces-design-acceptance-2026-10-27.md) for this update. Earlier evidence remains in the [v72 acceptance record](background-workspaces-acceptance-2026-10-27.md). The Pixel 9 broker uses a temporary bind mount for the current boot; no ROM was flashed. Cancellation during a live model turn and cross-app business behavior still need separate acceptance.
+Follow the [UI candidate record](archive/background-workspaces-design-acceptance-2026-10-27.md) for this update. Earlier evidence remains in the [v72 acceptance record](archive/background-workspaces-acceptance-2026-10-27.md). The Pixel 9 broker uses a temporary bind mount for the current boot; no ROM was flashed. Cancellation during a live model turn and cross-app business behavior still need separate acceptance.
 
 The actual rednote live view showed an account logout notice after another device login reached the active-device limit. Login needs to be restored, and this round did not change the account. A workspace shown as **Ready** indicates its management state, not that its app is logged in or ready to complete a business task.
 
@@ -146,4 +147,4 @@ Authorization and handoff cover **managed phone tools** and their workspace admi
 
 Implementation follows [PhoneAppCatalog](../system/assistant/broker/org/agentos/lab/PhoneAppCatalog.java) for discovery and [WorkspaceControl](../system/assistant/broker/org/agentos/lab/WorkspaceControl.java) for leases and control. [WorkspaceCommands](../system/assistant/src/org/agentos/assistant/WorkspaceCommands.kt) connects those operations to [Expo workspace management](../system/agent-app/src/components/WorkspaceManagementScreen.tsx). [MirrorActivity](../system/assistant/src/org/agentos/assistant/MirrorActivity.kt) retains the live viewer and input controls.
 
-See the [v72 acceptance record](background-workspaces-acceptance-2026-10-27.md) for backend evidence and reproduction steps, and the [v73 UI candidate record](background-workspaces-design-acceptance-2026-10-27.md) for the new interface checks.
+See the [v72 acceptance record](archive/background-workspaces-acceptance-2026-10-27.md) for backend evidence and reproduction steps, and the [v73 UI candidate record](archive/background-workspaces-design-acceptance-2026-10-27.md) for the new interface checks.

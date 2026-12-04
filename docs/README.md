@@ -1,38 +1,71 @@
 # Taku OS documentation
 
-These are the engineering docs for this repository. To install Taku OS or learn the APIs, go to [docs.taku.ai](https://docs.taku.ai).
+These are the engineering docs for this repository. For user-facing installation guides, tutorials, and generated API references, visit [docs.taku.ai/os](https://docs.taku.ai/os/) ([简体中文](https://docs.taku.ai/zh/os/)).
 
 ## Start here
 
-- [Set up Taku OS (for AI agents)](agent-setup.md): instructions a coding agent can follow
-- [Getting started](getting-started.md): build from source and run the tests
-- [Your first change](first-change.md): a short SDK exercise
-- [Development](development.md): checks, toolchain and dependencies
-- [Project structure](project-structure.md): what lives where
-- [Current status](current-status.md): which capabilities work on which devices
-- [Real-device cases](cases.md): published demo videos and the code behind each step
+- [Set up Taku OS (for AI agents)](agent-setup.md): live-manifest setup runbook for coding agents and manual installs
+- [Getting started](getting-started.md): prerequisites, building from source, and running verification checks
+- [Your first change](first-change.md): a 10-minute phone-free SDK exercise
+- [Developer loop](developer-loop.md): day-to-day extension and verification workflow
+- [Development](development.md): checks, toolchains, and module dependencies
+- [Project structure](project-structure.md): complete map of repository modules
+- [Current status](current-status.md): verified capabilities and device/emulator coverage
+- [Real-device cases](cases.md): published Pixel 9 demo videos and the code behind each step
+- [Contributing first tasks](contributing-first-tasks.md): scoped starter tasks for new contributors
 
-## Reference
+## Reference & contracts
 
-- [Protocol](protocol.md): the developer call protocol
+- [Protocol](protocol.md): the 12-method developer SDK protocol and parameter schemas
 - [Versioning](versioning.md): version numbers and release rules
-- [Raw Android interfaces](raw-android-interfaces.en.md): standard Android commands on the device
-- [System AI data contract](system-ai-data-contract.md)
-- [Panel rebuild spec](panel-rebuild-spec.md): implemented Panel contract, cutover requirements and acceptance evidence
+- [Raw Android interfaces](raw-android-interfaces.en.md) ([pointer](raw-android-interfaces.md)): standard Android commands and system interfaces on device
+- [Android API guide](android-api-guide.md): capability catalog and Android interface guide
+- [System AI data contract](system-ai-data-contract.md): structured data contract for System AI consumers
+- [Local socket security](local-socket-security.md): peer-UID and permission gating for on-device abstract sockets
+- [Security hardening audit (2026-12-03)](security-hardening-audit-2026-12-03.md) & [hardening todo](security-hardening-todo-2026-12-03.md) (中文): Enforcing SELinux, non-root daemon, and `user/release-keys` verification audit and tracking checklist
+- [Feed recommendation API](feed-recommendation-api.en.md) ([中文](feed-recommendation-api.md)): Feed ranking and recommendation contract
+- [Standards](standards.md): repository quality, security, and documentation gates
+- [Third-party materials](third-party-materials.md): upstream provenance and license boundaries
 
-## Agents and extensions
+## Agents, runtime & extensions
 
-- [Agent harness](agent-harness.md)
-- [Agent open access](agent-open-access.md)
-- [Proactive event bus](proactive-event-bus.md): conversation bindings, delivery cadences, waits, cron, proposals and untrusted Harness context.
-- [Notebook reference interface](notebook-reference.md): exact-source recall, image reference grants, public X video samples and built-in Figma motion skill.
-- [Extensibility](extensibility.md)
-- [Plugins](plugins/README.md)
-- [Background workspaces](background-workspaces.en.md)
+- [Agent module](agent-module.md): assistant session, runtime orchestration, and UI gateway
+- [Agent harness](agent-harness.md): versioned context, receipts, and skill lifecycle
+- [Agent open access](agent-open-access.md): OS-wide agent access contract and interface parity
+- [Extensibility](extensibility.md): extension model and design boundaries
+- [Plugins](plugins/README.md): system / God Mode plugin host, manifests, and examples (see also [Skill/MCP tutorial](https://docs.taku.ai/os/extensions/first-plugin/))
+- [Proactive event bus](proactive-event-bus.md): conversation bindings, cadences, waits, cron, proposals, and first-party sources
+- [Proactivity trigger design](proactivity-trigger-design.md): screen hint triggers and observer model
+- [Notebook reference interface](notebook-reference.md): exact-source recall, image grants, video samples, and Figma motion skill
+- [Background workspaces](background-workspaces.en.md) ([中文](background-workspaces.md)): multi-display background execution and assistant workspace management
+- [Dedicated screens status](dedicated-screens-status.md) & [UI fields](dedicated-screens-ui-fields.md): dedicated display surface state and schema
 
-## Project
+## Subsystems & UI specifications
 
-- [Architecture](../ARCHITECTURE.md)
-- [Philosophy](../PHILOSOPHY.md)
-- [Contributing](../CONTRIBUTING.md)
-- [Pitfalls](pitfalls/README.md): common mobile development problems
+- [Assistant composer](assistant-composer.md) & [entry voice spec](assistant-entry-voice-spec.md): voice bar, side-button entry, and composer interaction
+- [Assistant recovery](assistant-recovery.md) & [session removals](session-removals.md): failure recovery, reconnect, and session lifecycle
+- [Panel rebuild spec](panel-rebuild-spec.md): implemented Panel contract, cutover requirements, and acceptance evidence
+- [Generative UI composition state spec](generative-ui-composition-state-spec.md): compositional state machine for generated UI surfaces
+- [Audio engine spec](audio-engine-spec.md) & [progress](audio-engine-progress.md): on-device speech, TTS, and `audio.*` sessions
+- [Dynamic Island architecture](dynamic-island-architecture.md), [developer guide](dynamic-island-developer.md) ([中文](dynamic-island-developer.zh-CN.md)), [v2 spec](dynamic-island-v2-spec.md), [handoff](dynamic-island-handoff.md), [chat handoff spec](dynamic-island-chat-handoff-spec.md), and [progress](dynamic-island-progress.md)
+- [Lock screen](lock-screen.md): lock screen integration and notification cards
+- [Taku account integration spec](taku-account-integration-spec.md) (中文): account sign-in and credential integration
+
+## Operations, releases & testing
+
+- [Release manifests](releases/README.md): Pixel 9 (`tokay`) manifests and cloud builder release pipeline
+- [Agent app releases](agent-app-releases.md): `agent-ui` release channels and historical stable registry
+- [Pixel 9 test updates](pixel9-test-updates.md): device testing and OTA verification workflow
+- [L3 APK push](l3-apk-push.md): fast incremental APK iteration on device/emulator
+- [Google services](google-services.md): optional GMS and Play Store integration notes
+- [Acceptance](acceptance.md) & [scenario acceptance](scenario-acceptance.md): system acceptance definitions and scenario baselines
+- [Source migration](source-migration.md): upstream component migration notes
+- [Ecosystem strategy](ecosystem-strategy.md): contributor tracks and public contract principles
+
+## Project & archive
+
+- [Architecture](../ARCHITECTURE.md) · [Philosophy](../PHILOSOPHY.md) · [Contributing](../CONTRIBUTING.md) · [Changelog](../CHANGELOG.md)
+- [Pitfalls](pitfalls/README.md): common Android/mobile development pitfalls
+- [Archived notes & pre-launch records](archive/README.md): dated milestone investigations and pre-launch checklists
+- [OS versioning research](research/os-versioning-2026-10-25.md): historical research notes on ROM versioning strategy
+- [Review & acceptance logs](reviews/HISTORICAL-LANGUAGE.md): historical verification records

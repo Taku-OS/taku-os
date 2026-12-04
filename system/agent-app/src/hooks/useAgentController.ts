@@ -14,14 +14,9 @@ import {sessionReadOptions} from './sessionRead';
 import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCursor, streamSessionRoot, sessionRootForDisplay, reconcileStreamHistory} from '../model/sessionStream';
 import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {isMainConversation, resolveSingleChatStartup, shouldClaimPrimaryThread} from '../model/singleChat';
+import {NO_PRIMARY_THREAD, PRIMARY_THREAD} from './primaryThread';
 
 const SELECTED = 'taku.agent.selected.v1';
-const PRIMARY_THREAD = 'taku.agent.primaryThread.v1';
-/**
- * Stored under PRIMARY_THREAD while TAKU has no thread of its own. A word, because AsyncStorage
- * reads an empty string back as null, which would say no main conversation was ever recorded.
- */
-const NO_PRIMARY_THREAD = 'none';
 /** A continue publishes one new task: optimistic correlation treats it as a fresh message. */
 type ChatSubmission = {threadId: string; requestId: string; text: string; action: 'sendMessage' | 'steer'; expectedTurnId?: string};
 const asChatSubmission = (pending: PendingSubmission): ChatSubmission => ({

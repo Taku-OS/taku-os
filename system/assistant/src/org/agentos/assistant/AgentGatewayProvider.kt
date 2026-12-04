@@ -126,7 +126,8 @@ class AgentGatewayProvider : ContentProvider() {
         val callerUid = Binder.getCallingUid()
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
-            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll") ||
+            // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
+            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events") ||
             method in TakuAccountUi.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
@@ -198,6 +199,10 @@ class AgentGatewayProvider : ContentProvider() {
             "nativeMatter" -> return matters.nativeAction(input)
             "panels" -> return matters.panels.call(input.getString("operation"), input.getJSONObject("args"))
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))
+            // The event bus's user surface, exactly as `events/<operation>` reaches it from open access:
+            // one `proactiveEvents` control call, validated and answered by the task service.
+            "events" -> return NativeClient.exchange(JSONObject(input.getJSONObject("args").toString())
+                .put("op", "proactiveEvents").put("action", input.getString("operation")))
             "readMatter" -> return matters.read(input.getString("matterId"))
             "subscribeMatter" -> return matterStreams.subscribe(input.getJSONArray("matterIds"), callerUid)
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)
@@ -531,7 +536,7 @@ class AgentGatewayProvider : ContentProvider() {
         val binding = lease.binding
         try {
             LocalSocket().use { socket ->
-                socket.connect(LocalSocketAddress("taku-mirror-" + key, LocalSocketAddress.Namespace.ABSTRACT))
+                socket.connect(LocalSocketAddress("/data/local/agentos/runtime/sockets/taku-mirror-" + key, LocalSocketAddress.Namespace.FILESYSTEM))
                 socket.soTimeout = 2500
                 val input = DataInputStream(socket.inputStream)
                 val meta = JSONObject(String(mirrorCall(socket, input, "status", 65536), StandardCharsets.UTF_8))

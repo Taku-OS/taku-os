@@ -165,6 +165,23 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("INVALID_name", () -> AgentGatewayProtocol.request("pluginManager", "{\"operation\":\"call-tool\",\"name\":false}"));
         rejectsWithCode("INVALID_arguments", () -> AgentGatewayProtocol.request("pluginManager", "{\"operation\":\"call-tool\",\"arguments\":[]}"));
         rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("pluginManager", "{\"operation\":\"ping\",\"command\":\"sh\"}"));
+        // The Proactivity page's view of the event bus: the GUI operations only, `args` left to the task service.
+        for (String operation : new String[]{"status", "list", "set", "delete", "authorize", "proposals", "confirm", "decline", "log"})
+            check(AgentGatewayProtocol.request("events", new JSONObject().put("operation", operation).put("args", new JSONObject()).toString()).getString("operation").equals(operation));
+        JSONObject binding = AgentGatewayProtocol.request("events", new JSONObject().put("operation", "set").put("args", new JSONObject()
+                .put("threadId", THREAD).put("source", "calendar").put("matchKey", "*").put("doNotDisturb", JSONObject.NULL)).toString()).getJSONObject("args");
+        check(binding.getString("source").equals("calendar") && binding.has("doNotDisturb") && binding.isNull("doNotDisturb"));
+        // Producing events, purging a conversation and the buffer stay with the Agent interface.
+        for (String operation : new String[]{"publish", "purge", "buffer", "clearBuffer", "rpc", "wait"})
+            rejectsWithCode("UNSUPPORTED_EVENT_OPERATION", () -> AgentGatewayProtocol.request("events", new JSONObject().put("operation", operation).put("args", new JSONObject()).toString()));
+        // A request can never name the native operation or its action itself.
+        for (String key : new String[]{"op", "action"})
+            rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("events", new JSONObject().put("operation", "list").put("args", new JSONObject().put(key, "appPermissions")).toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":{},\"threadId\":\"" + THREAD + "\"}"));
+        rejectsWithCode("INVALID_operation", () -> AgentGatewayProtocol.request("events", "{\"operation\":7,\"args\":{}}"));
+        rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\"}"));
+        rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":[]}"));
+        rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("events/list", "{}"));
         check(AgentGatewayProtocol.request("reorderSystemAi", "{\"group\":\"memory\",\"members\":[\"a\",\"b\"]}").getJSONArray("members").length()==2);
         rejects(() -> AgentGatewayProtocol.request("steer", new JSONObject().put("threadId", THREAD)
                 .put("expectedTurnId", "turn-1").put("text", "extra").toString()));

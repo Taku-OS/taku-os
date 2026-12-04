@@ -4,7 +4,7 @@ Taku proactivity serves the developer community as an independently buildable, i
 
 Execution follows an event/observer model: sources report changes, registered observers discover candidates under policies, selectors supply context, and Jev judges the current original image before suggesting action. User acceptance hands work to the existing background Agent. Users customize behavior through natural language or policy UI; AI maintains policies through the same versioned interfaces.
 
-**Design proposal, 2026-10-24.** Code baseline matches the [event catalog](proactivity-events-2026-10-24.md): branch `codex/power-screen-assist-20261023`, HEAD `81524acaba06356964cbad5017e18c99c59194da`, including uncommitted dev68 worktree changes. This round adds standalone proactivity 0.1 and an external-observer example, bounded below. Full layering, generic interfaces, model flows, and defaults later in this document remain target designs; public API documentation governs callable 0.1 contracts.
+**Design proposal, 2026-10-24.** Code baseline matches the [event catalog](archive/proactivity-events-2026-10-24.md): branch `codex/power-screen-assist-20261023`, HEAD `81524acaba06356964cbad5017e18c99c59194da`, including uncommitted dev68 worktree changes. This round adds standalone proactivity 0.1 and an external-observer example, bounded below. Full layering, generic interfaces, model flows, and defaults later in this document remain target designs; public API documentation governs callable 0.1 contracts.
 
 ## 0.1 implementation checkpoint
 
@@ -37,7 +37,7 @@ The following consolidates product requirements and designs. Public candidates r
 | S05 | Programmable observers | Declarative/code observers share lifecycle/output, retaining state, timers, extension interfaces |
 | S06 | Modularity/community extensions | Official foundation/reference experience; community develops/releases/maintains under the same contract |
 
-Retain existing boundaries: current-screen proactive flows require an actual original image; events, notifications, or Memory bodies cannot replace it. No execution task before acceptance; manual screen requests skip Jev. Policy registration does not grant Android/account/external-action authorization. See the [89-event catalog](proactivity-events-2026-10-24.md) for individual public sources/ROM boundaries.
+Retain existing boundaries: current-screen proactive flows require an actual original image; events, notifications, or Memory bodies cannot replace it. No execution task before acceptance; manual screen requests skip Jev. Policy registration does not grant Android/account/external-action authorization. See the [89-event catalog](archive/proactivity-events-2026-10-24.md) for individual public sources/ROM boundaries.
 
 ## Component ownership and community development
 
