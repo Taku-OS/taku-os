@@ -369,9 +369,11 @@ public final class PhoneSubgoalSurface {
         JSONObject window = windows.getJSONObject(0);
         int windowId = number(window, "windowId");
         number(window, "layer");
+        // Android can report a focused application on a virtual display as inactive.
+        flag(window, "active");
         String title = string(window, "title", PhoneSubgoalSurfaceProbe.MAX_LABEL);
         if (windowId < 0 || number(window, "type") != AccessibilityWindowInfo.TYPE_APPLICATION
-                || !pkg.equals(string(window, "packageName", 256)) || !flag(window, "active") || !flag(window, "focused")
+                || !pkg.equals(string(window, "packageName", 256)) || !flag(window, "focused")
                 || number(window, "childCount") != 0 || !SCREEN.equals(Bounds.read(window.getJSONArray("bounds")))
                 || flag(window, "titleTruncated") || risky(title)) throw unavailable();
 

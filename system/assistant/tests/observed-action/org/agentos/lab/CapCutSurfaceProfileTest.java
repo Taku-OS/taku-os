@@ -17,7 +17,7 @@ import static org.agentos.lab.PhoneSubgoalSurface.*;
 public final class CapCutSurfaceProfileTest {
     private static final int DISPLAY = 26;
     private static final String PACKAGE = CapCutSurfaceProfiles.PACKAGE;
-    private static final String FIXTURE = "system/assistant/tests/observed-action/fixtures/capcut-v20.4.0-pixel9.json.gz";
+    private static final Path FIXTURES = Path.of("system/assistant/tests/observed-action/fixtures");
     // Intentionally use the opposite of matching precedence.
     private static final JSONArray NAMES = new JSONArray(List.of("capcut_home_v20", "capcut_editor_v20",
             "capcut_picker_v20", "capcut_tts_panel_v20", "capcut_text_input_v20"));
@@ -107,6 +107,24 @@ public final class CapCutSurfaceProfileTest {
         JSONArray windows = clone.getJSONArray("windows");
         windows.put(new JSONObject(windows.getJSONObject(0).toString()).put("windowId", 999).put("type", type).put("layer", 1));
         return clone;
+    }
+
+    private static void checkLiveHome(List<SurfaceProfile> profiles) throws Exception {
+        String raw = Files.readString(FIXTURES.resolve("live_probe_home.json"));
+        int display = 27;
+        Snapshot home = match(raw, display, PACKAGE, profiles);
+        check(home.page().equals("capcut_home_v20/home"), "production probe matches the CapCut home profile");
+        allow(home, tap(232, 560));
+        deny(() -> home.region(PhoneSubgoalModel.parseAction(tap(120, 137))), "live subscription bar");
+        deny(() -> home.region(PhoneSubgoalModel.parseAction(tap(675, 1086))), "live first project menu");
+        deny(() -> home.region(PhoneSubgoalModel.parseAction(tap(675, 1222))), "live second project menu");
+
+        var scene = new JSONObject(raw);
+        deny(() -> match(raw, DISPLAY, PACKAGE, profiles), "live scene on a different display");
+        deny(() -> inspect(extraWindow(scene, 4), profiles), "overlay above the virtual display app");
+        deny(() -> inspect(extraWindow(scene, 1), profiles), "second app window on the virtual display");
+        scene.getJSONArray("windows").getJSONObject(0).put("focused", false).put("active", true);
+        deny(() -> inspect(scene, profiles), "unfocused virtual display app");
     }
 
     private static void checkActions(List<JSONObject> scenes, List<SurfaceProfile> profiles) throws Exception {
@@ -210,12 +228,13 @@ public final class CapCutSurfaceProfileTest {
 
     public static void main(String[] args) throws Exception {
         JSONObject raw;
-        try (var input = new GZIPInputStream(Files.newInputStream(Path.of(FIXTURE)))) {
+        try (var input = new GZIPInputStream(Files.newInputStream(FIXTURES.resolve("capcut-v20.4.0-pixel9.json.gz")))) {
             raw = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
         }
         check(raw.getString("device").equals("Pixel 9") && raw.getString("version").equals("20.4.0")
                 && raw.getString("package").equals(PACKAGE) && raw.getInt("displayId") == DISPLAY, "real survey provenance");
         var profiles = PhoneSubgoalModel.Config.read(SETTINGS.toString()).profiles();
+        checkLiveHome(profiles);
         check(PhoneSubgoalModel.Config.read(null).profiles().isEmpty() && profiles.size() == 5, "all five profiles are private opt-ins");
         var app = new JSONObject().put("installed", true).put("packageName", PACKAGE).put("versionCode", 200400)
                 .put("versionName", raw.getString("version"));
@@ -252,6 +271,6 @@ public final class CapCutSurfaceProfileTest {
         TaskBroker.ROOT = Files.createTempDirectory("capcut-subgoal-").toFile();
         try { checkActor(scenes); }
         finally { SkillUninstall.deleteTree(TaskBroker.ROOT.toPath()); }
-        System.out.println("CapCutSurfaceProfileTest: 5 real Pixel 9 windows, " + ObservedActionTest.checks + " host checks passed");
+        System.out.println("CapCutSurfaceProfileTest: 5 surveyed pages and 1 production probe, " + ObservedActionTest.checks + " host checks passed");
     }
 }
