@@ -10,13 +10,13 @@ A dedicated Android 16 emulator made real model calls and used the actual stop b
 
 One retest read history before the native completion event and misclassified a transient state as final interruption; the failure log is retained. Acceptance now waits for native `turn/completed` and then verifies its status against persisted history, without inferring success from model text or tool completion status.
 
-Run `bash system/assistant/test-turn-cancellation.sh` on `Taku_ImageIntegration_20261010` at `emulator-5634` with the current Expo and Kotlin Assistant components and an existing account. The test clicks Expo's Stop control and checks the target shell and nested process directly. The [acceptance record](../evidence/builds/2026-10-15-turn-cancellation.json) describes the original run.
+Run `bash system/assistant/test-turn-cancellation.sh` on `Taku_ImageIntegration_20261010` at `emulator-5634` with the current Expo and Kotlin Assistant components and an existing account. The test clicks Expo's Stop control and checks the target shell and nested process directly. The [acceptance record](../../evidence/builds/2026-10-15-turn-cancellation.json) describes the original run.
 
 This mechanism is not a production sandbox and does not undo system operations that already happened. Long-running services that deliberately detach from the process tree, independent plugin lifecycles, and complete physical-device acceptance still require separate validation.
 
 ## Incremental complete-image build
 
-Subsequent status (checked 2026-10-19): the integration and fixes below do not mean the complete package succeeded. The last saved [build status](research/pixel9-image-build-state.json) is `failed-exit-1`, with no new artifacts, at 10-16 00:40 Beijing time; that status file does not record the final root cause. The older version was successfully built and flashed, while the latest complete package remains unfinished; see [current status](current-status.md).
+Subsequent status (checked 2026-10-19): the integration and fixes below do not mean the complete package succeeded. The last saved [build status](../research/pixel9-image-build-state.json) is `failed-exit-1`, with no new artifacts, at 10-16 00:40 Beijing time; that status file does not record the final root cause. The older version was successfully built and flashed, while the latest complete package remains unfinished; see [current status](../current-status.md).
 
 `python3 scripts/pixel9-image.py rebuild` supports updating Taku inputs from an existing tokay source/kernel checkpoint. It first exports and verifies the previous successful artifacts and preserves containers, logs, and immutable snapshots; it verifies platform/kernel pins, existing integration files, and 340 boot/kernel-module artifacts, then replaces `vendor/taku` and reuses the compiler cache. It does not resync source, rebuild the kernel, clear out, or modify the original emulator cache volume.
 
