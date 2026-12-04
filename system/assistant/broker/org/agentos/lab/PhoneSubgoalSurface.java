@@ -1,49 +1,158 @@
 package org.agentos.lab;
 
-import android.accessibilityservice.AccessibilityServiceInfo;
-import android.app.UiAutomation;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Rect;
-import android.os.HandlerThread;
-import android.os.Looper;
-import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.text.Normalizer;
 import java.util.*;
+import java.util.regex.Pattern;
 import org.json.*;
 
+import static org.agentos.lab.PhoneSubgoalModel.Kind;
+
 public final class PhoneSubgoalSurface {
-    record Region(String identity, int left, int top, int right, int bottom,
-                  PhoneSubgoalModel.Kind kind) {
-        boolean contains(int x, int y) {
-            return x >= left && x < right && y >= top && y < bottom;
+    // Reserve the last 100 ms for BoundedCommand to confirm a timed-out child has exited.
+    private static final int PROBE_COMMAND_MS = 1400;
+    private static final Bounds SCREEN = new Bounds(0, 0, 720, 1280);
+    private static final Map<String, SurfaceProfile> REGISTRY = Map.of();
+    private static final Pattern RISK = Pattern.compile(
+            "\\b(?:password|passcode|pin|otp|credentials?|sign in|log in|login|signin|sign up|authentication|"
+            + "verification code|one time code|payment|pay now|purchase|checkout|billing|credit card|card number|"
+            + "subscribe|subscription|pro|premium|paywall|free trial|delete account|remove account|confirm deletion|"
+            + "permissions?|grant access|allow access|allow while using|consent|authorize|share|sharing|publish|post now)\\b"
+            + "|登录|登陆|注册|密码|口令|验证码|付款|支付|银行卡|信用卡|购买|订阅|付费|会员|试用|删除.{0,4}账号|"
+            + "注销.{0,4}账号|系统权限|允许访问|分享|发布|登入|密碼|訂閱|發佈|ログイン|パスワード|支払い|購読|共有|公開");
+    private static final Pattern CAMEL_CASE = Pattern.compile("([a-z0-9])([A-Z])");
+    private static final Pattern SEPARATORS = Pattern.compile("[^\\p{L}\\p{N}]+");
+
+    record Bounds(int left, int top, int right, int bottom) {
+        boolean usable() { return left < right && top < bottom; }
+
+        boolean contains(Bounds other) {
+            return other.usable() && other.left >= left && other.top >= top
+                    && other.right <= right && other.bottom <= bottom;
+        }
+
+        boolean intersects(Bounds other) {
+            return left < other.right && right > other.left && top < other.bottom && bottom > other.top;
+        }
+
+        Bounds clip(Bounds other) {
+            return new Bounds(Math.max(left, other.left), Math.max(top, other.top),
+                    Math.min(right, other.right), Math.min(bottom, other.bottom));
+        }
+
+        static Bounds read(JSONArray array) throws Exception {
+            if (array.length() != 4) throw unavailable();
+            int[] values = new int[4];
+            for (int i = 0; i < values.length; i++) {
+                if (!(array.get(i) instanceof Integer value)) throw unavailable();
+                values[i] = value;
+            }
+            return new Bounds(values[0], values[1], values[2], values[3]);
         }
     }
 
-    record Snapshot(String page, int window, String signature, List<Region> regions, int progress) {
+    record Region(String identity, Bounds bounds, Kind kind, int nodeIndex) {
+        Region(String identity, int left, int top, int right, int bottom, Kind kind) {
+            this(identity, new Bounds(left, top, right, bottom), kind, -1);
+        }
+    }
+
+    record Snapshot(String page, int window, String signature, List<Region> regions, List<Bounds> exclusions, int progress) {
+        Snapshot(String page, int window, String signature, List<Region> regions, int progress) {
+            this(page, window, signature, regions, List.of(), progress);
+        }
+
         boolean samePage(Snapshot other) { return window == other.window && page.equals(other.page); }
 
         Region region(PhoneSubgoalModel.Action action) throws IOException {
-            for (Region region : regions) {
-                if (region.kind != action.kind() || !region.contains(action.x(), action.y())) continue;
-                if (action.swipe() != null && !region.contains(action.swipe().toX(), action.swipe().toY())) continue;
-                return region;
+            if (action.kind() == Kind.BACK || action.kind() == Kind.TYPE_TEXT) {
+                for (Region region : regions) if (region.kind == action.kind()) return region;
+                throw new IOException("ACTION_REQUIRES_BRAIN");
             }
-            throw new IOException("SURFACE_UNVERIFIED");
+            int x = action.x(), y = action.y();
+            int toX = action.swipe() == null ? x : action.swipe().toX();
+            int toY = action.swipe() == null ? y : action.swipe().toY();
+            Bounds path = new Bounds(Math.min(x, toX), Math.min(y, toY), Math.max(x, toX) + 1, Math.max(y, toY) + 1);
+            for (Bounds exclusion : exclusions) if (exclusion.intersects(path)) throw unavailable();
+            for (Region region : regions) {
+                if (region.kind == action.kind() && region.bounds.contains(path)) return region;
+            }
+            throw unavailable();
         }
     }
 
-    record Control(String id, String label, PhoneSubgoalModel.Kind kind) {}
-    record Profile(String name, String packageName, long version, String anchorId, String anchorLabel,
-                   String windowSignature, List<Control> controls) {}
+    record Selector(String resourceId, String text, String contentDesc, Bounds bounds, String legacyLabel) {
+        Selector(String resourceId, String text, String contentDesc, Bounds bounds) {
+            this(resourceId, text, contentDesc, bounds, null);
+        }
+
+        Selector {
+            if (resourceId == null && text == null && contentDesc == null && bounds == null)
+                throw new IllegalArgumentException("Surface selectors need an anchor");
+        }
+
+        boolean matches(Node node) {
+            return (resourceId == null || resourceId.equals(node.resourceId))
+                    && (text == null || text.equals(node.text))
+                    && (contentDesc == null || contentDesc.equals(node.contentDesc))
+                    && (bounds == null || bounds.equals(node.bounds))
+                    && (legacyLabel == null || legacyLabel.equals(node.label()));
+        }
+    }
+
+    record Target(Kind kind, Selector selector, Bounds safeArea) {
+        Target {
+            switch (kind) {
+                case BACK -> {
+                    if (selector != null || safeArea != null) throw new IllegalArgumentException("Back does not use coordinates");
+                }
+                case TYPE_TEXT -> {
+                    if (selector == null) throw new IllegalArgumentException("Text input needs an editor selector");
+                }
+                case TAP, SWIPE -> {
+                    if (selector == null && safeArea == null) throw new IllegalArgumentException("Input needs a safe area");
+                }
+                default -> throw new IllegalArgumentException("Unsupported surface input");
+            }
+            if (safeArea != null && !SCREEN.contains(safeArea)) throw new IllegalArgumentException("Invalid safe area");
+        }
+    }
+
+    record PageRule(String mode, String windowTitle, List<Selector> anchors, List<Target> targets,
+                    List<Bounds> exclusions, String legacySignature) {
+        PageRule(String mode, String windowTitle, List<Selector> anchors, List<Target> targets, List<Bounds> exclusions) {
+            this(mode, windowTitle, anchors, targets, exclusions, null);
+        }
+
+        PageRule {
+            anchors = List.copyOf(anchors);
+            targets = List.copyOf(targets);
+            exclusions = List.copyOf(exclusions);
+            if (mode == null || mode.isBlank() || (windowTitle == null && anchors.isEmpty())
+                    || exclusions.stream().anyMatch(exclusion -> !SCREEN.contains(exclusion))
+                    || targets.stream().filter(target -> target.kind == Kind.TYPE_TEXT).count() > 1)
+                throw new IllegalArgumentException("Invalid surface page rule");
+        }
+    }
+
+    record SurfaceProfile(String name, String packageName, long version, List<PageRule> pages) {
+        SurfaceProfile {
+            pages = List.copyOf(pages);
+            if (name == null || name.isBlank() || !validPackage(packageName) || version <= 0 || pages.isEmpty()
+                    || pages.stream().map(PageRule::mode).distinct().count() != pages.size())
+                throw new IllegalArgumentException("Invalid surface profile");
+        }
+    }
 
     @FunctionalInterface
     interface Probe {
-        Snapshot inspect(PhoneExecutionScreens.Screen screen, String packageName, List<Profile> profiles,
+        Snapshot inspect(PhoneExecutionScreens.Screen screen, String packageName, List<SurfaceProfile> profiles,
                          PhoneSubgoalDeadline deadline) throws Exception;
     }
 
@@ -121,47 +230,60 @@ public final class PhoneSubgoalSurface {
         }
     }
 
-    static List<Profile> profiles(Object stored) throws Exception {
+    static List<SurfaceProfile> profiles(Object stored) throws Exception {
+        return profiles(stored, REGISTRY);
+    }
+
+    static List<SurfaceProfile> profiles(Object stored, Map<String, SurfaceProfile> registry) throws Exception {
         if (stored == null) return List.of();
         if (!(stored instanceof JSONArray array) || array.length() > 12) throw unavailable();
-        List<Profile> profiles = new ArrayList<>();
+        List<SurfaceProfile> profiles = new ArrayList<>();
         Set<String> names = new HashSet<>();
         for (int i = 0; i < array.length(); i++) {
-            JSONObject page = array.getJSONObject(i);
-            if (page.length() != 7) throw unavailable();
-            String name = field(page, "name");
-            String pkg = field(page, "packageName");
-            if (!names.add(name) || !pkg.matches("[a-zA-Z][a-zA-Z0-9_.]*\\.[a-zA-Z0-9_]+")) throw unavailable();
-            Object version = page.get("versionCode");
-            if (!(version instanceof Integer || version instanceof Long) || ((Number) version).longValue() <= 0)
-                throw unavailable();
-            String anchorId = resource(page, "anchorId", pkg);
-            JSONArray entries = page.getJSONArray("controls");
-            if (entries.length() > 32) throw unavailable();
-            List<Control> controls = new ArrayList<>();
-            for (int j = 0; j < entries.length(); j++) {
-                JSONObject item = entries.getJSONObject(j);
-                if (item.length() != 3) throw unavailable();
-                PhoneSubgoalModel.Kind kind = switch (field(item, "action")) {
-                    case "tap" -> PhoneSubgoalModel.Kind.TAP;
-                    case "swipe" -> PhoneSubgoalModel.Kind.SWIPE;
-                    default -> throw unavailable();
-                };
-                controls.add(new Control(resource(item, "id", pkg), field(item, "label"), kind));
-            }
-            if (new HashSet<>(controls).size() != controls.size()) throw unavailable();
-            String signature = field(page, "windowSignature");
-            if (!signature.matches("[A-Za-z0-9+/]{43}=")) throw unavailable();
-            profiles.add(new Profile(name, pkg, ((Number) version).longValue(), anchorId,
-                    field(page, "anchorLabel"), signature, List.copyOf(controls)));
+            Object value = array.get(i);
+            SurfaceProfile profile = value instanceof String name ? registry.get(name)
+                    : value instanceof JSONObject previous ? legacyProfile(previous) : null;
+            if (profile == null || !names.add(profile.name)) throw unavailable();
+            profiles.add(profile);
         }
         return List.copyOf(profiles);
     }
 
-    private static String resource(JSONObject item, String key, String pkg) throws Exception {
-        String value = field(item, key);
-        if (!value.startsWith(pkg + ":id/")) throw unavailable();
-        return value;
+    private static SurfaceProfile legacyProfile(JSONObject page) throws Exception {
+        if (page.length() != 7) throw unavailable();
+        String name = field(page, "name"), pkg = field(page, "packageName");
+        Object version = page.get("versionCode");
+        if (!validPackage(pkg) || !(version instanceof Integer || version instanceof Long) || ((Number) version).longValue() <= 0)
+            throw unavailable();
+        Selector anchor = legacySelector(page, "anchorId", "anchorLabel", pkg);
+        JSONArray entries = page.getJSONArray("controls");
+        if (entries.length() > 32) throw unavailable();
+        List<Target> targets = new ArrayList<>();
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject item = entries.getJSONObject(i);
+            if (item.length() != 3) throw unavailable();
+            Kind kind = switch (field(item, "action")) {
+                case "tap" -> Kind.TAP;
+                case "swipe" -> Kind.SWIPE;
+                default -> throw unavailable();
+            };
+            targets.add(new Target(kind, legacySelector(item, "id", "label", pkg), null));
+        }
+        if (new HashSet<>(targets).size() != targets.size()) throw unavailable();
+        String signature = field(page, "windowSignature");
+        if (!signature.matches("[A-Za-z0-9+/]{43}=")) throw unavailable();
+        return new SurfaceProfile(name, pkg, ((Number) version).longValue(),
+                List.of(new PageRule(name, null, List.of(anchor), targets, List.of(), signature)));
+    }
+
+    private static Selector legacySelector(JSONObject item, String id, String label, String pkg) throws Exception {
+        String resource = field(item, id);
+        if (!resource.startsWith(pkg + ":id/")) throw unavailable();
+        return new Selector(resource, null, null, null, field(item, label));
+    }
+
+    private static boolean validPackage(String value) {
+        return value != null && value.matches("[a-zA-Z][a-zA-Z0-9_.]*\\.[a-zA-Z0-9_]+");
     }
 
     private static String field(JSONObject item, String key) throws Exception {
@@ -174,128 +296,188 @@ public final class PhoneSubgoalSurface {
         if (action != null) current.region(action);
     }
 
-    static Snapshot inspect(PhoneExecutionScreens.Screen screen, String pkg, List<Profile> profiles,
+    static Snapshot inspect(PhoneExecutionScreens.Screen screen, String pkg, List<SurfaceProfile> profiles,
                             PhoneSubgoalDeadline deadline) throws Exception {
-        List<Profile> candidates = new ArrayList<>();
-        for (Profile profile : profiles) if (profile.packageName.equals(pkg)) candidates.add(profile);
+        List<SurfaceProfile> candidates = new ArrayList<>();
+        for (SurfaceProfile profile : profiles) if (profile.packageName.equals(pkg)) candidates.add(profile);
         if (candidates.isEmpty()) throw unavailable();
-        PhoneSubgoalDeadline probe = deadline.cap(1500);
+        PhoneSubgoalDeadline probe = deadline.cap(PROBE_COMMAND_MS);
         File output = new File(TaskBroker.ROOT, "phone-subgoal");
         String version = BoundedCommand.run(output, probe, "/system/bin/cmd", "package", "list", "packages",
                 "--show-versioncode", "--user", Integer.toString(screen.userId), pkg);
         String prefix = "package:" + pkg + " versionCode:";
-        List<Profile> matching = new ArrayList<>();
         Set<String> packages = new HashSet<>(Arrays.asList(version.split("\n")));
-        for (Profile profile : candidates) if (packages.contains(prefix + profile.version)) matching.add(profile);
+        List<SurfaceProfile> matching = new ArrayList<>();
+        for (SurfaceProfile profile : candidates) if (packages.contains(prefix + profile.version)) matching.add(profile);
         if (matching.isEmpty()) throw unavailable();
-        String result = BoundedCommand.run(output, probe, "/system/bin/env",
+        String result = BoundedCommand.run(output, probe, PhoneTextInput::holdUnconfirmedAutomation, "/system/bin/env",
                 "CLASSPATH=" + System.getProperty("java.class.path"), "/system/bin/app_process",
-                "/system/bin", PhoneSubgoalSurface.class.getName(), Integer.toString(screen.displayId), pkg);
-        if (result.length() > 128 * 1024) throw unavailable();
-        return match(new JSONObject(result), matching);
+                "/system/bin", PhoneSubgoalSurfaceProbe.class.getName(), Integer.toString(screen.displayId));
+        return match(result, screen.displayId, pkg, matching);
     }
 
-    static Snapshot match(JSONObject window, List<Profile> profiles) throws Exception {
-        JSONArray children = window.getJSONArray("nodes");
+    static Snapshot match(String result, int display, String pkg, List<SurfaceProfile> profiles) throws Exception {
+        try {
+            return matchScene(result, display, pkg, profiles);
+        } catch (JSONException malformed) {
+            throw unavailable();
+        }
+    }
+
+    private static Snapshot matchScene(String result, int display, String pkg, List<SurfaceProfile> profiles) throws Exception {
+        if (display <= 0 || result.getBytes(StandardCharsets.UTF_8).length > PhoneSubgoalSurfaceProbe.MAX_BYTES) throw unavailable();
+        JSONTokener tokens = new JSONTokener(result);
+        if (!(tokens.nextValue() instanceof JSONObject scene) || tokens.nextClean() != 0
+                || number(scene, "displayId") != display) throw unavailable();
+        JSONArray windows = scene.getJSONArray("windows");
+        // A second window has no approved coverage, even when it belongs to the same package.
+        if (windows.length() != 1) throw unavailable();
+        JSONObject window = windows.getJSONObject(0);
+        int windowId = number(window, "windowId");
+        number(window, "layer");
+        String title = string(window, "title", PhoneSubgoalSurfaceProbe.MAX_LABEL);
+        if (windowId < 0 || number(window, "type") != AccessibilityWindowInfo.TYPE_APPLICATION
+                || !pkg.equals(string(window, "packageName", 256)) || !flag(window, "active") || !flag(window, "focused")
+                || number(window, "childCount") != 0 || !SCREEN.equals(Bounds.read(window.getJSONArray("bounds")))
+                || flag(window, "titleTruncated") || risky(title)) throw unavailable();
+
+        List<Node> nodes = new ArrayList<>();
+        JSONArray entries = window.getJSONArray("nodes");
+        if (entries.length() == 0 || entries.length() > PhoneSubgoalSurfaceProbe.MAX_NODES) throw unavailable();
+        for (int i = 0; i < entries.length(); i++) nodes.add(Node.read(entries.getJSONObject(i), i));
+        String signature = hash(result.strip());
         List<Snapshot> matches = new ArrayList<>();
-        for (Profile profile : profiles) {
-            if (!profile.windowSignature.equals(window.getString("signature"))) continue;
-            int anchors = 0;
-            String anchorLabel = hash(profile.anchorLabel);
-            Map<Control, String> allowed = new LinkedHashMap<>();
-            for (Control control : profile.controls) allowed.put(control, hash(control.label));
-            List<Region> regions = new ArrayList<>();
-            for (int i = 0; i < children.length(); i++) {
-                JSONArray node = children.getJSONArray(i);
-                String id = node.getString(0), label = node.getString(1);
-                if (profile.anchorId.equals(id) && anchorLabel.equals(label)) anchors++;
-                for (Map.Entry<Control, String> entry : allowed.entrySet()) {
-                    Control control = entry.getKey();
-                    if (!control.id.equals(id) || !entry.getValue().equals(label)) continue;
-                    if (!node.getBoolean(control.kind == PhoneSubgoalModel.Kind.TAP ? 6 : 7)) continue;
-                    regions.add(new Region(id + "/" + label, node.getInt(2), node.getInt(3), node.getInt(4),
-                            node.getInt(5), control.kind));
-                }
-            }
-            if (anchors == 1 && regions.size() == profile.controls.size()
-                    && regions.stream().map(region -> region.identity + region.kind).distinct().count() == regions.size()) {
-                matches.add(new Snapshot(profile.name, window.getInt("window"), window.getString("signature"),
-                        List.copyOf(regions), -1));
+        for (SurfaceProfile profile : profiles) {
+            if (!profile.packageName.equals(pkg)) continue;
+            for (PageRule page : profile.pages) {
+                List<Region> regions = regions(page, title, nodes);
+                if (regions != null)
+                    matches.add(new Snapshot(profile.name + "/" + page.mode, windowId, signature, regions, page.exclusions, -1));
             }
         }
         if (matches.size() != 1) throw unavailable();
         return matches.get(0);
     }
 
-    /** Separate read-only app_process, scoped to the execution display and expected package. */
-    public static void main(String[] args) throws Exception {
-        if (args.length != 2 || !args[0].matches("[1-9][0-9]{0,5}")) throw unavailable();
-        Looper.prepareMainLooper();
-        HandlerThread callbacks = new HandlerThread("phone-subgoal-window");
-        callbacks.start();
-        UiAutomation ui = null;
-        try {
-            Class<?> binder = Class.forName("android.app.IUiAutomationConnection");
-            Object connection = Class.forName("android.app.UiAutomationConnection").getConstructor().newInstance();
-            var constructor = UiAutomation.class.getDeclaredConstructor(Looper.class, binder);
-            constructor.setAccessible(true);
-            ui = constructor.newInstance(callbacks.getLooper(), connection);
-            UiAutomation.class.getMethod("connect", int.class).invoke(ui, 1);
-            AccessibilityServiceInfo service = ui.getServiceInfo();
-            service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
-            ui.setServiceInfo(service);
-            System.out.println(readWindow(ui, Integer.parseInt(args[0]), args[1]));
-        } finally {
-            if (ui != null) UiAutomation.class.getMethod("disconnect").invoke(ui);
-            callbacks.quitSafely();
+    private record Node(int index, String resourceId, String text, boolean hasText, String contentDesc,
+                        Bounds bounds, boolean enabled, boolean focused, boolean clickable,
+                        boolean scrollable, boolean editable, boolean selected, boolean checked) {
+        static Node read(JSONObject node, int index) throws Exception {
+            String id = string(node, "resourceId", 512);
+            String text = string(node, "text", PhoneSubgoalSurfaceProbe.MAX_LABEL);
+            String desc = string(node, "contentDesc", PhoneSubgoalSurfaceProbe.MAX_LABEL);
+            String hint = string(node, "hintText", PhoneSubgoalSurfaceProbe.MAX_LABEL);
+            String className = string(node, "className", 256);
+            String localId = id.substring(id.lastIndexOf('/') + 1);
+            if (flag(node, "password") || flag(node, "sensitive") || flag(node, "labelsTruncated")
+                    || risky(text) || risky(desc) || risky(hint) || risky(localId) || risky(className))
+                throw unavailable();
+            return new Node(index, id, text, flag(node, "hasText"), desc, Bounds.read(node.getJSONArray("bounds")),
+                    flag(node, "enabled"), flag(node, "focused"), flag(node, "clickable"), flag(node, "scrollable"),
+                    flag(node, "editable"), flag(node, "selected"), flag(node, "checked"));
         }
-        System.exit(0);
+
+        String label() { return hasText ? text : contentDesc; }
     }
 
-    private static JSONObject readWindow(UiAutomation ui, int display, String pkg) throws Exception {
-        List<AccessibilityWindowInfo> windows = ui.getWindowsOnAllDisplays().get(display);
-        if (windows == null || windows.size() != 1) throw unavailable();
-        AccessibilityWindowInfo window = windows.get(0);
-        if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION || !window.isActive()
-                || !window.isFocused() || window.getChildCount() != 0) throw unavailable();
-        Rect bounds = new Rect();
-        window.getBoundsInScreen(bounds);
-        if (!bounds.equals(new Rect(0, 0, 720, 1280))) throw unavailable();
-        AccessibilityNodeInfo root = window.getRoot();
-        if (root == null || !root.refresh()) throw unavailable();
-        JSONArray nodes = new JSONArray();
-        MessageDigest signature = MessageDigest.getInstance("SHA-256");
-        collect(root, pkg, window.getId(), bounds, signature, nodes, new int[1], 0);
-        return new JSONObject().put("window", window.getId()).put("nodes", nodes)
-                .put("signature", Base64.getEncoder().encodeToString(signature.digest()));
-    }
-
-    private static void collect(AccessibilityNodeInfo node, String pkg, int window, Rect bounds,
-                                MessageDigest signature, JSONArray nodes, int[] count, int depth) throws Exception {
-        if (node == null || !node.isVisibleToUser()) return;
-        if (++count[0] > 450 || depth > 30 || !pkg.contentEquals(node.getPackageName())
-                || node.getWindowId() != window || node.isPassword() || node.isEditable()
-                || node.isAccessibilityDataSensitive()) throw unavailable();
-        Rect rect = new Rect();
-        node.getBoundsInScreen(rect);
-        if (!rect.isEmpty() && rect.intersect(bounds)) {
-            String id = Objects.toString(node.getViewIdResourceName(), "");
-            String label = Objects.toString(node.getText() == null ? node.getContentDescription() : node.getText(), "");
-            if (label.length() > 256) throw unavailable();
-            JSONArray entry = new JSONArray().put(id).put(hash(label)).put(rect.left).put(rect.top)
-                    .put(rect.right).put(rect.bottom).put(node.isEnabled() && node.isClickable())
-                    .put(node.isEnabled() && node.isScrollable());
-            signature.update(entry.put(node.isSelected()).put(node.isChecked()).toString().getBytes(StandardCharsets.UTF_8));
-            if (!id.isEmpty()) nodes.put(entry);
+    private static List<Region> regions(PageRule page, String title, List<Node> nodes) throws Exception {
+        if (page.windowTitle != null && !page.windowTitle.equals(title)) return null;
+        if (page.legacySignature != null && !page.legacySignature.equals(legacySignature(nodes))) return null;
+        for (Selector selector : page.anchors) {
+            if (unique(nodes, selector, page.legacySignature != null) == null) return null;
         }
-        for (int i = 0; i < node.getChildCount(); i++)
-            collect(node.getChild(i), pkg, window, bounds, signature, nodes, count, depth + 1);
+        List<Region> regions = new ArrayList<>();
+        for (Target target : page.targets) {
+            Region region = resolve(target, page.exclusions, nodes, page.legacySignature != null);
+            // Missing navigation targets invalidate the mapping. An absent editor simply disables typing.
+            if (region == null && target.kind != Kind.TYPE_TEXT) return null;
+            if (region != null) regions.add(region);
+        }
+        return List.copyOf(regions);
     }
 
-    static String hash(String text) throws Exception {
-        var digest = MessageDigest.getInstance("SHA-256");
-        return Base64.getEncoder().encodeToString(digest.digest(text.getBytes(StandardCharsets.UTF_8)));
+    private static Region resolve(Target target, List<Bounds> exclusions, List<Node> nodes, boolean legacy) {
+        if (target.kind == Kind.BACK) return new Region("back", SCREEN, Kind.BACK, -1);
+        if (target.selector == null) return new Region(target.kind.name(), target.safeArea, target.kind, -1);
+        Node node = unique(nodes, target.selector, legacy);
+        if (node == null || !node.enabled || !capable(node, target.kind)) return null;
+        Bounds bounds = SCREEN.clip(node.bounds);
+        if (target.safeArea != null) bounds = bounds.clip(target.safeArea);
+        if (!bounds.usable()) return null;
+        if (target.kind == Kind.TYPE_TEXT) {
+            if (!node.equals(editor(nodes)) || !SCREEN.contains(node.bounds)
+                    || (target.safeArea != null && !target.safeArea.contains(node.bounds))) return null;
+            for (Bounds exclusion : exclusions) if (exclusion.intersects(node.bounds)) return null;
+        }
+        return new Region(node.resourceId + "/" + node.index, bounds, target.kind, node.index);
     }
+
+    private static boolean capable(Node node, Kind kind) {
+        return switch (kind) {
+            case TAP -> node.clickable;
+            case SWIPE -> node.scrollable;
+            case TYPE_TEXT -> node.editable;
+            default -> false;
+        };
+    }
+
+    private static Node editor(List<Node> nodes) {
+        List<Node> editors = new ArrayList<>(), focused = new ArrayList<>();
+        for (Node node : nodes) {
+            if (!node.editable || !node.enabled || !SCREEN.clip(node.bounds).usable()) continue;
+            editors.add(node);
+            if (node.focused) focused.add(node);
+        }
+        if (focused.size() == 1) return focused.get(0);
+        return focused.isEmpty() && editors.size() == 1 ? editors.get(0) : null;
+    }
+
+    private static Node unique(List<Node> nodes, Selector selector, boolean legacy) {
+        Node found = null;
+        for (Node node : nodes) {
+            if ((!node.enabled && !legacy) || !SCREEN.clip(node.bounds).usable() || !selector.matches(node)) continue;
+            if (found != null) return null;
+            found = node;
+        }
+        return found;
+    }
+
+    private static String legacySignature(List<Node> nodes) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        for (Node node : nodes) {
+            if (node.editable) return "";
+            Bounds rect = SCREEN.clip(node.bounds);
+            if (!rect.usable()) continue;
+            JSONArray entry = new JSONArray().put(node.resourceId).put(hash(node.label())).put(rect.left).put(rect.top)
+                    .put(rect.right).put(rect.bottom).put(node.enabled && node.clickable)
+                    .put(node.enabled && node.scrollable).put(node.selected).put(node.checked);
+            digest.update(entry.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        return Base64.getEncoder().encodeToString(digest.digest());
+    }
+
+    private static boolean risky(String value) {
+        String normalized = Normalizer.normalize(value, Normalizer.Form.NFKC);
+        normalized = CAMEL_CASE.matcher(normalized).replaceAll("$1 $2").toLowerCase(Locale.ROOT);
+        return RISK.matcher(SEPARATORS.matcher(normalized).replaceAll(" ")).find();
+    }
+
+    private static boolean flag(JSONObject object, String key) throws IOException {
+        if (!(object.opt(key) instanceof Boolean value)) throw unavailable();
+        return value;
+    }
+
+    private static int number(JSONObject object, String key) throws IOException {
+        if (!(object.opt(key) instanceof Integer value)) throw unavailable();
+        return value;
+    }
+
+    private static String string(JSONObject object, String key, int max) throws IOException {
+        if (!(object.opt(key) instanceof String value) || value.length() > max) throw unavailable();
+        return value;
+    }
+
+    static String hash(String value) throws Exception { return PhoneSubgoalSurfaceProbe.hash(value); }
 
     private static IOException unavailable() { return new IOException("SURFACE_UNVERIFIED"); }
 }

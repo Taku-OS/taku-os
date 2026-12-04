@@ -18,6 +18,7 @@ compile_jvm "$task_out/classes" "$ANDROID_JAR:$task_json" \
 mkdir -p "$task_out/observed-action"
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_json:$ANDROID_JAR" -d "$task_out/observed-action" \
  system/display/src/org/agentos/lab/ModelCapture.java \
+ system/assistant/tests/observed-action/org/agentos/lab/PhoneTextInput.java \
  system/assistant/tests/observed-action/org/agentos/lab/ObservedActionTest.java
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" \
  -cp "$task_out/observed-action:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \

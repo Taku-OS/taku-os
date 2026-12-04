@@ -16,9 +16,35 @@ public final class PhoneTextInput {
     // Android permits one UiAutomation connection; screens remain independent while
     // this short input helper (and foreground draft helper) takes the shared lock.
     static final java.util.concurrent.locks.ReentrantLock AUTOMATION_LOCK=new java.util.concurrent.locks.ReentrantLock();
+    private static volatile java.lang.Process stoppingAutomation;
+
+    static void holdUnconfirmedAutomation(java.lang.Process process) { stoppingAutomation = process; }
+
+    static void requireAutomationQuiescent() throws IOException {
+        java.lang.Process process = stoppingAutomation;
+        if (process != null && process.isAlive()) throw new IOException("AUTOMATION_CLEANUP_UNVERIFIED");
+    }
+
+    @FunctionalInterface
+    interface BoundedHelper {
+        String run(PhoneSubgoalDeadline deadline, byte[] request, String... command) throws Exception;
+    }
+
+    static void enter(int display, String text, String signature, int nodeIndex,
+                      PhoneSubgoalDeadline deadline, BoundedHelper helper) throws Exception {
+        if (!AUTOMATION_LOCK.isHeldByCurrentThread() || nodeIndex < 0) throw new IOException("INPUT_UNAVAILABLE");
+        requireAutomationQuiescent();
+        byte[] request = new JSONObject().put("displayId", display).put("text", text).put("nodeIndex", nodeIndex)
+                .put("sceneSignature", signature).toString().getBytes(StandardCharsets.UTF_8);
+        String result = helper.run(deadline.cap(1500), request, "/system/bin/env",
+                "CLASSPATH=" + System.getProperty("java.class.path"), "/system/bin/app_process",
+                "/system/bin", PhoneTextInput.class.getName());
+        if (!"OK".equals(result.trim())) throw new IOException("INPUT_UNAVAILABLE");
+    }
+
     static void enter(int display, String text) throws Exception {
         AUTOMATION_LOCK.lockInterruptibly();
-        try {if(Thread.currentThread().isInterrupted())throw new InterruptedException();enterLocked(display,text);}
+        try {if(Thread.currentThread().isInterrupted())throw new InterruptedException();requireAutomationQuiescent();enterLocked(display,text);}
         finally {AUTOMATION_LOCK.unlock();}
     }
     private static void enterLocked(int display, String text) throws Exception {
@@ -57,7 +83,9 @@ public final class PhoneTextInput {
             int display = request.getInt("displayId");
             String text = request.getString("text");
             if (display <= 0 || text.length() > 4000) throw new IOException("INVALID_INPUT");
-            enterWindow(display, text);
+            if (request.has("sceneSignature"))
+                enterVerifiedWindow(display, text, request.getString("sceneSignature"), request.getInt("nodeIndex"));
+            else enterWindow(display, text);
             System.out.println("OK");
             exit = 0;
         } catch (Exception error) {
@@ -98,17 +126,8 @@ public final class PhoneTextInput {
                         continue;
                     }
                     if (node == null) { failure = "NO_BACKGROUND_INPUT"; Thread.sleep(150); continue; }
-                    Bundle values = new Bundle();
-                    values.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-                    // ACTION_SET_TEXT does not require changing input focus or the foreground display.
-                    if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, values))
-                        throw new IOException("TEXT_ACTION_REJECTED");
-                    long readbackDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-                    do {
-                        if (node.refresh() && text.contentEquals(node.getText() == null ? "" : node.getText())) return;
-                        Thread.sleep(50);
-                    } while (System.nanoTime() < readbackDeadline);
-                    throw new IOException("TEXT_READBACK_MISMATCH");
+                    setText(node, text);
+                    return;
                 }
                 Thread.sleep(150);
             }
@@ -117,6 +136,32 @@ public final class PhoneTextInput {
             if (automation != null) try { UiAutomation.class.getMethod("disconnect").invoke(automation); } catch (Exception ignored) {}
             callbacks.quitSafely();
         }
+    }
+
+    private static void enterVerifiedWindow(int display, String text, String signature, int index) throws Exception {
+        try (var automation = new PhoneSubgoalSurfaceProbe.Automation()) {
+            var reading = PhoneSubgoalSurfaceProbe.read(automation.ui, display);
+            if (!signature.equals(PhoneSubgoalSurfaceProbe.hash(reading.json().toString()))
+                    || index < 0 || index >= reading.nodes().size()) throw new IOException("SCENE_CHANGED");
+            AccessibilityNodeInfo editor = reading.nodes().get(index);
+            if (!editor.isEditable() || !editor.isEnabled() || !editor.isVisibleToUser()
+                    || PhoneSubgoalSurfaceProbe.password(editor) || editor.isAccessibilityDataSensitive())
+                throw new IOException("SCENE_CHANGED");
+            setText(editor, text);
+        }
+    }
+
+    private static void setText(AccessibilityNodeInfo node, String text) throws Exception {
+        Bundle values = new Bundle();
+        values.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        // ACTION_SET_TEXT preserves the display's input focus.
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, values)) throw new IOException("TEXT_ACTION_REJECTED");
+        long readbackDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+        do {
+            if (node.refresh() && text.contentEquals(node.getText() == null ? "" : node.getText())) return;
+            Thread.sleep(50);
+        } while (System.nanoTime() < readbackDeadline);
+        throw new IOException("TEXT_READBACK_MISMATCH");
     }
 
     private static AccessibilityNodeInfo find(int display, List<AccessibilityWindowInfo> windows) throws IOException {

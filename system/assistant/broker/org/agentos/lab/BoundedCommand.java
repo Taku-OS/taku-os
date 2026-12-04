@@ -12,7 +12,7 @@ final class BoundedCommand {
     private static final Semaphore slots = new Semaphore(SessionRemovals.WORKERS);
     private static final Set<java.lang.Process> stopping = ConcurrentHashMap.newKeySet();
     static String run(File directory, long timeoutMs, String... arguments) throws Exception {
-        return run(directory, timeoutMs, null, null, arguments);
+        return run(directory, timeoutMs, null, null, null, arguments);
     }
 
     static String run(File directory, PhoneSubgoalDeadline deadline, String... arguments) throws Exception {
@@ -21,11 +21,18 @@ final class BoundedCommand {
 
     static String run(File directory, PhoneSubgoalDeadline deadline,
             java.util.function.Consumer<java.lang.Process> unconfirmed, String... arguments) throws Exception {
-        return run(directory, deadline.remainingMs(), deadline, unconfirmed, arguments);
+        return run(directory, deadline.remainingMs(), deadline, unconfirmed, null, arguments);
+    }
+
+    static String runWithInput(File directory, PhoneSubgoalDeadline deadline,
+            java.util.function.Consumer<java.lang.Process> unconfirmed, byte[] input, String... arguments) throws Exception {
+        // The entire request must fit in an empty pipe even if the helper never reads it.
+        if (input.length > 4096) throw new IOException("COMMAND_INPUT_TOO_LARGE");
+        return run(directory, deadline.remainingMs(), deadline, unconfirmed, input, arguments);
     }
 
     private static String run(File directory, long timeoutMs, PhoneSubgoalDeadline deadline,
-            java.util.function.Consumer<java.lang.Process> unconfirmed, String... arguments) throws Exception {
+            java.util.function.Consumer<java.lang.Process> unconfirmed, byte[] request, String... arguments) throws Exception {
         for (java.lang.Process previous : stopping)
             if (!previous.isAlive() && stopping.remove(previous)) slots.release();
         if (!slots.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS)) throw new TimeoutException("COMMAND_EXIT_UNCONFIRMED");
@@ -36,7 +43,9 @@ final class BoundedCommand {
             output = File.createTempFile("cleanup-", ".out", directory);
             if (deadline != null) deadline.check();
             process = new ProcessBuilder(arguments).redirectErrorStream(true).redirectOutput(output).start();
-            process.getOutputStream().close();
+            try (OutputStream stdin = process.getOutputStream()) {
+                if (request != null) stdin.write(request);
+            }
             if (!process.waitFor(deadline == null ? timeoutMs : deadline.remainingMs(), TimeUnit.MILLISECONDS))
                 throw new TimeoutException("SESSION_CLEANUP_COMMAND_TIMEOUT");
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();

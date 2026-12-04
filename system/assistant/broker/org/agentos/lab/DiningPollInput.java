@@ -223,6 +223,7 @@ final class DiningPollInput {
     }
 
     static void requireAutomationAvailable() throws IOException {
+        PhoneTextInput.requireAutomationQuiescent();
         for (String token : CleanupOwners.PENDING) {
             if (!UUID_TEXT.matcher(token).matches() || !reconcileCleanup(token))
                 throw error("AUTOMATION_CLEANUP_UNVERIFIED");

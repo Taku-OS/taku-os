@@ -412,13 +412,15 @@ final class PhoneNativeTools {
   }
  }
 
- static JSONObject dispatchObservedInput(JSONObject call,JSONObject args,String name,PhoneExecutionScreens.Screen screen,
-     PhoneActionObservation observation)throws Exception {
-  PhoneSubgoalDeadline deadline=observation==null?null:observation.deadline();
+ static void prepareObservedInput(PhoneExecutionScreens.Screen screen,String name,PhoneSubgoalDeadline deadline)throws Exception {
   if(deadline==null)PhoneGestures.wake(screen);else PhoneGestures.wake(screen,deadline);
   PhoneGestures.prepare(screen);
   DiningPollInput.requireAutomationAvailable();
   if(!name.equals("swipe"))PhoneGestures.requireIdle(screen.displayId);
+ }
+ static JSONObject dispatchObservedInput(JSONObject call,JSONObject args,String name,PhoneExecutionScreens.Screen screen,
+     PhoneActionObservation observation)throws Exception {
+  prepareObservedInput(screen,name,observation==null?null:observation.deadline());
   switch(name){
    case "swipe":
     return PhoneGestures.swipe(call,screen.displayId,PhoneSwipe.parse(args),observation);

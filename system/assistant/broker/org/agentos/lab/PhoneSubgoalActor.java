@@ -24,7 +24,7 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
 
     record Options(String goal, int maxSteps, int timeoutMs, String model, String effort, boolean returnFinalFrame) {}
     record WatchedFrame(PhoneExecutionScreens.Frame frame, PhoneSubgoalSurface.Snapshot surface, PhoneSubgoalSurface.Luma luma) {}
-    record Signature(PhoneSubgoalModel.Action action, PhoneSubgoalSurface.Snapshot surface, String region) {}
+    record Signature(PhoneSubgoalModel.Action action, PhoneSubgoalSurface.Snapshot surface, PhoneSubgoalSurface.Region region) {}
 
     @FunctionalInterface
     interface Settings { String read(PhoneSubgoalDeadline deadline) throws Exception; }
@@ -34,13 +34,24 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
                   Consumer<java.lang.Process> unconfirmed) throws Exception;
     }
 
-    record Dependencies(Settings settings, PhoneSubgoalModel model, PhoneSubgoalSurface.Probe probe,
-                        PhoneSubgoalSurface.LumaDecoder decoder, TapInput tap) {}
+    @FunctionalInterface
+    interface InputCommand {
+        String run(PhoneSubgoalDeadline deadline, Consumer<java.lang.Process> unconfirmed, byte[] stdin,
+                   String... command) throws Exception;
+    }
 
+    record Dependencies(Settings settings, PhoneSubgoalModel model, PhoneSubgoalSurface.Probe probe,
+                        PhoneSubgoalSurface.LumaDecoder decoder, TapInput tap, InputCommand inputCommand) {}
+
+    private static final InputCommand BOUNDED_INPUT = (deadline, unconfirmed, stdin, command) -> {
+        File directory = new File(TaskBroker.ROOT, "phone-subgoal");
+        return stdin == null ? BoundedCommand.run(directory, deadline, unconfirmed, command)
+                : BoundedCommand.runWithInput(directory, deadline, unconfirmed, stdin, command);
+    };
     private static final Dependencies DEVICE = new Dependencies(SystemAi::phoneSubgoalConfig, new PhoneSubgoalModel(3425),
             PhoneSubgoalSurface::inspect, PhoneSubgoalSurface::decode, (screen, x, y, deadline, unconfirmed) ->
-            BoundedCommand.run(new File(TaskBroker.ROOT, "phone-subgoal"), deadline.cap(1500), unconfirmed,
-                    "/system/bin/input", "-d", Integer.toString(screen.displayId), "tap", Integer.toString(x), Integer.toString(y)));
+            BOUNDED_INPUT.run(deadline.cap(1500), unconfirmed, null, "/system/bin/input", "-d", Integer.toString(screen.displayId),
+                    "tap", Integer.toString(x), Integer.toString(y)), BOUNDED_INPUT);
 
     static JSONObject definition() throws Exception {
         JSONObject properties = new JSONObject()
@@ -141,7 +152,7 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
     // The worker publishes input state under the bridge lock, shared with timeout and reply delivery.
     private long revision;
     private volatile PhoneTasks.Task task;
-    private List<PhoneSubgoalSurface.Profile> profiles;
+    private List<PhoneSubgoalSurface.SurfaceProfile> profiles;
     private WatchedFrame verified;
     private boolean pendingFrame;
     private int steps, stillSteps;
@@ -224,13 +235,17 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
                     if (action.kind() == Kind.BLOCKED) return result("blocked", "MODEL_BLOCKED", true);
                     return result("budget_exhausted", "STEP_LIMIT", true);
                 }
-                if (action.kind() == Kind.BACK || action.kind() == Kind.TYPE_TEXT) {
+                if (action.kind() == Kind.TYPE_TEXT && !PhoneSubgoalModel.authorizedText(options.goal, action.text()))
+                    throw error("MODEL_INVALID");
+                PhoneSubgoalSurface.Region region;
+                try {
+                    region = current.surface.region(action);
+                } catch (IOException denied) {
+                    if (!"ACTION_REQUIRES_BRAIN".equals(denied.getMessage())) throw denied;
                     confirmTerminal(current);
-                    if (action.kind() == Kind.TYPE_TEXT && !PhoneSubgoalModel.authorizedText(options.goal, action.text()))
-                        throw error("MODEL_INVALID");
                     return result("needs_brain", "ACTION_REQUIRES_BRAIN", true);
                 }
-                Signature signature = new Signature(action, current.surface, current.surface.region(action).identity());
+                Signature signature = new Signature(action, current.surface, region);
                 if (repeated(signature)) {
                     confirmTerminal(current);
                     return result("blocked", "REPEATED_ACTION", true);
@@ -305,11 +320,10 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
                                                 PhoneSubgoalDeadline deadline) throws Exception {
         if (task == null) task = snapshot.task();
         if (!task.equals(snapshot.task())) throw error("SCENE_CHANGED");
-        if (!PhoneTextInput.AUTOMATION_LOCK.tryLock(deadline.cap(100).remainingMs(), TimeUnit.MILLISECONDS))
-            throw error("INPUT_BUSY");
+        acquireAutomation(deadline);
         try {
             DiningPollInput.requireAutomationAvailable();
-            return deps.probe.inspect(snapshot.screen(), task.packageName(), profiles, deadline);
+            return deps.probe.inspect(snapshot.screen(), task.packageName(), profiles, deadline.cap(1500));
         } catch (InterruptedException stopped) {
             throw stopped;
         } catch (Exception unavailable) {
@@ -318,6 +332,11 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
         } finally {
             PhoneTextInput.AUTOMATION_LOCK.unlock();
         }
+    }
+
+    private static void acquireAutomation(PhoneSubgoalDeadline deadline) throws Exception {
+        if (!PhoneTextInput.AUTOMATION_LOCK.tryLock(deadline.cap(100).remainingMs(), TimeUnit.MILLISECONDS))
+            throw error("INPUT_BUSY");
     }
 
     private WatchedFrame observe(PhoneActionObservation after) throws Exception {
@@ -331,8 +350,10 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
                 WatchedFrame watched = checkedFrame(frame, surface);
                 WatchedFrame current = checkedFrame(capture(snapshot.screen(), null, budget.cap(1500)), surface);
                 PhoneSubgoalSurface.verify(surface, inspect(snapshot, budget), null);
-                if (!watched.luma.unchanged(current.luma)) throw error("SCENE_CHANGED");
-                return watched;
+                if (current.frame.metadata().getLong("frameSequence") < watched.frame.metadata().getLong("frameSequence")
+                        || !watched.luma.unchanged(current.luma)) throw error("SCENE_CHANGED");
+                // The first frame establishes freshness; only the capture bracketed by both probes can leave the broker.
+                return current;
             });
         }
         record Ticket(PhoneExecutionScreens.Screen screen, PhoneSubgoalSurface.Snapshot surface) {}
@@ -396,10 +417,13 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
         PhoneSubgoalSurface.verify(expected.surface, current, action);
         WatchedFrame pixels = checkedFrame(PhoneGestures.capture(snapshot.screen(), "compact", -1, 0, verify), current);
         PhoneSubgoalSurface.verify(current, inspect(snapshot, verify), action);
-        if (!expected.luma.neighborhoodUnchanged(pixels.luma, action.x(), action.y())
-                || (action.swipe() != null && !expected.luma.neighborhoodUnchanged(
-                        pixels.luma, action.swipe().toX(), action.swipe().toY())))
-            throw error("SCENE_CHANGED");
+        boolean unchanged = switch (action.kind()) {
+            case TAP -> expected.luma.neighborhoodUnchanged(pixels.luma, action.x(), action.y());
+            case SWIPE -> expected.luma.neighborhoodUnchanged(pixels.luma, action.x(), action.y())
+                    && expected.luma.neighborhoodUnchanged(pixels.luma, action.swipe().toX(), action.swipe().toY());
+            default -> expected.luma.unchanged(pixels.luma);
+        };
+        if (!unchanged) throw error("SCENE_CHANGED");
     }
 
     private PhoneActionObservation dispatch(WatchedFrame current, Signature signature) throws Exception {
@@ -411,7 +435,9 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
             JSONObject call = new JSONObject().put("tool", "taku_phone." + action.name()).put("arguments", args)
                     .put("threadId", target.session).put("turnId", target.turn).put("callId", stepId)
                     .put("actionTarget", target.actionTarget());
-            PhoneActionObservation.ActorBoundary boundary = new PhoneActionObservation.ActorBoundary() {
+            class Boundary implements PhoneActionObservation.ActorBoundary, AutoCloseable {
+                private boolean ownsAutomation;
+
                 @Override
                 public PhoneSubgoalDeadline deadline() { return budget; }
 
@@ -421,6 +447,11 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
                     checkScene(snapshot, current, action);
                     return screens.withActorInput(target, revision, budget, confirmed -> {
                         if (!task.equals(confirmed.task())) throw error("SCENE_CHANGED");
+                        if (action.kind() == Kind.TYPE_TEXT) {
+                            acquireAutomation(budget);
+                            ownsAutomation = true;
+                            DiningPollInput.requireAutomationAvailable();
+                        }
                         try (CleanupWork.Held held = NativeBridge.lock()) {
                             requireGrant();
                             BooleanSupplier control = screens.requireActionControl(target.session, target.turn,
@@ -446,23 +477,50 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
                 public void tap(PhoneExecutionScreens.Screen screen, int x, int y) throws Exception {
                     deps.tap.send(screen, x, y, budget, process -> screens.holdUnconfirmedActorInput(target, process));
                 }
-            };
-            PhoneActionObservation observation = new PhoneActionObservation(call, false, receipts, boundary);
-            observation.screen = snapshot.screen();
-            PhoneNativeTools.dispatchObservedInput(call, args, action.name(), snapshot.screen(), observation);
-            try (CleanupWork.Held held = NativeBridge.lock()) {
-                if (!DISPATCHED.equals(observation.receipt().state())) throw error("INPUT_UNCERTAIN");
-                actionState = DISPATCHED;
+                @Override
+                public void close() {
+                    if (ownsAutomation) PhoneTextInput.AUTOMATION_LOCK.unlock();
+                }
             }
-            return observation;
+            try (var boundary = new Boundary()) {
+                PhoneActionObservation observation = new PhoneActionObservation(call, false, receipts, boundary);
+                observation.screen = snapshot.screen();
+                if (action.kind() == Kind.BACK || action.kind() == Kind.TYPE_TEXT) dispatchAuxiliary(observation, signature);
+                else PhoneNativeTools.dispatchObservedInput(call, args, action.name(), snapshot.screen(), observation);
+                try (CleanupWork.Held held = NativeBridge.lock()) {
+                    if (!DISPATCHED.equals(observation.receipt().state())) throw error("INPUT_UNCERTAIN");
+                    actionState = DISPATCHED;
+                }
+                return observation;
+            }
         });
+    }
+
+    private void dispatchAuxiliary(PhoneActionObservation observation, Signature signature) throws Exception {
+        var action = signature.action;
+        var screen = observation.screen;
+        PhoneNativeTools.prepareObservedInput(screen, action.name(), budget);
+        observation.beforeInput();
+        observation.requireControl();
+        observation.requireSwipeGrant();
+        if (action.kind() == Kind.BACK) {
+            deps.inputCommand.run(budget.cap(1500), process -> screens.holdUnconfirmedActorInput(target, process), null,
+                    "/system/bin/input", "-d", Integer.toString(screen.displayId), "keyevent", "4");
+        } else {
+            PhoneTextInput.enter(screen.displayId, action.text(), signature.surface.signature(), signature.region.nodeIndex(),
+                    budget, (deadline, request, command) -> deps.inputCommand.run(deadline, process -> {
+                        PhoneTextInput.holdUnconfirmedAutomation(process);
+                        screens.holdUnconfirmedActorInput(target, process);
+                    }, request, command));
+        }
+        observation.dispatched();
     }
 
     private boolean repeated(Signature candidate) {
         for (Signature previous : attempts) {
             if (!previous.surface.samePage(candidate.surface)) continue;
             if (candidate.surface.progress() > previous.surface.progress()
-                    && !candidate.region.equals(previous.region)) continue;
+                    && !candidate.region.identity().equals(previous.region.identity())) continue;
             if (similar(previous.action, candidate.action, false)) return true;
         }
         Signature last = attempts.peekLast();
@@ -474,6 +532,8 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
     private static boolean similar(PhoneSubgoalModel.Action a, PhoneSubgoalModel.Action b, boolean reverse) {
         if (a.kind() != b.kind()) return false;
         if (a.kind() == Kind.TAP) return !reverse && near(a.x(), a.y(), b.x(), b.y(), 12);
+        if (a.kind() == Kind.BACK) return !reverse;
+        if (a.kind() == Kind.TYPE_TEXT) return !reverse && a.text().equals(b.text());
         PhoneSwipe first = a.swipe(), second = b.swipe();
         if (first.durationMs() / 200 != second.durationMs() / 200) return false;
         if (reverse) return near(first.fromX(), first.fromY(), second.toX(), second.toY(), 20)

@@ -8,6 +8,7 @@ import java.io.*;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.MessageDigest;
 import java.util.List;
 import java.util.*;
 import java.util.concurrent.*;
@@ -17,10 +18,16 @@ import javax.imageio.stream.ImageInputStream;
 import org.json.*;
 
 import static org.agentos.lab.ObservedActionTest.*;
+import static org.agentos.lab.PhoneSubgoalModel.Kind;
+import static org.agentos.lab.PhoneSubgoalSurface.*;
 
 public final class PhoneSubgoalActorTest {
     static final String DONE = "{\"action\":\"done\",\"reason\":\"visible\"}";
     static final String BLOCKED = "{\"action\":\"blocked\",\"reason\":\"private model text\"}";
+    static final String BACK = "{\"action\":\"back\",\"reason\":\"navigation\"}";
+    static final String CAPTION = "東京 café\nNext line";
+    static final String TYPE = new JSONObject().put("action", "type_text").put("reason", "write")
+            .put("text", CAPTION).toString();
     static final String SWIPE = swipe(120, 320, 550, 320);
     static int cases;
 
@@ -78,6 +85,10 @@ public final class PhoneSubgoalActorTest {
         volatile int page, progress, color, localChange, tapFailure;
         volatile boolean still, missing, black, unsafe, taskMissing, repeatProgress;
         volatile String settings;
+        volatile JSONObject probeScene;
+        volatile boolean probeTimeout;
+        volatile IOException probeFailure;
+        volatile boolean allowAuxiliary;
         volatile CountDownLatch holdTap, tapEntered;
         volatile java.lang.Process unconfirmedProcess;
         volatile Runnable beforeInput;
@@ -96,7 +107,7 @@ public final class PhoneSubgoalActorTest {
             startInjections = injections;
             PhoneGestures.actorFrames = this;
             deps = new PhoneSubgoalActor.Dependencies(deadline -> settings, new PhoneSubgoalModel(server.getAddress().getPort()),
-                    this::surface, PhoneSubgoalActorTest::decode, this::tap);
+                    this::surface, PhoneSubgoalActorTest::decode, this::tap, this::auxiliary);
             phases.clear();
             phaseHook = phase -> {
                 if (phase.equals("UP")) {
@@ -107,9 +118,16 @@ public final class PhoneSubgoalActorTest {
         }
 
         private PhoneSubgoalSurface.Snapshot surface(PhoneExecutionScreens.Screen screen, String pkg,
-                List<PhoneSubgoalSurface.Profile> profiles, PhoneSubgoalDeadline deadline) throws Exception {
+                List<PhoneSubgoalSurface.SurfaceProfile> profiles, PhoneSubgoalDeadline deadline) throws Exception {
+            check(screen.displayId == 7 && deadline.remainingMs() <= 1500 && !NativeBridge.lockHeld()
+                    && !DedicatedScreensOnDevice.shared().lockHeld() && PhoneTextInput.AUTOMATION_LOCK.isHeldByCurrentThread(),
+                    "bounded probe holds only the input and automation locks");
             deadline.check();
+            if (probeTimeout) BoundedCommand.run(TaskBroker.ROOT, deadline.cap(30), "/bin/sleep", "2");
+            if (probeFailure != null) throw probeFailure;
             if (unsafe) throw new IOException("SURFACE_UNVERIFIED");
+            JSONObject scene = probeScene;
+            if (scene != null) return match(scene.toString(), screen.displayId, pkg, List.of(profile(pkg, allowAuxiliary)));
             return new PhoneSubgoalSurface.Snapshot("page-" + page, 42, "page-" + page + "-selected-" + progress,
                     List.of(new PhoneSubgoalSurface.Region("tap-" + (repeatProgress ? progress : page), 10, 10, 710, 1270,
                                     PhoneSubgoalModel.Kind.TAP),
@@ -132,6 +150,31 @@ public final class PhoneSubgoalActorTest {
             if (unconfirmedProcess != null) unconfirmed.accept(unconfirmedProcess);
             if (tapFailure != 0) throw new IOException("Synthetic uncertain acknowledgement");
             advanced();
+        }
+
+        private String auxiliary(PhoneSubgoalDeadline deadline, java.util.function.Consumer<java.lang.Process> unconfirmed,
+                                 byte[] stdin, String... command) throws Exception {
+            check(deadline.remainingMs() <= 1500 && !NativeBridge.lockHeld() && !DedicatedScreensOnDevice.shared().lockHeld(),
+                    "input is bounded and avoids the global state locks");
+            check(tapFailure != 2, "unexpected auxiliary input");
+            injected();
+            if (stdin == null) {
+                check(List.of(command).equals(List.of("/system/bin/input", "-d", "7", "keyevent", "4"))
+                        && !PhoneTextInput.AUTOMATION_LOCK.isHeldByCurrentThread(), "back uses the background display and keycode 4");
+                delivered.add("back");
+            } else {
+                JSONObject request = new JSONObject(new String(stdin, StandardCharsets.UTF_8));
+                check(command[command.length - 1].equals(PhoneTextInput.class.getName())
+                        && !String.join(" ", command).contains(CAPTION) && request.getInt("displayId") == 7
+                        && request.getInt("nodeIndex") == 2 && request.getString("text").equals(CAPTION)
+                        && request.getString("sceneSignature").equals(hash(probeScene.toString()))
+                        && PhoneTextInput.AUTOMATION_LOCK.isHeldByCurrentThread(), "only the verified editor gets exact text on stdin");
+                delivered.add("type_text");
+            }
+            if (beforeInput != null) beforeInput.run();
+            if (tapFailure != 0) throw new IOException("Synthetic uncertain acknowledgement");
+            advanced();
+            return "OK\n";
         }
 
         @Override public long sequence() { return frames.get(); }
@@ -422,38 +465,182 @@ public final class PhoneSubgoalActorTest {
         cases++;
     }
 
+    static JSONArray rect(int left, int top, int right, int bottom) {
+        return new JSONArray().put(left).put(top).put(right).put(bottom);
+    }
+
+    static JSONObject node(String id, String text, JSONArray bounds) {
+        return new JSONObject().put("className", "android.view.View").put("resourceId", id)
+                .put("text", text).put("hasText", true).put("contentDesc", "").put("hintText", "")
+                .put("bounds", bounds).put("clickable", false).put("editable", false).put("password", false)
+                .put("sensitive", false).put("labelsTruncated", false).put("enabled", true).put("focused", false)
+                .put("scrollable", false).put("selected", false).put("checked", false);
+    }
+
+    private static JSONObject window(String pkg, JSONArray nodes) {
+        return new JSONObject().put("windowId", 22).put("type", 1).put("layer", 0).put("packageName", pkg)
+                .put("title", "Workspace").put("titleTruncated", false).put("active", true).put("focused", true)
+                .put("childCount", 0).put("bounds", rect(0, 0, 720, 1280)).put("nodes", nodes);
+    }
+
+    static JSONObject scene(String pkg, boolean editable) {
+        return new JSONObject().put("displayId", 7).put("windows", new JSONArray().put(window(pkg, new JSONArray()
+                .put(node(pkg + ":id/workspace", "", rect(0, 0, 720, 100)).put("contentDesc", "Editor"))
+                .put(node(pkg + ":id/details", "Details", rect(40, 160, 270, 250)).put("clickable", true))
+                .put(node(pkg + ":id/caption", "", rect(40, 350, 300, 430)).put("editable", editable).put("focused", editable)))));
+    }
+
+    static JSONArray nodes(JSONObject scene) { return scene.getJSONArray("windows").getJSONObject(0).getJSONArray("nodes"); }
+
+    static SurfaceProfile profile(String pkg, boolean auxiliary) {
+        List<Target> targets = new ArrayList<>(List.of(
+                new Target(Kind.TAP, new Selector(pkg + ":id/details", "Details", null, null), null),
+                new Target(Kind.SWIPE, null, new Bounds(50, 550, 600, 850))));
+        if (auxiliary) {
+            targets.add(new Target(Kind.BACK, null, null));
+            targets.add(new Target(Kind.TYPE_TEXT, new Selector(pkg + ":id/caption", null, null, null), null));
+        }
+        return new SurfaceProfile("fixture", pkg, 42, List.of(new PageRule("editor", "Workspace",
+                List.of(new Selector(pkg + ":id/workspace", null, "Editor", new Bounds(0, 0, 720, 100))),
+                targets, List.of(new Bounds(280, 600, 400, 700)))));
+    }
+
+    static JSONObject captionGoal() {
+        return args().put("goal", "Set the caption\nTEXT_JSON=" + JSONObject.quote(CAPTION));
+    }
+
+    private static void deniesSurface(String reason, String json, String pkg, List<SurfaceProfile> profiles) throws Exception {
+        try {
+            match(json, 7, pkg, profiles);
+            throw new AssertionError(reason + " accepted");
+        } catch (IOException denied) {
+            check(denied.getMessage().equals("SURFACE_UNVERIFIED"), reason + " fails closed");
+        }
+    }
+
     private static void configuredSurface() throws Exception {
         String pkg = "com.example.fixture";
         String anchor = pkg + ":id/title", button = pkg + ":id/details";
-        String signature = PhoneSubgoalSurface.hash("verified fixture tree");
+        var digest = MessageDigest.getInstance("SHA-256");
+        for (var entry : List.of(
+                new JSONArray().put(anchor).put(hash("List")).put(0).put(0).put(720).put(120).put(false).put(false),
+                new JSONArray().put(button).put(hash("Details")).put(10).put(120).put(220).put(220).put(true).put(false))) {
+            digest.update(entry.put(false).put(false).toString().getBytes(StandardCharsets.UTF_8));
+        }
+        String signature = Base64.getEncoder().encodeToString(digest.digest());
         JSONObject page = new JSONObject().put("name", "fixture").put("packageName", pkg)
                 .put("versionCode", 42).put("anchorId", anchor).put("anchorLabel", "List")
                 .put("windowSignature", signature).put("controls", new JSONArray()
                         .put(new JSONObject().put("id", button).put("label", "Details").put("action", "tap")));
         var profiles = PhoneSubgoalSurface.profiles(new JSONArray().put(page));
-        JSONObject window = new JSONObject().put("window", 22).put("signature", signature).put("nodes", new JSONArray()
-                .put(new JSONArray().put(anchor).put(PhoneSubgoalSurface.hash("List")).put(0).put(0)
-                        .put(720).put(120).put(false).put(false))
-                .put(new JSONArray().put(button).put(PhoneSubgoalSurface.hash("Details")).put(10).put(120)
-                        .put(220).put(220).put(true).put(false)));
-        var safe = PhoneSubgoalSurface.match(window, profiles);
+        JSONObject window = window(pkg, new JSONArray().put(node(anchor, "List", rect(0, 0, 720, 120)))
+                .put(node(button, "Details", rect(10, 120, 220, 220)).put("clickable", true)));
+        JSONObject scene = new JSONObject().put("displayId", 7).put("windows", new JSONArray().put(window));
+        var safe = match(scene.toString(), 7, pkg, profiles);
         check(safe.region(PhoneSubgoalModel.parseAction(tap(100, 200))).identity().startsWith(button), "approved static window and control");
         for (String invalid : List.of("coordinate", "overlay", "disabled")) {
             try {
                 if (invalid.equals("coordinate")) safe.region(PhoneSubgoalModel.parseAction(tap(350, 460)));
                 if (invalid.equals("overlay")) {
-                    var overlaid = new JSONObject(window.toString()).put("signature", PhoneSubgoalSurface.hash("overlay"));
-                    PhoneSubgoalSurface.match(overlaid, profiles);
+                    window.put("layer", 1);
+                    window.put("nodes", new JSONArray().put(node(anchor, "Different", rect(0, 0, 720, 120))));
+                    match(scene.toString(), 7, pkg, profiles);
                 }
                 if (invalid.equals("disabled")) {
-                    var disabled = new JSONObject(window.toString());
-                    disabled.getJSONArray("nodes").getJSONArray(1).put(6, false);
-                    PhoneSubgoalSurface.match(disabled, profiles);
+                    window.put("nodes", new JSONArray().put(node(anchor, "List", rect(0, 0, 720, 120)))
+                            .put(node(button, "Details", rect(10, 120, 220, 220)).put("clickable", true).put("enabled", false)));
+                    match(scene.toString(), 7, pkg, profiles);
                 }
                 throw new AssertionError("unsafe surface accepted: " + invalid);
             } catch (IOException denied) { check(denied.getMessage().equals("SURFACE_UNVERIFIED"), "unsafe profile proof rejected"); }
         }
         cases++;
+    }
+
+    private static void namedSurfaceRules() throws Exception {
+        String pkg = "com.example.fixture";
+        SurfaceProfile profile = profile(pkg, true);
+        var registry = Map.of(profile.name(), profile);
+        check(profiles(null, registry).isEmpty() && PhoneSubgoalModel.Config.read(null).profiles().isEmpty(),
+                "profiles are disabled until explicitly selected");
+        var enabled = profiles(new JSONArray().put(profile.name()), registry);
+        for (JSONArray invalid : List.of(new JSONArray().put("unknown"), new JSONArray().put("fixture").put("fixture"))) {
+            try {
+                profiles(invalid, registry);
+                throw new AssertionError("invalid names accepted");
+            } catch (IOException denied) { check("SURFACE_UNVERIFIED".equals(denied.getMessage()), "named profile fails closed"); }
+        }
+        var safe = match(scene(pkg, true).toString(), 7, pkg, enabled);
+        check(safe.page().equals("fixture/editor") && safe.window() == 22, "title, description, resource ID and bounds select a mode");
+        check(safe.region(PhoneSubgoalModel.parseAction(TYPE)).nodeIndex() == 2
+                && safe.region(PhoneSubgoalModel.parseAction(BACK)).kind() == Kind.BACK
+                && safe.region(PhoneSubgoalModel.parseAction(swipe(60, 575, 500, 575))).kind() == Kind.SWIPE,
+                "explicit actions resolve on a verified mode");
+        try {
+            safe.region(PhoneSubgoalModel.parseAction(swipe(60, 650, 500, 650)));
+            throw new AssertionError("swipe crossed excluded area");
+        } catch (IOException denied) { check("SURFACE_UNVERIFIED".equals(denied.getMessage()), "entire swipe stays outside exclusions"); }
+        var moved = scene(pkg, true);
+        nodes(moved).getJSONObject(1).put("bounds", rect(50, 160, 280, 250));
+        try {
+            verify(safe, match(moved.toString(), 7, pkg, enabled), PhoneSubgoalModel.parseAction(tap(100, 200)));
+            throw new AssertionError("target movement accepted");
+        } catch (IOException changed) { check("SCENE_CHANGED".equals(changed.getMessage()), "moving a target invalidates its proof"); }
+        deniesSurface("malformed JSON", "{", pkg, enabled);
+        deniesSurface("trailing text", scene(pkg, true) + "junk", pkg, enabled);
+        deniesSurface("wrong display", scene(pkg, true).put("displayId", 0).toString(), pkg, enabled);
+        deniesSurface("wrong package", scene("com.example.other", true).toString(), pkg, enabled);
+        deniesSurface("unapproved profile", scene(pkg, true).toString(), pkg, List.of());
+        var large = scene(pkg, true);
+        for (int i = 0; i <= PhoneSubgoalSurfaceProbe.MAX_NODES; i++)
+            nodes(large).put(node("", "", rect(0, 0, 10, 10)));
+        deniesSurface("node or output cap", large.toString(), pkg, enabled);
+        cases++;
+    }
+
+    private static void microbenchProtocol() throws Exception {
+        // Non-streaming Terra response recorded by the 2026-12-03 microbench, with IDs and time scrubbed.
+        String recorded = """
+                {"created_at":0,"error":null,"id":"resp_fixture","incomplete_details":null,"model":"gpt-6.1-terra",
+                "object":"response","output":[{"content":[{"annotations":[],"type":"output_text",
+                "text":"{\\"action\\":\\"tap\\",\\"x\\":647,\\"y\\":34,\\"reason\\":\\"Tap the Export button in the top-right corner.\\"}"}],
+                "id":"msg_fixture","phase":"final_answer","role":"assistant","status":"completed","type":"message"}],
+                "parallel_tool_calls":true,"status":"completed","tool_choice":"auto","tools":[],
+                "usage":{"input_tokens":1146,"input_tokens_details":{"cache_write_tokens":0,"cached_tokens":0},
+                "output_tokens":30,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":1176}}
+                """;
+        String delta = "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ignore\"}\r\n\r\n";
+        String terminal = "event: response.completed\ndata: " + new JSONObject().put("type", "response.completed")
+                .put("sequence_number", 34).put("safety_buffering", false).put("response", new JSONObject(recorded)) + "\n\n";
+        try (var fixture = new Fixture()) {
+            fixture.reply(exchange -> send(exchange, 200, new JSONObject(recorded)));
+            fixture.model(DONE);
+            expect(fixture.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            check(fixture.delivered.equals(List.of("tap 647,34")), "recorded Terra envelope produces the asserted tap");
+            requestShape(fixture.bodies.get(0), PhoneSubgoalModel.DEFAULT_MODEL, "low", 0);
+
+            fixture.reply(exchange -> sendSse(exchange, delta + terminal));
+            fixture.model(DONE);
+            expect(fixture.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            check(fixture.delivered.equals(List.of("tap 647,34", "tap 647,34")), "only the complete SSE event supplies an action");
+            fixture.reply(exchange -> sendSse(exchange, terminal.substring(terminal.indexOf('\n') + 1)));
+            fixture.model(DONE);
+            expect(fixture.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
+            for (String truncated : List.of(delta + "data: [DONE]\n\n",
+                    delta + terminal.substring(0, terminal.length() - 1), ": " + "x".repeat(128 * 1024) + "\n\n")) {
+                fixture.reply(exchange -> sendSse(exchange, truncated));
+                expect(fixture.run(args()), "needs_brain", "MODEL_INVALID", 0, "rejected_before_input", true);
+            }
+            check(fixture.inputCount() == 3, "partial and oversized streams never inject input");
+        }
+        cases++;
+    }
+
+    private static void sendSse(HttpExchange exchange, String payload) throws IOException {
+        byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().add("Content-Type", "text/event-stream; charset=utf-8");
+        exchange.sendResponseHeaders(200, bytes.length);
+        exchange.getResponseBody().write(bytes);
     }
 
     public static void main(String[] args) throws Exception {
@@ -465,6 +652,8 @@ public final class PhoneSubgoalActorTest {
             repetitionAndProgress();
             handBack();
             configuredSurface();
+            namedSurfaceRules();
+            microbenchProtocol();
         } finally { SkillUninstall.deleteTree(TaskBroker.ROOT.toPath()); }
         System.out.println("PhoneSubgoalActorTest: " + cases + " cases, " + checks + " host checks passed");
     }

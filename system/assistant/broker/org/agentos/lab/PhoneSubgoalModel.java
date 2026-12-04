@@ -1,6 +1,6 @@
 package org.agentos.lab;
 
-import java.io.IOException;
+import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
@@ -49,7 +49,7 @@ final class PhoneSubgoalModel {
 
     record Route(String model, String effort) {}
     record Config(boolean enabled, String model, String effort, Map<String, Set<String>> allowed,
-                  List<PhoneSubgoalSurface.Profile> profiles) {
+                  List<PhoneSubgoalSurface.SurfaceProfile> profiles) {
         static Config read(String raw) throws Exception {
             JSONObject settings = raw == null ? new JSONObject() : new JSONObject(raw);
             requireFields(settings, Set.of("enabled", "model", "effort", "allowedModelEfforts", "enabledSurfaceProfiles"));
@@ -173,6 +173,45 @@ final class PhoneSubgoalModel {
         }
         if (text == null || text.getBytes(StandardCharsets.UTF_8).length > 8192) throw new IOException("MODEL_INVALID");
         return parseAction(text);
+    }
+
+    static JSONObject readCompletedSse(InputStream input, int limit) throws Exception {
+        InputStream bounded = new FilterInputStream(input) {
+            private int remaining = limit;
+
+            @Override public int read(byte[] buffer, int offset, int length) throws IOException {
+                int count = in.read(buffer, offset, Math.min(length, remaining + 1));
+                if (count > remaining) throw new IOException("MODEL_INVALID");
+                if (count > 0) remaining -= count;
+                return count;
+            }
+        };
+        var utf8 = StandardCharsets.UTF_8.newDecoder();
+        var lines = new BufferedReader(new InputStreamReader(bounded, utf8));
+        String event = "";
+        StringBuilder data = new StringBuilder();
+        for (String line; (line = lines.readLine()) != null;) {
+            if (line.isEmpty()) {
+                if (data.length() > 0 && !data.toString().strip().equals("[DONE]")) {
+                    JSONTokener tokens = new JSONTokener(data.toString());
+                    if (!(tokens.nextValue() instanceof JSONObject payload) || tokens.nextClean() != 0)
+                        throw new IOException("MODEL_INVALID");
+                    String type = payload.optString("type");
+                    if (!event.isEmpty() && !event.equals(type)) throw new IOException("MODEL_INVALID");
+                    if (type.equals("response.completed")) return payload.getJSONObject("response");
+                    if (type.equals("error") || type.equals("response.failed") || type.equals("response.incomplete")) break;
+                }
+                if (data.toString().strip().equals("[DONE]")) break;
+                event = "";
+                data.setLength(0);
+            } else if (line.startsWith("event:")) {
+                event = line.substring(6).strip();
+            } else if (line.startsWith("data:")) {
+                if (data.length() > 0) data.append('\n');
+                data.append(line.substring(5));
+            }
+        }
+        throw new IOException("MODEL_INVALID");
     }
 
     // Tokenize the flat action object before handing validated string escapes to org.json.

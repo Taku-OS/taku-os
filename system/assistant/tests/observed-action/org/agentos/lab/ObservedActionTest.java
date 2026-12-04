@@ -470,15 +470,6 @@ final class PhoneGestures {
 }
 
 
-final class PhoneTextInput {
-    static final java.util.concurrent.locks.ReentrantLock AUTOMATION_LOCK = new java.util.concurrent.locks.ReentrantLock();
-    static void enter(int display,String value) throws IOException {
-        ObservedActionTest.check(display == 7 && AUTOMATION_LOCK.isHeldByCurrentThread(),"locked Unicode input on assigned display");
-        ObservedActionTest.enteredText = value;
-        ObservedActionTest.injected();
-    }
-}
-
 /** Fixtures for the device task inventory and the dedicated OpenTable provider. */
 final class DiningPollInput {
     static void requireAutomationAvailable() throws IOException {

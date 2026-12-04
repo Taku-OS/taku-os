@@ -142,6 +142,105 @@ public final class NativeBridgeSubgoalTest {
         cases++;
     }
 
+    private static void unsafeProbeStaysLocal() throws Exception {
+        String pkg = DiningBookingInput.PACKAGE;
+        try (var fixture = new Fixture()) {
+            fixture.probeTimeout = true;
+            expect(start(fixture).reply(), "needs_brain", "SURFACE_UNVERIFIED", 0, "rejected_before_input", false);
+            fixture.probeTimeout = false;
+            fixture.probeFailure = new IOException("synthetic framework failure");
+            expect(start(fixture).reply(), "needs_brain", "SURFACE_UNVERIFIED", 0, "rejected_before_input", false);
+            fixture.probeFailure = null;
+            fixture.allowAuxiliary = true;
+            for (String flag : List.of("password", "sensitive", "labelsTruncated")) {
+                var unsafe = scene(pkg, true);
+                nodes(unsafe).getJSONObject(2).put(flag, true);
+                fixture.probeScene = unsafe;
+                expect(start(fixture).reply(), "needs_brain", "SURFACE_UNVERIFIED", 0, "rejected_before_input", false);
+            }
+            for (String keyword : List.of("Sign in", "Payment", "Subscribe", "Pro", "Delete account",
+                    "Allow access", "Share", "Publish")) {
+                var unsafe = scene(pkg, true);
+                nodes(unsafe).getJSONObject(2).put("contentDesc", keyword).put("enabled", false);
+                fixture.probeScene = unsafe;
+                expect(start(fixture).reply(), "needs_brain", "SURFACE_UNVERIFIED", 0, "rejected_before_input", false);
+            }
+            fixture.probeScene = scene(pkg, true);
+            JSONArray windows = fixture.probeScene.getJSONArray("windows");
+            windows.put(new JSONObject(windows.getJSONObject(0).toString()).put("windowId", 23).put("layer", 1)
+                    .put("type", 3).put("packageName", "com.android.permissioncontroller"));
+            expect(start(fixture).reply(), "needs_brain", "SURFACE_UNVERIFIED", 0, "rejected_before_input", false);
+            check(fixture.frames.get() == 0 && fixture.bodies.isEmpty() && fixture.inputCount() == 0,
+                    "unsafe first probe supplies neither a model image nor a final image");
+            fixture.probeScene = scene(pkg, true);
+            fixture.reply(exchange -> {
+                var unsafe = scene(pkg, true);
+                nodes(unsafe).getJSONObject(2).put("sensitive", true);
+                fixture.probeScene = unsafe;
+                send(exchange, 200, envelope(BACK));
+            });
+            expect(start(fixture).reply(), "needs_brain", "SURFACE_UNVERIFIED", 0, "rejected_before_input", false);
+            check(fixture.bodies.size() == 1 && fixture.inputCount() == 0, "a newly sensitive scene sends no second image or input");
+        }
+        cases++;
+    }
+
+    private static void boundedBackAndType() throws Exception {
+        String pkg = DiningBookingInput.PACKAGE;
+        try (var fixture = new Fixture()) {
+            fixture.allowAuxiliary = true;
+            fixture.probeScene = scene(pkg, true);
+            fixture.model(BACK, TYPE, DONE);
+            JSONObject params = call("act_subgoal", captionGoal());
+            JSONObject result = request(fixture, params).reply();
+            JSONObject outcome = expect(result, "done", "GOAL_VISIBLE", 2, "dispatched", true);
+            check(fixture.delivered.equals(List.of("back", "type_text")) && fixture.inputCount() == 2
+                    && !outcome.toString().contains("東京") && bookingCalls == 0, "auxiliary input has receipts without plaintext or booking dispatch");
+            expect(request(fixture, params).reply(), "rejected_before_input", "DUPLICATE_CALL", 0, "unknown", false);
+
+            fixture.model(TYPE, TYPE);
+            expect(request(fixture, call("act_subgoal", captionGoal())).reply(),
+                    "blocked", "REPEATED_ACTION", 1, "dispatched", true);
+            check(fixture.inputCount() == 3, "identical text input on the same page is never replayed");
+
+            fixture.tapFailure = 1;
+            fixture.model(BACK);
+            JSONObject lost = call("act_subgoal", args());
+            expect(request(fixture, lost).reply(), "needs_brain", "INPUT_UNCERTAIN", 1, "unknown", false);
+            expect(request(fixture, lost).reply(), "rejected_before_input", "DUPLICATE_CALL", 0, "unknown", false);
+            check(fixture.inputCount() == 4, "uncertain back delivery consumes its receipt");
+        }
+        try (var fixture = new Fixture()) {
+            fixture.probeScene = scene(pkg, true);
+            fixture.model(BACK, TYPE);
+            expect(start(fixture).reply(), "needs_brain", "ACTION_REQUIRES_BRAIN", 0, "rejected_before_input", true);
+            expect(request(fixture, call("act_subgoal", captionGoal())).reply(),
+                    "needs_brain", "ACTION_REQUIRES_BRAIN", 0, "rejected_before_input", true);
+            fixture.allowAuxiliary = true;
+            fixture.probeScene = scene(pkg, false);
+            fixture.model(TYPE);
+            expect(request(fixture, call("act_subgoal", captionGoal())).reply(),
+                    "needs_brain", "ACTION_REQUIRES_BRAIN", 0, "rejected_before_input", true);
+            fixture.probeScene = scene(pkg, true);
+            for (String goal : List.of("Type the caption", "TEXT_JSON=" + JSONObject.quote(CAPTION + " "),
+                    "TEXT_JSON=" + JSONObject.quote(CAPTION) + "\nTEXT_JSON=" + JSONObject.quote(CAPTION))) {
+                fixture.model(TYPE);
+                expect(request(fixture, call("act_subgoal", args().put("goal", goal))).reply(),
+                        "needs_brain", "MODEL_INVALID", 0, "rejected_before_input", true);
+            }
+            fixture.reply(exchange -> {
+                var moved = scene(pkg, true);
+                nodes(moved).getJSONObject(2).put("bounds", rect(41, 350, 300, 430));
+                fixture.probeScene = moved;
+                send(exchange, 200, envelope(TYPE));
+            });
+            expect(request(fixture, call("act_subgoal", captionGoal())).reply(),
+                    "needs_brain", "SCENE_CHANGED", 0, "rejected_before_input", false);
+            check(fixture.inputCount() == 0, "unverified editor, unapproved actions and mismatched text never dispatch");
+        }
+        cases++;
+    }
+
     private static void pauseThenFinish(DedicatedScreens ledger, JSONObject screen) throws Exception {
         ledger.beginControl(thread, screen.getString("screenKey"), screen.getString("generation"),
                 screen.getString("allocationId"), screen.getLong("controlRevision"), false);
@@ -359,6 +458,8 @@ public final class NativeBridgeSubgoalTest {
             schema();
             threeStepsAndNoReplay();
             guardPreflight();
+            unsafeProbeStaysLocal();
+            boundedBackAndType();
             whileModelWaits();
             revokedSceneAndPermission();
             stopTurn();

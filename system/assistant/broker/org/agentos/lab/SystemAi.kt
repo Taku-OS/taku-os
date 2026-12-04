@@ -541,10 +541,11 @@ internal class SystemAi {
                 c.setRequestProperty("X-Taku-Session", options.session)
                 c.setRequestProperty("X-Taku-Purpose", "phone_subgoal")
                 c.setRequestProperty("X-Client-Request-Id", options.request)
+                c.setRequestProperty("Accept", "application/json, text/event-stream")
                 options.attach(c)
                 val expiry = options.deadline.onExpiry { options.cancel() }
                 try {
-                    return exchange(c, body, 128 * 1024, false)
+                    return exchange(c, body, 128 * 1024, false, responses = true)
                 } finally {
                     expiry.cancel(false)
                 }
@@ -554,7 +555,8 @@ internal class SystemAi {
             }
         }
 
-        private fun exchange(c: HttpURLConnection, body: JSONObject?, limit: Int, readError: Boolean): JSONObject {
+        private fun exchange(c: HttpURLConnection, body: JSONObject?, limit: Int, readError: Boolean,
+                             responses: Boolean = false): JSONObject {
             if (body != null) {
                 val data = body.toString().toByteArray(StandardCharsets.UTF_8)
                 c.requestMethod = "POST"
@@ -569,7 +571,11 @@ internal class SystemAi {
                 try { c.errorStream.use { input -> if (input != null) error = NativeBridge.read(input, 16384) } } catch (ignored: Exception) { }
                 throw ImeReplyError.http(status, error)
             }
-            c.inputStream.use { input -> return JSONObject(NativeBridge.read(input, limit)) }
+            val responsesSse = responses && "text/event-stream".equals(c.contentType?.substringBefore(';')?.trim(), true)
+            c.inputStream.use { input ->
+                return if (responsesSse) PhoneSubgoalModel.readCompletedSse(input, limit)
+                else JSONObject(NativeBridge.read(input, limit))
+            }
         }
 
         private fun blank(text: String): Boolean {
