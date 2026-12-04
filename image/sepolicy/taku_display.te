@@ -7,6 +7,8 @@ userfaultfd_use(taku_display)
 binder_call(taku_display, { system_server surfaceflinger })
 binder_call(system_server, taku_display)
 binder_call(surfaceflinger, taku_display)
+# Choreographer receives its display-event channel from SurfaceFlinger over Binder.
+allow taku_display surfaceflinger:unix_stream_socket { read write };
 allow system_server taku_display:fifo_file { getattr read write };
 allow surfaceflinger taku_display:fifo_file { getattr read write };
 allow taku_display {
