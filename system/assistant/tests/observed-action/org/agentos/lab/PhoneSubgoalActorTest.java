@@ -315,7 +315,7 @@ public final class PhoneSubgoalActorTest {
         JSONArray content = inputs.getJSONObject(1).getJSONArray("content");
         check(inputs.length() == 2 && inputs.getJSONObject(0).getString("role").equals("system")
                 && inputs.getJSONObject(0).getString("content")
-                        .contains("Return raw JSON only, no markdown fences, reason under 80 chars.")
+                        .contains("{\"action\":\"tap\",\"x\":232,\"y\":540,\"reason\":\"Tap New video\"}")
                 && content.length() == 2 && content.getJSONObject(0).getString("type").equals("input_text")
                 && content.getJSONObject(1).getString("type").equals("input_image"), "one JPEG and current text");
         String text = content.getJSONObject(0).getString("text");
@@ -371,8 +371,8 @@ public final class PhoneSubgoalActorTest {
         try (var fixture = new Fixture()) {
             for (String bad : List.of(DONE + " {}", "[1]", "null", "{action:\"done\",reason:\"x\"}", "{'action':'done','reason':'x'}",
                     "{\"action\":\"done\",\"action\":\"tap\",\"reason\":\"x\"}",
-                    tap(720, 200), tap(42, -1), tap(110, 200).replace("110", "1.0"), tap(110, 200).replace("110", "01"),
-                    tap(110, 200).replace("110", "1e2"), tap(110, 200).replace("110", "\"110\""),
+                    tap(720, 200), tap(42, -1), tap(110, 200).replace("110", "01"),
+                    tap(110, 200).replace("110", "\"110\""),
                     SWIPE.replace("100}", "1201}"), DONE.replace("visible", "😀".repeat(241)),
                     "```json\n" + DONE + "\n```\nextra text", "```\n```json\n" + DONE + "\n```\n```",
                     "```json\n" + DONE + " {}\n```",
@@ -394,18 +394,42 @@ public final class PhoneSubgoalActorTest {
     }
 
     private static void actionFormatsAndDiagnostics() throws Exception {
+        var whole = PhoneSubgoalModel.parseAction(tap(232, 540).replace("232", "232.0"));
+        var half = PhoneSubgoalModel.parseAction(tap(232, 540).replace("232", "232.5"));
+        check(whole.x() == 232 && half.x() == 233 && half.y() == 540, "tap coordinates round to pixels");
+        var swipe = PhoneSubgoalModel.parseAction("""
+                {"action":"swipe","reason":"scroll","fromX":120.5,"fromY":3.2e2,
+                 "toX":550.1,"toY":320.5,"durationMs":300.5}
+                """).swipe();
+        check(swipe.equals(new PhoneSwipe(121, 320, 550, 321, 301)), "all swipe numbers round to integers");
         String reason = "😀".repeat(150);
         try (var fixture = new Fixture()) {
-            fixture.model("```json\n" + tap(100, 200).replace("visible", reason) + "\n```",
+            String tapWithUnusedNull = tap(100, 200).replace("visible", reason).replace("}", ",\"text\":null}");
+            fixture.model("```json\n" + tapWithUnusedNull + "\n```",
                     " \r\n```\r\n" + DONE + "\r\n```\r\n ");
             JSONObject result = expect(fixture.run(args()), "done", "GOAL_VISIBLE", 1, "dispatched", true);
             check(fixture.delivered.equals(List.of("tap 100,200")) && !result.getJSONArray("trace").toString().contains(reason),
                     "one fenced action and a fenced verdict parse, while the model reason stays out of the trace");
 
             String privateText = "private caption\nsecond line";
+            File root = TaskBroker.ROOT;
+            try {
+                TaskBroker.ROOT = new File(root, "fresh-runtime");
+                check(!TaskBroker.ROOT.exists(), "diagnostic starts without a runtime directory");
+                String nested = tap(100, 200).replace("100", new JSONObject().put("private", privateText).toString());
+                assertModelReject(fixture, envelope(nested), "action_bad_field:keys=2");
+            } finally {
+                TaskBroker.ROOT = root;
+            }
+            assertModelReject(fixture, envelope(tap(100, 200).replace("}", ",\"unknown\":null}")), "action_extra_keys:unknown=1");
+            assertModelReject(fixture, envelope(tap(100, 200).replace("100", "null")), "action_bad_field_type:x");
+            assertModelReject(fixture, envelope(tap(100, 200).replace("}", ",\"text\":null,\"text\":null}")), "action_duplicate_key");
             assertModelReject(fixture, envelope(new JSONObject(DONE).put("y", 1).put("x", 2)
                     .put(privateText, privateText).toString()), "action_extra_keys:unknown=1,x,y");
             assertModelReject(fixture, envelope(tap(720, 200)), "action_bad_coords");
+            assertModelReject(fixture, envelope(tap(720, 200).replace("720", "719.5")), "action_bad_coords");
+            assertModelReject(fixture, envelope(tap(720, 200).replace("720", "1e309")), "action_bad_integer");
+            assertModelReject(fixture, envelope(tap(720, 200).replace("720", "4294967296.0")), "action_bad_integer");
             assertModelReject(fixture, envelope(swipe(0, 100, 500, 1280)), "action_bad_coords");
             assertModelReject(fixture, envelope(DONE.replace("visible", "😀".repeat(241))), "action_reason_too_long:241");
             assertModelReject(fixture, envelope(DONE).put("status", "incomplete")

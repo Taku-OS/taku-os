@@ -23,7 +23,11 @@ final class PhoneSubgoalModel {
             done, blocked with no extra fields. Use done only if the visible goal is already satisfied.
             Use blocked for ambiguity, credentials, consent, purchase, publish, destructive actions, or any
             unexplained popup. Never guess or repeat a failed action.
-            Return raw JSON only, no markdown fences, reason under 80 chars.""";
+            Return raw JSON only, no markdown fences, reason under 80 chars.
+            Examples (flat top-level keys only, integer coordinates, raw JSON only, no markdown):
+            {"action":"tap","x":232,"y":540,"reason":"Tap New video"}
+            {"action":"swipe","fromX":500,"fromY":900,"toX":200,"toY":900,"durationMs":300,"reason":"Scroll timeline"}
+            {"action":"type_text","text":"Coffee first.","reason":"Enter caption"} | {"action":"back","reason":"Close"} | {"action":"done","reason":"Goal visible"} | {"action":"blocked","reason":"Need brain"}""";
     private static final Set<String> RESPONSE_STATUSES = Set.of(
             "completed", "incomplete", "failed", "cancelled", "in_progress", "queued");
     private static final Set<String> INCOMPLETE_REASONS = Set.of("max_output_tokens", "content_filter");
@@ -33,8 +37,8 @@ final class PhoneSubgoalModel {
             "custom_tool_call", "local_shell_call", "shell_call", "shell_call_output", "apply_patch_call",
             "apply_patch_call_output", "tool_search_call", "tool_search_output");
     private static final Set<String> CONTENT_TYPES = Set.of("output_text", "refusal");
-    private static final Set<String> ACTION_KEYS = Set.of(
-            "action", "reason", "x", "y", "fromX", "fromY", "toX", "toY", "durationMs", "text");
+    private static final Set<String> ACTION_FIELDS = Set.of(
+            "x", "y", "fromX", "fromY", "toX", "toY", "durationMs", "text");
     private static final ExecutorService requests = new ThreadPoolExecutor(0, WorkspacePolicy.MAX_ACTIVE_SCREENS,
             30, TimeUnit.SECONDS, new SynchronousQueue<>(),
             work -> PhoneSubgoalDeadline.daemon(work, "phone-subgoal-http"));
@@ -273,8 +277,9 @@ final class PhoneSubgoalModel {
     private static final Pattern FENCE = Pattern.compile("\\A" + WS
             + "```(?:json)?[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n[ \\t]*```" + WS + "\\z");
     private static final Pattern OPEN = Pattern.compile("\\G" + WS + "\\{" + WS);
+    private static final String JSON_NUMBER = "-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?";
     private static final Pattern FIELD = Pattern.compile("\\G(" + JSON_STRING + ")" + WS + ":" + WS
-            + "(?:(" + JSON_STRING + ")|(-?(?:0|[1-9][0-9]*)))" + WS + "([,}])" + WS);
+            + "(?:(" + JSON_STRING + ")|(" + JSON_NUMBER + ")|(null))" + WS + "([,}])" + WS);
 
     static Action parseAction(String text) throws IOException {
         Matcher fence = FENCE.matcher(text);
@@ -285,18 +290,19 @@ final class PhoneSubgoalModel {
         if (!open.find()) throw reject("action_bad_open");
         int position = open.end();
         while (true) {
-            if (!field.find(position)) throw reject("action_bad_field");
+            if (!field.find(position)) throw reject("action_bad_field:keys=" + fields.size());
             try {
                 String key = decodeString(field.group(1));
-                Object value = field.group(2) == null ? Integer.valueOf(field.group(3)) : decodeString(field.group(2));
+                Object value;
+                if (field.group(2) != null) value = decodeString(field.group(2));
+                else if (field.group(3) != null) value = roundedInteger(field.group(3));
+                else value = JSONObject.NULL;
                 if (fields.putIfAbsent(key, value) != null) throw reject("action_duplicate_key");
-            } catch (NumberFormatException overflow) {
-                throw reject("action_bad_integer");
             } catch (JSONException malformed) {
                 throw reject("action_bad_string");
             }
             position = field.end();
-            if ("}".equals(field.group(4))) break;
+            if ("}".equals(field.group(5))) break;
         }
         if (position != text.length()) throw reject("action_trailing_text");
         if (!(fields.get("action") instanceof String name)) throw reject("action_bad_name");
@@ -335,6 +341,14 @@ final class PhoneSubgoalModel {
         };
     }
 
+    private static int roundedInteger(String token) throws IOException {
+        double number = Double.parseDouble(token);
+        long rounded = Math.round(number);
+        if (!Double.isFinite(number) || rounded < Integer.MIN_VALUE || rounded > Integer.MAX_VALUE)
+            throw reject("action_bad_integer");
+        return (int) rounded;
+    }
+
     private static void checkCoordinates(int x, int y) throws IOException {
         try {
             PhoneGestureSession.coordinates(x, y);
@@ -361,11 +375,12 @@ final class PhoneSubgoalModel {
         Set<String> names = new HashSet<>(List.of(actionFields));
         names.add("action");
         names.add("reason");
-        if (!names.containsAll(fields.keySet())) {
-            Set<String> extra = new TreeSet<>(fields.keySet());
-            extra.removeAll(names);
+        Set<String> extra = new TreeSet<>(fields.keySet());
+        extra.removeAll(names);
+        extra.removeIf(key -> ACTION_FIELDS.contains(key) && fields.get(key) == JSONObject.NULL);
+        if (!extra.isEmpty()) {
             int count = extra.size();
-            extra.retainAll(ACTION_KEYS);
+            extra.retainAll(ACTION_FIELDS);
             int unknown = count - extra.size();
             if (unknown > 0) extra.add("unknown=" + unknown);
             throw reject("action_extra_keys:" + String.join(",", extra));
@@ -401,7 +416,7 @@ final class PhoneSubgoalModel {
         } catch (RuntimeException | LinkageError ignored) {
             // The Android SDK Log stub cannot log on a host JVM.
         }
-        PhoneSubgoalSurface.writeRejection(new File(TaskBroker.ROOT, "phone-subgoal/last_model_reject.txt").toPath(), line);
+        PhoneSubgoalSurface.writeRuntimeRejection("last_model_reject.txt", line);
         return new ModelRejection();
     }
 

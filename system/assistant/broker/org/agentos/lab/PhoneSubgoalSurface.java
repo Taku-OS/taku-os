@@ -687,14 +687,18 @@ public final class PhoneSubgoalSurface {
         } catch (RuntimeException | LinkageError ignored) {
             // The Android SDK Log stub cannot log on a host JVM.
         }
-        writeRejection(new File(TaskBroker.ROOT, "phone-subgoal/last_surface_reject.txt").toPath(), line);
+        writeRuntimeRejection("last_surface_reject.txt", line);
         return rejection;
+    }
+
+    static void writeRuntimeRejection(String filename, String line) {
+        File root = TaskBroker.ROOT;
+        if (root != null) writeRejection(root.toPath().resolve("phone-subgoal").resolve(filename), line);
     }
 
     static void writeRejection(Path destination, String line) {
         try {
             Path directory = destination.getParent();
-            if (!Files.isDirectory(directory.getParent())) return;
             Files.createDirectories(directory);
             Path temp = Files.createTempFile(directory, ".surface-reject-", ".tmp");
             try {
