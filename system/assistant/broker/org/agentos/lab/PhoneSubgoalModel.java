@@ -129,16 +129,18 @@ final class PhoneSubgoalModel {
 
     record CallTag(String session, String request) {}
     private final int port;
+    private final File magpieRoot;
 
-    PhoneSubgoalModel(int port) {
+    PhoneSubgoalModel(int port, File magpieRoot) {
         this.port = port;
+        this.magpieRoot = magpieRoot;
     }
 
     Plan decide(Route route, String goal, PhoneExecutionScreens.Frame frame, List<String> recent,
                 int remainingSteps, PhoneSubgoalDeadline budget, CallTag tag) throws Exception {
         JSONObject body = request(route, goal, frame, recent, remainingSteps);
         PhoneSubgoalDeadline flight = budget.cap(8000);
-        var options = new SystemAi.HttpOptions(port, flight, tag.session(), tag.request());
+        var options = new SystemAi.HttpOptions(port, magpieRoot, flight, tag.session(), tag.request());
         Future<Plan> pending;
         try {
             pending = requests.submit(() -> parseResponse(SystemAi.http("/v1/responses", body, options)));

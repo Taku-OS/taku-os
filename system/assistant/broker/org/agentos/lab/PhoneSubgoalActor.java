@@ -60,7 +60,7 @@ final class PhoneSubgoalActor implements PhoneNativeTools.Dispatch {
                 : BoundedCommand.runWithInput(directory, deadline, unconfirmed, stdin, command);
     };
     private static Dependencies deviceDependencies() {
-        return new Dependencies(SystemAi::phoneSubgoalConfig, new PhoneSubgoalModel(3425),
+        return new Dependencies(SystemAi::phoneSubgoalConfig, new PhoneSubgoalModel(3425, MagpieGatewayAuth.DEFAULT_ROOT),
                 new PhoneSubgoalProbeSession(), PhoneSubgoalSurface::decode, (screen, x, y, deadline, unconfirmed) ->
                 BOUNDED_INPUT.run(deadline.cap(1500), unconfirmed, null, "/system/bin/input", "-d", Integer.toString(screen.displayId),
                         "tap", Integer.toString(x), Integer.toString(y)), BOUNDED_INPUT);

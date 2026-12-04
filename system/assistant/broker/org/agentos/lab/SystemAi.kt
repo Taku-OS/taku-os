@@ -32,6 +32,7 @@ internal class SystemAi {
 
     class HttpOptions internal constructor(
         internal val port: Int,
+        internal val magpieRoot: File,
         internal val deadline: PhoneSubgoalDeadline,
         internal val session: String,
         internal val request: String
@@ -507,12 +508,13 @@ internal class SystemAi {
             WorkspacePolicy.MAX_ACTIVE_SCREENS
         ) { work -> PhoneSubgoalDeadline.daemon(work, "phone-subgoal-disconnect") }
 
-        private fun connection(path: String?, hasBody: Boolean, port: Int = 3425): HttpURLConnection {
+        private fun connection(path: String?, hasBody: Boolean, port: Int = 3425,
+                               magpieRoot: File = MagpieGatewayAuth.DEFAULT_ROOT): HttpURLConnection {
             val c = URL("http://127.0.0.1:" + port + path).openConnection(Proxy.NO_PROXY) as HttpURLConnection
             c.instanceFollowRedirects = false
             c.connectTimeout = 1800
             c.readTimeout = if (hasBody) 25000 else 4000
-            c.setRequestProperty("Authorization", MagpieGatewayAuth.bearerHeader())
+            c.setRequestProperty("Authorization", MagpieGatewayAuth.bearerHeader(magpieRoot))
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             return c
         }
@@ -532,7 +534,7 @@ internal class SystemAi {
         @Throws(Exception::class)
         fun http(path: String, body: JSONObject, options: HttpOptions): JSONObject {
             require(path == "/v1/responses")
-            val c = connection(path, true, options.port)
+            val c = connection(path, true, options.port, options.magpieRoot)
             try {
                 val remaining = options.deadline.remainingMs()
                 c.connectTimeout = minOf(1800, remaining)

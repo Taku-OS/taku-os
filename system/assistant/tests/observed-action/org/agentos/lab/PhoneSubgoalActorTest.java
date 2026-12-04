@@ -9,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.List;
 import java.util.*;
 import java.util.concurrent.*;
@@ -86,6 +87,7 @@ public final class PhoneSubgoalActorTest {
 
     static final class Fixture implements AutoCloseable, PhoneGestures.ActorFrames {
         final HttpServer server;
+        final String gatewayKey = HexFormat.of().formatHex(new SecureRandom().generateSeed(32));
         final ExecutorService responders = Executors.newCachedThreadPool();
         final BlockingQueue<Responder> replies = new LinkedBlockingQueue<>();
         final List<JSONObject> bodies = new CopyOnWriteArrayList<>();
@@ -117,6 +119,8 @@ public final class PhoneSubgoalActorTest {
 
         Fixture(String pkg, PhoneSubgoalProbeSession hotProbe) throws Exception {
             this.hotProbe = hotProbe;
+            var magpieRoot = Files.createTempDirectory(TaskBroker.ROOT.toPath(), "magpie-");
+            Files.writeString(magpieRoot.resolve(MagpieGatewayAuth.KEY_NAME), gatewayKey);
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.setExecutor(responders);
             server.createContext("/v1/responses", this::request);
@@ -148,7 +152,8 @@ public final class PhoneSubgoalActorTest {
                     }
                 };
             }
-            deps = new PhoneSubgoalActor.Dependencies(deadline -> settings, new PhoneSubgoalModel(server.getAddress().getPort()),
+            deps = new PhoneSubgoalActor.Dependencies(deadline -> settings,
+                    new PhoneSubgoalModel(server.getAddress().getPort(), magpieRoot.toFile()),
                     probe, PhoneSubgoalActorTest::decode, this::tap, this::auxiliary);
             phases.clear();
             phaseHook = phase -> {
@@ -256,6 +261,8 @@ public final class PhoneSubgoalActorTest {
             try (exchange) {
                 JSONObject request = new JSONObject(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                 check(exchange.getRequestMethod().equals("POST"), "nonstreaming responses route");
+                check(("Bearer " + gatewayKey).equals(exchange.getRequestHeaders().getFirst("Authorization")),
+                        "model route uses the Magpie gateway key");
                 check("phone_subgoal".equals(exchange.getRequestHeaders().getFirst("X-Taku-Purpose"))
                         && "taku-phone-subgoal/1".equals(exchange.getRequestHeaders().getFirst("User-Agent")), "actor ledger headers");
                 sessions.add(exchange.getRequestHeaders().getFirst("X-Taku-Session"));
