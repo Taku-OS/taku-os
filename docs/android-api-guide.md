@@ -28,7 +28,7 @@ The emulator used here has uid 0 and system test signing. System-signed apps and
 
 ## Reproduction entry points
 
-Environment verification without side effects: `python3 examples/capabilities/probe_readonly.py`. It has an AVD/serial allowlist and reads only versions, services, resources and explicitly named packages. It does not start/stop apps, retrieve account data or inject input.
+Environment verification without side effects: `python3 examples/capabilities/probe_readonly.py`. It verifies the target AVD name against an allowlist and reads only versions, services, resources and explicitly named packages. It does not start/stop apps, retrieve account data or inject input.
 
 Choose commands for emulator-verified capabilities from [examples/capabilities/README.md](../examples/capabilities/README.md). The probe does not automatically run examples that write, notify, launch or install. Serialize GUI tests that would contend with another worker for the main screen.
 
@@ -1469,7 +1469,7 @@ cd /data/local/agentos/light-app-lab/free-app-kit
 **Status:** Verified on an emulator (within the cited evidence). This review's end-to-end SDK call read displayIds [0,11] and active background display 11; that ID must not be hard-coded.
 **Version/device:** Minimum declared API 36; Key method used by the example / project target version. This example starts at API 36. An API declaration is not a device guarantee; check targetSdk and the OEM branch.; Public APIs require corresponding hardware / OEM support; this inventory covers only AgentOS_ImageCheck ARM64, with no verified physical device
 **Entry point:** Taku SDK displays.status
-**Permissions/authorization:** Authorized ADB: SDK adb transport reads display service/existing host state only, with an AVD/serial allowlist; root experimental phone-display state file: SDK adb transport reads display service/existing host state only, with an AVD/serial allowlist
+**Permissions/authorization:** Authorized ADB: SDK adb transport reads display service/existing host state only, with an AVD allowlist; root experimental phone-display state file: SDK adb transport reads display service/existing host state only, with an AVD allowlist
 
 **Example (Host terminal, explicitly targeting emulator-5582): **
 

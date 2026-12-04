@@ -46,10 +46,11 @@
     }
   ],
   "verification": {
+    "nativeUpdateSourceBuild": "20261128133432",
     "nativeUpdateTargetBuild": "20261202140001",
     "nativeUpdateAndRebootVerified": false,
     "firstInstallFromStockVerified": false,
-    "emulatorImagePublished": false,
+    "emulatorImagePublished": true,
     "recoverySignerMatchesOta": true
   },
   "sourceCommit": "6846b285362e571fb5a30596864b1aaaf22524b9",

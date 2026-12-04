@@ -22,6 +22,7 @@ These are the engineering docs for this repository. For user-facing installation
 - [Android API guide](android-api-guide.md): capability catalog and Android interface guide
 - [System AI data contract](system-ai-data-contract.md): structured data contract for System AI consumers
 - [Local socket security](local-socket-security.md): peer-UID and permission gating for on-device abstract sockets
+- [Security hardening audit (2026-12-03)](security-hardening-audit-2026-12-03.md) & [hardening todo](security-hardening-todo-2026-12-03.md) (中文): Enforcing SELinux, non-root daemon, and `user/release-keys` verification audit and tracking checklist
 - [Feed recommendation API](feed-recommendation-api.en.md) ([中文](feed-recommendation-api.md)): Feed ranking and recommendation contract
 - [Standards](standards.md): repository quality, security, and documentation gates
 - [Third-party materials](third-party-materials.md): upstream provenance and license boundaries
