@@ -27,6 +27,7 @@ import { callAgent, closeAgent } from "../native/agent";
 import { languageFor } from "../i18n";
 import { accountTextFor, type AccountText } from "../i18n/accounts";
 import { permissionTextFor } from "../i18n/permissions";
+import { proactiveTextFor } from "../i18n/proactive";
 import { routingTextFor } from "../i18n/routing";
 import {
   systemAiTextFor,
@@ -39,6 +40,8 @@ import {
   type AppPermissionsSnapshot,
 } from "../model/appPermissions";
 import { createNativeAppPermissionsRepository } from "../model/appPermissionsRepository";
+import { activeSources } from "../model/proactiveEvents";
+import { createEventsRepository } from "../native/proactive";
 import { AgyGeminiAccount, ChatGptAccount, OpenRouterKeys } from "../settings/AccountSettings";
 import { TakuCreditsAccount, type TakuAccountState } from "../settings/TakuCreditsAccount";
 import { ModelRouting } from "../settings/ModelRouting";
@@ -315,6 +318,7 @@ function FeatureIcon({ name, color }: { name: string; color: string }) {
     text: <Path d="M4 5h16M12 5v14M8 19h8M5 9v-4M19 9v-4" />,
     manage: <><Rect x="4" y="4" width="16" height="16" rx="3" /><Path d="M8 9h8M8 13h8M8 17h5" /></>,
     shield: <><Path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z" /><Path d="m9 12 2 2 4-4" /></>,
+    proactive: <Path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z" />,
     account: <><Circle cx="12" cy="8.5" r="3.5" /><Path d="M5 20a7 7 0 0 1 14 0" /></>,
   };
   return <Svg width={24} height={24} viewBox="0 0 24 24" {...common}>{paths[name]}</Svg>;
@@ -470,6 +474,7 @@ export default function SystemAiScreen() {
   // The chat's background (Settings.Secure taku_chat_appearance); Dark is the default.
   const chatAppearance = useChatAppearance();
   const permissionText = permissionTextFor(language);
+  const proactiveText = proactiveTextFor(language);
   const accountText = accountTextFor(language);
   // Sign-in and key entry are a page of this screen, not a sheet: a sheet is a separate window,
   // which the screenshot protection for one-time codes and key fields would not cover.
@@ -483,6 +488,8 @@ export default function SystemAiScreen() {
   const [permissionRepository] = useState(() =>
     createNativeAppPermissionsRepository((action, params) => callAgent(action, params)),
   );
+  const [proactivity, setProactivity] = useState<{ sources: number; waiting: number } | null>(null);
+  const [eventsRepository] = useState(createEventsRepository);
   const [data, setData] = useState<State | null>(null),
     [error, setError] = useState(false),
     [scene, setScene] = useState<SystemAiScene | null>(null),
@@ -533,6 +540,27 @@ export default function SystemAiScreen() {
   }, [refresh]);
   useEffect(() => {
     let active = true;
+    // Summary for the Proactivity entry: how many sources are on and how many proposals wait.
+    // Without an answer (older system, gateway offline) the entry keeps its static subtitle.
+    const readProactivity = () => {
+      void (async () => {
+        const bindings = await eventsRepository.bindings();
+        if (!bindings.ok) return;
+        const proposals = await eventsRepository.proposals();
+        if (active) setProactivity({ sources: activeSources(bindings.value), waiting: proposals.ok ? proposals.value.length : 0 });
+      })();
+    };
+    readProactivity();
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") readProactivity();
+    });
+    return () => {
+      active = false;
+      sub.remove();
+    };
+  }, [eventsRepository]);
+  useEffect(() => {
+    let active = true;
     // Summary for the App permissions entry. Without a snapshot (older system, gateway offline)
     // the entry falls back to its static subtitle; the permissions screen explains the failure.
     const readPermissions = () => {
@@ -561,6 +589,18 @@ export default function SystemAiScreen() {
         .filter(Boolean)
         .join(" · ")
     : permissionText("entrySubtitle");
+  const proactivitySummary = proactivity
+    ? [
+        proactivity.sources
+          ? proactiveText.plural("entrySourceOne", "entrySources", proactivity.sources)
+          : proactiveText("entryOff"),
+        proactivity.waiting
+          ? proactiveText.plural("entryWaitingOne", "entryWaiting", proactivity.waiting)
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : proactiveText("entrySubtitle");
   const permissionIssue =
     permissions && rootExposure(permissions) === "all"
       ? `${permissionText.mode(permissions.mode)} · ${permissionText("entryRootForAll")}`
@@ -732,6 +772,13 @@ export default function SystemAiScreen() {
                 issue={permissionIssue}
                 icon="shield"
                 onPress={() => router.push("/app-permissions")}
+              />
+              <Row
+                palette={palette}
+                title={proactiveText("title")}
+                sub={proactivitySummary}
+                icon="proactive"
+                onPress={() => router.push("/proactive-events")}
               />
             </View>
             <View style={styles.section}>

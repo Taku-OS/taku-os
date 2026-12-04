@@ -5,6 +5,7 @@ Versioned, user-facing records. Source-project versions are distinct from ROM re
 ## Unreleased
 
 - Add the proactive event bus to the task service. Conversations subscribe to event sources with immediate, batched or silent delivery, one-shot waits and cron schedules; due events become ordinary queued tasks, while bindings an Agent creates ask before each run. Events reach the model as bounded, untrusted Harness context. Manage bindings with `events/*` or the Agent's `events` tool.
+- Add Proactivity to Taku Agent's settings. See what can wake Taku without a message from you (notifications, arrivals, calendar, finished tasks, Memory nudges and schedules), switch each source on or off, set quiet hours, and choose per subscription whether it asks first, delivers right away, as a digest or silently, and whether a wake may change anything. The four private sources ask for your permission the first time. What the event bus proposes now appears as a card in the conversation with Confirm, Dismiss and Later, and a turn an event started is marked in the stream instead of looking like your own message.
 
 - Keep model connection switches and composer send reservation in one synchronization boundary; after a lost switch response, reconcile the connection before accepting another send.
 

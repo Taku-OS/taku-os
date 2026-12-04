@@ -140,11 +140,32 @@ Agent tool `taku_phone.events`, one `action` per call:
 
 User surface: `content call --uri content://org.agentos.assistant.open-access --method events/<action>` with `status`, `list`, `set`, `delete`, `authorize`, `publish`, `buffer`, `clearBuffer`, `proposals`, `confirm`, `decline`, `log`, `purge`. See the [open-access skill](../system/assistant/assets/skills/taku-open-access/SKILL.md#proactive-events) for exact arguments and errors.
 
+## User surface in Taku Agent
+
+Taku Agent (`system/agent-app`) reaches the bus through the Assistant gateway's `events {operation, args}` action, which forwards one `proactiveEvents` control call ([gateway protocol](../system/assistant/agent-gateway.md)). It is the same control as `events/<operation>`, so the GUI and an Agent read and write the same bindings with the same validation, and nothing the GUI shows is kept anywhere else.
+
+| In the app | On the bus |
+| --- | --- |
+| **Settings → Proactivity** (`taku-agent://proactive-events`, optional `?source=calendar`): the five first-party sources and schedules, each on, paused or off, with its last event | `status`, `list`, `proposals`, `log {payloads:true}` |
+| A source's switch, first time | `set {threadId: TAKU's conversation, source, matchKey:"*"}`; the four private sources ask for an explicit grant first and are created with `authorization:"proposal"`, `permissionMode:"readOnly"`; `notification` as a `batch` of 5 minutes or 1 minute of silence |
+| A source's or a subscription's switch afterwards | `set {id, enabled, expectedRevision}` for each of its bindings (off drops their pending deliveries, as the bus defines) |
+| Before a wake: **Ask me** / **Run by itself**; in a wake: **Only read** / **Act after asking** | `authorize {id, authorization, permissionMode, expectedRevision}` |
+| Delivery: **Right away** / **Digest** / **Silent** | `set {id, cadence}`; going to a digest sends its two timers again, because the bus clears them when a binding leaves `batch` |
+| **Quiet hours** | `set {id, doNotDisturb}` on every standing binding, `doNotDisturb:null` to switch them off. The bus keeps one window per binding: the page shows one window only while all of them carry the same one, and otherwise says how many differ |
+| **New schedule** | `set {threadId, cron:{expr}, label?, instructions}` for every day, weekdays or chosen weekdays at a time |
+| **Delete subscription** | `delete {id}` |
+| A proposal card's **Confirm** / **Dismiss** (in the chat and under "Waiting for you") | `confirm {taskId}` / `decline {taskId}`; after a confirm the card follows the queued job with `readTaskDetail` until it ends |
+| A proposal card's **Later** | Nothing: the card folds on that device for up to an hour and unfolds again. The proposal stays `proposed`, keeps its 24-hour expiry and is still listed by `proposals` |
+
+A proposal card shows on the page of the conversation it would wake, and TAKU's own page gathers every conversation's. Its text comes from the events' payload fields as plain, clipped text (app and title of a notification, a meeting's title and time, a task's summary) and is never interpreted; when the log no longer holds an event, the card says how many there were instead of inventing a summary. A turn the bus started opens with the fixed wake text; the chat shows it as a "Woken by …" marker instead of a message from the user.
+
+The task-service side of this is unchanged. What still needs an isolated emulator with matching Assistant, task service and Taku Agent builds: the installed `events` gateway path, the page's switches against `events/list`, a proposal confirmed from the card, and the wake marker of a real wake turn.
+
 ## Integration points and next steps
 
 - `TaskBroker.main` installs the bus (and its timer thread) before the native socket starts. Jobs are written `request.json` → `state.json` → `ready`, so the TaskBroker loop never sees a half-written job.
 - `HarnessContext.preview/prepare` add and deliver the `proactiveEvents` module; `NativeBridge` classifies tool actions and serves the `proactiveEvents` op; `SessionRemovalRuntime` purges removed conversations.
 - First-party producers are connected (see above): `NativeBridge` serves `proactiveEventSource`; `TaskBroker.finish` is the single terminal hook used by TaskBroker and `CodexAppServer`; the Assistant manifest declares `EventSourceProvider` and the `CalendarEventSource` receiver; Memory, Arrival and Proactivity each have an `EventSourceClient`.
-- Not connected yet: a native GUI page for bindings and proposals (proposals currently appear as a `needs_user` task notification and through `events/*`). Adding another first-party source means one registry entry and one normalizer in `ProactiveEventSources`; the bus does not change.
+- The GUI is Taku Agent's Proactivity page and its proposal cards in the chat (see [User surface in Taku Agent](#user-surface-in-taku-agent)); a proposal also still raises the `needs_user` task notification, which opens its conversation. Adding another first-party source means one registry entry and one normalizer in `ProactiveEventSources`; the bus does not change.
 - Device acceptance on an isolated emulator: create a binding through `events/set`, publish through `events/publish`, observe the queued task and the context update with `manageAssistant` `harness/read`, and confirm a proposal through the GUI notification path. For first-party sources, bind `notification` to a test app's package (with Taku Memory notification access granted) and post a notification, bind `calendar *` and insert an event starting in 12 minutes, or bind `subagent *` in one conversation and finish a task in another; `events/log` shows the producer `id`.
 - CI: `test-proactive-events-host.sh` runs in the `assistant-proactive-events` job of `.github/workflows/ci.yml` (bus, store, jobs, context, the five sources and the calendar window).
