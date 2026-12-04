@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Compile actual Service notification/publication methods and the actual action receiver.
+"""Compile actual Service startup/notification methods and the actual action receiver.
 
 Android objects are deterministic doubles: no device, camera, transport or model runs.
 An optional module argument also exercises a frozen device-build source tree.
@@ -20,8 +20,7 @@ def method(name):
         depth+=(source[at]=='{')-(source[at]=='}');at+=1
     return source[match.start():at]
 
-# Keep the real foreground start and independent failure result path connected.
-assert 'startCameraForeground();' in method('onStartCommand')
+# Keep the independent failure result path connected.
 assert 'TryOnResultWindow.show(this,detail)' in method('finish')
 assert 'IslandPublisher' not in source
 assert 'taku.island.v1' not in source
@@ -43,15 +42,19 @@ public class Intent {
  public Intent(){} public Intent(Context c,Class<?> target){this.target=target;}
  public Intent setAction(String value){action=value;return this;}public String getAction(){return action;}
  public String getStringExtra(String key){return extras.get(key);}public Intent putExtra(String key,String value){extras.put(key,value);return this;}
+ public long getLongExtra(String key,long fallback){return extras.containsKey(key)?Long.parseLong(extras.get(key)):fallback;}
+ public Map<String,String> getExtras(){return extras;}
 }''',
 'android/content/IntentFilter.java':'package android.content; public class IntentFilter{public IntentFilter(String value){}}',
 'android/content/BroadcastReceiver.java':'package android.content; public abstract class BroadcastReceiver{public abstract void onReceive(Context context,Intent intent);}',
 'android/app/Service.java':r'''package android.app;
 import android.content.*;
 public class Service extends Context {
- public Notification foreground;public int foregroundId,foregroundType;
+ public static final int START_NOT_STICKY=2;
+ public Notification foreground;public int foregroundId,foregroundType,foregroundCalls;
  public void onCreate(){}
- public void startForeground(int id,Notification n,int type){foregroundId=id;foreground=n;foregroundType=type;manager.notifications.put("camera:"+id,n);}
+ public int onStartCommand(Intent intent,int flags,int id){return START_NOT_STICKY;}
+ public void startForeground(int id,Notification n,int type){foregroundCalls++;foregroundId=id;foreground=n;foregroundType=type;manager.notifications.put("camera:"+id,n);}
 }''',
 'android/app/PendingIntent.java':r'''package android.app;
 import android.content.*;
@@ -96,11 +99,17 @@ import android.app.*;import android.content.*;import android.content.pm.ServiceI
 import java.util.*;import java.util.concurrent.atomic.AtomicBoolean;
 public final class CallTryOnService extends Service {
  private static CallTryOnService current;private static final Admission ADMISSION=new Admission();private long admissionGeneration;
- private final Object screen=new Object();private boolean foregroundStarted;private String notifiedDetail;
+ private final Object screen=new Object();private boolean foregroundStarted,cleanupNeedsRetry;private String notifiedDetail;
  private final AtomicBoolean terminating=new AtomicBoolean();private long began,inputs=4,outputs=2;private String state="starting",detail="Preparing reference image…",code="none";
- private Window window;private Journal journal;private static Snapshot last;private static final List<String> controls=new ArrayList<>();
+ private Window window;private CallTryOnDiagnosticRecorder journal;private static Snapshot last;private static final List<String> controls=new ArrayList<>();
+ private TryOnController.Request request;private int referencePreparations;
+ private void prepareReference(){check(foregroundStarted,"reference work follows foreground promotion");referencePreparations++;}
+ private void finish(String next,String detail,String code){
+  check(foregroundStarted,"stopping a queued foreground service must follow promotion");
+  this.state=next;this.detail=detail;this.code=code;terminating.set(true);
+ }
  static boolean control(String action){controls.add(action);return current!=null&&current.window!=null&&!current.terminating.get();}
-'''+ '\n'.join(method(n) for n in ('onCreate','expandAction','startCameraForeground','cameraNotification','stopAction','publish'))+r'''
+'''+ '\n'.join(method(n) for n in ('onCreate','onStartCommand','foregroundDenied','expandAction','startCameraForeground','cameraNotification','stopAction','publish'))+r'''
  static int checks;static void check(boolean value,String message){checks++;if(!value)throw new AssertionError(message);}
  static void safe(Notification n){
   check(n.extras.isEmpty(),"ordinary notification has no island payload or alternate expanded template");
@@ -110,10 +119,24 @@ public final class CallTryOnService extends Service {
   check("expand".equals(n.open.intent.getAction())&&"stop".equals(n.actions.get(0).intent.intent.getAction()),"notification click returns to existing window; stop closes existing attempt");
  }
  public static void main(String[] ignored){
+  Intent launch=new Intent().putExtra("attemptGeneration","7");
+  ADMISSION.cancelled=true;
+  CallTryOnService cancelled=new CallTryOnService();cancelled.onCreate();cancelled.onStartCommand(launch,0,1);
+  check(cancelled.foregroundCalls==1&&cancelled.code.equals("user_stop")&&cancelled.referencePreparations==0,"a cancelled queued launch promotes then stops without opening the reference");
+  ADMISSION.cancelled=false;
+  CallTryOnService stopped=new CallTryOnService();stopped.onCreate();stopped.finish("stopped","Cancelled","user_stop");stopped.onStartCommand(launch,0,1);
+  check(stopped.foregroundCalls==1&&stopped.referencePreparations==0,"Stop between onCreate and onStartCommand never continues the launch");
+  CallTryOnService missing=new CallTryOnService();missing.onCreate();missing.onStartCommand(null,0,1);
+  check(missing.foregroundCalls==1&&missing.code.equals("service_destroyed")&&missing.referencePreparations==0,"a null start stops only after promotion");
+  CallTryOnService malformed=new CallTryOnService();malformed.onCreate();malformed.onStartCommand(new Intent().putExtra("attemptGeneration","7").putExtra("malformed","yes"),0,1);
+  check(malformed.foregroundCalls==1&&malformed.code.equals("foreground_service_denied")&&malformed.referencePreparations==0,"a malformed request fails only after promotion");
+  CallTryOnService admitted=new CallTryOnService();admitted.onCreate();admitted.onStartCommand(launch,0,1);admitted.onStartCommand(launch,0,2);
+  check(admitted.foregroundCalls==1&&admitted.referencePreparations==1,"an admitted launch promotes and prepares exactly once");
+
   CallTryOnService s=new CallTryOnService();Notification stale=new Notification();s.manager.notifications.put("tryon:1",stale);s.manager.notifications.put("tryon-result:1",stale);
   s.onCreate();check(s.manager.cancelled.equals(List.of("tryon:1"))&&!s.manager.notifications.containsKey("tryon:1"),"onCreate removes old generic card");check(s.manager.notifications.containsKey("tryon-result:1"),"independent failure result card is untouched");check(current==s&&s.admissionGeneration==7,"current service and admission generation remain authoritative");
-  s.window=new Window();s.journal=new Journal();s.publish();check(last.active&&last.sourceFrames==4&&last.returnedFrames==2&&last.presentation.equals("compact"),"API snapshot preserves actual compact host and counters");check(s.window.renders==1&&s.window.latest==last&&s.journal.progress==1,"renderer and diagnostics still receive snapshot updates");check(s.manager.notifyCalls==0,"no pre-foreground publication creates another UI");
-  s.startCameraForeground();check(s.foregroundId==401&&s.foregroundType==ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,"actual foreground helper starts required camera FGS notification");check(s.manager.channel.importance==NotificationManager.IMPORTANCE_LOW&&s.manager.channel.id.equals("tryon-camera"),"ordinary channel remains low priority");check(s.foreground.title.equals("Taku Live Try-On")&&s.foreground.text.equals(s.detail),"old notification identity and current preparation text are preserved");safe(s.foreground);
+  check(s.foregroundId==401&&s.foregroundType==ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,"actual service creation starts required camera FGS notification");check(s.manager.channel.importance==NotificationManager.IMPORTANCE_LOW&&s.manager.channel.id.equals("tryon-camera"),"ordinary channel remains low priority");check(s.foreground.title.equals("Taku Live Try-On")&&s.foreground.text.equals(s.detail),"old notification identity and current preparation text are preserved");safe(s.foreground);
+  s.window=new Window();s.journal=new CallTryOnDiagnosticRecorder(new CallTryOnDiagnosticStore(s),"shopping","preview",()->0,()->0);s.publish();check(last.active&&last.sourceFrames==4&&last.returnedFrames==2&&last.presentation.equals("compact"),"API snapshot preserves actual compact host and counters");check(s.window.renders==1&&s.window.latest==last&&s.journal.progress==1,"renderer and diagnostics still receive snapshot updates");check(s.manager.notifyCalls==0,"an unchanged publication does not repost the foreground notification");
   for(String mode:List.of("compact","preview","fullscreen")){
    s.window.mode=mode;s.state="running";s.detail="Live try-on";int before=s.manager.notifyCalls;s.publish();
    check(last.presentation.equals(mode)&&s.window.latest==last,"compact/preview/fullscreen use the real window state");check(s.manager.notifyCalls==before+(before==0?1:0),"frame publication updates ordinary notification only when detail changes");safe(s.manager.last);
@@ -122,15 +145,31 @@ public final class CallTryOnService extends Service {
   TryOnActionReceiver receiver=new TryOnActionReceiver();receiver.onReceive(s,null);receiver.onReceive(s,new Intent().setAction("unknown"));check(controls.isEmpty()&&TryOnController.stops==0,"null/unknown callbacks cannot start or stop anything");receiver.onReceive(s,s.foreground.open.intent);check(controls.equals(List.of("expand"))&&TryOnController.stops==0,"ordinary notification click only expands existing window");receiver.onReceive(s,s.foreground.actions.get(0).intent.intent);check(TryOnController.stops==1,"ordinary Stop callback still reaches shared Controller");
   s.terminating.set(true);s.state="stopped";s.window.mode="closed";int renders=s.window.renders,progress=s.journal.progress;s.publish();check(!last.active&&last.presentation.equals("closed")&&s.manager.notifyCalls==before,"terminal snapshot does not publish an ended card");check(s.window.renders==renders&&s.journal.progress==progress,"closed attempt does not mutate preview or active diagnostic progress");
   s.state="failed";s.detail="Cloud failure";s.publish();check(s.manager.notifyCalls==before&&!last.active&&last.state.equals("failed"),"failure remains available to status without a generic duplicate card");
+  s.cleanupNeedsRetry=true;s.publish();check(last.detail.startsWith("Cloud failure")&&last.detail.contains("tap Stop to retry"),"terminal status explains how to retry unconfirmed cleanup");
+  s.cleanupNeedsRetry=false;s.publish();check(last.detail.equals("Cloud failure"),"confirmed cleanup removes the retry hint");
   System.out.println("Camera notification actual-method checks: "+checks);
  }
- static final class Admission{long current(){return 7;}}
- static final class Snapshot{final String state;final boolean active;final long sourceFrames,returnedFrames;final Object presentation;Snapshot(String s,String d,String c,boolean a,long r,long input,long output,Object p){state=s;active=a;sourceFrames=input;returnedFrames=output;presentation=p;}}
+ static final class Admission{boolean cancelled;long current(){return 7;}boolean accepted(long generation){return !cancelled&&generation==7;}}
+ static final class Snapshot{final String state,detail;final boolean active;final long sourceFrames,returnedFrames;final Object presentation;Snapshot(String s,String d,String c,boolean a,long r,long input,long output,Object p){state=s;detail=d;active=a;sourceFrames=input;returnedFrames=output;presentation=p;}}
  static final class Window{String mode="compact";int renders;Snapshot latest;String presentation(){return mode;}String presentationState(){return mode;}void render(Snapshot s){renders++;latest=s;}}
- static final class Journal{int progress;void progress(String phase,String state,long input,long output,int recovery){progress++;}}
 }
 class ShoppingPreviewState {static String closed(){return "closed";}}
-class TryOnController {static int stops;static void stop(Context context){stops++;}}
+class TryOnController {
+ static int stops;static void stop(Context context){stops++;}
+ static final class Request {
+  final Configuration configuration=new Configuration();
+  static Request from(Context c,Map<String,String> extras){if(extras.containsKey("malformed"))throw new IllegalArgumentException();return new Request();}
+  boolean matteLiveReference(){return false;}
+ }
+ static final class Configuration {String providerId(){return "fixture";}String environment="global";}
+}
+class CallTryOnDiagnosticStore {CallTryOnDiagnosticStore(Context c){}}
+class CallTryOnDiagnosticRecorder {
+ int progress;
+ CallTryOnDiagnosticRecorder(CallTryOnDiagnosticStore store,String mode,String phase,java.util.function.LongSupplier elapsed,java.util.function.LongSupplier wall){}
+ void provider(String provider,String environment){}void segment(int segment){}void stage(int segment,String phase,int status){}
+ void progress(String phase,String state,long input,long output,int recovery){progress++;}
+}
 class TryOnResultWindow {static final String ACTION="result";static int calls;static void act(Context context,String token,String action){calls++;}}
 '''
 if 'TryOnResultWindow.ACTION' in receiver:

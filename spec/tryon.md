@@ -25,6 +25,10 @@ A valid result requires a decoded returned model frame. Retry is explicit.
 Stop, expiry, screen-off, and terminal failures release resources or hold the
 admission until cleanup is confirmed.
 
+Stopping an XMax attempt stops local capture and starts cloud cleanup with
+automatic retries. If confirmation is still pending after those retries, Stop
+retries cleanup of the same attempt with the camera off.
+
 Use `npm run check:tryon` for SDK-free host tests, or prepare the pinned
 dependencies and run `npm run build:tryon` for the standalone Android app.
 `bash system/tryon/test-rtc-cleanup.sh` compiles provider and lifecycle fixtures

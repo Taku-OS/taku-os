@@ -25,6 +25,7 @@ def method(source, name):
 fixture = r'''package org.taku.tryon.realtime;
 import java.util.*;import java.util.concurrent.atomic.AtomicBoolean;import java.util.function.Consumer;
 public final class CallTryOnService extends Context {
+    static CallTryOnService current;
     static final Admission ADMISSION=new Admission();
     static final int STOP_FOREGROUND_REMOVE=1;
     final Handler main=new Handler();final Resource frames=new Resource();final Owner owner=new Owner();
@@ -35,7 +36,7 @@ public final class CallTryOnService extends Context {
     String state="starting",detail="",code="none";int publications,stops,foregroundStops,videoStarts;
     void publish(){publications++;}void stopSelf(){stops++;}void stopForeground(int value){foregroundStops++;}
     void startVideo(){videoStarts++;}
-''' + '\n'.join(method(service, n) for n in ['showCamera', 'presentationFailed', 'finish', 'releaseIfClosed']) + r'''
+''' + '\n'.join(method(service, n) for n in ['showCamera', 'presentationFailed', 'finish', 'releaseIfClosed', 'releaseAdmission']) + r'''
     static int checks;
     static void check(boolean value,String message){checks++;if(!value)throw new AssertionError(message);}
     static CallTryOnService fresh(){TryOnResultWindow.shows=0;TryOnResultWindow.last=null;return new CallTryOnService();}

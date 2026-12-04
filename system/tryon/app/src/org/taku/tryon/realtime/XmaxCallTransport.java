@@ -31,6 +31,7 @@ import io.agora.rtc2.video.VideoEncoderConfiguration;
 /** Native Xmax X2.1 external video only. No camera, microphone, local relay, SDK logging or persisted pixels. */
 final class XmaxCallTransport implements RealtimeCallTransport {
     private static final XmaxEngineLease ENGINE = new XmaxEngineLease();
+    private static final int CLEANUP_ATTEMPTS = 3;
     private final Context context;
     private final CallTryOnRtc.Listener listener;
     private final XmaxSessionClient client;
@@ -39,9 +40,10 @@ final class XmaxCallTransport implements RealtimeCallTransport {
     private final AtomicBoolean started = new AtomicBoolean(), stopped = new AtomicBoolean(), inputBusy = new AtomicBoolean(), outputBusy = new AtomicBoolean();
     private final AtomicBoolean firstFrame = new AtomicBoolean();
     private final AtomicBoolean heartbeatBusy = new AtomicBoolean();
+    private final AtomicBoolean cleanupRetryAvailable = new AtomicBoolean();
     private final AtomicLong lastStatsPublishNs = new AtomicLong();
     private volatile long diagnosticStartedNs;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> new Thread(r, "xmax-native-owner"));
+    private final ScheduledExecutorService worker;
     private final ExecutorService output = Executors.newSingleThreadExecutor(r -> new Thread(r, "xmax-native-return"));
     private final ExecutorService heartbeat = Executors.newSingleThreadExecutor(r -> new Thread(r, "xmax-native-heartbeat"));
     private final ScheduledExecutorService deadline = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "xmax-native-deadline"));
@@ -56,8 +58,16 @@ final class XmaxCallTransport implements RealtimeCallTransport {
     private long lastSourceNs;
 
     XmaxCallTransport(Context context, String environment, CallTryOnRtc.Listener listener) {
+        this(context, listener, new XmaxSessionClient(environment),
+                Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "xmax-native-owner")));
+    }
+    XmaxCallTransport(Context context, CallTryOnRtc.Listener listener, XmaxSessionClient client,
+            ScheduledExecutorService worker) {
         if (context == null || listener == null) throw new IllegalArgumentException("invalid_request");
-        this.context = context.getApplicationContext(); this.listener = listener; client = new XmaxSessionClient(environment);
+        this.context = context.getApplicationContext();
+        this.listener = listener;
+        this.client = client;
+        this.worker = worker;
     }
     void recordReference(int promptChars, int width, int height) {
         diagnostics.initialInputMetadata(promptChars, width, height, -1);
@@ -301,6 +311,9 @@ final class XmaxCallTransport implements RealtimeCallTransport {
     @Override public String updateAvailability() { return "unsupported"; }
     @Override public Map<String, Object> diagnosticSnapshot() { return diagnostics.snapshot(); }
     @Override public void stop() { finish(null); }
+    @Override public void retryCleanup() {
+        if (cleanupRetryAvailable.compareAndSet(true, false)) worker.execute(() -> cleanup(CLEANUP_ATTEMPTS));
+    }
     private void providerFailure(XmaxSessionClient.Failure failure) {
         diagnostics.providerFailure(failure.providerStep, failure.providerFailureKind,
                 failure.providerHttpStatus, failure.providerApiCode);
@@ -321,11 +334,20 @@ final class XmaxCallTransport implements RealtimeCallTransport {
                 }
             } catch (Throwable ignored) { }
             finally {
-                boolean confirmed = client.close();
-                try { listener.onCleanup(confirmed); } catch (Throwable ignored) { }
-                session = null; prompt = reference = task = null; worker.shutdown();
+                session = null; prompt = reference = task = null;
+                cleanup(CLEANUP_ATTEMPTS);
             }
         }); } catch (RejectedExecutionException ignored) { }
+    }
+    private void cleanup(int attemptsLeft) {
+        boolean confirmed = client.close();
+        if (!confirmed && attemptsLeft > 1) {
+            worker.schedule(() -> cleanup(attemptsLeft - 1), 1, TimeUnit.SECONDS);
+            return;
+        }
+        if (confirmed) worker.shutdown();
+        else cleanupRetryAvailable.set(true);
+        try { listener.onCleanup(confirmed); } catch (Throwable ignored) { }
     }
     private void enqueue(Runnable action) {
         if (stopped.get()) return;

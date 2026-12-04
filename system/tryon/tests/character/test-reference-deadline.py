@@ -67,6 +67,35 @@ public class ReferenceDeadlineTest {
  static void importImage(Context c,long expiry){check(ReferenceImport.begin(),"import admitted");ReferenceImport.write(c,new ByteArrayInputStream(NEW),expiry);check(!ReferenceImport.writing(),"import always releases writing gate");}
  static void status(String state,String code){check(ReferenceImport.status().optString("state").equals(state)&&ReferenceImport.status().optString("code").equals(code),"fixed import outcome: "+state+"/"+code);}
  static void noStartAfterExpiry(Context c,long expiry){SystemClock.now=expiry;Bundle started=TryOnController.start(c,new Bundle());check(!started.getBoolean("ok")&&started.getString("code").equals("reference_expired")&&c.starts==0,"expired retained reference cannot start camera/model later");}
+ static Bundle reference(String uri){
+  Bundle args=new Bundle();
+  args.putString("referenceUri",uri);
+  return args;
+ }
+ static boolean denied(Bundle result){
+  return !result.getBoolean("ok")&&"reference_permission_denied".equals(result.getString("code"));
+ }
+ static void referenceAdmission()throws Exception{
+  Context c=fresh();
+  String external="content://fixture/reference";
+  Bundle proposed=reference(external);
+  long revision=draft(c).getLong("revision");
+  check(denied(TryOnController.draft(c,proposed,uri->false)),"ungranted external reference cannot be saved by the API");
+  oldUnchanged(c,revision);
+  check(TryOnController.draft(c,proposed).getBoolean("ok"),"GUI can save its document picker reference");
+  Bundle prompt=new Bundle();
+  prompt.putString("prompt","Fixture prompt");
+  check(denied(TryOnController.draft(c,prompt,uri->false))&&draft(c).getString("prompt").isEmpty(),"API draft writes authorize inherited references before mutation");
+  check(denied(TryOnController.start(c,prompt,uri->false))&&c.starts==0,"API start authorizes inherited references before admission");
+  check(TryOnController.start(c,prompt,uri->external.equals(uri.toString())).getBoolean("ok")&&c.starts==1,"API start accepts its authorized inherited reference");
+  Bundle imported=reference(TryOnController.IMPORTED_REFERENCE);
+  check(TryOnController.draft(c,imported,uri->TryOnController.IMPORTED_REFERENCE.equals(uri.toString())).getBoolean("ok"),"API may replace an external draft with the shared import");
+  check(denied(TryOnController.retry(c,uri->TryOnController.IMPORTED_REFERENCE.equals(uri.toString())))&&c.starts==1,"API retry authorizes the previous effective reference rather than the current draft");
+  check(TryOnController.retry(c,uri->external.equals(uri.toString())).getBoolean("ok")&&c.starts==2,"API retry reuses an authorized previous reference");
+  check(TryOnController.draft(c,reference(""),uri->{throw new AssertionError("clearing needs no URI grant");}).getBoolean("ok"),"API may clear the draft");
+  check(TryOnController.startLive(c,external,"",2000).getBoolean("ok")&&c.starts==3,"native LIVE handoff retains its receipt reference");
+  check(TryOnController.retry(c).getBoolean("ok")&&c.starts==4,"native GUI retry retains its existing authority");
+ }
  public static void main(String[] args)throws Exception{
   Bundle point=new Bundle();point.putInt("x",Integer.MIN_VALUE);point.putLong("y",Integer.MAX_VALUE);
   check(TryOnController.move(point).getBoolean("ok")&&CallTryOnService.moves==1&&CallTryOnService.px==Integer.MIN_VALUE&&CallTryOnService.py==Integer.MAX_VALUE,"extras integers and JSON longs use the same Controller move without coercion");
@@ -113,7 +142,8 @@ public class ReferenceDeadlineTest {
   noStartAfterExpiry(c,2000);
   // A later ordinary image replaces a bounded voice reference with persistent semantics.
   SystemClock.now=3000;check(ReferenceImport.begin(),"later ordinary import admitted");ReferenceImport.write(c,new ByteArrayInputStream(OLD));status("ready","draft");check(bytes(c,OLD)&&draft(c).getLong("referenceExpires")==0,"ordinary replacement still intentionally clears voice expiry");
-  System.out.println("Production reference deadline/process-local rollback checks: "+checks);
+  referenceAdmission();
+  System.out.println("Production reference permission, deadline and process-local rollback checks: "+checks);
  }
 }''',
 }

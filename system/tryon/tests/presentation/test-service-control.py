@@ -18,6 +18,7 @@ public final class CallTryOnService {
  private static final long PRESENTATION_RESPONSE_MS=1_000;
  private static volatile CallTryOnService current;
  final Handler main=new Handler();Window window;final AtomicBoolean terminating=new AtomicBoolean();boolean destroyed;int publications,finishes;String published="closed";
+ final AttemptOwner<RealtimeCallTransport> owner=new AttemptOwner<>(RealtimeCallTransport::stop);
  void publish(){publications++;published=window.presentation;}
  void finish(String state,String detail,String code){finishes++;}
 '''+ '\n'.join(method(n) for n in ['control','requestPresentation','applyPresentation','move','requestMove','applyMove','position','requestPosition','applyPosition'])+r'''
@@ -64,6 +65,10 @@ public final class CallTryOnService {
    s=fresh();positioned=binder.submit(CallTryOnService::position);awaitQueued(s);stale=s.main.queue.peek();check(positioned.get(2,TimeUnit.SECONDS).isEmpty()&&s.main.queue.isEmpty(),"position timeout returns unavailable without stale bounds");stale.run();check(s.window.reads==0,"timed-out position cannot run later");
    current=null;long pending=ADMISSION.reserve();check(control("stop")&&!ADMISSION.accepted(pending)&&ADMISSION.busy(),"stop retains cancellation of pending launch without releasing admission");ADMISSION.release(pending);
    s=fresh();pending=ADMISSION.reserve();check(control("stop")&&!ADMISSION.accepted(pending)&&s.finishes==0,"stop still queues existing finish path");s.main.drain();check(s.finishes==1,"queued stop finish executes once");ADMISSION.release(pending);
+   s=fresh();pending=ADMISSION.reserve();RealtimeCallTransport cleanup=new RealtimeCallTransport();
+   s.owner.start(cleanup,()->{});s.owner.close();s.terminating.set(true);s.destroyed=true;
+   check(control("stop")&&ADMISSION.busy(),"stop can reach a terminated attempt with unconfirmed cleanup");
+   s.main.drain();check(s.finishes==0&&cleanup.stops==1&&cleanup.retries==1,"stop retries only cleanup, without repeating finish");ADMISSION.release(pending);
    System.out.println("Service presentation control checks: "+checks);
   }finally{binder.shutdownNow();}
  }
@@ -76,11 +81,13 @@ public final class CallTryOnService {
  }
 }
 class Looper {static final Looper MAIN=new Looper();static final ThreadLocal<Looper> current=new ThreadLocal<>();static Looper myLooper(){return current.get();}}
+class RealtimeCallTransport {int stops,retries;void stop(){stops++;}void retryCleanup(){retries++;}}
 class Handler {final Queue<Runnable> queue=new ConcurrentLinkedQueue<>();boolean accept=true;Looper getLooper(){return Looper.MAIN;}boolean post(Runnable r){if(!accept)return false;queue.add(r);return true;}void removeCallbacks(Runnable r){queue.remove(r);}void drain(){if(Looper.myLooper()!=Looper.MAIN)throw new AssertionError("not main");Runnable r;while((r=queue.poll())!=null)r.run();}}
 class Bundle {final Map<String,Object> values=new HashMap<>();void putInt(String k,int v){values.put(k,v);}void putBoolean(String k,boolean v){values.put(k,v);}int getInt(String k){return (Integer)values.getOrDefault(k,0);}boolean getBoolean(String k){return Boolean.TRUE.equals(values.get(k));}boolean isEmpty(){return values.isEmpty();}}
 '''
 home=os.environ.get('JAVA_HOME');javac=str(Path(home)/'bin/javac') if home else 'javac';java=str(Path(home)/'bin/java') if home else 'java'
 with tempfile.TemporaryDirectory(prefix='taku-service-presentation-') as temporary:
     target=Path(temporary);file=target/'CallTryOnService.java';file.write_text(fixture)
-    subprocess.run([javac,'--release','17','-d',temporary,str(file),str(MODULE/'app/src/org/taku/tryon/realtime/StartAdmission.java')],check=True)
+    sources=MODULE/'app/src/org/taku/tryon/realtime'
+    subprocess.run([javac,'--release','17','-d',temporary,str(file),str(sources/'StartAdmission.java'),str(sources/'AttemptOwner.java')],check=True)
     subprocess.run([java,'-cp',temporary,'org.taku.tryon.realtime.CallTryOnService'],check=True,timeout=15)

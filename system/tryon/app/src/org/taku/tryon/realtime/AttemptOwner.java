@@ -32,5 +32,8 @@ final class AttemptOwner<T> {
         if(cancellation!=null)cancellation.run();
         if(resource!=null)stop.stop(resource);
     }
+    synchronized void retryCleanup(java.util.function.Consumer<T> retry){
+        if(closing&&!cloudClosed&&resource!=null)retry.accept(resource);
+    }
     synchronized boolean closed(){return closing&&tasks==0&&cameraClosed&&cloudClosed;}
 }

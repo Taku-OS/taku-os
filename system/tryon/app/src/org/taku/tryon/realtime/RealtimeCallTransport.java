@@ -10,5 +10,6 @@ interface RealtimeCallTransport {
     String updateAvailability();
     void sendFrame(byte[] jpeg, int width, int height, long copiedNs);
     void stop();
+    default void retryCleanup() {}
     Map<String, Object> diagnosticSnapshot();
 }

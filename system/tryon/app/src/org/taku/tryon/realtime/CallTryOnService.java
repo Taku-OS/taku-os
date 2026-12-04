@@ -31,6 +31,7 @@ public final class CallTryOnService extends Service {
     private TryOnController.Request request;
     private CallTryOnDiagnosticRecorder journal;
     private boolean foregroundStarted;
+    private boolean cleanupNeedsRetry;
     private String notifiedDetail;
     private long began,inputs,outputs,sequence;
     private volatile long lastSource;
@@ -74,7 +75,11 @@ public final class CallTryOnService extends Service {
         if("stop".equals(action))ADMISSION.cancel();
         CallTryOnService value=current;if(value==null)return "stop".equals(action)&&ADMISSION.busy();
         if("stop".equals(action)){
-            value.main.post(()->value.finish("stopped","Try-on stopped.","user_stop"));return true;
+            value.main.post(()->{
+                if(value.terminating.get())value.owner.retryCleanup(RealtimeCallTransport::retryCleanup);
+                else value.finish("stopped","Try-on stopped.","user_stop");
+            });
+            return true;
         }
         return value.requestPresentation(action);
     }
@@ -147,18 +152,28 @@ public final class CallTryOnService extends Service {
         catch(RuntimeException unavailable){return new Bundle();}
     }
     @Override public void onCreate() {
-        super.onCreate(); current=this;admissionGeneration=ADMISSION.current();
+        super.onCreate();
+        admissionGeneration=ADMISSION.current();
+        // Fulfill startForegroundService before exposing this instance to Stop or
+        // screen-off. Only an admitted onStartCommand can prepare a reference or open the camera.
+        try {
+            startCameraForeground();
+        } catch (RuntimeException denied) {
+            foregroundDenied();
+            return;
+        }
+        current=this;
         NotificationManager manager=getSystemService(NotificationManager.class);
         if(manager!=null)manager.cancel("tryon",1);
         registerReceiver(screen,new IntentFilter(Intent.ACTION_SCREEN_OFF),Context.RECEIVER_NOT_EXPORTED);
     }
     @Override public int onStartCommand(Intent intent,int flags,int id) {
+        if(terminating.get())return START_NOT_STICKY;
         if(intent==null){finish("stopped","Try-on stopped.","service_destroyed");return START_NOT_STICKY;}
         if(request!=null)return START_NOT_STICKY;
         if(!ADMISSION.accepted(admissionGeneration)||intent.getLongExtra("attemptGeneration",0)!=admissionGeneration){finish("stopped","Try-on cancelled before camera start.","user_stop");return START_NOT_STICKY;}
         try {
             request=TryOnController.Request.from(this,intent.getExtras());
-            startCameraForeground();
             journal=new CallTryOnDiagnosticRecorder(new CallTryOnDiagnosticStore(this),"shopping","preview",SystemClock::elapsedRealtime,System::currentTimeMillis);
             journal.provider(request.configuration.providerId(),request.configuration.environment);journal.segment(1);
             if (request.matteLiveReference()) {
@@ -167,8 +182,11 @@ public final class CallTryOnService extends Service {
             }
             publish();
             prepareReference();
-        } catch(RuntimeException denied){finish("failed","Could not start the camera preview. Open Try-on and check camera permission.","foreground_service_denied");}
+        } catch(RuntimeException denied){foregroundDenied();}
         return START_NOT_STICKY;
+    }
+    private void foregroundDenied() {
+        finish("failed","Could not start the camera preview. Open Try-on and check camera permission.","foreground_service_denied");
     }
     private void prepareReference() {
         boolean matting = request.matteLiveReference();
@@ -272,7 +290,13 @@ public final class CallTryOnService extends Service {
                     }
                     public void onDiagnostic(Map<String,Object> evidence){if(journal!=null)journal.rtc(1,evidence);}
                     public void onFailure(String failure){main.post(()->{String message=CallTryOnFailures.cloud(failure,transport==null?null:transport.diagnosticSnapshot());finish("session_limit".equals(failure)?"stopped":"failed",message,CallTryOnFailures.safeCode(failure));});}
-                    public void onCleanup(boolean confirmed){main.post(()->{owner.cloudClosed(confirmed);if(journal!=null)journal.cloudCleanup(confirmed);releaseIfClosed();});}
+                    public void onCleanup(boolean confirmed){main.post(()->{
+                        owner.cloudClosed(confirmed);
+                        cleanupNeedsRetry=!confirmed&&request.configuration.provider==RealtimeCallConfiguration.Provider.XMAX;
+                        if(journal!=null)journal.cloudCleanup(confirmed);
+                        if(cleanupNeedsRetry)publish();
+                        releaseIfClosed();
+                    });}
                 };
                 String credential;
                 RealtimeCallTransport prepared;
@@ -332,7 +356,12 @@ public final class CallTryOnService extends Service {
         if(released||!terminating.get()||!owner.closed())return;
         released=true;
         if(reference!=null){reference.close();reference=null;}
-        if(destroyed)ADMISSION.release(admissionGeneration);else {publish();stopSelf();}
+        publish();
+        if(destroyed)releaseAdmission();else stopSelf();
+    }
+    private void releaseAdmission() {
+        if(current==this)current=null;
+        ADMISSION.release(admissionGeneration);
     }
     private PendingIntent expandAction() {
         return PendingIntent.getBroadcast(this,403,new Intent(this,TryOnActionReceiver.class).setAction("expand"),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
@@ -356,7 +385,10 @@ public final class CallTryOnService extends Service {
     }
     private void publish() {
         boolean active=!terminating.get();long remaining=began==0?60:Math.max(0,(60000-(SystemClock.elapsedRealtime()-began)+999)/1000);
-        last=new Snapshot(state,detail,code,active,remaining,inputs,outputs,window==null?"closed":window.presentation());
+        String statusDetail=cleanupNeedsRetry&&!active
+                ? detail+"\nCloud cleanup is unconfirmed. Check the connection, then tap Stop to retry."
+                : detail;
+        last=new Snapshot(state,statusDetail,code,active,remaining,inputs,outputs,window==null?"closed":window.presentation());
         if(window!=null&&active)window.render(last);
         if(journal!=null&&active)journal.progress("preview",state,inputs,outputs,0);
         if(active&&foregroundStarted&&!detail.equals(notifiedDetail)) {
@@ -370,6 +402,10 @@ public final class CallTryOnService extends Service {
         destroyed=true;
         finish("stopped","Try-on stopped.","service_destroyed");
         try{unregisterReceiver(screen);}catch(RuntimeException ignored){}
-        network.shutdown();frames.shutdownNow();if(current==this)current=null;if(owner.closed())ADMISSION.release(admissionGeneration);super.onDestroy();
+        network.shutdown();frames.shutdownNow();
+        if(owner.closed())releaseAdmission();
+        // An unfinished XMax owner must remain reachable for explicit cleanup retries.
+        else if(current==this&&(request==null||request.configuration.provider!=RealtimeCallConfiguration.Provider.XMAX))current=null;
+        super.onDestroy();
     }
 }

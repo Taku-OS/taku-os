@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.Settings;
+import java.util.function.Predicate;
 import org.json.JSONObject;
 import org.taku.tryon.data.FalKeyStore;
 import org.taku.tryon.data.XmaxKeyStore;
@@ -17,6 +18,7 @@ import org.taku.tryon.data.XmaxKeyStore;
 /** The single validation and state path for native UI and the on-device Agent API. */
 public final class TryOnController {
     public static final String OUTFIT = "outfit", CHARACTER = "character";
+    public static final String IMPORTED_REFERENCE = "content://org.taku.tryon.api/reference/current";
     private static final String ADMITTED_LIVE_OUTFIT = "admittedLiveOutfit";
     private static volatile boolean visible;
     private static Request previous;
@@ -58,7 +60,7 @@ public final class TryOnController {
             long preparedRevision = b.getLong("preparedTikTokRevision",-1);
             if (preparedRevision >= 0 && (!CHARACTER.equals(mode) || !"xmax".equals(config.providerId())
                     || !TikTokOutfitPrompt.CUSTOM.equals(prompt)
-                    || !"content://org.taku.tryon.api/reference/current".equals(raw)
+                    || !IMPORTED_REFERENCE.equals(raw)
                     || b.getLong("referenceExpires",0) <= 0)) throw new IllegalArgumentException("invalid_request");
             long expires = b.getLong("referenceExpires",0);
             boolean admittedLiveOutfit = b.containsKey(ADMITTED_LIVE_OUTFIT);
@@ -76,9 +78,13 @@ public final class TryOnController {
     }
     /** Visible image/prompt draft, shared by the activity and Agent. No model work. */
     public static synchronized Bundle draft(Context context, Bundle args) {
-        return draft(context,args,false);
+        return draft(context,args,null);
     }
-    private static synchronized Bundle draft(Context context,Bundle args,boolean referenceChanged) {
+    /** API callers authorize the effective reference while draft selection is locked. */
+    public static synchronized Bundle draft(Context context, Bundle args, Predicate<Uri> referenceAccess) {
+        return draft(context,args,false,referenceAccess);
+    }
+    private static Bundle draft(Context context,Bundle args,boolean referenceChanged,Predicate<Uri> referenceAccess) {
         android.content.SharedPreferences prefs=context.getSharedPreferences("tryon-draft",Context.MODE_PRIVATE);
         if(args!=null) {
             if(!validArguments(args,"mode","referenceUri","prompt","referenceExpires"))return result(false,"invalid_arguments");
@@ -87,7 +93,11 @@ public final class TryOnController {
             String uri=args.getString("referenceUri",prefs.getString("referenceUri",""));
             String prompt=args.getString("prompt",prefs.getString("prompt",""));
             try{validateMode(mode);}catch(IllegalArgumentException invalid){return result(false,"invalid_mode");}
-            if(!uri.isEmpty()&&(!"content".equals(Uri.parse(uri).getScheme())||uri.length()>2048))return result(false,"reference_required");
+            if(!uri.isEmpty()) {
+                Uri reference=Uri.parse(uri);
+                if(!"content".equals(reference.getScheme())||uri.length()>2048)return result(false,"reference_required");
+                if(referenceAccess!=null&&!referenceAccess.test(reference))return result(false,"reference_permission_denied");
+            }
             if(prompt.length()>2000)return result(false,"invalid_prompt");
             long expires=args.getLong("referenceExpires",prefs.getLong("referenceExpires",0));
             if(expires<0)return result(false,"invalid_request");
@@ -110,9 +120,9 @@ public final class TryOnController {
         try {
             out=file.startWrite();out.write(jpeg);
             if(referenceExpires!=0&&SystemClock.elapsedRealtime()>=referenceExpires){file.failWrite(out);return result(false,"reference_expired");}
-            Bundle b=new Bundle();b.putString("referenceUri","content://org.taku.tryon.api/reference/current");b.putLong("referenceExpires",referenceExpires);
+            Bundle b=new Bundle();b.putString("referenceUri",IMPORTED_REFERENCE);b.putLong("referenceExpires",referenceExpires);
             Bundle before=draft(context,null),saved;
-            try{saved=draft(context,b,true);}catch(RuntimeException failed){saved=result(false,"storage_failed");}
+            try{saved=draft(context,b,true,null);}catch(RuntimeException failed){saved=result(false,"storage_failed");}
             if(!saved.getBoolean("ok")){file.failWrite(out);out=null;restoreImportedDraft(context,before);return saved;}
             file.finishWrite(out);return saved;
         }catch(java.io.IOException|RuntimeException failed){if(out!=null)file.failWrite(out);return result(false,"storage_failed");}
@@ -153,10 +163,15 @@ public final class TryOnController {
         catch (Exception failure) { return result(false,"credential_storage_failed"); }
     }
     public static synchronized Bundle start(Context context,Bundle args) {
+        return start(context,args,null);
+    }
+    public static synchronized Bundle start(Context context,Bundle args,Predicate<Uri> referenceAccess) {
         try {
             if(!validArguments(args,"mode","referenceUri","prompt","referenceExpires"))return result(false,"invalid_arguments");
             Bundle values=draft(context,null); if(args!=null)values.putAll(args);
-            return start(context,Request.from(context,values));
+            Request request=Request.from(context,values);
+            if(referenceAccess!=null&&!referenceAccess.test(request.reference))return result(false,"reference_permission_denied");
+            return start(context,request);
         }
         catch (IllegalArgumentException invalid) { return result(false,fixedRequestError(invalid.getMessage())); }
     }
@@ -202,8 +217,12 @@ public final class TryOnController {
         } catch (RuntimeException denied) { CallTryOnService.releaseReservation(generation); return result(false,"foreground_service_denied"); }
     }
     public static synchronized Bundle retry(Context context) {
+        return retry(context,null);
+    }
+    public static synchronized Bundle retry(Context context,Predicate<Uri> referenceAccess) {
         if (previous==null) return result(false,"no_previous_request");
         Request old=previous;
+        if(referenceAccess!=null&&!referenceAccess.test(old.reference))return result(false,"reference_permission_denied");
         return start(context,new Request(old.mode,old.reference,old.prompt,old.referenceExpires,
                 configuration(context,old.mode),old.preparedTikTokRevision,old.admittedLiveOutfit));
     }

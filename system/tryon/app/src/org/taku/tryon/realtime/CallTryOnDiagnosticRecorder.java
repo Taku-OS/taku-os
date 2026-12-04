@@ -111,11 +111,11 @@ final class CallTryOnDiagnosticRecorder {
         put("restoreConfirmed", restored); save(true);
     }
 
-    /** Retains an unconfirmed cloud close from any segment, including cleanup after the run ended. */
+    /** Stores the latest cloud cleanup result, including a later retry after the run ended. */
     synchronized void cloudCleanup(boolean confirmed) {
         if (!current()) return;
         Object previous = fields.opt("cloudCleanupConfirmed");
-        if (Boolean.FALSE.equals(previous) || Boolean.valueOf(confirmed).equals(previous)) return;
+        if (Boolean.valueOf(confirmed).equals(previous)) return;
         put("cloudCleanupConfirmed", confirmed); save(true);
     }
 

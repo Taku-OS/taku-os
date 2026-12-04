@@ -2,6 +2,7 @@
 package org.taku.tryon.api;
 
 import android.content.*;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
@@ -33,6 +34,18 @@ public final class TryOnApiProvider extends ContentProvider {
         CredentialPipe(CredentialWriteGate.Lease lease,ParcelFileDescriptor[] pipe){this.lease=lease;read=pipe[0];write=pipe[1];}
     }
     private void enforce(){AgentAccess.enforce(getContext(),Binder.getCallingUid());}
+    private boolean canReadReference(Uri reference) {
+        if (TryOnController.IMPORTED_REFERENCE.equals(reference.toString())) return true;
+        int pid=Binder.getCallingPid();
+        int uid=Binder.getCallingUid();
+        // External providers can enforce caller-specific reads even when exported.
+        try {
+            return getContext().checkUriPermission(reference,pid,uid,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (RuntimeException denied) {
+            return false;
+        }
+    }
     @Override public boolean onCreate(){return true;}
     @Override public Bundle call(String method,String arg,Bundle extras){
         enforce();
@@ -58,13 +71,13 @@ public final class TryOnApiProvider extends ContentProvider {
             default:if(!args.isEmpty())return TryOnController.result(false,"invalid_arguments");
         }
         switch(method){
-            case "describe":{Bundle b=TryOnController.result(true,"describe");b.putString("methods","status,draft,configure,start,retry,stop,minimize,expand,fullscreen,move,diagnostics,clearCredential");b.putString("arguments","configure,draft,start,clearCredential,move accept strict JSON object in arg (32 KiB maximum), mutually exclusive with non-empty extras; same validation");b.putString("moveArguments","Required x,y integer display pixels, each within signed 32-bit range; window top-left, clamped by the GUI geometry. Only a movable active preview accepts move; status.position reads actual bounds and canMove.");b.putString("credentialWrite","content://org.taku.tryon.api/credentials/lucy, /xmax, or /matting; matting uses an independent fal credential; one bounded UTF-8 input at a time; EOF/commit admission within 30 seconds; credential_write_busy or credential_write_timeout; metadata only on read");b.putString("startRequires","Open org.taku.tryon/.realtime.TryOnActivity; camera permission and display-over-apps permission; content referenceUri; explicit billed start");b.putString("voiceMethods","cosplayStatus,cosplayModelStatus,configureCosplay,prepareCosplay,cancelCosplay,reportCosplayVoice");b.putString("voiceProtocol","taku.cosplay.voice.v1; setup at org.taku.tryon/.realtime.TryOnActivity; invocation preparation requires the installed signed org.agentos.agent package and a real current TikTok frame");b.putString("voiceReferencePreparation","status.referencePreparing is true while the XMax TikTok reference is prepared. Call stop with no arguments to cancel.");b.putString("voiceLanguage","Audio Engine settingsScope=assistant-entry; open org.agentos.audio/.DictationSettingsActivity or use content://org.agentos.audio.open-access settings; configureCosplay rejects speechLanguage");return b;}
+            case "describe":{Bundle b=TryOnController.result(true,"describe");b.putString("methods","status,draft,configure,start,retry,stop,minimize,expand,fullscreen,move,diagnostics,clearCredential");b.putString("arguments","configure,draft,start,clearCredential,move accept strict JSON object in arg (32 KiB maximum), mutually exclusive with non-empty extras; same validation");b.putString("moveArguments","Required x,y integer display pixels, each within signed 32-bit range; window top-left, clamped by the GUI geometry. Only a movable active preview accepts move; status.position reads actual bounds and canMove.");b.putString("credentialWrite","content://org.taku.tryon.api/credentials/lucy, /xmax, or /matting; matting uses an independent fal credential; one bounded UTF-8 input at a time; EOF/commit admission within 30 seconds; credential_write_busy or credential_write_timeout; metadata only on read");b.putString("startRequires","Open org.taku.tryon/.realtime.TryOnActivity. Requires camera and display-over-apps permissions, plus " + TryOnController.IMPORTED_REFERENCE + " or a caller URI read grant (reference_permission_denied). Start is explicit and billed.");b.putString("voiceMethods","cosplayStatus,cosplayModelStatus,configureCosplay,prepareCosplay,cancelCosplay,reportCosplayVoice");b.putString("voiceProtocol","taku.cosplay.voice.v1; setup at org.taku.tryon/.realtime.TryOnActivity; invocation preparation requires the installed signed org.agentos.agent package and a real current TikTok frame");b.putString("voiceReferencePreparation","status.referencePreparing is true while the XMax TikTok reference is prepared. Call stop with no arguments to cancel.");b.putString("voiceLanguage","Audio Engine settingsScope=assistant-entry; open org.agentos.audio/.DictationSettingsActivity or use content://org.agentos.audio.open-access settings; configureCosplay rejects speechLanguage");return b;}
             case "status":return TryOnController.status(getContext());
             case "diagnostics":return TryOnController.diagnostics(getContext());
-            case "draft":return TryOnController.draft(getContext(),arg==null?extras:args);
+            case "draft":return TryOnController.draft(getContext(),arg==null?extras:args,this::canReadReference);
             case "configure":return TryOnController.configure(getContext(),args);
-            case "start":return TryOnController.start(getContext(),args);
-            case "retry":return TryOnController.retry(getContext());
+            case "start":return TryOnController.start(getContext(),args,this::canReadReference);
+            case "retry":return TryOnController.retry(getContext(),this::canReadReference);
             case "stop":return TryOnController.stop(getContext());
             case "minimize":case "expand":case "fullscreen":return TryOnController.presentation(method);
             case "move":return TryOnController.move(args);

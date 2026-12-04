@@ -159,19 +159,53 @@ final class XmaxSessionClient {
         } catch (Failure failure) { throw failure.at(step, status); }
     }
     void cancel() { cancelled = true; http.cancel(); }
-    /** Runs once on the owner worker after all in-flight creations have settled. No retries or response bodies in errors. */
+    /** Advances cleanup on the owner worker after in-flight creation has settled. */
     boolean close() {
         cancelled = true;
-        boolean confirmed = true;
-        if (sessionId != null && temporary != null) {
-            try { http.json("DELETE", realtimeApi + "/session/" + encode(sessionId), temporary, null, true); }
-            catch (Exception ignored) { confirmed = false; }
+        // Keep the temporary credential usable until its session is confirmed closed.
+        if (sessionId != null && !closeSession()) return false;
+        sessionId = null;
+        if (temporary != null && !deactivateKey()) return false;
+        temporary = permanent = null;
+        return true;
+    }
+    private boolean closeSession() {
+        String url = realtimeApi + "/session/" + encode(sessionId);
+        try { return deleteSession(url, temporary); }
+        catch (Failure failure) {
+            // XMax accepts the permanent credential for the same account. It
+            // remains usable if the short-lived session credential has expired.
+            if (failure.providerHttpStatus != 401 && failure.providerHttpStatus != 403
+                    && failure.providerApiCode != 46002 && failure.providerApiCode != 46018
+                    && failure.providerApiCode != 46019) return false;
+            try { return deleteSession(url, permanent); }
+            catch (Failure ignored) { return false; }
         }
-        if (temporary != null && permanent != null) {
-            try { http.json("PUT", api + "/temporary-api-key/" + encode(temporary) + "/inactive", permanent, null, true); }
-            catch (Exception ignored) { confirmed = false; }
+    }
+    private boolean deleteSession(String url, String credential) throws Failure {
+        try {
+            JSONObject result = http.json("DELETE", url, credential, null, true);
+            String status = result.optString("status");
+            return result.length() == 0 || "CLOSED".equals(status) || "TIMEOUT".equals(status);
+        } catch (Failure failure) {
+            if (failure.providerApiCode == 46012) return true; // Session does not exist.
+            throw failure;
         }
-        temporary = permanent = sessionId = null; return confirmed;
+    }
+    private boolean deactivateKey() {
+        String url = api + "/temporary-api-key/" + encode(temporary);
+        try {
+            JSONObject result = http.json("PUT", url + "/inactive", permanent, null, true);
+            if (!result.has("status") || keyInactive(result)) return true;
+        } catch (Failure ignored) {
+            // The request may have succeeded without delivering its response.
+        }
+        try { return keyInactive(http.json("GET", url + "/status", permanent, null, true)); }
+        catch (Failure ignored) { return false; }
+    }
+    private static boolean keyInactive(JSONObject result) {
+        String status = result.optString("status");
+        return "inactive".equalsIgnoreCase(status) || "timeout".equalsIgnoreCase(status);
     }
     private void ensure() throws Failure { if (cancelled) throw failure("session_limit", "cancelled"); }
     static void active(JSONObject body) throws Failure {
@@ -259,7 +293,15 @@ final class XmaxSessionClient {
                     try (java.io.OutputStream out = connection.getOutputStream()) { out.write(bytes); }
                 }
                 status = connection.getResponseCode(); responseStatus = status;
-                if (status < 200 || status > 299) throw new Failure(status == 401 || status == 403 ? "cloud_auth_failed" : "model_reported_error", "unknown", "http_rejected", status);
+                if (status < 200 || status > 299) {
+                    if (cleanup && status >= 400 && status < 500) {
+                        try (InputStream in = connection.getErrorStream()) {
+                            if (in != null) throw cleanupRejection(status, read(in));
+                        } catch (Failure rejection) { throw rejection; }
+                        catch (Exception ignored) { }
+                    }
+                    throw httpRejection(status);
+                }
                 if (cleanup && status == 204) return new JSONObject();
                 JSONObject result;
                 try (InputStream in = connection.getInputStream()) { String raw = read(in); result = cleanup && raw.trim().isEmpty() ? new JSONObject() : envelope(raw, cleanup); }
@@ -293,6 +335,17 @@ final class XmaxSessionClient {
                 return data == null ? new JSONObject() : data;
             } catch (Failure failure) { throw failure; }
             catch (Exception ignored) { throw failure("invalid_signal", "malformed_json"); }
+        }
+        static Failure cleanupRejection(int status, String raw) {
+            try { envelope(raw, true); }
+            catch (Failure business) {
+                if (business.providerApiCode != 0) return business.at("cleanup", status);
+            }
+            return httpRejection(status);
+        }
+        private static Failure httpRejection(int status) {
+            String code = status == 401 || status == 403 ? "cloud_auth_failed" : "model_reported_error";
+            return new Failure(code, "unknown", "http_rejected", status);
         }
         private static String read(InputStream in) throws Exception {
             ByteArrayOutputStream out = new ByteArrayOutputStream(); byte[] chunk = new byte[8192]; int n;

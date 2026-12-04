@@ -23,7 +23,7 @@ OUT="$REPO/out/tryon/rtc-cleanup-tests"
 mkdir -p "$OUT"
 SRC="$MODULE/app/src/org/taku/tryon/realtime"
 SOURCES=()
-for name in AttemptOwner RealtimeCallTransport CallTryOnRtc CallTryOnRtcDiagnostics CallTryOnDiagnosticStore CallTryOnFailures FalSignalingSocketFactory FalRealtimeProfile FalSignalCodec FalSignalPolicy FalModelUpdate RtcPixelConversion VideoRateMeter VideoDiagnosticSummary XmaxSessionClient;do SOURCES+=("$SRC/$name.java");done
+for name in AttemptOwner RealtimeCallTransport CallTryOnRtc CallTryOnRtcDiagnostics CallTryOnDiagnosticStore CallTryOnDiagnosticRecorder CallTryOnFailures FalSignalingSocketFactory FalRealtimeProfile FalSignalCodec FalSignalPolicy FalModelUpdate RtcPixelConversion VideoRateMeter VideoDiagnosticSummary XmaxSessionClient XmaxCallTransport XmaxEngineLease XmaxStartupDeadlines XmaxSignalPolicy;do SOURCES+=("$SRC/$name.java");done
 find "$MODULE/tests/rtc-cleanup" -name '*.java' > "$OUT/fixtures.txt"
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR:$CP" -d "$OUT" "${SOURCES[@]}" @"$OUT/fixtures.txt"
 "$JDK/bin/java" -cp "$OUT:$JSON_JAR:$CP:$ANDROID_JAR" org.taku.tryon.realtime.LucyCleanupTest
@@ -36,3 +36,4 @@ find "$MODULE/tests/rtc-cleanup" -name '*.java' > "$OUT/fixtures.txt"
 
 "$JDK/bin/java" -cp "$OUT:$JSON_JAR:$CP:$ANDROID_JAR" org.taku.tryon.realtime.VideoDiagnosticSummaryTest
 "$JDK/bin/java" -cp "$OUT:$JSON_JAR:$CP:$ANDROID_JAR" org.taku.tryon.realtime.XmaxProviderApiCodeTest
+"$JDK/bin/java" -cp "$OUT:$JSON_JAR:$CP:$ANDROID_JAR" org.taku.tryon.realtime.XmaxSessionCleanupTest

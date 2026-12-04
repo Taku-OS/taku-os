@@ -76,7 +76,7 @@ Examples below run inside the device shell (`adb shell` first, or directly from 
 ```sh
 content call --uri content://org.taku.tryon.api --method configure --arg '{"mode":"outfit","provider":"lucy","region":"global"}'
 content call --uri content://org.taku.tryon.api --method configure --arg '{"mode":"character","provider":"xmax","region":"china"}'
-content call --uri content://org.taku.tryon.api --method draft --arg '{"mode":"character","referenceUri":"content://SOURCE/AUTHORIZED_IMAGE","prompt":"robot","referenceExpires":0}'
+content call --uri content://org.taku.tryon.api --method draft --arg '{"mode":"character","referenceUri":"content://org.taku.tryon.api/reference/current","prompt":"robot","referenceExpires":0}'
 content call --uri content://org.taku.tryon.api --method move --arg '{"x":24,"y":360}'
 # Explicit billed operation, only after camera/overlay permission and visible UI:
 content call --uri content://org.taku.tryon.api --method start
@@ -92,7 +92,7 @@ adb shell content call --uri content://org.taku.tryon.api --method status
 
 `referenceImport.state` is `writing`, `ready`, or `failed`; wait for `ready` and a new `revision` before explicit `start`. This asynchronous pipe never implies a successful import merely because `content write` returned. Inputs are limited to 4 MiB, JPG/PNG/WebP and 32 million decoded pixels; decoding is sampled and the normalized JPEG replaces the private file atomically. Malformed/oversized uploads retain the previous file/draft and report `invalid_reference`. A 30-second pipe timeout bounds abandoned writers. Imports and starts cannot race an active attempt. The imported reference appears in the same visible draft as `content://org.taku.tryon.api/reference/current`; authorized Agents may read it. This is the actual source reference, not an automatic garment crop or scene classifier.
 
-A caller supplying a reference URI must grant `org.taku.tryon` read access. An Agent can use a standard on-device content URI from its screenshot/image source; this module does not add a global screenshot/HAL hook. Selecting a document uses Android's document picker and a persistable read grant. Unreadable, malformed, oversized or unsupported images fail before cloud authorization.
+For an external reference URI, the API requires an Android URI read grant for the caller and Try-On needs read access to open the image. The caller grant is checked for draft writes, starts, and retries, including saved references. Without it the API returns `reference_permission_denied`. Use the import pipe for image sources that cannot provide a URI grant. The GUI uses Android's document picker with its own persistable read grant. Unreadable, malformed, oversized or unsupported images fail before cloud authorization.
 
 Credentials are write-only UTF-8 content pipes, bounded to 1024 bytes; use `content write` with stdin to avoid putting a secret into command arguments or responses:
 
@@ -104,7 +104,7 @@ adb shell content call --uri content://org.taku.tryon.api --method status
 
 The `/credentials/xmax` endpoint is identical. One credential input may be active at a time; another open returns `credential_write_busy`. EOF and admission to the existing synchronous credential store must occur within 30 seconds, otherwise the pipe closes with `credential_write_timeout` and cannot change the key later. An already admitted store completes before another write is accepted. Validate success by configured metadata. Keys are AES-GCM encrypted with app-owned Android Keystore keys; `openFile` never permits reads. No credential is accepted in an Intent or status payload.
 
-Fixed preflight codes include `invalid_arguments`, `invalid_mode`, `invalid_provider`, `invalid_configuration`, `invalid_prompt`, `reference_required`, `reference_expired`, `foreground_required`, `camera_permission_required`, `overlay_permission_required`, `missing_key`, `busy`, `no_previous_request`, `foreground_service_denied`, and storage/credential errors. Asynchronous decoding/camera/cloud errors are in `status.code` and sanitized diagnostics. A provider `INTERNAL_ERROR` is reported as cloud failure, never as successful try-on. Input-frame counters, signaling readiness and model acknowledgement do not count as a displayed result.
+Fixed preflight codes include `invalid_arguments`, `invalid_mode`, `invalid_provider`, `invalid_configuration`, `invalid_prompt`, `reference_required`, `reference_permission_denied`, `reference_expired`, `foreground_required`, `camera_permission_required`, `overlay_permission_required`, `missing_key`, `busy`, `no_previous_request`, `foreground_service_denied`, and storage/credential errors. Asynchronous decoding/camera/cloud errors are in `status.code` and sanitized diagnostics. A provider `INTERNAL_ERROR` is reported as cloud failure, never as successful try-on. Input-frame counters, signaling readiness and model acknowledgement do not count as a displayed result.
 
 ## TikTok character handoff
 
