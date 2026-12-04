@@ -32,6 +32,6 @@ Private-repository GitHub Actions checks can remain available, but public contri
 
 ## Progress verified on November 13
 
-The [component input and license-packaging receipt](reviews/open-source-inputs-2026-11-13/README.md) records the Codex public-source build, independent API 37 emulator initialization, eight font notices across two APKs, archive notices, and overwrite prevention. The source inventory adds media types, and two current design documents remove internal-chat references. The confirmed Memory owner is added to CODEOWNERS; other modules retain the default reviewer.
+The [component input and license-packaging receipt](../reviews/open-source-inputs-2026-11-13/README.md) records the Codex public-source build, independent API 37 emulator initialization, eight font notices across two APKs, archive notices, and overwrite prevention. The source inventory adds media types, and two current design documents remove internal-chat references. The confirmed Memory owner is added to CODEOWNERS; other modules retain the default reviewer.
 
 These results still do not count as a complete ROM cold build, an anonymous new developer completing installation end to end, full third-party distribution licensing, or passed historical privacy review. Physical-device work is paused at the user's request; repository visibility and history remain unchanged.

@@ -316,7 +316,7 @@ The 0.2.0 canary uses Android `versionCode` 2 and the existing download channel:
 `https://download.taku.ai/releases/0.2.0/TakuAgent-0.2.0-arm64-canary.zip`.
 This is a ZIP archive containing `TakuAgent.apk` and `manifest.json`.
 
-1. On Mac mini, build from a clean checkout of the exact landed `main` commit.
+1. On the build host, build from a clean checkout of the exact landed `main` commit.
    Record its full SHA, verify it against `origin/main` and the passing CI run,
    then use the local checks and `npm run build:android` above. Record the SDK,
    JDK, NDK and CMake versions actually used. Use the repository's development
@@ -339,7 +339,7 @@ This is a ZIP archive containing `TakuAgent.apk` and `manifest.json`.
    and Android package/version metadata. Install that downloaded APK in place
    with `adb -s <assigned-serial> install -r TakuAgent.apk`; preserve existing app
    data and confirm the installed version and real gateway/model streaming path.
-   Development and GPU-emulator acceptance run on Mac mini. Air is reserved for
+   Development and GPU-emulator acceptance run on the build host. A separate development workstation is reserved for
    separately assigned physical-device checks.
 
 ## Generated cards and panels
@@ -447,12 +447,12 @@ discovery. A new successful model response and live streaming are therefore not
 accepted by this run. The layout candidate still requires the user's visual
 review before integration into `main`; Pixel and full-ROM acceptance remain open.
 
-The subsequent 2026-10-29 streaming implementation and Air samples are recorded
-in [the original Markdown report](../../docs/rn-markdown-streaming-2026-10-29.md).
-The [Mac mini visual correction and performance follow-up](../../docs/rn-markdown-streaming-mini-2026-10-29.md)
+The subsequent 2026-10-29 streaming implementation and initial development-workstation samples are recorded
+in [the original Markdown report](../../docs/archive/rn-markdown-streaming-2026-10-29.md).
+The [build-host visual correction and performance follow-up](../../docs/archive/rn-markdown-streaming-mini-2026-10-29.md)
 tracks the newer candidate: pending-code highlighting, code/table overflow cues,
-blockquote padding and the reply-copy spacing. Its Mini lint, typecheck, 90 tests,
-repository verification and app-api tests have passed. Both Mini release APKs
+blockquote padding and the reply-copy spacing. Its lint, typecheck, 90 tests,
+repository verification and app-api tests have passed. Both release APKs
 built successfully, and the optimized candidate completed three real sessions
 per version on the independent GPU AVD. Janky medians were 12.86% / 12.24% and
 P50/P90/P95 medians were 20/38/48ms / 19/36/48ms. The last candidate run was worse
@@ -462,9 +462,9 @@ frame tails remained comparable. Including all four runs per version gives
 11.99% / 12.13% Janky and 20/36/44ms / 19.5/35/46ms. The small +2ms P95
 difference is retained; the evidence supports no persistent, obvious regression,
 not a causal speedup or zero overhead.
-The three final Mini screenshots passed visual review. Main integration, its
+The three final build-host screenshots passed visual review. Main integration, its
 exact-commit CI, and the 0.2.0 download/install receipt are recorded separately
 in the PR and ignored release evidence; this note does not claim publication.
-Development and emulator acceptance now run on Mac mini, with Air reserved for
+Development and emulator acceptance run on the build host, with a development workstation reserved for
 separately scoped physical-device checks. Pixel and full-ROM status remain
 independent of this follow-up.

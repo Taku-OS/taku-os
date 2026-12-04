@@ -24,7 +24,7 @@ Touch targets are at least 44dp; screenshots and control trees support these lay
 
 ## Delivery
 
-- [Physical-device screenshots](reviews/pixel9-native-compact-2026-10-15.html).
+- [Physical-device screenshots](../reviews/pixel9-native-compact-2026-10-15.html).
 - Screenshots and actual UI inspection records: out/native-design-2026-10-15/.
 - Remote screenshots viewable on the phone are protected by the existing Workspace Portal account; existing Skills/Harness reports are unchanged.
 - This update replaces the assistant APK and necessary broker components, retaining accounts, history, and private network configuration without reflashing the complete ROM.

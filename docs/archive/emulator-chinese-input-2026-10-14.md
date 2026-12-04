@@ -90,7 +90,7 @@ python3 scripts/test-phone-text-input.py --serial emulator-5634 --display 2 --in
 
 `--installed-broker` verifies the device JAR against the local build SHA and calls the production entry and its time-limited subprocess. Records are in `out/phone-input-tests/`. These tests verify background tool input, not direct Mac Pinyin candidate forwarding, third-party input methods, or every third-party app's editing controls.
 
-The six scenarios passed on 2026-10-18, with foreground text/focus unchanged and the test APK removed. `classes.dex` matched byte for byte between final build and tested JAR; wrapper JAR hashes are separately recorded in the [v49 acceptance record](../evidence/builds/2026-10-18-composer-reliability.json), with foreground/background screenshots in `evidence/scenarios/composer-2026-10-18/`.
+The six scenarios passed on 2026-10-18, with foreground text/focus unchanged and the test APK removed. `classes.dex` matched byte for byte between final build and tested JAR; wrapper JAR hashes are separately recorded in the [v49 acceptance record](../../evidence/builds/2026-10-18-composer-reliability.json), with foreground/background screenshots in `evidence/scenarios/composer-2026-10-18/`.
 
 ## Primary sources
 

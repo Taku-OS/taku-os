@@ -36,7 +36,7 @@ Automation remains paused. Local progress, immutable inputs, build logs and priv
 
 The manual cached build started on October 27 at 22:00 (Asia/Shanghai), build **20261027140035**, container `9b7930d475cf`. The immutable runtime snapshot is `ea955f9745e5650e43113d56a0dad309bcdc75cea5ea07dac732b177c6fbc364`; the branding parent is `1a0d192f790a7580819a60112f19287d1bfe8a40e7bce3667d8f672c7fe16e7d`.
 
-The source packet binds 69 changed/new public source files, manifest SHA-256 `ae29a08ff00cf94370102e5511ebb4e9aef62766570cd237fad0ba1cac07ce75`, packet SHA-256 `c34b1b5ffe8ac9ffc1f0455adc3171dbb3b8290107650456b6899eee12c0101c`. Runtime integration source is `ec3f1f25b70ee8af9631b1df026edb615390762e`; candidate CI [40516565376](https://github.com/Taku-OS/taku-os/actions/runs/40516565376), the full local repository verification and standalone Assistant/display builds passed. The rebuilt APK payload entries and broker/display DEX match the accepted Case builds; archive-container timestamps/signatures need not have identical file hashes.
+The source packet binds 69 changed/new public source files, manifest SHA-256 `ae29a08ff00cf94370102e5511ebb4e9aef62766570cd237fad0ba1cac07ce75`, packet SHA-256 `c34b1b5ffe8ac9ffc1f0455adc3171dbb3b8290107650456b6899eee12c0101c`. Runtime integration source is `ec3f1f25b70ee8af9631b1df026edb615390762e`; candidate CI run `40516565376` (expired Actions retention), the full local repository verification and standalone Assistant/display builds passed. The rebuilt APK payload entries and broker/display DEX match the accepted Case builds; archive-container timestamps/signatures need not have identical file hashes.
 
 The live incremental checkpoint verified **341** boot/kernel files, unchanged platform/kernel locks, preserved compile cache, no source resynchronization and no kernel rebuild. At this checkpoint the container is running in `compile`/Soong rule generation. This is not complete-image, cold-boot or incremental-OTA acceptance. Pixel has not been operated in this build task; the Case owner retains device access.
 
@@ -46,7 +46,7 @@ Read-only inspection of the first attempt's installed APKs found IME 10062, Assi
 
 ### Corrected full candidate
 
-The corrected build **20261027143926** started at 22:39 (Asia/Shanghai) and completed compilation/packaging in **30 minutes 20 seconds**. Container `a15362caf7e1` exited 0. The mandatory baked-component gate, actual full OTA/payload/AVB signature verification and immutable export all passed. Candidate source `3adea2a2a2bad0480a556d780f7d723f3f9dd695` passed [CI 40522441432](https://github.com/Taku-OS/taku-os/actions/runs/40522441432). The failed first container and inputs remain preserved.
+The corrected build **20261027143926** started at 22:39 (Asia/Shanghai) and completed compilation/packaging in **30 minutes 20 seconds**. Container `a15362caf7e1` exited 0. The mandatory baked-component gate, actual full OTA/payload/AVB signature verification and immutable export all passed. Candidate source `3adea2a2a2bad0480a556d780f7d723f3f9dd695` passed CI run `40522441432` (expired Actions retention). The failed first container and inputs remain preserved.
 
 The corrected snapshot is `0264202b91a907422aead356e699abf0da8e37bf7e389be0bd9ad9bb68a6ed52`. Its 70-file source packet binds manifest SHA-256 `870cc3dda934a395cae3d32795e01a622b142bb381c1a1bd5f668742ed675d03` and packet SHA-256 `239713f76a5a74a984def7958015ee9d99b785c1bff0169fac41dc3252348ad8`. The checkpoint again verified all 341 boot/kernel files with no source resync or kernel rebuild.
 

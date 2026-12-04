@@ -5487,11 +5487,11 @@
       "permissions": [
         {
           "name": "Authorized ADB",
-          "authorization": "SDK adb transport reads display service/existing host state only, with an AVD/serial allowlist"
+          "authorization": "SDK adb transport reads display service/existing host state only, with an AVD allowlist"
         },
         {
           "name": "root experimental phone-display state file",
-          "authorization": "SDK adb transport reads display service/existing host state only, with an AVD/serial allowlist"
+          "authorization": "SDK adb transport reads display service/existing host state only, with an AVD allowlist"
         }
       ],
       "entrypoints": [
@@ -5504,7 +5504,7 @@
         {
           "kind": "host_shell",
           "environment": "Host terminal, explicitly targeting emulator-5582",
-          "preconditions": "SDK adb transport reads display service/existing host state only, with an AVD/serial allowlist",
+          "preconditions": "SDK adb transport reads display service/existing host state only, with an AVD allowlist",
           "code": "node sdk/cli/taku.mjs call displays.status --transport adb --serial emulator-5582",
           "expected": "Returns actual displayIds and background.active; IDs are assigned by the system",
           "executedThisRun": false
