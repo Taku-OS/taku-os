@@ -306,8 +306,8 @@ public final class VirtualDisplayHost {
         slot.checkDirectory();
         DIR.mkdirs();
         slot.checkDirectory();
-        if (!slot.key.equals("default")) shareWithShell(DIR.getParentFile(), 0770, 0775, 0700);
-        shareWithShell(DIR, 0770, 0775, 0700);
+        if (!slot.key.equals("default")) shareWithShell(DIR.getParentFile(), 03770, 03775, 0700);
+        shareWithShell(DIR, 03770, 03775, 0700);
         owner=new FileOutputStream(new File(DIR,"host.lock"));
         ownerLock=owner.getChannel().tryLock();
         if(ownerLock==null){System.err.println("Display host already owns the lock");System.exit(0);return;}

@@ -39,6 +39,7 @@ umask 0007
 case "$action" in
  start|stop|removal-stop)
   mkdir -p "$D"
+  chmod 0660 "$D/lifecycle.lock" 2>/dev/null || true
   exec 9>"$D/lifecycle.lock"
   chmod 0660 "$D/lifecycle.lock" 2>/dev/null || true
   attempts=0

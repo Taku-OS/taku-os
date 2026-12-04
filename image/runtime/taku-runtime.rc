@@ -45,6 +45,10 @@ on post-fs-data
     mkdir /data/local/agentos/virtual-display 0770 system shell
     chown system shell /data/local/agentos/virtual-display
     chmod 3770 /data/local/agentos/virtual-display
+    chown system shell /data/local/agentos/virtual-display/lifecycle.lock
+    chmod 0660 /data/local/agentos/virtual-display/lifecycle.lock
+    chown system shell /data/local/agentos/virtual-display/host.lock
+    chmod 0660 /data/local/agentos/virtual-display/host.lock
     mkdir /data/local/agentos/virtual-display/screens 0770 system shell
     chown system shell /data/local/agentos/virtual-display/screens
     chmod 3770 /data/local/agentos/virtual-display/screens

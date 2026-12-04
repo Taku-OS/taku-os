@@ -149,6 +149,10 @@ class SepolicyContractTests(unittest.TestCase):
             'mkdir /data/local/agentos 0750 system shell',
             'mkdir /data/local/agentos/virtual-display 0770 system shell',
             'chmod 3770 /data/local/agentos/virtual-display',
+            'chown system shell /data/local/agentos/virtual-display/lifecycle.lock',
+            'chmod 0660 /data/local/agentos/virtual-display/lifecycle.lock',
+            'chown system shell /data/local/agentos/virtual-display/host.lock',
+            'chmod 0660 /data/local/agentos/virtual-display/host.lock',
             'mkdir /data/local/agentos/virtual-display/screens 0770 system shell',
             'mkdir /data/local/agentos/runtime 0750 system shell',
             'mkdir /data/local/agentos/runtime/sockets 0770 system shell',
@@ -156,6 +160,9 @@ class SepolicyContractTests(unittest.TestCase):
             'chmod 0640 /data/local/agentos/network-proxy',
         ):
             self.assertIn(line, runtime_rc[:restore_idx])
+        display_host = (ROOT / 'system/display/src/org/agentos/lab/VirtualDisplayHost.java').read_text(encoding='utf-8')
+        self.assertIn('shareWithShell(DIR, 03770, 03775, 0700);', display_host)
+        self.assertNotIn('shareWithShell(DIR, 0770,', display_host)
 
         # P1-6: Broker strips TAKU_MAGPIE_KEY from Codex worker and routes via MagpieWorkerRelay.
         codex_server = (ROOT / 'system/assistant/broker/org/agentos/lab/CodexAppServer.java').read_text(encoding='utf-8')
