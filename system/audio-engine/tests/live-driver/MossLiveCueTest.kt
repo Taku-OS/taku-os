@@ -100,17 +100,51 @@ fun main() {
   }
   println("PASS reconnect: dials while reconnecting; the recorder's buffered audio is dropped before upload")
 
-  // A wake capture holds the microphone until ready(): its audio becomes the preroll, so no pulse plays.
+  // Hey Taku, slow connect: while the user keeps talking the wake capture keeps their words and no pulse
+  // plays; at the first pause the command becomes the preroll, the microphone is released, and dialing starts.
   Cues().let { cues ->
     val capture = StandbyVadEngine(Context(), "", {}, {})
     val live = driver(cues, capture)
     live.call("openConnection", false)
-    live.wait(4_000)
-    check(cues.beats() == 0) { "no dialing into the wake capture: ${cues.effects()}" }
+    check(live.field("io") == null) { "the wake capture owns the microphone during connect" }
+    live.wait(3_000)
+    check(cues.beats() == 0 && !capture.taken) { "no pulse over the user's command: ${cues.effects()}" }
+    capture.quietMs = LiveConnectCuePolicy.WAKE_QUIET_MS
+    live.wait(50)
+    check(capture.taken && live.field("standbyVad") == null) { "the command was claimed before the first pulse" }
+    check((live.field("preroll") as ByteArray).size == 4)
+    val io = live.field("io") as LiveAudioIo
+    check(io.prepared && !io.capturing) { "Live route prepared for the pulse; Live capture not started" }
+    check(cues.effects() == listOf(LiveConnectCuePolicy.Effect.Beat(1))) { "dialing starts on the handover turn: ${cues.effects()}" }
+    live.wait(1_300)
+    check(cues.beats() == 2)
     live.handshake()
-    check(capture.taken && cues.effects().single() is LiveConnectCuePolicy.Effect.Silence)
+    val silence = cues.log.indexOfFirst { it.first is LiveConnectCuePolicy.Effect.Silence }
+    check(silence == 2 && cues.log[silence].second == false) { "silence before Live capture: ${cues.log}" }
+    check(live.field("preroll") == null && io.capturing && live.field("connected") == true) { "preroll sent at ready" }
+    check(cues.effects().last() == LiveConnectCuePolicy.Effect.ConnectedTick)
   }
-  println("PASS wake handoff: no dialing pulse while the wake capture records the preroll")
+  // A pause in silent/vibrate/DND mode hands nothing over: the capture keeps listening until ready.
+  Cues(audible = false).let { cues ->
+    val capture = StandbyVadEngine(Context(), "", {}, {}).also { it.quietMs = 5_000 }
+    val live = driver(cues, capture)
+    live.call("openConnection", false)
+    live.wait(3_000)
+    check(!capture.taken && live.field("io") == null && cues.beats() == 0)
+    live.handshake()
+    check(capture.taken)
+  }
+  // A fast wake connect never hands over early either.
+  Cues().let { cues ->
+    val capture = StandbyVadEngine(Context(), "", {}, {}).also { it.quietMs = 5_000 }
+    val live = driver(cues, capture)
+    live.call("openConnection", false)
+    live.wait(300)
+    check(!capture.taken)
+    live.handshake()
+    check(capture.taken && cues.beats() == 0)
+  }
+  println("PASS wake handoff: no pulse over the user's words; dialing after the first pause, command kept as preroll")
 
   // Silent / vibrate / DND: nothing audible, nothing to tick for.
   Cues(audible = false).let { cues ->

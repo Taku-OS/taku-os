@@ -36,7 +36,7 @@ PY
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.StandbyVadBufferTestKt
 # Ear: reader/inference queue, restore decision, hit cue, front-end counters, presets and wake attach.
 "$KOTLINC" system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/Ear.kt \
-  system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt system/audio-engine/tests/EarTest.kt \
+  system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/EarTest.kt \
   -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/ear.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/ear.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.EarTestKt
 # Live/wake transition log: ring, dedupe, restart readback (Context is linked, never called).

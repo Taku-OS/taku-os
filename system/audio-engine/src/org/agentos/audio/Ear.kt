@@ -101,6 +101,39 @@ internal object WakeFeedback {
 }
 
 /**
+ * When passive listening must leave the microphone alone. [mode] is `AudioManager.MODE_*` (1 ringtone,
+ * 2 in call, 3 in communication). Media playing means someone else's audio, except while the engine's
+ * own start cue is sounding ([ownCue]): that tone must not throw away the wake command it announces.
+ */
+internal object EarYield {
+    fun reason(mode: Int, musicActive: Boolean, ownCue: Boolean): String? = when {
+        mode == 1 || mode == 2 || mode == 3 -> "CALL"
+        musicActive && !ownCue -> "MEDIA"
+        else -> null
+    }
+}
+
+/**
+ * The window in which this process's own start cue keeps the media stream active (tone, release and
+ * the mixer's tail). Process-wide because the cue and the listener run on different threads.
+ */
+internal object OwnStartCue {
+    const val WINDOW_MS = 700L
+    @Volatile private var until = 0L
+    fun started(now: Long) { until = now + WINDOW_MS }
+    fun sounding(now: Long): Boolean = now < until
+}
+
+/**
+ * Trailing quiet in the wake command being kept for Live (32 ms windows, same speech test as the
+ * wake detector). Lets the dialing pulse wait for a pause instead of playing over the user's words.
+ */
+internal class HandoffQuiet {
+    @Volatile var quietMs = 0L; private set
+    fun window(speech: Boolean, ms: Int) { quietMs = if(speech) 0L else quietMs + ms }
+}
+
+/**
  * Process-wide wake front-end counters, readable through open access (`live` / `ear`). Counts and
  * timings only: never audio, transcripts or which words were said.
  */

@@ -46,16 +46,20 @@ internal class LiveConnectCuePolicy(private val delayMs: Long = DELAY_MS, privat
         return emptyList()
     }
 
+    /** A pulse is due: the driver may first hand the wake capture over (see MossLiveDriver.releaseWakeForDialing). */
+    fun due(now: Long): Boolean = waiting && now >= next
+
     /**
-     * Called every worker turn while not connected. A pulse that falls due while a wake capture holds the
-     * microphone ([micHeld]: its audio becomes the preroll) or while the phone is in silent, vibrate or
-     * Do Not Disturb mode ([audible] false) is skipped, keeping the rhythm. [audible] is only read when due.
+     * Called every worker turn while not connected. While a wake capture holds the microphone ([micHeld]:
+     * its audio becomes the preroll) a due pulse waits, and plays on the first turn the microphone is
+     * free. In silent, vibrate or Do Not Disturb mode ([audible] false) a due pulse is skipped, keeping
+     * the rhythm. [audible] is only read when due.
      */
     fun tick(now: Long, micHeld: Boolean, audible: () -> Boolean): List<Effect> {
-        if(!waiting || now < next) return emptyList()
+        if(!due(now) || micHeld) return emptyList()
         phase = Phase.Dialing
         next = now + beatMs
-        if(micHeld || !audible()) return emptyList()
+        if(!audible()) return emptyList()
         beats++
         return listOf(Effect.Beat(beats))
     }
@@ -93,11 +97,16 @@ internal class LiveConnectCuePolicy(private val delayMs: Long = DELAY_MS, privat
         const val DELAY_MS = 350L
         const val BEAT_MS = 1_300L
 
+        /** Trailing quiet in the wake command before its microphone is handed over for dialing. */
+        const val WAKE_QUIET_MS = 700L
+
         /**
-         * Whether opening a session plays the start cue. A wake-word session already played it when the
-         * word was heard (`upgradeWake`), so it never plays twice; a muted session does not connect.
+         * Whether the engine plays the start cue when a session opens. Never twice for one start: a
+         * wake-word session played it when the word was heard (`upgradeWake`); a client that cued its own
+         * entry says so ([clientCued], `startCue: false`); a repeated request key returns the session it
+         * already opened ([repeated]). A muted session does not connect.
          */
-        fun startCueOnOpen(purpose: String, fromWake: Boolean, muted: Boolean): Boolean =
-            purpose == "LIVE_TALK" && !fromWake && !muted
+        fun startCueOnOpen(purpose: String, fromWake: Boolean, muted: Boolean, clientCued: Boolean = false, repeated: Boolean = false): Boolean =
+            purpose == "LIVE_TALK" && !fromWake && !muted && !clientCued && !repeated
     }
 }

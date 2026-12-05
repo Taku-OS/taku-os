@@ -9,6 +9,7 @@ import android.media.MediaRecorder
 import android.media.AudioTimestamp
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.TenVadModelConfig
@@ -49,6 +50,7 @@ internal class StandbyVadEngine(
     private val running = AtomicBoolean()
     private var thread: Thread? = null
     @Volatile private var wakeBuffer: WakeAudioBuffer? = null
+    private val handoffQuiet = HandoffQuiet()
     /** The passive recorder, so [stop] can unblock a `read()` the HAL is holding. */
     @Volatile private var activeRecorder: AudioRecord? = null
     private val manager = context.getSystemService(AudioManager::class.java)
@@ -93,12 +95,11 @@ internal class StandbyVadEngine(
     }
 
     /** Why the microphone must be left alone right now, or null when passive listening may run. */
-    fun yieldReason(): String? = additionalYield() ?: when {
-        manager.mode == AudioManager.MODE_IN_CALL || manager.mode == AudioManager.MODE_RINGTONE -> "CALL"
-        manager.mode == AudioManager.MODE_IN_COMMUNICATION -> "CALL"
-        manager.isMusicActive -> "MEDIA"
-        else -> null
-    }
+    fun yieldReason(): String? = additionalYield() ?:
+        EarYield.reason(manager.mode, manager.isMusicActive, OwnStartCue.sounding(SystemClock.elapsedRealtime()))
+
+    /** How long the kept wake command has been quiet; 0 while the user is still speaking. */
+    fun handoffQuietMs(): Long = handoffQuiet.quietMs
 
     /** Reader thread: owns the recorder, never runs a model. */
     private fun listen() {
@@ -224,6 +225,7 @@ internal class StandbyVadEngine(
                 if(pending != null) {
                     // A hole in the command, or more than the buffer holds, fails the wake instead of sending part of it.
                     if(frame.gapBefore || !pending.append(frame.data, frame.count)) { pending.invalidate(); running.set(false) }
+                    else if(frame.count == WINDOW * 2) handoffQuiet.window(isSpeech(vad, frame.data, samples), WINDOW * 1000 / 16000)
                     continue
                 }
                 if(!running.get() || frame.count < WINDOW * 2) continue
@@ -272,6 +274,17 @@ internal class StandbyVadEngine(
             runCatching { kws?.close() }
             runCatching { vad.release() }
         }
+    }
+
+    /** The wake detector's speech test (Silero probability and near-field level) on one full window. */
+    private fun isSpeech(vad: Vad, bytes: ByteArray, samples: FloatArray): Boolean {
+        var sum = 0.0
+        for(i in 0 until WINDOW) {
+            val sample = ((bytes[i * 2].toInt() and 255) or (bytes[i * 2 + 1].toInt() shl 8)).toShort().toInt()
+            samples[i] = sample / 32768f; sum += sample.toDouble() * sample
+        }
+        return vad.compute(samples) >= LiveStandbyPolicy.WakeDetector.SPEECH_PROBABILITY &&
+            sqrt(sum / WINDOW) >= LiveStandbyPolicy.WakeDetector.NEAR_FIELD_RMS
     }
 
     private fun ByteArray.toSamples(): FloatArray = FloatArray(size / 2) { i ->

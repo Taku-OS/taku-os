@@ -323,7 +323,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         val timer = StepTimer()
         if(item != null) { handle(item); timer.mark(item.javaClass.simpleName) }
         if(stopped.get()) return
-        if(!connected) cue(cuePolicy.tick(SystemClock.elapsedRealtime(), standbyVad != null) { cueSink?.audible() == true })
+        if(!connected) {
+            val now = SystemClock.elapsedRealtime()
+            releaseWakeForDialing(now)
+            cue(cuePolicy.tick(now, standbyVad != null) { cueSink?.audible() == true })
+        }
         if(!connected && connectDeadline != 0L && SystemClock.elapsedRealtime() >= connectDeadline)
             throw AudioFailure("CONNECT_TIMEOUT", "Live Talk did not become ready")
         if(connected && !muted.get() && connectionGeneration == generation.get()) {
@@ -688,33 +692,58 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         emit(LiveAudioEvent.Connection(phase, lastRttMs, quality, queued, timings))
     }
 
+    /**
+     * Takes the kept wake command as this connection's preroll and releases the passive microphone.
+     * Returns false when the conversation went back to cold standby instead.
+     */
+    private fun claimWakeAudio(): Boolean {
+        val capture = standbyVad ?: return true
+        val battery=context.getSystemService(android.os.BatteryManager::class.java)
+        if(LiveStandbyPolicy.mustEnd(battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY),battery.isCharging,power.isPowerSaveMode))
+            throw AudioFailure("BATTERY_LOW","Wake disabled at low battery")
+        try {
+            preroll=capture.takeWakeAudio()
+        } catch(error: AudioFailure) {
+            // Only a new wake session requires the entire command. Never send partial PCM.
+            if(newWakeHandoff || error.code!="WAKE_CAPTURE_EXPIRED")throw error
+            preroll=null
+            standbyVad=null
+            if(capture.yieldReason()!=null) {
+                // The passive recorder has stopped; do not seize the communication route
+                // during a call/media yield. Resume the existing cold conversation.
+                standbyState=LiveStandbyPolicy.HOT
+                enterCold("wake_audio_dropped")
+                return false
+            }
+            emit(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE,"wake_audio_dropped"))
+        }
+        standbyVad=null;newWakeHandoff=false
+        return true
+    }
+
+    /**
+     * A slow connect after a wake: once the user pauses ([LiveConnectCuePolicy.WAKE_QUIET_MS]) and a
+     * dialing pulse is due, the command so far becomes the preroll and the passive microphone is
+     * released, so the pulse is never recorded into it. The Live route is prepared at once so the pulse
+     * plays where the conversation will. Speech after this point waits for the connection.
+     */
+    private fun releaseWakeForDialing(now: Long) {
+        val capture = standbyVad ?: return
+        if(!cuePolicy.due(now) || capture.handoffQuietMs() < LiveConnectCuePolicy.WAKE_QUIET_MS || cueSink?.audible() != true) return
+        if(!claimWakeAudio()) return
+        Log.i("AudioLive", "provider=moss-live connectCue wakeHandover prerollBytes=${preroll?.size ?: 0}")
+        if(io == null && !muted.get() && !stopped.get()) {
+            val audio = LiveAudioIo(context, failure, stopped, ::captureAllowed, listener, outputRate).also { io = it }
+            prepareAudio(audio, timing)
+        }
+    }
+
     private fun ready() {
         // The dialing pulse stops before anything below can start the microphone or send preroll.
         cue(cuePolicy.beforeCapture(SystemClock.elapsedRealtime()))
         // Handoff keeps post-keyword speech locally while the socket negotiates. Release before AEC.
         if(deviceLocked() && !LiveStandbyPolicy.current.lockScreenWakeEnabled)throw AudioFailure("DEVICE_LOCKED","Wake disabled while locked")
-        standbyVad?.let { capture ->
-            val battery=context.getSystemService(android.os.BatteryManager::class.java)
-            if(LiveStandbyPolicy.mustEnd(battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY),battery.isCharging,power.isPowerSaveMode))
-                throw AudioFailure("BATTERY_LOW","Wake disabled at low battery")
-            try {
-                preroll=capture.takeWakeAudio()
-            } catch(error: AudioFailure) {
-                // Only a new wake session requires the entire command. Never send partial PCM.
-                if(newWakeHandoff || error.code!="WAKE_CAPTURE_EXPIRED")throw error
-                preroll=null
-                standbyVad=null
-                if(capture.yieldReason()!=null) {
-                    // The passive recorder has stopped; do not seize the communication route
-                    // during a call/media yield. Resume the existing cold conversation.
-                    standbyState=LiveStandbyPolicy.HOT
-                    enterCold("wake_audio_dropped")
-                    return
-                }
-                emit(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE,"wake_audio_dropped"))
-            }
-            standbyVad=null;newWakeHandoff=false
-        }
+        if(standbyVad != null && !claimWakeAudio()) return
         val tracker = timing
         val waitStart = SystemClock.elapsedRealtime()
         val audio = io ?: LiveAudioIo(context, failure, stopped, ::captureAllowed, listener, outputRate).also { io = it }

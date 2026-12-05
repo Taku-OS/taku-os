@@ -75,9 +75,11 @@ class EarBootReceiver : BroadcastReceiver() {
 }
 
 /**
- * The Live Talk start cue (wake word, power key, or opened from the UI), played the moment the session
- * starts. Normal ringer: a short, soft tone on the media stream (a notification volume turned down
- * would hide it) with a click haptic. Vibrate mode: the click only. Silent mode or Do Not Disturb: nothing.
+ * The Live Talk start cue played by the engine: on the wake word, and for clients that did not cue
+ * the start themselves (Taku Agent cues its own entries the moment they are pressed). Normal ringer:
+ * a short, soft tone on the media stream (a notification volume turned down would hide it) with a
+ * click haptic. Vibrate mode: the click only. Silent mode or Do Not Disturb: nothing. While the tone
+ * sounds, [OwnStartCue] keeps the wake listener from mistaking it for someone else's media.
  */
 internal object WakeCue {
     fun feedback(context: Context): WakeFeedback.Cue {
@@ -89,9 +91,10 @@ internal object WakeCue {
     fun play(context: Context, entry: String) {
         val cue = feedback(context)
         if (cue == WakeFeedback.Cue.Tone) runCatching {
+            OwnStartCue.started(android.os.SystemClock.elapsedRealtime())
             val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 45)
             tone.startTone(ToneGenerator.TONE_PROP_ACK, 120)
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ tone.release() }, 400)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ tone.release() }, 300)
         }
         if (cue != WakeFeedback.Cue.None) runCatching {
             context.getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))

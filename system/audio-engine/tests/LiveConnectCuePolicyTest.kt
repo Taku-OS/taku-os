@@ -19,8 +19,10 @@ fun main() {
     check(LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", fromWake = false, muted = false)) { "power key / UI start" }
     check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", fromWake = true, muted = false)) { "wake already cued in upgradeWake" }
     check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", fromWake = false, muted = true)) { "a muted session does not connect" }
+    check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", fromWake = false, muted = false, clientCued = true)) { "Taku Agent cued its entry when pressed" }
+    check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", fromWake = false, muted = false, repeated = true)) { "a repeated request key returns the same session" }
     for(other in listOf("DICTATION", "SPEAK", "MEDIA_TRANSLATE", "CALL_TRANSLATE")) check(!LiveConnectCuePolicy.startCueOnOpen(other, false, false)) { other }
-    println("PASS start cue: once per Live session, never repeated for a wake-word start, never for other purposes")
+    println("PASS start cue: once per Live start; not for a wake word, a client-cued entry, a repeated key or other purposes")
 
     // A connection ready before the delay never pulses and gives no connected tick.
     LiveConnectCuePolicy().let { p ->
@@ -72,8 +74,11 @@ fun main() {
     }
     LiveConnectCuePolicy().let { p ->
         p.connecting(0)
+        check(!p.due(340) && p.due(350))
         check(run(p, 0, 3_000, micHeld = true).isEmpty() && p.beats == 0) { "wake handoff: no pulse into the preroll" }
-        check(run(p, 3_010, 4_300, micHeld = false) == listOf(Effect.Beat(1))) { "the capture released: dialing is heard" }
+        check(p.due(3_000)) { "a held pulse stays due" }
+        check(p.tick(3_010, false, loud) == listOf(Effect.Beat(1))) { "the capture released: the pulse plays on that turn" }
+        check(run(p, 3_020, 4_400) == listOf(Effect.Beat(2)) && p.beats == 2) { "then the normal rhythm" }
     }
     println("PASS quiet modes: silent/vibrate/DND and a held wake capture never pulse")
 
