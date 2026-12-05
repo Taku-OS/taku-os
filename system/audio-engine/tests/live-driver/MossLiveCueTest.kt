@@ -216,7 +216,26 @@ fun main() {
       check(last is LiveConnectCuePolicy.Effect.Silence && last.reason == "released") { "$last" }
     }
   }
-  println("PASS slow credential: mute or close during the read ends the wait, silences and releases")
+  // A failure while waiting (here the wake audio expired at the handover) still closes the pending read.
+  Cues().let { cues ->
+    val gate = java.util.concurrent.CountDownLatch(1)
+    EngineConfig.pending = gate
+    val capture = StandbyVadEngine(Context(), "", {}, {}).also { it.quietMs = 5_000; it.expired = true }
+    val live = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = "none"), capture, http, cues)
+    cues.driver = live
+    val closed = EngineConfig.closedReads
+    try {
+      live.start(Events())
+      waitFor("the worker is waiting for the credential") { live.field("credential") != null }
+      tick(400)
+      val worker = live.field("worker") as Thread
+      worker.join(3_000)
+      check(!worker.isAlive) { "the handover failure ended the session" }
+      waitFor("the pending read was closed, not left to its timeout") { EngineConfig.closedReads == closed + 1 }
+      check(synchronized(cues) { cues.effects().last() }.let { it is LiveConnectCuePolicy.Effect.Silence })
+    } finally { EngineConfig.pending = null; gate.countDown(); live.close() }
+  }
+  println("PASS slow credential: mute, close or a failure during the read ends the wait, closes the read, silences")
 
   // Closing while dialing releases the player when the worker ends.
   Cues().let { cues ->

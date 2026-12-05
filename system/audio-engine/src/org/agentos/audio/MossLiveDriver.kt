@@ -494,22 +494,27 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     /**
      * Reads the provider credential on its own thread: the broker may take seconds (5 s socket timeout),
      * and meanwhile the worker keeps the dialing rhythm, the wake handover and held speech going.
-     * Returns null when the attempt was superseded (close, mute, a newer connection); [close] closes
-     * [operation], which ends the read. A broker failure is rethrown as is.
+     * Returns null when the attempt was superseded (close, mute, a newer connection). Every way out
+     * closes [operation], so a read still pending ends with it. A broker failure is rethrown as is.
      */
     private fun awaitCredential(operation: EngineConfig.Control, current: Long): String? {
         val result = java.util.concurrent.CompletableFuture<String>()
         Thread({
             try { result.complete(operation.use { it.execute().getString("key") }) } catch(error: Throwable) { result.completeExceptionally(error) }
         }, "audio-moss-credential").also { it.isDaemon = true }.start()
-        while(true) {
-            if(stopped.get() || current != generation.get()) { operation.close(); return null }
-            try { return result.get(CREDENTIAL_POLL_MS, TimeUnit.MILLISECONDS) }
-            catch(_: java.util.concurrent.TimeoutException) { connectingTurn() }
-            catch(error: java.util.concurrent.ExecutionException) {
+        try {
+            while(true) {
                 if(stopped.get() || current != generation.get()) return null
-                throw error.cause ?: error
+                try { return result.get(CREDENTIAL_POLL_MS, TimeUnit.MILLISECONDS) }
+                catch(_: java.util.concurrent.TimeoutException) { connectingTurn() }
+                catch(error: java.util.concurrent.ExecutionException) {
+                    if(stopped.get() || current != generation.get()) return null
+                    throw error.cause ?: error
+                }
             }
+        } finally {
+            // Also when connectingTurn() failed (route, echo canceller, wake audio) or the worker was interrupted.
+            operation.close()
         }
     }
 
