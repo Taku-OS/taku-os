@@ -13,6 +13,11 @@ import org.json.*;
 final class AudioConfigBridge {
  private static final Map<LocalSocket,BlockingQueue<String>> subscribers=new ConcurrentHashMap<>();
  static final long KEEPALIVE_SECONDS=10;
+ /** At most one unprompted re-read of the configuration per period, shared by all subscribers. */
+ static final long RESYNC_MILLIS=30000;
+ static java.util.function.LongSupplier clock=()->System.nanoTime()/1_000_000L;
+ private static String published;
+ private static long publishedAt=Long.MIN_VALUE;
  private static final String DEFAULT_LIVE_PROFILE="fal-grok";
  private static final String GEMINI_LIVE_PROFILE="gemini-live";
  private static final String MOSS_LIVE_PROFILE="moss-live";
@@ -355,12 +360,29 @@ final class AudioConfigBridge {
   } finally {changed();}
  }
  private static synchronized void attach(LocalSocket socket,BlockingQueue<String> queue)throws Exception {
-  queue.add(snapshot().toString());subscribers.put(socket,queue);
+  String current=snapshot().toString();queue.add(current);subscribers.put(socket,queue);published=current;publishedAt=clock.getAsLong();
  }
  static synchronized void changed() {
   if(subscribers.isEmpty())return;
-  try {String next=snapshot().toString();for(var entry:subscribers.entrySet())if(!entry.getValue().offer(next)){try{entry.getKey().close();}catch(Exception ignored){}subscribers.remove(entry.getKey());}}
+  try {String next=snapshot().toString();published=next;publishedAt=clock.getAsLong();offerAll(next);}
   catch(Exception e){for(LocalSocket socket:subscribers.keySet())try{socket.close();}catch(Exception ignored){}subscribers.clear();}
+ }
+ private static void offerAll(String next){
+  for(var entry:subscribers.entrySet())if(!entry.getValue().offer(next)){try{entry.getKey().close();}catch(Exception ignored){}subscribers.remove(entry.getKey());}
+ }
+ /**
+  * Safety net for a Settings change nobody reported, e.g. `settings put global taku_ai_audio_enabled 0`
+  * while the assistant's Settings observer is not running: re-read at most once per RESYNC_MILLIS
+  * and push only a snapshot that differs. Returns it, or null when nothing is due or nothing changed.
+  */
+ static synchronized String resyncIfDue(){
+  long now=clock.getAsLong();
+  if(publishedAt!=Long.MIN_VALUE&&now-publishedAt<RESYNC_MILLIS)return null;
+  publishedAt=now;
+  String next;
+  try{next=snapshot().toString();}catch(Exception unavailable){return null;}
+  if(next.equals(published))return null;
+  published=next;offerAll(next);return next;
  }
  /** Reason codes the engine maps to user messages; exception text is not forwarded. */
  static String failureCode(String operation,Exception error){
@@ -426,13 +448,16 @@ final class AudioConfigBridge {
  }
  /** The next line for a subscriber: a pushed snapshot, or after an idle period the last one again. */
  static String nextFrame(BlockingQueue<String> queue,String last,long seconds)throws InterruptedException{
-  String next=queue.poll(seconds,TimeUnit.SECONDS);return next!=null?next:last;
+  String next=queue.poll(seconds,TimeUnit.SECONDS);if(next!=null)return next;
+  String fresh=resyncIfDue();if(fresh!=null){queue.remove(fresh);return fresh;}
+  return last;
  }
  private static void subscribe(LocalSocket s){
   try(s){
    BlockingQueue<String> queue=new ArrayBlockingQueue<>(16);attach(s,queue);
-   // Pushed by changed() (local writes and Settings change events). An idle period only resends
-   // the last snapshot so a closed engine socket is noticed; it never re-reads the configuration.
+   // Pushed by changed() (local writes and Settings change events). An idle period resends the
+   // last snapshot so a closed engine socket is noticed, and at most every RESYNC_MILLIS (shared by
+   // all subscribers) re-reads the configuration in case a change was not reported.
    String last=null;
    while(true){String next=nextFrame(queue,last,KEEPALIVE_SECONDS);if(next==null)continue;last=next;s.getOutputStream().write((next+"\n").getBytes(StandardCharsets.UTF_8));s.getOutputStream().flush();}
   }catch(Exception ignored){}finally{subscribers.remove(s);}
