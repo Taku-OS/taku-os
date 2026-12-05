@@ -582,6 +582,30 @@ Policy is saved before cleanup. Read `revocations` by generation: pending, relea
 
 To match the Taku Home bookmark count, count `result.screens` rows with `homePreviewEligible:true`. An explicit close keeps the row counted with `stopping:true` until the broker removes it. The bookmark opens a blurred Home view with sharp preview cards. The **×** below a card releases that workspace without a confirmation dialog. Home previews return to the previous Home page on exit. A live viewer opened outside Home can also minimize to a movable preview.
 
+### Observe the result of one input action
+
+`tap`, `swipe` and `type_text` return their original text-only receipts when called with their usual arguments. Add `"after":"observe"` to request a frame in the same result. The default and `"mode":"full"` return a 720×1280 PNG. With `"mode":"compact"` the result carries a JPEG at quality 78 with the same coordinates. Use full for small text or precise controls.
+
+```text
+tap({"x":360,"y":640,"after":"observe"})
+swipe({"fromX":360,"fromY":950,"toX":360,"toY":350,"durationMs":400,"after":"observe","mode":"compact"})
+type_text({"text":"東京","after":"observe","mode":"full"})
+```
+
+Each call needs write access, the assigned screen and any required confirmation. After the user gives control back, combined actions are refused while `resumeRequired` is set, until the next admitted turn. Guarded booking input uses its existing page and authorization checks. A swipe requests the frame after releasing the pointer. Typing uses the existing Unicode input helper and requests the frame after input completion. For a drag that needs inspection while held, continue to use separate `touch` phases and `observe_background`.
+
+| Field | Meaning |
+| --- | --- |
+| `action` | The input tool that was called (`tap`, `swipe` or `type_text`). |
+| `actionState` | `rejected_before_input` means this invocation stopped before injection. `dispatched` means the input executor acknowledged the action. `unknown` means delivery is uncertain or this call ID was already attempted. |
+| `observationState` | `fresh_frame` includes a frame produced after dispatch. It may still show an animation. `no_new_frame` means the 600 ms observation window elapsed. `unavailable` covers rejection before input, permission changes, user takeover, socket timeouts and a stopped, replaced, off or black screen. |
+| `callId`, `generation`, `frameSequence` | Identify the call, screen host and returned frame. Without an image the sequence is the pre-input sequence when known. Unavailable identities are null. |
+| `frame` | A returned model frame carries its own `captureRequestId`, `generation`, `displayId`, `frameSequence`, `frameElapsedMs`, `width`, `height`, `mime` and encoded byte count (`bytes`). Image data follows in the same tool result. |
+
+A failed tool result sets `success: false` and includes `error` in its text receipt. Combined actions require a display host with model capture. If an older host reports `rejected_before_input` with `MODEL_CAPTURE_UNAVAILABLE`, use the ordinary action followed by `observe_background({})`.
+
+If the frame or input acknowledgment is missing, use the read-only `observe_background({})` to check the page. Inspect the scroll position or field contents before deciding on further input. Replaying an attempted call ID in the same turn requires a separate observation and never repeats the input. For a smaller standalone observation, use `observe_background({"mode":"compact"})`. Omitted mode or explicit `"full"` uses the original PNG screenshot path. An older display host can still provide that PNG. Start a new conversation after deploying updated tools so the model receives their new schemas.
+
 ### Background screens while the main screen sleeps
 
 The Android 17 image includes the independent display power-group patch. Updating only the Agent APK, broker, or display JAR does not install that framework fix. `alwaysUnlocked:true` and `keptAwake:true` alone do not prove power isolation: use `dumpsys display` to confirm the selected workspace display has a nonzero `displayGroupId`, and `dumpsys power` to check its power group separately from group 0. The main display can be OFF while the workspace is ON. Continue using `observe_background` for actual image/frame evidence; `SCREEN_OFF` or `SCREEN_BLACK_FRAME` is a failure, not an empty app page. A static page may keep the same frame timestamp; verify a screen interaction before treating unchanged frame metadata as a stall.
