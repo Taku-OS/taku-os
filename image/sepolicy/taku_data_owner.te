@@ -1,0 +1,11 @@
+# One-shot boot repair (image/runtime/taku-data-owner): moves root-owned files under
+# /data/local/agentos, left by releases whose daemons ran as root, to the system user.
+# It may only traverse that tree and change owners; it cannot read file contents or write.
+type taku_data_owner, domain, coredomain;
+init_daemon_domain(taku_data_owner)
+
+allow taku_data_owner { shell_exec toolbox_exec system_file }:file { rx_file_perms execute_no_trans };
+allow taku_data_owner system_file:lnk_file r_file_perms;
+allow taku_data_owner self:capability { chown dac_read_search };
+allow taku_data_owner { taku_data_file taku_secret_file }:dir { getattr open read search setattr };
+allow taku_data_owner { taku_data_file taku_secret_file }:{ file lnk_file sock_file fifo_file } { getattr setattr };

@@ -231,6 +231,12 @@ sh_binary {
 }
 
 sh_binary {
+    name: "taku-data-owner",
+    src: "image/runtime/taku-data-owner",
+    system_ext_specific: true,
+}
+
+sh_binary {
     name: "taku-plugin",
     src: "system/assistant/taku-plugin",
     system_ext_specific: true,
