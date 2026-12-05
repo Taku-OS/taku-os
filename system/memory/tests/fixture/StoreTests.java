@@ -241,6 +241,48 @@ public final class StoreTests extends Instrumentation {
   check(s.search("When is my dental appointment",10).length()==0,"every content word must be present, as with keywords");
   s.forget(dentist.getString("id"));s.forget(material.getString("id"));
  }
+ /** 0.18: Taku conversations. What the user tells Taku is evidence; Taku's replies are kept for questions about them only. */
+ void chats(MemoryStore s)throws Exception{
+  check(Recall.ASKS_TAKU.keySet().equals(Lang.SUPPORTED),"the Taku-reply rule covers exactly the supported languages");
+  check(Recall.asksTaku("What was the name of the deli you recommended near the Vatican?")&&Recall.asksTaku("Can you remind me of our previous conversation about the chess opening?")&&Recall.asksTaku("你上次推荐的那家火锅店叫什么")&&Recall.asksTaku("我们之前聊过的那个方案是什么")
+   &&!Recall.asksTaku("When is my dental cleaning")&&!Recall.asksTaku("婷婷明晚在哪吃饭"),"questions about what Taku said are recognised in both languages");
+  java.util.function.Function<String[],JSONObject> turn=a->{try{return s.chat(new JSONObject().put("thread","5f0c2e7a-0000-4000-8000-000000000018").put("turn",a[0]).put("speaker",a[1]).put("text",a[2]));}catch(Exception e){throw new IllegalStateException(e);}};
+  s.configure(new JSONObject().put("enabled",true).put("takuChats",false));
+  check(!turn.apply(new String[]{"u0","user","My locker combination at the gym is 31-07-22"}).getBoolean("stored"),"nothing is kept while the switch is off");
+  check(s.config().has("takuChats")&&!s.config().getBoolean("takuChats"),"status reports the switch");
+  s.configure(new JSONObject().put("takuChats",true));
+  check(turn.apply(new String[]{"u0","assistant","Got it, locker combination 31-07-22 noted"}).getString("reason").equals("withMessage"),"a reply whose message came while the switch was off is not kept either");
+  JSONObject said=turn.apply(new String[]{"u1","user","My bike tune-up on April 20th cost $25 for the new chain"}),reply=turn.apply(new String[]{"u1","assistant","You could try the Sugar Factory at Icon Park; I recommended it for giant milkshakes"});
+  check(said.getBoolean("stored")&&reply.getBoolean("stored"),"both turns are kept");
+  check(!turn.apply(new String[]{"u1","user","My bike tune-up on April 20th cost $25 for the new chain"}).getBoolean("stored"),"a turn is kept once");
+  JSONObject steered=turn.apply(new String[]{"u1","user","Also the brake pads were $40 at the same shop"});
+  check(steered.getBoolean("stored")&&s.search("brake pads shop",10).toString().contains("$40"),"a message sent while Taku was still replying is kept in the same turn");
+  check(s.search("bike tune-up chain",10).toString().contains("$25"),"what the user said is found like other memories");
+  check(s.search("bike tune-up chain",10).getJSONObject(0).optString("speaker").equals("user"),"search says who said it");
+  JSONObject first=s.search("bike tune-up chain",10).getJSONObject(0);check(!first.has("cut")&&first.has("seenAt"),"a whole short message is not marked cut, and carries its local time");
+  StringBuilder longer=new StringBuilder("Planning notes for the Lisbon trip:");while(longer.length()<1000)longer.append(" tram 28 to Alfama, pastel de nata at Manteigaria, sunset at the miradouro;");
+  JSONObject plan=turn.apply(new String[]{"u4","user",longer.toString()});JSONObject planItem=s.search("Lisbon trip planning notes",10).getJSONObject(0);
+  check(plan.getBoolean("stored")&&planItem.getBoolean("cut")&&planItem.getString("body").length()==800-MemoryStore.CHAT_TITLE.length()-1,"a long message is cut at 800 characters and marked cut");
+  check(!s.search("Sugar Factory milkshakes",10).toString().contains("Icon Park"),"Taku's reply is left out of ordinary searches");
+  check(s.search("Sugar Factory milkshakes you recommended",10).toString().contains("Icon Park"),"a question about what Taku said reads its replies");
+  check(s.query("search",new JSONObject().put("query","Sugar Factory milkshakes").put("takuReplies",true),false,true).getJSONArray("items").toString().contains("Icon Park"),"callers can ask for Taku's replies");
+  check(!s.query("search",new JSONObject().put("query","Sugar Factory milkshakes you recommended").put("takuReplies",false),false,true).getJSONArray("items").toString().contains("Icon Park"),"or leave them out");
+  boolean organizedSaid=false,organizedReply=false;for(JSONObject e:Organizer.pending(s,"chatTestCursor",Long.MAX_VALUE)){organizedSaid|=e.getString("id").equals(said.getString("id"));organizedReply|=e.getString("id").equals(reply.getString("id"));}
+  check(organizedSaid&&!organizedReply,"the organizer reads what the user said, never Taku's replies");
+  String shown="";for(JSONObject e:Organizer.pending(s,"chatTestCursor",Long.MAX_VALUE))if(e.getString("id").equals(said.getString("id")))shown=e.getString("show");
+  check(shown.startsWith("Message the user sent to Taku\n")&&shown.contains("$25"),"the organizer is told the user wrote a Taku chat message, not Taku");
+  try(android.database.Cursor c=s.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM analysis_queue WHERE id IN (?,?)",new String[]{said.getString("id"),reply.getString("id")})){c.moveToFirst();check(c.getInt(0)==0,"conversation turns skip the analysis queue");}
+  String handed=s.context.getString(R.string.feed_ask_prompt,"Mom","Dinner at 7?","You also have a dentist visit at 6");
+  check(!turn.apply(new String[]{"u2","user",handed}).getBoolean("stored")&&!turn.apply(new String[]{"u2","assistant","Dinner at 7 works if you leave the dentist by 6:40"}).getBoolean("stored"),"a reminder memory handed to Taku is not kept, nor its reply");
+  check(!turn.apply(new String[]{"u3","user","The wifi password is hunter2hunter2"}).getBoolean("stored"),"passwords are not kept");
+  check(turn.apply(new String[]{"u3","assistant","Saved: hunter2hunter2 for the home network"}).getString("reason").equals("withMessage"),"nor the reply to a message dropped for a secret, which may repeat it");
+  String today=java.time.LocalDate.now().toString();
+  check(s.query("search",new JSONObject().put("query","bike tune-up chain").put("from","2000-01-01").put("to","2000-01-02"),false,true).getJSONArray("items").length()==0
+   &&s.query("search",new JSONObject().put("query","bike tune-up chain").put("from",today).put("to",today),false,true).getJSONArray("items").toString().contains("$25"),"from and to bound when records were seen");
+  fails(()->s.query("search",new JSONObject().put("query","bike").put("from","2026/11/27"),false,true),"dates must be YYYY-MM-DD");
+  fails(()->s.query("search",new JSONObject().put("query","bike").put("from","2026-11-28").put("to","2026-11-27"),false,true),"from must not be after to");
+  s.forget(said.getString("id"));s.forget(reply.getString("id"));s.forget(plan.getString("id"));s.forget(steered.getString("id"));s.configure(new JSONObject().put("takuChats",false));
+ }
  /** Home feed cards: what the home module's FeedCard parser and the taku-feed-1 catalog require, checked without the home app. */
  void feedCards()throws Exception{
   android.content.Context c=getTargetContext();long now=System.currentTimeMillis();
@@ -449,7 +491,7 @@ public final class StoreTests extends Instrumentation {
   check(!ids.isEmpty()&&s.suggestionRecords().length()==1&&s.suggestionRecords().getJSONObject(0).getString("id").equals(olderId),"accepted suggestion remains reachable beyond latest twenty");
   derived(s,source);
   privacyEnglish(s);
-  agenda(s,source);proactive(s);languages(s,source);changes(s);feedCards();feedDescribe();feedFeedback(s);
+  agenda(s,source);proactive(s);languages(s,source);chats(s);changes(s);feedCards();feedDescribe();feedFeedback(s);
   long queryGeneration=s.configure(new JSONObject().put("enabled",true).put("queryEnabled",false).put("sources",new JSONArray().put(source))).getLong("generation");
   JSONObject queryRecord=s.ingest(source,"query-policy","Original synthetic title","Old synthetic evidence must not leak from an edit receipt.",queryGeneration);
   String queryId=queryRecord.getString("id");
