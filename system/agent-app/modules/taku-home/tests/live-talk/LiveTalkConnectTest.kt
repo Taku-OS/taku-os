@@ -128,6 +128,16 @@ fun main() {
     liveEvent(woken, JSONObject().put("kind", "Connection").put("phase", "connected").put("timings", engineTimings(true)))
     check(talk.snapshot!!.lifecycle == "active") { "attached wake session is active: ${talk.snapshot!!.lifecycle}" }
     check(talk.attachedTo("audio-7")) { "a repeated notice for the live attachment is a no-op" }
+    // The wake entry creates its own conversation while attached, so the capsule can open it (regression:
+    // without it the capsule had no thread for its whole life).
+    val wakeId = talk.snapshot!!.sessionId
+    val wakeThread = CompletableDeferred<String>()
+    talk.awaitThread(wakeId, wakeThread)
+    check(talk.snapshot!!.threadId == null)
+    wakeThread.complete("thread-wake")
+    talk.bindThread(wakeId, "thread-wake")
+    check(talk.snapshot!!.threadId == "thread-wake" && talk.snapshot!!.lifecycle == "active") { "wake Live binds its thread: ${talk.snapshot}" }
+    check(talk.attachedTo("audio-7")) { "binding the thread keeps the engine attachment" }
     // The audio process dies: the connection ends, and a new process may reuse the same session id.
     engineEvent(woken, JSONObject().put("kind", "Closed").put("reason", "ENGINE_UNAVAILABLE"))
     check(talk.snapshot!!.lifecycle in setOf("failed", "disconnected"))

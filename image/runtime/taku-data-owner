@@ -1,0 +1,22 @@
+#!/system/bin/sh
+# Boot repair for upgrades that keep /data. Releases before the non-root runtime ran the Taku
+# daemons as root, so /data/local/agentos can still hold root-owned files that the broker,
+# Magpie and display daemons (user system) cannot open.
+#
+# Runs as user system with only CAP_CHOWN (no DAC override or read-search, which platform
+# policy reserves for a few domains). find visits a directory before reading it, so a root
+# 0700 directory is handed to system first and can then be entered as its owner. Owner root
+# and group root become system; other owners and groups (such as shell) are kept. Symlinks are
+# changed themselves and never followed (find does not follow them, chown/chgrp -h), and the
+# walk stays on the /data file system. Runs from init after restorecon_recursive, before any
+# Taku service starts; a tree with nothing to repair costs one walk.
+root=/data/local/agentos
+[ -d "$root" ] && [ ! -L "$root" ] || exit 0
+count=$(find "$root" -xdev \( -user 0 -o -group 0 \) 2>/dev/null | wc -l)
+[ $((count)) -gt 0 ] || exit 0
+# One process per entry so each directory changes owner before find opens it.
+find "$root" -xdev -user 0 -exec chown -h 1000 {} \; 2>/dev/null
+find "$root" -xdev -group 0 -exec chgrp -h 1000 {} + 2>/dev/null
+left=$(find "$root" -xdev \( -user 0 -o -group 0 \) 2>/dev/null | wc -l)
+log -t TakuDataOwner "Moved root-owned runtime files to system: found=$count left=$left" 2>/dev/null
+exit 0

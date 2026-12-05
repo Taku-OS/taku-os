@@ -200,7 +200,7 @@ class AssistantSession private constructor(private val context: Context, private
       flow.update { it.copy(voiceContinuous = snapshot.open, voicePaused = paused) }
     liveFlow.value = snapshot
     refreshLiveIsland()
-  }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } })
+  }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } }, { entry -> LiveStartCue.play(context, entry) })
   private var voiceStartSequence = 0L
   internal var voiceStartPending = false
     private set
@@ -553,7 +553,9 @@ class AssistantSession private constructor(private val context: Context, private
   /**
    * The audio engine heard the wake word and already started Live Talk [engineSession] itself; this
    * attaches a fresh conversation (no chat, no history) for captions and tool calls. Only the signed
-   * audio engine may call it; a repeated call for the same session is a no-op.
+   * audio engine may call it; a repeated call for the same session is a no-op. Like the power-key
+   * entry, the conversation thread is created while the engine connection attaches, so the capsule
+   * can open it once it exists (and once unlocked; the locked capsule never opens a chat).
    */
   private var wakeSession: String? = null
   fun attachLiveTalk(engineSession: String) {
@@ -570,6 +572,24 @@ class AssistantSession private constructor(private val context: Context, private
     live.refreshLock()
     // No activity launch or video capture. The engine's own foreground service owns the microphone.
     live.connect(current.sessionId, attachTo = engineSession)
+    createLiveThread(current.sessionId)
+    refreshLiveIsland()
+  }
+
+  /**
+   * Creates the fresh conversation of detached Live [sessionId] in the background. Requests made before
+   * it exists wait for it instead of creating a second one; if creating it fails the conversation keeps
+   * talking and the first request creates one.
+   */
+  private fun createLiveThread(sessionId: String) {
+    val started = android.os.SystemClock.elapsedRealtime()
+    val thread = scope.async { liveDelivery.createThread() }
+    live.awaitThread(sessionId, thread)
+    scope.launch {
+      val id = runCatching { thread.await() }.getOrNull() ?: return@launch
+      live.noteConnectStage(sessionId, "createThreadMs", android.os.SystemClock.elapsedRealtime() - started)
+      live.bindThread(sessionId, id)
+    }
   }
 
   /** Power-key toggle: no activity, no existing chat/history, and no duplicate pending start. */
@@ -610,17 +630,8 @@ class AssistantSession private constructor(private val context: Context, private
         SystemLivePolicy.failure(settings, enteredLocked || locked)?.let { throw AssistantException(it, SystemLivePolicy.message(it)) }
         // Give the capsule a real, fresh destination; an empty MainActivity intent can reopen an
         // unrelated previous chat. No history is imported into this new Live conversation. It is
-        // created while the connection is made: the capsule offers "open" once it exists, and a
-        // request made before then waits for it. If creating it fails the conversation keeps
-        // talking and the first request creates one.
-        val threadStarted = android.os.SystemClock.elapsedRealtime()
-        val thread = scope.async { liveDelivery.createThread() }
-        live.awaitThread(current.sessionId, thread)
-        scope.launch {
-          val id = runCatching { thread.await() }.getOrNull() ?: return@launch
-          live.noteConnectStage(current.sessionId, "createThreadMs", android.os.SystemClock.elapsedRealtime() - threadStarted)
-          live.bindThread(current.sessionId, id)
-        }
+        // created while the connection is made: the capsule offers "open" once it exists.
+        createLiveThread(current.sessionId)
         val releaseStarted = android.os.SystemClock.elapsedRealtime()
         ChatVoiceSession.get(context).releaseForLive { released ->
           if (live.snapshot?.sessionId != current.sessionId || live.snapshot?.open != true) return@releaseForLive
@@ -726,7 +737,7 @@ class AssistantSession private constructor(private val context: Context, private
   private fun refreshLiveIsland() {
     val current = live.snapshot
     liveIslandFlow.value = current != null && current.open && !live.handingOff &&
-      (current.generation > 0L || systemLiveSession == current.sessionId) &&
+      (current.generation > 0L || systemLiveSession == current.sessionId || wakeSession == current.sessionId) &&
       !chatVisible(current.threadId)
     org.agentos.agent.home.ui.assistant.WorkingGlowOverlay.get(context).request(this,
       liveIslandFlow.value && current?.lifecycle in setOf("connecting", "active") && !voiceDeviceUnavailable())

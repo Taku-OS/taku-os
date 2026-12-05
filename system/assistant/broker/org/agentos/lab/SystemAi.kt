@@ -48,12 +48,14 @@ internal class SystemAi {
 
             @Throws(Exception::class)
             override fun put(key: String, value: String) {
-                TaskBroker.command("/system/bin/settings", "put", "global", key, value)
+                try { TaskBroker.command("/system/bin/settings", "put", "global", key, value) }
+                finally { CONFIG_CACHE.invalidate() }
             }
 
             @Throws(Exception::class)
             override fun delete(key: String) {
-                TaskBroker.command("/system/bin/settings", "delete", "global", key)
+                try { TaskBroker.command("/system/bin/settings", "delete", "global", key) }
+                finally { CONFIG_CACHE.invalidate() }
             }
 
             @Throws(Exception::class)
@@ -68,11 +70,28 @@ internal class SystemAi {
         }
         @JvmField val SETTINGS: SystemAiSettings.Store = SystemAiSettings.unified(RAW_SETTINGS)
         @JvmField var migrationChecked = false
+        /** The one-time setting migrations below completed in this process. */
+        @JvmField var migrationsReady = false
+        /**
+         * Each `settings` call starts a process. Live connect and the voice credential read both
+         * need this configuration within milliseconds, so it is cached briefly. Writes through
+         * RAW_SETTINGS and Settings change events (MagpieSettingsObserverService) drop it.
+         */
+        @JvmField val CONFIG_CACHE = SystemAiConfigCache(2000) { android.os.SystemClock.elapsedRealtime() }
 
         @JvmStatic
         @Throws(Exception::class)
-        fun config(): JSONObject {
-            synchronized(SystemAi::class.java) {
+        fun config(): JSONObject = CONFIG_CACHE.get { synchronized(SystemAi::class.java) { load() } }
+
+        @JvmStatic
+        fun settingsChanged() {
+            CONFIG_CACHE.invalidate()
+            AudioConfigBridge.changed()
+        }
+
+        @Throws(Exception::class)
+        private fun load(): JSONObject {
+            if (!migrationsReady) {
                 if (!migrationChecked) {
                     if (FILE.isFile) {
                         val old = JSONObject(TaskBroker.read(FILE))
@@ -84,16 +103,21 @@ internal class SystemAi {
                 MagpieSettings.migrate()
                 SystemAiSettings.ensurePresentationRoutes(SETTINGS)
                 SystemAiSettings.migrateSlots(SETTINGS)
+                SystemAiSettings.ensureAssistantTextRoute(SETTINGS)
                 SystemAiSettings.ensureMemoryGroup(SETTINGS)
-                val current = SystemAiSettings.read(SETTINGS)
-                val bindings = SETTINGS.get(MagpieSettings.SCENES)
-                if (bindings != null) {
-                    val digest = java.security.MessageDigest.getInstance("SHA-256")
-                        .digest((current.getLong("revision").toString() + "\u0000" + bindings + "\u0000" + SETTINGS.get(MagpieSettings.GROUPS)).toByteArray(StandardCharsets.UTF_8))
-                    current.put("revision", java.nio.ByteBuffer.wrap(digest).long and Long.MAX_VALUE)
-                }
-                return current
+                migrationsReady = true
             }
+            // One `settings list global` instead of a `settings get` per key.
+            val snapshot = SystemAiSettings.snapshot(TaskBroker.command("/system/bin/settings", "list", "global"))
+            val current = SystemAiSettings.read(snapshot)
+            val unified = SystemAiSettings.unified(snapshot)
+            val bindings = unified.get(MagpieSettings.SCENES)
+            if (bindings != null) {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest((current.getLong("revision").toString() + "\u0000" + bindings + "\u0000" + unified.get(MagpieSettings.GROUPS)).toByteArray(StandardCharsets.UTF_8))
+                current.put("revision", java.nio.ByteBuffer.wrap(digest).long and Long.MAX_VALUE)
+            }
+            return current
         }
 
         @JvmStatic

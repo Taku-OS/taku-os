@@ -32,7 +32,7 @@ class AudioEngineService : Service(), LiveVideoHost {
             "LIVE_TALK" -> when (request.profileId) {
                 AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request)
                 AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request)
-                AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, openingWakeCapture, liveHttp)
+                AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, openingWakeCapture, liveHttp, LiveConnectCue(this))
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
             }
             "SPEAK" -> KokoroDriver(this, request)
@@ -415,7 +415,10 @@ class AudioEngineService : Service(), LiveVideoHost {
                         if(!android.media.audiofx.AcousticEchoCanceler.isAvailable())throw AudioFailure("AEC_UNAVAILABLE","This device has no echo cancellation. Use turn-taking mode")
                     }
                     // An explicit session takes the microphone from passive wake listening.
-                    val id=openSession(owner,request,params.optString("requestKey"),resolved?.metadata,null) { event -> send(reply,event.json()) }
+                    val requestKey=params.optString("requestKey")
+                    val cue=LiveConnectCuePolicy.startCueOnOpen(purpose,fromWake=false,muted=request.muted,
+                        clientCued=!params.optBoolean("startCue",true),repeated=requestKey.isNotEmpty() && runtime.findRequest(owner,requestKey)!=null)
+                    val id=openSession(owner,request,requestKey,resolved?.metadata,null,cue) { event -> send(reply,event.json()) }
                     sessionInfo(owner,id).put("generation",id).put("phase",runtime.status(owner,id).phase.name).apply {
                         if(purpose=="LIVE_TALK")put("connectTiming",JSONObject().put("configCacheHit",refreshed==null).put("configRefreshMs",refreshMs ?: JSONObject.NULL))
                     }
@@ -455,11 +458,13 @@ class AudioEngineService : Service(), LiveVideoHost {
      * the Ear's running capture when this session starts from a wake word; its audio opens the turn.
      */
     private fun openSession(owner: String,request: AudioRequest,requestKey: String,metadata: DictationSessionMetadata?,
-        wakeCapture: StandbyVadEngine?,deliver: (AudioEvent)->Unit): String {
+        wakeCapture: StandbyVadEngine?,startCue: Boolean=false,deliver: (AudioEvent)->Unit): String {
         val purpose=request.purpose
         val call=purpose=="CALL_TRANSLATE"
         val media=purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")
         stopWakeListener()
+        // For a client that did not cue its own entry; a wake-word start already played it in upgradeWake.
+        if(startCue)WakeCue.play(this,"request")
         if(purpose=="SPEAK" || media || purpose=="LIVE_TALK")showPlaybackNotification(if(purpose=="LIVE_TALK")"Taku Live Talk" else if(call)"Taku is translating this call in both directions" else if(media)"Taku is translating video audio" else if(request.interruptible)"Taku is reading and listening for interruptions"else "Taku is reading",call || request.interruptible || purpose=="LIVE_TALK")
         RecordingCapture.setBusy(this, request.usesMicrophone() || runtime.microphoneBusy())
         openingWakeCapture=wakeCapture
@@ -483,7 +488,7 @@ class AudioEngineService : Service(), LiveVideoHost {
      */
     private fun upgradeWake(capture: StandbyVadEngine) {
         val w=WakeLive(SystemClock.elapsedRealtime())
-        WakeCue.play(this)
+        WakeCue.play(this,"wake")
         val snapshot=config
         val refusal=when {
             snapshot==null || !snapshot.optBoolean("enabled") || !snapshot.optBoolean("audioEnabled") -> "POLICY_DISABLED"

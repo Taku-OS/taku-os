@@ -27,6 +27,9 @@ internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, 
   fun reconfigureOutputRate(rate: Int) { if(rate != outputRate) { check(!capturing) { "rate change after capture" }; outputRate = rate; reconfigures++ } }
   fun start() { if(!prepared) prepare(); startCapture() }
   /** With [captureUpload] capture hands a frame to the driver's upload, as the real recorder loop does. */
+  /** Bytes the next [discardBuffered] reports; counts calls so tests see the reconnect drain. */
+  var buffered = 0; var discards = 0
+  fun discardBuffered(): Int { discards++; return buffered.also { buffered = 0 } }
   fun resumeClock() {}; fun stopNow() {}; fun capture() { if(captureUpload) listener.upload(byteArrayOf(1, 2), 2) }; fun play() {}
   fun release(): Boolean { active = false; prepared = false; capturing = false; released++; return true }; fun clear() { outputs.clear() }
   fun setSpeech(value: Boolean) { speaking = value; listener.speechChanged(value) }
@@ -50,15 +53,26 @@ internal class LiveVideoIo(context: Context, private val listener: Listener) {
 internal object EngineConfig {
   /** A fixture key lets openConnection() run; no network is used (newWebSocket is a fake). */
   var credential: String? = null
+  /** When set, execute() blocks like a slow broker read until released or the operation is closed. */
+  @Volatile var pending: java.util.concurrent.CountDownLatch? = null
+  @Volatile var closedReads = 0
   class Control(value: JSONObject): AutoCloseable {
-    fun execute(): JSONObject = credential?.let { JSONObject().put("key", it) } ?: error("No credentials or network are used by this harness")
-    override fun close() {}
+    @Volatile private var closed = false
+    fun execute(): JSONObject {
+      pending?.let { gate -> while(!closed && !gate.await(5, java.util.concurrent.TimeUnit.MILLISECONDS)) Unit }
+      if(closed) { closedReads++; error("closed while reading") }
+      return credential?.let { JSONObject().put("key", it) } ?: error("No credentials or network are used by this harness")
+    }
+    override fun close() { closed = true }
   }
 }
 internal object ModelResources { var ready = true; fun kwsReady(root: String) = ready; fun vadReady(root: String) = ready; fun root(context: Context) = ""; fun vadModel(root: String) = "" }
 internal class StandbyVadEngine(context: Context, model: String, onWake: (ByteArray) -> Unit, onPaused: (String?) -> Unit, keywords: List<String>? = null) {
   var taken=false; var expired=false; var blocked: String?=null
+  /** Trailing quiet of the kept command; tests move it as if the user spoke or paused. */
+  var quietMs=0L
   fun yieldReason(): String? = blocked
+  fun handoffQuietMs(): Long = quietMs
   fun start() {}; fun stop() {}; fun takeWakeAudio(): ByteArray { check(!taken);taken=true;if(expired)throw AudioFailure("WAKE_CAPTURE_EXPIRED","expired");return byteArrayOf(1,2,3,4) }
 }
 /** The real hooks need the OkHttp jar; LiveConnectHttpTest exercises them. */

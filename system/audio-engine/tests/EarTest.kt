@@ -67,6 +67,27 @@ fun main() {
     for(filter in 2..4) check(WakeFeedback.cue(2, filter) == WakeFeedback.Cue.None, "Do Not Disturb stays quiet: $filter")
     println("PASS wake hit cue: tone, vibration or nothing per ringer mode and Do Not Disturb")
 
+    // The engine's own start cue on the media stream must not void the wake command it announces;
+    // anyone else's media, a call or a communication app still does.
+    check(EarYield.reason(0, musicActive = false, ownCue = false) == null, "quiet phone: listen")
+    check(EarYield.reason(0, musicActive = true, ownCue = false) == "MEDIA", "other media yields")
+    check(EarYield.reason(0, musicActive = true, ownCue = true) == null, "own start cue does not yield")
+    for(mode in 1..3) check(EarYield.reason(mode, musicActive = true, ownCue = true) == "CALL", "a call yields even during the cue: $mode")
+    OwnStartCue.started(10_000)
+    check(OwnStartCue.sounding(10_000) && OwnStartCue.sounding(10_699), "tone, release and mixer tail")
+    check(!OwnStartCue.sounding(10_700), "media still active after the window belongs to someone else")
+    println("PASS ear yield: own start cue keeps the wake command; external media and calls still yield")
+
+    // The dialing pulse waits for a pause in the kept command.
+    val quiet = HandoffQuiet()
+    repeat(10) { quiet.window(false, 32) }
+    check(quiet.quietMs == 320L, "silence accumulates")
+    quiet.window(true, 32)
+    check(quiet.quietMs == 0L, "speech resets the pause")
+    repeat(22) { quiet.window(false, 32) }
+    check(quiet.quietMs >= LiveConnectCuePolicy.WAKE_QUIET_MS, "a 700 ms pause is reached")
+    println("PASS handoff quiet: trailing silence in the kept wake command")
+
     // Front-end counters: counts and timings only.
     EarDiagnostics.clear()
     EarDiagnostics.captureStarted("always_on")

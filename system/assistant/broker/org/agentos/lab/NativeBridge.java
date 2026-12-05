@@ -204,6 +204,7 @@ final class NativeBridge {
    case "diningPollInput":answer=DiningPollInput.control(input);break;
    case "liveTask":Call live=new Call("taku/liveTask",input);if(!enqueue(live))throw new IOException("BUSY");answer=live.result.get(40,TimeUnit.SECONDS);break;
    case "magpieSettingsChanged":MagpieSettings.schedule();answer=new JSONObject();break;
+   case "systemAiSettingsChanged":SystemAi.settingsChanged();answer=new JSONObject();break;
    case "agyGemini":
     if("use".equals(input.optString("action"))){
      // The switch itself is the existing connection select: refused while tasks run, Codex restarted.

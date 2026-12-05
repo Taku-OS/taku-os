@@ -138,4 +138,6 @@
  <string name="audio_home_proactive_max_value">At most %1$d remarks per 10 minutes</string>
  <string name="audio_home_proactive_dwell">Advanced: screen settle time</string>
  <string name="audio_home_proactive_dwell_value">Advanced: look after the screen stays still for %1$s s</string>
+    <string name="audio_home_recordings_section">Recordings</string>
+    <string name="audio_home_recordings">Local recording and history — off by default</string>
 </resources>

@@ -119,7 +119,7 @@ internal class LiveAudioIo(
     private var voicedFrames = 0
     private var quietFrames = 0
     private var noiseRms = 100.0
-    private var lastCapture = 0L
+    private val captureClock = LiveCaptureClock()
     private var lastHealthCheck = 0L
     var capturedFrames = 0L
         private set
@@ -353,15 +353,32 @@ internal class LiveAudioIo(
         if(!allowed()) { stopNow(); return }
         voicedFrames = 0; quietFrames = 0; noiseRms = 100.0
         resumeClock()
-        Log.i("AudioLive", "captureReady monotonicMs=$lastCapture source=VOICE_COMMUNICATION rate=16000 aec=${echo?.enabled} captureBufferFrames=${capture.bufferSizeInFrames} outputBufferFrames=${track.bufferSizeInFrames} outputRate=$outputRate playbackBoundMs=8000 uploadBoundBytes=48000")
+        Log.i("AudioLive", "captureReady monotonicMs=$lastHealthCheck source=VOICE_COMMUNICATION rate=16000 aec=${echo?.enabled} captureBufferFrames=${capture.bufferSizeInFrames} outputBufferFrames=${track.bufferSizeInFrames} outputRate=$outputRate playbackBoundMs=8000 uploadBoundBytes=48000")
     }
 
     /** Restarts the capture stall clock after the worker intentionally paused capture (reconnect). */
     fun resumeClock() {
-        lastCapture = SystemClock.elapsedRealtime(); lastHealthCheck = lastCapture
+        lastHealthCheck = SystemClock.elapsedRealtime(); captureClock.resume(lastHealthCheck)
     }
 
     fun resetVoice() { voicedFrames = 0; quietFrames = 0 }
+
+    /**
+     * Drops what the recorder buffered while the worker was not reading it (between a lost connection
+     * and the next ready), so the dialing pulse played meanwhile is never uploaded. Returns bytes dropped.
+     */
+    fun discardBuffered(): Int {
+        val capture = recorder ?: return 0
+        var dropped = 0
+        lock.withLock {
+            repeat(64) {
+                val count = capture.read(captureBuffer, 0, captureBuffer.size, AudioRecord.READ_NON_BLOCKING)
+                if(count <= 0) return dropped
+                dropped += count
+            }
+        }
+        return dropped
+    }
 
     fun capture() {
         val capture = recorder ?: return
@@ -371,8 +388,8 @@ internal class LiveAudioIo(
             listener.emit(route)
         }
         val now = SystemClock.elapsedRealtime()
-        if(now - lastCapture > 250) throw AudioFailure("QUEUE_BACKLOG", "Live capture processing stalled")
-        lastCapture = now
+        // A one-off worker gap drops a moment of audio but keeps the conversation; recurring gaps end it.
+        captureClock.read(now).takeIf { it > 0L }?.let { gap -> Log.w("AudioLive", "captureGap ms=$gap monotonicMs=$now") }
         if(now - lastHealthCheck >= 1000) {
             lastHealthCheck = now
             if(capture.activeRecordingConfiguration?.isClientSilenced == true) throw AudioFailure("CAPTURE_SILENCED", "Microphone capture was silenced")

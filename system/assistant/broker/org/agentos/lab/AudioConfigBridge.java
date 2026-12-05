@@ -11,7 +11,9 @@ import org.json.*;
 
 /** Root-owned settings subscription for the separately signed audio host. No credentials in snapshots. */
 final class AudioConfigBridge {
- private static final Map<LocalSocket,BlockingQueue<String>> subscribers=new ConcurrentHashMap<>();
+ private static final Map<Closeable,BlockingQueue<String>> subscribers=new ConcurrentHashMap<>();
+ static final long KEEPALIVE_SECONDS=10;
+ private static String published;
  private static final String DEFAULT_LIVE_PROFILE="fal-grok";
  private static final String GEMINI_LIVE_PROFILE="gemini-live";
  private static final String MOSS_LIVE_PROFILE="moss-live";
@@ -353,12 +355,19 @@ final class AudioConfigBridge {
    SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);
   } finally {changed();}
  }
- private static synchronized void attach(LocalSocket socket,BlockingQueue<String> queue)throws Exception {
-  queue.add(snapshot().toString());subscribers.put(socket,queue);
+ static synchronized void attach(Closeable socket,BlockingQueue<String> queue)throws Exception {
+  String current=snapshot().toString();
+  // A change nobody reported is visible to the new subscriber: hand it to the existing ones too.
+  if(published!=null&&!current.equals(published))offerAll(current);
+  published=current;queue.add(current);subscribers.put(socket,queue);
  }
  static synchronized void changed() {
-  try {String next=snapshot().toString();for(var entry:subscribers.entrySet())if(!entry.getValue().offer(next)){try{entry.getKey().close();}catch(Exception ignored){}subscribers.remove(entry.getKey());}}
-  catch(Exception e){for(LocalSocket socket:subscribers.keySet())try{socket.close();}catch(Exception ignored){}subscribers.clear();}
+  if(subscribers.isEmpty())return;
+  try {String next=snapshot().toString();published=next;offerAll(next);}
+  catch(Exception e){for(Closeable socket:subscribers.keySet())try{socket.close();}catch(Exception ignored){}subscribers.clear();}
+ }
+ private static void offerAll(String next){
+  for(var entry:subscribers.entrySet())if(!entry.getValue().offer(next)){try{entry.getKey().close();}catch(Exception ignored){}subscribers.remove(entry.getKey());}
  }
  /** Reason codes the engine maps to user messages; exception text is not forwarded. */
  static String failureCode(String operation,Exception error){
@@ -422,10 +431,18 @@ final class AudioConfigBridge {
    handedOff=true;
   }catch(Exception ignored){}finally{if(!handedOff)closeQuietly(socket);}
  }
+ /** The next line for a subscriber: a pushed snapshot, or after an idle period the last one again. */
+ static String nextFrame(BlockingQueue<String> queue,String last,long seconds)throws InterruptedException{
+  String next=queue.poll(seconds,TimeUnit.SECONDS);return next!=null?next:last;
+ }
  private static void subscribe(LocalSocket s){
   try(s){
    BlockingQueue<String> queue=new ArrayBlockingQueue<>(16);attach(s,queue);
-   while(true){String next=queue.poll(2,TimeUnit.SECONDS);if(next==null)next=snapshot().toString();s.getOutputStream().write((next+"\n").getBytes(StandardCharsets.UTF_8));s.getOutputStream().flush();}
+   // Pushed by changed() (local writes and Settings change events reported by the assistant's
+   // observer, including its resync when it is recreated). An idle period only resends the last
+   // snapshot so a closed engine socket is noticed; it never re-reads the configuration.
+   String last=null;
+   while(true){String next=nextFrame(queue,last,KEEPALIVE_SECONDS);if(next==null)continue;last=next;s.getOutputStream().write((next+"\n").getBytes(StandardCharsets.UTF_8));s.getOutputStream().flush();}
   }catch(Exception ignored){}finally{subscribers.remove(s);}
  }
 }

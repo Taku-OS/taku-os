@@ -4,4 +4,4 @@
 package android.os
 class Looper { companion object { fun getMainLooper()=Looper() } }
 class Handler(looper:Looper)
-object SystemClock { fun elapsedRealtime()=1000L }
+object SystemClock { var now=1000L; fun elapsedRealtime()=now }
