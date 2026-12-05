@@ -20,6 +20,8 @@ COROUTINES="$KOTLIN_LIB/kotlinx-coroutines-core-jvm.jar"
 test -f "$COROUTINES" || { echo "Missing $COROUTINES (bundled with the Kotlin compiler)" >&2; exit 1; }
 compile_jvm "$OUT/classes" "$OUT/json-20240303.jar:$COROUTINES" \
   "$MODULE"/tests/live-talk/fakes/*.kt \
+  "$ROOT"/system/audio-engine/contract/org/agentos/audio/*.kt \
+  "$ROOT/system/audio-engine/src/org/agentos/audio/AudioParameters.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveTalk.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveVoiceAnswer.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/SystemLivePolicy.kt" \
