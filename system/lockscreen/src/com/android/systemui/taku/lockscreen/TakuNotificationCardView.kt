@@ -43,6 +43,19 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
         fun onOpen(key: String)
         fun onDismiss(key: String)
         fun onAction(key: String, index: Int)
+        /** A long press on an expandable card: open or close its expanded form. */
+        fun onToggleExpanded(key: String) {}
+        /** A tap inside the app's own expanded layout. */
+        fun onAppIntent(key: String, intent: android.app.PendingIntent) {}
+        /** An AI action button (the app's agent prompt): run it. */
+        fun onAiAction(key: String, index: Int) {}
+        fun onAiTone(key: String, tone: String, draft: String) {}
+        fun onAiSend(key: String, text: String) {}
+        fun onAiCancel(key: String) {}
+        /** The run's consent question: "Allow" ([allow] true) or "Don't allow". */
+        fun onAiConsent(key: String, allow: Boolean) {}
+        /** The draft field gained or lost focus: the lock screen needs the keyboard while it has it. */
+        fun onDraftFocus(focused: Boolean) {}
     }
 
     var callbacks: Callbacks? = null
@@ -64,16 +77,60 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
         setPadding(pad, pad, pad, pad)
         isClickable = true
         setOnClickListener { card?.let { callbacks?.onOpen(it.key) } }
+        // Long press: expand what the app defined, or a short nudge when there is nothing to expand.
+        setOnLongClickListener {
+            val current = card ?: return@setOnLongClickListener false
+            if (current.expandable) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                callbacks?.onToggleExpanded(current.key)
+            } else {
+                nudge()
+            }
+            true
+        }
     }
 
-    fun bind(card: TakuNotificationCard) {
+    /** Shown expanded (the user long-pressed it, and the app defined an expanded form). */
+    var expanded = false
+        private set
+
+    /** The AI action running or finished on this card, shown inside its expanded form. */
+    private var aiRun: TakuAiRun? = null
+
+    fun bind(card: TakuNotificationCard, expanded: Boolean = false, run: TakuAiRun? = null) {
         val previous = this.card
+        val show = (expanded || run != null) && card.expandable
         this.card = card
-        if (previous != null && previous.sameContent(card)) return
+        if (previous != null && previous.sameContent(card) && show == this.expanded && run == aiRun) return
+        // Keep what the user typed into a draft across a rebind of the same draft.
+        val typed = draftField?.text?.toString()?.takeIf { aiRun?.generation == run?.generation && run?.state == TakuAiRun.State.READY }
+        this.expanded = show
+        aiRun = run
+        draftField = null
         removeAllViews()
-        addView(if (card.expanded) expandedContent(card) else compactContent(card))
+        addView(if (show) expandedContent(card) else compactContent(card))
+        if (typed != null) draftField?.setText(typed)
         contentDescription = listOfNotNull(card.appLabel, card.title, card.text).joinToString(", ")
         isClickable = card.clickable
+        isLongClickable = true
+    }
+
+    /**
+     * Nothing to expand: the card swells a little and settles back, with the system's "rejected"
+     * haptic, so the press is answered without changing anything.
+     */
+    fun nudge() {
+        performHapticFeedback(android.view.HapticFeedbackConstants.REJECT)
+        animate().cancel()
+        pivotX = width / 2f
+        pivotY = height / 2f
+        animate().scaleX(NUDGE_SCALE).scaleY(NUDGE_SCALE).setDuration(NUDGE_IN_MS)
+            .setInterpolator(android.view.animation.DecelerateInterpolator())
+            .withEndAction {
+                animate().scaleX(1f).scaleY(1f).setDuration(NUDGE_OUT_MS)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
+            }
+            .start()
     }
 
     // region Layouts
@@ -110,6 +167,7 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
 
     private fun expandedContent(card: TakuNotificationCard): View {
         minimumHeight = 0
+        val details = card.details
         val gap = dp(12f).toInt()
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -124,6 +182,8 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
             .apply { marginEnd = dp(4f).toInt() })
         header.addView(text(card.appLabel, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800),
             LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        // Where Figma has "Message 2/3": the app's summary text (`setSummaryText`), when it sets one.
+        details?.summary?.let { header.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800)) }
         column.addView(header)
 
         val panel = LinearLayout(context).apply {
@@ -138,7 +198,7 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        top.addView(text(card.title, TakuLockscreenFonts.hankenGroteskMedium, 16f, 1.5f, INK_900),
+        top.addView(text(details?.bigTitle ?: card.title, TakuLockscreenFonts.hankenGroteskMedium, 16f, 1.5f, INK_900),
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0f)
                 .apply { marginEnd = dp(8f).toInt() })
         if (card.showWhen) {
@@ -152,16 +212,54 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
             })
         }
         message.addView(top)
-        card.text?.let {
-            message.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800, maxLines = 4),
+        val below = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(8f).toInt() }
+        when {
+            // A conversation: its latest messages, sender above each.
+            details?.messages?.isNotEmpty() == true -> details.messages.forEach { item ->
+                val row = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+                item.sender?.takeIf { details.messages.size > 1 || it != (details.bigTitle ?: card.title) }
+                    ?.let { row.addView(text(it, TakuLockscreenFonts.hankenGroteskMedium, 14f, 1.42f, INK_900)) }
+                item.text?.let { row.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800, maxLines = 3)) }
+                message.addView(row, LinearLayout.LayoutParams(below))
+            }
+            // Big text: all of it (up to a screenful).
+            else -> (details?.bigText ?: card.text)?.let {
+                val lines = if (details?.bigText != null) BIG_TEXT_LINES else 4
+                message.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800, maxLines = lines),
+                    LinearLayout.LayoutParams(below))
+            }
+        }
+        // Inbox: one line each.
+        details?.lines?.forEach {
+            message.addView(text(it, TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_800),
                 LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-                    .apply { topMargin = dp(8f).toInt() })
+                    .apply { topMargin = dp(4f).toInt() })
         }
         panel.addView(message, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        column.addView(panel, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        // The message panel, and under it inside the same panel the AI run (Figma 979:1113).
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = panel.background
+            clipChildren = false
+            clipToPadding = false
+        }
+        panel.background = null
+        box.addView(panel, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        aiRun?.let { run ->
+            box.addView(aiSection(card, run), LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+                .apply { marginStart = dp(4f).toInt(); marginEnd = dp(4f).toInt(); bottomMargin = dp(4f).toInt() })
+        }
+        clipChildren = false
+        column.clipChildren = false
+        column.addView(box, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
             .apply { topMargin = dp(4f).toInt() })
+        details?.let { extraBlock(card, it) }?.let { block ->
+            column.addView(block, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = gap })
+        }
 
-        if (card.actions.isNotEmpty()) {
+        if (card.actions.isNotEmpty() && aiRun == null) {
             val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
             card.actions.forEachIndexed { position, action ->
                 val primary = position == card.actions.lastIndex
@@ -176,6 +274,162 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
         return column
     }
 
+    /** Big picture, progress, or the app's own expanded layout, under the message panel. */
+    private fun extraBlock(card: TakuNotificationCard, details: TakuCardDetails): View? {
+        details.custom?.let { remote ->
+            val frame = FrameLayout(context).apply {
+                background = GradientDrawable().apply { setColor(PANEL_FILL); cornerRadius = dp(12f) }
+                clipToOutline = true
+            }
+            val view = TakuRemoteViews.inflate(remote, context, frame) { intent -> callbacks?.onAppIntent(card.key, intent) }
+                ?: return null
+            frame.addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            return frame
+        }
+        details.picture?.let { icon ->
+            val drawable = try { icon.loadDrawable(context) } catch (error: RuntimeException) { null } ?: return null
+            return ImageView(context).apply {
+                setImageDrawable(drawable)
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                maxHeight = dp(PICTURE_MAX_DP).toInt()
+                contentDescription = details.pictureDescription
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(12f))
+                    }
+                }
+                clipToOutline = true
+            }
+        }
+        if (details.progressMax > 0 || details.indeterminate) {
+            return android.widget.ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+                isIndeterminate = details.indeterminate
+                max = details.progressMax.coerceAtLeast(1)
+                progress = details.progress
+                progressTintList = ColorStateList.valueOf(FOREGROUND)
+                progressBackgroundTintList = ColorStateList.valueOf(BUTTON_FILL)
+                indeterminateTintList = ColorStateList.valueOf(FOREGROUND)
+            }
+        }
+        return null
+    }
+
+    private var draftField: android.widget.EditText? = null
+
+    /**
+     * The AI run inside the expanded card (Figma 979:783, 979:1033): while working, a glowing box;
+     * a reply draft as an editable field with Shorter / Warmer / Cooler and Cancel / Send reply; a
+     * result as text with Close; while consent is asked (in a centred alert), a waiting box
+     * ([consentSection]). Nothing is sent without "Send reply".
+     */
+    private fun aiSection(card: TakuNotificationCard, run: TakuAiRun): View {
+        val section = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        if (run.state == TakuAiRun.State.CONSENT) return consentSection(section, card, run)
+        val glow = TakuAiGlowDrawable(density, working = run.state == TakuAiRun.State.WORKING)
+        val box: TextView = when {
+            run.state == TakuAiRun.State.READY && run.mode == TakuAgentAction.RESULT_REPLY ->
+                android.widget.EditText(context).also { field ->
+                    draftField = field
+                    field.setText(run.text)
+                    field.inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                        android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                    field.maxLines = 6
+                    // The lock screen's window takes no input until asked: ask on the first touch, so the
+                    // field can take focus and the keyboard; give it back when the field loses focus.
+                    field.setOnTouchListener { _, event ->
+                        if (event.actionMasked == MotionEvent.ACTION_DOWN && !field.hasFocus()) callbacks?.onDraftFocus(true)
+                        false
+                    }
+                    field.setOnFocusChangeListener { _, focused -> if (!focused) callbacks?.onDraftFocus(false) }
+                }
+            else -> TextView(context)
+        }
+        box.apply {
+            text = when (run.state) {
+                TakuAiRun.State.WORKING -> run.text ?: TakuAiStrings.working(context, run.mode)
+                TakuAiRun.State.READY -> run.text
+                TakuAiRun.State.FAILED, TakuAiRun.State.CONSENT -> TakuAiStrings.failed(context, run.error, run.reason)
+            }
+            typeface = TakuLockscreenFonts.hankenGrotesk
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setLineHeight(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f * 1.42f, resources.displayMetrics).toInt())
+            letterSpacing = -0.01f
+            includeFontPadding = false
+            setTextColor(if (run.state == TakuAiRun.State.READY) INK_800 else INK_700)
+            background = glow
+            val pad = dp(8f).toInt()
+            setPadding(pad, pad, pad, pad)
+            minHeight = dp(56f).toInt()
+        }
+        section.addView(box, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        if (run.state == TakuAiRun.State.WORKING) glow.start(box)
+
+        if (run.state == TakuAiRun.State.READY && run.mode == TakuAgentAction.RESULT_REPLY) {
+            val tones = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            tones.addView(ImageView(context).apply { setImageBitmap(TakuAiIconAssets.wand) },
+                LinearLayout.LayoutParams(dp(16f).toInt(), dp(16f).toInt()).apply { marginEnd = dp(8f).toInt() })
+            TakuAiStrings.tones(context).forEach { (tone, label) ->
+                tones.addView(text(label, TakuLockscreenFonts.hankenGroteskMedium, 14f, 1.42f, INK_800).apply {
+                    background = GradientDrawable().apply { setColor(TONE_FILL); cornerRadius = dp(16f) }
+                    setPadding(dp(12f).toInt(), dp(4f).toInt(), dp(12f).toInt(), dp(4f).toInt())
+                    isClickable = true
+                    setOnClickListener { callbacks?.onAiTone(card.key, tone, draftField?.text?.toString() ?: run.text.orEmpty()) }
+                }, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8f).toInt() })
+            }
+            section.addView(tones, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(8f).toInt() })
+        }
+
+        val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val sendable = run.state == TakuAiRun.State.READY && run.mode == TakuAgentAction.RESULT_REPLY
+        buttons.addView(plainButton(
+            if (sendable || run.state == TakuAiRun.State.WORKING) context.getString(android.R.string.cancel)
+            else TakuAiStrings.close(context), primary = !sendable && run.state != TakuAiRun.State.WORKING,
+        ) { callbacks?.onAiCancel(card.key) }, LinearLayout.LayoutParams(0, dp(40f).toInt(), 1f))
+        if (sendable) {
+            buttons.addView(plainButton(TakuAiStrings.sendReply(context), primary = true) {
+                callbacks?.onAiSend(card.key, draftField?.text?.toString() ?: run.text.orEmpty())
+            }, LinearLayout.LayoutParams(0, dp(40f).toInt(), 1f).apply { marginStart = dp(8f).toInt() })
+        }
+        section.addView(buttons, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(16f).toInt() })
+        return section
+    }
+
+    /**
+     * A run waiting for the user's consent: the question itself is the centred alert
+     * ([TakuAiConsentDialog]); the card only waits, with the still AI box and no buttons.
+     */
+    private fun consentSection(section: LinearLayout, card: TakuNotificationCard, run: TakuAiRun): View {
+        section.addView(text(TakuAiStrings.waitingConsent(context), TakuLockscreenFonts.hankenGrotesk, 14f, 1.42f, INK_700).apply {
+            background = TakuAiGlowDrawable(density, working = false)
+            val pad = dp(8f).toInt()
+            setPadding(pad, pad, pad, pad)
+            minHeight = dp(56f).toInt()
+        }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        return section
+    }
+
+    private fun plainButton(label: CharSequence, primary: Boolean, onClick: () -> Unit): TextView =
+        text(label, TakuLockscreenFonts.hankenGrotesk, 16f, 1.5f, if (primary) Color.WHITE else FOREGROUND).apply {
+            gravity = Gravity.CENTER
+            val shape = GradientDrawable().apply {
+                setColor(if (primary) FOREGROUND else BUTTON_FILL)
+                cornerRadius = dp(20f)
+            }
+            background = RippleDrawable(ColorStateList.valueOf(if (primary) PRESSED_ON_DARK else PRESSED), shape, null)
+            isClickable = true
+            setOnClickListener { onClick() }
+        }
+
     private fun button(key: String, action: TakuCardAction, primary: Boolean): TextView =
         text(action.title, TakuLockscreenFonts.hankenGrotesk, 16f, 1.5f, if (primary) Color.WHITE else FOREGROUND).apply {
             gravity = Gravity.CENTER
@@ -186,11 +440,25 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
             background = RippleDrawable(ColorStateList.valueOf(if (primary) PRESSED_ON_DARK else PRESSED), shape, null)
             setPadding(dp(12f).toInt(), 0, dp(12f).toInt(), 0)
             isClickable = true
-            setOnClickListener { callbacks?.onAction(key, action.index) }
+            if (action.agent != null) {
+                // An AI action: the sparkle before the app's own title (Figma 979:783), and Taku runs it.
+                val sparkle = android.graphics.drawable.BitmapDrawable(resources, TakuAiIconAssets.sparkle).apply {
+                    val size = dp(16f).toInt()
+                    setBounds(0, 0, size, size)
+                    setTint(if (primary) Color.WHITE else FOREGROUND)
+                }
+                setCompoundDrawablesRelative(sparkle, null, null, null)
+                compoundDrawablePadding = dp(4f).toInt()
+                setOnClickListener { callbacks?.onAiAction(key, action.index) }
+            } else {
+                setOnClickListener { callbacks?.onAction(key, action.index) }
+            }
         }
 
     private fun picture(card: TakuNotificationCard, sizeDp: Float, radiusDp: Float): ImageView =
         ImageView(context).apply {
+            // The group's count badge sits on it (TakuNotificationGroupView).
+            tag = PICTURE_TAG
             scaleType = ImageView.ScaleType.CENTER_CROP
             val image: Drawable? = card.image?.let { icon ->
                 try {
@@ -337,6 +605,15 @@ class TakuNotificationCardView(context: Context) : FrameLayout(context) {
     private fun dp(value: Float) = value * density
 
     companion object {
+        private val TONE_FILL = Color.argb(0.48f, 1f, 1f, 1f)
+        /** BigTextStyle shows this many lines at most. */
+        const val BIG_TEXT_LINES = 12
+        const val PICTURE_MAX_DP = 240f
+        const val NUDGE_SCALE = 1.03f
+        const val NUDGE_IN_MS = 110L
+        const val NUDGE_OUT_MS = 260L
+        /** Tag of the card's picture view. */
+        const val PICTURE_TAG = "taku_card_picture"
         private const val TAG = "TakuNotificationCard"
         /** surface/700: white at 64 %. */
         private val CARD_FILL = Color.argb(0.64f, 1f, 1f, 1f)
