@@ -1,0 +1,21 @@
+# Development Pixel profile only. Starts no camera or cloud request.
+service taku_camera_effect /system/bin/app_process64 -Xdeny-art-apex-data-files -Xonly-use-system-oat-files -Djava.library.path=/system_ext/lib64/taku-camera-effect:/system/lib64 /system/bin --nice-name=org.taku.camera.effect org.taku.camera.effect.EffectService /system_ext/framework/taku-camera-effect.apk /data/misc/taku-camera-effect/config.properties
+    class late_start
+    user root
+    group root system graphics
+    seclabel u:r:taku_camera_effect:s0
+    setenv CLASSPATH /system_ext/framework/taku-camera-effect.apk
+    setenv LD_LIBRARY_PATH /system_ext/lib64/taku-camera-effect:/system/lib64
+    disabled
+    oneshot
+
+on post-fs-data
+    mkdir /data/misc/taku-camera-effect 0700 root root
+    setprop sys.taku.camera.ai 0
+
+on property:sys.boot_completed=1 && property:ro.taku.camera.bridge=pixel9-framework-v1
+    start taku_camera_effect
+
+# No automatic restart or residual replacement after the processor dies.
+on property:init.svc.taku_camera_effect=stopped
+    setprop sys.taku.camera.ai 0
