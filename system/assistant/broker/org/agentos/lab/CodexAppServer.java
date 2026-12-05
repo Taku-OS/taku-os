@@ -36,6 +36,7 @@ public final class CodexAppServer implements AutoCloseable {
     private static final class MissingThread extends IOException {}
     private volatile boolean closed;
     private final boolean magpie;
+    private final String workerRelayId;
     private String defaultModel;
     private final Map<String, String> threadModels = new HashMap<>();
     private static final String EOF = "\u0000";
@@ -211,11 +212,27 @@ public final class CodexAppServer implements AutoCloseable {
         magpie = ModelConnection.local();
         ProcessBuilder builder = new ProcessBuilder(ModelConnection.command())
                 .redirectError(new File("/dev/null"));
-        if (magpie) builder.environment().put("TAKU_MAGPIE_KEY", MagpieGatewayAuth.waitForToken(5_000L));
+        builder.environment().remove("TAKU_MAGPIE_KEY");
+        String relayId = null;
+        if (magpie) {
+            MagpieWorkerRelay relay = MagpieWorkerRelay.shared();
+            relayId = instance;
+            builder.environment().put("TAKU_MAGPIE_WORKER_TOKEN", relay.issueWorkerToken(relayId));
+        }
+        workerRelayId = relayId;
         builder.environment().put(TurnProcesses.OWNER_ENV, instance);
-        process = builder.start();
+        try {
+            process = builder.start();
+        } catch (Exception unavailable) {
+            if (relayId != null) MagpieWorkerRelay.revokeShared(relayId);
+            throw unavailable;
+        }
         try { processes = new TurnProcesses(instance); }
-        catch (Exception unavailable) { process.destroyForcibly(); throw unavailable; }
+        catch (Exception unavailable) {
+            if (relayId != null) MagpieWorkerRelay.revokeShared(relayId);
+            process.destroyForcibly();
+            throw unavailable;
+        }
         input =
                 new BufferedWriter(
                         new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
@@ -606,6 +623,7 @@ public final class CodexAppServer implements AutoCloseable {
         processes.close();
         NativeBridge.closed();
         closed = true;
+        if (workerRelayId != null) MagpieWorkerRelay.revokeShared(workerRelayId);
         reader.interrupt();
         try {
             input.close();
@@ -749,6 +767,11 @@ public final class CodexAppServer implements AutoCloseable {
                 AgentViews.index();
                 result = new JSONObject(TaskBroker.read(new File(AgentViews.ROOT, "threads.json")));
                 SessionRemovalRuntime.filter(result);
+            } else if ("thread/activity/markRead".equals(method)) {
+                String id = params.getString("threadId");
+                if (!id.matches("[a-f0-9-]{36}")) throw new IOException("Invalid conversation identifier");
+                result = ThreadActivity.markRead(id, System.currentTimeMillis());
+                AgentViews.index();
             } else if ("thread/name/set".equals(method)) {
                 String id = params.getString("threadId"), name = params.getString("name").trim();
                 if (!id.matches("[a-f0-9-]{36}") || name.isEmpty() || name.length() > 120)
@@ -884,6 +907,7 @@ public final class CodexAppServer implements AutoCloseable {
                     new JSONObject(request.toString()).put("replyMode", chat ? "primary" : "disabled"));
             JSONArray content = ComposerInput.text(request.getString("prompt"));
             if (request.has("panelUpdate")) ComposerInput.appendPanelContext(content, request.optString("panelContext"));
+            ComposerInput.appendQuote(content, request.optJSONObject("quote"));
             ComposerInput.appendPlugins(content, request.optJSONArray("plugins"));
             if ((!chat || request.optBoolean("includeScreenshot", false))
                     && new File(request.optString("screenshot")).isFile())

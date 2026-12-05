@@ -12,8 +12,11 @@ const INPUT = Array.from({length: SAMPLES + 1}, (_, i) => i / SAMPLES);
 const POSES = INPUT.map(at => thinkingPose(at * CYCLE_MS));
 const TRACKS = REST_OPACITY.map((_, dot) => ({opacity: POSES.map(pose => pose.opacity[dot]), scale: POSES.map(pose => pose.scale[dot])}));
 
-/** The 16 dp nine-dot loader from the app-building capsule, in the chat's text colour. */
-export function WorkingDots({size = 16}: {size?: number}) {
+/**
+ * The 16 dp nine-dot loader from the app-building capsule, in the chat's text colour, or in
+ * [color] where it sits on a fixed surface (the Taku Bot badge's dark disc, white dots).
+ */
+export function WorkingDots({size = 16, color}: {size?: number; color?: string}) {
   const moving = useMotionAllowed();
   const [phase] = useState(() => new Animated.Value(0));
   useEffect(() => {
@@ -30,7 +33,7 @@ export function WorkingDots({size = 16}: {size?: number}) {
       // Reduced motion shows the resting pattern.
       const opacity = moving ? phase.interpolate({inputRange: INPUT, outputRange: TRACKS[index].opacity}) : REST_OPACITY[index];
       const scale = moving ? phase.interpolate({inputRange: INPUT, outputRange: TRACKS[index].scale}) : 1;
-      return <Animated.View key={index} style={[styles.dot, {
+      return <Animated.View key={index} style={[styles.dot, color ? {backgroundColor: color} : null, {
         left: cx * unit - radius, top: cy * unit - radius, width: radius * 2, height: radius * 2, borderRadius: radius,
         opacity, transform: [{scale}],
       }]}/>;

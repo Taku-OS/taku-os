@@ -20,6 +20,15 @@ internal object ComposerAttachments {
     private const val LIMIT = 20_000_000L
     private const val THUMBNAIL_PX = 256
     private const val UNREFERENCED_MS = 7L * 24 * 60 * 60 * 1000
+    /**
+     * A sent image stays viewable in its conversation (issue #131 F04) this long: nothing but the
+     * conversation's history names it once it is sent, so the week for unreferenced files is too short.
+     */
+    private const val SENT_IMAGE_MS = 90L * 24 * 60 * 60 * 1000
+    /** Sent images are served this large at most to view, and thumbnails at this size. */
+    private const val VIEW_PX = 2048
+    private const val SENT_THUMBNAIL_PX = 512
+    private val FILE_ID = Regex("[0-9a-fA-F-]{36}")
     /** An attachment path as stored in preferences; JSON text may escape the slash. */
     private val STORED_NAME = Regex("""composer-attachments\\?/([0-9a-fA-F-]{36})""")
 
@@ -51,8 +60,10 @@ internal object ComposerAttachments {
     fun sweep(context: Context) {
         val root = if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir
         val files = File(root, "composer-attachments").listFiles() ?: return
-        val cutoff = System.currentTimeMillis() - UNREFERENCED_MS
-        val stale = files.filter { it.isFile && !it.name.startsWith("screen-") && it.lastModified() < cutoff }
+        val now = System.currentTimeMillis()
+        val cutoff = now - UNREFERENCED_MS
+        val stale = files.filter { it.isFile && !it.name.startsWith("screen-") && it.lastModified() < cutoff &&
+            (it.lastModified() < now - SENT_IMAGE_MS || !isImage(it)) }
         if (stale.isEmpty()) return
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
         // The lock composer state changes under, so a file is never judged while it is being referenced.
@@ -62,6 +73,45 @@ internal object ComposerAttachments {
                 if (value is String && value.contains("composer-attachments"))
                     STORED_NAME.findAll(value).forEach { referenced.add(it.groupValues[1]) }
             for (file in stale) if (file.name !in referenced) file.delete()
+        }
+    }
+
+    private fun isImage(file: File): Boolean {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        return bounds.outWidth > 0 && bounds.outHeight > 0
+    }
+
+    /**
+     * An image sent in a conversation, by the stored file's ID (the last segment of the path its
+     * message names): a thumbnail, or the image to view, as JPEG. Only files directly in the
+     * attachments folder; `ATTACHMENT_UNAVAILABLE` once it is gone.
+     */
+    @JvmStatic
+    fun sentImage(context: Context, id: String, thumb: Boolean): ByteArray {
+        if (!FILE_ID.matches(id)) throw IOException("INVALID_ARGUMENT")
+        // The shared runtime folder holds new attachments; images sent before it existed stay in app files.
+        for (base in listOf(TaskRuntime.ROOT, context.filesDir)) {
+            val root = File(base, "composer-attachments").canonicalFile
+            val file = File(root, id).canonicalFile
+            if (file.parentFile == root && file.isFile) return jpeg(file.path, if (thumb) SENT_THUMBNAIL_PX else VIEW_PX)
+        }
+        throw IOException("ATTACHMENT_UNAVAILABLE")
+    }
+
+    private fun jpeg(path: String, maxPx: Int): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        if (longest <= 0 || longest > 32_768) throw IOException("ATTACHMENT_UNAVAILABLE")
+        var sample = 1
+        while (longest / sample > maxPx) sample *= 2
+        val bitmap = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: throw IOException("ATTACHMENT_UNAVAILABLE")
+        try {
+            return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+        } finally {
+            bitmap.recycle()
         }
     }
 

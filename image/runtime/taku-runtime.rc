@@ -1,7 +1,7 @@
 service taku_netguard /system_ext/bin/taku-netguard
     class late_start
     user root
-    group root system
+    group root system shell
     seclabel u:r:taku_netguard:s0
     oneshot
     disabled
@@ -9,7 +9,7 @@ service taku_netguard /system_ext/bin/taku-netguard
 service taku_broker /system_ext/bin/taku-runtime-start broker
     class late_start
     user system
-    group system inet input graphics
+    group system shell inet input graphics
     seclabel u:r:taku_broker:s0
     disabled
     restart_period 10
@@ -17,7 +17,7 @@ service taku_broker /system_ext/bin/taku-runtime-start broker
 service taku_display /system_ext/bin/taku-runtime-start display
     class late_start
     user system
-    group system inet input graphics
+    group system shell inet input graphics
     seclabel u:r:taku_display:s0
     disabled
     restart_period 10
@@ -32,7 +32,9 @@ service taku_resolver /system_ext/bin/taku-runtime-start resolver
     restart_period 10
 
 on post-fs-data
-    mkdir /data/local/agentos 0750 system system
+    mkdir /data/local/agentos 0750 system shell
+    chown system shell /data/local/agentos
+    chmod 0750 /data/local/agentos
     mkdir /data/local/agentos/home 0700 system system
     mkdir /data/local/agentos/work 0700 system system
     mkdir /data/local/agentos/tmp 0700 system system
@@ -40,10 +42,22 @@ on post-fs-data
     mkdir /data/local/agentos/ai/credentials 0700 system system
     mkdir /data/local/agentos/private 0700 system system
     mkdir /data/local/agentos/magpie 0700 system system
-    mkdir /data/local/agentos/virtual-display 0700 system system
-    mkdir /data/local/agentos/runtime 0750 system system
-    mkdir /data/local/agentos/runtime/sockets 0750 system system
+    mkdir /data/local/agentos/virtual-display 0770 system shell
+    chown system shell /data/local/agentos/virtual-display
+    chmod 3770 /data/local/agentos/virtual-display
+    mkdir /data/local/agentos/virtual-display/screens 0770 system shell
+    chown system shell /data/local/agentos/virtual-display/screens
+    chmod 3770 /data/local/agentos/virtual-display/screens
+    mkdir /data/local/agentos/runtime 0750 system shell
+    chown system shell /data/local/agentos/runtime
+    chmod 0750 /data/local/agentos/runtime
+    mkdir /data/local/agentos/runtime/sockets 0770 system shell
+    chown system shell /data/local/agentos/runtime/sockets
+    chmod 3770 /data/local/agentos/runtime/sockets
     mkdir /data/local/agentos/runtime/composer-attachments 0750 system system
+    chown system system /data/local/agentos/runtime/composer-attachments
+    chmod 0750 /data/local/agentos/runtime/composer-attachments
+    chmod 0640 /data/local/agentos/network-proxy
     restorecon_recursive /data/local/agentos
 
 on property:sys.boot_completed=1

@@ -70,6 +70,12 @@ def extract_codex_prebuilt(archive_path, member_name, dest_path, expected_sha=No
     print('Unpacked verified Codex binary:', dest_path.relative_to(ROOT))
 
 
+# The preinstalled FlClash keeps its upstream signature; stage its JNI for a read-only install.
+flclash = ROOT / 'adapters/network-client/prepare-rom.py'
+if flclash.is_file() and any(item['path'].startswith('adapters/network-client/downloads/') and
+                             (not args.asset or item['path'] in args.asset) for item in lock['assets']):
+    subprocess.run([sys.executable, str(flclash)], check=True)
+
 if not args.asset:
     codex_item = next(i for i in lock['assets'] if i['path'] == 'adapters/codex-runtime/downloads/codex.tar.gz')
     extract_codex_prebuilt(

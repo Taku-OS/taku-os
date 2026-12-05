@@ -94,3 +94,6 @@ allow taku_agent_worker taku_display:unix_stream_socket connectto;
 neverallow { taku_agent_worker taku_system_app } taku_secret_file:{ dir file lnk_file sock_file fifo_file } *;
 # 2. Worker must never connect directly to taku_system_app's Supabase JWT token socket.
 neverallow taku_agent_worker taku_system_app:unix_stream_socket connectto;
+# 3. ADB shell must never access plaintext credentials or taku_system_app's token socket.
+neverallow shell taku_secret_file:{ dir file lnk_file sock_file fifo_file } *;
+neverallow shell taku_system_app:unix_stream_socket connectto;

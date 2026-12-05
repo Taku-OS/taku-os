@@ -40,6 +40,8 @@ userdata*
 /tooling/app-kit/runtime/esbuild
 /adapters/codex-runtime/downloads/
 /adapters/magpie-runtime/downloads/
+/adapters/network-client/downloads/
+/adapters/network-client/prebuilt/
 /system/call-translation/downloads/
 /system/inputmethod/jni/prebuilt/
 /system/audio-engine/prebuilt/

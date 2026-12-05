@@ -35,10 +35,12 @@ control() {
 # Serialize the entire lifecycle, including default init cleanup after the old host
 # exits. Otherwise an overlapping start could create a new host before ctl.stop.
 # The kernel releases this lock on exit; it is separate from the host's lifetime lock.
+umask 0007
 case "$action" in
  start|stop|removal-stop)
   mkdir -p "$D"
   exec 9>"$D/lifecycle.lock"
+  chmod 0660 "$D/lifecycle.lock" 2>/dev/null || true
   attempts=0
   # Android mksh marks persistent exec descriptors CLOEXEC. The explicit
   # self-duplication makes fd 9 available to flock while the shell retains it.
