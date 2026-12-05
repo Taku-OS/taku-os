@@ -102,22 +102,30 @@ bar are singletons.
 
 ## Architecture
 
-```
- ┌──────────── SystemUI process (native shell; never waits on content) ─────────────┐
- │ IslandSources ─▶ IslandRepository ─▶ IslandArbiter ─▶ IslandPresenter (state+motion)│
- │  · NotifPipeline extractor: Live Updates + taku.island extras                       │
- │  · system events: call (Telecom/CallStyle), alarm (CATEGORY_ALARM FSI), rec/cast     │
- │ CompactCapsule : Compose in StatusBarRoot over cutout_space_view                     │
- │ ExpandedCard   : TYPE_STATUS_BAR_ADDITIONAL window, non-modal, touchable = card      │
- │ Agent/query API: content provider · `cmd statusbar island …` · Settings · dumpsys    │
- └──────────▲───────────────────────────────────────────────▲───────────────────────┘
-   notifications (data, actions)                    SurfacePackage (rich card body)
- ┌──────────┴────────────────────┐            ┌─────────────┴─────────────────────────┐
- │ Producers                      │            │ Content host (org.agentos.agent)       │
- │ · AssistantSession (home + AI) │            │ · IslandContentService +               │
- │ · third-party Live Updates     │            │   SurfaceControlViewHost               │
- │ · Taku apps with taku.island.* │            │ · AI card body (Compose / RN)          │
- └────────────────────────────────┘            └────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    subgraph Producers["Producers"]
+        P1["AssistantSession (Home + AI)"]
+        P2["Third-party Live Updates"]
+        P3["Taku apps with taku.island.*"]
+    end
+
+    subgraph SystemUI["SystemUI Process (native shell; never waits on content)"]
+        Src["IslandSources<br/>NotifPipeline (Live Updates + taku.island extras)<br/>System events (call, alarm FSI, rec/cast)"]
+        Repo["IslandRepository"]
+        Arb["IslandArbiter"]
+        Pres["IslandPresenter (state + motion)<br/>CompactCapsule (StatusBarRoot over cutout)<br/>ExpandedCard (TYPE_STATUS_BAR_ADDITIONAL, non-modal)"]
+        Api["Agent / Query API<br/>ContentProvider · cmd statusbar island · Settings · dumpsys"]
+        Src --> Repo --> Arb --> Pres
+        Api --- Repo
+    end
+
+    subgraph ContentHost["Content Host (org.agentos.agent)"]
+        Host["IslandContentService + SurfaceControlViewHost<br/>AI card body (Compose / RN)"]
+    end
+
+    Producers -->|"notifications (data, actions)"| Src
+    ContentHost -->|"SurfacePackage (rich card body)"| Pres
 ```
 
 - **Repository:** island items keyed by notification key; in memory; revision order from

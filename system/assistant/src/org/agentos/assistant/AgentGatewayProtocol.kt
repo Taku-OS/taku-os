@@ -54,12 +54,19 @@ internal class AgentGatewayProtocol private constructor() {
             "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "readAccount", "openAssistantConnection",
             "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
-            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission",
+            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
             LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL,
             "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev")
+        /**
+         * What the Proactivity page and the chat's proposal cards do on the event bus's user surface
+         * (`proactiveEvents`, the open-access `events/<operation>` calls). Producing events and purging
+         * a conversation stay with the Agent interface: the GUI does neither.
+         */
+        @JvmField val EVENT_OPERATIONS: Set<String> = java.util.Set.of("status", "list", "set", "delete",
+            "authorize", "proposals", "confirm", "decline", "log")
         @JvmField val QUESTIONS: Set<String> = java.util.Set.of("phone/askUser", "phone/confirmAction",
             "phone/action/requestApproval", "item/tool/requestUserInput")
         private val SECRET_KEYS: Set<String> = java.util.Set.of("accesstoken", "refreshtoken", "idtoken",
@@ -170,7 +177,7 @@ internal class AgentGatewayProtocol private constructor() {
                 COMPOSER_ATTACH, COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE,
                 COMPOSER_PRESERVE_DRAFT, COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK -> {
                     val fields = when (action) {
-                        COMPOSER_ATTACH -> setOf("threadId", "expectedRevision", "name", "mime", "uri")
+                        COMPOSER_ATTACH -> setOf("threadId", "expectedRevision", "name", "mime", "uri", "menuContext")
                         COMPOSER_REMOVE -> setOf("threadId", "expectedRevision", "attachmentId")
                         COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE -> setOf("threadId", "expectedRevision", "pluginId")
                         COMPOSER_OPTIONS_WRITE -> setOf("threadId", "options")
@@ -190,6 +197,11 @@ internal class AgentGatewayProtocol private constructor() {
                     if (action == COMPOSER_ATTACH) {
                         if (text(input, "name", 255).any { it.isISOControl() } ||
                             !text(input, "mime", 128).matches(Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+"))) throw IOException("INVALID_ARGUMENT")
+                        if (input.has("menuContext")) {
+                            val scan = input.optJSONObject("menuContext") ?: throw IOException("INVALID_ARGUMENT")
+                            if (!input.getString("mime").startsWith("image/") || scan.opt("menuText") !is String ||
+                                scan.optJSONArray("dishes") == null || scan.toString().length > 16_000) throw IOException("INVALID_ARGUMENT")
+                        }
                         if (input.has("uri")) text(input, "uri", 4096)
                     }
                     if (action == COMPOSER_REMOVE) requireId(input, "attachmentId")
@@ -267,7 +279,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
                 "decide" -> java.util.Set.of("state", "questions")
                 "generateUi" -> java.util.Set.of("requestId", "instructions", "prompt", "catalogVersion")
-                "panels", "cardView" -> java.util.Set.of("operation", "args")
+                "panels", "cardView", "events" -> java.util.Set.of("operation", "args")
                 "setSystemAi" -> java.util.Set.of("enabled")
                 "bindSystemAi" -> java.util.Set.of("scene", "group")
                 "bindSystemAiModel" -> java.util.Set.of("scene", "model")
@@ -322,6 +334,13 @@ internal class AgentGatewayProtocol private constructor() {
             if (action == "panels" || action == "cardView") {
                 text(input, "operation", 32)
                 input.getJSONObject("args")
+            }
+            if (action == "events") {
+                if (text(input, "operation", 16) !in EVENT_OPERATIONS) throw IOException("UNSUPPORTED_EVENT_OPERATION")
+                // The gateway names the native operation and its action; a request never does. The task
+                // service validates every other field of `args`, as it does for `events/<operation>`.
+                val args = input.getJSONObject("args")
+                if (args.has("op") || args.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
             }
             if (action == "mainReply") {
                 if (input.optString("action") != "read") throw IOException("INVALID_ARGUMENT")
@@ -434,6 +453,7 @@ internal class AgentGatewayProtocol private constructor() {
             for (key in fields) {
                 if (!params.has(key)) continue
                 val value = when {
+                    method == "thread/name/updated" && params.opt(key) is String -> LegacyMenuFrame.preview(params.getString(key))
                     method == "session/reply" && key == "reply" -> params.getJSONObject(key)
                     method == "session/snapshot" && key == "thread" -> threadView(params.getJSONObject(key))
                     key == "turn" && (method == "turn/started" || method == "turn/completed") -> {
@@ -619,6 +639,20 @@ internal class AgentGatewayProtocol private constructor() {
                 while (keys.hasNext()) {
                     val key = keys.next()
                     if (!SECRET_KEYS.contains(key.lowercase(Locale.ROOT).replace("_", "").replace("-", ""))) result.put(key, clean(value.get(key), depth + 1))
+                }
+                if (result.optString("type") == "userMessage") {
+                    val content = result.optJSONArray("content")
+                    for (index in 0 until (content?.length() ?: 0)) {
+                        val part = content?.optJSONObject(index) ?: continue
+                        if (part.optString("type") in setOf("text", "inputText") && part.opt("text") is String)
+                            part.put("text", LegacyMenuFrame.preview(part.getString("text")))
+                    }
+                    if (result.opt("text") is String) result.put("text", LegacyMenuFrame.preview(result.getString("text")))
+                }
+                if (result.has("id") && result.has("preview")) {
+                    for (field in arrayOf("preview", "name")) (result.opt(field) as? String)?.let {
+                        result.put(field, LegacyMenuFrame.preview(it))
+                    }
                 }
                 return result
             }

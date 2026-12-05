@@ -84,9 +84,9 @@ app UID rather than sharing the platform UID.
 
 These are concrete privacy, configuration-integrity and side-effect risks if an
 untrusted app is installed. Removing those risks by allowing only signed callers
-would change the product access contract, and is not performed in PR #57's security
-follow-up. Documenting the choice does not resolve a security check that requires
-caller isolation; acceptance must be reconciled with the repository's security policy.
+would change the product access contract. Documenting the choice does not resolve
+a security check that requires caller isolation; acceptance must be reconciled
+with the repository's security policy.
 The release package list currently includes Clock/Weather under
 `PRODUCT_PACKAGES_DEBUG`; that packaging fact is not an access-control guarantee
 for installed APKs or other build variants.

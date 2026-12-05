@@ -417,6 +417,8 @@ public final class CodexTaskOwnershipTest {
 }
 
 final class TaskBroker {
+    static final String HISTORY_UNSYNCED = " History has not fully synchronized. Reopen the conversation to refresh.";
+    static final String HARNESS_INCOMPLETE = " Some Harness receipts have not been saved; native execution results are unchanged.";
     static File ROOT=new File(System.getProperty("java.io.tmpdir"),"unused-task-broker");
     static String read(File file) throws IOException {return Files.readString(file.toPath());}
     static void write(File file,String value) throws IOException {
@@ -425,6 +427,8 @@ final class TaskBroker {
         Files.move(temporary.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
     }
     static void state(File directory,JSONObject request,String state,String message) throws IOException {write(new File(directory,"state.json"),new JSONObject().put("id",request.getString("id")).put("state",state).toString());}
+    /** Production also publishes a `subagent` event; the bus is outside this test. */
+    static void finish(File directory,String outcome) throws IOException {write(new File(directory,"done"),outcome);}
     static String command(String... command) {throw new AssertionError("Device commands are outside this host test");}
     static void controls() {}
 }
