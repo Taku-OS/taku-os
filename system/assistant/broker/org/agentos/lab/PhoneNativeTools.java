@@ -82,6 +82,14 @@ final class PhoneNativeTools {
       + "Observe the resulting page and verify the query, city and candidate branch addresses. This tool reports dispatch only.",
     new JSONObject().put("query", string(PhoneYelpSearchRoute.MAX_FIELD_LENGTH))
       .put("location", string(PhoneYelpSearchRoute.MAX_FIELD_LENGTH))));
+  tools.put(tool("open_url","Open a known HTTP or HTTPS URL in a browser you hold from request_apps on this background screen. Use observe_background to verify that the intended page loaded.",new JSONObject().put("packageName",string(200)).put("url",string(4096))));
+  JSONObject browserAddress=tool("read_web_address","Read the visible Android Chrome address bar on this background screen. Requires an expected HTTPS origin such as https://example.com. If the address is shortened, focus the bar. If Chrome shows the current page as a suggestion, tap its edit icon to fill the current URL. Select all with press_key SELECT_ALL and read again without typing or submitting. With allowSchemeElided=true, an unfocused bar showing the complete expected authority and path without a scheme may return candidateUrl. Reopen that candidate and verify the same page before treating it as its link.",
+    new JSONObject().put("packageName",new JSONObject().put("type","string").put("enum",new JSONArray().put(PhoneBrowserAddress.CHROME)))
+      .put("expectedOrigin",string(300)).put("allowSchemeElided",new JSONObject().put("type","boolean")));
+  browserAddress.getJSONObject("inputSchema").put("required",new JSONArray().put("packageName").put("expectedOrigin"));
+  tools.put(browserAddress);
+  tools.put(tool("press_key","Send Enter, @, or select all on the independent execution screen. Verify the intended field has focus. AT opens asset mentions in supporting editors. SELECT_ALL selects text in the focused Android or webpage field. Check what Enter would submit before pressing it, and observe the result.",new JSONObject()
+    .put("key",new JSONObject().put("type","string").put("enum",new JSONArray().put("ENTER").put("AT").put("SELECT_ALL")))));
   tools.put(observableTool("tap","Tap coordinates on the independent screen.",new JSONObject()
     .put("x",new JSONObject().put("type","integer")).put("y",new JSONObject().put("type","integer")),"x","y"));
   tools.put(observableTool("swipe","Perform one continuous drag or scroll on the independent screen, then release. Before another action, inspect the returned frame with after=observe or call observe_background after a default swipe.",new JSONObject()
@@ -91,7 +99,10 @@ final class PhoneNativeTools {
   tools.put(tool("touch","Hold and inspect a visible drag: DOWN once, MOVE to reveal content, and observe_background while still held. MOVE the pointer to the final observed target before releasing; observe again if needed, then UP at exactly the same coordinates as the last MOVE. UP only releases; it does not drag to a new target. Use CANCEL to abandon the gesture. One pointer belongs to this native turn. Inactivity releases it after 15 seconds; inspect remainingMillis. Never use this to bypass a verification service.",new JSONObject()
     .put("phase",new JSONObject().put("type","string").put("enum",new JSONArray().put("DOWN").put("MOVE").put("UP").put("CANCEL")))
     .put("x",coordinate(720)).put("y",coordinate(1280))));
-  tools.put(observableTool("type_text","Enter Unicode text on the independent execution screen.",new JSONObject().put("text",new JSONObject().put("type","string")),"text"));
+  JSONObject typeText=observableTool("type_text","Enter text on the independent execution screen. For a webpage field, tap and verify the intended webpage editor is focused, then pass target=web. Omit target or use target=native for native Android fields. Use open_url to navigate to a known URL.",new JSONObject()
+    .put("text",new JSONObject().put("type","string").put("maxLength",4000))
+    .put("target",new JSONObject().put("type","string").put("enum",new JSONArray().put("native").put("web"))),"text");
+  tools.put(typeText);
   tools.put(tool("notebook_recall",
     "Read-only lookup of screenshots the user explicitly saved in Taku Notebook. Use this for a saved item such as a restaurant or a motion reference."
     + " For the latest saved restaurant, use category Restaurants and omit query. Category must match the full label."
@@ -260,13 +271,26 @@ final class PhoneNativeTools {
    return text(DedicatedScreensOnDevice.shared().status(thread).toString());
   if (name.equals("release_apps"))
    return text(DedicatedScreensOnDevice.shared().release(thread, packages(args)).toString());
+  if (name.equals("read_web_address")) {
+   if (!PhoneBrowserAddress.CHROME.equals(args.opt("packageName"))) throw new IOException("BROWSER_ADDRESS_UNSUPPORTED");
+   boolean hasElisionOption=args.has("allowSchemeElided");
+   if (args.length()!=(hasElisionOption?3:2) || !(args.opt("expectedOrigin") instanceof String origin)) throw new IOException("INVALID_EXPECTED_ORIGIN");
+   if(hasElisionOption && !(args.opt("allowSchemeElided") instanceof Boolean))throw new IOException("INVALID_ARGUMENT");
+   boolean allowSchemeElided=args.optBoolean("allowSchemeElided",false);
+   PhoneBrowserAddress.expectedOrigin(origin);
+   return DedicatedScreensOnDevice.shared().withScreen(thread, p.optString("turnId"), DedicatedScreens.Use.READ_LINK,
+     PhoneBrowserAddress.CHROME, screen -> readWebAddress(screen,origin,allowSchemeElided));
+  }
   final JSONObject arguments=args;final String toolName=name;
   boolean yelpSearch = name.equals("open_yelp_search");
   boolean uberReview = name.equals("inspect_uber_upcoming") || name.equals("handoff_for_review");
+  if (booking != null && (name.equals("open_url") || name.equals("press_key")))
+   throw new IOException("BOOKING_UNSAFE_INPUT");
   boolean bookingInput = booking != null && DiningBookingInput.guards(name, args);
   if (name.equals("inspect_uber_upcoming") && args.length() != 0) throw new IOException("INVALID_ARGUMENT");
   DedicatedScreens.Use use =
     name.equals("open_app") || yelpSearch ? DedicatedScreens.Use.OPEN
+    : name.equals("open_url") ? DedicatedScreens.Use.OPEN_LINK
     : name.equals("show_background") ? DedicatedScreens.Use.PRESENT
     : uberReview || bookingInput ? DedicatedScreens.Use.ACT_HELD
     : name.equals("observe_background") || name.equals("device_info") ? DedicatedScreens.Use.LOOK
@@ -289,6 +313,17 @@ final class PhoneNativeTools {
      }
      return executeScreen(p, arguments, toolName, screen,observation,mode);
     });
+ }
+ private static JSONObject readWebAddress(PhoneExecutionScreens.Screen screen,String origin,boolean allowSchemeElided)throws Exception {
+  PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();
+  try {
+   PhoneGestures.requireLive(screen);
+   if(PhoneAppCatalog.currentUser()!=screen.userId)throw new IOException("ANDROID_USER_CHANGED");
+   PhoneBrowserAddress.ToolbarAddress address=PhoneBrowserAddress.read(screen.displayId,origin,allowSchemeElided);
+   if(PhoneAppCatalog.currentUser()!=screen.userId)throw new IOException("ANDROID_USER_CHANGED");
+   PhoneGestures.requireLive(screen);
+   return text(new JSONObject().put(address.schemeElided()?"candidateUrl":"url",address.value()).toString());
+  } finally {PhoneTextInput.AUTOMATION_LOCK.unlock();}
  }
  static java.util.List<String> packages(JSONObject args) throws Exception {
   JSONArray list = args.optJSONArray("packages");
@@ -362,15 +397,20 @@ final class PhoneNativeTools {
    DiningPollInput.requireAutomationAvailable();
    return PhoneAppLaunch.open(screen,args.getString("packageName"),null);
   }
+  if(name.equals("open_url")){
+   DiningPollInput.requireAutomationAvailable();
+   if(!(args.opt("url") instanceof String url))throw new IOException("INVALID_WEB_URL");
+   return PhoneAppLaunch.openUrl(screen,args.getString("packageName"),url);
+  }
   PhoneGestures.prepare(screen);
   String display=Integer.toString(screen.displayId);
   switch (name) {
-   case "tap", "open_yelp_search", "type_text", "swipe" -> DiningPollInput.requireAutomationAvailable();
+   case "tap", "open_yelp_search", "type_text", "press_key", "swipe" -> DiningPollInput.requireAutomationAvailable();
    case "touch" -> {
     if (!"CANCEL".equals(args.optString("phase"))) DiningPollInput.requireAutomationAvailable();
    }
   }
-  if(name.equals("tap") || name.equals("open_yelp_search") || name.equals("type_text"))PhoneGestures.requireIdle(screen.displayId);
+  if(name.equals("tap") || name.equals("open_yelp_search") || name.equals("type_text") || name.equals("press_key"))PhoneGestures.requireIdle(screen.displayId);
   switch(name){
    case "show_background":return text(BackgroundPresentation.show(DedicatedScreensOnDevice.shared(),call.getString("threadId"),screen,BackgroundPresentation.duration(args)).toString());
    case "inspect_uber_upcoming":return text(PhoneRideReview.inspect(call,screen).toString());
@@ -397,18 +437,32 @@ final class PhoneNativeTools {
     TaskBroker.command("/system/bin/input","-d",display,"tap",String.valueOf(x),String.valueOf(y));
     if(observation!=null)observation.dispatched();
     return actionResult(observation,screen.json().put("action","tap").put("ok",true),mode);
+   case "press_key":
+    Object key=args.opt("key");
+    if(!"ENTER".equals(key)&&!"AT".equals(key)&&!"SELECT_ALL".equals(key))throw new IOException("UNSUPPORTED_PHONE_KEY");
+    if(screen.displayId<=0)throw new IOException("KEY_REQUIRES_BACKGROUND_SCREEN");
+    PhoneGestures.requireLive(screen);
+    if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+    if("AT".equals(key))TaskBroker.command("/system/bin/input","-d",display,"text","@");
+    else if("SELECT_ALL".equals(key))
+     TaskBroker.command("/system/bin/input","-d",display,"keycombination","KEYCODE_CTRL_LEFT","KEYCODE_A");
+    else TaskBroker.command("/system/bin/input","-d",display,"keyevent","KEYCODE_ENTER");
+    return text(screen.json().put("action","press_key").put("key",key).put("dispatched",true).toString());
    case "type_text":
-    String value=args.getString("text");
-    if(value.length()>4000)throw new IOException("Input text is too long");
+    if(!(args.opt("text") instanceof String value)||value.length()>4000)throw new IOException("INVALID_PHONE_TEXT");
+    Object target=args.has("target")?args.opt("target"):"native";
+    if(!"native".equals(target)&&!"web".equals(target))throw new IOException("INVALID_PHONE_TEXT_TARGET");
     PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();
-    try {
+    try{
      DiningPollInput.requireAutomationAvailable();
      if(Thread.currentThread().isInterrupted())throw new InterruptedException();
      if(!PhoneExecutionScreens.current(screen))throw new IOException("SCREEN_GENERATION_CHANGED");
      if(observation!=null)observation.beforeInput();
-     PhoneTextInput.enter(screen.displayId,value);
+     if("web".equals(target))PhoneTextInput.enterWeb(screen.displayId,screen.userId,value);
+     else PhoneTextInput.enter(screen.displayId,value);
      if(observation!=null)observation.dispatched();
-    } finally {PhoneTextInput.AUTOMATION_LOCK.unlock();}
+    }
+    finally{PhoneTextInput.AUTOMATION_LOCK.unlock();}
     return actionResult(observation,screen.json().put("action","type_text").put("ok",true),mode);
    default:throw new IOException("Unknown phone tool");
   }

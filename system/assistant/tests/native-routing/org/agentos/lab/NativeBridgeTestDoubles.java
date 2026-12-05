@@ -255,3 +255,16 @@ final class NotebookBridge {
         if (hook != null) hook.accept(turns, newestFirst);
     }
 }
+
+// The routing fixtures keep conversation activity persistence outside their scope.
+final class ThreadActivity {
+    static void forget(String thread) {}
+    static boolean replyPending(String thread) {return false;}
+    static void restoreReply(String thread, String reply) {}
+    static JSONObject fields(String thread, JSONObject row) {return row;}
+    static void event(String method, JSONObject params, boolean named, long now, String reply) {}
+    static boolean hasName(JSONObject thread) {return !thread.optString("name").isBlank();}
+    static JSONObject markRead(String thread, long now) {
+        throw new AssertionError("Thread activity is outside this fixture");
+    }
+}

@@ -8,6 +8,8 @@ import java.util.zip.*;
 /** Native skill discovery/configuration; managed installs have immutable provenance receipts. */
 final class AgentSkills {
     static final File HOME=new File("/data/local/agentos/home/.codex/skills");
+    private static final List<String> BUILTINS=List.of("taku-app-development","taku-system-ai-settings",
+            "taku-open-access","taku-plugin-creator","taku-figma-motion","taku-libtv","taku-capcut-editing");
     private static JSONArray discovered=new JSONArray();
     static File staging() throws Exception {
         File parent=new File(HOME.getParentFile(),"taku-skill-staging");parent.mkdirs();
@@ -44,9 +46,7 @@ final class AgentSkills {
         TaskBroker.write(receipt,HarnessStore.canonical(value));
     }
     static synchronized void ensureBuiltin() throws Exception {
-        for(String name:new String[]{"taku-app-development","taku-system-ai-settings","taku-open-access",
-                "taku-plugin-creator","taku-figma-motion","taku-capcut-editing"})
-            ensureBuiltin(name);
+        for(String name:BUILTINS)ensureBuiltin(name);
         retireBuiltin("taku-panels");
     }
     private static void ensureBuiltin(String name) throws Exception {
@@ -130,12 +130,23 @@ final class AgentSkills {
                 .put("repo","assistant-apk").put("commit","builtin-1").put("bodySha256",HarnessStore.hash(text)));
         if(!receipt.exists()||!desired.equals(TaskBroker.read(receipt)))TaskBroker.write(receipt,desired);
     }
+    private static boolean builtinChanged() throws Exception {
+        Map<String,String> cached=new HashMap<>();
+        for(int i=0;i<discovered.length();i++) {
+            JSONObject row=discovered.getJSONObject(i);
+            cached.put(row.optString("path"),row.optString("bodySha256"));
+        }
+        for(String name:BUILTINS) {
+            File builtin=new File(HOME,name+"/SKILL.md");
+            String digest=builtin.isFile()&&builtin.getCanonicalPath().equals(builtin.getAbsolutePath())
+                    ?HarnessStore.hash(TaskBroker.read(builtin)):"";
+            if(!digest.equals(cached.getOrDefault(builtin.getPath(),"")))return true;
+        }
+        return false;
+    }
     static JSONArray refresh(CodexAppServer server,boolean force) throws Exception {
         ensureBuiltin();
-        File builtin=new File(HOME,BuiltinSkillUpdate.NAME+"/SKILL.md");
-        String digest=builtin.isFile()&&builtin.getCanonicalPath().equals(builtin.getAbsolutePath())?HarnessStore.hash(TaskBroker.read(builtin)):"", prior="";
-        for(int i=0;i<discovered.length();i++)if(builtin.getPath().equals(discovered.getJSONObject(i).optString("path")))prior=discovered.getJSONObject(i).optString("bodySha256");
-        JSONObject response=server.call("skills/list",new JSONObject().put("cwds",new JSONArray().put("/data/local/agentos/work")).put("forceReload",force||!digest.equals(prior)));
+        JSONObject response=server.call("skills/list",new JSONObject().put("cwds",new JSONArray().put("/data/local/agentos/work")).put("forceReload",force||builtinChanged()));
         JSONArray all=response.getJSONArray("data"),result=new JSONArray();
         for(int i=0;i<all.length();i++) {
             JSONArray skills=all.getJSONObject(i).optJSONArray("skills");if(skills==null)continue;
