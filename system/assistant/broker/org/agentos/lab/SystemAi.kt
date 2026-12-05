@@ -217,6 +217,7 @@ internal class SystemAi {
                 }
                 "resolveSocialSource" -> return NotebookSocialSourceRequest.resolve(p)
                 "generate" -> return generate(p)
+                "agentAction" -> return agentAction(p)
                 else -> throw IOException("Unknown system AI operation")
             }
         }
@@ -254,13 +255,38 @@ internal class SystemAi {
             else -> "unavailable"
         }
 
+        private const val TEXT_INSTRUCTIONS = "You are Taku's system text assistant. Answer only the current request without using tools or performing actions."
+        const val AGENT_ACTION_CONSUMER = "org.agentos.assistant"
+        const val AGENT_ACTION_PROMPT_LIMIT = 32_000
+        const val AGENT_ACTION_INSTRUCTIONS_LIMIT = 8_000
+
+        /**
+         * Notification AI actions (assistant `AgentActionProvider`): one text-only answer on the
+         * assistant's own consumer and its "App text processing" route, with the assistant's framing
+         * as the system message and the app's request and notification as user content. Same
+         * enablement, route, revision, rate and concurrency checks as [generate]; usage records keep
+         * only consumer, model and status.
+         */
         @JvmStatic
         @Throws(Exception::class)
-        fun generate(p: JSONObject): JSONObject {
+        fun agentAction(p: JSONObject): JSONObject {
+            val instructions = p.getString("instructions")
+            if (blank(instructions) || instructions.length > AGENT_ACTION_INSTRUCTIONS_LIMIT) throw IOException("AI request text is too long or empty")
+            val request = JSONObject().put("consumer", AGENT_ACTION_CONSUMER).put("role", "text").put("prompt", p.getString("prompt"))
+            return generate(request, instructions, AGENT_ACTION_PROMPT_LIMIT)
+        }
+
+        @JvmStatic
+        @Throws(Exception::class)
+        fun generate(p: JSONObject): JSONObject = generate(p, TEXT_INSTRUCTIONS, 0)
+
+        @Throws(Exception::class)
+        private fun generate(p: JSONObject, instructions: String, promptLimitOverride: Int): JSONObject {
             val consumer = p.getString("consumer")
             val role = p.getString("role")
             val prompt = p.getString("prompt")
-            val promptLimit = if (consumer == "org.agentos.notebook" && role == "image") 48_000 else 8_000
+            val promptLimit = if (promptLimitOverride > 0) promptLimitOverride
+                else if (consumer == "org.agentos.notebook" && role == "image") 48_000 else 8_000
             if (blank(prompt) || prompt.length > promptLimit) throw IOException("AI request text is too long or empty")
             val selected = resolve(consumer, role, p.optString("model"))
             if (selected.optString("kind") == "decision") throw IOException("Use the memory analysis interface for dedicated decision models")
@@ -277,7 +303,7 @@ internal class SystemAi {
                     content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", data)))
                 }
                 current(consumer, selected.getLong("revision"))
-                val response = chat(selected.getString("id"), "You are Taku's system text assistant. Answer only the current request without using tools or performing actions.", content, 1000)
+                val response = chat(selected.getString("id"), instructions, content, 1000)
                 val text = completion(response)
                 current(consumer, selected.getLong("revision"))
                 record(consumer, selected.getString("id"), started, "completed")
@@ -463,7 +489,7 @@ internal class SystemAi {
             c.instanceFollowRedirects = false
             c.connectTimeout = 1800
             c.readTimeout = if (hasBody) 25000 else 4000
-            c.setRequestProperty("Authorization", "Bearer taku-system-ai")
+            c.setRequestProperty("Authorization", MagpieGatewayAuth.bearerHeader())
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             return c
         }

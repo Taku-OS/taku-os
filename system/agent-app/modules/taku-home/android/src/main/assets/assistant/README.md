@@ -1,6 +1,6 @@
 # Figma voice artwork
 
-Source: [Taku Mobile OS](https://www.figma.com/design/MdImIDNqePpNZ62C0GLArW/Taku-Mobile-OS?node-id=297-374).
+Source: Taku Mobile OS design system (internal Figma frame `297-374`).
 `provenance.json` records each node, original SVG root dimensions, and source/output SHA-256.
 The SVGs are unmodified Figma MCP exports. PNGs are transparent Chrome screenshots at DPR 3
 of each SVG in an `object`, with a viewport equal to the ceiling of its root dimensions.

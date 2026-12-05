@@ -1,8 +1,8 @@
 # Chat chrome icons
 
 Original vectors exported from the Figma "Chat Polish" section
-([1-0 chat](https://www.figma.com/design/MdImIDNqePpNZ62C0GLArW/Taku-Mobile-OS?node-id=1628-1774),
-[1-1 +menu](https://www.figma.com/design/MdImIDNqePpNZ62C0GLArW/Taku-Mobile-OS?node-id=1482-1018)):
+(internal Figma frames `1-0 chat` `1628-1774`,
+`1-1 +menu` `1482-1018`):
 
 | File | Figma component |
 | --- | --- |

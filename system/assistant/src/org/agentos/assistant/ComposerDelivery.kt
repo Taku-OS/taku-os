@@ -130,7 +130,8 @@ internal object ComposerDelivery {
             val input = ComposerInput.text(text)
             ComposerInput.appendQuote(input, options.optJSONObject("quote"))
             ComposerInput.appendPlugins(input, options.optJSONArray("plugins"))
-            return ComposerInput.turnParams(context.filesDir, thread, text, input, options.getJSONArray("attachments"))
+            val attachmentsRoot = if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir
+            return ComposerInput.turnParams(attachmentsRoot, thread, text, input, options.getJSONArray("attachments"))
                 .put("expectedTurnId", turn)
         }
         lateinit var params: JSONObject

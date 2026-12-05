@@ -1,6 +1,6 @@
 # A developer’s first real call and contribution loop
 
-Updated 2026-10-19. These commands are current executable entry points; they do not install a new ROM or grant privileges by default. Node.js 20+ is required; device calls also need Android SDK adb, an explicit device, and authorized debugging. The SDK extensions below execute as trusted local source; Skills and on-phone app development follow their separately verified paths.
+These commands are current executable entry points; they do not install a new ROM or grant privileges by default. Node.js 22+ is required; device calls also need Android SDK adb, an explicit device, and authorized debugging. The SDK extensions below execute as trusted local source; Skills and on-phone app development follow their separately verified paths. For current release status, see [current status](current-status.md).
 
 ## Distinguish tasks from capability artifacts
 
@@ -44,8 +44,8 @@ This path already has [real device-report evidence](acceptance.md). Setup within
 Start directly from `run(client)` in `examples/extensions/device-report/index.mjs`, without changing Android Home or compiling a complete ROM. This small standalone module combines real interfaces and prints diagnostics:
 
 ```js
-// my-device-summary.mjs: save in your local development directory; no registration is needed to experiment.
-import { TakuClient } from './sdk/client.mjs';
+// out/first-change/my-device-summary.mjs: save in the git-ignored out/first-change/ directory; no registration is needed to experiment.
+import { TakuClient } from '../../sdk/client.mjs';
 
 const serial = process.argv[2];
 if (!serial) throw new Error('Pass an explicit Android serial');
@@ -62,7 +62,7 @@ console.log(JSON.stringify({
 }, null, 2));
 ```
 
-Save the file at the repository root and run `node my-device-summary.mjs emulator-5582`; if adb is not on PATH, append `/path/to/android-sdk/platform-tools/adb` after the serial. This is a standalone development example: failed calls throw and exit, without faking success. It changes no registry, reads no accounts, and submits no new model tasks.
+Save the file at `out/first-change/my-device-summary.mjs` (matching [your first change](first-change.md)) and run `node out/first-change/my-device-summary.mjs emulator-5582` from the repository root; if adb is not on PATH, append `/path/to/android-sdk/platform-tools/adb` after the serial. This is a standalone development example: failed calls throw and exit, without faking success. It changes no registry, reads no accounts, and submits no new model tasks.
 
 To contribute an extension, place business code at `examples/extensions/<id>/index.mjs` exporting `run(client)`; add id/title/version/entrypoint/capabilities/permissions/status to the sole `spec/extensions.json`, following the existing device-report field format. The CLI supplies a scoped client based on declarations and passes `--params` JSON as the second argument, `run(client, input)`; see [screen-owner](../examples/extensions/screen-owner/README.md). Document author, actual usage, device/API, permissions, success criteria, failure boundaries, and licensing in the README; do not create a parallel manifest.
 
@@ -91,13 +91,13 @@ All three ran in the experimental emulator Root shell. Task-state calls from ord
 Two app-generation paths are verified on the phone:
 
 - [Early C2](scenario-acceptance.md) uses a preinstalled WebView shell/toolchain, with newly written JSX/API business code and on-phone APK building, signing, and installation; this candidate’s business API depends on a background Node service.
-- The [2026-10-15 native app](agent-system-app-acceptance-2026-10-15.md) has Java and Manifest written by the Agent on a dedicated emulator, then compiled, signed, and installed on-device with a prepared ECJ/D8/aapt toolchain; the same package is updated while retaining business data. Native ContentProvider and UI share state, with a separate probe for actual permission rejection; this path has no precompiled business shell or web assets.
+- The [2026-10-15 native app](archive/agent-system-app-acceptance-2026-10-15.md) has Java and Manifest written by the Agent on a dedicated emulator, then compiled, signed, and installed on-device with a prepared ECJ/D8/aapt toolchain; the same package is updated while retaining business data. Native ContentProvider and UI share state, with a separate probe for actual permission rejection; this path has no precompiled business shell or web assets.
 
 Neither path provides completely computer-free initial setup or an offline model; toolchain deployment, ordinary app permissions, physical-device compatibility, and full-ROM integration are verified separately. See [app-kit](../tooling/app-kit/README.md) for scripts.
 
 ## Install and use Skills
 
-The Skills entry in native settings supports public GitHub repositories, pinning browsing and installation to the same commit and retaining origin/SHA. Native `skills/list` confirms recognition after installation; skills can be enabled/disabled, with up to four explicitly selected per conversation. Emulator acceptance on 2026-10-15 covered actual model use, not merely saving `SKILL.md`. See [Harness and Skills](agent-harness.md). Downloading skills does not automatically configure external-service credentials, MCP, or binary dependencies; skill removal, private-repository authentication, and third-party sandboxing remain undelivered.
+The Skills entry in native settings supports public GitHub repositories, pinning browsing and installation to the same commit and retaining origin/SHA. Native `skills/list` confirms recognition after installation; skills can be enabled/disabled, with up to four explicitly selected per conversation, and community-installed skills can be uninstalled from the detail page. Emulator acceptance on 2026-10-15 covered actual model use, not merely saving `SKILL.md`. See [Harness and Skills](agent-harness.md). Downloading skills does not automatically configure external-service credentials, MCP, or binary dependencies, and third-party execution sandboxing remains undelivered.
 
 ## Use the corresponding build loop for system-component changes
 
@@ -108,9 +108,9 @@ bash system/overlay/build.sh
 bash tooling/app-kit/build-shell.sh
 ```
 
-Requires Android SDK android-36/build-tools36.0.0, JDK17+, Python3, and zip, configured with ANDROID_SDK_ROOT / JAVA_HOME. Each system component has its own out artifacts; test signing is not production signing. Build scripts do not install or complete the ROM for you.
+Requires Android SDK `platforms;android-36`, `build-tools;36.0.0`, JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Python 3.11+, Node.js 22.18+ (with `npm --prefix system/agent-app ci` run once so `export-reply-contract.ts` resolves `zod`), and `zip` / `unzip` (configured via `ANDROID_SDK_ROOT` / `JAVA_HOME`; see [getting started](getting-started.md#build-the-native-android-components)). Each system component has its own `out/` artifacts; test signing is not production signing. Build scripts do not install or complete the ROM for you.
 
-For extension changes, run the extension and verify business output. For assistant/display-host changes, build the corresponding component, install on an explicit experimental device, and verify UID/SELinux, UI, and background displays. Framework, kernel, or device-integration changes use the corresponding full-system build/flashing path. The older Pixel 9 candidate was flashed and booted normally, and v44 components have device model/command/recovery evidence; latest v54 emulator acceptance cannot replace acceptance of the latest complete ROM, hardware matrix, or release. See [project status](current-status.md) and [image engineering](../image/README.md).
+For extension changes, run the extension and verify business output. For assistant/display-host changes, build the corresponding component, install on an explicit experimental device, and verify UID/SELinux, UI, and background displays. Framework, kernel, or device-integration changes use the corresponding full-system build/flashing path. Component-level emulator checks do not replace full-ROM or physical-device acceptance; see [current status](current-status.md) and [image engineering](../image/README.md).
 
 ## Submit a contribution others can maintain
 

@@ -1,5 +1,7 @@
 # Taku Notebook
 
+[English](README.en.md)
+
 Notebook 把用户主动保存的截图、来源和笔记放在同一个收藏里。用户可以在应用里整理收藏，也可以让 Taku Agent 查找已有收藏并打开原帖。
 
 ## 使用

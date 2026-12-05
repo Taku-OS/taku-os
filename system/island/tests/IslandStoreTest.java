@@ -97,6 +97,28 @@ public final class IslandStoreTest {
         check(store.get("stale").stale(7000 + 120_000), "stale is tracked");
         check(first(store, 7000 + 120_000).equals("stale"), "stale does not change rank");
 
+        // Taku AI work: above every ordinary activity and its alerts, below the system tier.
+        store.clear();
+        check(IslandStore.TIER_RECORDING < IslandStore.TIER_TAKU_AI && IslandStore.TIER_TAKU_AI < ACTIVITY,
+                "Taku AI tier sits between recording and activities");
+        put(store, "activity", 100, ACTIVITY, false);
+        put(store, "ai", 200, IslandStore.TIER_TAKU_AI, false);
+        check(first(store, 300).equals("ai"), "Taku AI work outranks an ordinary activity");
+        put(store, "newest", 400, ACTIVITY, false);
+        check(first(store, 500).equals("ai"), "a newer activity does not displace Taku AI work");
+        put(store, "activity", 600, ACTIVITY, true);
+        check(store.get("activity").alertUntil > 600 && first(store, 600).equals("ai"),
+                "a rising alert does not preempt Taku AI work");
+        put(store, "recording", 700, IslandStore.TIER_RECORDING, false);
+        check(first(store, 700).equals("recording"), "recording outranks Taku AI work");
+        store.remove("recording");
+        put(store, "ai", 800, IslandStore.TIER_TAKU_AI, false);
+        check(first(store, 800).equals("ai") && store.get("ai").triggeredAt == 200,
+                "a new text for the same work updates in place without re-triggering");
+        store.remove("ai");
+        check(first(store, 800).equals("activity"), "when the work ends the activities return in their order");
+
+        store.clear();
         long old = store.begin("newer");
         long latest = store.begin("newer");
         check(!store.reject("newer", old), "late invalid update cannot remove valid item");

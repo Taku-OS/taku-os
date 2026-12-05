@@ -101,12 +101,30 @@ def snapshot():
     # Generated APKs are ignored by Git, so explicitly seal this pinned release.
     asset_lock['assets'].append({'path':ime['path'],'sha256':ime['sha256']})
     asset_lock['assets'] += [{'path':i['path'],'sha256':i['sha256']} for i in ime.get('jni',[])]
+    # Soong needs these sources for TakuPersonalProxy; prepare-image-assets.py stages them.
+    flclash_lock=ROOT/'adapters/network-client/rom-jni-lock.json'
+    if flclash_lock.is_file():
+        flclash=json.loads(flclash_lock.read_text())
+        runpy.run_path(str(ROOT/'adapters/network-client/prepare-rom.py'))['validate_inputs'](ROOT,flclash)
+        asset_lock['assets'] += [{'path':i['path'],'sha256':i['sha256']} for i in flclash['jni']]
     audio=json.loads((ROOT/'system/audio-engine/rom-input-lock.json').read_text())
     runpy.run_path(str(ROOT/'system/audio-engine/prepare-rom.py'))['validate_inputs'](ROOT,audio)
     asset_lock['assets'] += audio['assets']
     for item in asset_lock['assets']:
         p=ROOT/item['path']
         if not p.is_file() or digest(p)!=item['sha256']:raise SystemExit('Runtime asset missing/hash mismatch: '+item['path'])
+    codex_prebuilts = (
+        [
+            'adapters/codex-runtime/downloads/codex-aarch64-unknown-linux-musl',
+            'adapters/codex-runtime/downloads/codex-code-mode-host',
+        ]
+        if any(item.get('path') == 'adapters/codex-runtime/downloads/codex.tar.gz' for item in asset_lock.get('assets', ()))
+        else []
+    )
+    for rel in codex_prebuilts:
+        p = ROOT / rel
+        if not p.is_file():
+            raise SystemExit('Missing unpacked Codex prebuilt (run prepare-image-assets.py): ' + rel)
     listed=subprocess.check_output(['git','ls-files','--cached','--others','--exclude-standard','-z'],cwd=ROOT).decode().split('\0')
     app_kit = (ROOT / 'image/app-kit-files.txt').read_text().splitlines()
     additional_files = SNAPSHOT_ADDITIONAL_FILES.union('tooling/app-kit/' + name for name in app_kit)
@@ -121,6 +139,7 @@ def snapshot():
             if (ROOT/name).is_file() and not (ROOT/name).is_symlink():files.append(name)
     files+=list(audio['sourceInputs'])
     files+= [x['path'] for x in asset_lock['assets']]
+    files+=codex_prebuilts
     records=[{'path':name,'sha256':digest(ROOT/name)} for name in sorted(set(files))]
     key=hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
     dest=OUT/'snapshots'/key
@@ -616,6 +635,9 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     if apps:
         inputs['googleApps']={k:v for k,v in apps.items() if k!='path'}
         inputs['distribution']='internal-test-only'
+    build_variant=os.environ.get('TAKU_BUILD_VARIANT','user')
+    if build_variant not in ('user','userdebug'):raise SystemExit('Unsupported TAKU_BUILD_VARIANT: '+build_variant)
+    inputs['buildVariant']=build_variant
     inputs['previousSourceVolume']=PREVIOUS
     cache_mount=[]
     launch_image=IMAGE
@@ -636,7 +658,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
                          '--env',f'TAKU_KERNEL_BUILDER_IMAGE_ID={image_id}']
     (OUT/'run-input.json').write_text(json.dumps(inputs,indent=2)+'\n')
     (OUT/'status.json').write_text(json.dumps({'phase':'initialize','updatedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'romBuilt':False,'physicalDeviceVerified':False},indent=2)+'\n')
-    host_timing=['--env',f'TAKU_HOST_PREPARE_SECONDS={time.monotonic()-prepare_started}']
+    host_timing=['--env',f'TAKU_HOST_PREPARE_SECONDS={time.monotonic()-prepare_started}','--env',f'TAKU_BUILD_VARIANT={build_variant}']
     run('docker','run','-d','--name',NAME,'--platform','linux/amd64','--cpus='+str(cpus),'--memory='+str(memory),'--memory-swap='+str(swap),
         '--mount',f'type=volume,source={VOLUME},target=/src',
         '--mount',f'type=volume,source={REFERENCE},target=/reference,readonly',

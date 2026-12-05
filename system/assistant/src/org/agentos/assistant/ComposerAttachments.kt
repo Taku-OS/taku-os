@@ -58,7 +58,8 @@ internal object ComposerAttachments {
      */
     @JvmStatic
     fun sweep(context: Context) {
-        val files = File(context.filesDir, "composer-attachments").listFiles() ?: return
+        val root = if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir
+        val files = File(root, "composer-attachments").listFiles() ?: return
         val now = System.currentTimeMillis()
         val cutoff = now - UNREFERENCED_MS
         val stale = files.filter { it.isFile && !it.name.startsWith("screen-") && it.lastModified() < cutoff &&
@@ -89,10 +90,13 @@ internal object ComposerAttachments {
     @JvmStatic
     fun sentImage(context: Context, id: String, thumb: Boolean): ByteArray {
         if (!FILE_ID.matches(id)) throw IOException("INVALID_ARGUMENT")
-        val root = File(context.filesDir, "composer-attachments").canonicalFile
-        val file = File(root, id).canonicalFile
-        if (file.parentFile != root || !file.isFile) throw IOException("ATTACHMENT_UNAVAILABLE")
-        return jpeg(file.path, if (thumb) SENT_THUMBNAIL_PX else VIEW_PX)
+        // The shared runtime folder holds new attachments; images sent before it existed stay in app files.
+        for (base in listOf(TaskRuntime.ROOT, context.filesDir)) {
+            val root = File(base, "composer-attachments").canonicalFile
+            val file = File(root, id).canonicalFile
+            if (file.parentFile == root && file.isFile) return jpeg(file.path, if (thumb) SENT_THUMBNAIL_PX else VIEW_PX)
+        }
+        throw IOException("ATTACHMENT_UNAVAILABLE")
     }
 
     private fun jpeg(path: String, maxPx: Int): ByteArray {
@@ -137,7 +141,8 @@ internal object ComposerAttachments {
 
     @JvmStatic
     fun attachFd(context: Context, input: JSONObject, descriptor: ParcelFileDescriptor): JSONObject {
-        val file = File(File(context.filesDir, "composer-attachments"), UUID.randomUUID().toString())
+        val root = if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir
+        val file = File(File(root, "composer-attachments"), UUID.randomUUID().toString())
         var saved = false
         try {
             var size = 0L

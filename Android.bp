@@ -8,6 +8,25 @@ android_app_import {
     preprocessed: true,
     // Upstream sets extractNativeLibs=true and ships compressed JNI libraries.
     skip_preprocessed_apk_checks: true,
+    // System apps are never extracted, and Android 17 refuses Flutter's writable
+    // app_lib fallback, so ship the JNI read-only. See adapters/network-client.
+    required: [
+        "taku-flclash-libapp",
+        "taku-flclash-libbarhopper_v3",
+        "taku-flclash-libclash",
+        "taku-flclash-libcrashlytics",
+        "taku-flclash-libcrashlytics-common",
+        "taku-flclash-libcrashlytics-handler",
+        "taku-flclash-libcrashlytics-trampoline-link",
+        "taku-flclash-libdartjni",
+        "taku-flclash-libdatastore_shared_counter",
+        "taku-flclash-libflutter",
+        "taku-flclash-libimage_processing_util_jni",
+        "taku-flclash-librust_api",
+        "taku-flclash-libsqlite3",
+        "taku-flclash-libsurface_util_jni",
+        "taku-flclash-native-dir-link",
+    ],
     // Match the signed APK manifest; unavailable optional libraries stay optional.
     optional_uses_libs: [
         "androidx.window.extensions",
@@ -215,6 +234,12 @@ sh_binary {
 }
 
 sh_binary {
+    name: "taku-netguard",
+    src: "image/runtime/taku-netguard",
+    system_ext_specific: true,
+}
+
+sh_binary {
     name: "taku-plugin",
     src: "system/assistant/taku-plugin",
     system_ext_specific: true,
@@ -235,6 +260,18 @@ sh_binary {
     system_ext_specific: true,
 }
 
+cc_binary {
+    name: "taku-magpie-gate",
+    srcs: ["adapters/magpie-runtime/magpie-gate.c"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-std=c11",
+    ],
+    system_ext_specific: true,
+}
+
 cc_prebuilt_binary {
     name: "taku-magpie-runtime",
     stem: "magpie-runtime",
@@ -250,6 +287,26 @@ prebuilt_etc {
     src: "system/assistant/task-result.schema.json",
     filename: "task-result.schema.json",
     sub_dir: "agentos",
+    system_ext_specific: true,
+}
+
+cc_prebuilt_binary {
+    name: "taku-codex-runtime",
+    stem: "codex-aarch64-unknown-linux-musl",
+    srcs: ["adapters/codex-runtime/downloads/codex-aarch64-unknown-linux-musl"],
+    compile_multilib: "64",
+    check_elf_files: false,
+    strip: { none: true },
+    system_ext_specific: true,
+}
+
+cc_prebuilt_binary {
+    name: "taku-code-mode-host",
+    stem: "codex-code-mode-host",
+    srcs: ["adapters/codex-runtime/downloads/codex-code-mode-host"],
+    compile_multilib: "64",
+    check_elf_files: false,
+    strip: { none: true },
     system_ext_specific: true,
 }
 

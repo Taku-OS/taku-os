@@ -8,8 +8,9 @@ Status: **implementation in progress; integrated ROM/device acceptance pending**
 > with the contract in [`spec/taku-island-v2.schema.json`](../spec/taku-island-v2.schema.json).
 > - Two states only: the compact capsule (groups A/B) and the expanded card. Small Island became a
 >   system-managed secondary disc.
-> - No `category`/`relevance`. Order is system tier (call, alarm, recording/cast), then a live
->   alert, then the most recently triggered activity.
+> - No `category`/`relevance`. Order is system tier (call, alarm, recording/cast), then Taku AI
+>   work in progress (SystemUI's own `taku-ai` activity), then a live alert, then the most recently
+>   triggered activity.
 > - Lifetime is 1 h from the first post by default, up to 12 h when declared.
 > - Gestures: tap follows `tap` (`expand`/`open`), long press expands, swipe left selects the next
 >   activity, swipe right hides. The chooser card is gone.
@@ -101,22 +102,30 @@ bar are singletons.
 
 ## Architecture
 
-```
- ┌──────────── SystemUI process (native shell; never waits on content) ─────────────┐
- │ IslandSources ─▶ IslandRepository ─▶ IslandArbiter ─▶ IslandPresenter (state+motion)│
- │  · NotifPipeline extractor: Live Updates + taku.island extras                       │
- │  · system events: call (Telecom/CallStyle), alarm (CATEGORY_ALARM FSI), rec/cast     │
- │ CompactCapsule : Compose in StatusBarRoot over cutout_space_view                     │
- │ ExpandedCard   : TYPE_STATUS_BAR_ADDITIONAL window, non-modal, touchable = card      │
- │ Agent/query API: content provider · `cmd statusbar island …` · Settings · dumpsys    │
- └──────────▲───────────────────────────────────────────────▲───────────────────────┘
-   notifications (data, actions)                    SurfacePackage (rich card body)
- ┌──────────┴────────────────────┐            ┌─────────────┴─────────────────────────┐
- │ Producers                      │            │ Content host (org.agentos.agent)       │
- │ · AssistantSession (home + AI) │            │ · IslandContentService +               │
- │ · third-party Live Updates     │            │   SurfaceControlViewHost               │
- │ · Taku apps with taku.island.* │            │ · AI card body (Compose / RN)          │
- └────────────────────────────────┘            └────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    subgraph Producers["Producers"]
+        P1["AssistantSession (Home + AI)"]
+        P2["Third-party Live Updates"]
+        P3["Taku apps with taku.island.*"]
+    end
+
+    subgraph SystemUI["SystemUI Process (native shell; never waits on content)"]
+        Src["IslandSources<br/>NotifPipeline (Live Updates + taku.island extras)<br/>System events (call, alarm FSI, rec/cast)"]
+        Repo["IslandRepository"]
+        Arb["IslandArbiter"]
+        Pres["IslandPresenter (state + motion)<br/>CompactCapsule (StatusBarRoot over cutout)<br/>ExpandedCard (TYPE_STATUS_BAR_ADDITIONAL, non-modal)"]
+        Api["Agent / Query API<br/>ContentProvider · cmd statusbar island · Settings · dumpsys"]
+        Src --> Repo --> Arb --> Pres
+        Api --- Repo
+    end
+
+    subgraph ContentHost["Content Host (org.agentos.agent)"]
+        Host["IslandContentService + SurfaceControlViewHost<br/>AI card body (Compose / RN)"]
+    end
+
+    Producers -->|"notifications (data, actions)"| Src
+    ContentHost -->|"SurfacePackage (rich card body)"| Pres
 ```
 
 - **Repository:** island items keyed by notification key; in memory; revision order from
