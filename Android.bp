@@ -205,6 +205,19 @@ sh_binary {
     system_ext_specific: true,
 }
 
+cc_binary {
+    name: "taku-display-lock",
+    srcs: ["system/display/display-lock.c"],
+    system_ext_specific: true,
+}
+
+cc_binary {
+    name: "taku-display-migrate",
+    srcs: ["system/display/display-lock.c"],
+    cflags: ["-DDISPLAY_MIGRATION"],
+    system_ext_specific: true,
+}
+
 java_library {
     name: "agentos-resolver-bridge",
     srcs: ["image/runtime/src/**/*.java"],

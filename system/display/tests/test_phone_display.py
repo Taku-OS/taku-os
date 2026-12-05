@@ -11,6 +11,11 @@ with tempfile.TemporaryDirectory(prefix='taku-display-test-') as directory:
     root = Path(directory)
     binary = root / 'bin'
     binary.mkdir()
+    display = root / 'display'
+    (display / 'screens').mkdir(parents=True)
+    launcher = binary / 'taku-display-lock'
+    subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', f'-DDISPLAY_ROOT="{display}"',
+                    str(SOURCE.with_name('display-lock.c')), '-o', str(launcher)], check=True)
     state = root / 'states'
     state.mkdir()
     log = root / 'calls.jsonl'
@@ -22,10 +27,7 @@ args = sys.argv[1:]
 name = pathlib.Path(sys.argv[0]).name
 with open(os.environ['DISPLAY_TEST_LOG'], 'a') as f:
     f.write(json.dumps([name] + args) + '\\n')
-if name == 'flock':
-    try: fcntl.flock(int(args[-1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError: sys.exit(1)
-elif name == 'getprop':
+if name == 'getprop':
     print('running')
 elif name == 'setprop':
     if args == ['ctl.start', 'taku_display']: (state / 'default').write_text(str(uuid.uuid4()))
@@ -65,11 +67,11 @@ elif name == 'app_process':
         elif command == 'id': print('42')
 ''')
     stub.chmod(0o755)
-    for name in ('app_process', 'getprop', 'setprop', 'setsid', 'flock'):
+    for name in ('app_process', 'getprop', 'setprop', 'setsid'):
         (binary / name).symlink_to(stub)
     wrapper = root / 'phone-display'
     wrapper.write_text(SOURCE.read_text().replace('/system/bin/app_process', str(binary / 'app_process'))
-                       .replace('/system/bin/flock', str(binary / 'flock'))
+                       .replace('/system_ext/bin/taku-display-lock', str(launcher))
                        .replace('/system/bin/sh', '/bin/sh')
                        .replace('/data/local/agentos/virtual-display', str(root / 'display')))
     environment = dict(os.environ, PATH=str(binary) + ':' + os.environ['PATH'],
@@ -92,6 +94,16 @@ elif name == 'app_process':
             assert calls() == before, 'invalid key reached an Android executable'
     run('list', 'maps', code=2)
     run('start', 'maps', 'unexpected', code=2)
+    sentinel = root / 'sentinel'
+    sentinel.write_text('preserve me')
+    sentinel.chmod(0o600)
+    lock = display / 'lifecycle.lock'
+    lock.symlink_to(sentinel)
+    before = calls()
+    run('start', code=1)
+    assert calls() == before
+    assert sentinel.read_text() == 'preserve me' and sentinel.stat().st_mode & 0o777 == 0o600
+    lock.unlink()
     assert json.loads(run('start'))['screenKey'] == 'default'
     assert ['setprop', 'ctl.start', 'taku_display'] in calls()
     for key in ('xiaohongshu', 'maps', 'meituan'):

@@ -1,0 +1,8 @@
+<resources>
+    <string name="dining_recovery_pending">订位待确认</string>
+    <string name="dining_recovery_unconfirmed">订位未能确认</string>
+    <string name="dining_recovery_pending_detail">网络恢复且设备可用后，Taku 会自动去 OpenTable 查结果。</string>
+    <string name="dining_recovery_not_found_detail">当前 OpenTable 账号未查到匹配的订位。Taku 没有重新提交。</string>
+    <string name="dining_recovery_exhausted_detail">多次查询后仍未能核实 OpenTable 回执，订位结果仍待确认。</string>
+    <string name="dining_recovery_expired_detail">自动补查已超过时限，订位结果仍待确认。</string>
+</resources>

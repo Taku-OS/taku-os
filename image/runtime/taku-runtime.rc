@@ -43,11 +43,6 @@ on post-fs-data
     mkdir /data/local/agentos/private 0700 system system
     mkdir /data/local/agentos/magpie 0700 system system
     mkdir /data/local/agentos/virtual-display 0770 system shell
-    chown system shell /data/local/agentos/virtual-display
-    chmod 3770 /data/local/agentos/virtual-display
-    mkdir /data/local/agentos/virtual-display/screens 0770 system shell
-    chown system shell /data/local/agentos/virtual-display/screens
-    chmod 3770 /data/local/agentos/virtual-display/screens
     mkdir /data/local/agentos/runtime 0750 system shell
     chown system shell /data/local/agentos/runtime
     chmod 0750 /data/local/agentos/runtime
@@ -59,6 +54,7 @@ on post-fs-data
     chmod 0750 /data/local/agentos/runtime/composer-attachments
     chmod 0640 /data/local/agentos/network-proxy
     restorecon_recursive /data/local/agentos
+    exec - root shell -- /system_ext/bin/taku-display-migrate
 
 on property:sys.boot_completed=1
     start taku_netguard
