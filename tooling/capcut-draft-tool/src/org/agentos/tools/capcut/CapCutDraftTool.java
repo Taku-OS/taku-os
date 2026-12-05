@@ -3,6 +3,8 @@ package org.agentos.tools.capcut;
 
 import android.media.MediaDataSource;
 import android.media.MediaMetadataRetriever;
+import android.os.ParcelFileDescriptor;
+import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructStat;
@@ -11,10 +13,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.RandomAccessFile;
 import java.math.BigDecimal;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
@@ -22,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -73,35 +76,31 @@ public final class CapCutDraftTool {
         return draft;
     }
 
-    private static Path mainFile(Path draft) throws IOException {
-        Path main = draft.resolve(draft.getFileName() + ".json");
-        if (!Files.isRegularFile(main, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Expected draft's main JSON at " + main);
-        }
-        return main;
+    private static Path mainFile(Path draft) {
+        return draft.resolve(draft.getFileName() + ".json");
     }
 
     private static JSONObject apply(Path draft, JSONObject plan) throws Exception {
-        Path main = mainFile(draft);
         validateKeys(plan, Set.of("clips", "texts", "audios", "remove_ending"));
         if (!plan.has("clips") && !plan.has("texts") && !plan.has("audios") && !plan.has("remove_ending")) {
             throw new IllegalArgumentException("Edit plan is empty");
         }
         boolean removeEnding = plan.has("remove_ending") && strictBoolean(plan, "remove_ending");
         Path assets = draft.resolve("materials").resolve(ASSETS);
-        for (Path directory : List.of(assets.getParent(), assets)) {
-            if (Files.exists(directory, LinkOption.NOFOLLOW_LINKS)
-                    && !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("Invalid managed media directory: " + directory);
-            }
-        }
-
         // A stable lock inode serializes tool writers even when the main JSON inode changes.
         // Keep it outside the project so a rejected plan never creates files in the draft.
         String lockName = ".capcut-draft-" + digestText(draft.toString()) + ".lock";
         Path lock = Paths.get("/data/local/tmp").resolve(lockName);
-        try (EditLock ignored = new EditLock(lock)) {
-            byte[] previous = Files.readAllBytes(main);
+        try (Directory lockDir = Directory.open(lock.getParent());
+             EditLock ignored = new EditLock(lockDir.child(lock.getFileName()));
+             Directory draftDir = Directory.open(draft)) {
+            Path main = draftDir.child(mainFile(draft).getFileName());
+            byte[] previous;
+            FileAttributes appFile;
+            try (FileInputStream input = openInputAt(main)) {
+                previous = input.readAllBytes();
+                appFile = FileAttributes.read(input.getFD());
+            }
             JSONObject draftJson = new JSONObject(new String(previous, StandardCharsets.UTF_8));
             if (!draft.getFileName().toString().equalsIgnoreCase(draftJson.getString("id"))) {
                 throw new IOException("Draft ID differs from the directory name");
@@ -156,51 +155,55 @@ public final class CapCutDraftTool {
             pruneMaterials(materials, obsoleteCandidates);
             JSONObject summary = inspect(draftJson);
 
-            FileAttributes appFile = FileAttributes.read(main);
             List<Path> created = new ArrayList<>();
-            try {
-                if (!imports.isEmpty()) {
-                    if (!Files.isDirectory(assets.getParent(), LinkOption.NOFOLLOW_LINKS)) {
-                        throw new IOException("Expected an existing draft materials directory for media imports");
-                    }
-                    if (!Files.exists(assets, LinkOption.NOFOLLOW_LINKS)) {
-                        Files.createDirectory(assets);
-                        created.add(assets);
-                        FileAttributes.read(assets.getParent()).applyTo(assets);
-                    }
-                    if (!Files.isDirectory(assets, LinkOption.NOFOLLOW_LINKS)) {
-                        throw new IOException("Invalid managed media directory: " + assets);
-                    }
-                    for (Map.Entry<Path, Path> entry : imports.entrySet()) {
-                        stageMedia(entry.getKey(), entry.getValue(), appFile, created);
-                    }
-                    syncDirectory(assets);
-                    syncDirectory(assets.getParent());
-                }
-                Path temp = Files.createTempFile(draft, ".capcut-draft-", ".json");
-                created.add(temp);
-                try (FileOutputStream output = new FileOutputStream(temp.toFile())) {
-                    output.write(draftJson.toString().getBytes(StandardCharsets.UTF_8));
-                    appFile.applyTo(temp);
-                    output.getFD().sync();
-                }
-                if (!Arrays.equals(previous, Files.readAllBytes(mainFile(draft)))
-                        || !appFile.sameAs(FileAttributes.read(main))) {
-                    throw new IOException("The draft changed during apply. Stop CapCut before applying a plan.");
-                }
-                Os.rename(temp.toString(), main.toString());
-            } catch (Exception error) {
-                for (int index = created.size() - 1; index >= 0; index--) {
+            try (Directory materialsDir = imports.isEmpty() ? null
+                         : new Directory(draftDir.child(assets.getParent().getFileName()));
+                 Directory staging = Directory.createPrivate(draftDir)) {
+                Path managedPath = materialsDir == null ? null : materialsDir.child(assets.getFileName());
+                boolean createManaged = managedPath != null && !Files.exists(managedPath, LinkOption.NOFOLLOW_LINKS);
+                if (createManaged) Os.mkdir(managedPath.toString(), 0700);
+                try (Directory managed = managedPath == null ? null : new Directory(managedPath)) {
                     try {
-                        Files.deleteIfExists(created.get(index));
-                    } catch (IOException cleanupError) {
-                        error.addSuppressed(cleanupError);
+                        if (managed != null) {
+                            if (createManaged) {
+                                requirePrivateDirectory(managed.fd);
+                                created.add(managedPath);
+                                FileAttributes.read(materialsDir.fd).applyTo(managed.fd);
+                            }
+                            for (Map.Entry<Path, Path> entry : imports.entrySet()) {
+                                stageMedia(managed.child(entry.getKey().getFileName()), entry.getValue(),
+                                        staging, appFile, created);
+                            }
+                            Os.fsync(managed.fd);
+                            Os.fsync(materialsDir.fd);
+                        }
+                        Path temp = staging.child(Paths.get("draft.json"));
+                        try (FileOutputStream output = createOutputAt(temp)) {
+                            output.write(draftJson.toString().getBytes(StandardCharsets.UTF_8));
+                            appFile.applyTo(output.getFD());
+                            output.getFD().sync();
+                        }
+                        try (FileInputStream input = openInputAt(main)) {
+                            if (!Arrays.equals(previous, input.readAllBytes())
+                                    || !appFile.sameAs(FileAttributes.read(input.getFD()))) {
+                                throw new IOException("The draft changed during apply. Stop CapCut before applying a plan.");
+                            }
+                        }
+                        Os.rename(temp.toString(), main.toString());
+                    } catch (Exception error) {
+                        for (int index = created.size() - 1; index >= 0; index--) {
+                            try {
+                                Files.deleteIfExists(created.get(index));
+                            } catch (IOException cleanupError) {
+                                error.addSuppressed(cleanupError);
+                            }
+                        }
+                        throw error;
                     }
                 }
-                throw error;
             }
             try {
-                syncDirectory(draft);
+                Os.fsync(draftDir.fd);
             } catch (Exception error) {
                 summary.put("warning", "The draft was replaced, but directory sync failed: " + error.getMessage());
             }
@@ -670,34 +673,45 @@ public final class CapCutDraftTool {
         return target;
     }
 
-    private static void stageMedia(Path destination, Path source, FileAttributes attrs, List<Path> created) throws Exception {
-        String expected = destination.getFileName().toString().split("\\.", 2)[0];
+    private static void stageMedia(Path destination, Path source, Directory staging,
+                                   FileAttributes attrs, List<Path> created) throws Exception {
+        String expected = destination.getFileName().toString().split("[.]", 2)[0];
         if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
-            if (!Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS) || !expected.equals(fileDigest(destination))
-                    || !attrs.sameAs(FileAttributes.read(destination))) {
-                throw new IOException("Managed media does not match its expected hash or permissions: " + destination);
+            try (FileInputStream input = openInputAt(destination)) {
+                if (!expected.equals(fileDigest(input)) || !attrs.sameAs(FileAttributes.read(input.getFD()))) {
+                    throw new IOException("Managed media does not match its expected hash or permissions: " + destination);
+                }
             }
             return;
         }
-        Path temp = Files.createTempFile(destination.getParent(), ".import-", ".tmp");
-        created.add(temp);
-        try (InputStream input = Files.newInputStream(source); FileOutputStream output = new FileOutputStream(temp.toFile())) {
+        Path temp = staging.child(Paths.get("media.tmp"));
+        MessageDigest hash = MessageDigest.getInstance("SHA-256");
+        try (DigestInputStream input = new DigestInputStream(openInput(source), hash);
+             FileOutputStream output = createOutputAt(temp)) {
             input.transferTo(output);
-            attrs.applyTo(temp);
+            if (!expected.equals(hex(hash.digest()))) {
+                throw new IOException("Media changed during import: " + source);
+            }
+            attrs.applyTo(output.getFD());
             output.getFD().sync();
         }
-        if (!expected.equals(fileDigest(temp))) throw new IOException("Media changed during import: " + source);
-        Os.rename(temp.toString(), destination.toString());
+        // link publishes the staged inode atomically and refuses an existing destination.
+        Os.link(temp.toString(), destination.toString());
         created.add(destination);
+        Files.delete(temp);
     }
 
     private static String fileDigest(Path path) throws Exception {
+        try (InputStream input = openInput(path)) {
+            return fileDigest(input);
+        }
+    }
+
+    private static String fileDigest(InputStream input) throws Exception {
         MessageDigest hash = MessageDigest.getInstance("SHA-256");
         byte[] buffer = new byte[65536];
-        try (InputStream stream = Files.newInputStream(path)) {
-            int count;
-            while ((count = stream.read(buffer)) != -1) hash.update(buffer, 0, count);
-        }
+        int count;
+        while ((count = input.read(buffer)) != -1) hash.update(buffer, 0, count);
         return hex(hash.digest());
     }
 
@@ -714,17 +728,150 @@ public final class CapCutDraftTool {
         return result.toString();
     }
 
-    private static void syncDirectory(Path path) throws Exception {
-        FileDescriptor fd = Os.open(path.toString(), OsConstants.O_RDONLY | OsConstants.O_CLOEXEC, 0);
+    // A procfs descriptor path keeps each lookup anchored to the open parent inode.
+    private static Path descriptorPath(ParcelFileDescriptor descriptor) {
+        return Paths.get("/proc/self/fd", Integer.toString(descriptor.getFd()));
+    }
+
+    private static final class Directory implements AutoCloseable {
+        final FileDescriptor fd;
+        private final ParcelFileDescriptor alias;
+        private Path stagingPath;
+
+        Directory(Path path) throws Exception {
+            fd = Os.open(path.toString(), OsConstants.O_RDONLY | OsConstants.O_NONBLOCK
+                    | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0);
+            try {
+                if (!OsConstants.S_ISDIR(Os.fstat(fd).st_mode)) {
+                    throw new IOException("Expected a directory: " + path);
+                }
+                alias = ParcelFileDescriptor.dup(fd);
+            } catch (Exception error) {
+                Os.close(fd);
+                throw error;
+            }
+        }
+
+        static Directory open(Path path) throws Exception {
+            if (!path.isAbsolute() || !path.equals(path.normalize())) {
+                throw new IOException("Expected a normalized absolute directory: " + path);
+            }
+            if (path.getParent() == null) return new Directory(path);
+            try (Directory parent = open(path.getParent())) {
+                return new Directory(parent.child(path.getFileName()));
+            }
+        }
+
+        static Directory createPrivate(Directory parent) throws Exception {
+            Path path = parent.child(Paths.get(".capcut-stage-" + UUID.randomUUID()));
+            Os.mkdir(path.toString(), 0700);
+            Directory result = new Directory(path);
+            try {
+                requirePrivateDirectory(result.fd);
+            } catch (Exception error) {
+                result.close();
+                throw error;
+            }
+            result.stagingPath = path;
+            return result;
+        }
+
+        Path child(Path name) {
+            return descriptorPath(alias).resolve(name);
+        }
+
+        @Override
+        public void close() throws Exception {
+            try {
+                if (stagingPath != null) {
+                    Files.deleteIfExists(child(Paths.get("draft.json")));
+                    Files.deleteIfExists(child(Paths.get("media.tmp")));
+                    // Only remove the directory entry if it still names our inode.
+                    StructStat opened = Os.fstat(fd);
+                    StructStat named = Os.lstat(stagingPath.toString());
+                    if (opened.st_dev == named.st_dev && opened.st_ino == named.st_ino) {
+                        Files.delete(stagingPath);
+                    }
+                }
+            } finally {
+                try {
+                    alias.close();
+                } finally {
+                    Os.close(fd);
+                }
+            }
+        }
+    }
+
+    private static void requirePrivateDirectory(FileDescriptor fd) throws Exception {
+        StructStat stat = Os.fstat(fd);
+        if (stat.st_uid != Os.getuid() || (stat.st_mode & 07777) != 0700) {
+            throw new IOException("Invalid private directory");
+        }
+    }
+
+    private static FileDescriptor openRegularAt(Path path, int flags) throws Exception {
+        FileDescriptor fd = Os.open(path.toString(), flags | OsConstants.O_NOFOLLOW
+                | OsConstants.O_CLOEXEC | OsConstants.O_NONBLOCK, 0600);
         try {
-            Os.fsync(fd);
-        } finally {
+            if (!OsConstants.S_ISREG(Os.fstat(fd).st_mode)) {
+                throw new IOException("Expected a regular file: " + path);
+            }
+            return fd;
+        } catch (Exception error) {
             Os.close(fd);
+            throw error;
+        }
+    }
+
+    private static FileInputStream openInputAt(Path path) throws Exception {
+        FileDescriptor fd = openRegularAt(path, OsConstants.O_RDONLY);
+        return new FileInputStream(fd) {
+            @Override
+            public void close() throws IOException {
+                try {
+                    super.close();
+                } finally {
+                    closeDescriptor(fd);
+                }
+            }
+        };
+    }
+
+    private static FileInputStream openInput(Path path) throws Exception {
+        Path absolute = path.toAbsolutePath();
+        try (Directory parent = Directory.open(absolute.getParent())) {
+            return openInputAt(parent.child(absolute.getFileName()));
+        }
+    }
+
+    private static FileOutputStream createOutputAt(Path path) throws Exception {
+        FileDescriptor fd = openRegularAt(path, OsConstants.O_CREAT | OsConstants.O_EXCL | OsConstants.O_WRONLY);
+        return new FileOutputStream(fd) {
+            @Override
+            public void close() throws IOException {
+                try {
+                    super.close();
+                } finally {
+                    closeDescriptor(fd);
+                }
+            }
+        };
+    }
+
+    private static void closeDescriptor(FileDescriptor fd) throws IOException {
+        if (!fd.valid()) return;
+        try {
+            Os.close(fd);
+        } catch (ErrnoException error) {
+            throw new IOException(error);
         }
     }
 
     private static JSONObject read(Path path) throws Exception {
-        return new JSONObject(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+        try (FileInputStream input = openInput(path)) {
+            return new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+        }
     }
 
     private static JSONObject copy(JSONObject value) throws Exception {
@@ -813,16 +960,6 @@ public final class CapCutDraftTool {
         }
     }
 
-    private static String shellOutput(String... command) throws Exception {
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        String result;
-        try (InputStream stream = process.getInputStream()) {
-            result = new String(stream.readAllBytes(), StandardCharsets.UTF_8).trim();
-        }
-        if (process.waitFor() != 0) throw new IOException(command[0] + " failed: " + result);
-        return result;
-    }
-
     private static final class EditLock implements AutoCloseable {
         private final FileDescriptor descriptor;
         private final FileOutputStream stream;
@@ -830,7 +967,7 @@ public final class CapCutDraftTool {
 
         EditLock(Path path) throws Exception {
             descriptor = Os.open(path.toString(), OsConstants.O_CREAT | OsConstants.O_RDWR
-                    | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0600);
+                    | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC | OsConstants.O_NONBLOCK, 0600);
             stream = new FileOutputStream(descriptor);
             try {
                 StructStat stat = Os.fstat(descriptor);
@@ -875,55 +1012,64 @@ public final class CapCutDraftTool {
         final int uid;
         final int gid;
         final int mode;
-        final String context;
+        final byte[] context;
 
-        FileAttributes(int uid, int gid, int mode, String context) {
+        FileAttributes(int uid, int gid, int mode, byte[] context) {
             this.uid = uid;
             this.gid = gid;
             this.mode = mode;
             this.context = context;
         }
 
-        static FileAttributes read(Path path) throws Exception {
-            StructStat stat = Os.lstat(path.toString());
-            String context = shellOutput("/system/bin/ls", "-Zd", path.toString()).split("\\s+", 2)[0];
-            if (!context.startsWith("u:object_r:")) throw new IOException("Could not read SELinux context: " + path);
-            return new FileAttributes(stat.st_uid, stat.st_gid, stat.st_mode & 07777, context);
+        static FileAttributes read(FileDescriptor fd) throws Exception {
+            StructStat stat = Os.fstat(fd);
+            try (ParcelFileDescriptor alias = ParcelFileDescriptor.dup(fd)) {
+                byte[] context = Os.getxattr(descriptorPath(alias).toString(), "security.selinux");
+                return new FileAttributes(stat.st_uid, stat.st_gid, stat.st_mode & 07777, context);
+            }
         }
 
         boolean sameAs(FileAttributes other) {
-            return uid == other.uid && gid == other.gid && mode == other.mode && context.equals(other.context);
+            return uid == other.uid && gid == other.gid && mode == other.mode
+                    && Arrays.equals(context, other.context);
         }
 
-        void applyTo(Path path) throws Exception {
-            Os.chown(path.toString(), uid, gid);
-            Os.chmod(path.toString(), mode);
-            shellOutput("/system/bin/chcon", context, path.toString());
-            if (!sameAs(read(path))) throw new IOException("Could not preserve owner, mode and SELinux context: " + path);
+        void applyTo(FileDescriptor fd) throws Exception {
+            Os.fchown(fd, uid, gid);
+            Os.fchmod(fd, mode);
+            try (ParcelFileDescriptor alias = ParcelFileDescriptor.dup(fd)) {
+                Os.setxattr(descriptorPath(alias).toString(), "security.selinux", context, 0);
+            }
+            if (!sameAs(read(fd))) throw new IOException("Could not preserve owner, mode and SELinux context");
         }
     }
 
     private static final class FileMediaSource extends MediaDataSource {
-        private final RandomAccessFile file;
+        private final FileInputStream input;
 
-        FileMediaSource(Path path) throws IOException {
-            file = new RandomAccessFile(path.toFile(), "r");
+        FileMediaSource(Path path) throws Exception {
+            input = openInput(path);
         }
 
         @Override
-        public synchronized int readAt(long position, byte[] buffer, int offset, int size) throws IOException {
-            file.seek(position);
-            return file.read(buffer, offset, size);
+        public int readAt(long position, byte[] buffer, int offset, int size) throws IOException {
+            if (size == 0) return 0;
+            try {
+                int count = Os.pread(input.getFD(), buffer, offset, size, position);
+                return count == 0 ? -1 : count;
+            } catch (ErrnoException error) {
+                throw new IOException(error);
+            }
         }
 
         @Override
-        public synchronized long getSize() throws IOException {
-            return file.length();
+        public long getSize() throws IOException {
+            return input.getChannel().size();
         }
 
         @Override
-        public synchronized void close() throws IOException {
-            file.close();
+        public void close() throws IOException {
+            input.close();
         }
     }
 
