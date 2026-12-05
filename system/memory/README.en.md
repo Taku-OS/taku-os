@@ -2,7 +2,9 @@
 
 [中文](README.md) · [Content-aware titles and suggestions](../../docs/reviews/taku-memory-content-2026-10-22/README.en.md) · [Daily-app acceptance](../../docs/reviews/taku-memory-daily-apps-2026-10-22/README.md)
 
-One standalone Android APK, org.agentos.memory, combines automatic local memory, a native library, and proactive suggestions. It has its own UID and private SQLite database. Existing on-device Magpie owns models and credentials; the existing Assistant and TaskBroker own Agent execution.
+One standalone Android APK, `org.agentos.memory`, combines automatic local memory, a native library, and proactive suggestions. It has its own UID and private SQLite database. Existing on-device Magpie owns models and credentials; the existing Assistant and TaskBroker own Agent execution.
+
+Across `0.8.0`–`0.16.0`, Taku Memory adds quantized on-device vector search (~37 MB APK) with parallelized recall (`0.16.0`), English privacy rules, selectable low-cost nightly consolidation, experimental proactive bedtime/message reminders with deadline/attendance conflict checks and pre-delivery recheck, "Hand to Agent" read-only tasks, and optional Home Feed cards (`feed/publish` and `feed/generate`) with lifecycle retraction and reaction read-back (`nudges`). Build and install the matching Broker from the same commit (`agentos-task-broker`: `MemoryGen` and `HarnessContext`); updating only the Memory APK leaves nightly organizing retrying every 30 minutes without affecting capture, retrieval, or per-record analysis. Before ROM builds, run `python3 scripts/prepare-memory-vectors.py` to fetch the pinned vector dependencies.
 
 ## 0.17.0: Chinese and English, and search across them
 
@@ -210,6 +212,12 @@ Vector dependencies: `system/memory/vector-dependencies.json` pins the ONNX Runt
 
 Acceptance: 0.4–0.5 branch on the dedicated `TakuRecall` AVD ([record](../../docs/reviews/taku-memory-0.5-2026-10-28/README.md)); merged 0.7.0 re-test ([record](../../docs/reviews/taku-memory-0.7-2026-10-28/README.md)); 0.8.0 ([record](../../docs/reviews/taku-memory-0.8-2026-10-29/README.md)). Same-version physical phone, full ROM, cold boot and long-term battery are not verified.
 
+## 0.6.0 System AI integration
+
+Fresh installs default to **Follow system text model**, configured centrally under Android **Settings → Taku AI**. Memory settings retain the analysis toggle, capture sources, explicit model override, and a link to that system page. Users who already chose a specific model keep it until switching back to system default. Changing the model revokes in-flight analysis leases while keeping queued records intact.
+
+Standard system text models organize memory under a strict JSON protocol; explicitly choosing Jev continues using the Decisions path. There is no second credential store or database, and unified settings do not automatically enable capture, analysis, Agent queries, or proactive suggestions. See [Taku System AI](../ai/README.md) for integration and verification details.
+
 ## Get started
 
 1. Open **Settings → Language** to choose System default, English, or 中文. English is the default resource language.
@@ -228,13 +236,43 @@ Suggestions also name a concrete next step: **Draft lunch checklist**, **Draft r
 
 Presentation is extractive and local: it adds no model requests and never rewrites the captured title, text, revision, or history. **About this memory → Saved title** preserves the original title; Agent APIs return that original evidence. Existing records gain the new presentation without a database migration or reanalysis. These bounded rules are not universal semantic extraction, fact reconciliation, or translation of user content.
 
-## Capture, batches, and boundaries
+## Modules and runtime boundaries
 
-Capture is event-driven, debounced for 900 ms, limited to selected apps on the unlocked primary display. Passwords, sensitive nodes, editable input, locked screens, and protected windows are excluded. The platform screenshot gate rejects secure windows; its buffer is immediately closed. Screenshots and videos are not stored.
+| Module | Responsibility |
+| --- | --- |
+| `ObservationService` | Debounces Android page-change events, enforces primary-display, unlocked-device, and selected-app checks, extracts bounded text, checks protected windows, deduplicates, and writes locally without running model analysis |
+| `MemoryStore` | Private SQLite database: deduplicated line store, retention (permanent by default, optional 1–30 days), revision history, deletion tombstones, durable analysis queue and leases, and graph/board/user-card versions |
+| `Delta`, `Embedder`, `Recall` | Incremental line storage, on-device vector encoding, hybrid keyword/vector/graph retrieval, and per-message user-card selection |
+| `Organizer`, `Privacy` | Nightly consolidation (via Broker) plus privacy and instruction-like content filtering before persistence and display |
+| `NotificationTap` | Notification listener (requires user authorization), reading only selected apps |
+| `BrokerClient` | Calls the Assistant's signature-protected gateway; never contacts model providers directly and holds no `INTERNET` permission |
+| `MemoryProvider` | Signature-protected memory ContentProvider; exposes no external capture-injection endpoint |
+| `MemoryActivity` | Native UI with Memories, Suggestions, and Settings tabs |
+| `AnalysisJob` | System background job processing bounded batches with rate limits, exponential backoff, and expired-lease recovery |
+| `MemoryMaintenance` | 15-minute system job handling local pruning, vector backfill, analysis-job recovery, Feed retraction/read-back, and nightly consolidation scheduling |
+| Assistant `MemoryGatewayProvider` / Broker `MemoryBridge` | Scoped model catalog, decision requests, suggestion acceptance, and task results; exposes no arbitrary native RPC |
+
+Capture is event-driven, debounced for 900 ms, limited to selected apps on the unlocked primary display. Passwords, sensitive nodes, editable input, locked screens, and protected windows are excluded. The platform `takeScreenshotOfWindow` gate rejects secure windows (`FLAG_SECURE`); its buffer is immediately closed. Screenshots and videos are not stored.
 
 A durable SQLite queue merges records for about **20 seconds**, at most **5 per request**, with at most one batch per **15 seconds** and **60 batches per hour**. Android scheduling may delay execution. Rate limits retain records; failures back off from 30 seconds to 30 minutes. Leases recover after 120 seconds. Late results cannot revive removed or corrected evidence.
 
 The library screen searches by keyword; the Agent also gets on-device vector and graph retrieval (see 0.7.0 above). Records are kept forever unless a 1–30 day retention is chosen. Cross-app fact merging beyond the nightly graph, and multimodal memory, are not provided. Navigation text may also be captured; this is not universal semantic content extraction.
+
+## Android calling interfaces
+
+Authority: `content://org.agentos.memory` (schema `taku.memory/2`). Call `ContentResolver.call(uri, method, jsonArg, null)`; the returned Bundle's `result` string is `{"ok":true,"result":{...}}` or an explicit error object.
+
+Taku OS also exposes `content://org.agentos.memory.open-access` sharing the same store and validation as the GUI. Read methods (`search`, `get`, `board`, `profile`, `agenda`, `nudges`, `graph`, `browse`) share the signed-consumer implementation and enforce `queryEnabled` (failing closed when disabled). Management methods (`status`, `configure`) match GUI controls; when queries are off, `update` returns only `id`/`revision` without prior body or history. Broker-internal methods (`batch`, `evidence`, `reserve`, `task`, `genInput`, `genResult`, `nudge`, `nudgeTask`) remain outside the open-access allowlist. Ordinary third-party apps (`UID >= 10000`) are governed by the central App Permission Center (`content://org.agentos.assistant.permissions`, default `deny`).
+
+| Method | Parameters | Access |
+| --- | --- | --- |
+| `status` | `{}` | Signed callers / authorized open-access readers |
+| `search` | `query`, optional `limit` (1–20) | Signed callers / authorized open-access readers with Agent queries enabled |
+| `get` | `id`, optional `history` | Same as `search` |
+| `configure` | `enabled`, `analysisEnabled`, `queryEnabled`, `proactive`, `sources`, `model`, `followSystem`, `retentionDays` (`0` = forever), `userName`, `autoOrganize`, `organizeModel` (empty = recommended, `system` = follow Taku AI, or model ID), `agentBoard`, `agentProfile`, `nudges`, `feedCards`, `feedDescribe`; debug builds also accept root-only `testNow` | Memory app or trusted system/root/Agent plane |
+| `update` | `id`, current `revision`, `title`, `body` | Memory app or trusted caller; stale revisions are rejected |
+| `forget` | `id` | Memory app or trusted caller |
+| `nudges` | Optional `days` (1–7), `limit` (1–30) | Signed callers / authorized open-access readers with Agent queries enabled; returns proactive reminders, Home card ID, `feedback`, and `reactions` |
 
 ## Agent and build integration
 
@@ -268,4 +306,4 @@ The dedicated API 36 ARM64 emulator used actual **Android Messaging**, **Fossify
 
 The baseline retained 30 records. Its quiet route decision is preserved in 0.5.0, with no new offer or Agent task. The device script separates capture, classify, finish, and no-offer stages and requires explicit live-model opt-in. It does not inject memories, model answers, or task acceptance. Set `TAKU_MEMORY_DAILY_OUT` to keep a new run separate, and use `--expected-focus meal_checklist` or `--expected-focus event_prep` in the finish stage to verify the requested task matches the button.
 
-**Scope:** emulator component acceptance only. Same-version physical-device acceptance and full-ROM acceptance remain pending. The standalone Memory APK is not yet wired into the product ROM build. Recovery from this emulator's unexpected exit demonstrates retained local state, not general cold-boot, power, or production reliability.
+**Scope:** emulator component acceptance only. Same-version physical-device acceptance and full-ROM acceptance remain pending. Recovery from an emulator's unexpected exit demonstrates retained local state, not general cold-boot, power, or production reliability. Earlier UI/brand milestones are documented in [0.3.0 UI acceptance](../../docs/reviews/taku-memory-ui-2026-10-22/README.md) and [0.3.1 brand/browser acceptance](../../docs/reviews/taku-memory-brand-2026-10-22/README.md). System AI integration on Pixel 9 / Android 17 has a separate [2026-10-23 physical-device record](../../docs/reviews/system-ai-2026-10-23/README.md).

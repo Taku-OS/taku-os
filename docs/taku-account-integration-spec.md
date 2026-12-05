@@ -1,6 +1,8 @@
 # Taku OS × Taku Account 集成设计规范（v2 精简版）
 
-> **状态**：Draft v2（基于最新产品优先级结论重写，替代 v1 方案）  
+> **English summary:** Specification for integrating Taku Account (`taku-credits`) as a secondary fallback provider behind BYOK and personal subscriptions, using `TakuProxyRelay` (`127.0.0.1:3426`, UID-gated to `0/1000`) and `TakuAuthManager` (AndroidKeyStore AES-256-GCM session storage, PKCE OAuth, single-flight token refresh). Implemented in TakuOS 1.4.4.
+>
+> **状态**：已合入 TakuOS 1.4.4（v2 方案，作为次级回退通道）
 > **适用范围**：`taku-os` 系统 AI（Magpie、`org.agentos.assistant`、`taku_broker`、`org.agentos.agent`）  
 > **前置假设**：手机端 **BYOK 与个人订阅（如 ChatGPT Subscription）优先级远高于 Taku Account**。Taku 账号仅作为已有 Taku 用户的**次级回退通道（Fallback Provider）**，用于登录一次并消费账户内的 Taku Credits。
 
@@ -13,8 +15,8 @@
 | **路由地位** | 全局默认 AI 出口 | **次级回退 Provider（`taku-credits`）** | BYOK（OpenRouter/fal 等）与订阅（`connection.json` `openai` 模式）永远优先 |
 | **鉴权与策略** | `Execution Policy v3`（`L1–L3`、`/session-bindings/v1/sessions`、`/ai/execution-leases/*`、30s 心跳） | **全部砍掉** | 不做执行等级控制；通过公共 AI Gateway `https://worker.taku.ai` 访问已放行模型及 `worker.taku.ai/typesafe/v1` |
 | **前端入口** | 独立全套 iOS 风格用户中心（头像、改资料、销号、账单、订阅管理） | **极简登录态卡片（仅登录）** | 挂在 `Taku AI`「管理模型与服务商」内，样式与添加 BYOK Provider 一致 |
-| **注册与后端改造** | `taku-workers` 对接 Turnstile 新用户注册 + 发码策略扩展 | **零服务端改动（仅登录）** | 默认用户已有 `taku.ai` 账号；移动端无注册与重置密码流程 |
-| **运维前提** | — | **服务端关闭 `Single session per user`** | `auth.taku.ai` 与桌面端 `taku` 共用同一 Supabase 项目，避免手机登录踢掉桌面端刷新令牌 |
+| **注册与后端改造** | 移动端新增注册与发码流程 | **零服务端改动（仅登录）** | 默认用户已有 `taku.ai` 账号；移动端无注册与重置密码流程 |
+| **运维前提** | — | **服务端关闭 `Single session per user`** | `auth.taku.ai` 与桌面端共用同一认证服务，避免手机登录踢掉桌面端刷新令牌 |
 
 ### 明确保持不变的模块（Out of Scope）
 - **Vela 音频与语音引擎（`system/audio-engine`）**：`fal-kotoba`、`fal-grok`、`fal-whisper`、Zipformer、Kokoro 及现有 OpenAI Realtime 链路**完全不动**。
@@ -34,28 +36,26 @@
 
 在 `taku_broker` 内新增轻量环回转发器 **`TakuProxyRelay`**（监听 `127.0.0.1:3426`）：
 
-```text
-┌────────────────────────────────────────────────────────────────────────────┐
-│ 优先级排序：1) BYOK (OpenRouter/fal/自定义) > 2) 个人订阅 > 3) taku-credits │
-└────────────────────────────────────────────────────────────────────────────┘
-                                       │ (仅当路由选中 taku-credits 时进入)
-                                       ▼
-┌─────────────────────┐  Bearer / x-api-key: TAKU_PROXY_RELAY_TOKEN  ┌──────────────────────┐
-│ Magpie Runtime      │ ───────────────────────────────────────────► │ taku_broker:         │
-│ (:3425 / :3430)     │   http://127.0.0.1:3426/{openai,claude,decide}│ TakuProxyRelay:3426  │
-│ provider:           │                                              └──────────┬───────────┘
-│  taku-credits       │                                                         │
-└─────────────────────┘                  SO_PEERCRED (uid 0|1000) 拉取最新 JWT   │
-                                         （单飞提前 5min 刷新 + 401 强制重试）    │
-          ┌──────────────────────────────────────────┬──────────────────────────┴───────────────────────────┐
-          ▼                                          ▼                                                      ▼
-OpenAI Chat / Responses (/openai/v1/*)     Anthropic Messages (/claude/v1/*)        Catalog Models (/models/v1/*)     Jev Decision (/decide/*)
-https://worker.taku.ai/openai/v1/          https://worker.taku.ai/claude/v1/        https://worker.taku.ai/models/v1/ https://worker.taku.ai/typesafe/v1/
-  chat/completions & responses               messages & models                         responses & messages              models & systemone
+```mermaid
+flowchart TD
+    Prio["路由优先级：1) BYOK (OpenRouter/fal/自定义) > 2) 个人订阅 > 3) taku-credits"]
+    Magpie["Magpie Runtime (:3425 / :3430)<br/>provider: taku-credits"]
+    Relay["taku_broker: TakuProxyRelay (:3426)<br/>校验 TAKU_PROXY_RELAY_TOKEN · SO_PEERCRED (uid 0|1000) 拉取最新 JWT<br/>单飞提前 5min 刷新 + 401 强制重试"]
+    OpenAI["OpenAI Chat / Responses<br/>https://worker.taku.ai/openai/v1/*"]
+    Claude["Anthropic Messages<br/>https://worker.taku.ai/claude/v1/*"]
+    Catalog["Catalog Models<br/>https://worker.taku.ai/models/v1/*"]
+    Decide["Jev Decision<br/>https://worker.taku.ai/typesafe/v1/*"]
+
+    Prio -->|"仅当选中 taku-credits"| Magpie
+    Magpie -->|"Bearer / x-api-key · http://127.0.0.1:3426/{openai,claude,models,decide}"| Relay
+    Relay --> OpenAI
+    Relay --> Claude
+    Relay --> Catalog
+    Relay --> Decide
 ```
 
 #### 上游环境常量与路由映射（已核实）
-源自 `taku/src/shared/config/publicRuntimeDefaults.ts`、`taku-workers` `PROXY_GATEWAY.publicOrigin`（统一公共 AI Gateway，内部鉴权与计费后转发至 `ai-proxy.taku.ai`）与 [TakuProxyRelay.java](../system/assistant/broker/org/agentos/lab/TakuProxyRelay.java)：
+源自公开默认运行时配置与 [TakuProxyRelay.java](../system/assistant/broker/org/agentos/lab/TakuProxyRelay.java)（统一公共 AI Gateway，经鉴权与计费后转发至上游模型服务）：
 - **Supabase Auth URL**：`https://auth.taku.ai`
 - **Publishable Key**：见 `TakuAccountClient.DEFAULT_PUBLISHABLE_KEY`（`sb_publishable_*` 公开 Key）
 - **AI Gateway Base URL**：`https://worker.taku.ai/`
@@ -78,7 +78,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 | **本机环回令牌** `TAKU_PROXY_RELAY_TOKEN` | `TakuAuthManager` / `taku_broker`（登录激活时） | 存 `taku-credentials.json`（`0600`）+ 投影至私有 `providers.json`；传 `Bearer` 或 `x-api-key` | `iptables` + `TakuProxyRelay`（`:3426`） | `uid 0\|1000` 过滤 + 协议白名单取头 + `MessageDigest.isEqual` 常量时间比对 | `Logout` / `expired` / 重启重连即生成新随机值并清零旧内存 |
 | **跨进程 IPC 通道**（`taku_broker` ↔ `TakuAuthManager`） | Linux 内核凭证 + `org.agentos.assistant` | 抽象域 `LocalServerSocket`；内存返回短期 `access_token` | `TakuAuthManager` Socket 服务端 | `SO_PEERCRED` 校验 `uid == 0 \|\| uid == 1000`，仅吐出短期 `access_token` | 进程随生命周期回收；永不向 Broker 暴露 `refresh_token` |
 | **登录期凭据**（`sb_publishable_*` / PKCE `state`、`code_verifier`） | `auth.taku.ai` 配置 + `TakuAuthManager` | `apikey` Header；PKCE 参数仅存系统内存 `ConcurrentHashMap`（10 分钟 TTL） | `auth.taku.ai` + `TakuAuthManager` 深链回调入口 | 严格校验回调 scheme/host/path、`state` 常量时间比对、`S256` PKCE 换取与 `GET /auth/v1/user` 身份复核 | `state`/`code_verifier` 单次消费即焚 |
-| **云端会话令牌** `access_token` / `refresh_token` | `auth.taku.ai`（Supabase GoTrue） | `session.enc`（`AndroidKeyStore` AES-256-GCM 密文）；出站仅走 `Authorization: Bearer <access_token>` | `worker.taku.ai`（转发至内部 `ai-proxy.taku.ai`） | 以 GoTrue `GET /auth/v1/user` 为最终权威验证源（Workers 辅以 15s 缓存） | 单飞提前 5min 刷新 + `401` 强制重刷；仅 `400 invalid_grant` 吊销会话 |
+| **云端会话令牌** `access_token` / `refresh_token` | `auth.taku.ai`（Supabase GoTrue） | `session.enc`（`AndroidKeyStore` AES-256-GCM 密文）；出站仅走 `Authorization: Bearer <access_token>` | `worker.taku.ai` 公共 AI Gateway | 以 GoTrue `GET /auth/v1/user` 为最终权威验证源（网关辅以 15s 缓存） | 单飞提前 5min 刷新 + `401` 强制重刷；仅 `400 invalid_grant` 吊销会话 |
 
 #### 2.3.1 本机环回令牌 `TAKU_PROXY_RELAY_TOKEN`（Magpie `:3425` → `TakuProxyRelay :3426`）
 1. **生成与格式**：每次登录成功注册 `taku-credits`（或 `taku_broker` 重启解锁激活本地会话）时，由 `SecureRandom` 生成 32 字节（256-bit）密码学随机数，编码为 `taku-relay-<64位小写hex>`（对齐 [magpie](../adapters/magpie-runtime/magpie#L41-L45) 中 `web.key` 32 字节随机密钥强度），**严禁使用类似 `"taku-android"` / `"taku-system-ai"` 的静态固定字符串**。
@@ -99,7 +99,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 - **最小暴露面**：跨进程响应体**只允许返回短期 `access_token`、`expiresAtMs` 与 `email`**，`refresh_token` 与 `AndroidKeyStore` 加密密钥材料永远不离开 `org.agentos.assistant` 进程边界。
 
 #### 2.3.3 登录期签发、PKCE 与回调验签（`auth.taku.ai`）
-1. **Supabase Client 凭据绑定**：所有发往 `https://auth.taku.ai/auth/v1/*` 的请求（密码登录、PKCE 换 token、`/auth/v1/user`、`token?grant_type=refresh_token`）均携带固定 `apikey`（取自 `TakuAccountClient.DEFAULT_PUBLISHABLE_KEY`，符合 `taku-ai-proxy-go/internal/config/config.go` 仅认可 `sb_publishable_` 前缀与标准 anon JWT 的约束）。
+1. **Supabase Client 凭据绑定**：所有发往 `https://auth.taku.ai/auth/v1/*` 的请求（密码登录、PKCE 换 token、`/auth/v1/user`、`token?grant_type=refresh_token`）均携带固定 `apikey`（取自 `TakuAccountClient.DEFAULT_PUBLISHABLE_KEY`，符合上游仅认可 `sb_publishable_` 前缀与标准 anon JWT 的约束）。
 2. **Google OAuth PKCE 校验链**：
    - **发起阶段**：生成 128-bit 随机 `state`（防 CSRF / 回调伪造）与 32 字节以上随机 `code_verifier`（派生 `S256` `code_challenge`），绑定请求上下文以 10 分钟 TTL 缓存在 `TakuAuthManager` 内存中。
    - **深链回调校验**：系统浏览器 Custom Tabs 重定向回宿主 deep link 时，严格验证 URI `scheme`/`host`/`path` 白名单、`state` 与内存记录的常量时间一致、且必须从 URL query 参数取得一次性 `code`（**拒绝任何 URL fragment `#access_token=...` 隐式流回传**）；校验后立刻销毁内存中的 `state`/`code_verifier` 防止重放，调用 `POST /auth/v1/token?grant_type=pkce` 完成换取。
@@ -108,18 +108,18 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 #### 2.3.4 上游服务端实际验证方式与客户端 `401`/`503` 裁决规则
 结合上游两个服务端仓库的现网代码，客户端必须按各自不同的鉴权语义处理响应：
 
-1. **公共入口 `https://worker.taku.ai`（统一公共 AI Gateway，内部鉴权后转发至内部 `ai-proxy.taku.ai` 执行器；已核实 `taku-ai-proxy-go/internal/middleware/auth.go`、`cmd/server/main.go` 与 `taku-workers/src/routers/proxy-business/index.ts`）**：
+1. **公共入口 `https://worker.taku.ai`（统一公共 AI Gateway 模型路由）**：
    - 所有公开模型路由（含 `/openai/v1/chat/completions`、`/openai/v1/responses`、`/claude/v1/messages`、`/models/v1/responses`）均经 `worker.taku.ai` 入口鉴权：**仅从 `Authorization: Bearer <token>` 读取 JWT**（不认 `x-api-key`），`TakuProxyRelay` 同时固定出站 `User-Agent: taku-os-relay/1`。
-   - **验证机制**：不采用本地 JWKS 离线验签，而是经 Workers 15s 短缓存 + Supabase `GET /auth/v1/user` 实时向 Supabase GoTrue 校验。
-   - **错误返回分化**：仅当 GoTrue 返回 `400/401/403` 且 JSON `error_code` 为 `bad_jwt`、`no_authorization`、`user_not_found`、`session_not_found`、`user_banned` 时返回 `401 Unauthorized`；若 GoTrue / 内部执行器不可达返回 **`503 Service Unavailable`**（避免将上游故障误判为客户端凭证失效）。
-2. **`https://worker.taku.ai/typesafe/v1/*`（已核实 `taku-workers/src/middleware/user-auth.ts`）**：
-   - 从 `Authorization` 提取 Bearer token，经 `resolveUser()` 两级检查并随后执行 `checkLegalAccess(c)`：
-     1. **本地结构与过期预筛**：Base64URL 解码 JWT payload 检查 `exp`，若已过期（`exp * 1000 <= Date.now()`）直接返回 `null` → `401 Unauthorized`（非本地开发无签名兜底，生产环境 `allowsUnsignedLocalDevJwt` 恒为 `false`）。
-     2. **15s 内存缓存 + 单飞去重 + GoTrue 校验**：以 `SHA-256(supabaseUrl + "\0" + pubKey + "\0" + token)` 为 key 查询 15 秒短期缓存（上限 512 条，有效截止时间取 `min(now + 15_000ms, jwt.exp)`）及同 token 并发合并 `inflightUserLookups`；未命中时调用 `supabase.auth.getUser(token)` 验证真实用户身份。
-   - **注意差异**：`worker.taku.ai` 当 `getUser(token)` 网络超时或上游异常时同样返回 **`401 Unauthorized`**（而非 `ai-proxy` 的 `503`）。
+   - **验证机制**：不采用本地 JWKS 离线验签，而是经网关 15s 短缓存 + Supabase `GET /auth/v1/user` 实时向 Supabase GoTrue 校验。
+   - **错误返回分化**：仅当 GoTrue 返回 `400/401/403` 且 JSON `error_code` 为 `bad_jwt`、`no_authorization`、`user_not_found`、`session_not_found`、`user_banned` 时返回 `401 Unauthorized`；若上游执行器不可达返回 **`503 Service Unavailable`**（避免将上游故障误判为客户端凭证失效）。
+2. **`https://worker.taku.ai/typesafe/v1/*`（Jev Decision 路由）**：
+   - 从 `Authorization` 提取 Bearer token，经两级检查并校验法律访问策略：
+     1. **本地结构与过期预筛**：Base64URL 解码 JWT payload 检查 `exp`，若已过期直接返回 `401 Unauthorized`（生产环境不接受未签名开发 JWT）。
+     2. **15s 内存缓存 + 单飞去重 + GoTrue 校验**：以 token 哈希查询 15 秒短期缓存并合并并发查询；未命中时调用 GoTrue `getUser(token)` 验证真实用户身份。
+   - **注意差异**：该路由在 `getUser(token)` 网络超时或上游异常时同样返回 **`401 Unauthorized`**（而非 `503`）。
 3. **客户端统一 `401` / `503` 处理铁律（禁止绕过刷新态直落 `expired`）**：
-   - `TakuProxyRelay` 收到 `ai-proxy` 返回 `503 Service Unavailable` 时，直接按上游瞬态不可用回传，**不刷新、不掉登录**。
-   - 收到 `ai-proxy` 或 `worker.taku.ai` 返回 `401 Unauthorized` 时，**严禁直接将状态置为 `expired`**（因为可能是本地时钟微偏、服务端提前吊销 session、或 `worker.taku.ai` 掩盖了 GoTrue 瞬态异常）：
+   - `TakuProxyRelay` 收到上游返回 `503 Service Unavailable` 时，直接按上游瞬态不可用回传，**不刷新、不掉登录**。
+   - 收到 `worker.taku.ai` 返回 `401 Unauthorized` 时，**严禁直接将状态置为 `expired`**（因为可能是本地时钟微偏、服务端提前吊销 session、或网关掩盖了 GoTrue 瞬态异常）：
      1. 触发 `TakuAuthManager.getAccessToken(forceRefresh = true)`（走单飞刷新通道，仅最多重放上游请求 **1 次**，防止无限 401 循环）。
      2. **最终裁决权仅在 `auth.taku.ai` 刷新端点**：只有 `/auth/v1/token?grant_type=refresh_token` 明确返回 `400 invalid_grant` / `refresh_token_already_used` 时才迁移至 `expired`（清除 `session.enc` 与 `taku-credits`）；若刷新因无网 / 超时 / `5xx` / `429` 失败，则标记 `transientOffline = true` 并**保留会话等待重连**。
 
@@ -127,16 +127,16 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 1. **模型选择与场景绑定**：
    - 当用户已配置 BYOK 或开启个人订阅（如 `ModelConnection.java` 切换至 `openai` 模式）时，现有场景绑定与默认组优先级保持第一，界面明确提示 `Taku Credits` 仅作回退渠道。
    - 仅当某个场景未绑定更高优先级模型、或用户主动在模型组中选择 `taku-credits/*` 时，流量才经过 `:3426` 消耗 Taku Credits。
-2. **存量硬编码模型清理（Phase 2）**：
-   - 审计发现 [SystemAi.kt](../system/assistant/broker/org/agentos/lab/SystemAi.kt)（第 424 行 `if (model == "codex/gpt-6-luna")`）、`SystemAiSettings.java` 与 `MemoryGen.java` 仍包含 `"codex/gpt-6-luna"` / `"gpt-6.1-sol"` / `"gpt-6-luna"` 等旧硬编码模型名；Phase 2 需统一迁移至 Magpie scene binding 或下方已验证的 legacy 兼容目录 ID。
+2. **存量默认模型清理**：
+   - [SystemAi.kt](../system/assistant/broker/org/agentos/lab/SystemAi.kt)、`SystemAiSettings.java` 与 `MemoryGen.java` 中的历史固定模型名需逐步统一迁移至 Magpie scene binding 或下方已验证的 legacy 兼容目录 ID。
 
 ---
 
 ## 3. `worker.taku.ai` Legacy 兼容模型白名单（已核实）
 
-因 v2 砍掉了 `Execution Policy v3`，`TakuProxyRelay` 发起的请求不带 `X-Taku-Execution-Policy` / `session-bindings` 头，因此**只允许注册 `Status: "legacy"` 且对应协议在 `LegacyRequestIDs` 中显式放行的模型**。
+因 v2 砍掉了 `Execution Policy v3`，`TakuProxyRelay` 发起的请求不带 `X-Taku-Execution-Policy` / `session-bindings` 头，因此**只允许注册 `Status: "legacy"` 且对应协议显式放行的模型**。
 
-数据来源：`taku-ai-proxy-go/internal/service/model_route_catalog.go`。
+数据来源：公共 AI Gateway 当前允许的 legacy 兼容模型目录。
 
 ### 3.1 允许注册到 `taku-credits` 的模型与协议矩阵
 

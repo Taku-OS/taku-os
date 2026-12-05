@@ -77,6 +77,33 @@ public final class PhoneExecutionScreensTest {
             rejects("SCREEN_GENERATION_CHANGED",()->screen.validateLive(new JSONObject(status.toString()).put("uid",10001),1234,10001));
         }
     }
+    static void modelFrames() throws Exception {
+        ModelCapture request = new ModelCapture("compact", 5, 100);
+        check(!request.accepts(5, 103, 105), "same sequence");
+        check(!request.accepts(6, 99, 105), "a queued pre-dispatch frame consumed later");
+        check(!request.accepts(6, 100, 105), "equal producer timestamp");
+        check(!request.accepts(6, 106, 105), "uncomparable future producer time");
+        check(!request.accepts(6, 111, 101 + ModelCapture.FRESH_WAIT_NS), "outside observation window");
+        check(request.accepts(6, 101, 105), "newer producer timestamp and sequence");
+        PhoneExecutionScreens.Screen screen = new PhoneExecutionScreens.Screen("task-a","gen",7,false);
+        JSONObject info = screen.json().put("pid",42).put("uid",0).put("name","Taku-Independent-Screen-task-a")
+                .put("displayState","ON").put("width",720).put("height",1280).put("frameSequence",6)
+                .put("frameTimestampNanos",101).put("frameElapsedMs",250).put("captureRequestId","fixture");
+        ModelCapture.PngEncoder unused = out -> { throw new AssertionError("compact re-encoded the cached JPEG"); };
+        byte[] wire=request.packet(info,new byte[]{1,2,3},unused);
+        rejects("SCREEN_GENERATION_CHANGED",()->PhoneExecutionScreens.Frame.decode(wire,screen,43,0,"compact",5,100));
+        rejects("INVALID_MODEL_FRAME",()->PhoneExecutionScreens.Frame.decode(wire,screen,42,0,"full",5,100));
+        rejects("INVALID_MODEL_FRAME",()->PhoneExecutionScreens.Frame.decode(wire,screen,42,0,"compact",5,101));
+        rejects("INVALID_MODEL_FRAME",()->PhoneExecutionScreens.Frame.decode(Arrays.copyOf(wire,wire.length-1),screen,42,0,"compact",5,100));
+        rejects("INVALID_FRAME_METADATA",()->PhoneExecutionScreens.Frame.decode(new byte[]{127,0,0,0},screen,42,0,"compact",5,100));
+        for (String code : List.of("SCREEN_OFF", "SCREEN_BLACK_FRAME")) {
+            byte[] refused=("error: "+code).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            rejects(code,()->PhoneExecutionScreens.Frame.decode(refused,screen,42,0,"compact",5,100));
+        }
+        byte[] stale=request.packet(info.put("generation","replacement"),new byte[]{1},unused);
+        rejects("SCREEN_GENERATION_CHANGED",()->PhoneExecutionScreens.Frame.decode(stale,screen,42,0,"compact",5,100));
+    }
+
     static void inputLease()throws Exception {
         PhoneExecutionScreens.Screen screen=new PhoneExecutionScreens.Screen("task-test",UUID.randomUUID().toString(),2,false);
         class Connection implements PhoneExecutionScreens.LiveConnection {
@@ -104,12 +131,18 @@ public final class PhoneExecutionScreensTest {
         Path directory=Files.createTempDirectory("workspace-policy-test");File file=directory.resolve("policy.json").toFile();
         WorkspacePolicy.Store original=WorkspacePolicy.store;WorkspacePolicy.store=new WorkspacePolicy.Store(file);
         try{
+            check(!WorkspacePolicy.isAppAllowed("com.eg.android.AlipayGphone"),"fresh default policy blocks sensitive financial app Alipay");
+            check(!WorkspacePolicy.isAppAllowed("com.mercury.bank"),"fresh default policy blocks sensitive financial app Mercury");
+            check(WorkspacePolicy.isAppAllowed(pkg(1)),"fresh default policy still allows ordinary apps");
             WorkspacePolicy.configure(new JSONObject().put("maxActiveScreens",3));
             rejects("INVALID_WORKSPACE_LIMIT",()->WorkspacePolicy.configure(new JSONObject().put("maxActiveScreens",11)));
             rejects("INVALID_BACKGROUND_SETTING",()->WorkspacePolicy.configure(new JSONObject().put("allowBackground","true")));
             rejects("DUPLICATE_APP_PACKAGE",()->WorkspacePolicy.configure(new JSONObject().put("blockedPackages",new JSONArray().put(pkg(1)).put(pkg(1)))));
             rejects("UNKNOWN_WORKSPACE_SETTING",()->WorkspacePolicy.configure(new JSONObject().put("shell","anything")));
             check(new WorkspacePolicy.Store(file).read().getInt("maxActiveScreens")==3,"settings survive fresh store instance");
+            check(!WorkspacePolicy.isAppAllowed("com.eg.android.AlipayGphone"),"unrelated patch preserves default blocked sensitive apps");
+            WorkspacePolicy.configure(new JSONObject().put("blockedPackages",new JSONArray().put(pkg(2))));
+            check(WorkspacePolicy.isAppAllowed("com.eg.android.AlipayGphone")&&!WorkspacePolicy.isAppAllowed(pkg(2)),"explicit user blockedPackages patch overrides default list");
             Files.writeString(file.toPath(),"{broken");
             boolean failed=false;try{WorkspacePolicy.isAppAllowed(pkg(2));}catch(Exception expected){failed=true;}
             check(failed,"corrupt policy is rejected");
@@ -129,7 +162,7 @@ public final class PhoneExecutionScreensTest {
             check(pointers.pointer(2).state()==null&&events.get(events.size()-1).equals("CANCEL"),"retry performs actual pointer cancellation before confirming cleanup");
         }
     }
-    public static void main(String[] args)throws Exception {pointers();midGestureReplacement();liveIdentity();inputLease();policy();removalCancellationMustBeConfirmed();System.out.println("PhoneExecutionScreensTest: "+checks+" checks passed");}
+    public static void main(String[] args)throws Exception {pointers();midGestureReplacement();liveIdentity();modelFrames();inputLease();policy();removalCancellationMustBeConfirmed();System.out.println("PhoneExecutionScreensTest: "+checks+" checks passed");}
 }
 
 final class TaskBroker {

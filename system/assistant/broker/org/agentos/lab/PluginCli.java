@@ -19,7 +19,10 @@ public final class PluginCli {
     private static JSONObject request(JSONObject request) throws Exception {
         try (LocalSocket socket = new LocalSocket()) {
             socket.connect(new LocalSocketAddress("taku-agent-native"));
-            if (socket.getPeerCredentials().getUid() != 0) throw new IOException("Invalid native service identity");
+            int peerUid = socket.getPeerCredentials().getUid();
+            if (peerUid != 0 && peerUid != android.os.Process.SYSTEM_UID) {
+                throw new IOException("Invalid native service identity");
+            }
             socket.setSoTimeout(45000);
             socket.getOutputStream().write(request.toString().getBytes(StandardCharsets.UTF_8));
             socket.shutdownOutput();
@@ -102,7 +105,7 @@ public final class PluginCli {
 
     private static void godmode(String[] args) {
         try {
-            if (args.length < 2 || args.length > 5 || (args.length > 3 && !(args.length == 5 && (args[1].equals("call-tool") || args[1].equals("run-check"))) && !(args.length == 4 && args[1].equals("tool")))) throw new IllegalArgumentException("usage: taku-plugin godmode list|tools [TOOLSET]|tool ID NAME|checks [ID]|run-check ID NAME JSON|evidence [ID]|show ID|install PATH|install-url JSON|remove ID|enable ID|disable ID|reload ID|rollback ID|call-tool ID NAME JSON");
+            if (args.length < 2 || args.length > 5 || (args.length > 3 && !(args.length == 5 && (args[1].equals("call-tool") || args[1].equals("run-check"))) && !(args.length == 4 && args[1].equals("tool")))) throw new IllegalArgumentException("usage: taku-plugin godmode list|market [refresh]|tools [TOOLSET]|tool ID NAME|checks [ID]|run-check ID NAME JSON|evidence [ID]|show ID|install PATH|install-url JSON|remove ID|enable ID|disable ID|reload ID|rollback ID|call-tool ID NAME JSON");
             String path = System.getenv("TAKU_GODMODE_SOCKET");
             // A developer override points at a test host; the default name must be the root host.
             boolean requireRoot = path == null || path.isEmpty();

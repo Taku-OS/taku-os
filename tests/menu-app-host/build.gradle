@@ -1,0 +1,31 @@
+plugins {
+    id 'com.android.library' version '9.2.1'
+}
+
+layout.buildDirectory = file('../../out/menu-app-host-tests')
+
+android {
+    namespace 'org.agentos.generated.menu'
+    compileSdk 36
+    defaultConfig { minSdk 36 }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.java {
+        srcDir '../../tooling/app-kit/menu-app/src'
+        exclude 'MainActivity.java'
+    }
+}
+
+def sdkTools = androidComponents.sdkComponents
+tasks.withType(Test).configureEach {
+    systemProperty 'menu.aapt2', sdkTools.aapt2.get().executable.get().asFile
+    systemProperty 'menu.androidJar', sdkTools.bootClasspath.get().first().asFile
+    systemProperty 'menu.template', file('../../tooling/app-kit/menu-app')
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16.1'
+}

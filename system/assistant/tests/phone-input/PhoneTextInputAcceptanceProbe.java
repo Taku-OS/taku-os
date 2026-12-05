@@ -10,7 +10,10 @@ public final class PhoneTextInputAcceptanceProbe {
             byte[] bytes = System.in.readNBytes(32769);
             if (bytes.length > 32768) throw new IllegalArgumentException("Input limit");
             JSONObject request = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
-            PhoneTextInput.enter(request.getInt("displayId"), request.getString("text"));
+            int displayId = request.getInt("displayId");
+            String text = request.getString("text");
+            if (request.has("webUser")) PhoneTextInput.enterWeb(displayId, request.getInt("webUser"), text);
+            else PhoneTextInput.enter(displayId, text);
             System.out.println("OK");
             System.exit(0);
         } catch (Exception error) {
