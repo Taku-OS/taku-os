@@ -6,6 +6,7 @@ init_daemon_domain(taku_data_owner)
 
 allow taku_data_owner { shell_exec toolbox_exec system_file }:file { rx_file_perms execute_no_trans };
 allow taku_data_owner system_file:lnk_file r_file_perms;
-allow taku_data_owner self:capability { chown dac_read_search };
+# User system with CAP_CHOWN only; dac_override/dac_read_search are reserved by platform policy.
+allow taku_data_owner self:capability chown;
 allow taku_data_owner { taku_data_file taku_secret_file }:dir { getattr open read search setattr };
 allow taku_data_owner { taku_data_file taku_secret_file }:{ file lnk_file sock_file fifo_file } { getattr setattr };

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Upgrades without a data wipe: root-owned runtime files are handed to system before Taku starts."""
 import os
+import shutil
 import pathlib
 import re
 import subprocess
@@ -58,6 +59,62 @@ class DataOwnerRepairTests(unittest.TestCase):
             self.assertNotIn(str(outside) + '/', touched)
             self.assertTrue(any(c.startswith('log -t TakuDataOwner') for c in calls), calls)
 
+    def test_system_user_with_only_chown_repairs_a_root_0700_tree(self):
+        """Real ownership in a user namespace: uid 0 and 1000 are distinct, the script has no DAC capability."""
+        if not (shutil.which('unshare') and shutil.which('setpriv')):
+            self.skipTest('unshare/setpriv unavailable')
+        probe = subprocess.run(['unshare', '--user', '--map-root-user', '--map-auto', 'true'], capture_output=True)
+        if probe.returncode != 0:
+            self.skipTest('user namespaces with subordinate ids unavailable')
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            base.chmod(0o755)  # the script runs as uid 1000 inside the namespace
+            (base / 'bin').mkdir()
+            (base / 'bin/log').write_text('#!/bin/sh\necho "LOG=$*"\n', encoding='utf-8')
+            (base / 'bin/log').chmod(0o755)
+            tree = base / 'agentos'
+            script = base / 'taku-data-owner'
+            # Relative to a working directory the namespace root enters, so uid 1000 needs no
+            # search permission on the host's temporary directory ancestors.
+            script.write_text(SCRIPT.replace('/data/local/agentos', 'agentos'), encoding='utf-8')
+            scenario = r'''
+set -e
+T="$1"; O="$2"
+trap 'rm -rf "$T" "$O"' EXIT   # files owned by namespace ids cannot be removed from outside
+umask 077
+mkdir -p "$T/home/.codex/sessions/2026" "$T/magpie/config" "$T/runtime/sockets" "$O"
+echo secret > "$T/home/.codex/sessions/2026/log.jsonl"
+echo cfg > "$T/magpie/config/providers.json"
+echo keep > "$O/outside"
+chmod 755 "$O"; chmod 644 "$O/outside"
+ln -s "$O" "$T/home/escape"
+ln -s "$O/outside" "$T/magpie/escape-file"
+chown -R 0:0 "$T"
+chown 1000:2000 "$T/runtime" "$T/runtime/sockets"   # system:shell stays system:shell
+chmod 0750 "$T"; chown 0:0 "$T"
+chown 0:0 "$O" "$O/outside"
+(cd "$(dirname "$T")" && setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all,+chown \
+        --ambient-caps=-all,+chown --bounding-set=-all,+chown sh < "$3")
+echo ROOT_LEFT=$(find "$T" \( -user 0 -o -group 0 \) | wc -l)
+echo OUTSIDE=$(stat -c %u:%g "$O" "$O/outside" | tr '\n' ' ')
+echo RUNTIME=$(stat -c %u:%g "$T/runtime" "$T/runtime/sockets" | tr '\n' ' ')
+echo DEEP=$(stat -c %u:%g:%a "$T/home/.codex/sessions/2026/log.jsonl")
+echo LINK=$(stat -c %u "$T/home/escape")
+'''
+            # Relative: uid 1000 resolves the log stub from the working directory.
+            env = dict(os.environ, PATH='bin:%s' % os.environ['PATH'])
+            result = subprocess.run(['unshare', '--user', '--map-root-user', '--map-auto', 'sh', '-c', scenario, 'x',
+                                     str(tree), str(base / 'outside'), str(script)],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            facts = dict(line.split('=', 1) for line in result.stdout.split('\n') if '=' in line)
+            self.assertEqual(facts['ROOT_LEFT'].strip(), '0', result.stdout)
+            self.assertEqual(facts['OUTSIDE'].split(), ['0:0', '0:0'], 'a symlink target outside the tree was changed')
+            self.assertEqual(facts['RUNTIME'].split(), ['1000:2000', '1000:2000'], 'non-root groups are kept')
+            self.assertEqual(facts['DEEP'].strip(), '1000:1000:600', 'deep file reached through root 0700 directories')
+            self.assertEqual(facts['LINK'].strip(), '1000', 'the symlink itself is repaired')
+            self.assertIn('left=0', facts['LOG'])
+
     def test_missing_or_symlinked_root_is_left_alone(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -70,15 +127,18 @@ class DataOwnerRepairTests(unittest.TestCase):
 
     def test_script_only_changes_root_owner_and_group(self):
         self.assertIn('-xdev', SCRIPT)
-        self.assertNotRegex(SCRIPT, r'find\s+-L|-follow|chown\s+-R|chgrp\s+-R|chmod|rm\s')
-        self.assertIn('-user 0 -exec chown -h 1000 {} +', SCRIPT)
+        self.assertNotRegex(SCRIPT, r'find\s+-L|-follow|chown\s+-R|chgrp\s+-R|chmod|\brm\s')
+        # Per entry, so a directory is handed to system before find reads it.
+        self.assertIn('-user 0 -exec chown -h 1000 {} \\;', SCRIPT)
         self.assertIn('-group 0 -exec chgrp -h 1000 {} +', SCRIPT)
 
     def test_runs_after_relabel_and_before_any_taku_service(self):
         post_fs = RC.split('on post-fs-data', 1)[1].split('\non ', 1)[0]
         self.assertLess(post_fs.index('restorecon_recursive /data/local/agentos'), post_fs.index('exec_start taku_data_owner'))
         service = RC.split('service taku_data_owner ', 1)[1].split('\n\n', 1)[0]
-        self.assertIn('capabilities CHOWN DAC_READ_SEARCH', service)
+        self.assertIn('user system', service)
+        self.assertIn('capabilities CHOWN\n', service + '\n')
+        self.assertNotIn('DAC_', service)
         self.assertIn('seclabel u:r:taku_data_owner:s0', service)
         self.assertIn('oneshot', service)
         self.assertIn('disabled', service)
@@ -90,8 +150,10 @@ class DataOwnerRepairTests(unittest.TestCase):
         self.assertIn('on property:sys.taku.netguard_done=1\n    start taku_magpie', magpie)
 
     def test_policy_cannot_read_or_write_contents(self):
-        self.assertIn('allow taku_data_owner self:capability { chown dac_read_search };', POLICY)
-        self.assertNotRegex(POLICY, r'dac_override|fowner|fsetid|sys_admin')
+        self.assertIn('allow taku_data_owner self:capability chown;', POLICY)
+        rules = '\n'.join(line.split('#', 1)[0] for line in POLICY.splitlines())
+        # Platform policy reserves dac_override/dac_read_search (domain.te neverallow).
+        self.assertNotRegex(rules, r'dac_override|dac_read_search|fowner|fsetid|sys_admin')
         for line in POLICY.splitlines():
             if line.startswith('allow taku_data_owner { taku_data_file taku_secret_file }'):
                 self.assertNotRegex(line, r'\b(write|create|unlink|rename|append|add_name|remove_name|rw_file_perms|r_file_perms)\b')

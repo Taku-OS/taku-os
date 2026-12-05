@@ -7,9 +7,9 @@ service taku_netguard /system_ext/bin/taku-netguard
     disabled
 
 service taku_data_owner /system_ext/bin/taku-data-owner
-    user root
-    group root
-    capabilities CHOWN DAC_READ_SEARCH
+    user system
+    group system
+    capabilities CHOWN
     seclabel u:r:taku_data_owner:s0
     oneshot
     disabled
