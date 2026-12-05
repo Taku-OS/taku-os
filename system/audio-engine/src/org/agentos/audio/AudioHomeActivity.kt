@@ -169,9 +169,9 @@ class AudioHomeActivity : Activity() {
                 { ui.s("audio_home_proactive_dwell_value", seconds(it)) }) { AudioSettingsCommand.ConfigureLiveProactive(dwellMs = it) }
         }
 
-        ui.section(root, "Recordings")
+        ui.section(root, ui.s("audio_home_recordings_section"))
         val recordings = ui.card(root)
-        ui.action(recordings, "Local recording and history — off by default", "audio_recording") {
+        ui.action(recordings, ui.s("audio_home_recordings"), "audio_recording") {
             startActivity(Intent(this, RecordingActivity::class.java))
         }
 
