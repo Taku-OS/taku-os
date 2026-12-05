@@ -31,6 +31,7 @@ Versioned, user-facing records following Keep a Changelog conventions. Source-pr
 - Pass menu-scan context as photo attachment metadata instead of text framing, and restore a failed spoken menu request into the shared editable input draft after a busy rejection or expired photo without overwriting existing drafts.
 - Keep bundled white Feed glyphs visible on light cards, including the Feed Lab illustration and header sparkle.
 - Drop deleted Magpie routing groups from composer choices and sends even when cached by the runtime, falling back to the current assistant route.
+- Fix the preinstalled FlClash proxy crashing on every launch after a clean Android 17 flash or data wipe. Its native libraries now ship read-only beside the app instead of being copied to a writable location that Android 17 refuses to load.
 
 ## [1.4.4] - 2026-12-02
 
