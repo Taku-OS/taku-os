@@ -1,6 +1,6 @@
 # Taku OS Hardened `user/release-keys` Verification & Security Audit (2026-12-03)
 
-> Companion to [security-review-2026-11-30.md](security-review-2026-11-30.md). Records the real-device verification of the Enforcing SELinux + non-root daemon + release-key signed `user` build on Pixel 10a (`stallion`, Android 17 / LineageOS 24) and the prioritized code-level security findings for follow-up hardening.
+> Companion to [security-review-2026-11-30.md](archive/security-review-2026-11-30.md). Records the real-device verification of the Enforcing SELinux + non-root daemon + release-key signed `user` build on Pixel 10a (`stallion`, Android 17 / LineageOS 24) and the prioritized code-level security findings for follow-up hardening.
 
 ## 1. Scope & Verified Build Baseline
 

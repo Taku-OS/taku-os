@@ -9,13 +9,15 @@
 // ---- Gateway contract (must match the native AgentGatewayProvider byte-for-byte) ----
 
 export type PermissionMode = 'deny' | 'manual' | 'auto' | 'yolo';
-export type PermissionScope = 'memory.read' | 'memory.write' | 'taku.control' | 'taku.root';
+export type PermissionScope = 'memory.read' | 'memory.write' | 'taku.control' | 'taku.root' | 'taku.agent.invoke';
 
 export interface ScopeGrantMap {
   'memory.read': boolean;
   'memory.write': boolean;
   'taku.control': boolean;
   'taku.root': boolean;
+  /** Notification AI actions: the app's notification buttons may run the Taku Agent. */
+  'taku.agent.invoke': boolean;
 }
 
 export interface ManagedAppEntry {
@@ -61,9 +63,9 @@ export interface AppPermissionParams {
 }
 
 export const PERMISSION_MODES: readonly PermissionMode[] = ['deny', 'manual', 'auto', 'yolo'];
-export const PERMISSION_SCOPES: readonly PermissionScope[] = ['memory.read', 'memory.write', 'taku.control', 'taku.root'];
+export const PERMISSION_SCOPES: readonly PermissionScope[] = ['memory.read', 'memory.write', 'taku.control', 'taku.agent.invoke', 'taku.root'];
 /** Scopes that Auto mode may never grant by itself. */
-export const MANUAL_ONLY_SCOPES: readonly PermissionScope[] = ['memory.write', 'taku.root'];
+export const MANUAL_ONLY_SCOPES: readonly PermissionScope[] = ['memory.write', 'taku.root', 'taku.agent.invoke'];
 
 // ---- Repository ----
 
@@ -117,6 +119,7 @@ function scopeMap(value: unknown): ScopeGrantMap | null {
   return {
     'memory.read': map['memory.read'] as boolean, 'memory.write': map['memory.write'] as boolean,
     'taku.control': map['taku.control'] as boolean, 'taku.root': map['taku.root'] as boolean,
+    'taku.agent.invoke': map['taku.agent.invoke'] as boolean,
   };
 }
 
@@ -178,15 +181,15 @@ export function parseAppPermissionsSnapshot(raw: unknown): PermissionResult<AppP
 
 // ---- Presentation helpers ----
 
-export const emptyScopes = (): ScopeGrantMap => ({'memory.read': false, 'memory.write': false, 'taku.control': false, 'taku.root': false});
+export const emptyScopes = (): ScopeGrantMap => ({'memory.read': false, 'memory.write': false, 'taku.control': false, 'taku.root': false, 'taku.agent.invoke': false});
 export const grantedScopes = (map: ScopeGrantMap): PermissionScope[] => PERMISSION_SCOPES.filter(scope => map[scope]);
 export const hasAnyGrant = (map: ScopeGrantMap): boolean => PERMISSION_SCOPES.some(scope => map[scope]);
 export const hasCustomGrant = (entry: Pick<ManagedAppEntry, 'grantSource'>): boolean => entry.grantSource !== 'default';
 
-export type AccessSummary = {memory: 'none' | 'read' | 'write' | 'readWrite'; control: boolean; root: boolean};
+export type AccessSummary = {memory: 'none' | 'read' | 'write' | 'readWrite'; control: boolean; agent: boolean; root: boolean};
 export function accessSummary(map: ScopeGrantMap): AccessSummary {
   const read = map['memory.read'], write = map['memory.write'];
-  return {memory: read && write ? 'readWrite' : read ? 'read' : write ? 'write' : 'none', control: map['taku.control'], root: map['taku.root']};
+  return {memory: read && write ? 'readWrite' : read ? 'read' : write ? 'write' : 'none', control: map['taku.control'], agent: map['taku.agent.invoke'], root: map['taku.root']};
 }
 
 export type AppFilter = 'all' | 'allowed' | 'custom' | 'root';
@@ -221,9 +224,18 @@ export const filterCount = (apps: readonly ManagedAppEntry[], filter: AppFilter)
 
 type ModeState = Pick<AppPermissionsSnapshot, 'mode' | 'allowRootInYolo'>;
 
-/** Whether the screen may offer this per-app switch. Deny blocks all third-party access; global Root in YOLO owns Root. */
-export function scopeEditable(state: ModeState, scope: PermissionScope): boolean {
-  if (state.mode === 'deny') return false;
+/**
+ * The one per-app exception Block (deny) mode honours: the user's own grant of AI actions for one app,
+ * made by the lock-screen consent alert's Allow. Every other scope stays blocked in deny mode.
+ */
+export const BLOCK_EXCEPTION_SCOPES: readonly PermissionScope[] = ['taku.agent.invoke'];
+
+/**
+ * Whether the screen may offer this per-app switch. Deny blocks all third-party access except an active
+ * Block-mode exception, which the user can only turn off here; global Root in YOLO owns Root.
+ */
+export function scopeEditable(state: ModeState, scope: PermissionScope, entry?: Pick<ManagedAppEntry, 'effectiveScopes'>): boolean {
+  if (state.mode === 'deny') return BLOCK_EXCEPTION_SCOPES.includes(scope) && !!entry?.effectiveScopes[scope];
   return !(scope === 'taku.root' && state.mode === 'yolo' && state.allowRootInYolo);
 }
 
@@ -231,10 +243,11 @@ export function scopeEditable(state: ModeState, scope: PermissionScope): boolean
  * Why a switch shows what it shows, when the explicit choice and the enforced state differ.
  * Switches always render `effectiveScopes` (what is enforced now); this note explains the gap.
  */
-export type ScopeNote = 'rootForAll' | 'savedPaused' | 'byAgent' | 'byOpenAccess' | 'needsYou' | null;
+export type ScopeNote = 'rootForAll' | 'blockException' | 'savedPaused' | 'byAgent' | 'byOpenAccess' | 'needsYou' | null;
 export function scopeNote(state: ModeState, entry: ManagedAppEntry, scope: PermissionScope): ScopeNote {
   const explicit = entry.scopes[scope], effective = entry.effectiveScopes[scope], source = entry.grantSource;
   if (scope === 'taku.root' && state.mode === 'yolo' && state.allowRootInYolo) return 'rootForAll';
+  if (state.mode === 'deny' && effective && BLOCK_EXCEPTION_SCOPES.includes(scope)) return 'blockException';
   if (source !== 'default' && explicit && !effective) return 'savedPaused';
   if (effective && source === 'auto' && explicit) return 'byAgent';
   if (effective && !(source === 'manual' && explicit) && state.mode === 'yolo') return 'byOpenAccess';

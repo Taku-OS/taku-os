@@ -11,6 +11,7 @@ mkdir -p "$task_out/display-android"
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$task_out/display-android" system/display/src/org/agentos/lab/*.java
 "$JDK/bin/javac" --release 17 -cp "$task_json" -d "$task_out/classes" \
  system/display/src/org/agentos/lab/ScreenGuard.java \
+ system/display/src/org/agentos/lab/ModelCapture.java \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
  system/assistant/broker/org/agentos/lab/PhoneExecutionScreens.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \

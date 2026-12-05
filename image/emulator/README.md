@@ -42,7 +42,7 @@ directories without modifying the original source. Give the container the merged
 Mount the dependencies selected by the **sealed snapshot's** locks read-only at
 `/src/vendor/gapps` and `/src/vendor/taku-google-apps`. Prepare them with the existing
 `python3 scripts/google-services.py fetch` and `python3 scripts/google-apps.py stage`
-flows (see [Google app input instructions](../../docs/internal-google-apps-2026-10-28.md)). Do not substitute another
+flows (see [Google app input instructions](../../docs/archive/internal-google-apps-2026-10-28.md)). Do not substitute another
 checkout's newer cache. These mounts are required: the builder validates both complete
 source trees before compilation, and checks default APK signatures plus the native runtime
 files before exporting `default-apps.json`. Missing weather/GMS inputs fail the build;

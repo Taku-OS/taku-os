@@ -73,7 +73,7 @@ public final class ProactiveEventSourcesTest {
     static void registry(File root) throws Exception {
         ProactiveEvents events = open(root);
         JSONArray sources = events.control(new JSONObject().put("action", "status")).getJSONArray("firstPartySources");
-        check(sources.length() == 5, "Five first-party sources are listed in events/status");
+        check(sources.length() == 10, "Ten first-party sources are listed in events/status");
         JSONObject byName = new JSONObject();
         for (int i = 0; i < sources.length(); i++) byName.put(sources.getJSONObject(i).getString("source"), sources.getJSONObject(i));
         check(byName.getJSONObject("notification").getJSONArray("producers").getString(0).equals(MEMORY), "Notifications come only from Memory's listener");
@@ -274,7 +274,7 @@ public final class ProactiveEventSourcesTest {
         bind(events, A, "notification", "*");
         JSONObject fields = notice("com.example.chat", "k", "t", "x");
         // The generic surface (events/publish) cannot forge a first-party source.
-        for (String source : new String[]{"notification", "location_arrival", "calendar", "subagent", "memory_nudge"})
+        for (String source : ProactiveEventSources.SOURCES)
             rejects("EVENT_SOURCE_RESERVED", () -> events.control(new JSONObject().put("action", "publish").put("source", source).put("matchKey", "x").put("payload", new JSONObject())));
         rejects("EVENT_SOURCE_RESERVED", () -> events.control(new JSONObject().put("action", "publish").put("source", "notification").put("matchKey", "com.example.chat").put("payload", fields)));
         // Each producer may publish only its own sources; the in-process broker identity is never accepted from the socket.
@@ -289,7 +289,7 @@ public final class ProactiveEventSourcesTest {
         rejects("EVENT_FIELD_INVALID", () -> events.produce(new JSONObject().put("producer", MEMORY).put("source", "notification")));
         rejects("EVENT_PRODUCER_NOT_AUTHORIZED", () -> events.bus.publish(ProactiveEventBus.Producer.firstParty(MEMORY, null), "calendar", "cal-1", "", new JSONObject()));
         // Agents cannot bind private sources, not even as silent buffers or one-shot waits.
-        for (String source : new String[]{"notification", "location_arrival", "calendar", "memory_nudge"}) {
+        for (String source : ProactiveEventSources.USER_GRANT) {
             rejects("EVENT_SOURCE_USER_GRANT_REQUIRED", () -> events.tool(B, new JSONObject().put("action", "subscribe").put("source", source).put("matchKey", "*").put("cadence", "silent_buffer")));
             rejects("EVENT_SOURCE_USER_GRANT_REQUIRED", () -> events.tool(B, new JSONObject().put("action", "wait").put("source", source).put("matchKey", "*").put("timeoutSeconds", 600)));
         }

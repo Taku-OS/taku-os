@@ -34,7 +34,7 @@ class CapsuleRenderTests : Instrumentation() {
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) as CapsuleTestActivity
             waitForIdleSync()
             var failure: Throwable? = null
-            runOnMainSync { try { cases(); cutoutCases(); geometryCases(); summaryCases(); ownershipCases(); progressCases(); templateCases() } catch (e: Throwable) { failure = e } }
+            runOnMainSync { try { cases(); statusCases(); cutoutCases(); geometryCases(); summaryCases(); ownershipCases(); progressCases(); templateCases() } catch (e: Throwable) { failure = e } }
             failure?.let { throw it }
             result.putString("stream", "PASS: $checks capsule render checks. Component Canvas only; real status-bar placement still needs SystemUI installation.\n")
             finish(Activity.RESULT_OK, result)
@@ -104,6 +104,84 @@ class CapsuleRenderTests : Instrumentation() {
             wrapped.recycle()
             view.visibility = View.GONE // Cancels the production animator; no leaked frame callbacks.
         }
+    }
+    /** The lock status: disc and camera only, a white padlock whose shackle lifts when unlocked. */
+    private fun statusCases() {
+        fun status(state: String) = IslandActivity("taku:status:lock", targetContext.packageName, 0, 0,
+            JSONObject().put("version", 2).put("status", state).put("compact", JSONObject())
+                .put("expanded", JSONObject().put("template", "basic").put("title", state)),
+            emptyMap(), emptyMap(), null, null, null, source = IslandActivity.SOURCE_STATUS)
+        val view = IslandCapsuleView(targetContext, {}, {}, {}, {})
+        val density = targetContext.resources.displayMetrics.density
+        fun px(value: Float) = (value * density).toInt()
+        val height = px(32f)
+        val dir = File(targetContext.getExternalFilesDir(null), "frames").apply { mkdirs() }
+        fun render(state: String): Bitmap {
+            val width = view.layoutWidth(status(state), px(220f), false)
+            // 16 dp disc radius, 8 dp gap and the 24 dp design camera: no pill for a status.
+            assertThat(width == kotlin.math.ceil(64f * density).toInt(), "a status is the disc and the camera only")
+            view.layout(0, 0, width, height)
+            view.visibility = View.VISIBLE
+            view.bind(status(state), null)
+            assertThat(view.state().getString("disc") == "lock", "the disc draws the padlock")
+            assertThat(view.contentDescription == state, "a status announces only itself")
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
+            File(dir, "lock-$state.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            return bitmap
+        }
+        val locked = render(IslandActivity.STATUS_LOCKED)
+        val unlocked = render(IslandActivity.STATUS_UNLOCKED)
+        for (bitmap in listOf(locked, unlocked)) {
+            assertThat(bitmap.getPixel(px(16f), height / 2 + px(4f)) == Color.WHITE, "the padlock body is white")
+            assertThat(bitmap.getPixel(px(52f), height / 2) == Color.BLACK, "camera must remain solid black")
+        }
+        // The open shackle is lifted 1.5 dp higher than the closed one.
+        assertThat(locked.getPixel(px(16f), height / 2 - px(8f)) == Color.BLACK, "the closed shackle stays low")
+        assertThat(unlocked.getPixel(px(16f), height / 2 - px(8f)) == Color.WHITE, "the open shackle is lifted")
+        locked.recycle()
+        unlocked.recycle()
+        // Lock screen with a live activity: the padlock takes the disc, the activity keeps the pill.
+        view.statusOverlay = status(IslandActivity.STATUS_LOCKED)
+        val live = activity("Signing...")
+        val withText = view.layoutWidth(live, px(220f), false)
+        view.layout(0, 0, withText, height)
+        view.bind(live, null)
+        assertThat(view.state().getString("disc") == "lock", "the padlock holds the disc beside an activity")
+        assertThat(view.state().getString("text") == "Signing...", "the activity keeps its text in the pill")
+        assertThat(view.contentDescription.startsWith("locked. "), "the lock state is announced first")
+        // Redacted: no text, the activity's own glyph in a 32 dp pill.
+        view.redacted = true
+        val glyphOnly = view.layoutWidth(live, px(220f), false)
+        view.layout(0, 0, glyphOnly, height)
+        view.bind(live, null)
+        assertThat(view.state().getString("text") == "", "a redacted activity shows no text")
+        assertThat(view.state().getString("pillGlyph") == "working", "its glyph moves into the pill")
+        assertThat(glyphOnly < withText, "the glyph-only pill is narrower than the text pill")
+        assertThat(!view.contentDescription.contains("Signing"), "a redacted activity is not read out")
+        view.redacted = false
+        // Taku AI work (capsule only): the padlock keeps the disc, the text the pill; no tap, still swipes.
+        val ai = activity("Drafting a reply…").copy(key = "taku:ai:working", source = IslandActivity.SOURCE_TAKU_AI,
+            tier = IslandStore.TIER_TAKU_AI)
+        assertThat(ai.capsuleOnly, "Taku AI work has a capsule only")
+        view.layout(0, 0, view.layoutWidth(ai, px(220f), false), height)
+        view.bind(ai, null)
+        assertThat(view.state().getString("disc") == "lock" && view.state().getString("text") == "Drafting a reply…",
+            "Taku AI work shares the capsule with the padlock")
+        assertThat(!view.isClickable && !view.isLongClickable, "Taku AI work offers no tap")
+        assertThat(view.contentDescription.startsWith("locked. Signing in to ChatGPT") &&
+            view.contentDescription.contains("Swipe left"), "Taku AI work is announced with its swipes")
+        view.statusOverlay = null
+        view.bind(ai, null)
+        assertThat(view.state().getString("disc") == "working", "without the padlock the disc is the thinking loader")
+        view.bind(live, null)
+        assertThat(view.isClickable, "an ordinary activity is tappable again")
+        // On the lock screen the capsule only displays: touches belong to the lock screen below.
+        view.interactive = false
+        val down = android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, px(16f).toFloat(), height / 2f, 0)
+        assertThat(!view.onTouchEvent(down), "a display-only capsule takes no touches")
+        down.recycle()
+        view.visibility = View.GONE
     }
     private fun cutoutCases() {
         // Pixel 8 overlay on the 1080 px AVD: the exclusion is NOT the visible 72.5 px hole.

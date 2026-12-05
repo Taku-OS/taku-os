@@ -219,13 +219,15 @@ class ArtifactBoundary(unittest.TestCase):
     def test_eng_variant_is_rejected(self):
         p,r=self.invoke(variant='eng');self.assertNotEqual(p.returncode,0)
     def test_user_and_userdebug_variants_are_accepted(self):
-        for variant in ('user', 'userdebug'):
-            with self.subTest(variant=variant):
-                p,r=self.invoke(variant=variant);self.assertEqual(p.returncode,0,p.stderr)
+        for variant, debuggable in (('user', '0'), ('userdebug', '1')):
+            with self.subTest(variant=variant, debuggable=debuggable):
+                p,r=self.invoke(variant=variant, debuggable=debuggable);self.assertEqual(p.returncode,0,p.stderr)
                 self.assertEqual(json.loads((r/'status.json').read_text())['variant'],variant)
     def test_hardened_security_invariants_reject_regressions(self):
-        p,_=self.invoke(debuggable='1')
+        p,_=self.invoke(variant='user', debuggable='1')
         self.assertNotEqual(p.returncode,0);self.assertIn('ro.debuggable=1',p.stderr)
+        p,_=self.invoke(variant='userdebug', adb_secure='0')
+        self.assertNotEqual(p.returncode,0);self.assertIn('ro.adb.secure=0',p.stderr)
         p,_=self.invoke(adb_secure='0')
         self.assertNotEqual(p.returncode,0);self.assertIn('ro.adb.secure=0',p.stderr)
         p,_=self.invoke(extra_entries={'SYSTEM_EXT/priv-app/TakuGodMode/TakuGodMode.apk':b'leak'})

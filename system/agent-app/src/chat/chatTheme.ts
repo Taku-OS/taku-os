@@ -21,6 +21,12 @@ export const homeColors = {
   bubble: content(0.06), composer: surface(0.92), chip: '#FFFFFF', placeholder: content(0.36),
   surfaceRaised: surface(0.8), surfaceGlass: surface(0.48), fillControl: content(0.08), hairline: content(0.08),
   inverse: '#1B1B1B', send: '#FF5A1F', shadow: content(0.16),
+  /**
+   * Taku Bot (sidebar 0-0 1725:3040): a Main/Surface/Secondary face with Main/Foreground eyes; its
+   * badge is cut from the face by a Content/800 ring, Main/Foreground while working and Main/Brand
+   * for a new message.
+   */
+  botFace: '#F1F1F3', botInk: '#1B1B1B', botRing: content(0.8), brand: '#FF5A1F',
   /** Floating chrome (title-row buttons, composer menus); the light chat keeps its white glass. */
   glass: surface(0.8),
   /** Chat Polish 2-x / 3-x: current row, dialog scrim, field inset, primary pill and destructive text. */
@@ -33,10 +39,10 @@ export const homeColors = {
 };
 
 /**
- * Figma 300:661 / 297:433. The backdrop is the design's "backdrop blur" layer: Content/900 (92 %
- * black) over a moderate blur, measured against the frame's own render (scale 0.083 of the blurred
- * background, best fit σ 12–16). A lighter tint over a far heavier blur averaged bright wallpapers
- * into flat grey.
+ * Figma 300:661 / 297:433, "Single Chat Flow" 1725:1971 / 1725:5440. The backdrop is the design's
+ * "backdrop blur" layer: Content/900 (92 % black) over a moderate blur (GLASS frost 24, σ 12; the
+ * earlier frames' render fit σ 12–16). A lighter tint over a far heavier blur averaged bright
+ * wallpapers into flat grey.
  */
 const dark = {
   ...homeColors,
@@ -49,7 +55,9 @@ const dark = {
   selection: surface(0.06), scrim: content(0.8), fieldInset: content(0.36), pill: '#FFFFFF', pillText: '#1B1B1B', destructive: '#FF4856',
   surfaceRaised: '#262626', surfaceGlass: surface(0.08), fillControl: surface(0.08), hairline: surface(0.16),
   // One native tint over the existing cross-window blur, never another opaque React layer.
-  backdropTint: content(0.92), backdropTintArgb: '#EB000000', backdropFallback: '#121212',
+  // 88 % rather than the design's Content/900 (92 %): a trial so a little more of what lies behind
+  // shows through the frost (#E0 = 224/255).
+  backdropTint: content(0.88), backdropTintArgb: '#E0000000', backdropFallback: '#121212',
   errorSurface: '#402322',
   /** Stop: a solid Main/Surface/Default disc with a Main/Foreground square, clear on the dark glass. */
   stopFill: '#FFFFFF', stopGlyph: '#1B1B1B',
@@ -141,15 +149,20 @@ export const themedStyles = themed;
 
 /**
  * 2-1 blur σ (dp; Figma blur R = 2σ) for the active background: the chat window's system backdrop
- * blur, the only blur over what lies behind the chat, the list's progressive edge blur and the
- * list blur under the long-press menu (0-3 Overlay, backdrop-blur 4).
+ * blur, the only blur over what lies behind the chat, the list's progressive edge blur, the
+ * list blur under the long-press menu (0-3 Overlay, backdrop-blur 4) and the conversation behind
+ * the composer's "+" menu (1-1 1725:2101, GLASS frost 24).
  */
 export const chatBlur = live(() => blurs[active]);
-const blurs: Record<ChatAppearance, {backdropSigma: number; edgeSigma: number; menuSigma: number}> = {
-  // Dark: the design's moderate blur keeps what lies behind faintly legible (Backdrop Blur/lg, R32).
-  dark: {backdropSigma: 16, edgeSigma: 12, menuSigma: 4},
-  // Light: the earlier light chat's Backdrop Blur/3xl (R128), a frosted white.
-  light: {backdropSigma: 64, edgeSigma: 12, menuSigma: 4},
+const blurs: Record<ChatAppearance, {backdropSigma: number; edgeSigma: number; chromeSigma: number; menuSigma: number; glassSigma: number}> = {
+  // Dark: the "backdrop blur" layer's GLASS frost of 24 ("Single Chat Flow" 1-0 1725:1971, side
+  // task 1725:5440), σ 12. What lies behind stays faintly legible under the 88 % tint; σ 16
+  // averaged it into an even, solid-looking black.
+  // 1725:5516 / 5684: progressive R48 at the chrome, distinct from body frost R24.
+  dark: {backdropSigma: 12, edgeSigma: 12, chromeSigma: 24, menuSigma: 4, glassSigma: 12},
+  // Light: the earlier light chat's Backdrop Blur/3xl (R128), a frosted white; the chrome edges
+  // blur as strongly as Dark's (R48), so text under the title row and composer stays out of the way.
+  light: {backdropSigma: 64, edgeSigma: 12, chromeSigma: 24, menuSigma: 4, glassSigma: 12},
 };
 
 /**
@@ -158,11 +171,14 @@ const blurs: Record<ChatAppearance, {backdropSigma: number; edgeSigma: number; m
  */
 export const chatTitle = 'TAKU';
 
-/** Figma 2-1 geometry (dp); `strip` is the row of Task capsules under the title (38 dp capsules, 8 dp below). */
-export const chatMetrics = {side: 16, header: 64, itemGap: 24, replyGap: 12, composerBottom: 40, bubbleMinInset: 48, composerMax: 380, strip: 46};
+/**
+ * Figma 2-1 geometry (dp); `strip` is the room the pinned Task row takes under the title: the
+ * conversation starts 80 dp below the title row (1-0 1725:1974; 60 dp capsules, 20 dp below).
+ */
+export const chatMetrics = {side: 16, header: 64, itemGap: 24, replyGap: 12, composerBottom: 40, bubbleMinInset: 48, composerMax: 380, strip: 80};
 
-/** Motion (design-system tokens.json): the drawer's own curve and duration, and the shared press fade. */
-export const chatMotion = {drawerMs: 320, drawerEase: [0.22, 1, 0.36, 1] as const, colorMs: 200};
+/** Motion: the sidebar's push in and out (the drawer's curve, kept quick) and the shared press fade. */
+export const chatMotion = {drawerMs: 280, drawerCloseMs: 220, drawerEase: [0.22, 1, 0.36, 1] as const, colorMs: 200};
 
 type Weight = 'regular' | 'medium';
 const latin = {regular: 'TakuBody', medium: 'TakuBodyMedium'};

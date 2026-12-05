@@ -1,6 +1,6 @@
 # 1130 分支模拟器验收（2026-11-30）
 
-按[飞书 Bug 记录](https://vjpiigkbbzm2.jp.larksuite.com/base/PAbObd9ISagwqWsXnbxjjJY3p4f?table=tblkU5qnEw3il9Pd&view=vewUMDBESc)逐条核对：读取指定视图全部 49 条记录，无分页遗漏；筛出状态为「已修复待验收」且「修复版本／PR」包含 `vela/1130-bug-fix` 的 8 条。未修改飞书状态或评论。
+按内部 Bug 跟踪记录逐条核对：读取指定视图全部 49 条记录，无分页遗漏；筛出状态为「已修复待验收」且「修复版本／PR」包含 `vela/1130-bug-fix` 的 8 条。未修改原始跟踪状态或评论。
 
 ## 版本与范围
 

@@ -182,11 +182,14 @@ the secondary disc replace them.
    safety signals and must never sit behind an app activity.
    - SystemUI identifies them from its own sources: CallStyle plus the dialer role, the alarm
      full-screen intent, and the recorder and cast controllers. It never takes them from a JSON field.
-2. An activity inside its alert window (at most 5 s).
-3. **Everything else by `triggeredAt`, newest first.** `triggeredAt` is the time of the first post,
+2. **Taku AI work** (`tier` 3, source `taku-ai`, key `taku:ai:working`): SystemUI's own activity
+   while Taku AI works on something the user just asked for (the lock screen's AI shortcuts). It has
+   a capsule only: no card, app or actions. No publisher can claim this tier.
+3. An activity inside its alert window (at most 5 s).
+4. **Everything else by `triggeredAt`, newest first.** `triggeredAt` is the time of the first post,
    refreshed when an update raises `alert` from false to true. Routine updates such as progress
    ticks or countdown changes do **not** reorder.
-4. Ties are broken by key.
+5. Ties are broken by key.
 
 **No `category` field.** v1 needed one for two jobs, and v2 needs neither:
 - **Ranking:** replaced by recency.

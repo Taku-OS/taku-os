@@ -1,0 +1,106 @@
+{
+  "date": "2026-12-03",
+  "branch": "vela/chat-polish",
+  "commit": "9c6352a2f73aaaa74f21fe87f7c7d116ee8150fc",
+  "device": "Taku_PR27_Fresh / emulator-5596",
+  "summary": "Issue #131 六项原问题的修复均已验证；另有顶部重叠和一次侧栏状态更新延迟观察。",
+  "cases": [
+    {
+      "id": "F01",
+      "status": "通过",
+      "title": "完成任务摘要与引用",
+      "details": "升级前实际记录中的 @taku.reply/1 和 catalogVersion 已重算为可读回复。旧完成卡、长按预览和引用框均正常；本轮新回复的 lastReplyText 为 Quote regression passed.。",
+      "images": [
+        "08-old-completed-task-summary.png",
+        "09-task-quote-menu.png",
+        "10-task-quote-composer.png"
+      ]
+    },
+    {
+      "id": "F02",
+      "status": "通过",
+      "title": "旧预览清理与新引用",
+      "details": "保留原有数据直接升级，旧记录从 yes + 引用包装说明变为 yes，无需重新发送。另长按真实回复并发送 Reply only: Quote regression passed.，新列表也只保留用户输入。",
+      "images": [
+        "12-old-quote-preview-clean.png",
+        "18-sidebar-working-badge.png"
+      ]
+    },
+    {
+      "id": "F04",
+      "status": "通过",
+      "title": "历史图片与原图查看",
+      "details": "升级后旧图片会话显示缩略图；点击后打开完整的 800×600 原图。保留了原始红方块、蓝圆形内容。",
+      "images": [
+        "02-image-history.png",
+        "03-image-viewer.png"
+      ]
+    },
+    {
+      "id": "V03",
+      "status": "通过",
+      "title": "短 Stop 按钮与停止操作",
+      "details": "真实运行 sleep 120 的任务中展开卡片，显示 Stop，宽 174 px / 2.625 ≈ 66 dp。实际点击停止后服务回到 idle，详情显示 Response stopped。",
+      "images": [
+        "14-expanded-stop.png",
+        "16-stopped-task-detail.png"
+      ]
+    },
+    {
+      "id": "F03",
+      "status": "通过",
+      "title": "Markdown 与普通 HTTPS 链接",
+      "details": "点击历史真实回复的“打开示例页面”后进入系统浏览器 https://example.org/；普通长 HTTPS 链接也打开完整目标地址，短显示文本不改变目标。",
+      "images": [
+        "05-markdown-links-area.png",
+        "06-markdown-link-opened.png",
+        "07-plain-url-opened.png"
+      ]
+    },
+    {
+      "id": "V04",
+      "status": "尺寸修复通过",
+      "title": "Bot 工作中与未读徽标",
+      "details": "工作中及橙色未读徽标均已放大，32 dp 外框、24 dp 圆盘，头像仍为 80 dp；未见视觉裁切，阅读主会话后徽标消失。状态更新延迟另记为 R02。",
+      "images": [
+        "18-sidebar-working-badge.png",
+        "24-dark-unread-badge.png",
+        "26-sidebar-read-idle.png"
+      ]
+    },
+    {
+      "id": "R01",
+      "status": "仍存在",
+      "title": "长回复穿过顶部标题和状态栏",
+      "details": "打开历史 Markdown / 长文本会话，滚动到正文中段后停止滚动；正文依然出现在页面标题、时间及状态图标下面，发生重叠。上次浅色验收截图中也能看到，不认定为本次新增回归。预期顶部操作区保持可读，正文在其下方裁切或得到足够遮罩。",
+      "images": [
+        "27-header-overlap-light.png",
+        "05-markdown-links-area.png"
+      ]
+    },
+    {
+      "id": "R02",
+      "status": "本轮观察，需继续定位",
+      "title": "侧栏未及时从工作中切换到未读",
+      "details": "在另一个任务中打开侧栏，让主会话执行短任务并完成，保持侧栏打开。服务记录 lastReplyAt=1796290809684、status=idle、unread=true；设备时间 1796290871（完成约 61 秒后）侧栏仍显示九点工作动画。重新开关侧栏后观察到橙色未读徽标。此轮仅观察一次，未断言稳定复现或确定根因。排查 mainBotState 对 mainThread.working / unread 的依赖，以及侧栏打开期间的列表刷新；尺寸修复本身有效。",
+      "images": [
+        "21-badge-after-reopen-sidebar.png",
+        "22-sidebar-close-observation.png"
+      ]
+    }
+  ],
+  "limits": [
+    "Android 17 ARM64 模拟器；未做 Pixel 真机验证。",
+    "本地构建安装 TakuAgent.apk、AgentOSAssistant.apk、task-broker.jar；ROM 底座未重建。",
+    "Broker 通过临时 bind mount 部署，模拟器重启后需重新部署。",
+    "普通浅色回复恢复深色字；没有宣称所有富卡片样式均已覆盖。",
+    "状态延迟仅本轮一次观察，原因未确认。"
+  ],
+  "checks": [
+    "本地两组件构建成功",
+    "typecheck 通过",
+    "lint 通过",
+    "56 项相关 JS 测试通过",
+    "ThreadActivityTest 通过"
+  ]
+}
