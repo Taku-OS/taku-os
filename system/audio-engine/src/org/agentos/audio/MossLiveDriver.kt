@@ -171,6 +171,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private var dwell: LiveScreenDwellDetector? = null
     /** Worker only. */
     private val cuePolicy = LiveConnectCuePolicy()
+    /**
+     * Speech recorded by the Live (echo-cancelled) recorder after a wake command was handed over for
+     * dialing and before the provider is ready; sent right after the preroll. Null when not handed over.
+     */
+    private var heldSpeech: java.io.ByteArrayOutputStream? = null
     private val audioManager by lazy { context.getSystemService(android.media.AudioManager::class.java) }
     private val keyguard by lazy { context.getSystemService(android.app.KeyguardManager::class.java) }
     private val power by lazy { context.getSystemService(android.os.PowerManager::class.java) }
@@ -179,6 +184,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         override fun emit(event: LiveAudioEvent) = this@MossLiveDriver.emit(event)
         override fun level(level: Float, frames: Int) = sink.level(level, frames)
         override fun upload(bytes: ByteArray, count: Int): Boolean {
+            if(!connected) return holdSpeech(bytes, count)
             val sent = sendBinary(MossWireProtocol.encodeAudio(bytes, count))
             if(sent) { clockSamples = (io?.uploadedFrames ?: 0L) + count / 2; clockUs = System.nanoTime() / 1000 }
             return sent
@@ -297,7 +303,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             credential?.close()
             socket?.close(1000, null); socket?.cancel(); socket = null
             io?.let { restored = it.release() && restored; it.clear() }
-            standbyVad?.stop(); standbyVad = null; preroll=null
+            standbyVad?.stop(); standbyVad = null; preroll=null; heldSpeech = null
             if(videoCreated) video.release()
             dwell?.stop(); dwellThread?.quitSafely(); dwellThread = null
             screenShared = false
@@ -323,11 +329,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         val timer = StepTimer()
         if(item != null) { handle(item); timer.mark(item.javaClass.simpleName) }
         if(stopped.get()) return
-        if(!connected) {
-            val now = SystemClock.elapsedRealtime()
-            releaseWakeForDialing(now)
-            cue(cuePolicy.tick(now, standbyVad != null) { cueSink?.audible() == true })
-        }
+        if(!connected) connectingTurn()
         if(!connected && connectDeadline != 0L && SystemClock.elapsedRealtime() >= connectDeadline)
             throw AudioFailure("CONNECT_TIMEOUT", "Live Talk did not become ready")
         if(connected && !muted.get() && connectionGeneration == generation.get()) {
@@ -453,7 +455,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         val operation = EngineConfig.Control(JSONObject().put("op", "mossCredential"))
         credential = operation
         tracker.mark("credentialStart")
-        val key = try { operation.use { it.execute().getString("key") } } finally { credential = null }
+        val key = try { awaitCredential(operation, current) } finally { credential = null }
+        if(key == null) return
         tracker.mark("credentialEnd")
         if(stopped.get() || current != generation.get()) return
         // The tag routes this call's DNS/TCP/TLS/upgrade events to this attempt's tracker only.
@@ -485,6 +488,28 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             val audio = LiveAudioIo(context, failure, stopped, ::captureAllowed, listener, outputRate).also { io = it }
             prepareAudio(audio, tracker)
             tracker.put("audioParallel", true)
+        }
+    }
+
+    /**
+     * Reads the provider credential on its own thread: the broker may take seconds (5 s socket timeout),
+     * and meanwhile the worker keeps the dialing rhythm, the wake handover and held speech going.
+     * Returns null when the attempt was superseded (close, mute, a newer connection); [close] closes
+     * [operation], which ends the read. A broker failure is rethrown as is.
+     */
+    private fun awaitCredential(operation: EngineConfig.Control, current: Long): String? {
+        val result = java.util.concurrent.CompletableFuture<String>()
+        Thread({
+            try { result.complete(operation.use { it.execute().getString("key") }) } catch(error: Throwable) { result.completeExceptionally(error) }
+        }, "audio-moss-credential").also { it.isDaemon = true }.start()
+        while(true) {
+            if(stopped.get() || current != generation.get()) { operation.close(); return null }
+            try { return result.get(CREDENTIAL_POLL_MS, TimeUnit.MILLISECONDS) }
+            catch(_: java.util.concurrent.TimeoutException) { connectingTurn() }
+            catch(error: java.util.concurrent.ExecutionException) {
+                if(stopped.get() || current != generation.get()) return null
+                throw error.cause ?: error
+            }
         }
     }
 
@@ -595,6 +620,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             is Work.Dwell -> if(item.generation == generation.get() && connected) dwellEvent(item)
             Work.MuteChanged -> {
                 cue(cuePolicy.idle("muted", SystemClock.elapsedRealtime()))
+                heldSpeech = null
                 standbyVad?.stop(); standbyVad = null; preroll = null; videoStandby = false; lastFinalInput = null; pendingColdCall = null; backpressure.resetVideo()
                 if(standbyState != LiveStandbyPolicy.ACTIVE) { standbyState = LiveStandbyPolicy.ACTIVE; sink.live(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE, "mute")) }
                 stopVideo("MIC_MUTED")
@@ -693,6 +719,30 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     }
 
     /**
+     * What runs while the provider is not ready, also while the worker waits for the credential: the
+     * dialing rhythm, the wake handover, and reading the Live recorder that keeps the user's words.
+     */
+    private fun connectingTurn() {
+        val now = SystemClock.elapsedRealtime()
+        releaseWakeForDialing(now)
+        cue(cuePolicy.tick(now, standbyVad != null) { cueSink?.audible() == true })
+        if(heldSpeech != null) io?.capture()
+    }
+
+    /** Keeps [count] bytes of pre-ready speech; past [HELD_SPEECH_MAX] (the connect deadline) more is dropped. */
+    private fun holdSpeech(bytes: ByteArray, count: Int): Boolean {
+        val held = heldSpeech ?: return false
+        if(held.size() + count > HELD_SPEECH_MAX) return false
+        held.write(bytes, 0, count)
+        return true
+    }
+
+    private fun sendPcm(pcm: ByteArray) {
+        var offset = 0
+        while(offset < pcm.size) { val count = minOf(1280, pcm.size - offset); if(!sendBinary(MossWireProtocol.encodeAudio(pcm.copyOfRange(offset, offset + count), count)))throw AudioFailure("NETWORK_FAILED","Wake audio could not be sent"); offset += count }
+    }
+
+    /**
      * Takes the kept wake command as this connection's preroll and releases the passive microphone.
      * Returns false when the conversation went back to cold standby instead.
      */
@@ -723,19 +773,21 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
 
     /**
      * A slow connect after a wake: once the user pauses ([LiveConnectCuePolicy.WAKE_QUIET_MS]) and a
-     * dialing pulse is due, the command so far becomes the preroll and the passive microphone is
-     * released, so the pulse is never recorded into it. The Live route is prepared at once so the pulse
-     * plays where the conversation will. Speech after this point waits for the connection.
+     * dialing pulse is due, the command so far becomes the preroll and the passive microphone (no echo
+     * canceller) is released, so the pulse is never recorded into it. The Live route and its
+     * echo-cancelled recorder start at once: the pulse plays on that route, the canceller removes it,
+     * and whatever the user says next is held ([heldSpeech]) and sent after the preroll at ready.
      */
     private fun releaseWakeForDialing(now: Long) {
         val capture = standbyVad ?: return
         if(!cuePolicy.due(now) || capture.handoffQuietMs() < LiveConnectCuePolicy.WAKE_QUIET_MS || cueSink?.audible() != true) return
         if(!claimWakeAudio()) return
         Log.i("AudioLive", "provider=moss-live connectCue wakeHandover prerollBytes=${preroll?.size ?: 0}")
-        if(io == null && !muted.get() && !stopped.get()) {
-            val audio = LiveAudioIo(context, failure, stopped, ::captureAllowed, listener, outputRate).also { io = it }
-            prepareAudio(audio, timing)
-        }
+        if(muted.get() || stopped.get()) return
+        val audio = io ?: LiveAudioIo(context, failure, stopped, ::captureAllowed, listener, outputRate).also { io = it }
+        if(!audio.prepared) prepareAudio(audio, timing)
+        heldSpeech = java.io.ByteArrayOutputStream()
+        if(!audio.capturing) audio.startCapture()
     }
 
     private fun ready() {
@@ -752,7 +804,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         audio.reconfigureOutputRate(outputRate)
         val captureStart = SystemClock.elapsedRealtime()
         // A reconnect keeps the recorder running; what it buffered while the pulse played is dropped.
-        if(audio.capturing) { if(cuePolicy.beats > 0) Log.i("AudioLive", "provider=moss-live connectCue discardBuffered bytes=${audio.discardBuffered()}") }
+        if(audio.capturing) { if(heldSpeech == null && cuePolicy.beats > 0) Log.i("AudioLive", "provider=moss-live connectCue discardBuffered bytes=${audio.discardBuffered()}") }
         else audio.startCapture()
         val audioDone = SystemClock.elapsedRealtime()
         tracker?.put("audioWaitMs", audioDone - waitStart)
@@ -766,11 +818,16 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(runCatching { send(MossWireProtocol.ping(lastActivity)) }.getOrDefault(false)) pings.sent(lastActivity)
         preroll?.let { pcm ->
             // The words that woke cold standby go first, so nothing the user said is lost.
-            var offset = 0
-            while(offset < pcm.size) { val count = minOf(1280, pcm.size - offset); if(!sendBinary(MossWireProtocol.encodeAudio(pcm.copyOfRange(offset, offset + count), count)))throw AudioFailure("NETWORK_FAILED","Wake audio could not be sent"); offset += count }
+            sendPcm(pcm)
             Log.i("AudioLive", "provider=moss-live standby preroll bytes=${pcm.size}")
         }
         preroll = null
+        heldSpeech?.let { held ->
+            // Then what the Live recorder kept after a wake handover, before live capture continues.
+            sendPcm(held.toByteArray())
+            Log.i("AudioLive", "provider=moss-live connectCue heldSpeech bytes=${held.size()}")
+        }
+        heldSpeech = null
         // A replacement connection restores the source chosen earlier in the conversation (none stays off);
         // a new conversation shares the screen by default on system builds with CAPTURE_VIDEO_OUTPUT.
         if(!initialVideoApplied) {
@@ -1286,6 +1343,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private fun enterCold(reason: String) {
         if(standbyState != LiveStandbyPolicy.HOT) return
         cue(cuePolicy.idle("cold_standby", SystemClock.elapsedRealtime()))
+        heldSpeech = null
         pendingColdCall = null
         standbyState = LiveStandbyPolicy.COLD
         link(LiveLink.Input.Cold)
@@ -1498,6 +1556,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         private const val BATTERY_CHECK_MS = 30_000L
         /** Longest wait for the provider to confirm a cold-standby receipt before the connection closes anyway. */
         private const val COLD_RECEIPT_MS = 2_000L
+        private const val CREDENTIAL_POLL_MS = 20L
+        /** Pre-ready held speech: the 20 s connect deadline of 16 kHz PCM16. */
+        private const val HELD_SPEECH_MAX = 20 * 32_000
         private val OTHER_MEDIA_USAGES = setOf(android.media.AudioAttributes.USAGE_MEDIA, android.media.AudioAttributes.USAGE_GAME,
             android.media.AudioAttributes.USAGE_UNKNOWN)
         /** Placeholder result reserving a call the driver answers itself. */

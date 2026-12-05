@@ -21,7 +21,7 @@ private class Cues(var audible: Boolean = true) : LiveConnectCuePolicy.Sink {
   lateinit var driver: MossLiveDriver
   val log = mutableListOf<Pair<LiveConnectCuePolicy.Effect, Boolean>>()
   override fun audible() = audible
-  override fun apply(effect: LiveConnectCuePolicy.Effect) { log += effect to ((driver.field("io") as LiveAudioIo?)?.capturing == true) }
+  override fun apply(effect: LiveConnectCuePolicy.Effect) { synchronized(this) { log += effect to ((driver.field("io") as LiveAudioIo?)?.capturing == true) } }
   fun effects() = log.map { it.first }
   fun beats() = effects().count { it is LiveConnectCuePolicy.Effect.Beat }
 }
@@ -114,14 +114,20 @@ fun main() {
     check(capture.taken && live.field("standbyVad") == null) { "the command was claimed before the first pulse" }
     check((live.field("preroll") as ByteArray).size == 4)
     val io = live.field("io") as LiveAudioIo
-    check(io.prepared && !io.capturing) { "Live route prepared for the pulse; Live capture not started" }
-    check(cues.effects() == listOf(LiveConnectCuePolicy.Effect.Beat(1))) { "dialing starts on the handover turn: ${cues.effects()}" }
-    live.wait(1_300)
+    check(io.prepared && io.capturing) { "the echo-cancelled Live recorder takes over at the handover" }
+    check(cues.log.single().let { it.first == LiveConnectCuePolicy.Effect.Beat(1) && it.second }) { "the first pulse plays only once the Live recorder runs: ${cues.log}" }
+    // The user goes on after the pause: the Live recorder keeps it until the provider is ready.
+    LiveAudioIo.captureUpload = true
+    try { live.wait(1_300) } finally { LiveAudioIo.captureUpload = false }
     check(cues.beats() == 2)
+    val held = (live.field("heldSpeech") as java.io.ByteArrayOutputStream).size()
+    check(held > 0) { "speech after the pause is held" }
     live.handshake()
-    val silence = cues.log.indexOfFirst { it.first is LiveConnectCuePolicy.Effect.Silence }
-    check(silence == 2 && cues.log[silence].second == false) { "silence before Live capture: ${cues.log}" }
-    check(live.field("preroll") == null && io.capturing && live.field("connected") == true) { "preroll sent at ready" }
+    check(io.discards == 0) { "held speech is never discarded as pulse audio" }
+    check(live.field("preroll") == null && live.field("heldSpeech") == null && live.field("connected") == true)
+    val sent = (live.field("socket") as okhttp3.WebSocket).binary.flatMap { it.drop(1) }
+    check(sent.take(4) == listOf<Byte>(1, 2, 3, 4) && sent.size == 4 + held && sent.drop(4).chunked(2).all { it == listOf<Byte>(1, 2) }) {
+      "the command, then everything said after the pause, in order: $sent" }
     check(cues.effects().last() == LiveConnectCuePolicy.Effect.ConnectedTick)
   }
   // A pause in silent/vibrate/DND mode hands nothing over: the capture keeps listening until ready.
@@ -155,6 +161,62 @@ fun main() {
     check(cues.beats() == 0 && LiveConnectCuePolicy.Effect.ConnectedTick !in cues.effects())
   }
   println("PASS quiet ringer: no dialing pulse")
+
+  // A slow credential read no longer stalls the rhythm: the worker keeps dialing while the broker answers.
+  fun pending(cues: Cues, during: (MossLiveDriver, java.util.concurrent.CountDownLatch) -> Unit) {
+    val gate = java.util.concurrent.CountDownLatch(1)
+    EngineConfig.pending = gate
+    val live = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = "none"), null, http, cues)
+    cues.driver = live
+    try {
+      live.start(Events())
+      val deadline = System.nanoTime() + 2_000_000_000L
+      while(live.field("credential") == null && System.nanoTime() < deadline) Thread.sleep(5)
+      check(live.field("credential") != null) { "the worker is waiting for the credential" }
+      during(live, gate)
+    } finally {
+      EngineConfig.pending = null; gate.countDown(); live.close()
+      (live.field("worker") as Thread).join(3_000)
+      check(!(live.field("worker") as Thread).isAlive) { "worker ended" }
+    }
+  }
+  fun waitFor(what: String, condition: () -> Boolean) {
+    val deadline = System.nanoTime() + 2_000_000_000L
+    while(!condition() && System.nanoTime() < deadline) Thread.sleep(5)
+    check(condition()) { what }
+  }
+  Cues().let { cues ->
+    pending(cues) { live, gate ->
+      tick(2_000)
+      waitFor("a pulse while the broker has not answered: ${cues.effects()}") { synchronized(cues) { cues.beats() } >= 1 }
+      check(live.field("socket") == null && live.field("credential") != null)
+      gate.countDown()
+      waitFor("the connection proceeds once the key arrives") { live.field("socket") != null }
+    }
+  }
+  println("PASS slow credential: dialing keeps its rhythm while the broker read is pending")
+  Cues().let { cues ->
+    pending(cues) { live, _ ->
+      val closed = EngineConfig.closedReads
+      live.live(LiveAudioCommand.Mute(true))
+      waitFor("mute ends the wait and silences") { synchronized(cues) { cues.effects().any { it is LiveConnectCuePolicy.Effect.Silence && it.reason == "muted" } } }
+      waitFor("the pending read is closed") { EngineConfig.closedReads == closed + 1 }
+      val beats = synchronized(cues) { cues.beats() }
+      tick(5_000); Thread.sleep(100)
+      check(synchronized(cues) { cues.beats() } == beats && live.field("socket") == null) { "nothing dials or connects while muted" }
+    }
+  }
+  Cues().let { cues ->
+    pending(cues) { live, _ ->
+      tick(2_000)
+      waitFor("dialing") { synchronized(cues) { cues.beats() } >= 1 }
+      live.close()
+      (live.field("worker") as Thread).join(3_000)
+      val last = synchronized(cues) { cues.effects().last() }
+      check(last is LiveConnectCuePolicy.Effect.Silence && last.reason == "released") { "$last" }
+    }
+  }
+  println("PASS slow credential: mute or close during the read ends the wait, silences and releases")
 
   // Closing while dialing releases the player when the worker ends.
   Cues().let { cues ->

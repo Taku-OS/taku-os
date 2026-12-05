@@ -53,9 +53,17 @@ internal class LiveVideoIo(context: Context, private val listener: Listener) {
 internal object EngineConfig {
   /** A fixture key lets openConnection() run; no network is used (newWebSocket is a fake). */
   var credential: String? = null
+  /** When set, execute() blocks like a slow broker read until released or the operation is closed. */
+  @Volatile var pending: java.util.concurrent.CountDownLatch? = null
+  @Volatile var closedReads = 0
   class Control(value: JSONObject): AutoCloseable {
-    fun execute(): JSONObject = credential?.let { JSONObject().put("key", it) } ?: error("No credentials or network are used by this harness")
-    override fun close() {}
+    @Volatile private var closed = false
+    fun execute(): JSONObject {
+      pending?.let { gate -> while(!closed && !gate.await(5, java.util.concurrent.TimeUnit.MILLISECONDS)) Unit }
+      if(closed) { closedReads++; error("closed while reading") }
+      return credential?.let { JSONObject().put("key", it) } ?: error("No credentials or network are used by this harness")
+    }
+    override fun close() { closed = true }
   }
 }
 internal object ModelResources { var ready = true; fun kwsReady(root: String) = ready; fun vadReady(root: String) = ready; fun root(context: Context) = ""; fun vadModel(root: String) = "" }
