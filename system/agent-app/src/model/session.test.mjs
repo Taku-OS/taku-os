@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot} from './session.ts';
+import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot, sentImageId} from './session.ts';
 import {retainSessionBlocks} from './sessionStream.ts';
 
 // Run with the project's tsx test runner (or Node 22.18+ type stripping).
@@ -93,6 +93,20 @@ test('a plugin attached with @ shows as a label, not as words the user typed', (
   ]}]}});
   assert.equal(result.blocks[0].text, 'Design a card');
   assert.deepEqual(result.blocks[0].attachments, ['@Figma', '@Notion']);
+});
+
+test('a quote note shows as the message quote, not as typed text', () => {
+  const reply = 'The user\'s message replies to an earlier reply from Taku (quote: reply, id: turn-1/reply). Quoted:\nYour flight is booked.\nSeat 12A.';
+  const task = 'The user\'s message replies to the task "Kyoto trip" (quote: task, id: 7c9e6679-7425-40de-944b-e07fc1f90ae7). Quoted:\nIn progress';
+  const project = note => projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [
+    {id: 'u', type: 'userMessage', content: [{type: 'text', text: 'Which seat?'}, {type: 'text', text: note}]},
+  ]}]}}).blocks[0];
+  assert.equal(project(reply).text, 'Which seat?');
+  assert.deepEqual(project(reply).quote, {kind: 'reply', id: 'turn-1/reply', text: 'Your flight is booked.\nSeat 12A.'});
+  assert.deepEqual(project(task).quote, {kind: 'task', id: '7c9e6679-7425-40de-944b-e07fc1f90ae7', title: 'Kyoto trip', text: 'In progress'});
+  const lookalike = 'The user\'s message replies to an earlier reply from Taku.';
+  assert.equal(project(lookalike).text, `Which seat?\n${lookalike}`);
+  assert.equal(project(lookalike).quote, undefined);
 });
 
 test('the panel-update note carries the card for the model and stays out of the bubble', () => {
@@ -489,4 +503,45 @@ test('reasoning belongs to the request it follows, and a reply that only thought
   assert.equal(onlyThought.blocks.length, 2);
   assert.equal(onlyThought.blocks[1].status, 'stopped');
   assert.deepEqual(onlyThought.blocks[1].thinking, {id: 'turn-1/thinking/u', text: 'Cut short', active: false});
+});
+
+test('thread rows carry the latest request, activity time, unread and working from the broker', () => {
+  const [row] = projectThreads({data: [{id: 'a', name: 'Kyoto travel plan', preview: 'Plan a trip', updatedAt: 1_790_000_000,
+    lastUserText: 'Check the flight', lastUserAt: 1_790_000_100_000, lastReplyAt: 1_790_000_200_000, readAt: 1_790_000_000_000,
+    unread: true, status: {type: 'active'}}]});
+  assert.equal(row.title, 'Kyoto travel plan');
+  assert.equal(row.lastUserText, 'Check the flight');
+  assert.equal(row.activityAt, 1_790_000_200_000, 'the newest of message, reply and Codex update, in ms');
+  assert.equal(row.unread, true);
+  assert.equal(row.working, true);
+  const [plain] = projectThreads({data: [{id: 'b', preview: 'Hello', updatedAt: 1_790_000_000, status: {type: 'idle'}}]});
+  assert.deepEqual([plain.lastUserText, plain.lastReplyText, plain.activityAt, plain.unread, plain.working], ['', '', 1_790_000_000_000, false, false]);
+  assert.equal(projectThreads({data: [{id: 'c', preview: 'x', lastReplyText: 'The layout is ready'}]})[0].lastReplyText, 'The layout is ready');
+});
+
+test('a sent image keeps its stored file ID, never its private path, so the chat can show it again (#131 F04)', () => {
+  const id = '0f0e0d0c-0b0a-4908-8706-050403020100';
+  const result = projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [{id: 'u', type: 'userMessage', content: [
+    {type: 'text', text: 'What is this?'},
+    {type: 'localImage', path: `/data/user/0/org.agentos.assistant/files/composer-attachments/${id}`},
+    {type: 'localImage', path: '/sdcard/elsewhere.png'},
+    {type: 'image', url: 'data:image/png;base64,AAAA'},
+  ]}]}]}});
+  const user = result.blocks.find(block => block.role === 'user');
+  assert.deepEqual(user.attachments, [`image:${id}`, 'image', 'image']);
+  assert.equal(sentImageId(user.attachments[0]), id);
+  assert.equal(sentImageId('image'), null);
+  assert.ok(!JSON.stringify(user).includes('/data/user/0'), 'no private path reaches the view');
+  // Attachments copied to the shared runtime folder keep their ID the same way.
+  const shared = projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [{id: 'u', type: 'userMessage', content: [
+    {type: 'localImage', path: `/data/local/agentos/runtime/composer-attachments/${id}`},
+  ]}]}]}}).blocks.find(block => block.role === 'user');
+  assert.deepEqual(shared.attachments, [`image:${id}`]);
+  assert.ok(!JSON.stringify(shared).includes('/data/local'), 'no runtime path reaches the view');
+});
+
+test('a reply preview that is the reply protocol is dropped (#131 F01)', () => {
+  const [row] = projectThreads({data: [{id: 'a', preview: 'x', lastReplyText: '@taku.reply/1 {"catalogVersion":"taku-chat-feed-1"}'}]});
+  assert.equal(row.lastReplyText, '');
+  assert.equal(projectThreads({data: [{id: 'b', preview: 'x', lastReplyText: 'The layout is ready'}]})[0].lastReplyText, 'The layout is ready');
 });

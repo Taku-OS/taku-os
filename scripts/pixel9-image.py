@@ -103,6 +103,12 @@ def snapshot():
     # Generated APKs are ignored by Git, so explicitly seal this pinned release.
     asset_lock['assets'].append({'path':ime['path'],'sha256':ime['sha256']})
     asset_lock['assets'] += [{'path':i['path'],'sha256':i['sha256']} for i in ime.get('jni',[])]
+    # Soong needs these sources for TakuPersonalProxy; prepare-image-assets.py stages them.
+    flclash_lock=ROOT/'adapters/network-client/rom-jni-lock.json'
+    if flclash_lock.is_file():
+        flclash=json.loads(flclash_lock.read_text())
+        runpy.run_path(str(ROOT/'adapters/network-client/prepare-rom.py'))['validate_inputs'](ROOT,flclash)
+        asset_lock['assets'] += [{'path':i['path'],'sha256':i['sha256']} for i in flclash['jni']]
     audio=json.loads((ROOT/'system/audio-engine/rom-input-lock.json').read_text())
     runpy.run_path(str(ROOT/'system/audio-engine/prepare-rom.py'))['validate_inputs'](ROOT,audio)
     asset_lock['assets'] += audio['assets']
