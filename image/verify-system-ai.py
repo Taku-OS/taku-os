@@ -83,7 +83,7 @@ def validate_saved(archive, report, handoff, lock, descriptor, run_sha, entries,
                 'priv-app/TakuMemory/TakuMemory.apk', 'framework/agentos-task-broker.jar', 'bin/magpie',
                 'bin/taku-runtime-start', 'etc/init/taku-magpie.rc', 'etc/init/taku-runtime.rc', 'bin/magpie-runtime'}
     if component_versions['assistant'] >= 73:
-        required |= {'framework/agentos-virtual-display.jar', 'bin/phone-display', 'bin/taku-display-lock', 'bin/taku-display-migrate', 'priv-app/TakuSurfaces/TakuSurfaces.apk'}
+        required |= {'framework/agentos-virtual-display.jar', 'bin/phone-display', 'priv-app/TakuSurfaces/TakuSurfaces.apk'}
     if component_versions['assistant'] >= 79:
         required.add('app/TakuAgent/TakuAgent.apk')
     require(set(components) == required, 'Runtime component proof set differs')
