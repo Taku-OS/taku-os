@@ -15,6 +15,17 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertNotRegex(broker, r'allow taku_broker\s+\S+:security[^;]*(?:setenforce|load_policy)')
         self.assertNotRegex(broker, r'allow taku_broker selinuxfs:file[^;]*(?:write|w_file_perms)')
 
+    def test_device_regression_denials_are_granted_read_only(self):
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('get_prop(taku_broker, { custom_version_prop build_attestation_prop })', broker)
+        self.assertNotRegex(broker, r'set_prop\(taku_broker,[^)]*(?:custom_version_prop|build_attestation_prop)')
+        self.assertIn('r_dir_file(taku_broker, keychain_data_file)', broker)
+        self.assertNotRegex(broker, r'allow taku_broker keychain_data_file:[^;]*(?:write|create|w_file_perms)')
+        self.assertIn('thermal_service', self.read_te('taku_display.te'))
+        magpie = self.read_te('taku_magpie.te')
+        self.assertIn('allow taku_magpie taku_codex_exec:file getattr;', magpie)
+        self.assertNotRegex(magpie, r'allow taku_magpie[^;]*taku_codex_exec:file[^;]*(?:execute|rx_file_perms)')
+
     def read_te(self, name):
         return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
 
