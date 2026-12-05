@@ -19,11 +19,13 @@ task_out="$PWD/out/proactive-events-host"
 task_json="${TAKU_TEST_JSON_JAR:-$PWD/out/ime-replies-host/json-20240303.jar}"
 mkdir -p "$(dirname "$task_json")"
 python3 - "$task_json" <<'PY'
-import hashlib,pathlib,sys,urllib.request
+import hashlib,pathlib,sys
+sys.path.insert(0, str(pathlib.Path('scripts').resolve()))
+from download_retry import download
 path=pathlib.Path(sys.argv[1])
 digest='3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
 if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
-    data=urllib.request.urlopen('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar',timeout=30).read()
+    data=download('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar')
     assert hashlib.sha256(data).hexdigest()==digest
     path.write_bytes(data)
 PY
