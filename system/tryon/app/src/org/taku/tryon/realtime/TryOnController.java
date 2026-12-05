@@ -22,6 +22,11 @@ public final class TryOnController {
     private static final String ADMITTED_LIVE_OUTFIT = "admittedLiveOutfit";
     private static volatile boolean visible;
     private static Request previous;
+    private static final java.util.concurrent.atomic.AtomicLong CHANGES = new java.util.concurrent.atomic.AtomicLong();
+    /** Counts changes to stored state the settings screen shows, so it redraws after one instead of on a timer. */
+    static long changes() { return CHANGES.get(); }
+    /** Every write here, and every Agent call, reports itself; a spare redraw is harmless. */
+    public static void changed() { CHANGES.incrementAndGet(); }
     private TryOnController() {}
     static void visible(boolean value) { visible = value; }
     public static final class Request {
@@ -103,6 +108,7 @@ public final class TryOnController {
             if(expires<0)return result(false,"invalid_request");
             if(!referenceChanged&&mode.equals(prefs.getString("mode",OUTFIT))&&uri.equals(prefs.getString("referenceUri",""))&&prompt.equals(prefs.getString("prompt",""))&&expires==prefs.getLong("referenceExpires",0))return draft(context,null);
             if(!prefs.edit().putLong("revision",prefs.getLong("revision",0)+1).putString("mode",mode).putString("referenceUri",uri).putString("prompt",prompt).putLong("referenceExpires",expires).commit())return result(false,"storage_failed");
+            changed();
         }
         Bundle out=result(true,"draft");
         out.putLong("revision",prefs.getLong("revision",0));out.putString("mode",prefs.getString("mode",OUTFIT));out.putString("referenceUri",prefs.getString("referenceUri",""));
@@ -134,6 +140,7 @@ public final class TryOnController {
                 .putLong("revision",before.getLong("revision")).putString("mode",before.getString("mode"))
                 .putString("referenceUri",before.getString("referenceUri")).putString("prompt",before.getString("prompt"))
                 .putLong("referenceExpires",before.getLong("referenceExpires")).commit();}catch(RuntimeException ignored){}
+        changed();
     }
     public static synchronized Bundle configure(Context context, Bundle args) {
         try {
@@ -147,6 +154,7 @@ public final class TryOnController {
                     ? RealtimeCallConfiguration.Provider.LUCY : RealtimeCallConfiguration.Provider.XMAX,
                     args.getString("region",before.environment));
             if (CHARACTER.equals(mode)) next.saveCosplay(context); else next.saveShopping(context);
+            changed();
             return status(context);
         } catch (IllegalArgumentException invalid) { return result(false,"invalid_configuration"); }
         catch (Exception failure) { return result(false,"storage_failed"); }
@@ -158,6 +166,7 @@ public final class TryOnController {
             else if ("xmax".equals(provider)) { XmaxKeyStore store = new XmaxKeyStore(context); if(clear)store.clear();else store.set(key); }
             else if ("matting".equals(provider)) { FalKeyStore store = FalKeyStore.forMatting(context); if(clear)store.clear();else store.set(key); }
             else return result(false,"invalid_provider");
+            changed();
             return result(true,"configured");
         } catch (IllegalArgumentException invalid) { return result(false,"invalid_credential"); }
         catch (Exception failure) { return result(false,"credential_storage_failed"); }

@@ -28,7 +28,16 @@ public class TryOnActivity extends Activity {
     private long referenceExpires,draftRevision;
     private boolean resumeAction,loadingDraft;
     private final Handler main=new Handler(Looper.getMainLooper());
-    private final Runnable refresh=new Runnable(){public void run(){render();main.postDelayed(this,500);}};
+    // What the last render() drew from: the service's snapshot, whether an attempt holds the
+    // admission, and the Controller's change count. The timer only compares these.
+    private Object renderedSnapshot;
+    private boolean renderedBusy;
+    private long renderedChanges=-1;
+    private boolean stale(){
+        return renderedSnapshot!=CallTryOnService.snapshot()||renderedBusy!=CallTryOnService.busy()
+                ||renderedChanges!=TryOnController.changes();
+    }
+    private final Runnable refresh=new Runnable(){public void run(){if(stale())render();main.postDelayed(this,500);}};
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if(!allowResultIntent(getIntent())){finish();return;}
@@ -128,6 +137,7 @@ public class TryOnActivity extends Activity {
     private void show(Bundle b){Toast.makeText(this,b.getString("code","unknown"),Toast.LENGTH_SHORT).show();render();}
     private void render(){
         if(status==null)return;
+        renderedSnapshot=CallTryOnService.snapshot();renderedBusy=CallTryOnService.busy();renderedChanges=TryOnController.changes();
         renderVoiceSettings();
         boolean editable=!CallTryOnService.busy();mode.setEnabled(editable);provider.setEnabled(editable);region.setEnabled(editable);prompt.setEnabled(editable);key.setEnabled(editable);
         mattingKey.setEnabled(editable);
@@ -143,7 +153,7 @@ public class TryOnActivity extends Activity {
         }catch(Exception ignored){status.setText("State unavailable");}
     }
     protected boolean allowResultIntent(Intent intent){return true;}
-    @Override protected void onResume(){super.onResume();if(ui==null)return;TryOnController.visible(true);loadDraft();main.post(refresh);if(resumeAction){resumeAction=false;handleAction(getIntent());}}
+    @Override protected void onResume(){super.onResume();if(ui==null)return;TryOnController.visible(true);loadDraft();renderedSnapshot=null;main.post(refresh);if(resumeAction){resumeAction=false;handleAction(getIntent());}}
     @Override protected void onPause(){if(ui!=null){TryOnController.visible(false);main.removeCallbacks(refresh);}super.onPause();}
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);if(!allowResultIntent(intent))return;setIntent(intent);handle(intent);}
     private void handle(Intent intent){

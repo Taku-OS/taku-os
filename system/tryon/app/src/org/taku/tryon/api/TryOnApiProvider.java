@@ -54,8 +54,11 @@ public final class TryOnApiProvider extends ContentProvider {
     @Override public boolean onCreate(){return true;}
     @Override public Bundle call(String method,String arg,Bundle extras){
         enforce();
-        if(method!=null&&org.taku.tryon.realtime.LegacyCosplayGateway.handles(method))
-            return org.taku.tryon.realtime.LegacyCosplayGateway.call(getContext(),method,arg,extras,getCallingPackage());
+        if(method!=null&&org.taku.tryon.realtime.LegacyCosplayGateway.handles(method)) {
+            // These calls can write the voice settings the settings screen shows.
+            try{return org.taku.tryon.realtime.LegacyCosplayGateway.call(getContext(),method,arg,extras,getCallingPackage());}
+            finally{TryOnController.changed();}
+        }
         Bundle args=extras==null?new Bundle():extras;
         if(method==null)return TryOnController.result(false,"invalid_arguments");
         if(arg!=null){

@@ -20,13 +20,14 @@ fields=source[source.index('    private final CredentialWriteGate'):source.index
 fields=fields.replace('new ThreadPoolExecutor(', 'new PausingExecutor(')
 
 def store_validation(name):
+    # Each store's own limit and rules, checked by the production KeyRules compiled below.
     store=(SRC.parent/'data'/f'{name}.java').read_text()
     limit=re.search(r'public static final int MAX_KEY_LENGTH = \d+;',store).group()
-    validation=store[store.index('        String key ='):store.index('        Cipher cipher =')]
-    return f'class {name} {{ {limit}\n static String validate(String value) {{\n{validation} return key;\n }}\n}}\n'
+    rules=re.search(r'static final KeyRules RULES = new KeyRules\([^\n]+\);',store).group()
+    return f'class {name} {{ {limit}\n {rules}\n static String validate(String value) {{ return RULES.validate(value); }}\n}}\n'
 
 fixture=r'''package org.taku.tryon.api;
-import java.io.*;import java.nio.charset.StandardCharsets;import java.util.*;import java.util.concurrent.*;import java.util.concurrent.atomic.*;
+import java.io.*;import java.nio.charset.StandardCharsets;import java.util.*;import java.util.concurrent.*;import java.util.concurrent.atomic.*;import org.taku.tryon.data.KeyRules;
 public final class CredentialPipeTest extends ProviderBase {
 '''+fields+'\n'+'\n'.join(method(n) for n in ['openCredentialPipe','readCredentialPipe','closeCredentialPipe','releaseCredentialPipe','shutdown'])+r'''
  static int checks;static void check(boolean ok,String message){checks++;if(!ok)throw new AssertionError(message);}
@@ -171,5 +172,5 @@ class ParcelFileDescriptor implements AutoCloseable {
 jdk=os.environ.get('JAVA_HOME','/opt/homebrew/opt/openjdk@23/libexec/openjdk.jdk/Contents/Home')
 with tempfile.TemporaryDirectory(prefix='taku-credential-pipes-') as tmp:
     target=Path(tmp)/'CredentialPipeTest.java';target.write_text(fixture)
-    subprocess.run([jdk+'/bin/javac','--release','17','-encoding','UTF-8','-d',tmp,str(SRC/'CredentialWriteGate.java'),str(target)],check=True)
+    subprocess.run([jdk+'/bin/javac','--release','17','-encoding','UTF-8','-d',tmp,str(SRC/'CredentialWriteGate.java'),str(SRC.parent/'data'/'KeyRules.java'),str(target)],check=True)
     subprocess.run([jdk+'/bin/java','-cp',tmp,'org.taku.tryon.api.CredentialPipeTest'],check=True,timeout=30)

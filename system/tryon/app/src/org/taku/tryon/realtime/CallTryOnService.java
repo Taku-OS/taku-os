@@ -16,6 +16,8 @@ public final class CallTryOnService extends Service {
     private static final StartAdmission ADMISSION = new StartAdmission();
     private static final long PRESENTATION_RESPONSE_MS=1_000;
     static final long LIVE_MATTING_WAIT_MS = 25_000;
+    /** How long an unconfirmed XMax cleanup keeps the next try-on waiting before the admission is released. */
+    static final long CLEANUP_HOLD_MS = 5 * 60_000;
     private static volatile CallTryOnService current;
     private static volatile Snapshot last = new Snapshot("stopped","Choose an image, then start a 60-second preview.","none",false,60,0,0,"closed");
     private final Handler main=new Handler(Looper.getMainLooper());
@@ -294,6 +296,8 @@ public final class CallTryOnService extends Service {
                         boolean wasPending=cleanupNeedsRetry;
                         owner.cloudClosed(confirmed);
                         cleanupNeedsRetry=!confirmed&&request.configuration.provider==RealtimeCallConfiguration.Provider.XMAX;
+                        if(!cleanupNeedsRetry)main.removeCallbacks(abandonCleanup);
+                        else if(!wasPending)main.postDelayed(abandonCleanup,CLEANUP_HOLD_MS);
                         if(journal!=null)journal.cloudCleanup(confirmed);
                         releaseIfClosed();
                         if(!released&&wasPending!=cleanupNeedsRetry)publish();
@@ -360,6 +364,17 @@ public final class CallTryOnService extends Service {
         publish();
         if(destroyed)releaseAdmission();else stopSelf();
     }
+    /**
+     * The provider never confirmed cleanup within CLEANUP_HOLD_MS (a revoked key, a rejected request):
+     * stop holding the admission. The transport keeps retrying, the provider ends the session at its
+     * own limit, and diagnostics keep the unconfirmed result.
+     */
+    private final Runnable abandonCleanup=()->{
+        if(released||!cleanupNeedsRetry)return;
+        owner.cloudAbandoned();cleanupNeedsRetry=false;
+        releaseIfClosed();
+        if(!released)publish();
+    };
     private void releaseAdmission() {
         if(current==this)current=null;
         ADMISSION.release(admissionGeneration);

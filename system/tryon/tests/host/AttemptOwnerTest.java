@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class AttemptOwnerTest {
     private static int checks;
     public static void main(String[] args)throws Exception{
-        queuedStop();tokenStop();latePrepared();startStopBoundary();cameraAndCloudGate();lateCleanup();
+        queuedStop();tokenStop();latePrepared();startStopBoundary();cameraAndCloudGate();lateCleanup();abandonedCleanup();
         System.out.println("AttemptOwnerTest: "+checks+" checks passed; deterministic preparation/cancellation/cleanup ordering");
     }
     static void check(boolean b){checks++;if(!b)throw new AssertionError("check "+checks);}
@@ -38,6 +38,12 @@ public final class AttemptOwnerTest {
     }
     static void lateCleanup(){
         AttemptOwner<String> o=new AttemptOwner<>(v->{});o.start("rtc",()->{});o.close();o.cloudClosed(false);check(!o.closed());o.cloudClosed(true);check(o.closed());
+    }
+    static void abandonedCleanup(){
+        AttemptOwner<String> o=new AttemptOwner<>(v->{});o.start("rtc",()->{});o.close();o.cloudClosed(false);check(!o.closed());
+        o.cloudAbandoned();check(o.closed());
+        // A retry that fails after the wait was given up cannot hold the admission again.
+        o.cloudClosed(false);check(o.closed());o.retryCleanup(v->{throw new AssertionError("abandoned owner retried");});
     }
     static void await(CountDownLatch l){try{l.await();}catch(InterruptedException e){throw new AssertionError(e);}}
 }

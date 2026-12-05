@@ -18,6 +18,7 @@ import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.taku.cosplay.api.CosplayContract;
 import org.taku.tryon.data.FalKeyStore;
@@ -35,6 +36,7 @@ public final class DirectCosplayActivity extends Activity {
     private AlertDialog failureDialog, preparingDialog;
     private MattingJob preparing;
     private Future<?> preparingWorker;
+    private Runnable queuedImport;
     private String pendingFailure;
     private boolean consumed,resumed,closed,started,handedOff,destroyed;
     private String ticket;
@@ -107,7 +109,9 @@ public final class DirectCosplayActivity extends Activity {
             fail(IMPORT_BUSY);
             return;
         }
-        work.execute(() -> {
+        // ReferenceImport.begin() is held from here: the job releases it when it runs. A job that
+        // never runs (dropped by onDestroy, or refused by the executor) is aborted instead.
+        queuedImport = () -> {
             final Bundle imported;
             try {
                 imported = ReferenceImport.write(this, new ByteArrayInputStream(screenshot), deadline);
@@ -115,7 +119,15 @@ public final class DirectCosplayActivity extends Activity {
                 Arrays.fill(screenshot, (byte) 0);
             }
             main.post(() -> startImported(imported, selected, null));
-        });
+        };
+        try {
+            work.execute(queuedImport);
+        } catch (RejectedExecutionException refused) {
+            queuedImport = null;
+            Arrays.fill(screenshot, (byte) 0);
+            ReferenceImport.abort();
+            fail(NOT_READY);
+        }
     }
 
     private void prepareXMax(byte[] screenshot, RealtimeCallConfiguration selected, String sourcePackage) {
@@ -342,5 +354,7 @@ public final class DirectCosplayActivity extends Activity {
         if(previous!=null)previous.dismiss();
     }
     @Override protected void onPause(){resumed=false;pendingFailure=null;endPreparation();dismissFailureDialog();TryOnController.visible(false);if(!handedOff){closed=true;if(started)TryOnController.stop(this);CosplayRequestStore.discard(ticket);ticket=null;}super.onPause();}
-    @Override protected void onDestroy(){destroyed=true;closed=true;pendingFailure=null;endPreparation();dismissFailureDialog();CosplayRequestStore.discard(ticket);main.removeCallbacksAndMessages(null);work.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){destroyed=true;closed=true;pendingFailure=null;endPreparation();dismissFailureDialog();CosplayRequestStore.discard(ticket);main.removeCallbacksAndMessages(null);
+        for(Runnable dropped:work.shutdownNow())if(dropped==queuedImport)ReferenceImport.abort();
+        super.onDestroy();}
 }

@@ -91,6 +91,7 @@ class AgentAccess {static boolean allowed=true;static int calls;static void enfo
 class Bundle {final Map<String,Object> values=new HashMap<>();boolean isEmpty(){return values.isEmpty();}Set<String> keySet(){return values.keySet();}Object get(String key){return values.get(key);}void putString(String key,String v){values.put(key,v);}void putLong(String key,long v){values.put(key,v);}void putBoolean(String key,boolean v){values.put(key,v);}String getString(String key){return (String)values.get(key);}String getString(String key,String fallback){return (String)values.getOrDefault(key,fallback);}boolean getBoolean(String key){return Boolean.TRUE.equals(values.get(key));}}
 class CallTryOnService {static int moves,x,y;static boolean accepted=true;static boolean move(int px,int py){moves++;if(!accepted)return false;x=px;y=py;return true;}}
 class TryOnController {
+ static void changed(){}
  static final String IMPORTED_REFERENCE="content://org.taku.tryon.api/reference/current";
 '''+ '\n'.join(member(controller,signature) for signature in ['public static Bundle move(','private static int moveCoordinate(','public static boolean validArguments(','public static Bundle result('])+r'''
  static Bundle unexpected(){throw new AssertionError("Unexpected unrelated operation");}

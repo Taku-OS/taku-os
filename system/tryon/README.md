@@ -7,7 +7,10 @@ Selecting a reference, editing a draft, saving a model, or reading the API never
 When XMax cleanup remains unconfirmed after three quick attempts, the same
 cleanup continues with delays of 30 seconds up to five minutes. The camera stays
 off and the runtime waits for provider confirmation. The settings page's **Stop**
-button or the Agent `stop` call can bring forward a scheduled retry.
+button or the Agent `stop` call can bring forward a scheduled retry. The wait is
+bounded: five minutes after the first unconfirmed result the runtime allows a new
+attempt again (`status.cleanupPending` returns to `false`). The retries continue,
+and `diagnostics` keeps `cloudCleanupConfirmed:false` until the provider confirms.
 
 The result window preserves live preview, drag, pinch resize, hold-to-compare, minimize, expand, full screen, and close. Only a decoded cloud frame changes Preparing to Live or triggers the first result reveal. The original Preparing/Live capsule is visible and touchable; tapping it restores the same preview. Active and normally stopped sessions do not publish a separate `AI try-on` text card with Expand/Stop controls. The required low-priority camera foreground notification remains in the notification shade; its body restores the existing window and its stop action uses the same controller. The independently admitted terminal-failure top-island card is retained.
 

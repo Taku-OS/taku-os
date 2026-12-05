@@ -7,7 +7,7 @@ final class AttemptOwner<T> {
     static final class Task { private boolean done; }
     private final Stop<T> stop;
     private int tasks;
-    private boolean closing,cameraClosed=true,cloudClosed=true;
+    private boolean closing,cameraClosed=true,cloudClosed=true,cloudAbandoned;
     private T resource;
     private Runnable cancellation;
     AttemptOwner(Stop<T> stop){this.stop=stop;}
@@ -26,7 +26,9 @@ final class AttemptOwner<T> {
     }
     synchronized void cameraOpening(){if(closing)throw new IllegalStateException("attempt_closed");cameraClosed=false;}
     synchronized void cameraClosed(){cameraClosed=true;}
-    synchronized void cloudClosed(boolean confirmed){if(resource!=null)cloudClosed=confirmed;}
+    synchronized void cloudClosed(boolean confirmed){if(resource!=null&&!cloudAbandoned)cloudClosed=confirmed;}
+    /** Stops waiting for the provider to confirm cleanup. A later unconfirmed report cannot reopen the wait. */
+    synchronized void cloudAbandoned(){cloudAbandoned=true;cloudClosed=true;}
     synchronized void close(){
         if(closing)return;closing=true;
         if(cancellation!=null)cancellation.run();
