@@ -33,7 +33,8 @@ compile_jvm "$OUT/classes" "$OUT/json-20240303.jar:$COROUTINES" \
   "$MODULE/tests/live-talk/LiveTalkStatusTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkConnectTest.kt" \
   "$MODULE/tests/live-talk/LiveProactivePolicyTest.kt" \
-  "$MODULE/tests/live-talk/LiveTalkReconnectTest.kt"
+  "$MODULE/tests/live-talk/LiveTalkReconnectTest.kt" \
+  "$MODULE/tests/live-talk/LiveTalkStartCueTest.kt"
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkReportingTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkInterleavingTestKt
@@ -44,3 +45,4 @@ compile_jvm "$OUT/classes" "$OUT/json-20240303.jar:$COROUTINES" \
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkConnectTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveProactivePolicyTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkReconnectTestKt
+"$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkStartCueTestKt

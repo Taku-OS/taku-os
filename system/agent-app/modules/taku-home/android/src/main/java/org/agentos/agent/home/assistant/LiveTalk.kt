@@ -117,6 +117,8 @@ internal class LiveTalk(
   private val delivery: LiveTalkDelivery,
   private val publish: (LiveTalkSnapshot) -> Unit,
   private val recoverHandoff: (String) -> Unit,
+  /** Plays the start cue for a user entry the moment it is accepted (see [LiveStartCue]). */
+  private val startCue: (entry: String) -> Unit = {},
 ) {
   private class Permit {
     @Volatile var valid = true
@@ -266,6 +268,7 @@ internal class LiveTalk(
     if (!handoff && prior != null && prior.view.open && prior.view.threadId == threadId) {
       if (prior.view.lifecycle !in setOf("disconnected", "failed")) return
       if (prior.handoff) return
+      cueStart(entry)
       prior.reconnectJob?.cancel(); prior.reconnectJob = null
       prior.reconnectAttempts = 0
       prior.reconnecting = false
@@ -274,12 +277,16 @@ internal class LiveTalk(
         connection = LiveConnectionView(phase = "connecting", timings = it.connection.timings)) }
       return
     }
+    cueStart(entry)
     close()
     val next = Session(threadId, handoff)
     next.timing = ConnectTiming(entry)
     session = next
     update(next) { it }
   }
+
+  /** A wake-word entry was cued by the engine when the word was heard; every other entry is cued here. */
+  private fun cueStart(entry: String) { if (entry != "always_on_wake") startCue(entry) }
 
   fun bindHandoff(threadId: String) {
     val s = session?.takeIf { it.view.lifecycle == "connecting" && it.view.generation == 0L } ?: return
@@ -356,8 +363,9 @@ internal class LiveTalk(
         // The engine replies to an attach like an open, then replays what happened before it.
         s.openId = if (attachTo != null) send(s, "audio.session.attach", JSONObject().put("sessionId", attachTo))
         // A replacement connection restores the conversation's video choice before any capture starts.
+        // The start was cued when the entry was accepted (a reconnect is no new start): never again here.
         else send(s, "audio.session.open", JSONObject().put("purpose", "LIVE_TALK")
-          .put("requestKey", UUID.randomUUID().toString()).put("muted", s.view.muted).put("history", history)
+          .put("requestKey", UUID.randomUUID().toString()).put("muted", s.view.muted).put("history", history).put("startCue", false)
           .apply { s.videoIntent?.let { put("video", it) } })
       }
 

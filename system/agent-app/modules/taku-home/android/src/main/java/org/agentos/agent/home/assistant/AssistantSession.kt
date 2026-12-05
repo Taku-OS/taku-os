@@ -200,7 +200,7 @@ class AssistantSession private constructor(private val context: Context, private
       flow.update { it.copy(voiceContinuous = snapshot.open, voicePaused = paused) }
     liveFlow.value = snapshot
     refreshLiveIsland()
-  }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } })
+  }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } }, { entry -> LiveStartCue.play(context, entry) })
   private var voiceStartSequence = 0L
   internal var voiceStartPending = false
     private set
