@@ -1,6 +1,7 @@
 package org.agentos.lab;
 
 import java.io.IOException;
+import org.json.JSONObject;
 import java.util.function.LongSupplier;
 import java.util.HashSet;
 import java.util.Set;
@@ -20,6 +21,11 @@ final class PhoneGestureSession {
     private final Set<String> endedOwners=new HashSet<>();
     private State held;
     PhoneGestureSession(LongSupplier clock,Sink sink) { this.clock=clock;this.sink=sink; }
+    static int integer(JSONObject args,String name) throws Exception {
+        Object value=args.get(name);
+        if(!(value instanceof Integer))throw new IOException("Gesture parameter must be an integer: "+name);
+        return (Integer)value;
+    }
     static void coordinates(int x,int y) throws IOException {
         if(x<0 || x>=720 || y<0 || y>=1280)throw new IOException("Coordinates are outside the independent screen");
     }
