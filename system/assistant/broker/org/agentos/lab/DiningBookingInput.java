@@ -12,6 +12,7 @@ import org.json.JSONObject;
 /** Authorizes typed native OpenTable checks in the exact user-confirmed booking task. */
 final class DiningBookingInput {
     static final String PACKAGE = "com.opentable";
+    static final String RECOVER = "booking-recover";
     private static final Pattern UUID = Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}");
     private static final Pattern WATCH = Pattern.compile("watch:[a-f0-9]{40}");
     private static final Pattern BOOKING = Pattern.compile("booking:[a-f0-9]{40}");
@@ -26,7 +27,7 @@ final class DiningBookingInput {
     private DiningBookingInput() {}
 
     static boolean handles(String action) {
-        return ACTIVE_ACTIONS.contains(action) || RECOVERY_ACTIONS.contains(action);
+        return ACTIVE_ACTIONS.contains(action) || RECOVERY_ACTIONS.contains(action) || RECOVER.equals(action);
     }
 
     record Request(String thread, String task, String bookingKey) {}
@@ -57,7 +58,7 @@ final class DiningBookingInput {
 
     static JSONObject control(JSONObject input) throws Exception {
         Request request = request(input);
-        if (RECOVERY_ACTIONS.contains(input.optString("action"))) {
+        if (RECOVERY_ACTIONS.contains(input.optString("action")) || RECOVER.equals(input.optString("action"))) {
             return DiningBookingReconciliation.control(input, request);
         }
         String thread = request.thread();

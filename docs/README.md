@@ -59,6 +59,7 @@ These are the engineering docs for this repository. For user-facing installation
 - [L3 APK push](l3-apk-push.md): fast incremental APK iteration on device/emulator
 - [Google services](google-services.md): optional GMS and Play Store integration notes
 - [Acceptance](acceptance.md) & [scenario acceptance](scenario-acceptance.md): system acceptance definitions and scenario baselines
+- [OpenTable reconnect verification](dining-booking-reconnect-verification.md)
 - [Source migration](source-migration.md): upstream component migration notes
 - [Ecosystem strategy](ecosystem-strategy.md): contributor tracks and public contract principles
 
