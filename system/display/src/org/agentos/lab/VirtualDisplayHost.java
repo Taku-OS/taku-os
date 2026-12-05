@@ -18,6 +18,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
 import android.system.StructStat;
 import android.view.Display;
 import java.io.*;
@@ -386,12 +387,33 @@ public final class VirtualDisplayHost {
         slot.checkDirectory();
         DIR.mkdirs();
         slot.checkDirectory();
-        if (!slot.key.equals("default")) shareWithShell(DIR.getParentFile(), 03770, 03775, 0700);
-        shareWithShell(DIR, 03770, 03775, 0700);
-        owner=new FileOutputStream(new File(DIR,"host.lock"));
+        if (!slot.key.equals("default")) shareWithShell(DIR.getParentFile(), 03770, 03770, 0700);
+        shareWithShell(DIR, 03770, 03770, 0700);
+        String lockPath = new File(DIR, "host.lock").getPath();
+        int lockFlags = OsConstants.O_WRONLY | OsConstants.O_NOFOLLOW
+                | OsConstants.O_NONBLOCK | OsConstants.O_CLOEXEC;
+        FileDescriptor hostLock;
+        try {
+            hostLock = Os.open(lockPath, lockFlags, 0);
+        } catch (ErrnoException missing) {
+            if (missing.errno != OsConstants.ENOENT) throw missing;
+            try {
+                hostLock = Os.open(lockPath, lockFlags | OsConstants.O_CREAT | OsConstants.O_EXCL, 0660);
+            } catch (ErrnoException raced) {
+                if (raced.errno != OsConstants.EEXIST) throw raced;
+                hostLock = Os.open(lockPath, lockFlags, 0);
+            }
+        }
+        StructStat lockStat = Os.fstat(hostLock);
+        if (!OsConstants.S_ISREG(lockStat.st_mode) || lockStat.st_nlink != 1) {
+            Os.close(hostLock);
+            throw new IOException("Expected a regular, single-link host lock file");
+        }
+        owner = new FileOutputStream(hostLock);
+        if (lockStat.st_uid == Os.getuid() && lockStat.st_gid == SHELL_GID)
+            Os.fchmod(hostLock, 0660);
         ownerLock=owner.getChannel().tryLock();
         if(ownerLock==null){System.err.println("Display host already owns the lock");System.exit(0);return;}
-        shareWithShell(new File(DIR,"host.lock"), 0660, 0660, 0600);
         // Only the new lock owner may clear stale requests from a previous run.
         new File(DIR,"capture.request").delete();
         new File(DIR,"display.id").delete();

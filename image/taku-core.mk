@@ -35,6 +35,8 @@ _taku_core_packages := \
     taku-device \
     taku-device-probe \
     phone-display \
+    taku-display-lock \
+    taku-display-migrate \
     taku-runtime-start \
     taku-netguard \
     taku-codex-launcher \
