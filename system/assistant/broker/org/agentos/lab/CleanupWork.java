@@ -3,16 +3,21 @@ package org.agentos.lab;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 
-/** Fixed waits for a removal attempt; other callers retain their existing lock behavior. */
+/** Bounded command and lock waits for the current operation. */
 final class CleanupWork implements AutoCloseable {
     static final long TIMEOUT_MS = 25_000;
-    private static final ThreadLocal<Long> timeout = new ThreadLocal<>();
-    private final Long previous;
+    private static final ThreadLocal<LongSupplier> timeout = new ThreadLocal<>();
+    private final LongSupplier previous;
 
-    CleanupWork(long milliseconds) { previous = timeout.get(); timeout.set(milliseconds); }
+    CleanupWork(long milliseconds) { this(() -> milliseconds); }
+    CleanupWork(LongSupplier remainingMillis) { previous = timeout.get(); timeout.set(remainingMillis); }
     static boolean active() { return timeout.get() != null; }
-    static long timeout() { return active() ? timeout.get() : TIMEOUT_MS; }
+    static long timeout() {
+        LongSupplier current = timeout.get();
+        return current == null ? TIMEOUT_MS : current.getAsLong();
+    }
     public void close() { if (previous == null) timeout.remove(); else timeout.set(previous); }
 
     static final class WaitFailed extends RuntimeException {

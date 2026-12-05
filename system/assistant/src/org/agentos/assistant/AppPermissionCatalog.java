@@ -24,6 +24,8 @@ final class AppPermissionCatalog {
     static final String SCOPE_MEMORY_WRITE = "memory.write";
     static final String SCOPE_TAKU_CONTROL = "taku.control";
     static final String SCOPE_TAKU_ROOT = "taku.root";
+    /** Run the Taku Agent from the app's notification action buttons (`AgentActionProvider`). */
+    static final String SCOPE_TAKU_AGENT_INVOKE = "taku.agent.invoke";
 
     private static final Set<String> HIGH_RISK_PERMISSIONS = new HashSet<>(Arrays.asList(
             Manifest.permission.READ_SMS,
@@ -43,6 +45,18 @@ final class AppPermissionCatalog {
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    /** Whether any package of {@code uid} is platform-signed (SystemUI and the other first-party apps). */
+    static boolean isPlatformSignedUid(Context context, int uid) {
+        try {
+            PackageManager pm = context.getPackageManager();
+            String[] pkgs = pm.getPackagesForUid(uid);
+            if (pkgs == null) return false;
+            for (String pkg : pkgs) if (isPlatformSigned(pm, pkg)) return true;
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     /**
@@ -72,7 +86,8 @@ final class AppPermissionCatalog {
 
     /**
      * Fast-path check for first-party / system / shell callers (0 socket I/O).
-     * Ordinary platform-signed UI apps receive `memory.read`, `memory.write`, and `taku.control`,
+     * Ordinary platform-signed UI apps receive `memory.read`, `memory.write`, `taku.control`, and
+     * `taku.agent.invoke`,
      * while `taku.root` among ordinary-UID platform apps is granted only to `org.taku.plugins.ui`.
      */
     static boolean isTrustedSubject(Context context, int targetUid, String scope) {
@@ -107,17 +122,38 @@ final class AppPermissionCatalog {
                 | PackageManager.MATCH_DISABLED_COMPONENTS;
         JSONArray out = new JSONArray();
         for (PackageInfo info : pm.getInstalledPackages(flags)) {
-            ApplicationInfo ai = info.applicationInfo;
-            if (ai == null || ai.uid < Process.FIRST_APPLICATION_UID) continue;
-            String pkg = info.packageName;
-            if (isPlatformSigned(pm, pkg)) continue;
-            boolean systemImage = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
-                    && (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0;
-            if (systemImage) continue;
+            if (!isExternal(pm, info)) continue;
             JSONObject descriptor = toAppDescriptor(pm, info);
             if (descriptor != null) out.put(descriptor);
         }
         return out;
+    }
+
+    /** An app the App Permission Center lists and can grant (third-party, not platform-signed). */
+    private static boolean isExternal(PackageManager pm, PackageInfo info) {
+        ApplicationInfo ai = info.applicationInfo;
+        if (ai == null || ai.uid < Process.FIRST_APPLICATION_UID) return false;
+        if (isPlatformSigned(pm, info.packageName)) return false;
+        boolean systemImage = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
+                && (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0;
+        return !systemImage;
+    }
+
+    /**
+     * Whether `uid` is exactly `packageName` and that app is one {@link #collectExternalApps} lists, so
+     * the App Permission Center can grant it a scope (`setScope` answers `APP_NOT_FOUND` otherwise).
+     */
+    static boolean isManagedApp(Context context, int uid, String packageName) {
+        try {
+            PackageManager pm = context.getPackageManager();
+            String[] pkgs = pm.getPackagesForUid(uid);
+            if (pkgs == null || pkgs.length != 1 || !pkgs[0].equals(packageName)) return false;
+            PackageInfo info = pm.getPackageInfo(packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.MATCH_DISABLED_COMPONENTS);
+            return isExternal(pm, info) && !primaryCertSha256(info).isEmpty();
+        } catch (Exception unknown) {
+            return false;
+        }
     }
 
     private static JSONObject toAppDescriptor(PackageManager pm, PackageInfo info) throws Exception {

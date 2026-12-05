@@ -106,7 +106,7 @@ public final class ComposerInput {
      * Drops ISO control characters (newlines kept only when {@code newlines}, else a space), format
      * controls such as bidi overrides (ZWJ kept for emoji) and lone surrogates; line/paragraph separators become spaces.
      */
-    private static String clean(String text, boolean newlines) {
+    public static String clean(String text, boolean newlines) {
         StringBuilder out = new StringBuilder(text.length());
         for (int index = 0; index < text.length(); index++) {
             char c = text.charAt(index);
@@ -132,6 +132,55 @@ public final class ComposerInput {
         JSONArray input = new JSONArray();
         if (!text.isBlank()) input.put(new JSONObject().put("type", "text").put("text", text));
         return input;
+    }
+
+    /**
+     * The note for a message that quotes an earlier item (long press → Quote), right after the
+     * user's text: what was quoted, its id, then the quoted text. Chat projections show it as the
+     * message's quote, not as typed text.
+     */
+    public static final Pattern QUOTE_NOTE = Pattern.compile(
+            "The user's message replies to (?:their earlier message|an earlier reply from Taku|the task \".*\"|the card \".*\"|the task|the card) "
+                    + "\\(quote: (message|reply|task|card), id: [A-Za-z0-9_.:/@-]{1,200}\\)\\. Quoted:\n(?s:.*)");
+
+    public static boolean isQuote(String text) {
+        return text != null && QUOTE_NOTE.matcher(text).matches();
+    }
+
+    /** {@link #appendPlugins}'s note, as chat projections recognise it. */
+    public static final Pattern PLUGIN_NOTE = Pattern.compile(
+            "The user attached the plugin \".*\" \\(id: [A-Za-z0-9_.@:-]{1,128}\\) to this message\\."
+                    + "( Prefer this plugin's tools for this request: .*\\.)?");
+    private static final Pattern ATTACHMENT_NOTE = Pattern.compile(
+            "(?s)(User-selected attachment: .*\nLocal path: |用户选择的附件：.*\n本机路径：)/data/user/0/org\\.agentos\\.assistant/files/composer-attachments/.*");
+
+    /**
+     * A text item the runtime adds to a user message, not words the user typed: an attachment's
+     * path, an `@` plugin, a quote or a Panel's context. Chat lists and titles leave these out.
+     */
+    public static boolean isNote(String text) {
+        return text != null && (isQuote(text) || isPanelContext(text) || PLUGIN_NOTE.matcher(text).matches()
+                || ATTACHMENT_NOTE.matcher(text).matches());
+    }
+
+    /** The model-facing quote note for a stored `{id, kind, text, title?}`; nothing without a quote. */
+    public static void appendQuote(JSONArray input, JSONObject quote) throws Exception {
+        if (quote == null) return;
+        String kind = quote.getString("kind"), title = clean(quote.optString("title"), false).replace("\"", "'").trim();
+        String what;
+        switch (kind) {
+            case "message": what = "their earlier message"; break;
+            case "reply": what = "an earlier reply from Taku"; break;
+            case "task": what = title.isEmpty() ? "the task" : "the task \"" + title + "\""; break;
+            case "card": what = title.isEmpty() ? "the card" : "the card \"" + title + "\""; break;
+            default: throw new IOException("INVALID_ARGUMENT");
+        }
+        String id = quote.getString("id");
+        if (!id.matches("[A-Za-z0-9_.:/@-]{1,200}")) throw new IOException("INVALID_ARGUMENT");
+        String text = clean(quote.getString("text"), true).trim();
+        if (text.isEmpty()) throw new IOException("INVALID_ARGUMENT");
+        input.put(new JSONObject().put("type", "text").put("text",
+                "The user's message replies to " + what + " (quote: " + kind + ", id: " + id + "). Quoted:\n" + text));
     }
 
     /** One text item per plugin the user attached with `@`, after the user's own text. */

@@ -631,6 +631,47 @@ public final class DedicatedScreensTest {
         return rig.screens.release(session(session), List.of(packages));
     }
 
+    static void openLinkStaysOnBackgroundDisplay() throws Exception {
+        Rig rig = new Rig();
+        rig.screens.openSettleMs = 25;
+        String browser = "com.android.chrome";
+        int main = rig.tasks.open(browser, 0);
+        rig.request(1, "t", "com.other");
+        rejects("APP_NOT_HELD", () -> use(rig, 1, DedicatedScreens.Use.OPEN_LINK, browser));
+        int display = rig.request(1, "t", browser).getInt("displayId");
+        int[] launches = {0};
+        rejects("OPEN_LANDED_ON_MAIN", () -> rig.screens.withScreen(session(1), DedicatedScreens.Use.OPEN_LINK,
+                browser, screen -> {
+                    launches[0]++;
+                    return new JSONObject();
+                }));
+        check(launches[0] == 1 && tasksOf(rig, browser, 0).equals(List.of(main)),
+                "link launch does not remove the user's browser when Android keeps it on the main display");
+        JSONObject opened = rig.screens.withScreen(session(1), DedicatedScreens.Use.OPEN_LINK, browser, screen -> {
+            rig.tasks.open(browser, screen.displayId);
+            return new JSONObject().put("displayId", screen.displayId);
+        });
+        check(opened.getInt("displayId") == display && tasksOf(rig, browser, 0).equals(List.of(main)),
+                "link launch succeeds when the reserved browser lands on the leased background display");
+    }
+
+    static void readLinkRequiresHeldForegroundBrowser() throws Exception {
+        Rig rig = new Rig();
+        String browser = "com.android.chrome";
+        int main = rig.tasks.open(browser, 0);
+        int display = rig.request(1, "t", "com.other").getInt("displayId");
+        rejects("APP_NOT_HELD", () -> use(rig, 1, DedicatedScreens.Use.READ_LINK, browser));
+        rig.request(1, "t", browser);
+        rejects("BROWSER_NOT_ON_TOP", () -> use(rig, 1, DedicatedScreens.Use.READ_LINK, browser));
+        int background = rig.tasks.open(browser, display);
+        check(use(rig, 1, DedicatedScreens.Use.READ_LINK, browser) == display, "reads the reserved background task");
+        rig.tasks.open("com.other", display);
+        rejects("BROWSER_NOT_ON_TOP", () -> use(rig, 1, DedicatedScreens.Use.READ_LINK, browser));
+        check(tasksOf(rig, browser, 0).equals(List.of(main))
+                        && tasksOf(rig, browser, display).equals(List.of(background)),
+                "reading the address preserves Chrome on both displays");
+    }
+
     /** C1, C6: release_apps. */
     static void releaseApps() throws Exception {
         Rig rig = new Rig();
@@ -2912,6 +2953,8 @@ public final class DedicatedScreensTest {
         beforeUse();
         topApp();
         takesOverAnyTime();
+        openLinkStaysOnBackgroundDisplay();
+        readLinkRequiresHeldForegroundBrowser();
         releaseApps();
         surfRelease();
         turnEnds();

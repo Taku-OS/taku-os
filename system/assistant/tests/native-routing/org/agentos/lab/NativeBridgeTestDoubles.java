@@ -14,7 +14,12 @@ import org.json.JSONObject;
 /** Host-only endpoints. NativeBridge and its confirmation validation are production sources. */
 final class PhoneNativeTools {
     @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
-    static Dispatch bindForDispatch(JSONObject call) { return () -> execute(call); }
+    static boolean observedAction(JSONObject call){return false;}
+    static JSONObject bindActionTarget(JSONObject call){return call;}
+    static void actionTurnEnded(String thread,String turn) {}
+    static void clearActionReceipts() {}
+    static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
+    static Dispatch bindForDispatch(JSONObject call,boolean approved) { return () -> execute(call); }
     static void bookingTurnStarted(String thread, String turn) {}
     static void clearBookingTurns() {}
     static final AtomicInteger executions=new AtomicInteger();
@@ -249,5 +254,18 @@ final class NotebookBridge {
     static void refreshReferenceGrants(JSONArray turns, boolean newestFirst) {
         BiConsumer<JSONArray, Boolean> hook = refreshHook;
         if (hook != null) hook.accept(turns, newestFirst);
+    }
+}
+
+// The routing fixtures keep conversation activity persistence outside their scope.
+final class ThreadActivity {
+    static void forget(String thread) {}
+    static boolean replyPending(String thread) {return false;}
+    static void restoreReply(String thread, String reply) {}
+    static JSONObject fields(String thread, JSONObject row) {return row;}
+    static void event(String method, JSONObject params, boolean named, long now, String reply) {}
+    static boolean hasName(JSONObject thread) {return !thread.optString("name").isBlank();}
+    static JSONObject markRead(String thread, long now) {
+        throw new AssertionError("Thread activity is outside this fixture");
     }
 }

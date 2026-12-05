@@ -126,7 +126,8 @@ class AgentGatewayProvider : ContentProvider() {
         val callerUid = Binder.getCallingUid()
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
-            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll") ||
+            // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
+            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events") ||
             method in TakuAccountUi.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
@@ -198,6 +199,10 @@ class AgentGatewayProvider : ContentProvider() {
             "nativeMatter" -> return matters.nativeAction(input)
             "panels" -> return matters.panels.call(input.getString("operation"), input.getJSONObject("args"))
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))
+            // The event bus's user surface, exactly as `events/<operation>` reaches it from open access:
+            // one `proactiveEvents` control call, validated and answered by the task service.
+            "events" -> return NativeClient.exchange(JSONObject(input.getJSONObject("args").toString())
+                .put("op", "proactiveEvents").put("action", input.getString("operation")))
             "readMatter" -> return matters.read(input.getString("matterId"))
             "subscribeMatter" -> return matterStreams.subscribe(input.getJSONArray("matterIds"), callerUid)
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)
@@ -246,6 +251,9 @@ class AgentGatewayProvider : ContentProvider() {
             "connectJev" -> return AiConnections.connectJev(context!!, input.getString("key"))
             "enableJev" -> return AiConnections.enableJev(context!!)
             "listThreads" -> return AgentGatewayProtocol.clean(TaskRequests.control("thread/list", JSONObject()), 0) as JSONObject
+            "markThreadRead" -> return TaskRequests.control("thread/activity/markRead", JSONObject().put("threadId", thread))
+            "readMainThread" -> return MainThread.read(preferences())
+            "setMainThread" -> return MainThread.write(preferences(), thread)
             "createThread" -> {
                 val result = ComposerDelivery.createThread()
                 val created = result.getJSONObject("thread")
@@ -273,6 +281,8 @@ class AgentGatewayProvider : ContentProvider() {
             AgentGatewayProtocol.COMPOSER_REMOVE -> return ComposerState.removeAttachment(preferences(), thread, input.getString("expectedRevision"), input.getString("attachmentId"))
             AgentGatewayProtocol.COMPOSER_PLUGIN_ADD -> return ComposerDelivery.addPlugin(context!!, input)
             AgentGatewayProtocol.COMPOSER_PLUGIN_REMOVE -> return ComposerState.removePlugin(preferences(), thread, input.getString("expectedRevision"), input.getString("pluginId"))
+            AgentGatewayProtocol.COMPOSER_QUOTE_SET -> return ComposerDelivery.setQuote(context!!, input)
+            AgentGatewayProtocol.COMPOSER_QUOTE_CLEAR -> return ComposerState.clearQuote(preferences(), thread, input.getString("expectedRevision"))
             AgentGatewayProtocol.COMPOSER_OPTIONS_READ, AgentGatewayProtocol.COMPOSER_OPTIONS_WRITE -> return ComposerOptions.call(context!!, action, input)
             AgentGatewayProtocol.COMPOSER_CREATE_THREAD -> return AgentGatewayProtocol.clean(ComposerDelivery.createThread(), 0) as JSONObject
             AgentGatewayProtocol.COMPOSER_HANDOFF -> return ComposerState.handoff(preferences(), thread, input.getString("handoffId"), input.getString("text"))
@@ -531,7 +541,7 @@ class AgentGatewayProvider : ContentProvider() {
         val binding = lease.binding
         try {
             LocalSocket().use { socket ->
-                socket.connect(LocalSocketAddress("taku-mirror-" + key, LocalSocketAddress.Namespace.ABSTRACT))
+                socket.connect(LocalSocketAddress("/data/local/agentos/runtime/sockets/taku-mirror-" + key, LocalSocketAddress.Namespace.FILESYSTEM))
                 socket.soTimeout = 2500
                 val input = DataInputStream(socket.inputStream)
                 val meta = JSONObject(String(mirrorCall(socket, input, "status", 65536), StandardCharsets.UTF_8))
@@ -582,6 +592,9 @@ class AgentGatewayProvider : ContentProvider() {
                     lease.getString("generation"))
             } else if (parts.size == 2 && parts[0] == "attachment") {
                 bytes = ComposerAttachments.thumbnail(context!!, uri.getQueryParameter("threadId").orEmpty(), parts[1])
+            } else if (parts.size == 2 && parts[0] == "sent") {
+                // An image already sent in a conversation (issue #131 F04): its thumbnail, or the image to view.
+                bytes = ComposerAttachments.sentImage(context!!, parts[1], uri.getQueryParameter("size") == "thumb")
             } else throw IOException("UNKNOWN_RESOURCE")
             return openPipeHelper(uri, getType(uri), null, bytes) { output, _, _, _, data ->
                 try {
@@ -728,7 +741,7 @@ class AgentGatewayProvider : ContentProvider() {
 
     override fun getType(uri: Uri): String {
         val path = uri.path!!
-        return if (path.startsWith("/preview/") || path.startsWith("/attachment/")) "image/jpeg"
+        return if (path.startsWith("/preview/") || path.startsWith("/attachment/") || path.startsWith("/sent/")) "image/jpeg"
             else if (path.startsWith("/audio/")) "audio/mp4"
             else if (path.startsWith("/events/") || path.startsWith("/matter-events/") || path.startsWith("/audio-transcript/")) "application/x-ndjson"
             else "application/json"

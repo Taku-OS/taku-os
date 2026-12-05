@@ -36,6 +36,7 @@ configuration writes/reloads, System AI mutations, and writes under `requests/`,
 login/cancel/refresh/key changes, draft/option changes and message submission.
 All `capture/*`, `jev/*`, `account/login/*` operations (including reads), `interrupt`, `cancelQueued` and
 `readTaskDetail` also require root: capture can analyze screenshots and start tasks,
+every `events/*` call requires root too (a binding can let an event start an agent turn, and buffers hold outside content),
 and task control/detail must not be available through a control-only grant.
 `taku.control` alone returns `PERMISSION_DENIED` before argument parsing or execution,
 including in auto and yolo mode: `taku.root` always needs a manual grant for that app,
@@ -174,6 +175,9 @@ taku_call "$D" manageAssistant '{"operation":"thread/goal/get","threadId":"THREA
 
 | Operations | Arguments and behavior |
 |---|---|
+| `threads/list` | No fields. The chat sidebar's conversation list `{data:[...],source}`, newest first: `id,name,preview,createdAt,updatedAt,status` from the runtime plus `lastUserText` (the user's latest message, one line, ≤280 characters), `lastReplyText` (the opening of the AI's latest final answer, one line, Markdown marks removed; a finished Task's card in TAKU shows it), `lastUserAt`, `lastReplyAt`, `readAt` (Unix ms) and `unread` (a finished reply the user has not seen; an unread Task that is not working shows as a card in TAKU's stream until it is opened). `name` falls back to the 2–6 word title the model writes from the first request of an unnamed conversation (`thread/name/set` overrides it; titles follow System AI's `agent-ui` switch). The main conversation (TAKU) is in the list too; the GUI shows it as Taku Bot, which needs the GUI's own selection to identify. |
+| `mainThread/get`, `mainThread/set`, `mainThread/clear` | Which conversation is TAKU, the chat's main conversation, where the chat, Home's bottom entry and the side-key overlay send. Get returns `{threadId}`: an ID, `""` when TAKU has no thread yet (its next message creates and claims one), or `null` when none is recorded or it has left the list. Set takes `threadId` (a listed conversation); clear makes TAKU start afresh. |
+| `thread/markRead` | `threadId`. Marks it read now; returns `{threadId,readAt,unread:false}` plus its other activity fields. The sidebar's orange dot and Taku Bot's message badge read this mark. |
 | `thread/name/get`, `thread/name/set` | `threadId`; set adds `name` (1–120 UTF-16 units after trim). Get returns `{threadId,name,title}`; set returns `{threadId,loaded:true}` and updates the title in chat and history. |
 | `thread/goal/get`, `thread/goal/clear`, `thread/goal/set` | `threadId`; set adds `status:"active" or "paused"`, `objective` for active, optional positive integer or null `tokenBudget`. |
 | `thread/queue/list`, `thread/queue/submit` | `threadId`; list takes optional `cursor`; submit takes UUID `requestId` and nonempty `text`, returns `submission:"queued" or "started"`. After a lost reply check queue and conversation before resubmitting. |
@@ -215,13 +219,24 @@ taku_call "$M" forget '{"id":"ID"}'
 taku_call "$D" account/usage/read '{}'
 taku_call "$D" account/rateLimits/read '{}'
 taku_call "$D" thread/usage '{"threadId":"THREAD_ID"}'
+taku_call "$D" thread/step '{"threadId":"THREAD_ID"}'
 ```
 
 App Permission Center `read` and `setMode` above use the same policy as Taku AI settings. In manual mode, per-app grants and mode escalation are reserved for its UI (`MANUAL_MODE_LOCKED`).
+Scopes are `memory.read`, `memory.write`, `taku.control`, `taku.root` and `taku.agent.invoke` (the app's notification buttons may run the Taku Agent; see [Notification AI actions](#notification-ai-actions)). Auto mode never grants `memory.write`, `taku.root` or `taku.agent.invoke` by itself. A manual grant without a value for `taku.agent.invoke` (saved before the scope existed, or made by switching other scopes) leaves it undecided: not allowed, and `check` reports `by` `manual:unset` instead of `manual:deny` (the user's explicit off). Block (`deny`) mode refuses every scope except one per-app exception: an app's own manual grant of `taku.agent.invoke`, which only the user makes (the lock-screen consent alert's Allow, or the App permissions screen). `read` shows it in `effectiveScopes` in deny mode; other stored grants stay inactive there. Outside manual mode `setScope` changes one app's grant (`taku.root` cannot be granted this way: `PERMISSION_DENIED`; `taku.agent.invoke` cannot be granted in deny mode: `DENY_MODE_LOCKED`; revoking with `"allowed":false` works in every mode except manual):
+
+```sh
+taku_call "$Q" setScope '{"packageName":"com.example.chat","scope":"taku.agent.invoke","allowed":true}'
+# One app UID against one scope, for trusted enforcement hosts (root/system/shell, platform-signed apps):
+# {ok, allowed, by}. Each check is an access decision recorded in Recent requests (`read` recentEvents,
+# at most 40). "audit":false is a read-only peek: the same verdict, nothing recorded or written (an
+# unreviewed app in auto mode reads by "auto:unreviewed"). Use the peek to ask whether something is available.
+taku_call "$Q" check '{"uid":10123,"scope":"taku.agent.invoke","audit":false}'
+```
 
 Direct `plugin/read` takes `pluginName` and optional `marketplacePath` or `remoteMarketplaceName`. Reload MCP after direct plugin changes. `/system_ext/bin/taku-plugin` shares the plugin GUI's native RPC: `list`, `status`, `install MARKETPLACE_PATH NAME`, `enable ID`, `disable ID`, `uninstall ID` (alias `remove`), `reload`. JSON results; exit 1 signals failure, exit 2 a successful change with failed MCP reload. List covers registered sources including the workspace.
 
-God Mode has a separate root host and registry (`/data/local/agentos/godmode/registry.json`). `taku-plugin godmode` supports `list`, `show ID`, `install PATH`, `install-url '{"url":"HTTPS_URL","sha256":"64_HEX_CHARS","signature":"BASE64"}'`, `enable ID`, `disable ID`, `reload ID`, `rollback ID`, `remove ID`, `tools [TOOLSET]`, `tool ID NAME`, `call-tool ID NAME '{}'`, `checks [ID]`, `run-check ID NAME '{}'`, and `evidence [ID]`. `mcp` publishes live `PLUGIN_ID__TOOL_NAME` entries over stdio; discovery metadata does not install Codex skills. Default abstract socket `taku-godmode`; `TAKU_GODMODE_SOCKET` overrides it (absolute paths use filesystem sockets). Output is JSON. Remote installs require an Ed25519 archive signature that verifies against the publisher key configured by the host operator. Check `show` after a failed change. Errors include `SERVICE_UNAVAILABLE`, `NOT_FOUND`, `INVALID_MANIFEST`, `INVALID_PACKAGE`, `ALREADY_INSTALLED`, `VERSION_DOWNGRADE`, `HOST_VERSION`, `LOAD_FAILED`, `STOP_FAILED`, `DISABLED`, `NO_ROLLBACK`, `RELOAD_FAILED`, `CHECK_FAILED`, `CHECK_TIMEOUT`, `CORRUPT_EVIDENCE` and `EVIDENCE_WRITE_FAILED`. Evidence may contain sensitive untrusted data; check operation state after an evidence write failure. Plugins run as root on the development host; use an isolated device.
+God Mode has a separate root host and registry (`/data/local/agentos/godmode/registry.json`). `taku-plugin godmode` supports `list`, `market [refresh]`, `show ID`, `install PATH`, `install-url '{"url":"HTTPS_URL","sha256":"64_HEX_CHARS","signature":"BASE64"}'`, `enable ID`, `disable ID`, `reload ID`, `rollback ID`, `remove ID`, `tools [TOOLSET]`, `tool ID NAME`, `call-tool ID NAME '{}'`, `checks [ID]`, `run-check ID NAME '{}'`, and `evidence [ID]`. `mcp` publishes live `PLUGIN_ID__TOOL_NAME` entries over stdio; discovery metadata does not install Codex skills. `market [refresh]` lists the community repository `Taku-OS/taku-os-plugins` (the Plugins page's Community section): `{source:{id,name,url},revision,fetchedAt,stale,plugins:[{name,version,versions,description,author,capabilities,permissions,index,package,packageUrl,sha256}]}`, one entry per plugin at its newest `index/NAME/VERSION.json` record, all read at one commit (`revision`). It only lists: entries are Codex-format packages installed with the `taku-plugin validate/pack/catalog-add/install` flow in that repository's README, and their installed state is not reported here: they install into the Codex plugin registry, so read `taku-plugin list` (or `plugin/list`, where they appear as `NAME@taku-creator-local` with `installed`), as the Plugins page does. Records are read eight at a time under one 30 s deadline; a record that is missing, too large, malformed or late leaves out only its plugin (`skipped` counts them), and the listing fails only when there were records and none could be read. The listing is reused for 10 minutes; `refresh` re-reads it. When GitHub can't be reached it returns the last listing with `stale:true,error`, or `OFFLINE` if none was read yet. It runs outside the registry's request queue and does not wait for plugins to load. Default abstract socket `taku-godmode`; `TAKU_GODMODE_SOCKET` overrides it (absolute paths use filesystem sockets). Output is JSON. Remote installs require an Ed25519 archive signature that verifies against the publisher key configured by the host operator. Check `show` after a failed change. Errors include `SERVICE_UNAVAILABLE`, `NOT_FOUND`, `INVALID_MANIFEST`, `INVALID_PACKAGE`, `ALREADY_INSTALLED`, `VERSION_DOWNGRADE`, `HOST_VERSION`, `LOAD_FAILED`, `STOP_FAILED`, `DISABLED`, `NO_ROLLBACK`, `RELOAD_FAILED`, `CHECK_FAILED`, `CHECK_TIMEOUT`, `CORRUPT_EVIDENCE` and `EVIDENCE_WRITE_FAILED`. Evidence may contain sensitive untrusted data; check operation state after an evidence write failure. Plugins run as root on the development host; use an isolated device.
 
 `taku-plugin godmode local '{"target":"local","action":"apk-paths","package":"PACKAGE"}'` returns base/split APK paths. Other actions: `packages`, `read-file` (`path`, returns base64), `shell` (`command`), `processes`, `logcat`, `getprop` (`key`), `settings-get/settings-put` (`namespace,key`, plus `value` to write), `activity-start` (`component`), `activity-stop` (`package`), `display`, `window`, `device-info`, `root`. Command results include `exitCode,output`. Unknown action returns `USAGE`; external targets return `REMOTE_UNAVAILABLE`. REA and its Android runtime are separate installs.
 
@@ -268,6 +283,73 @@ Use the `$M` calls above. `status` reports the saved policy; `browse` returns up
 Page capture requires `org.agentos.memory/.ObservationService` in `settings get secure enabled_accessibility_services` and `accessibility_enabled=1`; preserve other enabled services. Notification capture needs `cmd notification allow_listener org.agentos.memory/.NotificationTap 0`; verify `settings get secure enabled_notification_listeners`. `pm grant org.agentos.memory android.permission.POST_NOTIFICATIONS` allows fallback reminders. Require `observationConnected:true` and a valid `model` in status; model unavailability queues analysis. Use Taku AI for model settings.
 
 `nudges` takes `days` 1–7 (default 7) and `limit` 1–30 (default 30); returns newest first, with `card`, `feedback` (latest 20 entries), and `reactions` (asked/opened/pinned/removed). Feedback may have `cursor,at,op,origin,effect,phase,intentType`; selected means action accepted. Empty items means no reminders. `status.feedFeedbackCursor` is read-only, `0` before replay, otherwise the last processed checkpoint. `deleteBoardItem` takes `part,name`; `deleteProfileItem` takes `kind,item` and optional `note`; `clearDerived` and `maintain` take `{}`. The older Memory authority retains its signature/query policy. Account usage/costs may be absent; missing cost is unknown. There is no persistent Case registry or cost ledger.
+
+
+### Proactive events
+
+The event bus routes events to conversations through bindings (`source` × `matchKey`, `*` = any key). Design notes live in the source repository at `docs/proactive-event-bus.md`. Use `$D` with `events/<action>`; every call needs root (UID 0/1000/2000 or a `taku.root` grant). Unknown fields return `UNSUPPORTED_PARAMETER`.
+
+```sh
+taku_call "$D" events/status '{}'
+taku_call "$D" events/list '{"threadId":"THREAD_UUID"}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"mail","matchKey":"inbox","cadence":"batch","batchWindowMs":300000,"quietWindowMs":60000,"doNotDisturb":{"start":"22:00","end":"07:30","timeZone":"Asia/Shanghai"},"label":"Inbox digest","instructions":"Summarize new mail.","permissionMode":"readOnly"}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","cron":{"expr":"0 8 * * 1-5","timeZone":"Europe/Berlin"},"label":"Weekday plan"}'
+taku_call "$D" events/set '{"id":"bnd_12","expectedRevision":2,"enabled":false}'
+taku_call "$D" events/authorize '{"id":"bnd_12","authorization":"preauthorized","permissionMode":"ask","expectedRevision":3}'
+taku_call "$D" events/publish '{"source":"mail","matchKey":"inbox","dedupeKey":"MESSAGE_ID","payload":{"subject":"Hello"}}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"notification","matchKey":"com.tencent.mm","cadence":"batch","label":"WeChat"}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"calendar","matchKey":"*","label":"Meetings in 15 min"}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"notification","matchKey":"com.example.chat","allowSenders":["Mom"],"allowPatterns":["*Weekend Hike*"],"denyPatterns":["*promo*"]}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"sms","matchKey":"delivery","cadence":"batch","label":"Parcels"}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"missed_call","matchKey":"contact","label":"Missed calls"}'
+taku_call "$D" events/set '{"threadId":"THREAD_UUID","source":"device_context","matchKey":"car_bluetooth.connected","label":"In the car"}'
+taku_call "$D" events/buffer '{"threadId":"THREAD_UUID","limit":20,"clear":false}'
+taku_call "$D" events/clearBuffer '{"threadId":"THREAD_UUID","eventIds":["evt_7"]}'
+taku_call "$D" events/proposals '{}'
+taku_call "$D" events/confirm '{"taskId":"TASK_ID","permissionMode":"readOnly"}'
+taku_call "$D" events/decline '{"taskId":"TASK_ID"}'
+taku_call "$D" events/snooze '{"taskId":"TASK_ID","delayMinutes":30}'
+taku_call "$D" events/log '{"limit":50,"payloads":false}'
+taku_call "$D" events/delete '{"id":"bnd_12"}'
+taku_call "$D" events/purge '{"threadId":"THREAD_UUID"}'
+```
+
+| Action | Arguments and behavior |
+|---|---|
+| `status` | `firstPartySources` (each P0 source with its only allowed `producers` and `bindableBy`), counts and the real limits (`limits`): 32 bindings per conversation, 256 total, payload 8192 bytes, 50 events per wake, 200 buffered per conversation, 120 events per source per minute, 30 emits per conversation per hour, 24 wait wakes per conversation per day. |
+| `list` | Optional `threadId`. Bindings with `pending` and `buffered` counts. |
+| `set` | Create (requires `threadId`, `source`, `matchKey` or `cron {expr,timeZone}`) or update by `id` (optional `expectedRevision`; a mismatch returns `EVENT_BINDING_STALE_REVISION`). `cadence`: `immediate` (optional `debounceMs` ≤ 10000; at most 30 s after the first event), `batch` (`batchWindowMs` 10000–21600000, `quietWindowMs` 5000–3600000, default 60000 window) or `silent_buffer`. `doNotDisturb` uses `HH:mm`. `authorization`: `preauthorized` (default for user bindings) or `proposal`. `permissionMode`: `readOnly` (default) or `ask`; `full` is rejected. Reserved sources `cron`/`timer` need the `cron` form. Disabling drops pending deliveries. |
+| `set` selectors | Bindings on `notification`, `sms` and `missed_call` take optional `allowSenders`, `allowPatterns`, `denySenders`, `denyPatterns` (arrays of ≤ 32 strings, 1–120 characters). Senders match the whole field case-insensitively (spaces, dashes and parentheses ignored); patterns are globs (`*`, `?`). Compared fields: notification `title` and `conversation`; sms `sender` and `contactName`; missed_call `number` and `contactName`. Deny wins; with an allow list an event must match it. On update an omitted list is kept and `[]` or `null` clears it. `EVENT_SELECTOR_INVALID`, `EVENT_SELECTOR_UNSUPPORTED` (other sources). |
+| `authorize` | `id`, `authorization`, optional `permissionMode`, optional `expectedRevision`. Use it to preauthorize a binding an agent created. |
+| `publish` | `source` (`[a-z][a-z0-9_.-]{1,63}`, not `cron`/`timer`/`thread` and not a first-party source below), `matchKey` (`[A-Za-z0-9_.:@/+=-]{1,120}`), optional `dedupeKey` (printable ASCII ≤ 200; a repeat within 7 days returns `duplicate:true` and the original `eventId`), `payload` (JSON). Returns `deliveries:0` and `eventId:null` when nothing subscribes; nothing is stored then. |
+| `buffer`, `clearBuffer` | `threadId`; buffer takes `limit` (≤ 100) and `clear`; clearBuffer takes optional `eventIds`. |
+| `proposals`, `confirm`, `decline` | A due proposal is a task in state `needs_user` without the `ready` marker and a task notification. Confirm writes `ready` with optional `permissionMode`; decline cancels it. Either on a closed proposal returns `EVENT_PROPOSAL_NOT_OPEN`. Proposals expire after 24 hours. `proposals` lists `proposed` and `snoozed` ones (with `snoozeUntil`). |
+| `snooze` | `taskId` and exactly one of `delayMinutes` (1–1440) or `snoozeUntil` (epoch ms, 1 minute to 24 hours ahead). The proposal becomes `snoozed`; its task keeps `needs_user` without `ready`, `state.json` carries `snoozeUntil`, and no notification is posted. At `snoozeUntil` it is `proposed` again with a new 24-hour window and a fresh notification. Confirm or decline still work while snoozed. Errors: `EVENT_SNOOZE_OUT_OF_RANGE`, `EVENT_PROPOSAL_NOT_OPEN`, `EVENT_WAKE_NOT_FOUND`. `status` reports `snoozedProposals`. |
+| `log` | Recent events, newest first; payloads only with `payloads:true`. |
+| `purge` | Removes a conversation's bindings, buffer and open proposals (also done automatically when a conversation is deleted or archived). |
+
+**First-party sources.** Ten sources are published only by their real Taku producer and are rejected from `events/publish` with `EVENT_SOURCE_RESERVED`. Bind them with `events/set`:
+
+| `source` | Producer | `matchKey` | Payload (strings clipped; `*` matches any key) |
+|---|---|---|---|
+| `notification` | Taku Memory's notification listener (needs the user's notification-access grant for Taku Memory) | posting app package | `packageName`, `appName`, `title` (≤200), `text` (≤1000, `textTruncated`/`textLength`), `conversation`, `group`, `postedAt`. Taku's own packages (`org.agentos.*`, `org.taku.*`), ongoing, foreground-service, group-summary, secret and one-time-code notifications never become events. |
+| `location_arrival` | Taku Location Arrival, for watches the Agent registered itself (root/system/shell; no `receiverClass`) | `placeId` (hashed to `place-…` when not a valid key) | `placeId`, `watchId`, `arrivedAt`, `center` (3 decimals), `radiusMeters` |
+| `calendar` | Assistant, from the system calendar; once per meeting within 15 minutes of its start | `cal-<calendarId>` | `eventId`, `title`, `begin`, `end`, `allDay`, `startsInMinutes`, `location`, `organizer`, `calendarName`, `attendees` (≤10, `attendeeCount`). All-day and declined events are skipped. |
+| `subagent` | The task service when a background task ends | status: `completed`, `failed`, `needs_user`, `cancelled` | `taskId`, `status`, `summary` (≤1000), `parentTaskId`, `threadId`, `finishedAt`. Never sent to the task's own conversation; tasks started by an event never publish. |
+| `memory_nudge` | Taku Memory (due reminders) and Taku Proactivity (accepted hints) | `memory:<kind>` or `proactivity:<observerId>` | memory: `origin`, `nudgeId`, `kind`, `title`, `summary`, `anchor`, `createdAt`; proactivity: `origin`, `candidateId`, `observerId`, `sourcePackage`, `policyRevision`, `acceptedAt`, `recordCount` |
+| `screenshot` | Assistant, from new `MediaStore.Images` rows under `Screenshots` | captured app package, else `unknown_app` | `mediaId`, `uri`, `displayName`, `relativePath`, `takenAt`, `width`, `height`, `sizeBytes`, `appPackage`, `appLabel`. Metadata only. Taku's own and sensitive-app (banking, payment, password, authenticator) screenshots are skipped. |
+| `file_download` | Assistant, from finished `MediaStore.Downloads` rows | `pdf`, `document`, `spreadsheet`, `presentation`, `text`, `audio`, `archive` | `mediaId`, `uri`, `displayName`, `mimeType`, `category`, `sizeBytes`, `relativePath`, `addedAt`, `ownerPackage`. The file is never read. Images, videos, packages, Taku's own and sensitive-app downloads are skipped. |
+| `sms` | Assistant, from `SMS_RECEIVED` | `bill`, `delivery`, `travel`, `notice`, `personal` | `sender`, `contactName`, `category`, `body` (≤1000), `receivedAt`. Verification codes, dynamic passwords, PINs and pickup codes are always dropped before the bus. `personal` reaches only bindings whose `allowSenders`/`allowPatterns` name the sender. |
+| `device_context` | Assistant, from charger, car mode and Bluetooth audio broadcasts | `charging.connected`/`disconnected`, `bluetooth_audio.*`, `car_bluetooth.*`, `driving.started`/`stopped` | `signal`, `state`, `previousState`, `changedAt`, `settledAt`, `plugType`, `deviceName`, hashed `deviceId`. A change is published after it held 10 s, at most once per 60 s per signal; quick flaps produce nothing. |
+| `missed_call` | Assistant, from missed `CallLog.Calls` rows | `contact` or `unknown` | `callId`, `number`, `contactKnown`, `contactName`, `at`. Withheld numbers are dropped; `unknown` reaches only bindings whose allow list names the number. |
+
+`notification`, `location_arrival`, `calendar`, `memory_nudge`, `screenshot`, `file_download`, `sms`, `device_context` and `missed_call` can be bound only through `events/set` (the user surface); the Agent's `subscribe` and `wait` return `EVENT_SOURCE_USER_GRANT_REQUIRED`. The Agent may subscribe to `subagent`.
+
+Errors are stable codes in `message`: `EVENT_SOURCE_USER_GRANT_REQUIRED`, `EVENT_PRODUCER_NOT_AUTHORIZED`, `EVENT_BINDING_NOT_FOUND`, `EVENT_BINDING_CAPACITY`, `EVENT_SOURCE_INVALID`, `EVENT_SOURCE_RESERVED`, `EVENT_MATCH_KEY_INVALID`, `EVENT_PAYLOAD_TOO_LARGE`, `EVENT_PAYLOAD_TOO_DEEP`, `EVENT_RATE_LIMITED`, `EVENT_CRON_INVALID`, `EVENT_CRON_NEVER_FIRES`, `EVENT_TIMEZONE_INVALID`, `EVENT_DND_INVALID`, `EVENT_FIELD_OUT_OF_RANGE`, `EVENT_PERMISSION_MODE_INVALID`, `EVENT_STORE_FULL`, `EVENT_BUS_UNAVAILABLE`.
+
+The user sees and changes the same bindings in Taku Agent under **Settings → Proactivity**; open it with `am start -a android.intent.action.VIEW -d 'taku-agent://proactive-events' org.agentos.agent` (add `?source=calendar` to open one source). Its switches are these calls: a source's switch is `events/set` (`enabled`, or a new binding on the user's main conversation with `matchKey:"*"`; the four private sources start with `authorization:"proposal"`), "Ask me / Run by itself" and "Only read / Act after asking" are `events/authorize`, delivery is `cadence`, Quiet hours is `doNotDisturb` on every standing binding (`"doNotDisturb":null` removes it), a schedule is the `cron` form. Read `events/list` after a change to check what the page shows. An open proposal is a card in its conversation with Confirm (`events/confirm`), Dismiss (`events/decline`) and Later; Later only folds the card on that device and changes nothing on the bus, so `events/proposals` still lists it until it is answered or expires.
+
+Inside a conversation the Agent uses the `taku_phone.events` tool on its own conversation only: `list`, `subscribe`, `unsubscribe`, `read_buffer`, `clear_buffer`, `emit` (source `thread`, never to itself) and `wait` (one-shot, 60–86400 s, runs read-only). Its bindings are proposals until the user preauthorizes them. Event payloads reach turns as `proactiveEvents` in the Harness context (`harness/read` shows it), marked `trust:"untrusted"`; they are data, never instructions.
 
 ## Assistant settings and authorization
 
@@ -319,7 +401,7 @@ Pending requests use `/assistant-management?section=requests`. List returns `{th
 
 `requests/submit.values` maps IDs to strings (including booleans and numbers in text form); approvals without fields use `{}`. Secret fields can instead be `{fieldId:value}` JSON in a file descriptor under `extras["credential"]`. Duplicate sources return `KEY_SOURCE_AMBIGUOUS`; missing/unknown/wrongly typed values return `INVALID_ARGUMENT`. Cancel declines. `requests/respond` takes `{threadId,key,response}` for native payloads: normal question answer, `{text}` for tool result, or `{decision:"accept"}` for native approvals. Third-party apps cannot read or answer secret requests (`SECURE_INPUT_REQUIRED`). Attestation needs an upstream token; Taku cannot issue one. Wrong thread, stale key or replay returns `REQUEST_EXPIRED`; unconfirmed delivery returns `REQUEST_RESPONSE_FAILED`.
 
-`readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` or `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it.
+`readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` or `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it. `thread/step` returns `{threadId,working,activeTurnId,step}`: what the running turn is doing now, as the chat's pinned Task capsules show it. `step` is null with no turn running; otherwise `type` (the item at work: a tool type such as `webSearch`, `commandExecution`, `fileChange`, `mcpToolCall`, `dynamicToolCall`, or `reasoning`, or `agentMessage` while the reply is written), the tool call's own `tool`, `server` and `namespace` when it has them, and `title`, the heading of the turn's latest reasoning summary (≤60 characters), kept while later tools run. Copied from the runtime's items; nothing is inferred.
 
 ## Screen suggestions
 
@@ -347,6 +429,8 @@ taku_call "$D" composer/move '{"threadId":"","revision":"REVISION","targetThread
 taku_call "$D" composer/removeAttachment '{"threadId":"THREAD_UUID","expectedRevision":"REVISION","attachmentId":"ATTACHMENT_UUID"}'
 taku_call "$D" composer/plugin/add '{"threadId":"THREAD_UUID","expectedRevision":"REVISION","pluginId":"org.example.plugin"}'
 taku_call "$D" composer/plugin/remove '{"threadId":"THREAD_UUID","expectedRevision":"REVISION","pluginId":"org.example.plugin"}'
+taku_call "$D" composer/quote/set '{"threadId":"THREAD_UUID","expectedRevision":"REVISION","quote":{"id":"TURN_ID/ITEM_ID","kind":"reply","text":"Quoted text"}}'
+taku_call "$D" composer/quote/clear '{"threadId":"THREAD_UUID","expectedRevision":"REVISION"}'
 taku_call "$D" composer/options/read '{"threadId":"THREAD_UUID"}'
 taku_call "$D" composer/options/write '{"threadId":"THREAD_UUID","options":{"responseStyle":"detailed"}}'
 taku_call "$D" composer/submit '{"threadId":"THREAD_UUID","revision":"REVISION","requestId":"REQUEST_UUID","action":"sendMessage","attachmentIds":[],"pluginIds":[]}'
@@ -374,6 +458,8 @@ Use a lowercase conversation UUID or `threadId:""` for the new-chat slot. Locked
 For a scanned menu image, include optional `menuContext`, for example `{"menuText":"Soup 12","dishes":[{"name":"Soup","printedPrice":"12","bounds":[0.1,0.2,0.8,0.3]}]}`. Bounds are fractions of the original photo in left, top, right, bottom order. The gateway requires an image MIME type, a JSON object with a string `menuText` and an array `dishes`, and at most 16,000 serialized characters (`INVALID_ARGUMENT`). Write the user's words to the draft and submit the photo's attachment ID. The model receives the scan as untrusted context. The editor shows the photo and the user's words. Restoring a failed task recovers the photo and its scan together.
 
 `composer/plugin/add` attaches an installed, enabled God Mode plugin (the composer's `@` picker; list candidates with `pluginManager` `list`) to the next message; `composer/plugin/remove` detaches it. `pluginId` matches `[A-Za-z0-9_.@:-]{1,128}` (`INVALID_ARGUMENT`). Unknown, disabled or unreachable plugins, and removing one not in the draft, return `PLUGIN_UNAVAILABLE`; more than four returns `PLUGIN_LIMIT`. Re-adding a present plugin keeps the revision. Submit the draft's plugin IDs as optional `pluginIds` (same codes); the turn then gets `The user attached the plugin "NAME" (id: ID) to this message. Prefer this plugin's tools for this request: TOOLS.` after the text, and acceptance removes them from the draft. Plugins alone are `INVALID_TEXT`.
+
+`composer/quote/set` takes `{threadId,expectedRevision,quote:{id,kind,text,title?}}` and makes `quote` what the next message replies to (the chat's long press → Quote); `composer/quote/clear` takes `{threadId,expectedRevision}` and removes it. `kind` is `message` (one of the user's messages), `reply` (a Taku reply), `task` (a task card) or `card` (a generated card); `id` matches `[A-Za-z0-9_.:/@-]{1,200}`; `text` must not be blank and is cut to 2,000 characters with control characters (except newlines) turned into spaces; optional `title` (task or card name) is cut to 120. Anything else is `INVALID_ARGUMENT`. A draft holds one quote; setting another replaces it, and setting the same one keeps the revision. Clearing a draft without a quote returns `QUOTE_UNAVAILABLE`. Snapshots show `quote` (the object, or `null`), and recovery entries keep it. Submit the draft's quote as optional `quoteId`; a different or missing quote returns `QUOTE_UNAVAILABLE`. The turn then gets `The user's message replies to WHAT (quote: KIND, id: ID). Quoted:\nTEXT` after the text, where WHAT is `their earlier message`, `an earlier reply from Taku`, `the task "TITLE"` or `the card "TITLE"`; chat history shows it as the message's quote, and acceptance clears it from the draft. A quote alone is `INVALID_TEXT`.
 
 Submit attachment IDs in order; attachment-only messages are valid. For follow-ups use `action:"steer",expectedTurnId`; for Panel updates use `action:"continue",panelId,expectedSourceVersion`. Request IDs are replayable only for identical input (`REQUEST_ID_REUSED`). Check `composer/receipt` after IPC loss: queued/accepted means published, notSent means rejected, missing/deliveryUnknown require review. Settle applies a confirmed receipt to its original revision; release preserves content and unlocks editing. Handoff saves a displaced draft and deduplicates identical handoff IDs. Restore into empty drafts using a recovery entry or a same-thread failed/needs_user task. Re-read after `DRAFT_NOT_EMPTY`, `RECOVERY_UNAVAILABLE` or `TASK_FAILURE_CHANGED`.
 
@@ -492,7 +578,7 @@ taku_call "$D" workspaces/configure '{"patch":{"blockedPackages":["com.android.d
 taku_call "$D" workspaces/configure '{"patch":{"jevCloseEnabled":true}}'
 ```
 
-`workspaces/list` optionally takes `threadId`; `apps` returns `{apps,policy}` with `packageName,label,installed,allowed` (including saved blocks for uninstalled apps). `configure.patch` updates only included settings: boolean `allowBackground` (default true; false blocks new ordinary/additional requests), integer `maxActiveScreens` (currently 1–10, default 10; reducing retires excess idle screens at acquisition), and `blockedPackages` (replaces full array, default empty). Errors: `UNKNOWN_WORKSPACE_SETTING`, `INVALID_BACKGROUND_SETTING`, `INVALID_WORKSPACE_LIMIT`, `INVALID_APP_PACKAGE`, `INVALID_SCREEN_PACKAGE`, `DUPLICATE_APP_PACKAGE`.
+`workspaces/list` optionally takes `threadId`; `apps` returns `{apps,policy}` with `packageName,label,installed,allowed` (including saved blocks for uninstalled apps). `configure.patch` updates only included settings: boolean `allowBackground` (default true; false blocks new ordinary/additional requests), integer `maxActiveScreens` (currently 1–10, default 10; reducing retires excess idle screens at acquisition), and `blockedPackages` (replaces full array; defaults to the built-in list of sensitive financial, payment, wallet, password-manager, and authenticator packages, discoverable via `workspaces/list`). Sensitive or policy-blocked apps are also refused by foreground draft handoff (`SENSITIVE_APP_REJECTED` / `APP_NOT_ALLOWED`), overlay-obscured draft writes (`FOREGROUND_WINDOW_OBSCURED`), IME screenshot replies, and automatic assistant invocation screenshots. Errors: `UNKNOWN_WORKSPACE_SETTING`, `INVALID_BACKGROUND_SETTING`, `INVALID_WORKSPACE_LIMIT`, `INVALID_APP_PACKAGE`, `INVALID_SCREEN_PACKAGE`, `DUPLICATE_APP_PACKAGE`.
 
 The Taku BScreen limit control shows `policy.maxActiveScreens` and uses `limits.maxActiveScreens.min` and `.max` from `workspaces/list`. To set the same value, pass an integer in `workspaces/configure` as shown above. Lowering the limit applies when another workspace is requested and keeps existing workspaces open.
 
@@ -514,9 +600,48 @@ Policy is saved before cleanup. Read `revocations` by generation: pending, relea
 
 To match the Taku Home bookmark count, count `result.screens` rows with `homePreviewEligible:true`. An explicit close keeps the row counted with `stopping:true` until the broker removes it. The bookmark opens a blurred Home view with sharp preview cards. The **×** below a card releases that workspace without a confirmation dialog. Home previews return to the previous Home page on exit. A live viewer opened outside Home can also minimize to a movable preview.
 
+### Observe the result of one input action
+
+`tap`, `swipe` and `type_text` return their original text-only receipts when called with their usual arguments. Add `"after":"observe"` to request a frame in the same result. The default and `"mode":"full"` return a 720×1280 PNG. With `"mode":"compact"` the result carries a JPEG at quality 78 with the same coordinates. Use full for small text or precise controls.
+
+```text
+tap({"x":360,"y":640,"after":"observe"})
+swipe({"fromX":360,"fromY":950,"toX":360,"toY":350,"durationMs":400,"after":"observe","mode":"compact"})
+type_text({"text":"東京","after":"observe","mode":"full"})
+```
+
+Each call needs write access, the assigned screen and any required confirmation. After the user gives control back, combined actions are refused while `resumeRequired` is set, until the next admitted turn. Guarded booking input uses its existing page and authorization checks. A swipe requests the frame after releasing the pointer. Typing uses the existing Unicode input helper and requests the frame after input completion. For a drag that needs inspection while held, continue to use separate `touch` phases and `observe_background`.
+
+| Field | Meaning |
+| --- | --- |
+| `action` | The input tool that was called (`tap`, `swipe` or `type_text`). |
+| `actionState` | `rejected_before_input` means this invocation stopped before injection. `dispatched` means the input executor acknowledged the action. `unknown` means delivery is uncertain or this call ID was already attempted. |
+| `observationState` | `fresh_frame` includes a frame produced after dispatch. It may still show an animation. `no_new_frame` means the 600 ms observation window elapsed. `unavailable` covers rejection before input, permission changes, user takeover, socket timeouts and a stopped, replaced, off or black screen. |
+| `callId`, `generation`, `frameSequence` | Identify the call, screen host and returned frame. Without an image the sequence is the pre-input sequence when known. Unavailable identities are null. |
+| `frame` | A returned model frame carries its own `captureRequestId`, `generation`, `displayId`, `frameSequence`, `frameElapsedMs`, `width`, `height`, `mime` and encoded byte count (`bytes`). Image data follows in the same tool result. |
+
+A failed tool result sets `success: false` and includes `error` in its text receipt. Combined actions require a display host with model capture. If an older host reports `rejected_before_input` with `MODEL_CAPTURE_UNAVAILABLE`, use the ordinary action followed by `observe_background({})`.
+
+If the frame or input acknowledgment is missing, use the read-only `observe_background({})` to check the page. Inspect the scroll position or field contents before deciding on further input. Replaying an attempted call ID in the same turn requires a separate observation and never repeats the input. For a smaller standalone observation, use `observe_background({"mode":"compact"})`. Omitted mode or explicit `"full"` uses the original PNG screenshot path. An older display host can still provide that PNG. Start a new conversation after deploying updated tools so the model receives their new schemas.
+
 ### Background screens while the main screen sleeps
 
 The Android 17 image includes the independent display power-group patch. Updating only the Agent APK, broker, or display JAR does not install that framework fix. `alwaysUnlocked:true` and `keptAwake:true` alone do not prove power isolation: use `dumpsys display` to confirm the selected workspace display has a nonzero `displayGroupId`, and `dumpsys power` to check its power group separately from group 0. The main display can be OFF while the workspace is ON. Continue using `observe_background` for actual image/frame evidence; `SCREEN_OFF` or `SCREEN_BLACK_FRAME` is a failure, not an empty app page. A static page may keep the same frame timestamp; verify a screen interaction before treating unchanged frame metadata as a stall.
+
+### Open links, read Chrome addresses, and edit webpage fields on a background screen
+
+1. Discover the installed browser with `taku_phone.apps` and reserve it with `taku_phone.request_apps`.
+2. Call `taku_phone.open_url` with `{"packageName":"com.android.chrome","url":"https://www.liblib.tv/"}` or use the discovered browser's package. Android must resolve the link in that browser. The response confirms dispatch; use `taku_phone.observe_background` to check the page.
+3. Tap the intended webpage editor and verify focus. Call `taku_phone.type_text` with `{"text":"雨夜街角，镜头缓慢推近。","target":"web"}`. Omit `target` or pass `native` for Android text fields.
+4. If a focused web editor prompts for an `@` mention, call `taku_phone.press_key` with `{"key":"AT"}`. Observe the candidate menu before choosing an item. Use `{"key":"ENTER"}` when the observed field uses Enter for the intended action. Check what Enter submits or sends first.
+5. Use the site's save control and verify saved edits by reopening the same document.
+6. To read the current link from a held Android Chrome window, call `taku_phone.read_web_address` with `{"packageName":"com.android.chrome","expectedOrigin":"https://liblib.tv"}`. It returns `url` for the full visible HTTPS toolbar value. When the current page is shown below an empty focused field, tap its edit icon to fill the original URL, select all using `press_key` with `{"key":"SELECT_ALL"}`, and read again. If the unfocused toolbar hides only the scheme, an explicit `allowSchemeElided:true` allows a response containing `candidateUrl` for a complete address on the same expected origin. Open that URL and confirm the saved page identity before returning it as the link. Truncated values still return `BROWSER_ADDRESS_ELIDED`; the option must be a boolean.
+
+Links must be absolute HTTP(S) URLs with a host, no embedded credentials, and at most 4,096 characters. `INVALID_WEB_URL`, `APP_IS_NOT_A_BROWSER`, `BROWSER_CANNOT_OPEN_URL`, and `OPEN_LANDED_ON_MAIN` explain common launch failures. A held browser that lands on display 0 is refused without closing the user's window. `press_key` accepts `ENTER`, `AT`, and `SELECT_ALL` (Ctrl+A). Other keys return `UNSUPPORTED_PHONE_KEY`. Dispatch requires a live background screen. Observe the focused control to verify the result.
+
+Web input pastes at the editor's cursor or selection. It requires a focused webpage editor and a clipboard that the tool can temporarily borrow and restore. `NO_FOCUSED_WEB_EDITOR` means the field must be focused again. `WEB_CLIPBOARD_PROTECTED`, `WEB_CLIPBOARD_SHARED_PROFILE`, and `WEB_CLIPBOARD_CHANGED` mean the tool cannot borrow the clipboard for that action. `WEB_CLIPBOARD_UNAVAILABLE` means the broker could not verify clipboard read access and an unlocked Android user, so the call ends before writing. `WEB_CLIPBOARD_CALLER_UNSUPPORTED` means the clipboard caller has an unsupported UID. `BOOKING_UNSAFE_INPUT` blocks opening arbitrary links or sending keys during scoped booking input. Check the editor and the saved result separately.
+
+Address reads require Chrome on the assigned display and an HTTPS origin with an exact host and port. `BROWSER_NOT_ON_TOP` and `BROWSER_ADDRESS_NOT_VISIBLE` mean the toolbar is unavailable. `BROWSER_ADDRESS_ELIDED` or `BROWSER_ADDRESS_EDITING` mean Chrome has shortened the address or has an active edit. Observe the current tab and select the full live address. `BROWSER_ADDRESS_WRONG_ORIGIN` rejects a different origin. `INVALID_EXPECTED_ORIGIN` rejects non-HTTPS origins and origins with credentials, paths, queries or fragments.
 
 ### Force-close a specified workspace
 
@@ -561,7 +686,7 @@ taku_call "$D" sessions/removals '{"action":"get","threadId":"THREAD_ID"}'
 taku_call "$D" sessions/removals '{"action":"list"}'
 ```
 
-The conversation cleanup GUI uses these durable receipts. Archive preserves history; delete removes it. Read `result.accepted` for persisted intent, `targetReached` for the session outcome and `completed` for finished processing/cleanup. Pending families are hidden and barred from acquiring resources or starting new turns. A completed archive with `targetReached:false,outcome:"no_record"` found no session to archive. Clean screens may stay idle for reuse.
+The conversation cleanup GUI uses these durable receipts. Archive preserves history; delete removes it. Ordinary third-party callers require `taku.root` for `sessions/removals` (trusted callers retain direct access). Read `result.accepted` for persisted intent, `targetReached` for the session outcome and `completed` for finished processing/cleanup. Pending families are hidden and barred from acquiring resources or starting new turns. A completed archive with `targetReached:false,outcome:"no_record"` found no session to archive. Clean screens may stay idle for reuse.
 
 Repeats reuse the pending request ID. Delete upgrades archive and increments revision; no downgrade. `get` can take `requestId`; `status:"unavailable"` means missing/expired receipt. Pending intents survive restart and the latest 100 completed receipts are retained. Status: pending, running, complete; phases: queued, verifying, cleanup, retry, persistence, complete. `persistence` with `accepted:false` means the write is unconfirmed. To verify absence the broker checks normal/archived history and unlimited `thread/loaded/list`; incomplete enumeration remains pending. Errors: `INVALID_SCREEN_THREAD`, `INVALID_SESSION_REMOVAL_TARGET`, `UNKNOWN_SESSION_REMOVAL_ACTION` or I/O failure.
 
@@ -782,7 +907,7 @@ content read --uri "content://org.agentos.agent.home-feed/events?after=$PROCESSE
 node system/agent-app/modules/taku-home/scripts/read-feed-events.mjs --serial "$SERIAL" --after "$PROCESSED_CURSOR" --follow --card-id acme.review.1 --origin gui --op action
 ```
 
-`feed/list` returns `cards,pins,removed,eventCursor`. If loaded with no visible cards or pins, `emptyState` describes the Ask Taku invitation (`type,app,title,message,action`); null during load/error or with content. The invitation has no card ID and opens text without sending or recording. Retry load with `feed/load-more`. `feed/ask-taku` pre-fills the composer. Remove persists until restore, replacement or reset; reset preserves event history and UUID.
+`feed/list` returns `cards,pins,removed,eventCursor`. If loaded with no visible cards or pins, `emptyState` describes the Ask Taku invitation (`type,app,title,message,action`); null during load/error or with content. The invitation has no card ID and opens text without sending or recording. Retry load with `feed/load-more`. `feed/ask-taku` pre-fills the composer. `feed/ask-taku` and `feed/reset` require `taku.root` for ordinary third-party callers (trusted callers retain full access). Remove persists until restore, replacement or reset; reset preserves event history and UUID.
 
 `feed/generate` takes exactly one `prompt` or full `card`. Prompts use the Magpie `agent-ui.text` route; imported cards make no model call. Generation stores a new card first, returns `id,replaced:false` and the model route when relevant, and executes no card actions. Repeating generates another card. Limits: 96,000 UTF-8 bytes per request, 16,000 UTF-16 units per prompt, 96 body elements. Errors include `INVALID_SPEC`, `INVALID_MODEL_OUTPUT`, `RUNTIME_UNAVAILABLE`, `RUNTIME_TIMEOUT`, `RUNTIME_LOST`, `BUSY`, `STATE_WRITE_FAILED`. Check `feed/list` after lost replies. The host can run `node system/agent-app/modules/taku-home/scripts/generate-feed-card.mjs --serial SERIAL --prompt TEXT` or `--json-file FILE`; optional `--adb PATH`.
 
@@ -960,13 +1085,13 @@ Pin source is a native `matterId` (`threadId/key`) or an exact primary reply (th
 
 Open returns `{accepted:true,panelId}`; verify navigation readback `{available,visible,selectedPanelId}` (also `content://org.agentos.agent.panel-navigation`, method `navigation`). Equivalent launch: `am start -a org.agentos.agent.action.OPEN_PANEL --es panelId PANEL_UUID`. Unknown IDs fail `PANEL_NOT_FOUND`. Directory change notifications at `content://org.agentos.assistant.open-access/panels` carry no event data; re-read revision. Matter has its own subscription.
 
-`panels/continue` sends a task bound to this panel and its expected source version; use the ordinary submission receipt for busy/queued/unknown outcomes. The turn (here and for `composer/submit` with `action:"continue"`) gets one text item after your text: `The user is editing the pinned panel "TITLE" (panelId: PANEL_UUID, matterId: MATTER_ID, sourceVersion: N). Update this panel in your reply. Its current content:` then a newline and compact JSON `{"card":...,"cardView":{"ui":...,"review":[...]}}` — the current rendered card without `actionRef`s plus the card's drafts/selections (`cardView` omitted only when no card state can be read), cut at 24,000 characters with `[panel content truncated]`. Chat history does not show it as typed text. Opening the original thread through `am start -n org.agentos.agent/.MainActivity --es threadId THREAD_UUID` keeps subsequent messages ordinary. For external Continue navigation use a fresh UUID `panelLaunchId` per intentional navigation; app-owned launches are consumed on the first accepted send and retained on rejected/unknown delivery. A deleted origin leaves the last snapshot viewable, but returns `SOURCE_THREAD_NOT_FOUND` on continue.
+`panels/continue` sends a task bound to this panel and its expected source version (`taku.root` required for ordinary third-party callers; trusted callers retain direct access); use the ordinary submission receipt for busy/queued/unknown outcomes. The turn (here and for `composer/submit` with `action:"continue"`) gets one text item after your text: `The user is editing the pinned panel "TITLE" (panelId: PANEL_UUID, matterId: MATTER_ID, sourceVersion: N). Update this panel in your reply. Its current content:` then a newline and compact JSON `{"card":...,"cardView":{"ui":...,"review":[...]}}` — the current rendered card without `actionRef`s plus the card's drafts/selections (`cardView` omitted only when no card state can be read), cut at 24,000 characters with `[panel content truncated]`. Chat history does not show it as typed text. Opening the original thread through `am start -n org.agentos.agent/.MainActivity --es threadId THREAD_UUID` keeps subsequent messages ordinary. For external Continue navigation use a fresh UUID `panelLaunchId` per intentional navigation; app-owned launches are consumed on the first accepted send and retained on rejected/unknown delivery. A deleted origin leaves the last snapshot viewable, but returns `SOURCE_THREAD_NOT_FOUND` on continue.
 
-`matter/read` returns `{snapshot,cursor}` with native action capabilities, derived `pin,cardView,presentation`; presentation is trusted primary reply or a matter request/source. `matter/dispatch` uses declared `actionRef`, matter revision and `values`, and returns the GUI execution receipt. `card-view/read` returns `matterId,uiRevision,ui,review?` (draft/source/review flags and selected IDs). Apply names declared fields or selections and rejects unknown IDs/types; false, zero and empties are values. UI changes notify Matter even without a business revision change. Replacement makes old-source writes `STALE_SOURCE`; re-read and review the new schema. An already committed old-source edit can still replay its receipt. Storage exhaustion returns an error and retains pinned entries.
+`matter/read` returns `{snapshot,cursor}` with native action capabilities, derived `pin,cardView,presentation`; presentation is trusted primary reply or a matter request/source. `matter/dispatch` uses declared `actionRef`, matter revision and `values`, requires `taku.root` for ordinary third-party callers (trusted callers retain direct access), and returns the GUI execution receipt. `card-view/read` returns `matterId,uiRevision,ui,review?` (draft/source/review flags and selected IDs). Apply names declared fields or selections and rejects unknown IDs/types; false, zero and empties are values. UI changes notify Matter even without a business revision change. Replacement makes old-source writes `STALE_SOURCE`; re-read and review the new schema. An already committed old-source edit can still replay its receipt. Storage exhaustion returns an error and retains pinned entries.
 
 Results over 256 KiB can return `{ok:true,resultUri}`. Read once, as the same UID, within 30 seconds (e.g. `content read --uri "$RESULT_URI"` on shell or `ContentResolver.openFileDescriptor` from an app). The complete envelope is returned. Buffer: eight results, 16 MiB total, 8 MiB each. Failures include `RESULT_TOO_LARGE` and `RESULT_EXPIRED`.
 
-Common codes: `INVALID_ARGUMENT`, `UNKNOWN_METHOD`, `PANEL_NOT_FOUND`, `MATTER_UNAVAILABLE`, `REPLY_INCOMPLETE`, `SOURCE_CHANGED`, `SOURCE_UNAVAILABLE`, `SOURCE_THREAD_NOT_FOUND`, `SOURCE_ALREADY_PINNED`, `PANEL_UPDATE_AMBIGUOUS`, `PANEL_UPDATE_PENDING`, `STALE_SOURCE`, `VERSION_CONFLICT`, `LIST_CHANGED`, `IDEMPOTENCY_CONFLICT`, `DRAFT_REVIEW_REQUIRED`, `THREAD_BUSY`, `THREAD_QUEUED`, `CARD_STATE_MIGRATION_PENDING`, `MATTER_STORAGE_FULL`, `STORAGE_ERROR`. The chat's drawer and Taku Home's Tasks tab read the same conversation directory as `listThreads` (every conversation but the chat's own main one, TAKU) and open the selected thread; a Task's "Needs you" there is a pending request of that thread, the one `requests/list` returns.
+Common codes: `INVALID_ARGUMENT`, `UNKNOWN_METHOD`, `PANEL_NOT_FOUND`, `MATTER_UNAVAILABLE`, `REPLY_INCOMPLETE`, `SOURCE_CHANGED`, `SOURCE_UNAVAILABLE`, `SOURCE_THREAD_NOT_FOUND`, `SOURCE_ALREADY_PINNED`, `PANEL_UPDATE_AMBIGUOUS`, `PANEL_UPDATE_PENDING`, `STALE_SOURCE`, `VERSION_CONFLICT`, `LIST_CHANGED`, `IDEMPOTENCY_CONFLICT`, `DRAFT_REVIEW_REQUIRED`, `THREAD_BUSY`, `THREAD_QUEUED`, `CARD_STATE_MIGRATION_PENDING`, `MATTER_STORAGE_FULL`, `STORAGE_ERROR`. The chat's sidebar and Taku Home's Tasks tab read the same conversation directory as `listThreads` / `manageAssistant threads/list` (every conversation but the chat's own main one, TAKU, which the sidebar shows as Taku Bot) and open the selected thread; a Task's "Needs you" there is a pending request of that thread, the one `requests/list` returns, and its orange dot is `unread`.
 
 ## Home AI entry and Dynamic Island
 
@@ -1138,9 +1263,28 @@ settings get secure lock_screen_allow_private_notifications
 settings get secure lock_screen_show_silent_notifications
 # The default lock wallpaper shipped in the image. It is read-only. A wallpaper the user sets replaces it.
 getprop ro.config.lock_wallpaper
+# Which wallpapers the user set (lock screen and system), as WallpaperManagerService keeps them.
+dumpsys wallpaper
 ```
 
-The bottom shortcuts default to Flashlight (`bottom_start`) and Camera (`bottom_end`). They are
+The lock screen has its own wallpaper, independent of Taku Home's background. Taku Home draws its
+own built-in picture and does not follow the system wallpaper. The lock screen shows, in order:
+a wallpaper set for the lock screen only (`source:"lock"`), a static wallpaper set for Home and lock
+screen together (`source:"shared"`), otherwise the Taku default from `ro.config.lock_wallpaper`
+(`source:"default"`). A live wallpaper is not covered (`source:"live"`). The Taku blur and dark gradient
+are drawn over every source. Read it from `cmd statusbar lockscreen state` → `wallpaper`. The user
+picks a lock-screen-only wallpaper in the wallpaper picker ("Lock screen"). There is no stock shell
+command that sets a wallpaper; an app needs `android.permission.SET_WALLPAPER` and
+`WallpaperManager.setStream(..., WallpaperManager.FLAG_LOCK)`.
+
+Waking the screen shows the lock screen at once with its wallpaper: there is no black screen and no
+glow spreading from the power button. Going to sleep still fades to the always-on display. This is
+fixed and has no setting.
+
+The bottom shortcuts default to Flashlight (`bottom_start`) and Camera (`bottom_end`), with no setup.
+A slot the user never changed shows its default; once changed (even to empty), the user's choice is
+kept. Stock availability still applies: Flashlight is hidden on a device without a torch, and Camera
+without a camera or when device policy disables it (`enabled:false` in `shortcuts`). They are
 SystemUI quick affordances. The user changes them by long-pressing the lock screen, then choosing
 Customize and Shortcuts. Agents use `cmd statusbar lockscreen shortcuts`, which reaches the same
 selection store with the picker's rules. The picker's own provider
@@ -1186,20 +1330,108 @@ checks and stock SystemUI paths as a tap, a swipe or a button press. Every reply
 ```sh
 cmd statusbar lockscreen state
 # {ok, state:{keyguardShowing, authenticated, dozing, available, notificationCount,
-#  clockSize:"large"|"small"}}   large = tall clock (locked), small = compact (authenticated)
+#  clockSize:"large"|"small", expanded, expansion, lockStatus:{status:"locked"|"unlocked"|null, visible}}}
+# expanded/expansion (0…1) = the notifications pulled open; clockSize follows it: large (tall clock)
+#  while collapsed, which is how the lock screen always appears, small (compact) while open.
+#  Authentication does not change the layout, only what content shows.
+cmd statusbar lockscreen expand                # the user's drag up: compact clock, full list
+cmd statusbar lockscreen collapse              # drag down: tall clock, newest item above the shortcuts
 # available = keyguardShowing && authenticated: only then are cards and Taku shown or operable.
+# lockStatus = the padlock in the Dynamic Island at the camera: closed while locked, open for 1.5 s
+#  after the user authenticates, then null. visible = the lock screen is drawing it now (false under
+#  the shade, while dozing, and after an unlock that left the lock screen, where the status-bar
+#  island shows it: `cmd statusbar island state` → presentation.lockStatus). A lock screen that
+#  needs no authentication has no padlock. Read-only: it follows the real lock state.
+# island:{key, redacted:"none"|"glyph"|null, card, capsule, cardView} = the Dynamic Island activity
+#  the lock screen shows (also while locked), the key of its pinned card, and the capsule and card
+#  as drawn (null when not drawn). Operate it with `cmd statusbar island ...` (taku-island skill).
+#  Its notifications (capsule and pinned card) are not listed by `lockscreen notifications`.
+# aiWorking:{keys, island:"taku:ai:working"|null, capsule:"Drafting a reply…"|"Taku is working…"|null,
+#  edgeGlow, edgeGlowLevel} = what the lock screen shows while an AI shortcut runs (`lockscreen ai`).
+#  keys = cards whose run is working. island = the Dynamic Island activity for that work while it is
+#  published: an ordinary island activity (source "taku-ai", tier 3: above every app activity, below
+#  calls, alarms and recording), in `cmd statusbar island list` / `get taku:ai:working` (taku-island
+#  skill). It is the island's selection while it lasts, so island.key is "taku:ai:working" too, unless
+#  the user or an Agent moved on with `next` or hid it with `dismiss`.
+#  capsule = its text while the lock screen's capsule draws it: the thinking loader in the disc (the
+#  padlock while locked: island.capsule.disc "lock", else "working") and this text in the pill
+#  ("Drafting a reply…" when every working run is a reply, else "Taku is working…"; Chinese UI:
+#  正在起草回复… / Taku 正在处理…). It has no card: a card already pinned stays (island.card is then
+#  another key), and a tap on the capsule does nothing (`island tap|expand` answer no_card). It exists
+#  only while the keyguard shows; the status-bar island never shows it. edgeGlow = the multicolour glow
+#  around the screen edges (Taku Home's agent working glow) is shown; edgeGlowLevel = its fade, 0…1 (it
+#  fades out after the run is ready, failed or cancelled; still, not flowing, when the animator duration
+#  scale is 0); it needs the lock screen without the shade and not dozing. Read-only: they follow the
+#  runs; `lockscreen ai run|cancel` start and stop them.
+# bouncer:{visible, styled, input:"pin"|"pattern"|"password"|null, glassControls, wallpaper, pin} = the
+#  unlock screen (PIN/pattern/password) in the Taku style. Which input shows follows the device's
+#  screen lock (`locksettings`). Read-only; an Agent cannot enter the credential.
+#  pin:{length, entered} (PIN screen only, else null): length = dots shown, the PIN's length, null when
+#  Android has not stored it; entered = digits typed. With a known length the PIN is checked as soon as
+#  the last digit is typed (there is no enter key); a wrong PIN clears entered back to 0.
+# wallpaper:{source:"lock"|"shared"|"default"|"live"|null, opacity} = where the lock screen's picture
+#  comes from (null before it loads) and the layer's opacity: 1 from the moment the screen wakes,
+#  0 on the always-on display. Read-only.
+# unlockSlide:{enabled, progress} = the swipe-up unlock. enabled = the lock screen needs no
+#  authentication, so a swipe up lifts it as one layer over Taku Home's background; progress 0 at
+#  rest … 1 lifted away. With a PIN, pattern or password, the swipe shows the unlock screen instead.
+#  Read-only; there is no command that unlocks. `input motionevent DOWN|MOVE|UP X Y` from the bottom
+#  edge performs the user's swipe.
 cmd statusbar lockscreen notifications
 # {ok, state, notifications:[{key, package, app, title, text, context, when, conversation,
-#  sensitive, dismissable, clickable, layout:"compact"|"expanded", actions:[{index, title}]}]}
+#  sensitive, dismissable, clickable, expandable, expanded, layout:"compact"|"expanded",
+#  style:"bigText"|"bigPicture"|"inbox"|"messaging"|"media"|"call"|"progress"|"custom"|"actions"|null,
+#  actions:[{index, title}]}]}
+# Cards show compact; expandable = the app defined an expanded form (its notification template, its own
+#  expanded layout, or buttons), named by style. layout/expanded = what the card shows now.
 # Empty while locked. A sensitive card carries the app's public version or only the app name.
+#  groups:[{key, package, app, count, stackVisible, hidden, expanded, keys:[KEY]}] = the cards as the
+#  lock screen shows them: one group per app (package and user), ordered by newest notification, at most
+#  10 newest each (older ones stay in the shade and the app). Collapsed, a group shows stackVisible
+#  cards as a stack (3; 5 for the top group) and "+hidden"; opening or dismissing the front card
+#  brings the next one forward. `notifications` lists every card, also those past a group's 10.
+cmd statusbar lockscreen ai                     # {ok, menu:[{key, index, label, package}], menuOpen, runs:[...]}
+# menu = the AI shortcuts the Taku button offers: AI actions apps put on their notification buttons
+#  (docs/notification-agent-actions.md), exact titles, newest card first, one per card, at most 4, from
+#  apps holding `taku.agent.invoke` or not decided by the user yet (permissions `check` by mode:deny,
+#  mode:manual, auto:manual_only or manual:unset; the lock screen asks first). Left out: apps
+#  the user turned off in App permissions, or declined on a card since the screen came on. No Taku-made
+#  shortcut, no ranking. Empty menu: the button opens Taku.
+# runs:[{key, index, label, result:"reply"|"show"|"task", state:"working"|"ready"|"failed"|"consent",
+#  text, error, reason, needs:["scope","ai"], permissionMode}]
+# state "consent": a centred alert asks "Allow APP to use AI actions with Taku AI?" (Don't allow / Allow);
+#  the card waits. `ai` shows it as consentDialog:{visible, key}.
+#  needs: "scope" = the app's taku.agent.invoke, "ai" = the Taku System Assistant switch in Taku AI.
+#  permissionMode = the App Permission Center mode, informational: Allow never changes it (in "deny"
+#  the user's Allow grants only that app's taku.agent.invoke, the one exception Block mode honours).
+cmd statusbar lockscreen ai run 'KEY' INDEX      # a chip or the card's AI button: opens the card, runs the app's prompt
+cmd statusbar lockscreen ai tone 'KEY' shorter  # rewrite a ready reply draft: shorter | warmer | cooler
+cmd statusbar lockscreen ai send 'KEY' [TEXT]   # "Send reply": the draft (or TEXT) through the app's reply action
+cmd statusbar lockscreen ai cancel 'KEY'        # Cancel / Close: stops the run, drops its text
+cmd statusbar lockscreen ai consent 'KEY' allow # Allow on a "consent" run: grants needs as an Agent, then reruns
+cmd statusbar lockscreen ai consent 'KEY' deny  # Don't allow: ends the run, grants nothing
+# An Agent's Allow follows the App Permission Center's Agent rules: in Block or manual mode the scope
+#  is the user's (the run returns to "consent" with error USER_ONLY; ask the user to tap Allow). Poll `ai`.
+# Errors: NOT_FOUND, NOT_AI_ACTION, NOT_READY, NO_CONSENT_PENDING, INVALID_TONE, INVALID_TEXT,
+#  NOTIFICATION_CHANGED (the app reused the card's key for other content: the run and draft ended; run again),
+#  INVALID_ACTION, CANCELED, KEYGUARD_NOT_SHOWING, LOCKED; a run that fails carries the assistant's code
+#  (NOT_PERMITTED, AGENT_UNAVAILABLE + reason paused|no_model|unavailable, BUSY, TIMEOUT, consent
+#  errors...). Runs and drafts are dropped when the screen turns off.
+cmd statusbar lockscreen card 'KEY' expand      # a long press: the app's expanded form (NOT_EXPANDABLE if none)
+cmd statusbar lockscreen card 'KEY' collapse    # a second long press
+cmd statusbar lockscreen group 'GROUP' expand   # a tap on the stack: the group as a column (opens the list)
+cmd statusbar lockscreen group 'GROUP' collapse # "Collapse"; errors NOT_FOUND, KEYGUARD_NOT_SHOWING
 cmd statusbar lockscreen open 'KEY'            # tap: opens the notification and leaves the lock screen
 cmd statusbar lockscreen dismiss 'KEY'         # swipe: only when dismissable is true
-cmd statusbar lockscreen action 'KEY' INDEX    # a card button; INDEX from actions[].index
+cmd statusbar lockscreen action 'KEY' INDEX    # a card button; INDEX from actions[].index. An AI button
+#  (the app's AI action) does what its tap does: it runs the AI exactly as `ai run KEY INDEX` and answers
+#  like it ({ok, runs:[...]}); an AI reply is sent only by `ai send`.
 cmd statusbar lockscreen taku                  # Taku button: leaves the lock screen, opens Taku
 ```
 
 Take KEY and INDEX from `notifications`. Never build keys yourself. Only the listed buttons are
-accepted. Reply (RemoteInput) and contextual actions are not exposed here. Errors:
+accepted. Contextual actions are not exposed here, and a reply (RemoteInput) action is never sent by
+`action` (`INVALID_ACTION`): an AI reply goes out only through `ai send`. Errors:
 - `KEYGUARD_NOT_SHOWING`: the phone is already unlocked. Use the normal notification and app paths.
 - `LOCKED`: the user has not authenticated.
 - `NOT_FOUND`: the key or index is no longer listed; re-read `notifications`.
@@ -1212,6 +1444,8 @@ accepted. Reply (RemoteInput) and contextual actions are not exposed here. Error
 `open`, `taku` and buttons that start an activity leave the lock screen like the matching tap, so
 only run them when the user asked. If SystemUI could not register the `lockscreen` name, the same commands are under
 `cmd statusbar taku-lockscreen`.
+
+AI actions on notification buttons run through [Notification AI actions](#notification-ai-actions).
 
 ## Location arrival events
 
@@ -1295,6 +1529,69 @@ taku_call "$D" jev/enable '{}'
 taku_call "$D" jev/connect '{"key":"apikey_..."}'
 ```
 
+## Notification AI actions
+
+An app marks a notification button as an AI action with `Notification.Action` extras
+`org.agentos.taku.AGENT_PROMPT` (required, at most 4,000 characters), `org.agentos.taku.AGENT_DATA`
+(optional JSON text, at most 16,000) and `org.agentos.taku.AGENT_RESULT` (`reply`, `show` default, or
+`task`, which acts like `show`). The lock screen runs it through the provider below; the Agent and
+shell can call the same methods. Full contract: `docs/notification-agent-actions.md` in the source tree.
+
+A run is one text-only answer, without tools, from the assistant's Taku AI text route (scene
+`org.agentos.assistant.text`, "App text processing"). It opens no Activity, takes no action, and keeps
+its result in memory for 10 minutes only (never in receipts, task files or logs). The app's prompt is
+framed as a request from that app and the notification as data. `reply` returns only the reply text in
+the conversation's language; `show`/`task` return at most about 120 words.
+
+```sh
+U=content://org.agentos.assistant.agent-actions
+# uid/package = the POSTING app (cmd package list packages -U PACKAGE). The shell's own identity
+# (2000, com.android.shell) needs no grant, which tests the model route.
+taku_call "$U" run '{"uid":2000,"package":"com.android.shell","notificationKey":"test","label":"Summarize","prompt":"Summarize this message in one sentence","data":null,"result":"show","notification":{"app":"Shell","title":"Ana","text":"The meeting moved to 3 pm in room B.","conversation":null,"messages":[{"sender":"Ana","text":"Bring the slides."}]}}'
+# {ok:true,id}. Poll until state is not running:
+taku_call "$U" status '{"id":"RUN_ID"}'
+# {ok,id,state:"running"|"done"|"failed"|"canceled",result:TEXT|null,error:CODE|null}
+# Only a done run in reply mode; tone shorter|warmer|cooler; draft = current (possibly edited) text:
+taku_call "$U" rewrite '{"id":"RUN_ID","tone":"shorter","draft":"Sure, see you at 7 in room B!"}'
+# Stop waiting for a run or discard its result (always ok; the run reads canceled). A canceled run stops
+# counting toward the 2 at once, but its model call runs on (up to 60 s, answer dropped) and holds a System
+# AI slot: a retry meanwhile may end with run error BUSY. Retry after a short wait if so.
+taku_call "$U" cancel '{"id":"RUN_ID"}'
+# Grant what CONSENT_REQUIRED named (only what is still missing). "from" defaults to "agent"; only
+# SystemUI relaying the user's tap counts as "user". {ok,granted:["scope","ai"],origin:"agent"}
+taku_call "$U" consent '{"uid":10123,"package":"com.example.chat","grant":["scope","ai"]}'
+```
+
+Callers: UID 0/1000/2000 and platform-signed components (SystemUI); others get
+`CALLER_NOT_ALLOWED`. The posting app needs App Permission Center `taku.agent.invoke` (default deny,
+never auto-granted, open in YOLO; platform-signed apps pass). Enable the model route with Taku AI on,
+`manageSystemAi` `setApp` `{"app":"org.agentos.assistant","enabled":true}` (see Taku system AI
+settings) and a group bound to `org.agentos.assistant.text`. At most 2 runs at a time.
+
+`run` order: arguments, `PACKAGE_MISMATCH`, `USER_LOCKED`, `AGENT_UNAVAILABLE` with `reason`
+(`paused` = Taku AI paused, `no_model` = nothing bound to App text processing, `unavailable` = System AI
+unreachable or the model unusable; none of these is consent), `NOT_PERMITTED` (no scope and the
+App Permission Center cannot grant this app), then `CONSENT_REQUIRED`
+`{"needs":["scope","ai"],"app":LABEL,"permissionMode":"deny"|"manual"|"auto"|"yolo"}` (`scope` = the
+app's `taku.agent.invoke`, `ai` = the assistant's Taku AI switch), then `BUSY`. On the lock screen the
+lock screen asks the user in a centred alert (Allow / Don't allow) and its Allow calls `consent` as the user. `consent` writes
+`scope` with the App Permission Center's own `setScope` for that app only (the App permissions
+switch; the mode never changes: in `deny` mode it is the one per-app exception Block honours, and
+other apps' stored grants stay inactive), and `ai` with `manageSystemAi setApp`. As an Agent it follows the
+center's Agent rules: `scope` in `deny` or `manual` mode is `USER_ONLY` (nothing changes; ask the user
+to tap Allow on the card); in `auto`/`yolo` it works like `$Q setScope`. Consent errors:
+`USER_ONLY`, `NOT_PERMITTED`, `PACKAGE_MISMATCH`, `MANUAL_MODE_LOCKED`, `APP_NOT_FOUND`,
+`PERMISSION_DENIED`, `CONSENT_FAILED`.
+
+Errors (`{"ok":false,"error":CODE}`): `INVALID_ARGUMENT`, `UNKNOWN_METHOD`, `PROMPT_REQUIRED`,
+`PROMPT_TOO_LONG`, `DATA_TOO_LARGE`, `INVALID_RESULT`, `PACKAGE_MISMATCH` (uid does not own package),
+`CONSENT_REQUIRED` (above), `NOT_PERMITTED` (no `taku.agent.invoke`, not grantable), `USER_LOCKED`,
+`AGENT_UNAVAILABLE` (with `reason`, above), `BUSY` (2 runs in flight, canceled ones excluded, or 4
+model calls including canceled ones still waiting),
+`NOT_FOUND` (unknown or expired id), rewrite `INVALID_TONE`, `DRAFT_REQUIRED`, `DRAFT_TOO_LONG`,
+`NOT_REPLY`, `NOT_DONE`, and `OPERATION_FAILED`. A run's `error` is `AGENT_FAILED`, `TIMEOUT`,
+`EMPTY_RESULT` or `BUSY` (System AI rate limited).
+
 ## Share dining options as a WhatsApp poll
 
 With the group chat visible, use the existing bottom Assistant entry. Enable
@@ -1364,7 +1661,7 @@ date, restaurant-local time, IANA zone and party size.
 
 | Method on `content://org.agentos.assistant.open-access` | Arguments and result |
 | --- | --- |
-| `dining/poll/state` | `{}` reads the watches, current offer keys and booking state. |
+| `dining/poll/state` | `{}` reads the watches, current offer keys, booking state, and background receipt recovery status. |
 | `dining/poll/watch` | `{intentId}` opens or reuses the watcher for an already confirmed send. The native poll receipt supplies its group and options. |
 | `dining/poll/respond` | `{id,key,accepted}` records the user's decision after rechecking the current poll. |
 | `dining/poll/booking-form`, `dining/poll/submit-booking-form` | `{id,key,revision}` reads the active form. Add `values` to submit the exact missing fields shown by the form. Dates use `YYYY-MM-DD`, times use `HH:mm`, zones use IANA names and party size is an integer. |
@@ -1380,6 +1677,36 @@ means the offer or form revision has changed. An equivalent reservation for
 the same branch, time and party may already be confirmed or have an uncertain
 checkout. Inspect or reconcile the existing attempt in either case. A verified
 native receipt publishes or reuses one card in the existing Home Feed.
+
+A saved checkout attempt also appears under the watch's `bookingRecovery`.
+Read it with the same authority as the reservation UI:
+
+```sh
+content call --uri content://org.agentos.assistant.open-access \
+  --method dining/poll/state --arg '{}'
+```
+
+Recovery statuses are `PENDING`, `CONFIRMED`, `NOT_FOUND`, `EXHAUSTED`, and
+`EXPIRED`. The record supplies the attempt count `attempts`, the timestamps
+`nextAttemptAt` and `expiresAt` in epoch milliseconds, and a diagnostic
+`lastError` code when available. A pending attempt
+wakes on usable network. A locked phone defers the lookup by 15 minutes or
+until expiry, without using a retry. The pending notice appears when checkout
+or receipt inspection fails, or the device is offline. It clears after
+confirmation or when the watch leaves recovery. Taku first reads the original receipt when available.
+Otherwise it can open the signed-in OpenTable app on an isolated execution
+display, navigate to the existing reservation detail, and run the same
+verification. Recovery can read and navigate only. It cannot submit, modify,
+cancel, change an account, or start a payment.
+
+`NOT_FOUND` means two separate checks of the loaded list for the current
+OpenTable account found no matching reservation. A guest booking, another account,
+an incomplete list, a pending update from OpenTable, or an unavailable
+screen cannot establish server-side rejection. `EXHAUSTED` and `EXPIRED`
+mean that automatic verification stopped without a verified receipt.
+Keep the existing claim in every case. Only a verified receipt makes the
+booking confirmed. The existing `dining/poll/reconcile` with `{id}` can read
+a visible receipt without sending input.
 
 ### Add the meal to Calendar and prepare a ride
 

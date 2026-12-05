@@ -66,6 +66,38 @@ public final class DiningPollReceiptDateTest {
                                 "Harbor Cafe", "Dec 1 at 7:15 PM", 3, "", null, 12, 1, TIME),
                         TARGET),
                 "Yearless model cannot bypass the parser's requirement");
+        verifiedWeekdayFormatting();
         System.out.println("Dining receipt dates: " + checks + " checks passed");
+    }
+
+    private static void verifiedWeekdayFormatting() throws Exception {
+        LocalDate renderedOn = LocalDate.of(2026, 12, 4);
+        ZonedDateTime recovered =
+                LocalDate.of(2026, 12, 8).atTime(19, 0).atZone(ZoneId.of("America/Los_Angeles"));
+        List<String> weekdayOnly = details("星期二 at 下午7:00");
+        rejects("RECEIPT_FULL_DATE_REQUIRED", () -> DiningPollReceipt.parse(weekdayOnly));
+        var receipt = DiningPollReceipt.parse(weekdayOnly, null, renderedOn);
+        check(DiningPollReceipt.matchesDate(receipt, recovered),
+                "Attested weekday formatting fixes the date independently of the requested time");
+        check(!DiningPollReceipt.matchesDate(receipt, recovered.plusWeeks(1)),
+                "Same weekday in a different week is refused");
+        check(!DiningPollReceipt.matchesDate(receipt, recovered.plusMinutes(30)),
+                "Same date with a different receipt time is refused");
+
+        check(DiningPollReceipt.parse(details("Sun at 7:15 PM"), null, renderedOn).day() == 6,
+                "Two future days is the start of the attested range");
+        check(DiningPollReceipt.parse(details("Thu at 7:15 PM"), null, renderedOn).day() == 10,
+                "Six future days is the end of the attested range");
+        rejects("RECEIPT_FULL_DATE_REQUIRED",
+                () -> DiningPollReceipt.parse(details("Sat at 7:15 PM"), null, renderedOn));
+        rejects("RECEIPT_FULL_DATE_REQUIRED",
+                () -> DiningPollReceipt.parse(details("Fri at 7:15 PM"), null, renderedOn));
+        rejects("RECEIPT_FULL_DATE_REQUIRED",
+                () -> DiningPollReceipt.parse(details("Dec 8 at 7:00 PM"), null, renderedOn));
+
+        LocalDate december = LocalDate.of(2026, 12, 29);
+        var nextYear = DiningPollReceipt.parse(details("Mon at 7:15 PM"), null, december);
+        check(nextYear.year() == 2027 && nextYear.month() == 1 && nextYear.day() == 4,
+                "A matching weekday is assigned to the correct month and year");
     }
 }
