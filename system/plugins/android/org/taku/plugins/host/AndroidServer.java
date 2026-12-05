@@ -166,9 +166,14 @@ public final class AndroidServer {
                 Object request = Json.parse(line);
                 if (!(request instanceof Map)) throw new PluginException("USAGE", "request must be object");
                 if ("shutdown".equals(((Map<?,?>)request).get("operation"))) throw new PluginException("USAGE", "use init to stop service");
-                PluginManager loaded = readyManager(manager);
-                // Requests run one at a time, as with the previous single-threaded loop.
-                synchronized (execution) { response = Protocol.execute(loaded, (Map<?,?>)request); }
+                // The community listing reads the network, not the registry: it neither waits for
+                // plugins to load nor holds up the requests queued behind it.
+                if ("market".equals(((Map<?,?>)request).get("operation"))) response = Protocol.execute(null, (Map<?,?>)request);
+                else {
+                    PluginManager loaded = readyManager(manager);
+                    // Requests run one at a time, as with the previous single-threaded loop.
+                    synchronized (execution) { response = Protocol.execute(loaded, (Map<?,?>)request); }
+                }
             } catch (Exception error) {
                 String code = error instanceof PluginException ? ((PluginException)error).code : "INTERNAL";
                 response = Map.of("ok", false, "error", Map.of("code", code, "message", String.valueOf(error.getMessage())));

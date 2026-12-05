@@ -1,17 +1,18 @@
 /**
- * Plugin Market overview (Figma 4-1, node 1482:1512): the Installed strip, then plugins by section
- * (Popular for recommended catalog entries, then each category). Installed rows open a menu
- * (4-1-2): Details, Chat with Taku, Manage, Uninstall; catalog rows install with +.
+ * Plugin Market overview (Figma 4-1, node 1725:4288): the Installed strip, then plugins by section
+ * (Popular for recommended catalog entries, then each category, then the community repository's
+ * plugins not installed here), and the search field pinned at the bottom. Installed rows open a menu (4-1-2): Details, Chat with Taku,
+ * Manage, Uninstall; the rest install with +.
  */
 import React, {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, BackHandler, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions} from 'react-native';
 import {useRouter} from 'expo-router';
 import {useLocales} from 'expo-localization';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
-import {EdgeBlur} from '../native/EdgeBlur';
+import {GlassBackdropHost} from '../chat/GlassBackdrop';
 import {GlassRim} from '../chat/ChatSurfaces';
 import {ChromeIcon} from '../chat/ChromeIcon';
-import {GlassMenu, PageHeader, RoundButton} from '../chat/ChatOverlays';
+import {GlassMenu, PageHeader} from '../chat/ChatOverlays';
 import {chatBlur, chatColors, chatType, themedStyles, useChatAppearance} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
@@ -39,14 +40,14 @@ export function PluginsScreen() {
   const list = usePluginList();
   const actions = usePluginActions({language, onChanged: () => { void list.refresh(); }});
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
+  const searching = query.trim() !== '';
   const [menu, setMenu] = useState<Menu | null>(null);
   const [height, setHeight] = useState(0);
   const anchors = useRef<Record<string, React.ComponentRef<typeof View> | null>>({});
   useEffect(() => {
     if (!searching) return;
-    const back = BackHandler.addEventListener('hardwareBackPress', () => { setSearching(false); setQuery(''); return true; });
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { setQuery(''); return true; });
     return () => back.remove();
   }, [searching]);
   if (!fonts && !fontError) return <View style={styles.root}/>;
@@ -54,22 +55,25 @@ export function PluginsScreen() {
   const openDetails = (plugin: PluginSummary) => router.push({pathname: '/plugin', params: {pluginId: plugin.id}});
   const openMenu = (plugin: PluginSummary) => anchors.current[plugin.id]?.measureInWindow((x, y, width, height) => setMenu({plugin, x, y, width, height}));
   const toggle = (key: string) => setExpanded(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
-  const sections = marketSections(list.installed, list.catalog, query, t('popular'));
+  const sections = marketSections(list.installed, list.catalog, query, t('popular'), t('communityPlugins'));
   const strip = installedStrip(list.installed);
   const headerBottom = insets.top + 64;
+  // Figma 4-1 Bottom: the 48 dp search field 16 dp above the gesture bar (or the keyboard).
+  const searchBottom = Math.max(insets.bottom, imeBottom) + 16;
+  const searchTop = height - searchBottom - 48;
   const row = (plugin: PluginSummary) => <PluginRow key={plugin.id} plugin={plugin} language={language} onPress={() => openDetails(plugin)}
     moreRef={view => { anchors.current[plugin.id] = view; }} onMore={() => openMenu(plugin)}
-    onInstall={() => { void actions.install(plugin); }}/>;
+    onInstall={plugin.trust === 'community' ? undefined : () => { void actions.install(plugin); }}/>;
   const status = list.loading && !list.installed.length ? <ActivityIndicator color={chatColors.textTertiary} style={styles.status}/>
     : list.error ? <Text style={[chatType.bodyMd(language === 'zh'), styles.error, styles.status]}>{t('pluginsLoadFailed')}</Text>
     : !sections.length ? <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.status]}>{query.trim() ? t('noMatchingPlugins') : t('pluginsNone')}</Text> : null;
   const menuBelow = menu ? menu.y - 6 + MENU_HEIGHT <= screenHeight - insets.bottom - 16 : true;
   return <View style={styles.root} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
-    <EdgeBlur style={StyleSheet.absoluteFill} topSharp={headerBottom + 8} topFull={0}
-      bottomSharp={height > 0 ? height - insets.bottom - 48 : -1} bottomFull={height} sigma={chatBlur.edgeSigma} fade
+    <GlassBackdropHost style={StyleSheet.absoluteFill} topSharp={headerBottom + 8} topFull={0}
+      bottomSharp={height > 0 ? searchTop - 32 : -1} bottomFull={height > 0 ? searchTop + 16 : 0} sigma={chatBlur.edgeSigma} fade
       uniformSigma={menu ? chatBlur.menuSigma : 0}>
       <ScrollView testID="plugins-overview" keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.content, {paddingTop: headerBottom + 8, paddingBottom: insets.bottom + (searching ? 96 : 48)}]}>
+        contentContainerStyle={[styles.content, {paddingTop: headerBottom + 8, paddingBottom: searchBottom + 48 + 32}]}>
         {!searching && list.installed.length > 0 && <View style={styles.section}>
           <SectionTitle title={t('installedCount').replace('{n}', String(list.installed.length))} language={language}
             action={strip.more ? {label: expanded.has('installed') ? t('showLess') : t('seeAll'), onPress: () => toggle('installed')} : undefined}/>
@@ -96,23 +100,22 @@ export function PluginsScreen() {
           </View>;
         })}
         {status}
+        {!list.loading && !!list.catalogError && <Text style={[chatType.bodySm(language === 'zh'), styles.tertiary, styles.status]}>
+          {list.catalogError === 'stale' ? t('communityStale') : t('communityLoadFailed')}
+        </Text>}
       </ScrollView>
-    </EdgeBlur>
+    </GlassBackdropHost>
     {!!actions.notice && <Pressable accessibilityRole="button" onPress={actions.clearNotice} style={[styles.notice, {top: headerBottom}]}>
       <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error]}>{actions.notice}</Text>
     </Pressable>}
-    <PageHeader top={insets.top} title={t('pluginsTitle')} left={{icon: 'chevron', label: t('back'), onPress: back, testID: 'plugins-back'}}
-      right={searching ? undefined : {icon: 'search', label: t('searchPlugins'), onPress: () => setSearching(true), testID: 'plugins-search'}}/>
-    {searching && <View style={[styles.searchBar, {bottom: Math.max(insets.bottom, imeBottom) + 16}]}>
-      <View style={styles.searchField}>
-        <GlassRim radius={24}/>
-        <View style={styles.searchGlyph}><ChromeIcon name="searchField" size={18}/></View>
-        <TextInput testID="plugins-search-input" value={query} onChangeText={setQuery} autoFocus placeholder={t('searchPlaceholder')}
-          placeholderTextColor={chatColors.placeholder} accessibilityLabel={t('searchPlugins')}
-          style={[chatType.bodyLg(containsChinese(query)), styles.primary, styles.searchInput]}/>
-      </View>
-      <RoundButton icon="close" label={t('closeSearch')} size={48} onPress={() => { setSearching(false); setQuery(''); }}/>
-    </View>}
+    <PageHeader top={insets.top} title={t('pluginsTitle')} left={{icon: 'chevron', label: t('back'), onPress: back, testID: 'plugins-back'}}/>
+    <View style={[styles.searchField, {bottom: searchBottom}]}>
+      <GlassRim radius={24}/>
+      <View style={styles.searchGlyph}><ChromeIcon name="searchField" size={18}/></View>
+      <TextInput testID="plugins-search-input" value={query} onChangeText={setQuery} placeholder={`${t('searchPlugins')}…`}
+        placeholderTextColor={chatColors.placeholder} accessibilityLabel={t('searchPlugins')} returnKeyType="search"
+        style={[chatType.bodyLg(containsChinese(query)), styles.primary, styles.searchInput]}/>
+    </View>
     {menu && <Modal transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setMenu(null)}>
       <Pressable testID="plugin-menu-scrim" style={StyleSheet.absoluteFill} accessibilityLabel={t('done')} onPress={() => setMenu(null)}/>
       {/* Figma 4-1-2: the menu's top meets the row's top, flush with the list's right edge. */}
@@ -139,8 +142,8 @@ const styles = themedStyles(() => StyleSheet.create({
   status: {paddingVertical: 24, textAlign: 'center', alignSelf: 'center'},
   notice: {position: 'absolute', left: 16, right: 16, paddingVertical: 8},
   menu: {position: 'absolute', right: 16},
-  searchBar: {position: 'absolute', left: 16, right: 16, flexDirection: 'row', alignItems: 'center', gap: 12},
-  searchField: {flex: 1, height: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 8,
+  // Figma 1725:4571: 364 dp of the 412 dp frame, #202020 / 64 % glass pill.
+  searchField: {position: 'absolute', left: 24, right: 24, height: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 8,
     borderRadius: 9999, backgroundColor: chatColors.glass},
   searchGlyph: {width: 32, height: 32, alignItems: 'center', justifyContent: 'center'},
   searchInput: {flex: 1, paddingVertical: 0},

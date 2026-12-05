@@ -1,20 +1,37 @@
 /**
  * A pinned Panel drawn from its current matter, as the desktop draws it: the same GenUiCard over the
- * native snapshot. `PanelPreview` scales the panel-width card into a tile (Figma 3-1); the detail page
- * (3-2-1) shows it at full width.
+ * native snapshot. `PanelScene` is the Panel's Home page in miniature — the Home wallpaper, the page
+ * title and the card where Home puts them — scaled into a tile (Figma 3-1, node 1725:4058) or the
+ * detail frame (3-2-1 / 3-2-2, node 1725:4194).
  */
 import React, {useEffect, useState} from 'react';
-import {ActivityIndicator, StyleSheet, Text, View, type StyleProp, type ViewStyle} from 'react-native';
+import {ActivityIndicator, Image, ScrollView, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type ViewStyle} from 'react-native';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {GenUiCard} from '../components/GenUiCard';
 import {chatColors, chatType, themedStyles} from '../chat/chatTheme';
+import {imageUri} from '../feed/assets';
+import {containsChinese} from '../theme';
 import {callAgent} from '../native/agent';
 import {record} from '../model/session';
 import {applyMatterSnapshot, ensureCard, parseMatterPresentation} from '../model/genuiStore';
 import type {CardPresentation} from '../model/genui';
 import type {PanelRecord} from '../model/panel';
 
-/** The detail page's panel width (Figma 3-2-1, node 1482:1505); tiles scale it down. */
+/** The card width when no Home page frames it (Figma 3-2-1's 314 dp panel). */
 export const PANEL_WIDTH = 314;
+
+/** Home's wallpaper: the bundled image `taku-home` draws behind every page (Backdrop.kt). */
+const WALLPAPER = {uri: imageUri('asset:feed/home/wallpaper.jpg') ?? ''};
+
+/**
+ * Where Home puts a Panel page's parts, in dp on a [width] × [height] screen: HomeScreen.kt's insets
+ * (status bar or 52 dp, plus 13 dp; 150 dp over the navigation bar), PanelPageUi.kt's Heading/xl
+ * title with 16 × 12 dp padding, and PanelRoot.tsx's 16 dp side margins and 16 dp top padding.
+ */
+export function homePanelLayout(width: number, height: number, insets: {top: number; bottom: number}) {
+  const top = Math.max(insets.top, 52) + 13;
+  return {width, height, top, bottom: 150 + insets.bottom, side: 16, cardWidth: width - 32};
+}
 
 type Card = {state: 'loading' | 'missing' | 'failed'} | {state: 'ready'; presentation: CardPresentation};
 
@@ -56,21 +73,51 @@ export function PanelCardView({panel, card, language, active, preload, width = P
   </View>;
 }
 
-/** Figma 3-1 tile art: the panel scaled to the tile's width, clipped to its height, 24 dp corners. */
-export function PanelPreview({panel, language, height, style}: {panel: PanelRecord; language: 'en' | 'zh'; height: number; style?: StyleProp<ViewStyle>}) {
-  const card = usePanelCard(panel);
+/**
+ * The Panel's Home page at full screen size: the wallpaper, the title and the card in Home's
+ * places. [interactive] lets the card scroll and take touches (detail page); tiles are pictures.
+ */
+function PanelScene({panel, card, language, interactive}: {
+  panel: Pick<PanelRecord, 'originThreadId' | 'title'>; card: Card; language: 'en' | 'zh'; interactive: boolean;
+}) {
+  const screen = useWindowDimensions();
+  const home = homePanelLayout(screen.width, screen.height, useSafeAreaInsets());
+  return <View style={{width: home.width, height: home.height}} pointerEvents={interactive ? 'box-none' : 'none'}>
+    <Image source={WALLPAPER} resizeMode="cover" style={StyleSheet.absoluteFill}/>
+    <Text numberOfLines={1} style={[chatType.headingXl(containsChinese(panel.title)), styles.homeTitle, {marginTop: home.top}]}>{panel.title || 'Panel'}</Text>
+    <View style={[styles.homeBody, {paddingBottom: home.bottom, paddingHorizontal: home.side}]}>
+      <ScrollView scrollEnabled={interactive} showsVerticalScrollIndicator={false} contentContainerStyle={styles.homeScroll}>
+        <PanelCardView panel={panel} card={card} language={language} active={interactive} preload={!interactive} width={home.cardWidth}/>
+      </ScrollView>
+    </View>
+  </View>;
+}
+
+/**
+ * The Panel's Home page scaled to this view's width, top-aligned and clipped to its height, with
+ * [radius] corners: the 3-1 tile (24 dp) or the 3-2 detail frame (32 dp).
+ */
+export function PanelPreview({panel, language, height, radius = 24, interactive = false, card: given, style}: {
+  panel: Pick<PanelRecord, 'matterId' | 'originThreadId' | 'sourceVersion' | 'title'>; language: 'en' | 'zh'; height: number; radius?: number; interactive?: boolean; card?: Card; style?: StyleProp<ViewStyle>;
+}) {
+  const own = usePanelCard(given ? null : panel);
+  const screen = useWindowDimensions();
   const [width, setWidth] = useState(0);
-  const scale = width > 0 ? width / PANEL_WIDTH : 0;
-  return <View style={[styles.tile, {height}, style]} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+  const scale = width > 0 ? width / screen.width : 0;
+  return <View style={[styles.tile, {height, borderRadius: radius}, style]} pointerEvents={interactive ? 'box-none' : 'none'}
+    accessibilityElementsHidden={!interactive} importantForAccessibility={interactive ? 'auto' : 'no-hide-descendants'}
     onLayout={event => setWidth(event.nativeEvent.layout.width)}>
-    {scale > 0 && <View style={{width: PANEL_WIDTH, transform: [{scale}], transformOrigin: 'top left'}}>
-      <PanelCardView panel={panel} card={card} language={language} active preload bare/>
+    {scale > 0 && <View style={{width: screen.width, height: screen.height, transform: [{scale}], transformOrigin: 'top left'}}>
+      <PanelScene panel={panel} card={given ?? own} language={language} interactive={interactive}/>
     </View>}
   </View>;
 }
 
 const styles = themedStyles(() => StyleSheet.create({
-  tile: {borderRadius: 24, overflow: 'hidden', backgroundColor: chatColors.fillControl},
+  tile: {overflow: 'hidden', backgroundColor: chatColors.fillControl},
+  homeTitle: {paddingHorizontal: 16, paddingVertical: 12},
+  homeBody: {flex: 1},
+  homeScroll: {paddingVertical: 16},
   placeholder: {minHeight: 240, alignItems: 'center', justifyContent: 'center', borderRadius: 32, backgroundColor: chatColors.fillControl, padding: 16},
   bare: {backgroundColor: 'transparent'},
   tertiary: {color: chatColors.textTertiary},
