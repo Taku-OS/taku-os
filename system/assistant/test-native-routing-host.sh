@@ -16,6 +16,9 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
+ system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
+ system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
+ system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
  system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
@@ -54,6 +57,9 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
+ system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
+ system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
+ system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
  system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
@@ -88,3 +94,13 @@ compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \
  system/assistant/tests/native-routing/org/agentos/lab/DiningBrokerTest.java
 "$JDK/bin/java" -cp "$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
  org.agentos.lab.DiningBrokerTest | tee "$task_out/dining-result.txt"
+
+mkdir -p "$task_out/observed-action"
+"$JDK/bin/javac" --release 17 -cp "$task_out/dining:$task_json:$ANDROID_JAR" -d "$task_out/observed-action" \
+ system/display/src/org/agentos/lab/ModelCapture.java \
+ system/assistant/tests/observed-action/org/agentos/lab/ObservedActionTest.java \
+ system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeHostServer.java \
+ system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeObservedActionTest.java
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" \
+ -cp "$task_out/observed-action:$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
+ org.agentos.lab.NativeBridgeObservedActionTest | tee -a "$task_out/result.txt"

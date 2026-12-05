@@ -1,8 +1,6 @@
 # Issue #28 implementation and acceptance ledger
 
-Owner instruction (2026-11-15): proceed through all code phases locally; defer the integrated ROM
-build to the colleague's cloud builder and acceptance to a physical device. Track these separately.
-No unchecked runtime gate is implicitly waived by source completion.
+Scope note (2026-11-15): code phases are verified locally; integrated ROM builds run on the cloud builder and runtime acceptance runs on a physical device, tracked separately below. No unchecked runtime gate is implicitly waived by source completion.
 
 | Issue phase | Code | Local verification | Cloud/physical acceptance |
 |---|---|---|---|

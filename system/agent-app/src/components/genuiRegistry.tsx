@@ -9,6 +9,10 @@ import {Collection, MediaSurface, Metric, Overlay, Progress, RouteView, TimeDisp
 import {ChoiceGroup, ControlledCheckbox, ControlledSwitch, ControlledText, Counter, Field, RangeEditor} from './genuiInputs';
 import {AssemblyRegion, CardBodyRegions, ProgressiveImage, useRegionSkeleton} from './genuiAssembly';
 import {AssistantBubble} from '../chat/ChatSurfaces';
+import {isReplyProse} from '../chat/replyProse';
+import {AgentMarkdown} from '../native/Markdown';
+import {useChatAppearance} from '../chat/chatTheme';
+import type {Tone} from '../feed/feedTokens';
 
 const align = {start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch'} as const;
 const justify = {start: 'flex-start', center: 'center', end: 'flex-end', between: 'space-between'} as const;
@@ -21,13 +25,19 @@ const dimension = (value: number | string | undefined): number | `${number}%` | 
 
 export const ChatReplySurface = createContext(false);
 
+/**
+ * A reply bubble's text tone, as every other reply's: Surface/800 on the dark chat, Content/800 on
+ * the light one (its white was unreadable on the light bubble).
+ */
+const useReplyTone = (): Tone => useChatAppearance() === 'dark' ? 'inverseSoft' : 'secondary';
+
 const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
   Card: ({props, children}) => {
-    const chatReply = useContext(ChatReplySurface);
+    const chatReply = useContext(ChatReplySurface), tone = useReplyTone();
     const titleWaiting = useRegionSkeleton('title', props.title), subtitleWaiting = useRegionSkeleton('subtitle', props.subtitle);
     if (chatReply) return <AssistantBubble>
-      {props.title ? <FeedText text={props.title} variant="body-lg-medium" tone="inverseSoft"/> : titleWaiting ? <FeedPlaceholder kind="text"/> : null}
-      {props.subtitle ? <FeedText text={props.subtitle} variant="body-lg" tone="inverseSoft"/> : subtitleWaiting ? <FeedPlaceholder kind="text"/> : null}
+      {props.title ? <FeedText text={props.title} variant="body-lg-medium" tone={tone} links/> : titleWaiting ? <FeedPlaceholder kind="text"/> : null}
+      {props.subtitle ? <FeedText text={props.subtitle} variant="body-lg" tone={tone} links/> : subtitleWaiting ? <FeedPlaceholder kind="text"/> : null}
       <CardBodyRegions>{children}</CardBodyRegions>
     </AssistantBubble>;
     return <FeedSurface kind="card"><View style={styles.cardBody}>
@@ -43,8 +53,12 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
   SafeArea: ({children}) => <SafeAreaView>{children}</SafeAreaView>,
   Pressable: ({props, children, emit}) => <FeedPressable {...props} label={props.label ?? ''} onPress={() => emit('press')} onLongPress={() => emit('longPress')}>{children}</FeedPressable>,
   Text: ({props}) => {
-    const chatReply = useContext(ChatReplySurface);
-    return <FeedText {...props} {...(chatReply ? {variant: props.variant ?? 'body-lg', tone: 'inverseSoft'} as const : {})}/>;
+    const chatReply = useContext(ChatReplySurface), tone = useReplyTone();
+    // A text-only reply is drawn as a chat bubble; its prose is Markdown, rendered exactly as the
+    // chat renders every other reply (it showed **, # and table pipes as typed). Its other lines keep
+    // their style but still open their web links (#131 F03: `[label](url)` showed as typed).
+    if (chatReply && isReplyProse(props)) return <AgentMarkdown text={props.text} active={false}/>;
+    return <FeedText {...props} {...(chatReply ? {variant: props.variant ?? 'body-lg', tone, links: true} as const : {})}/>;
   },
   Value: ({props}) => <FeedValue {...props}/>,
   AppHeader: ({props}) => <FeedHeader {...props}/>,

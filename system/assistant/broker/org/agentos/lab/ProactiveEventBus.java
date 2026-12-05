@@ -52,6 +52,9 @@ final class ProactiveEventBus {
     static final long MIN_QUIET_MS = 5_000, MAX_QUIET_MS = 3_600_000L;
     static final long MIN_WAIT_MS = 60_000, MAX_WAIT_MS = 24 * 3_600_000L;
     static final long PROPOSAL_TTL_MS = 24 * 3_600_000L, CRON_CATCH_UP_MS = 30 * 60_000L;
+    static final long MIN_SNOOZE_MS = 60_000, MAX_SNOOZE_MS = 24 * 3_600_000L;
+    /** Wake states of a proposal that still waits for the user (asking now, or snoozed until later). */
+    static final Set<String> OPEN_PROPOSAL = Set.of("proposed", "snoozed");
     static final long RETAIN_MS = 7 * 24 * 3_600_000L, PRUNE_EVERY_MS = 60_000;
     static final int MAX_EVENTS_PER_WAKE = 50, MAX_BUFFERED_PER_THREAD = 200;
     static final int MAX_BINDINGS_PER_THREAD = 32, MAX_BINDINGS = 256, MAX_EVENTS = 1000, MAX_DEDUPE = 4096;
@@ -255,6 +258,12 @@ final class ProactiveEventBus {
                     .put("once", false).put("createdBy", before == null ? (caller.isUser() ? "user" : "agent") : before.getString("createdBy"))
                     .put("createdAt", before == null ? now : before.getLong("createdAt")).put("updatedAt", now)
                     .put("revision", before == null ? 1 : before.getLong("revision") + 1);
+            // Sender selectors (notification, sms, missed_call): an omitted list keeps its value, null or [] clears it.
+            JSONObject selectors = ProactiveEventSources.selectors(source, spec, before);
+            for (Iterator<String> it = selectors.keys(); it.hasNext(); ) {
+                String field = it.next();
+                binding.put(field, selectors.get(field));
+            }
             Object dnd = spec.has("doNotDisturb") ? spec.opt("doNotDisturb") : base.opt("doNotDisturb");
             JSONObject window = doNotDisturb(dnd);
             if (window != null) binding.put("doNotDisturb", window);
@@ -393,7 +402,7 @@ final class ProactiveEventBus {
         JSONArray wakes = next.getJSONArray("wakes"), keptWakes = new JSONArray();
         for (int i = 0; i < wakes.length(); i++) {
             JSONObject wake = wakes.getJSONObject(i);
-            if (!Set.of("materializing", "queued", "proposed", "confirmed").contains(wake.getString("state"))) continue;
+            if (!Set.of("materializing", "queued", "proposed", "snoozed", "confirmed").contains(wake.getString("state"))) continue;
             keptWakes.put(wake);
             JSONArray ids = wake.getJSONArray("eventIds");
             for (int j = 0; j < ids.length(); j++) needed.add(ids.getString(j));
@@ -422,6 +431,8 @@ final class ProactiveEventBus {
                 if (!binding.optBoolean("enabled") || binding.optBoolean("consumed")) continue;
                 if (!binding.getString("source").equals(source)) continue;
                 if (!bindingKey.equals(key) && !ANY_KEY.equals(bindingKey)) continue;
+                // User-written sender selectors: exact or glob comparisons on named sender fields, never interpretation.
+                if (!ProactiveEventSources.selects(binding, source, key, payload)) continue;
             }
             String thread = binding.getString("threadId");
             // An agent's own emission (or a first-party event about its own task) never wakes its own conversation.
@@ -607,7 +618,7 @@ final class ProactiveEventBus {
             String state = wake.getString("state");
             boolean running = wake.getString("kind").equals("wake") && Set.of("materializing", "queued").contains(state) || state.equals("confirmed");
             if (kind.equals("wake") && running && wake.getString("threadId").equals(binding.getString("threadId"))) return true;
-            boolean open = wake.getString("kind").equals("proposal") && Set.of("materializing", "proposed").contains(state);
+            boolean open = wake.getString("kind").equals("proposal") && Set.of("materializing", "proposed", "snoozed").contains(state);
             if (kind.equals("proposal") && open && wake.getString("bindingId").equals(binding.getString("id"))) return true;
         }
         return false;
@@ -689,7 +700,8 @@ final class ProactiveEventBus {
         JSONArray wakes = next.getJSONArray("wakes");
         for (int i = 0; i < wakes.length(); i++) {
             JSONObject wake = wakes.getJSONObject(i);
-            if (!wake.getString("state").equals("proposed") || now - wake.getLong("createdAt") < PROPOSAL_TTL_MS) continue;
+            // The 24-hour answer window restarts when a snoozed proposal asks again; a snoozed one never expires.
+            if (!wake.getString("state").equals("proposed") || now - wake.optLong("proposedAt", wake.getLong("createdAt")) < PROPOSAL_TTL_MS) continue;
             wake.put("state", "expired").put("settledAt", now);
             String task = wake.getString("taskId");
             settle(next, d -> d.getString("taskId").equals(task) && d.getString("state").equals("proposed"), "expired", "proposal_expired");
@@ -717,6 +729,7 @@ final class ProactiveEventBus {
             if (!wake.getString("state").equals("materializing")) return null;
             boolean auto = wake.getString("kind").equals("wake");
             wake.put("state", auto ? "queued" : "proposed");
+            if (!auto) wake.put("proposedAt", clock.getAsLong());
             settle(next, d -> d.getString("taskId").equals(taskId) && Set.of("waking", "proposing").contains(d.getString("state")), auto ? "woken" : "proposed", null);
             return null;
         });
@@ -744,7 +757,8 @@ final class ProactiveEventBus {
     synchronized JSONObject confirm(String taskId, String permissionMode) throws Exception {
         return change(next -> {
             JSONObject wake = wakeIn(next, taskId);
-            if (!wake.getString("state").equals("proposed")) throw new IllegalStateException("EVENT_PROPOSAL_NOT_OPEN");
+            if (!OPEN_PROPOSAL.contains(wake.getString("state"))) throw new IllegalStateException("EVENT_PROPOSAL_NOT_OPEN");
+            wake.remove("snoozeUntil");
             String permission = permissionMode == null || permissionMode.isEmpty() ? wake.getJSONObject("binding").getString("permissionMode") : permissionMode;
             if (!PERMISSION_MODES.contains(permission)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
             wake.put("state", "confirmed").put("permissionMode", permission).put("settledAt", clock.getAsLong());
@@ -756,10 +770,50 @@ final class ProactiveEventBus {
     synchronized JSONObject decline(String taskId) throws Exception {
         return change(next -> {
             JSONObject wake = wakeIn(next, taskId);
-            if (!wake.getString("state").equals("proposed")) throw new IllegalStateException("EVENT_PROPOSAL_NOT_OPEN");
+            if (!OPEN_PROPOSAL.contains(wake.getString("state"))) throw new IllegalStateException("EVENT_PROPOSAL_NOT_OPEN");
+            wake.remove("snoozeUntil");
             wake.put("state", "declined").put("settledAt", clock.getAsLong());
             settle(next, d -> d.getString("taskId").equals(taskId) && d.getString("state").equals("proposed"), "declined", null);
             return new JSONObject(wake.toString());
+        });
+    }
+
+    /**
+     * User-only: ask again later. The proposal leaves the user's attention until {@code until} (epoch ms,
+     * 1 minute to 24 hours ahead), then {@link #resurfaceDue} makes it `proposed` again with a fresh
+     * 24-hour answer window. Its events stay reserved for it, so nothing is lost or duplicated meanwhile.
+     */
+    synchronized JSONObject snooze(String taskId, long until) throws Exception {
+        return change(next -> {
+            long now = clock.getAsLong();
+            JSONObject wake = wakeIn(next, taskId);
+            if (!wake.getString("kind").equals("proposal") || !OPEN_PROPOSAL.contains(wake.getString("state")))
+                throw new IllegalStateException("EVENT_PROPOSAL_NOT_OPEN");
+            if (until < now + MIN_SNOOZE_MS || until > now + MAX_SNOOZE_MS) throw new IllegalArgumentException("EVENT_SNOOZE_OUT_OF_RANGE");
+            wake.put("state", "snoozed").put("snoozeUntil", until).put("snoozedAt", now).put("snoozeCount", wake.optInt("snoozeCount") + 1);
+            return new JSONObject(wake.toString());
+        });
+    }
+
+    /** Snoozed proposals whose time came: they ask the user again. The caller refreshes their jobs and notifies. */
+    synchronized List<JSONObject> resurfaceDue() throws Exception {
+        long now = clock.getAsLong();
+        boolean any = false;
+        JSONArray current = state.getJSONArray("wakes");
+        for (int i = 0; i < current.length() && !any; i++)
+            any = current.getJSONObject(i).getString("state").equals("snoozed") && current.getJSONObject(i).optLong("snoozeUntil") <= now;
+        if (!any) return List.of();
+        return change(next -> {
+            List<JSONObject> due = new ArrayList<>();
+            JSONArray wakes = next.getJSONArray("wakes");
+            for (int i = 0; i < wakes.length(); i++) {
+                JSONObject wake = wakes.getJSONObject(i);
+                if (!wake.getString("state").equals("snoozed") || wake.optLong("snoozeUntil") > now) continue;
+                wake.put("state", "proposed").put("proposedAt", now).put("resurfacedAt", now).put("lastSnoozeUntil", wake.getLong("snoozeUntil"));
+                wake.remove("snoozeUntil");
+                due.add(new JSONObject(wake.toString()));
+            }
+            return due;
         });
     }
 
@@ -768,7 +822,7 @@ final class ProactiveEventBus {
         JSONArray wakes = state.getJSONArray("wakes");
         for (int i = 0; i < wakes.length(); i++) {
             JSONObject wake = wakes.getJSONObject(i);
-            if (!wake.getString("state").equals("proposed")) continue;
+            if (!OPEN_PROPOSAL.contains(wake.getString("state"))) continue;
             if (!caller.isUser() && !wake.getString("threadId").equals(caller.threadId())) continue;
             result.put(new JSONObject(wake.toString()));
         }
@@ -893,7 +947,10 @@ final class ProactiveEventBus {
             JSONArray wakes = next.getJSONArray("wakes");
             for (int i = 0; i < wakes.length(); i++) {
                 JSONObject wake = wakes.getJSONObject(i);
-                if (wake.getString("threadId").equals(thread) && wake.getString("state").equals("proposed")) wake.put("state", "declined").put("reason", "thread_removed");
+                if (wake.getString("threadId").equals(thread) && OPEN_PROPOSAL.contains(wake.getString("state"))) {
+                    wake.remove("snoozeUntil");
+                    wake.put("state", "declined").put("reason", "thread_removed");
+                }
             }
             return new JSONObject().put("threadId", thread).put("bindingsRemoved", ids.size()).put("droppedDeliveries", dropped);
         });
@@ -912,7 +969,7 @@ final class ProactiveEventBus {
         JSONArray wakes = next.getJSONArray("wakes"), keptWakes = new JSONArray();
         for (int i = 0; i < wakes.length(); i++) {
             JSONObject wake = wakes.getJSONObject(i);
-            boolean live = Set.of("materializing", "queued", "proposed", "confirmed").contains(wake.getString("state"));
+            boolean live = Set.of("materializing", "queued", "proposed", "snoozed", "confirmed").contains(wake.getString("state"));
             if (live || now - wake.optLong("settledAt", wake.getLong("createdAt")) < RETAIN_MS) {
                 keptWakes.put(wake);
                 JSONArray ids = wake.getJSONArray("eventIds");
@@ -936,23 +993,26 @@ final class ProactiveEventBus {
     }
 
     synchronized JSONObject status() throws Exception {
-        int pending = 0, buffered = 0;
+        int pending = 0, buffered = 0, snoozed = 0;
         JSONArray deliveries = state.getJSONArray("deliveries");
         for (int i = 0; i < deliveries.length(); i++) {
             String s = deliveries.getJSONObject(i).getString("state");
             if (s.equals("pending")) pending++;
             if (s.equals("buffered")) buffered++;
         }
+        JSONArray wakes = state.getJSONArray("wakes");
+        for (int i = 0; i < wakes.length(); i++) if (wakes.getJSONObject(i).getString("state").equals("snoozed")) snoozed++;
         return new JSONObject().put("schema", "taku.events.status/1").put("bindings", state.getJSONObject("bindings").length())
                 .put("events", state.getJSONArray("events").length()).put("pendingDeliveries", pending).put("bufferedDeliveries", buffered)
-                .put("openProposals", proposals(Caller.user()).length())
+                .put("openProposals", proposals(Caller.user()).length()).put("snoozedProposals", snoozed)
                 .put("limits", new JSONObject().put("bindingsPerConversation", MAX_BINDINGS_PER_THREAD).put("bindings", MAX_BINDINGS)
                         .put("payloadBytes", MAX_PAYLOAD_BYTES).put("eventsPerWake", MAX_EVENTS_PER_WAKE).put("bufferedPerConversation", MAX_BUFFERED_PER_THREAD)
                         .put("sourceEventsPerMinute", SOURCE_EVENTS_PER_MINUTE).put("conversationEmitsPerHour", THREAD_EMITS_PER_HOUR)
                         .put("agentWaitWakesPerDay", AGENT_WAIT_WAKES_PER_DAY).put("waitMs", new JSONArray().put(MIN_WAIT_MS).put(MAX_WAIT_MS))
                         .put("debounceMs", MAX_DEBOUNCE_MS).put("immediateCeilingMs", IMMEDIATE_CEILING_MS)
                         .put("batchWindowMs", new JSONArray().put(MIN_BATCH_MS).put(MAX_BATCH_MS)).put("quietWindowMs", new JSONArray().put(MIN_QUIET_MS).put(MAX_QUIET_MS))
-                        .put("retentionMs", RETAIN_MS).put("proposalTtlMs", PROPOSAL_TTL_MS).put("cronCatchUpMs", CRON_CATCH_UP_MS));
+                        .put("retentionMs", RETAIN_MS).put("proposalTtlMs", PROPOSAL_TTL_MS).put("cronCatchUpMs", CRON_CATCH_UP_MS)
+                        .put("snoozeMs", new JSONArray().put(MIN_SNOOZE_MS).put(MAX_SNOOZE_MS)));
     }
 
     /** Recent event metadata (newest first) for diagnostics; payloads only when asked. */

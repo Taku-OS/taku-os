@@ -26,6 +26,8 @@ public final class ComposerStateTest {
         pluginDraft();
         pluginSubmission();
         pluginLifecycle();
+        quoteProtocol();
+        quoteLifecycle();
         System.out.println("PASS ComposerStateTest");
     }
 
@@ -551,6 +553,85 @@ public final class ComposerStateTest {
     }
 
     private interface Checked { void run() throws Exception; }
+    private static JSONObject quote(String id, String kind, String text) throws Exception {
+        return new JSONObject().put("id", id).put("kind", kind).put("text", text);
+    }
+
+    private static void quoteProtocol() throws Exception {
+        String set = new JSONObject().put("threadId", THREAD).put("expectedRevision", "")
+                .put("quote", quote("turn-1/reply", "reply", "Your flight is booked.")).toString();
+        check(AgentGatewayProtocol.request("composer/quote/set", set).getJSONObject("quote").getString("kind").equals("reply"), "quote set accepts a reply");
+        check(AgentGatewayProtocol.request("composer/quote/clear", new JSONObject().put("threadId", THREAD).put("expectedRevision", "").toString())
+                .length() == 2, "quote clear takes the thread and revision");
+        for (JSONObject bad : new JSONObject[]{quote("has space", "reply", "x"), quote("a", "photo", "x"), quote("a", "reply", "  \n "),
+                quote("a", "reply", "x").put("extra", 1), quote("a", "reply", "x").put("title", 3)})
+            rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/quote/set", new JSONObject(set).put("quote", bad).toString()));
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/quote/set", new JSONObject(set).put("quote", "text").toString()));
+        JSONObject submit = new JSONObject().put("threadId", THREAD).put("requestId", "00000000-0000-4000-8000-000000000020")
+                .put("revision", "r").put("action", "sendMessage").put("attachmentIds", new JSONArray());
+        check(AgentGatewayProtocol.request("composer/submit", new JSONObject(submit.toString()).put("quoteId", "turn-1/reply").toString())
+                .getString("quoteId").equals("turn-1/reply"), "submit accepts a quote id");
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/submit", new JSONObject(submit.toString()).put("quoteId", "a b").toString()));
+        JSONObject cleaned = ComposerQuote.resolve(quote("m", "task", "line one\nline\u0007two").put("title", " Trip\nplan "));
+        check(cleaned.getString("text").equals("line one\nline two") && cleaned.getString("title").equals("Trip plan"), "quotes keep newlines and drop controls");
+        check(ComposerQuote.resolve(quote("m", "reply", "x".repeat(5000))).getString("text").length() == ComposerQuote.TEXT_LIMIT, "long quotes are cut");
+        // What is stored is what the send keeps: format controls go, and a quote of nothing else is refused at once.
+        check(ComposerQuote.resolve(quote("m", "reply", "a\u202Eb\u200Bc\uD800")).getString("text").equals("abc"), "format controls and lone surrogates go");
+        rejects("INVALID_ARGUMENT", () -> ComposerQuote.resolve(quote("m", "reply", "\u200B\u2066")));
+    }
+
+    private static void quoteLifecycle() throws Exception {
+        MemoryPreferences prefs = new MemoryPreferences();
+        JSONObject quoted = ComposerQuote.resolve(quote("turn-1/reply", "reply", "Your flight is booked."));
+        JSONObject state = ComposerState.setQuote(prefs, THREAD, "", quoted);
+        check(state.getJSONObject("quote").toString().equals(quoted.toString()) && !state.getString("revision").isEmpty(), "the snapshot shows the quote");
+        String revision = state.getString("revision");
+        check(ComposerState.setQuote(prefs, THREAD, revision, quoted).getString("revision").equals(revision), "re-quoting the same item keeps the revision");
+        conflict(revision, () -> ComposerState.clearQuote(prefs, THREAD, "stale"));
+        revision = ComposerState.write(prefs, THREAD, revision, "Which seat?").getString("revision");
+        JSONObject input = new JSONObject().put("threadId", THREAD).put("action", "sendMessage").put("revision", revision)
+                .put("requestId", "00000000-0000-4000-8000-000000000021").put("attachmentIds", new JSONArray()).put("quoteId", "other");
+        rejects("QUOTE_UNAVAILABLE", () -> STORE.reserveSubmission(prefs, input, (thread, options) -> kotlin.Unit.INSTANCE));
+        input.put("quoteId", "turn-1/reply");
+        JSONObject request = STORE.reserveSubmission(prefs, input, (thread, options) -> kotlin.Unit.INSTANCE).getFirst();
+        check(request.getJSONObject("options").getJSONObject("quote").getString("text").equals("Your flight is booked."), "the request carries the quote");
+        check(ComposerState.read(prefs, THREAD).getJSONArray("pendingReceipts").getJSONObject(0).getString("quoteId").equals("turn-1/reply"),
+                "the pending receipt names its quote");
+        JSONArray content = org.agentos.lab.ComposerInput.text(request.getString("text"));
+        org.agentos.lab.ComposerInput.appendQuote(content, request.getJSONObject("options").getJSONObject("quote"));
+        String note = content.getJSONObject(1).getString("text");
+        check(note.equals("The user's message replies to an earlier reply from Taku (quote: reply, id: turn-1/reply). Quoted:\nYour flight is booked.")
+                && org.agentos.lab.ComposerInput.isQuote(note), "the turn states what the message replies to");
+        JSONArray task = new JSONArray();
+        org.agentos.lab.ComposerInput.appendQuote(task, quote("t", "task", "Booking").put("title", "Say \"hi\""));
+        check(org.agentos.lab.ComposerInput.isQuote(task.getJSONObject(0).getString("text")), "a titled quote note is recognised");
+        STORE.finishSubmission(prefs, request, true);
+        check(ComposerState.read(prefs, THREAD).isNull("quote"), "an accepted send clears the quote");
+
+        revision = ComposerState.setQuote(prefs, THREAD, ComposerState.read(prefs, THREAD).getString("revision"), quoted).getString("revision");
+        revision = ComposerState.write(prefs, THREAD, revision, "again").getString("revision");
+        JSONObject plain = new JSONObject(input.toString()).put("revision", revision).put("requestId", "00000000-0000-4000-8000-000000000022");
+        plain.remove("quoteId");
+        JSONObject unquoted = STORE.reserveSubmission(prefs, plain, (thread, options) -> kotlin.Unit.INSTANCE).getFirst();
+        check(!unquoted.getJSONObject("options").has("quote"), "a submit without quoteId sends no quote");
+        STORE.finishSubmission(prefs, unquoted, true);
+        check(!ComposerState.read(prefs, THREAD).isNull("quote"), "an unsent quote stays in the draft");
+
+        JSONObject handed = ComposerState.handoff(prefs, THREAD, "00000000-0000-4000-8000-000000000023", "from Home");
+        check(handed.isNull("quote") && handed.getJSONArray("recovery").getJSONObject(0).getJSONObject("quote").getString("id").equals("turn-1/reply"),
+                "a handoff clears the quote and keeps it recoverable");
+        String empty = ComposerState.write(prefs, THREAD, handed.getString("revision"), "").getString("revision");
+        JSONObject back = ComposerState.restore(prefs, THREAD, empty, handed.getJSONArray("recovery").getJSONObject(0).getString("id"));
+        check(back.getJSONObject("quote").getString("id").equals("turn-1/reply"), "restoring brings the quote back");
+        JSONObject cleared = ComposerState.clearQuote(prefs, THREAD, back.getString("revision"));
+        check(cleared.isNull("quote"), "clear removes the quote");
+        rejects("QUOTE_UNAVAILABLE", () -> ComposerState.clearQuote(prefs, THREAD, cleared.getString("revision")));
+
+        MemoryPreferences slot = new MemoryPreferences();
+        String source = ComposerState.setQuote(slot, "", "", quoted).getString("revision");
+        check(STORE.move(slot, source, TARGET).getJSONObject("quote").getString("id").equals("turn-1/reply"), "moving the new-conversation draft carries its quote");
+    }
+
     private static void rejects(String code, Checked request) throws Exception {
         try { request.run(); }
         catch (IOException expected) { check(code.equals(expected.getMessage()), "expected " + code); return; }
