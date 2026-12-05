@@ -41,10 +41,15 @@ Permissions`):
   deterministic package checks and bounded model review cached per APK
   fingerprint; `memory.write` and `taku.root` remain manual-only.
 - **`yolo`**: grants `memory.read`, `memory.write`, and `taku.control` to
-  installed apps, while `taku.root` stays gated behind an independent opt-in
-  `allowRootInYolo` toggle. Global settings mutations (`Memory` `configure`,
-  `SystemAi` `configure`, `Audio` `fal` credential replacement) remain restricted
-  to the trusted system/Agent/GUI plane in every mode.
+  installed apps, while `taku.root` always needs a manual grant for the specific
+  app, bound to its signing certificate. An app without a single signing
+  certificate (multiple or rotated signers) can't hold `taku.root`; `check`,
+  the broker socket and God Mode all apply this rule. The former "Root for all apps" switch
+  (`allowRootInYolo`) is retired: the snapshot always reports `false`, and
+  `setMode` with `allowRootInYolo:true` returns `ROOT_FOR_ALL_UNSUPPORTED`.
+  Global settings mutations (`Memory` `configure`, `SystemAi` `configure`, Fal
+  and Gemini Live key changes) remain restricted to the trusted system/Agent/GUI
+  plane in every mode.
 
 When authorized under an active mode or grant, the following surfaces are exposed:
 
@@ -63,8 +68,9 @@ When authorized under an active mode or grant, the following surfaces are expose
 | `org.agentos.assistant.open-access` / `dining/poll/state`, `dining/poll/watch`, booking decision and receipt methods | Requires `taku.root`. Reads the exact sent poll's watch and the booking offer, form, task and verified receipt. The native watch supplies actual vote counts. Booking actions require the current offer key and the same native validation as the GUI. |
 | `org.agentos.assistant.open-access` / `dining/poll/calendar-*`, `dining/poll/ride-*` | Requires `taku.root`. Reads the Calendar and ride continuations for a verified reservation. The same offer keys and native forms govern GUI and Agent actions. The ride task hands its existing Uber screen to the user for the final decision. |
 | `org.agentos.assistant.open-access` / `account/status` | Reads whether ChatGPT is signed in, whether AI is available (ChatGPT or Magpie), the plan type and the account phase. The sign-in URL and one-time code are never included. |
-| `org.taku.widgets.data` and `WidgetActionActivity` | Reads media/alarm metadata, invokes media transport and launches the corresponding calendar/alarm/music UI. |
-| `org.taku.weather.data` | Reads cached city/weather, changes location and requests forecast/geocoding. The shared request limits bound ordinary repeated traffic, not malicious process restarts. |
+| `org.taku.widgets.data` | Reads media/alarm metadata, invokes media transport and launches the corresponding calendar/alarm/music UI. Third-party callers need `taku.control`. |
+| `WidgetActionActivity` (no grant needed) | Opens the clock, alarms, calendar or music app and sends play/pause, next or previous. Any app can already do this through public intents and `AudioManager.dispatchMediaKeyEvent`, and the Agent's `am start` path depends on it, so it stays exported. |
+| `org.taku.weather.data` | Reads cached city/weather, changes location and requests forecast/geocoding. Third-party callers need `taku.control`. The shared request limits bound ordinary repeated traffic, not malicious process restarts. |
 
 `Binder.clearCallingIdentity()` makes provider work run in its component's identity;
 it does not establish trust in the original caller. The audio broker's engine UID
@@ -76,9 +82,9 @@ app UID rather than sharing the platform UID.
 
 These are concrete privacy, configuration-integrity and side-effect risks if an
 untrusted app is installed. Removing those risks by allowing only signed callers
-would change the product access contract, and is not performed in PR #57's security
-follow-up. Documenting the choice does not resolve a security check that requires
-caller isolation; acceptance must be reconciled with the repository's security policy.
+would change the product access contract. Documenting the choice does not resolve
+a security check that requires caller isolation; acceptance must be reconciled
+with the repository's security policy.
 The release package list currently includes Clock/Weather under
 `PRODUCT_PACKAGES_DEBUG`; that packaging fact is not an access-control guarantee
 for installed APKs or other build variants.

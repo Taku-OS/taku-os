@@ -7,7 +7,7 @@ Taku Assistant → local Codex app-server → local Magpie → model service
                   native thread / turn / item             DeepSeek, etc.
 ```
 
-“Local” means Codex and the routing gateway run on the phone; DeepSeek inference still calls its online API. The runtime does not rely on MacBook forwarding or reuse a desktop Magpie process.
+“Local” means Codex and the routing gateway run on the phone; DeepSeek inference still calls its online API. The runtime does not rely on host-machine forwarding or reuse a desktop Magpie process.
 
 ## Usage
 
@@ -41,9 +41,9 @@ See [Agent module](../../docs/agent-module.md), [v57 synthetic regression](../..
 | Launch wrapper | `/system_ext/bin/magpie` |
 | Upstream Android ARM64 binary | `/system_ext/bin/magpie-runtime` |
 | init service | `/system_ext/etc/init/taku-magpie.rc`, service name `taku_magpie` |
-| Gateway and administration page | `127.0.0.1:3425`, `127.0.0.1:3430` |
+| Gateway and administration page | `127.0.0.1:3425` (UID 0/1000 only, `taku_ai` chain), `127.0.0.1:3430` (UID 0/1000 and TakuAgent only, `taku_ai_web` chain) |
 | Private configuration and API credentials | `/data/local/agentos/magpie/config/magpie/` |
-| Administration-entry credential | `/data/local/agentos/magpie/web.key` |
+| Administration-entry credential | `/data/local/agentos/magpie/web.key`, regenerated at every `magpie serve` start; shown only in TakuAgent's non-exported console activity |
 | Current connection selection | `/data/local/agentos/magpie/connection.json`, containing only mode / model |
 | HOME, cache, temporary files | `/data/local/agentos/magpie/{home,cache,data,state,tmp}` |
 | Upstream MIT license | `/system_ext/etc/magpie-LICENSE` |
@@ -76,8 +76,9 @@ Codex 0.161.0 uses `model_provider=magpie`, `wire_api=responses`, native catalog
 
 ```sh
 bash system/assistant/build.sh
+bash system/assistant/test-native-routing-host.sh
+bash system/assistant/test-system-ai-host.sh
 TAKU_SERIAL=emulator-5634 bash system/assistant/test-magpie-runtime.sh
-bash system/assistant/test-agent-interface.sh --test testModelConnection
 npm run verify
 
 # Jev protocol, credential migration, and draft regression (all use synthetic data)

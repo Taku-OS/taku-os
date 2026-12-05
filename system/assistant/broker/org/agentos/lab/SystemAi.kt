@@ -485,7 +485,7 @@ internal class SystemAi {
             c.instanceFollowRedirects = false
             c.connectTimeout = minOf(1800, readTimeoutMs)
             c.readTimeout = readTimeoutMs
-            c.setRequestProperty("Authorization", "Bearer taku-system-ai")
+            c.setRequestProperty("Authorization", MagpieGatewayAuth.bearerHeader())
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             return c
         }

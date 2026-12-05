@@ -135,7 +135,7 @@ The microphone/speech smokes require AudioHostActivity visible. They check actua
 
 `RecognitionProbe` separately exercises the production StreamingRecognizer using prepared synthetic PCM16 mono/16kHz files `/data/local/tmp/taku-audio-incoming.pcm` and `taku-audio-outgoing.pcm`. These fixture checks do not certify human ASR/TTS quality. `policy-smoke.mjs` requires the freshly compiled NativeSocketProbe at `/data/local/tmp/taku-audio-native-probe.jar`; it disables the voice switch during recording, checks revocation, then restores its previous effective value.
 
-The mediaPlayback foreground service and focus lifecycle follow the [Android audio-focus requirements](https://developer.android.com/media/optimize/audio-focus). Model configuration follows the [official sherpa Kokoro example](https://github.com/k2-fsa/sherpa-onnx/blob/master/java-api-examples/NonStreamingTtsKokoroZhEn.java); actual supported quality/voices require the project's separate acceptance.
+The mediaPlayback foreground service and focus lifecycle follow the [Android audio-focus requirements](https://developer.android.com/media/optimize/audio-focus). Model configuration follows the [official sherpa-onnx Java API examples](https://github.com/k2-fsa/sherpa-onnx/tree/master/java-api-examples); actual supported quality/voices require the project's separate acceptance.
 
 ## Experimental call and continuous modes
 
