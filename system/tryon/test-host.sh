@@ -22,6 +22,7 @@ done
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.api.ApiArgumentsTest
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.api.CredentialWriteGateTest
 python3 "$MODULE_ROOT/tests/check-boundaries.py"
+python3 "$MODULE_ROOT/tests/test-native-deps.py"
 
 python3 "$MODULE_ROOT/tests/presentation/test-service-control.py"
 python3 "$MODULE_ROOT/tests/presentation/test-move-api.py"

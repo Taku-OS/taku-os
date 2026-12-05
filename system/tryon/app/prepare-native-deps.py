@@ -7,6 +7,8 @@ import io
 import json
 import shutil
 import tempfile
+import time
+import urllib.error
 from pathlib import Path
 import urllib.request
 import zipfile
@@ -18,6 +20,43 @@ DEFAULT = ROOT / 'out/tryon-native-deps'
 
 def verify(path, artifact):
     return path.is_file() and path.stat().st_size == artifact['bytes'] and hashlib.sha256(path.read_bytes()).hexdigest() == artifact['sha256']
+
+
+def fetch_verified(path, artifact):
+    """Retry transient transfers; never admit bytes that differ from the lock."""
+    for attempt in range(4):
+        temporary = None
+        delay = 2 ** attempt
+        try:
+            request = urllib.request.Request(artifact['url'], headers={'User-Agent': 'Taku-build-dependency-fetch/1'})
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + '.', suffix='.download', delete=False) as output:
+                temporary = Path(output.name)
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    remaining = artifact['bytes'] + 1
+                    while remaining:
+                        chunk = response.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        output.write(chunk)
+                        remaining -= len(chunk)
+            if not verify(temporary, artifact):
+                raise ValueError('downloaded dependency differs from lock: ' + path.name)
+            temporary.replace(path)
+            return
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code not in (408, 429, 500, 502, 503, 504) or attempt == 3:
+                raise
+            retry_after = error.headers.get('Retry-After', '') if error.headers else ''
+            if retry_after.isdecimal():
+                delay = min(max(delay, int(retry_after)), 30)
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == 3:
+                raise
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        time.sleep(delay)
 
 
 def prepare(root, download=False):
@@ -35,25 +74,7 @@ def prepare(root, download=False):
             if not download:
                 raise ValueError('missing offline dependency; explicitly run prepare-native-deps.py --download: ' + name)
             path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = None
-            try:
-                request = urllib.request.Request(artifact['url'], headers={'User-Agent': 'Taku-build-dependency-fetch/1'})
-                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=name + '.', suffix='.download', delete=False) as output:
-                    temporary = Path(output.name)
-                    with urllib.request.urlopen(request, timeout=60) as response:
-                        remaining = artifact['bytes'] + 1
-                        while remaining:
-                            chunk = response.read(min(65536, remaining))
-                            if not chunk:
-                                break
-                            output.write(chunk)
-                            remaining -= len(chunk)
-                if not verify(temporary, artifact):
-                    raise ValueError('downloaded dependency differs from lock: ' + name)
-                temporary.replace(path)
-            finally:
-                if temporary is not None:
-                    temporary.unlink(missing_ok=True)
+            fetch_verified(path, artifact)
         if name.endswith('.aar'):
             with zipfile.ZipFile(path) as archive:
                 for entry in archive.namelist():
