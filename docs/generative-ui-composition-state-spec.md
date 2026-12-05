@@ -483,7 +483,7 @@ What is the weather like today?
 - Refresh same matter/view, retaining city; explicit update time, no extra cards/long-term rules.
 - Large temperature, unit, and forecast readable at 360dp/411dp and enlarged fonts; standalone gradient.
 
-**Design reference**: [Expected card for prompt 1](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/01.png?raw=true).
+**Design reference**: Prompt 1 expected-card design figure (archived externally).
 
 ### 02. Ride home
 
@@ -503,7 +503,7 @@ Call me a ride home.
 - No order before unified confirmation; repeats correspond to at most one actual order; changed price/address reconfirms.
 - Requesting, accepted, driver/vehicle, and cancellation receipts update the original card; hiding does not cancel.
 
-**Design reference**: [Expected card for prompt 2](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/02.png?raw=true).
+**Design reference**: Prompt 2 expected-card design figure (archived externally).
 
 ### 03. Today's parcels
 
@@ -523,7 +523,7 @@ Summarize parcels arriving today and their pickup deadlines.
 - Missing deadline says Not provided; No arrivals today only when source coverage is complete and empty.
 - If implemented, lock screen shares count while hiding pickup codes/private data; otherwise mark untested.
 
-**Design reference**: [Expected card for prompt 3](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/03.png?raw=true).
+**Design reference**: Prompt 3 expected-card design figure (archived externally).
 
 ### 04. Today's flights
 
@@ -543,7 +543,7 @@ Check today's flight schedule.
 - Unannounced gates and unknown transport/location explained locally; no unsupported departure advice.
 - Changes update in place with source access; elapsed time is not actual departure/arrival status.
 
-**Design reference**: [Expected card for prompt 4](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/04.png?raw=true).
+**Design reference**: Prompt 4 expected-card design figure (archived externally).
 
 ### 05. Music playback
 
@@ -563,7 +563,7 @@ Play a song.
 - Play/pause/track changes synchronize real receipts; unsupported actions cannot appear falsely active. Pause freezes and track change resets anchors.
 - Clamp progress; time such as 2:22 without duplicate zero-padding; no default long-term Panel.
 
-**Design reference**: [Expected card for prompt 5](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/05.png?raw=true).
+**Design reference**: Prompt 5 expected-card design figure (archived externally).
 
 ### 06. Recover a jacket, compare prices, monitor price
 
@@ -583,7 +583,7 @@ Find the jacket I saw last week, compare Black Friday final prices, and notify m
 - Trigger strictly below, never at 145; continuous lows/restarts do not repeat. Rule enablement/threshold inspectable/editable.
 - Pausing price checks preserves results; same Matter/Panel updates. Dismissing current reminder retains rule/Panel; purchase separately confirmed.
 
-**Design reference**: [Expected card for prompt 6](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/06.png?raw=true).
+**Design reference**: Prompt 6 expected-card design figure (archived externally).
 
 ### 07. One-time Luckin coffee
 
@@ -603,7 +603,7 @@ Order me an oat latte from Luckin; ask me before placing the order.
 - Await explicit confirmation after final product, delivery location, and fee-inclusive total are complete; price changes reconfirm.
 - At most one order per confirmation; reconcile unknown outcomes first. Pickup code/progress/receipt follow original Matter; no default long-term Panel suggestion.
 
-**Design reference**: [Expected card for prompt 7](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/07.png?raw=true).
+**Design reference**: Prompt 7 expected-card design figure (archived externally).
 
 ### 08. Workday coffee schedule and orders
 
@@ -624,7 +624,7 @@ Remind me every workday at 8:50 a.m. to order a Studio North oat latte; ask befo
 - Confirm each cup independently; Later/Not now/Skip today preserves future rules. Pause, remove Panel, and cancel today's order are distinct.
 - Reopen retains time/options/history/actual state; removing view does not affect rule.
 
-**Design reference**: [Expected card for prompt 8](https://github.com/QuantVela/taku-os-goose/blob/72849f7fee7c067419673f15415bdd6824c842ac/images/08-v2.png?raw=true).
+**Design reference**: Prompt 8 expected-card design figure (`08-v2`, archived externally).
 
 ### 09. Dinner with friends, ordering, and splitting costs
 
@@ -644,7 +644,7 @@ Remind me every workday at 8:50 a.m. to order a Studio North oat latte; ask befo
 - Me $36, Maya $48, Leo $36, Jun $48 total $168; Maya does not pay herself; other three owe $120 total.
 - Confirm reservation, ordering, and external payment requests separately; actual evidence distinguishes paid/unpaid.
 
-**Design reference**: [Expected card for prompt 9](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/09.png?raw=true).
+**Design reference**: Prompt 9 expected-card design figure (archived externally).
 
 ### 10. Group-chat extraction and dinner poll
 
@@ -664,7 +664,7 @@ Original prompt (translated): “Use the group chat to arrange dinner for four o
 - Poll supports selection/submission/update; confirm before sending/sharing. Draft is not Sent; duplicate replies do not duplicate votes.
 - Deadline, nonresponses, ties have state/next steps; later reservation, departure, ride, ordering, splitting retain Matter/address.
 
-**Design reference**: [Expected card for prompt 10](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/10.png?raw=true).
+**Design reference**: Prompt 10 expected-card design figure (archived externally).
 
 ### 11. Five-day Kyoto itinerary
 
@@ -684,7 +684,7 @@ Original prompt (translated): “Put the five-day Kyoto itinerary, places, and r
 - Places/reservations cross-reference; confirmed/pending distinct; missing date/time flagged; maps require actual map data.
 - Panel follow-ups retain Kyoto context; chat/history return to same Panel; reopen retains selections/edits.
 
-**Design reference**: [Expected card for prompt 11](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/11.png?raw=true).
+**Design reference**: Prompt 11 expected-card design figure (archived externally).
 
 ### 12. Home controls and arrival reminder
 
@@ -705,7 +705,7 @@ Original prompt (translated): “Put the home's air conditioner, lights, curtain
 - Distinguish sending from device confirmation; failure/unknown cannot falsely report 23°C achieved. Chat/GUI use the same receipt.
 - Explicit arrival condition/authorization; connection is not execution. Missing location cannot auto-adjust temperature; device control follows shared authorization/confirmation.
 
-**Design reference**: [Prompt 12 initial card](https://github.com/QuantVela/taku-os-goose/blob/72849f7fee7c067419673f15415bdd6824c842ac/images/12-initial.png?raw=true) · [Same card after follow-up](https://github.com/QuantVela/taku-os-goose/blob/72849f7fee7c067419673f15415bdd6824c842ac/images/12-updated.png?raw=true).
+**Design reference**: Prompt 12 initial-card and updated-card design figures (`12-initial`, `12-updated`, archived externally).
 
 ### 13. Camera style customization
 
@@ -725,7 +725,7 @@ Original prompt (translated): “Customize my camera: warmer and film-like, whil
 - Apply/capture output matches preview; black/white updates existing My camera/control state without creating another.
 - Never rewrite old photos; only actual save receipt shows Saved; absent capability explicitly unavailable.
 
-**Design reference**: [Expected card for prompt 13](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/13.png?raw=true).
+**Design reference**: Prompt 13 expected-card design figure (archived externally).
 
 ### 14. Portrait composition before historic architecture
 
@@ -745,7 +745,7 @@ Original prompt (translated): “Help compose a portrait in front of historic ar
 - Original Matter updates candidates/preview, retains style, invalidates mismatched old-frame boxes.
 - Post-shot comparison available; old photos retain original composition; sample/disconnected status explicit.
 
-**Design reference**: [Expected card for prompt 14](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/14.png?raw=true).
+**Design reference**: Prompt 14 expected-card design figure (archived externally).
 
 ### 15. Food-delivery selection and ordering
 
@@ -765,7 +765,7 @@ Original prompt (translated): “Order me some delivery.” Follow-up: “Budget
 - Confirm after item/total/address complete; price increase/unavailable stock returns to editing; repeat clicks do not repeat orders.
 - Delivery/receipt remain in same Matter; offer Panel only for a user's ongoing keep/favorite need.
 
-**Design reference**: [Expected card for prompt 15](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/15.png?raw=true).
+**Design reference**: Prompt 15 expected-card design figure (archived externally).
 
 ### 16. Progressive recommendations for uncertain tastes
 
@@ -785,7 +785,7 @@ Original prompt (translated): “I'm hungry and a little tired today, but don't 
 - Reasons explain tradeoffs, excluding rejected soup/heavy fried foods; selection remains editable.
 - “This one” selects only; purchase still requires verification/confirmation. Fatigue/mood never auto-saves as long-term preference; reopen retains Matter constraints.
 
-**Design reference**: [Expected card for prompt 16](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/16.png?raw=true).
+**Design reference**: Prompt 16 expected-card design figure (archived externally).
 
 ### 17. Video translation
 
@@ -805,7 +805,7 @@ Original prompt (translated): “Translate this video for me.”
 - Timestamps locate original video; stop retains completed segments/source; task pause and player pause have explicit targets.
 - Controls have actual receipts; unavailable capabilities explicit; lock-screen acceptance, if performed, includes only state/controls, no captions.
 
-**Design reference**: [Expected card for prompt 17](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/17.png?raw=true).
+**Design reference**: Prompt 17 expected-card design figure (archived externally).
 
 ### 18. Daily X and Figma briefing
 
@@ -825,7 +825,7 @@ Summarize updates from X and the Figma blog every day at 08:00.
 - Deduplicate repeats; no updates shown accurately. Unauthorized/unavailable sources listed missing, not design-image text presented as news.
 - Pause affects future only, retaining history/Panel; resume/late content does not redeliver batch; briefing follows same Matter.
 
-**Design reference**: [Expected card for prompt 18](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/18.png?raw=true).
+**Design reference**: Prompt 18 expected-card design figure (archived externally).
 
 ### 19. Meeting recording
 
@@ -845,7 +845,7 @@ Original prompt (translated): “Record this meeting.”
 - Ending retains audio; decision/task anchors replayable; unknown owners/times await confirmation, absent original evidence disclosed.
 - Running/result share Matter; lock screen only state/controls without meeting contents; sharing separately confirmed.
 
-**Design reference**: [Expected card for prompt 19](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/19.png?raw=true).
+**Design reference**: Prompt 19 expected-card design figure (archived externally).
 
 ### 20. Slack and Linear follow-up work
 
@@ -865,7 +865,7 @@ Summarize today's follow-up items in Slack and Linear”
 - Missing connection offers Connect/Skip; reconnect resumes checkpoint; skipped summary states Slack excluded.
 - Entries target correct message/issue; follow-up/sending use shared confirmation. If Feed implemented, shares chat projection; unreceipted clicks cannot become Completed.
 
-**Design reference**: [Expected card for prompt 20](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/20.png?raw=true).
+**Design reference**: Prompt 20 expected-card design figure (archived externally).
 
 ### 21. Organize itineraries from screenshots
 
@@ -885,13 +885,13 @@ Put the itinerary information in these screenshots together.
 - Date/place/order number/timezone faithful to screenshots; flag/ask about low confidence, missing fields, conflicts; no automatic year completion.
 - Sort known times, separate unknowns, no duplicate itinerary for repeated images; in-place corrections survive reopen. Organization does not mean calendar creation/reservation.
 
-**Design reference**: [Expected card for prompt 21](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/21.png?raw=true).
+**Design reference**: Prompt 21 expected-card design figure (archived externally).
 
 ## 12. References and implementation register
 
-- [Latest requirements and 21 original prompts](https://github.com/QuantVela/taku-os-goose/issues/2). Item 08 uses `08-v2.png`; item 12 uses `12-initial.png`/`12-updated.png`, without splitting into duplicate cards as in older designs.
-- [Unified visual reference](https://github.com/QuantVela/taku-os-goose/blob/57aee8f94f7f6b1c5581e225a3f96c718d498a4e/images/reference.png?raw=true): hierarchy, radii, whitespace, subtle separators; written criteria override incidental glyphs/example values in images.
-- [Agent App/local component catalog](../system/agent-app/README.md), [experimental AppKit interfaces](../tooling/app-kit/API.md), [native-app shared-state acceptance](agent-system-app-acceptance-2026-10-15.md): basis for reused capabilities and experimental limits.
+- Original requirements and 21 prompts (archived externally; issue #2). Item 08 uses `08-v2`; item 12 uses `12-initial`/`12-updated`, without splitting into duplicate cards as in older designs.
+- Unified visual reference figure (archived externally): hierarchy, radii, whitespace, subtle separators; written criteria override incidental glyphs/example values in images.
+- [Agent App/local component catalog](../system/agent-app/README.md), [experimental AppKit interfaces](../tooling/app-kit/API.md), [native-app shared-state acceptance](archive/agent-system-app-acceptance-2026-10-15.md): basis for reused capabilities and experimental limits.
 - [Shared proactivity protocol](../system/proactivity/API.md), [background workspaces](background-workspaces.md), [system surfaces](../system/surfaces/API.md): retain existing identity, authorization, execution, and presentation responsibilities.
 - [Android JobInfo.Builder](https://developer.android.com/reference/android/app/job/JobInfo.Builder#setPeriodic(long)): periodic intervals, JobScheduler restrictions, imprecise execution; actual background permission/timeliness requires testing on the target Android version.
 

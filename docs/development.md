@@ -20,19 +20,19 @@ Run these from the repository root, except for the React Native row.
 | Markdown entries, links, structure | `npm run check:structure` | Local Markdown targets, directories and source-only rules |
 | SDK or protocol | `npm test`, `npm run check` | Root Node tests and JSON and protocol checks |
 | Capability inventory or native interface list | `npm run check:inventory`, `npm run check:raw-interfaces` | Consistency as defined by the lists and check scripts |
-| Whole repository, offline | `npm run verify` | The tests and checks in the root package scripts, run in sequence |
+| Whole repository, host suite | `npm run verify` | The tests and checks in the root package scripts, run in sequence (set `TAKU_TEST_JSON_JAR` on air-gapped checkouts so `check:island` skips first-run JAR fetch) |
 | Plugins | `node --test tests/godmode-manifest.test.mjs`. With a JDK, also `bash system/plugins/test.sh` and `bash system/plugins/test-host.sh` | The local behavior of the manifest and host. See the [plugin docs](plugins/README.md) |
 | Native Android source | `npm run build:android` or the module's `build.sh` | Compile and packaging only. Check runtime behavior on an isolated emulator |
 | React Native Agent UI | In `system/agent-app/`, run `npm ci`, then `npm run typecheck`, `npm run lint` and `npm test`. For an APK, run `npm run build:android` | The module's own checks and build |
 | ROM integration | The build, artifact check and device steps in the [image project](../image/README.md) | Results tied to an exact input snapshot and output |
 
-[package.json](../package.json) defines the order of `npm run verify`. It covers Node tests, JSON, capability and native interface lists, structure, images, surfaces, proactivity and OTA. It stops at the first failure. The root needs no `npm install`. The full run needs Node 22+, Python 3.11+ (3.12 recommended) and JDK 17+. CI uses Node 22 and Python 3.12, as set in the [workflow](../.github/workflows/ci.yml).
+[package.json](../package.json) defines the order of `npm run verify`. It covers Node tests, JSON, capability and native interface lists, structure, images, surfaces, proactivity, OTA, publication, and island checks. It stops at the first failure. The root needs no `npm install`. The full run needs Node 22+, Python 3.11+ (3.12 recommended), and JDK 17+ (for completely air-gapped runs, provide `TAKU_TEST_JSON_JAR=/path/to/json-20240303.jar` for `check:island`). CI uses Node 22 and Python 3.12, as set in the [workflow](../.github/workflows/ci.yml).
 
 For a docs-only change, run the structure check and run the smallest set of commands from the page that make sense on your machine. If a change affects runtime behavior, add the checks and isolated emulator testing that match its scope.
 
 ## Toolchain and dependencies
 
-Native components default to Android API 36, build-tools 36.0.0 and JDK 17+. `TAKU_ANDROID_API` and `TAKU_BUILD_TOOLS` are for explicit version experiments. React Native needs Node 22.18+, and its native build also needs Gradle, the NDK, CMake and other dependencies listed in the [module README](../system/agent-app/README.md). The plugin host scripts support macOS Bash 3.2 and Linux Bash; CI verifies both environments.
+Native components default to Android API 36, build-tools 36.0.0, JDK 17+ and the Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`). `TAKU_ANDROID_API` and `TAKU_BUILD_TOOLS` are for explicit version experiments. Building `system/assistant` also runs `export-reply-contract.ts`, which requires `npm --prefix system/agent-app ci` so `zod` is installed. Root checks use Node.js 22+; React Native (`system/agent-app`) requires Node.js 22.18+ or 24.x (CI pins `24.22.2` with `npm >= 11.19`), and its native build also needs Gradle, the NDK, CMake and other dependencies listed in the [module README](../system/agent-app/README.md). The plugin host scripts support macOS Bash 3.2 and Linux Bash; CI verifies both environments.
 
 [markdown-dependencies.json](../system/assistant/markdown-dependencies.json) pins the CommonMark parser for Memory. The build verifies the download and caches it in the git-ignored `system/assistant/downloads/`. Memory also needs a vector model and ONNX assets. See the [Memory README](../system/memory/README.en.md).
 

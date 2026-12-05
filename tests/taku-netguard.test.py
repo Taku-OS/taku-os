@@ -21,6 +21,9 @@ class TakuNetguardTests(unittest.TestCase):
         self,
         packages_stdout='',
         auto_proxy=False,
+        network_proxy=None,
+        network_proxy_mode=0o640,
+        network_proxy_symlink=False,
         ip6_missing=False,
         ip6_fail=False,
         expect_rc=0,
@@ -34,6 +37,12 @@ class TakuNetguardTests(unittest.TestCase):
             log_file = base / 'commands.log'
             if auto_proxy:
                 (agentos_dir / 'network-proxy.auto').write_text('', encoding='utf-8')
+            if network_proxy_symlink:
+                (agentos_dir / 'network-proxy').symlink_to(agentos_dir / 'missing-target')
+            elif network_proxy is not None:
+                proxy_path = agentos_dir / 'network-proxy'
+                proxy_path.write_text(network_proxy, encoding='utf-8')
+                proxy_path.chmod(network_proxy_mode)
 
             cmd_stub = bin_dir / 'cmd'
             cmd_stub.write_text(
@@ -163,6 +172,58 @@ class TakuNetguardTests(unittest.TestCase):
         self.assertNotIn('setprop sys.taku.netguard_done 1', lines_missing)
         lines_failed = self.run_netguard(ip6_fail=True, expect_rc=1)
         self.assertNotIn('setprop sys.taku.netguard_done 1', lines_failed)
+
+    def test_manual_loopback_proxy_is_guarded_without_preinstalled_flclash(self):
+        for spec, expected_port in (
+            ('http://127.0.0.1:8888\n', 8888),
+            ('socks5://user:pass@[::1]:1080/path\r\n', 1080),
+            ('HTTP://LOCALHOST:9090\n', 9090),
+        ):
+            with self.subTest(spec=spec.strip()):
+                lines = self.run_netguard(packages_stdout='package:org.agentos.agent uid:10120\n', network_proxy=spec)
+                for tool in ('/system/bin/iptables', '/system/bin/ip6tables'):
+                    self.assertIn(
+                        f'{tool} -w 2 -I OUTPUT -o lo -p tcp --sport {expected_port} -j oem_taku_proxy',
+                        lines,
+                    )
+                    self.assertIn(f'{tool} -w 2 -A oem_taku_proxy -m owner --uid-owner 0 -j RETURN', lines)
+                    self.assertIn(f'{tool} -w 2 -A oem_taku_proxy -m owner --uid-owner 1000 -j RETURN', lines)
+
+    def test_unreadable_or_ambiguous_network_proxy_fails_closed_to_7890(self):
+        for kwargs in (
+            {'network_proxy': 'http://127.0.0.1:8888\n', 'network_proxy_mode': 0o000},
+            {'network_proxy_symlink': True},
+            {'network_proxy': 'http://127.0.0.1:badport\n'},
+            {'network_proxy': 'not-a-port\n'},
+        ):
+            with self.subTest(kwargs=kwargs):
+                lines = self.run_netguard(packages_stdout='package:org.agentos.agent uid:10120\n', **kwargs)
+                self.assertIn('/system/bin/iptables -w 2 -I OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_proxy', lines)
+
+    def test_remote_manual_proxy_does_not_enable_loopback_proxy_guard(self):
+        for spec in ('http://10.0.0.2:8080\n', 'http://proxy.example.com:3128\n', ''):
+            with self.subTest(spec=spec):
+                lines = self.run_netguard(packages_stdout='package:org.agentos.agent uid:10120\n', network_proxy=spec)
+                self.assertFalse(any('-I OUTPUT -o lo -p tcp --sport 8080' in l for l in lines))
+                self.assertFalse(any('-I OUTPUT -o lo -p tcp --sport 7890' in l for l in lines))
+
+    def test_loopback_service_listener_identity_and_worker_relay_ports(self):
+        lines = self.run_netguard(packages_stdout='package:org.agentos.agent uid:10120\n')
+        for tool in ('/system/bin/iptables', '/system/bin/ip6tables'):
+            self.assertIn(f'{tool} -w 2 -I OUTPUT -o lo -p tcp --dport 3428 -j oem_taku_ai', lines)
+            self.assertIn(
+                f'{tool} -w 2 -A oem_taku_magpie_srv -m owner --uid-owner 1000 --gid-owner 2950 -j RETURN',
+                lines,
+            )
+            self.assertIn(
+                f'{tool} -w 2 -A oem_taku_magpie_srv -p tcp -m owner --uid-owner 1-4294967294 -j REJECT --reject-with tcp-reset',
+                lines,
+            )
+            for port in (3425, 3427, 3430):
+                self.assertIn(f'{tool} -w 2 -I OUTPUT -o lo -p tcp --sport {port} -j oem_taku_magpie_srv', lines)
+            self.assertIn(f'{tool} -w 2 -A oem_taku_broker_srv -m owner --uid-owner 1000 -j RETURN', lines)
+            for port in (3426, 3428):
+                self.assertIn(f'{tool} -w 2 -I OUTPUT -o lo -p tcp --sport {port} -j oem_taku_broker_srv', lines)
 
 
 if __name__ == '__main__':

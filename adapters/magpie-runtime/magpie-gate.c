@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #ifdef __linux__
+#include <dirent.h>
 #include <sys/prctl.h>
 #endif
 
@@ -348,13 +349,159 @@ static int chunk_tracker_feed(struct chunk_tracker *ct, const unsigned char *dat
     return ct->state == 5 ? 1 : 0;
 }
 
+#ifdef __linux__
+static pid_t g_child_pid = -1;
+
+static int child_owns_socket_inode(pid_t pid, unsigned long long inode) {
+    if (pid <= 0 || inode == 0) return 0;
+    char dir_path[64];
+    char target_name[64];
+    snprintf(dir_path, sizeof(dir_path), "/proc/%ld/fd", (long)pid);
+    snprintf(target_name, sizeof(target_name), "socket:[%llu]", inode);
+    DIR *dir = opendir(dir_path);
+    if (!dir) return 0;
+    int found = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        char fd_path[512];
+        char link_buf[128];
+        if (snprintf(fd_path, sizeof(fd_path), "%s/%s", dir_path, ent->d_name) >= (int)sizeof(fd_path)) {
+            continue;
+        }
+        ssize_t len = readlink(fd_path, link_buf, sizeof(link_buf) - 1);
+        if (len > 0) {
+            link_buf[len] = '\0';
+            if (strcmp(link_buf, target_name) == 0) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
+static int scan_proc_net_listeners(
+    const char *path,
+    int ipv6,
+    uint32_t expected_ip_be,
+    uint16_t expected_port_host,
+    unsigned long expected_uid,
+    pid_t child_pid,
+    int *matched_count
+) {
+    FILE *fp = fopen(path, "r");
+    if (!fp) return -1;
+    char line[512];
+    if (!fgets(line, sizeof(line), fp)) {
+        fclose(fp);
+        return 0;
+    }
+    uint32_t v4_mapped_prefix = htonl(0x0000ffffU);
+    while (fgets(line, sizeof(line), fp)) {
+        int match = 0;
+        unsigned long uid = 0;
+        unsigned long long inode = 0;
+        if (!ipv6) {
+            unsigned long sl = 0, tm_when = 0;
+            unsigned int lip = 0, lport = 0, rip = 0, rport = 0, st = 0;
+            unsigned int txq = 0, rxq = 0, tr = 0, retr = 0;
+            long timeout = 0;
+            int n = sscanf(
+                line,
+                " %lu: %8x:%x %8x:%x %x %x:%x %x:%lx %x %lu %ld %llu",
+                &sl, &lip, &lport, &rip, &rport, &st,
+                &txq, &rxq, &tr, &tm_when, &retr, &uid, &timeout, &inode
+            );
+            (void)sl; (void)rip; (void)rport; (void)txq; (void)rxq; (void)tr;
+            (void)tm_when; (void)retr; (void)timeout;
+            if (n < 14) continue;
+            if (st == 0x0A && lport == (unsigned int)expected_port_host &&
+                ((uint32_t)lip == expected_ip_be || lip == 0)) {
+                match = 1;
+            }
+        } else {
+            unsigned long sl = 0, tm_when = 0;
+            unsigned int w0 = 0, w1 = 0, w2 = 0, w3 = 0, lport = 0;
+            unsigned int rw0 = 0, rw1 = 0, rw2 = 0, rw3 = 0, rport = 0, st = 0;
+            unsigned int txq = 0, rxq = 0, tr = 0, retr = 0;
+            long timeout = 0;
+            int n = sscanf(
+                line,
+                " %lu: %8x%8x%8x%8x:%x %8x%8x%8x%8x:%x %x %x:%x %x:%lx %x %lu %ld %llu",
+                &sl, &w0, &w1, &w2, &w3, &lport,
+                &rw0, &rw1, &rw2, &rw3, &rport, &st,
+                &txq, &rxq, &tr, &tm_when, &retr, &uid, &timeout, &inode
+            );
+            (void)sl; (void)rw0; (void)rw1; (void)rw2; (void)rw3; (void)rport;
+            (void)txq; (void)rxq; (void)tr; (void)tm_when; (void)retr; (void)timeout;
+            if (n < 20) continue;
+            if (st == 0x0A && lport == (unsigned int)expected_port_host && w0 == 0 && w1 == 0 &&
+                ((w2 == 0 && w3 == 0) ||
+                 (w2 == (unsigned int)v4_mapped_prefix && (uint32_t)w3 == expected_ip_be))) {
+                match = 1;
+            }
+        }
+        if (!match) continue;
+        if (uid != expected_uid || inode == 0) {
+            fclose(fp);
+            return -1;
+        }
+        if (child_pid > 0 && !child_owns_socket_inode(child_pid, inode)) {
+            fclose(fp);
+            return -1;
+        }
+        (*matched_count)++;
+    }
+    fclose(fp);
+    return 0;
+}
+
+static int check_upstream_listeners(void) {
+    uint32_t expected_ip_be = g_upstream_addr.sin_addr.s_addr;
+    uint16_t expected_port_host = ntohs(g_upstream_addr.sin_port);
+    unsigned long expected_uid = (unsigned long)geteuid();
+    pid_t child_pid = __atomic_load_n(&g_child_pid, __ATOMIC_ACQUIRE);
+    int matched = 0;
+
+    if (scan_proc_net_listeners(
+            "/proc/net/tcp", 0, expected_ip_be, expected_port_host, expected_uid, child_pid, &matched) != 0) {
+        return -1;
+    }
+    if (access("/proc/net/tcp6", R_OK) == 0) {
+        if (scan_proc_net_listeners(
+                "/proc/net/tcp6", 1, expected_ip_be, expected_port_host, expected_uid, child_pid, &matched) != 0) {
+            return -1;
+        }
+    }
+    return matched > 0 ? 1 : 0;
+}
+#endif
+
 static int connect_upstream(void) {
     for (int attempt = 0; attempt < 5; attempt++) {
+#ifdef __linux__
+        int pre_state = check_upstream_listeners();
+        if (pre_state < 0) return -1;
+        if (pre_state == 0) {
+            if (g_stop) return -1;
+            struct timespec ts = {0, 100 * 1000 * 1000};
+            nanosleep(&ts, NULL);
+            continue;
+        }
+#endif
         int fd = socket(AF_INET, SOCK_STREAM, 0);
         if (fd < 0) return -1;
         set_socket_timeout(fd, 5);
         set_nodelay(fd);
         if (connect(fd, (const struct sockaddr *)&g_upstream_addr, sizeof(g_upstream_addr)) == 0) {
+#ifdef __linux__
+            if (check_upstream_listeners() != 1) {
+                close(fd);
+                return -1;
+            }
+#endif
             return fd;
         }
         int err = errno;
@@ -752,6 +899,9 @@ int main(int argc, char **argv) {
             close(listen_fd);
             return 1;
         }
+#ifdef __linux__
+        __atomic_store_n(&g_child_pid, child, __ATOMIC_RELEASE);
+#endif
     }
 
     int exit_code = 0;
@@ -761,6 +911,9 @@ int main(int argc, char **argv) {
             pid_t done = waitpid(child, &st, WNOHANG);
             if (done == child) {
                 child = -1;
+#ifdef __linux__
+                __atomic_store_n(&g_child_pid, -1, __ATOMIC_RELEASE);
+#endif
                 exit_code = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
                 if (exit_code == 0) exit_code = 1;
                 break;

@@ -33,10 +33,13 @@ Background restart does not automatically replay running tasks. Corrupt records 
 
 Jev and the main chat model share on-phone Magpie services, credentials, and routing management. Jev makes a lightweight judgment about the current page; only after the user taps a suggestion does the existing Codex Agent create a task, receive the original screenshot, and continue. Decision-model selection is separate and does not alter the main model or ChatGPT login.
 
-```text
-This assistant invocation → current page text / screenshot → on-phone Magpie → structured Jev decision
-                                                                                 ↓
-                original Codex Agent ← user taps suggestion ← suggestion
+```mermaid
+flowchart LR
+    Invoke["Assistant invocation"] --> Input["Current page text / screenshot"]
+    Input --> Magpie["On-phone Magpie"]
+    Magpie --> Jev["Structured Jev decision"]
+    Jev --> Suggest["Suggestion card"]
+    Suggest -->|"User taps suggestion"| Agent["Original Codex Agent"]
 ```
 
 ### Configuration and use
@@ -51,7 +54,7 @@ Read the catalog through local `GET /v1/models` with `X-Magpie-Deciders: 1`, acc
 
 ### Page input and credential migration
 
-Send screenshots only when models declare image support. Text models read Android AssistStructure text for **this invocation**, skipping passwords/disallowed Assist nodes and bounding traversal; absence of readable text fails explicitly. HTTP success does not mean image understanding. Pinned Magpie 0.1.1290 omits input capabilities for some ordinary providers' decision catalogs; UI shows “Image capability unknown” and uses page text only, without guessing from model names. Acceptance still passes the original screenshot to the main Agent, whose model must support images too. Screenshots/Assist data belong only to this invocation, not background historical collection.
+Send screenshots only when models declare image support. Text models read Android AssistStructure text for **this invocation**, skipping passwords/disallowed Assist nodes and bounding traversal; absence of readable text fails explicitly. HTTP success does not mean image understanding. Historical v57 testing used Magpie 0.1.1290 (current lock in `image/runtime-assets.lock.json` is `v0.1.2204`), which omitted input capabilities for some ordinary providers' decision catalogs; when capability metadata is absent, UI shows “Image capability unknown” and uses page text only, without guessing from model names. Acceptance still passes the original screenshot to the main Agent, whose model must support images too. Screenshots/Assist data belong only to this invocation, not background historical collection.
 
 During upgrade, the Android Keystore-encrypted old Jev key imports to Magpie through restricted in-memory IPC: reuse an existing service with the same OpenRouter key, otherwise add a new one without overwriting services. Broker rereads Magpie private storage to confirm persistence, then the app persists a migration marker and deletes the old copy. Failure keeps the encrypted original for retry. Multiple-model catalogs require explicit selection, without guessing upstream Jev IDs. Keys never enter task files, receipts, logs, source, APKs, or ROMs.
 
@@ -69,7 +72,7 @@ Screenshots are off by default. When enabled, Android supplies the original app 
 
 Model/reasoning options come from the native Codex catalog. v55 adds “Model connection,” switching ChatGPT/on-phone Magpie and selecting Magpie models/routing groups. Codex still owns conversations, tools, approvals, and stopping; DeepSeek inference calls an online API. v56 adds management-page return navigation to the current conversation. Both were committed as `a547672` by 2026-10-19 and accepted on the emulator; see [device adapter](../adapters/magpie-runtime/README.md) and [acceptance](reviews/magpie-runtime-2026-10-19/README.md).
 
-On-phone account connection and native Harness/Skills panels provide context provenance, public-community skill installation, enable/disable, and conversation loading; see [Harness and Skills](agent-harness.md). Native questions, approvals, and MCP information requests are connected; v44 physical-device testing verified same-turn steering, question cards, goals, queues, and selected flows. The 168 methods cover protocol registration/UI routing, not execution acceptance of every service. Plugin-service installation, remote pairing, vendor attestation, and other services need separate validation; see [native-client boundaries](native-codex-implementation-2026-10-15.md). Extensions continue using `spec/extensions.json` and versioned contracts, without copying registries or adding schedulers. Trusted local extensions are not a third-party sandbox.
+On-phone account connection and native Harness/Skills panels provide context provenance, public-community skill installation, enable/disable, and conversation loading; see [Harness and Skills](agent-harness.md). Native questions, approvals, and MCP information requests are connected; v44 physical-device testing verified same-turn steering, question cards, goals, queues, and selected flows. The 168 methods cover protocol registration/UI routing, not execution acceptance of every service. Plugin-service installation, remote pairing, vendor attestation, and other services need separate validation; see [native-client boundaries](archive/native-codex-implementation-2026-10-15.md). Extensions continue using `spec/extensions.json` and versioned contracts, without copying registries or adding schedulers. Trusted local extensions are not a third-party sandbox.
 
 ## Validation and boundaries
 
@@ -87,11 +90,11 @@ The original drawer interaction tests covered real thread titles, themes, drafts
 
 Expo renders assistant conversation content. The Android workspace fixture runs the retained execution and draft views with deterministic inputs and writes its report to `out/workspace-execution-ui/workspace-execution-tests.json`.
 
-Historical preauthorization acceptance covered only real `account/read`, device-code/browser `account/login/start`, and this attempt's `account/login/cancel`: the emulator obtained a native authorization challenge, then cancellation cleared code/URL while it remained disconnected. That round neither authorized for the user nor accepted model generation/model-driven actions. After user authorization, real models/system calls/stopping have records below and linked separately; Pixel 9 also has later component-update device/cold-boot acceptance. Component builds, visual fixtures, and early logged-out interactions do not replace later execution evidence. The older October 11 candidate lacks latest components, and the latest complete ROM has not rebuilt successfully.
+Historical preauthorization acceptance (October 2026) covered only real `account/read`, device-code/browser `account/login/start`, and `account/login/cancel`: the emulator obtained a native authorization challenge, then cancellation cleared code/URL while it remained disconnected. That round neither authorized for the user nor accepted model generation/model-driven actions. Component builds, visual fixtures, and early logged-out interactions do not replace full-ROM or physical-device execution evidence; for current released ROM status see [current status](current-status.md).
 
 Screenshot requests set `SHOW_WITH_ASSIST | SHOW_WITH_SCREENSHOT` together: AOSP [AssistDataRequester](https://android.googlesource.com/platform/frameworks/base/+/master/services/core/java/com/android/server/am/AssistDataRequester.java) disables screenshots when Assist data was not requested; screenshot-only flags return an empty image. Assist structure is not this module's persisted context.
 
-See [design selection](agent-design-direction-2026-10-13.md) and [drawer visual QA](../system/assistant/drawer-design-qa.md) for selected visuals/comparison. Official interface: [App Server](https://learn.chatgpt.com/docs/app-server). Regenerate schemas from the phone-pinned version and revalidate protocol/device boundaries on upgrade.
+See [design selection](archive/agent-design-direction-2026-10-13.md) and [drawer visual QA](../system/assistant/drawer-design-qa.md) for selected visuals/comparison. Official interface: [App Server](https://learn.chatgpt.com/docs/app-server). Regenerate schemas from the phone-pinned version and revalidate protocol/device boundaries on upgrade.
 
 ## Agent settings and account connection (2026-10-14)
 
@@ -120,14 +123,14 @@ bash system/assistant/test-live-agent.sh
 
 Current runs save screenshots and results in `out/agent-live-ui/`. The October 14 real-model evidence is `evidence/builds/2026-10-14-agent-live-model.json`. The original logged-out and canceled-authorization records describe the retired drawer.
 
-This October 14 emulator acceptance covers ongoing conversation and Android read-only commands, not volume, wallpaper, app GUI, interruption, or physical hardware/cold boot. Later [system calls/native app acceptance](agent-system-app-acceptance-2026-10-15.md) adds emulator settings, app creation/update, and volume; [cancellation acceptance](agent-cancellation-2026-10-15.md) verifies real command-process cleanup; [v44 Pixel 9 acceptance](native-codex-implementation-2026-10-15.md) adds physical-device models, selected tools, and cold boot. Each keeps its own scope; these do not repackage the complete latest Pixel 9 ROM.
+This October 14 emulator acceptance covers ongoing conversation and Android read-only commands, not volume, wallpaper, app GUI, interruption, or physical hardware/cold boot. Later [system calls/native app acceptance](archive/agent-system-app-acceptance-2026-10-15.md) adds emulator settings, app creation/update, and volume; [cancellation acceptance](archive/agent-cancellation-2026-10-15.md) verifies real command-process cleanup; [v44 Pixel 9 acceptance](archive/native-codex-implementation-2026-10-15.md) adds physical-device models, selected tools, and cold boot. Each keeps its own scope; these do not repackage the complete latest Pixel 9 ROM.
 
 ## Cleaning actual command processes on stop (2026-10-15)
 
-Runtime ownership and turn-process identity tracking are added. After interruption, clean up observed child processes created in this turn and confirm results, preserving other conversations/prior-turn processes; late stop requests do not reach new turns. The dedicated emulator accepted the real button, nested processes, concurrent conversations, and subsequent model replies. See [cancellation acceptance](agent-cancellation-2026-10-15.md) for scope/reproduction; this is not rollback, a third-party process sandbox, or physical-device acceptance.
+Runtime ownership and turn-process identity tracking are added. After interruption, clean up observed child processes created in this turn and confirm results, preserving other conversations/prior-turn processes; late stop requests do not reach new turns. The dedicated emulator accepted the real button, nested processes, concurrent conversations, and subsequent model replies. See [cancellation acceptance](archive/agent-cancellation-2026-10-15.md) for scope/reproduction; this is not rollback, a third-party process sandbox, or physical-device acceptance.
 
 ## Native device client and voice boundaries (2026-10-15)
 
 v44 deployed to physical Pixel 9 through component updates and verified real models/read-only commands, dynamic device information, same-turn steering, question cards, goals/queues/files, and network/assistant recovery after cold boot. New conversations register five `taku_phone` tools: device information, background-screen observation, app launch, tap, and Unicode input. Registration does not establish device behavior acceptance of every tool; Unicode still lacks independent device acceptance.
 
-The physical device verified 24kHz PCM input/playback initialization and native realtime text/audio protocol integration. Current ChatGPT Pro login actually returned `realtime conversation requires API key auth`; cloud realtime voice remains unavailable, with no paid API configured/consumed. See [Pixel 9 native-client acceptance](native-codex-implementation-2026-10-15.md) for complete evidence/unverified services. These conclusions belong to v44; latest v54 UI and v55/v56 Magpie retain their separate emulator scopes.
+The physical device verified 24kHz PCM input/playback initialization and native realtime text/audio protocol integration. Current ChatGPT Pro login actually returned `realtime conversation requires API key auth`; cloud realtime voice remains unavailable, with no paid API configured/consumed. See [Pixel 9 native-client acceptance](archive/native-codex-implementation-2026-10-15.md) for complete evidence/unverified services. These October 2026 notes belong to the historical v44/v54/v55/v56 milestones; see [current status](current-status.md) for the latest release status.

@@ -89,7 +89,8 @@ function summaryText(entry: ManagedAppEntry, t: PermissionText): string {
   if (entry.grantSource !== 'default') parts.push(t(`source.${entry.grantSource}`));
   if (access.memory !== 'none') parts.push(t(access.memory === 'readWrite' ? 'memoryReadWrite' : access.memory === 'read' ? 'memoryRead' : 'memoryWrite'));
   if (access.control) parts.push(t('takuModules'));
-  if (access.memory === 'none' && !access.control && !access.root) parts.push(t('noAccess'));
+  if (access.agent) parts.push(t('aiActions'));
+  if (access.memory === 'none' && !access.control && !access.agent && !access.root) parts.push(t('noAccess'));
   if (!entry.enabled) parts.push(t('disabledApp'));
   return parts.join(' · ');
 }
@@ -238,7 +239,7 @@ export function AppPermissionsScreen({repository, pollMs = DEFAULT_POLL_MS, now 
     else void run({kind: 'mode', ...modeChange(mode)});
   };
   const toggleScope = (app: ManagedAppEntry, scope: PermissionScope) => {
-    if (!snapshot || busy || !scopeEditable(snapshot, scope)) return;
+    if (!snapshot || busy || !scopeEditable(snapshot, scope, app)) return;
     const allowed = !app.effectiveScopes[scope];
     if (scope === 'taku.root' && allowed) setConfirmation({kind: 'root', packageName: app.packageName, label: app.label});
     else void run({kind: 'scope', packageName: app.packageName, scope, allowed});
@@ -365,7 +366,7 @@ export function AppPermissionsScreen({repository, pollMs = DEFAULT_POLL_MS, now 
   </>;
 
   const scopeRow = (app: ManagedAppEntry, scope: PermissionScope, index: number) => {
-    const editable = scopeEditable(snapshot, scope);
+    const editable = scopeEditable(snapshot, scope, app);
     const rowPending = pending?.kind === 'scope' && pending.packageName === app.packageName && pending.scope === scope;
     const value = rowPending ? pending.allowed : app.effectiveScopes[scope];
     const note = scopeNote(snapshot, app, scope);

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applyTaskState, emptyTaskBoard, liveTasks, markAnswered, pollDelay, retainTasks, roundTasks, sessionTaskState,
-  taskCards, taskDecision, taskState, IDLE_POLL_MS, LIVE_POLL_MS, SWEEP_EVERY,
+  applyTaskState, emptyTaskBoard, liveTasks, markAnswered, pinnedTasks, pollDelay, retainTasks, roundTasks, sessionTaskState,
+  taskCards, taskDecision, taskQuote, taskState, IDLE_POLL_MS, LIVE_POLL_MS, SWEEP_EVERY,
 } from './taskStatus.ts';
 
 const labels = {allowOnce: 'Allow once', decline: 'Don’t allow'};
@@ -175,4 +175,51 @@ test('a Task that left the list cannot keep a capsule or an answer', () => {
   assert.deepEqual(Object.keys(kept.states), ['build']);
   assert.deepEqual(kept.answered, {});
   assert.equal(retainTasks(kept, ['build', 'design']), kept);
+});
+
+test('only working Tasks are pinned, each with its current step; a decision or a finish moves it to a card', () => {
+  const rows = [{id: 'design', title: 'Design a website'}, {id: 'trip', title: 'Kyoto travel plan', unread: true},
+    {id: 'build', title: 'Work area'}, {id: 'old', title: 'Old', unread: true, working: true}];
+  const step = {type: 'webSearch', title: 'Searching a hotel'};
+  let board = emptyTaskBoard;
+  board = applyTaskState(board, 'design', taskState(read('design', {activeTurnId: 't', step: {...step, tool: 'x'}}), 'design'));
+  board = applyTaskState(board, 'build', {status: 'needsYou', questions: [ask('build')]});
+  board = applyTaskState(board, 'trip', {status: 'done', questions: []});
+  assert.deepEqual(pinnedTasks(rows, board).map(item => [item.thread.id, item.step?.title, item.step?.tool]),
+    [['design', 'Searching a hotel', 'x']]);
+  assert.deepEqual(taskCards(rows, board, labels).map(card => [card.thread.id, card.status]),
+    [['trip', 'done'], ['build', 'needsYou']], 'the unread finished Task and the one asking; a working unread one is not done');
+  // Reading it removes the card.
+  assert.deepEqual(taskCards(rows.map(row => ({...row, unread: false})), board, labels).map(card => card.thread.id), ['build']);
+  // A new step from the next read republishes the board; the same step does not.
+  const again = applyTaskState(board, 'design', taskState(read('design', {activeTurnId: 't', step: {...step, tool: 'x'}}), 'design'));
+  assert.equal(again, board);
+  const next = applyTaskState(board, 'design', taskState(read('design', {activeTurnId: 't', step: {type: 'fileChange'}}), 'design'));
+  assert.notEqual(next, board);
+  assert.deepEqual(next.states.design.step, {type: 'fileChange', tool: '', server: '', namespace: '', title: ''});
+  // A finished turn carries no step.
+  assert.equal(taskState(read('design', {step}), 'design').step, undefined);
+});
+
+test('an expanded Task knows its turn to stop, its plan, and what Ask Taku quotes', () => {
+  const plan = {turnId: 't', explanation: 'Fitting the stops into three days with a break for lunch.', plan: [
+    {step: 'Grouping stops', status: 'completed'}, {step: 'Planning each day', status: 'inProgress'}, {step: 'Booking', status: 'pending'}, {step: ' ', status: 'pending'}]};
+  const state = taskState(read('trip', {activeTurnId: 't', plan, step: {type: 'reasoning', title: 'Planning each day'}}), 'trip');
+  assert.equal(state.turnId, 't');
+  assert.deepEqual(state.plan, {explanation: 'Fitting the stops into three days with a break for lunch.', steps: [
+    {text: 'Grouping stops', status: 'completed'}, {text: 'Planning each day', status: 'inProgress'}, {text: 'Booking', status: 'pending'}]});
+  const queued = taskState(read('trip', {}, {id: '42', state: 'queued', published: true}), 'trip');
+  assert.deepEqual([queued.status, queued.turnId, queued.queuedTaskId, queued.runId], ['inProgress', undefined, '42', '42']);
+  // The run keeps its identity from queued to running, and a direct turn is its own run.
+  assert.equal(taskState(read('trip', {activeTurnId: 't2'}, {id: '42', state: 'running', published: true}), 'trip').runId, '42');
+  assert.equal(state.runId, 't');
+  // A plan update alone republishes the board.
+  const board = applyTaskState(emptyTaskBoard, 'trip', state);
+  const changed = applyTaskState(board, 'trip', taskState(read('trip', {activeTurnId: 't', plan: {...plan, plan: plan.plan.map(item => ({...item, status: 'completed'}))},
+    step: {type: 'reasoning', title: 'Planning each day'}}), 'trip'));
+  assert.notEqual(changed, board);
+  assert.deepEqual(pinnedTasks([{id: 'trip'}], board)[0].state.turnId, 't');
+  assert.deepEqual(taskQuote('trip', 'Kyoto travel plan', 'In progress · Planning each day', state.plan), {kind: 'task', id: 'trip', title: 'Kyoto travel plan',
+    text: 'In progress · Planning each day\nFitting the stops into three days with a break for lunch.\n✓ Grouping stops\n→ Planning each day\n· Booking'});
+  assert.equal(taskQuote('x', 'T', 'In progress', undefined).text, 'In progress');
 });

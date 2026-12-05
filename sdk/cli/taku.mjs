@@ -61,6 +61,6 @@ try {
     }};
     result = await module.run(scopedClient, params);
     if (Object.keys(result.errors ?? {}).length) process.exitCode = 1;
-  } else throw new TakuError('INVALID_PARAMS', 'Usage: taku call METHOD | taku extension ID [--transport adb --serial ID]');
+  } else throw new TakuError('INVALID_PARAMS', 'Usage: taku call METHOD | taku extension ID | taku audio dictation|speak [--params JSON] [--transport adb|device --serial ID --adb PATH]');
   console.log(JSON.stringify(response('cli', result), null, 2));
 } catch (error) { console.log(JSON.stringify(failure('cli', error), null, 2)); process.exitCode = 1; } finally { client?.close(); }

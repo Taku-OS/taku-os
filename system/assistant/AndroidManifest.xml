@@ -6,6 +6,11 @@
  <uses-permission android:name="android.permission.INTERNET"/>
  <uses-permission android:name="android.permission.READ_CALENDAR"/>
  <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
+ <uses-permission android:name="android.permission.RECEIVE_SMS"/>
+ <uses-permission android:name="android.permission.READ_CALL_LOG"/>
+ <uses-permission android:name="android.permission.READ_CONTACTS"/>
+ <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+ <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
  <uses-permission android:name="org.agentos.permission.PUBLISH_SURFACES"/>
  <uses-permission android:name="org.agentos.memory.ACCESS_MEMORY"/>
  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
@@ -39,10 +44,24 @@
   <receiver android:name=".CalendarEventSource" android:exported="false">
    <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.USER_UNLOCKED"/><action android:name="android.intent.action.TIME_SET"/><action android:name="android.intent.action.TIMEZONE_CHANGED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter>
   </receiver>
+  <!-- Android device event sources (screenshot, file_download, missed_call, sms, device_context). Each only observes; the
+       task service filters and routes to bindings the user created. Every action below is a protected system broadcast. -->
+  <receiver android:name=".DeviceEventSources" android:exported="false">
+   <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.USER_UNLOCKED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter>
+  </receiver>
+  <service android:name=".MediaEventSourceJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
+  <receiver android:name=".SmsEventSource" android:exported="true" android:permission="android.permission.BROADCAST_SMS">
+   <intent-filter><action android:name="android.provider.Telephony.SMS_RECEIVED"/></intent-filter>
+  </receiver>
+  <receiver android:name=".DeviceContextEventSource" android:exported="true">
+   <intent-filter><action android:name="android.intent.action.ACTION_POWER_CONNECTED"/><action android:name="android.intent.action.ACTION_POWER_DISCONNECTED"/><action android:name="android.app.action.ENTER_CAR_MODE"/><action android:name="android.app.action.EXIT_CAR_MODE"/><action android:name="android.bluetooth.device.action.ACL_CONNECTED"/><action android:name="android.bluetooth.device.action.ACL_DISCONNECTED"/></intent-filter>
+  </receiver>
   <provider android:name=".MemoryGatewayProvider" android:authorities="org.agentos.assistant.memory-gateway" android:permission="org.agentos.memory.ACCESS_MEMORY" android:exported="true"/>
   <provider android:name=".AgentGatewayProvider" android:authorities="org.agentos.assistant.agent-gateway" android:permission="org.agentos.permission.AGENT_CLIENT" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".ImeReplyProvider" android:authorities="org.agentos.assistant.ime-replies" android:permission="org.agentos.assistant.permission.IME_REPLIES" android:exported="true"/>
   <provider android:name=".SystemAiProvider" android:authorities="org.agentos.ai" android:exported="true"/>
+  <!-- Notification AI actions: SystemUI and UID 0/1000/2000 only (checked in call); posting apps need taku.agent.invoke. -->
+  <provider android:name=".AgentActionProvider" android:authorities="org.agentos.assistant.agent-actions" android:exported="true"/>
   <activity android:name=".TakuAccountCallbackActivity" android:exported="true" android:launchMode="singleTask" android:noHistory="true" android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay">
    <intent-filter>
     <action android:name="android.intent.action.VIEW"/>

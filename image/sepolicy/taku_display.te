@@ -53,3 +53,9 @@ allow taku_display taku_data_file:dir create_dir_perms;
 allow taku_display taku_data_file:{ file lnk_file sock_file } create_file_perms;
 allow taku_display self:unix_stream_socket create_stream_socket_perms;
 allow { taku_broker taku_agent_worker taku_system_app platform_app_all priv_app shell } taku_display:unix_stream_socket connectto;
+
+# ADB shell (UID 2000) drives phone-display, connects to taku-mirror* sockets,
+# starts named VirtualDisplayHost slots, and reads/writes virtual-display artifacts.
+allow shell taku_data_file:dir create_dir_perms;
+allow shell taku_data_file:{ file lnk_file sock_file } create_file_perms;
+allow { taku_broker taku_agent_worker taku_system_app } shell:unix_stream_socket connectto;
