@@ -45,6 +45,8 @@ class IslandPresenter @Inject constructor(
     private var capsule: IslandCapsuleView? = null
     private var items: List<IslandStore.Entry<IslandActivity>> = emptyList()
     private var selected: String? = null
+    /** Last cutout shape the capsule was laid out for; reported by [state] for device checks. */
+    private var cutoutKind: String = IslandCutoutLayout.NONE
     private var arbiterPrimary: String? = null
     private var knownKeys: Set<String> = emptySet()
     private var card: IslandCardWindow? = null
@@ -290,7 +292,6 @@ class IslandPresenter @Inject constructor(
         }
         val displayCutout = view.rootWindowInsets?.displayCutout
         val cutout = displayCutout?.boundingRectTop ?: Rect()
-        val physical = !cutout.isEmpty && cutout.centerX() in view.width / 3..view.width * 2 / 3
         val contents = view.findViewById<View>(R.id.status_bar_contents)
         val contentLeft = view.paddingLeft + (contents?.paddingLeft ?: 0)
         val contentRight = view.width - view.paddingRight - (contents?.paddingRight ?: 0)
@@ -304,17 +305,28 @@ class IslandPresenter @Inject constructor(
         // Pixel 8's 122 px box surrounds a 72.5 px hole and must never become the painted circle.
         val location = IntArray(2)
         view.getLocationOnScreen(location)
-        val camera = if (physical) IslandCameraGeometry.bounds(displayCutout?.cutoutPath, cutout, dp(64).toFloat()) else null
-        val cameraX = if (camera != null) Math.round(camera.centerX()) - location[0]
-            else if (physical) cutout.centerX() - location[0] else view.width / 2
+        // Every cutout shape (none, center hole, corner hole, notch, landscape) is classified by
+        // IslandCutoutLayout in bar coordinates; only a center hole is wrapped by the capsule.
+        val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val camera = if (!landscape && !cutout.isEmpty)
+            IslandCameraGeometry.bounds(displayCutout?.cutoutPath, cutout, dp(64).toFloat()) else null
+        val kind = IslandCutoutLayout.kind(view.width, cutout.left - location[0], cutout.top - location[1],
+            cutout.right - location[0], cutout.bottom - location[1], camera != null, dp(64), landscape)
+        cutoutKind = kind
         // Missing paths and notches use the design camera, never a radius inferred from padding.
-        val cameraRadius = camera?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f
-        val cameraY = camera?.let { it.centerY() - location[1] } ?: (view.height / 2f)
-        pill.configure(view.height.coerceAtLeast(dp(16)), cameraRadius)
+        val cameraRadius = if (kind == IslandCutoutLayout.CENTER_HOLE) camera?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f else 0f
+        val cameraY = if (kind == IslandCutoutLayout.CENTER_HOLE) camera?.let { it.centerY() - location[1] } ?: (view.height / 2f)
+            else view.height / 2f
+        // A notch is the camera: drawing a second, design camera beside it would only cost width
+        // the slot right of a wide notch does not have, so that capsule is cameraless.
+        pill.configure(view.height.coerceAtLeast(dp(16)), cameraRadius, kind == IslandCutoutLayout.NOTCH)
         val cameraLeft = pill.cameraOffset()
+        val cameraX = IslandCutoutLayout.cameraX(kind, view.width, cutout.left - location[0], cutout.right - location[0],
+            camera?.let { it.centerX() - location[0] } ?: Float.NaN, cameraLeft, dp(8))
         // Another live activity waits as a circle left of the disc, only where the bar has room;
         // the main capsule keeps its camera-anchored position either way.
-        val wantsSecondary = items.count { showsCapsule(it.data) } > 1
+        // Beside a notch the waiting disc would sit under the notch, so only the main capsule shows.
+        val wantsSecondary = kind != IslandCutoutLayout.NOTCH && items.count { showsCapsule(it.data) } > 1
         val withSecondary = wantsSecondary && IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
             cameraX, cameraLeft + pill.leadWidth(), clock, endWidth, icons, dp(12)) > 0
         val leftWidth = cameraLeft + if (withSecondary) pill.leadWidth() else 0
@@ -382,7 +394,7 @@ class IslandPresenter @Inject constructor(
     override fun state(): JSONObject {
         val visible = capsule?.takeIf { it.visibility == View.VISIBLE && bar?.alpha != 0f && card == null }
         return JSONObject().put("selected", selected ?: JSONObject.NULL)
-        .put("compactVisible", visible != null).put("reason", reason)
+        .put("compactVisible", visible != null).put("reason", reason).put("cutout", cutoutKind)
         .put("foregroundPackage", foreground.foregroundPackage ?: JSONObject.NULL)
         .put("suppressedByForeground", JSONArray(items.filter { it.data.compactVisible && foreground.suppresses(it.data) }.map { it.key }))
         .put("secondaryKey", visible?.let { items.find { it.key == selected }?.data?.let { secondary(it)?.key } } ?: JSONObject.NULL)

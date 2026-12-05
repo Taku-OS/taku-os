@@ -4,6 +4,11 @@ import argparse,datetime,fcntl,hashlib,json,os,pathlib,shutil,subprocess,sys,run
 import time
 import urllib.error,urllib.request
 from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE
+import importlib.util
+_release_variant_spec=importlib.util.spec_from_file_location(
+    'release_variant',pathlib.Path(__file__).resolve().parents[1]/'image/release_variant.py')
+release_variant=importlib.util.module_from_spec(_release_variant_spec)
+_release_variant_spec.loader.exec_module(release_variant)
 def run(*args,**kw):return subprocess.run(args,check=True,**kw)
 def digest(p):
     h=hashlib.sha256()
@@ -21,6 +26,7 @@ PER_RUN_OUTPUTS = (
     'google-apps-artifacts.json', 'audio-rom.json',
     'carrier-defaults-source.json', 'carrier-defaults-apk.json',
     'carrier-defaults-apk-signature.txt', 'carrier-defaults-apk-badging.txt',
+    'release-variant.json',
 )
 RUN_EVIDENCE = (
     'build.log', 'status.json', 'run-input.json', 'resolved-manifest.xml',
@@ -225,6 +231,13 @@ def _derive_snapshot(base,overlays,additions=(),profile=None,content_overrides=N
         if (name not in records and name not in additions) or p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(ROOT.resolve()):raise SystemExit('Invalid repair overlay: '+name)
         source=content_overrides.get(name,p)
         sources[name]=source;records[name]={'path':name,'sha256':hashlib.sha256(source).hexdigest() if isinstance(source,bytes) else digest(source)}
+    build=sources.get('image/build.sh')
+    build_bytes=build if isinstance(build,bytes) else build.read_bytes() if build else b''
+    if b'TAKU_DEVICE_PACK' in build_bytes:
+        required={'image/build-config.json','image/core/taku-core.mk','image/core/integrate.py',
+                  'image/devices/tokay/build.sh','image/devices/tokay/product.mk'}
+        if not required.issubset(sources):
+            raise SystemExit('Core/device-pack migration requires a complete new snapshot, not a controller-only repair')
     entries=[records[name] for name in sorted(records)]
     key=hashlib.sha256(json.dumps(entries,sort_keys=True).encode()).hexdigest();dest=OUT/'snapshots'/key
     if not dest.exists():
@@ -261,11 +274,19 @@ def _derive_snapshot(base,overlays,additions=(),profile=None,content_overrides=N
     return dest,key
 
 
+# image/verify-artifacts.py runs these Core/tokay verifier layers; a repaired
+# verifier carries them, even onto a base snapshot that predates the layering.
+LAYERED_VERIFIER=('image/core/verify-core-artifacts.py','image/core/core-artifacts.json',
+                  'image/devices/tokay/verify-device-artifacts.py')
+
+
 def repair_snapshot(base,overlays):
     """Derive immutable build-controller repairs without importing unrelated WIP."""
-    allowed={'Android.bp','image/build.sh','image/resume-check.py','image/check-incremental.py','image/verify-artifacts.py','image/ninja-fifo-guard.py'}
+    allowed={'Android.bp','image/build.sh','image/resume-check.py','image/check-incremental.py','image/verify-artifacts.py','image/ninja-fifo-guard.py',*LAYERED_VERIFIER}
     if not overlays or any(name not in allowed for name in overlays):raise SystemExit('Only explicit build-controller repair overlays are supported')
-    return _derive_snapshot(base,overlays)
+    if 'image/verify-artifacts.py' in overlays:
+        overlays=[*overlays,*(name for name in LAYERED_VERIFIER if name not in overlays)]
+    return _derive_snapshot(base,overlays,additions=LAYERED_VERIFIER)
 
 
 def integration_snapshot(base,profile):
@@ -474,7 +495,7 @@ def integration_snapshot(base,profile):
         marker=b'$(call inherit-product, vendor/taku/image/product-branding.mk)\n'
         uri=('PRODUCT_SYSTEM_EXT_PROPERTIES += lineage.updater.uri='+helper['BASE']['URI']+'\n').encode()
         if product.count(uri)!=1 or b'product-branding.mk' in product:raise SystemExit('Unexpected parent product integration')
-        if (ROOT/'image/taku-core.mk').read_bytes().count(marker)!=1:raise SystemExit('Missing exact working branding integration')
+        if (ROOT/'image/core/taku-core.mk').read_bytes().count(marker)!=1:raise SystemExit('Missing exact working branding integration')
         product=marker+b'\n'+product
         # Inherit the accepted canary's runtime, including its build entrypoint.
         # A newer developer build.sh can require IME/AI inputs absent from E.
@@ -498,7 +519,7 @@ def integration_snapshot(base,profile):
     product=(OUT/'snapshots'/base/'image/taku.mk').read_bytes()
     uri_property=('lineage.updater.uri='+contract['uri']+'\n').encode()
     uri_line=b'PRODUCT_SYSTEM_EXT_PROPERTIES += '+uri_property
-    current_product=(ROOT/'image/taku.mk').read_bytes()
+    current_product=(ROOT/'image/devices/tokay/product.mk').read_bytes()
     if current_product.count(b'_taku_device_system_ext_properties := '+uri_property)!=1:
         raise SystemExit('Working product does not contain the exact Updater URI')
     if b'lineage.updater.uri' in product:
@@ -578,8 +599,64 @@ def validate_carrier_candidate(snap):
     return runpy.run_path(str(snap/'image/carrier_defaults.py'))['declaration']()
 
 
-def start(resume=False,verify=False,incremental=False,snapshot_input=None,resources=None,kernel_cache_dir=None):
+def check_build_variant(previous_run_input,inherit):
+    """Validate TAKU_BUILD_VARIANT (default user; inherited candidates keep their recorded variant)."""
+    requested=os.environ.get('TAKU_BUILD_VARIANT')
+    if requested and requested not in ('user','userdebug'):
+        raise SystemExit('Unsupported TAKU_BUILD_VARIANT: '+requested)
+    if inherit:
+        recorded=(previous_run_input or {}).get('buildVariant','userdebug')
+        if requested and requested!=recorded:
+            raise SystemExit(f'TAKU_BUILD_VARIANT={requested} differs from the recorded candidate ({recorded})')
+        return recorded
+    return requested or 'user'
+
+
+def check_release_variant(previous_run_input,inherit,build_variant=None):
+    """Validate TAKU_RELEASE_HARDENED before any container, evidence or output changes."""
+    if build_variant is None:
+        build_variant=check_build_variant(previous_run_input,inherit)
+    try:
+        return release_variant.controller_value(os.environ.get(release_variant.ENV),previous_run_input,inherit,build_variant=build_variant)
+    except ValueError as error:raise SystemExit(str(error))
+
+
+def container_resources(inherited=None):
+    """Container limits plus the machine settings recorded for build.sh, kept consistent.
+
+    An explicit TAKU_BUILD_MACHINE means the caller chose a profile for this run, so its
+    limits replace the inherited container's. Otherwise retries keep the previous
+    container's limits, and the current profile's Ninja/Go settings must fit inside them.
+    """
+    explicit=bool(os.environ.get('TAKU_BUILD_MACHINE'))
+    limits={} if explicit or not inherited else inherited
+    gib=1024**3
+    cpus=(limits.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9
+    memory=limits.get('Memory') or CONFIG['memoryGiB']*gib
+    swap=limits.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*gib
+    problems=[]
+    if CONFIG['ninjaJobs']>cpus:problems.append(f"ninjaJobs {CONFIG['ninjaJobs']} > {cpus:g} CPUs")
+    if CONFIG['soongGoMaxProcs']>cpus:problems.append(f"soongGoMaxProcs {CONFIG['soongGoMaxProcs']} > {cpus:g} CPUs")
+    if CONFIG['soongGoMemoryLimitGiB']*gib>=memory:
+        problems.append(f"soongGoMemoryLimitGiB {CONFIG['soongGoMemoryLimitGiB']} >= {memory/gib:g} GiB memory")
+    if swap!=-1 and swap<memory:problems.append('memory plus swap is below memory')
+    if problems:
+        raise SystemExit('Machine profile '+CONFIG['machineProfile']+' does not fit the '
+                         +('inherited container limits' if limits else 'profile limits')+': '+'; '.join(problems)
+                         +'. Set TAKU_BUILD_MACHINE to the profile this run should use.')
+    settings={'machineProfile':CONFIG['machineProfile'],'ninjaJobs':CONFIG['ninjaJobs'],
+              'r8SerialGc':CONFIG['r8SerialGc'],'soongGoMemoryLimitGiB':CONFIG['soongGoMemoryLimitGiB'],
+              'soongGoMaxProcs':CONFIG['soongGoMaxProcs']}
+    return cpus,memory,swap,settings
+
+
+def start(resume=False,verify=False,incremental=False,snapshot_input=None,resources=None,kernel_cache_dir=None,retry_candidate=False):
     prepare_started=time.monotonic()
+    # Hardened user (default) or userdebug (dev / release-preview); resume, verify and retry keep the recorded candidate's variant.
+    inherit_variant=resume or verify or retry_candidate
+    previous_run_input=json.loads((OUT/'run-input.json').read_text()) if inherit_variant else None
+    build_variant=check_build_variant(previous_run_input,inherit_variant)
+    release_hardened=check_release_variant(previous_run_input,inherit_variant,build_variant=build_variant)
     if subprocess.run(['docker','container','inspect',NAME],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
         raise SystemExit('Builder already exists. Inspect status/logs; do not overwrite its inputs.')
     if not resume and not verify and any((OUT/name).exists() or (OUT/name).is_symlink() for name in PER_RUN_OUTPUTS):
@@ -597,7 +674,6 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     run('docker','volume','inspect',PREVIOUS,stdout=subprocess.DEVNULL)
     snap,key=snapshot_input if snapshot_input else snapshot();OUT.mkdir(exist_ok=True)
     carrier=validate_carrier_candidate(snap)
-    import runpy
     google=None
     if (snap/'image/google-services.lock.json').is_file():
         google=runpy.run_path(str(ROOT/'image/google_services.py'))['build_mount'](snap,ROOT)
@@ -606,16 +682,13 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     if (snap/'image/google-apps.lock.json').is_file():
         apps=runpy.run_path(str(snap/'image/google_apps.py'))['build_mount'](snap,ROOT)
     apps_mount=[] if apps is None else ['--mount',f"type=bind,source={apps['path']},target=/src/vendor/taku-google-apps,readonly"]
-    resources=resources or {}
-    cpus=(resources.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9
-    memory=resources.get('Memory') or CONFIG['memoryGiB']*1024**3
-    swap=resources.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*1024**3
+    cpus,memory,swap,machine=container_resources(resources)
     run('docker','volume','create',VOLUME,stdout=subprocess.DEVNULL)
     commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     manifest=json.loads((snap/'input-manifest.json').read_text())
     runtime=manifest.get('runtimeIntegration')
     if runtime and runtime.get('readyForBuild') is not True:raise SystemExit('Runtime preparation is not approved build input')
-    inputs={'snapshotDigest':key,'snapshotPath':str(snap),'sourceCommit':commit,'sourceTreeDirty':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT)),'container':NAME,'volume':VOLUME,'referenceVolume':REFERENCE,'builderImage':IMAGE,'resumeCompile':resume,'verifyOnly':verify,'incrementalIntegration':incremental,'ninjaJobs':None if verify else CONFIG['ninjaJobs'],'cpuQuota':cpus,'memoryGiB':memory/1024**3,'memoryAndSwapGiB':swap/1024**3,'platform':SOURCE_LOCK['platform'],'r8SerialGc':CONFIG['r8SerialGc'],'buildNumber':build_number}
+    inputs={'snapshotDigest':key,'snapshotPath':str(snap),'sourceCommit':commit,'sourceTreeDirty':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT)),'container':NAME,'volume':VOLUME,'referenceVolume':REFERENCE,'builderImage':IMAGE,'resumeCompile':resume,'verifyOnly':verify,'incrementalIntegration':incremental,**machine,'ninjaJobs':None if verify else machine['ninjaJobs'],'cpuQuota':cpus,'memoryGiB':memory/1024**3,'memoryAndSwapGiB':swap/1024**3,'platform':SOURCE_LOCK['platform'],'buildNumber':build_number}
     if any(item['path']=='system/agent-app/out/TakuAgent.apk' for item in manifest['files']):
         ui_gate=runpy.run_path(str(ROOT/'image/agent_ui.py'))
         inputs['agentUi']=ui_gate['input_identity'](ui_gate['validate_inputs'](snap))
@@ -629,10 +702,12 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     if apps:
         inputs['googleApps']={k:v for k,v in apps.items() if k!='path'}
         inputs['distribution']='internal-test-only'
-    build_variant=os.environ.get('TAKU_BUILD_VARIANT','user')
-    if build_variant not in ('user','userdebug'):raise SystemExit('Unsupported TAKU_BUILD_VARIANT: '+build_variant)
     inputs['buildVariant']=build_variant
     inputs['previousSourceVolume']=PREVIOUS
+    variant_env=[]
+    if release_hardened is not None:
+        inputs['releaseHardened']=release_hardened
+        variant_env=['--env',release_variant.ENV+'='+('true' if release_hardened else 'false')]
     cache_mount=[]
     launch_image=IMAGE
     if not (resume or verify or incremental):
@@ -659,7 +734,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
         '--mount',f'type=volume,source={PREVIOUS},target=/previous,readonly',
         '--mount',f'type=bind,source={snap},target=/taku,readonly',
         '--mount',f'type=bind,source={OUT},target=/results',
-        *google_mount,*apps_mount,*cache_mount,*host_timing,launch_image,'bash','-c',('bash /taku/image/build.sh'+(' --incremental' if incremental else ' --verify-only' if verify else ' --resume' if resume else '')+' > /results/build.log 2>&1'))
+        *google_mount,*apps_mount,*cache_mount,*host_timing,*variant_env,launch_image,'bash','-c',('bash /taku/image/build.sh'+(' --incremental' if incremental else ' --verify-only' if verify else ' --resume' if resume else '')+' > /results/build.log 2>&1'))
     with (OUT/'publication.log').open('a') as publication:
         publisher=subprocess.Popen([sys.executable,str(ROOT/'scripts/publish-image-status.py'),'--watch'],stdout=publication,stderr=publication,start_new_session=True)
     ensure_report_server()
@@ -776,6 +851,7 @@ def updater_preview(base,profile):
     """Build only the reviewed system Updater, preserving current ROM evidence."""
     info=json.loads(subprocess.check_output(['docker','inspect',NAME]))[0]
     current=json.loads((OUT/'run-input.json').read_text())
+    check_release_variant(current,True)
     status=json.loads((OUT/'status.json').read_text())
     if (info['State']['Running'] or info['State']['ExitCode']!=0 or not status.get('romBuilt')
             or not status.get('artifactSignaturesVerified') or not status.get('artifactsExported')
@@ -799,12 +875,11 @@ def updater_preview(base,profile):
             'snapshotParentDigest':snapshot_manifest['parentSnapshotDigest'],
             'snapshotOverlayPaths':snapshot_manifest['overlayPaths'],
             'moduleOnly':'Updater','container':preview_name,'parentSnapshotDigest':base}
+    cpus,memory,swap,machine=container_resources(info['HostConfig'])
+    inputs.update(machine,cpuQuota=cpus,memoryGiB=memory/1024**3,memoryAndSwapGiB=swap/1024**3)
     (results/'run-input.json').write_text(json.dumps(inputs,indent=2)+'\n')
-    resources=info['HostConfig']
     command=['docker','run','--name',preview_name,'--platform','linux/amd64',
-             '--cpus='+str((resources.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9),
-             '--memory='+str(resources.get('Memory') or CONFIG['memoryGiB']*1024**3),
-             '--memory-swap='+str(resources.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*1024**3)]
+             '--cpus='+str(cpus),'--memory='+str(memory),'--memory-swap='+str(swap)]
     for mount in [f'type=volume,source={VOLUME},target=/src',
                   f'type=volume,source={REFERENCE},target=/reference,readonly',
                   f'type=volume,source={PREVIOUS},target=/previous,readonly',
@@ -840,6 +915,7 @@ def google_apps_preview(candidate,telephony=False):
     """
     info=json.loads(subprocess.check_output(['docker','inspect',NAME]))[0]
     current=json.loads((OUT/'run-input.json').read_text())
+    check_release_variant(current,True)
     status=json.loads((OUT/'status.json').read_text())
     if info['State']['Running'] or info['State']['ExitCode']!=0 or not all(status.get(k) for k in
             ('romBuilt','artifactSignaturesVerified','artifactsExported')):
@@ -884,12 +960,11 @@ def google_apps_preview(candidate,telephony=False):
             'moduleOnly':'TeleService+Updater' if telephony else 'InternalGoogleApps','container':preview_name,
             'parentSnapshotDigest':current['snapshotDigest']}
     if carrier:inputs['carrierDefaults']=carrier
+    cpus,memory,swap,machine=container_resources(info['HostConfig'])
+    inputs.update(machine,cpuQuota=cpus,memoryGiB=memory/1024**3,memoryAndSwapGiB=swap/1024**3)
     (results/'run-input.json').write_text(json.dumps(inputs,indent=2)+'\n')
-    resources=info['HostConfig']
     command=['docker','run','--name',preview_name,'--platform','linux/amd64',
-        '--cpus='+str((resources.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9),
-        '--memory='+str(resources.get('Memory') or CONFIG['memoryGiB']*1024**3),
-        '--memory-swap='+str(resources.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*1024**3)]
+        '--cpus='+str(cpus),'--memory='+str(memory),'--memory-swap='+str(swap)]
     for mount in [f'type=volume,source={VOLUME},target=/src',
                   f'type=volume,source={REFERENCE},target=/reference,readonly',
                   f'type=volume,source={PREVIOUS},target=/previous,readonly',
@@ -929,6 +1004,7 @@ def google_apps_preview(candidate,telephony=False):
 
 
 def rebuild(base=None,overlays=(),integration=None,snapshot_input=None):
+    check_release_variant(None,False)  # a new candidate; reject an invalid switch before export/archive/rename
     info=json.loads(subprocess.check_output(['docker','inspect',NAME]))[0]
     status=json.loads((OUT/'status.json').read_text())
     if info['State']['Running']:
@@ -950,6 +1026,7 @@ def retry(resume=False,verify=False):
     if info['State']['ExitCode']==0:raise SystemExit('Successful builder retained; export/inspect its artifacts first.')
     candidate=None
     inputs=json.loads((OUT/'run-input.json').read_text())
+    check_release_variant(inputs,True)  # before archive_run_evidence and docker rename
     if inputs.get('carrierDefaults'):
         snap=pathlib.Path(inputs['snapshotPath'])
         manifest=json.loads((snap/'input-manifest.json').read_text())
@@ -961,7 +1038,7 @@ def retry(resume=False,verify=False):
     # Preserve the failed container and immutable input snapshot for diagnosis.
     archive_run_evidence(info,OUT/'attempts'/info['Id'][:12],new_candidate=not (resume or verify))
     run('docker','rename',NAME,NAME+'-failed-'+info['Id'][:12])
-    start(resume=resume,verify=verify,resources=info['HostConfig'],snapshot_input=candidate)
+    start(resume=resume,verify=verify,resources=info['HostConfig'],snapshot_input=candidate,retry_candidate=True)
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('action',choices=['start','derive','prepare-runtime','derive-runtime','rebuild-runtime','derive-runtime-repair','rebuild-runtime-repair','updater-preview','google-apps-preview','telephony-preview','rebuild','retry','resume','verify','status','logs','export'])
     parser.add_argument('--from-snapshot',help='Derive a repair from an existing immutable snapshot, excluding current WIP')

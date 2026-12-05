@@ -58,7 +58,13 @@ public final class PolicyHarness {
   public static void main(String[] args) {
     check(true,"tokay",true,"46011",2237,2237,true,false);
     check(true,"tokay",true,"46003",2237,2237,true,false);
-    check(false,"other",true,"46011",2237,2237,true,false);
+    // Even an otherwise eligible SIM must never enable the Pixel workaround
+    // on an emulator, GSI, MTK device, similar codename or absent device name.
+    for (String device : new String[]{"other", "taku_emu64a", "generic", "mt6897",
+        "Tokay", "tokay_pro", "tokay ", "", null}) {
+      for (String home : new String[]{"46003", "46011"})
+        check(false,device,true,home,2237,2237,true,false);
+    }
     check(false,"tokay",false,"46011",2237,2237,true,false);
     check(false,"tokay",true,null,2237,2237,true,false);
     check(false,"tokay",true,"",2237,2237,true,false);

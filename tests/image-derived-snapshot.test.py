@@ -31,7 +31,10 @@ class Derived(unittest.TestCase):
             path = self.work / name
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, path)
-        shutil.copy2(ROOT / 'image/taku-core.mk', self.work / 'image/taku-core.mk')
+        for name in ('image/core/taku-core.mk', 'image/devices/tokay/product.mk'):
+            target = self.work / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target)
         # A frozen E-style build has no newer IME/AI release inputs. Later WIP
         # in the developer's entrypoint must never replace this runtime.
         (self.work/'image/build.sh').write_text(
@@ -105,6 +108,17 @@ class Derived(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit,'already integrated'):
             IMAGE.integration_snapshot(new_key,'taku-google-services-v1')
 
+    def test_repaired_verifier_carries_its_core_and_device_layers(self):
+        for name in IMAGE.LAYERED_VERIFIER:
+            (self.work / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, self.work / name)
+        target, key = IMAGE.repair_snapshot(self.base, ["image/verify-artifacts.py"])
+        manifest = json.loads((target / "input-manifest.json").read_text())
+        paths = {item["path"] for item in manifest["files"]}
+        self.assertLessEqual(set(IMAGE.LAYERED_VERIFIER) | {"image/verify-artifacts.py"}, paths)
+        self.assertEqual((target / "image/verify-artifacts.py").read_bytes(), (ROOT / "image/verify-artifacts.py").read_bytes())
+        self.assertEqual((target / "system/assistant/Main.java").read_bytes(), self.files["system/assistant/Main.java"])
+
     def test_repair_allowlist_is_not_expanded(self):
         with self.assertRaisesRegex(SystemExit, "Only explicit build-controller"):
             IMAGE.repair_snapshot(self.base, ["image/taku.mk"])
@@ -112,6 +126,13 @@ class Derived(unittest.TestCase):
             IMAGE.integration_snapshot(self.base, "all-wip")
         with self.assertRaisesRegex(SystemExit, "Invalid repair overlay"):
             IMAGE.repair_snapshot(self.base, ["image/check-incremental.py"])
+
+    def test_dispatcher_cannot_replace_a_frozen_controller_without_its_pack(self):
+        shutil.copy2(ROOT/'image/build.sh', self.work/'image/build.sh')
+        before = set((self.out/'snapshots').iterdir())
+        with self.assertRaisesRegex(SystemExit, 'complete new snapshot'):
+            IMAGE.repair_snapshot(self.base, ['image/build.sh'])
+        self.assertEqual(before, set((self.out/'snapshots').iterdir()))
 
     def test_memory_privapp_repair_is_exact_and_excludes_other_runtime_work(self):
         files = {**self.files, 'system/memory/Android.bp':
@@ -340,7 +361,8 @@ class Derived(unittest.TestCase):
         before_inputs,before_status=inputs.read_bytes(),status.read_bytes()
         for name in ['resolved-manifest.xml','resolved-kernel-manifest.xml','kernel-artifacts.json','build-workarounds.json']:
             (self.out/name).write_text('fixture checkpoint')
-        info={'State':{'Running':False,'ExitCode':0},'HostConfig':{'NanoCpus':4_000_000_000,'Memory':8*1024**3,'MemorySwap':10*1024**3}}
+        # Parent limits must fit the recorded machine settings (ninjaJobs, Soong Go memory).
+        info={'State':{'Running':False,'ExitCode':0},'HostConfig':{'NanoCpus':8_000_000_000,'Memory':36*1024**3,'MemorySwap':40*1024**3}}
         raw_apk=b'fixture APK, not Android acceptance'
         def docker(command,**kwargs):
             command=list(command)
@@ -362,6 +384,9 @@ class Derived(unittest.TestCase):
         self.assertEqual(observed['snapshotParentDigest'],self.base)
         self.assertEqual(observed['snapshotOverlayPaths'],sorted(IMAGE.UPDATER_OVERLAYS))
         self.assertEqual(observed['buildNumber'],'fixture-D')
+        for key in ('machineProfile','ninjaJobs','r8SerialGc','soongGoMemoryLimitGiB','soongGoMaxProcs'):
+            self.assertEqual(observed[key],IMAGE.CONFIG[key])
+        self.assertEqual((observed['cpuQuota'],observed['memoryGiB']),(8,36))
         self.assertEqual(inputs.read_bytes(),before_inputs)
         self.assertEqual(status.read_bytes(),before_status)
 

@@ -42,6 +42,10 @@ internal data class LiveTalkSnapshot(
   val error: String? = null,
   /** The `ai-setup` service whose setup page fixes [error] (`fal` for a missing fal key), else null. */
   val setup: String? = null,
+  /** `full-duplex`, or `turn-taking` when the device has no working echo cancellation. */
+  val duplex: String = "full-duplex",
+  /** Why the session is in turn-taking (`AEC_UNAVAILABLE`, `AEC_ENABLE_FAILED`, `AEC_STOPPED`), else null. */
+  val degradedReason: String? = null,
 ) {
   val open get() = lifecycle != "closed"
   val disclosure get() = when (provider.takeIf { lifecycle == "connecting" || lifecycle == "active" }) {
@@ -58,6 +62,7 @@ internal data class LiveTalkSnapshot(
     .put("output", output?.json("responseId")?.put("source", "generated") ?: JSONObject.NULL)
     .put("levels", JSONArray(levels)).put("task", task?.json() ?: JSONObject.NULL).put("error", error ?: JSONObject.NULL)
     .put("setup", setup ?: JSONObject.NULL)
+    .put("duplex", duplex).put("degradedReason", degradedReason ?: JSONObject.NULL)
 }
 
 internal class LiveTalk(
@@ -355,6 +360,12 @@ internal class LiveTalk(
       val offer = s.announcement?.takeIf { it.offerId == value.getString("offerId") } ?: return
       s.announcement = null
       if (value.getBoolean("sent")) offer.task.announcedState = offer.outcome
+      return
+    }
+    if (kind == "Duplex") {
+      // The engine reports the mode at every capture start and once if AEC fails mid-session.
+      val mode = value.optString("mode", "full-duplex")
+      update(s) { it.copy(duplex = mode, degradedReason = value.optString("reason").takeIf { mode == "turn-taking" && it.isNotBlank() && it != "null" }) }
       return
     }
     if (kind == "Mic") {

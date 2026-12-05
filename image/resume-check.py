@@ -6,7 +6,9 @@ old=json.loads((old_root/'input-manifest.json').read_text())
 new=json.loads((new_root/'input-manifest.json').read_text())
 previous={p['path']:p['sha256'] for p in old['files']}
 current={p['path']:p['sha256'] for p in new['files']}
-allowed={'image/build.sh','image/README.md','image/resume-check.py','image/verify-artifacts.py'}
+# The layered artifact verifier only reads build outputs; it never enters the ROM.
+allowed={'image/build.sh','image/README.md','image/resume-check.py','image/verify-artifacts.py',
+         'image/core/verify-core-artifacts.py','image/core/core-artifacts.json','image/devices/tokay/verify-device-artifacts.py'}
 def digest(p):
     h=hashlib.sha256()
     with p.open('rb') as f:

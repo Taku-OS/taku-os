@@ -230,6 +230,8 @@ regexes = [
     '''^f02875f8a2d7a74122617cce82a8f2e5e85114fb8a73e957d88eb3e777674ea9$''',
     # SHA-256 of AudioOpenAccessProvider.kt after Binder socketpair CLI transport migration.
     '''^633a2d4ef93e9a6a7138766adce7bd2a1196516bb5adfedf843aed4338a4fed0$''',
+    # SHA-256 of AudioOpenAccessProvider.kt after merging read-only capabilities probe with Binder socketpair CLI.
+    '''^a8decbac6981f835722460548ff1c1207366276c07ac730b13d3793579fcb9e3$''',
 ]
 
 [[rules.allowlists]]

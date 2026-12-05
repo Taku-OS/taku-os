@@ -83,6 +83,41 @@ class BuilderIsolation(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     config.validate_go_runtime({**config.CONFIG, key: value})
 
+    def test_container_limits_and_recorded_settings_cannot_disagree(self):
+        cloud = json.loads((ROOT / 'tooling/build-machines/cloud-c3d-standard-60.json').read_text())
+        cloud_config = {**config.CONFIG, **{k: cloud[k] for k in config.MACHINE_KEYS},
+                        'machineProfile': 'cloud-c3d-standard-60'}
+        old_container = {'NanoCpus': 8_000_000_000, 'Memory': 36 * 1024**3, 'MemorySwap': 40 * 1024**3}
+        env = {k: v for k, v in os.environ.items() if k != 'TAKU_BUILD_MACHINE'}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(builder, 'CONFIG', cloud_config):
+            with self.assertRaisesRegex(SystemExit, 'does not fit the inherited container limits'):
+                builder.container_resources(old_container)
+        with mock.patch.dict(os.environ, {**env, 'TAKU_BUILD_MACHINE': 'cloud-c3d-standard-60'}, clear=True), \
+                mock.patch.object(builder, 'CONFIG', cloud_config):
+            cpus, memory, swap, settings = builder.container_resources(old_container)
+        self.assertEqual((cpus, memory), (56, 200 * 1024**3))
+        self.assertEqual(settings['ninjaJobs'], 56)
+        with mock.patch.dict(os.environ, env, clear=True):
+            cpus, memory, swap, settings = builder.container_resources(
+                {'NanoCpus': 10_000_000_000, 'Memory': 36 * 1024**3, 'MemorySwap': 40 * 1024**3})
+        self.assertEqual(cpus, 10)
+        self.assertEqual(set(settings), {'machineProfile', 'ninjaJobs', 'r8SerialGc',
+                                         'soongGoMemoryLimitGiB', 'soongGoMaxProcs'})
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(SystemExit, 'soongGoMemoryLimitGiB 24 >= 20 GiB'):
+                builder.container_resources({'NanoCpus': 8_000_000_000, 'Memory': 20 * 1024**3,
+                                             'MemorySwap': 20 * 1024**3})
+
+    def test_previews_record_complete_machine_settings(self):
+        source = (ROOT / 'scripts/pixel9-image.py').read_text()
+        for function in ('def updater_preview', 'def google_apps_preview'):
+            body = source[source.index(function):]
+            body = body[:body.index('\ndef ', 1)]
+            with self.subTest(function=function):
+                self.assertIn("container_resources(info['HostConfig'])", body)
+                self.assertLess(body.index('inputs.update(machine'), body.index("(results/'run-input.json').write_text"))
+                self.assertNotIn("CONFIG['cpuQuota']", body)
+
     def test_start_mounts_opt_in_cache_with_inspected_toolchain_identity(self):
         snapshot = self.out / 'snapshot'
         (snapshot / 'image').mkdir(parents=True)
@@ -126,7 +161,10 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn(f'type=bind,source={snapshot},target=/taku,readonly', mounts)
         self.assertIn(f'type=bind,source={self.out},target=/results', mounts)
         self.assertEqual(self.old_status.read_text(), 'preserved Android 16 evidence')
-        self.assertTrue((self.out / 'run-input.json').is_file())
+        inputs = json.loads((self.out / 'run-input.json').read_text())
+        for key in ('ninjaJobs', 'r8SerialGc', 'soongGoMemoryLimitGiB', 'soongGoMaxProcs'):
+            self.assertEqual(inputs[key], config.CONFIG[key])
+        self.assertEqual(inputs['machineProfile'], config.MACHINE)
 
     def test_google_mount_is_frozen_read_only_and_has_no_host_path_in_receipt(self):
         self.out.mkdir(parents=True)
@@ -165,6 +203,7 @@ class BuilderIsolation(unittest.TestCase):
             'tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java': 'package org.agentos.runtime;',
             'scripts/audio-build-fixture.sh': 'audio compiler input',
             'scripts/image_build_config.py': 'host only',
+            'tooling/build-machines/fixture-host.json': 'host resources only',
             'docs/user-notes.md': 'unrelated work',
             'system/agent-app/scripts/export-reply-contract.ts': (
                 'const fs=require("node:fs"),p=require("node:path");'
@@ -195,6 +234,7 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn('system/audio-engine/prebuilt/models/fixture.onnx', paths)
         self.assertIn('tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java', paths)
         self.assertNotIn('scripts/image_build_config.py', paths)
+        self.assertNotIn('tooling/build-machines/fixture-host.json', paths)
         self.assertNotIn('docs/user-notes.md', paths)
         for record in records:
             self.assertEqual(builder.digest(snapshot / record['path']), record['sha256'])
@@ -214,6 +254,59 @@ class BuilderIsolation(unittest.TestCase):
             builder.start(verify=True, snapshot_input=(snapshot, 'a' * 64))
         self.assertEqual(json.loads((self.out / 'run-input.json').read_text())['buildNumber'],
                          '20261020024900')
+
+    def start_with_variant(self, recorded, env, **kwargs):
+        snapshot = self.out / 'snapshots' / ('a' * 64)
+        snapshot.mkdir(parents=True, exist_ok=True)
+        (snapshot / 'input-manifest.json').write_text(json.dumps({'files': []}))
+        (self.out / 'run-input.json').write_text(json.dumps({'buildNumber': '20261020024900', **recorded}))
+        environment = {k: v for k, v in builder.os.environ.items()
+                       if k not in ('TAKU_RELEASE_HARDENED', 'TAKU_BUILD_VARIANT')}
+        environment.update(env)
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.dict(builder.os.environ, environment, clear=True), \
+                mock.patch.object(builder.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+                mock.patch.object(builder.subprocess, 'check_output', side_effect=['b' * 40, b'']), \
+                mock.patch.object(builder.subprocess, 'Popen'), \
+                mock.patch.object(builder, 'run') as launch, \
+                mock.patch.object(builder, 'ensure_report_server'), \
+                mock.patch.object(builder, 'state'):
+            builder.start(snapshot_input=(snapshot, 'a' * 64), **kwargs)
+        docker = next(call.args for call in launch.call_args_list if call.args[:2] == ('docker', 'run'))
+        return json.loads((self.out / 'run-input.json').read_text()), docker
+
+    def test_release_variant_is_recorded_and_passed_to_the_builder(self):
+        cases = (
+            ({}, 'user', True),
+            ({'TAKU_BUILD_VARIANT': 'userdebug'}, 'userdebug', True),
+            ({'TAKU_BUILD_VARIANT': 'userdebug', 'TAKU_RELEASE_HARDENED': 'true'}, 'userdebug', True),
+            ({'TAKU_BUILD_VARIANT': 'userdebug', 'TAKU_RELEASE_HARDENED': 'false'}, 'userdebug', False),
+        )
+        for env, expected_variant, expected in cases:
+            with self.subTest(env=env):
+                inputs, docker = self.start_with_variant({}, env)
+                self.assertEqual(inputs['buildVariant'], expected_variant)
+                self.assertIs(inputs['releaseHardened'], expected)
+                self.assertIn('TAKU_BUILD_VARIANT=' + expected_variant, docker)
+                self.assertIn('TAKU_RELEASE_HARDENED=' + ('true' if expected else 'false'), docker)
+                for name in builder.PER_RUN_OUTPUTS:
+                    (self.out / name).unlink(missing_ok=True)
+
+    def test_verify_keeps_the_recorded_release_variant(self):
+        inputs, docker = self.start_with_variant({'releaseHardened': True}, {}, verify=True)
+        self.assertIs(inputs['releaseHardened'], True)
+        self.assertIn('TAKU_RELEASE_HARDENED=true', docker)
+        inputs, docker = self.start_with_variant({}, {}, verify=True)
+        self.assertNotIn('releaseHardened', inputs)
+        self.assertFalse(any(str(arg).startswith('TAKU_RELEASE_HARDENED=') for arg in docker))
+
+    def test_conflicting_or_invalid_release_variant_is_rejected_before_launch(self):
+        for recorded, env, kwargs in (({'releaseHardened': True}, {'TAKU_RELEASE_HARDENED': 'false'}, {'verify': True}),
+                                      ({}, {'TAKU_RELEASE_HARDENED': 'false'}, {}),
+                                      ({}, {'TAKU_BUILD_VARIANT': 'user', 'TAKU_RELEASE_HARDENED': 'false'}, {}),
+                                      ({}, {'TAKU_RELEASE_HARDENED': 'yes'}, {})):
+            with self.subTest(env=env), self.assertRaises(SystemExit):
+                self.start_with_variant(recorded, env, **kwargs)
 
     def lifecycle_fixture(self):
         snapshot = self.out / 'snapshots' / ('a' * 64)
@@ -260,6 +353,40 @@ class BuilderIsolation(unittest.TestCase):
         self.assertEqual(launch[-1], 'bash /taku/image/build.sh --resume > /results/build.log 2>&1')
         self.assertIn(f'type=volume,source={config.VOLUME},target=/src', launch)
         self.assertEqual((snapshot / 'input-manifest.json').read_text(), json.dumps({'files': []}))
+
+    def test_invalid_release_variant_mutates_nothing_in_retry_resume_verify_or_rebuild(self):
+        cases = [
+            ('retry', {}, {'releaseHardened': True}, 'false'),
+            ('retry', {'resume': True}, {'releaseHardened': True}, 'false'),
+            ('retry', {'verify': True}, {'releaseHardened': False}, 'true'),
+            ('retry', {}, {}, 'true'),  # legacy candidate cannot be relabelled
+            ('rebuild', {}, {'releaseHardened': False}, 'yes'),
+        ]
+        info = {'Id': 'd' * 64, 'State': {'Running': False, 'ExitCode': 1}, 'HostConfig': {}}
+        for action, kwargs, recorded, env in cases:
+            with self.subTest(action=action, kwargs=kwargs, recorded=recorded, env=env):
+                self.lifecycle_fixture()
+                (self.out / 'run-input.json').write_text(json.dumps({'buildNumber': '20261019233845', **recorded}))
+                for name in builder.PER_RUN_OUTPUTS:
+                    (self.out / name).write_text('live evidence: ' + name)
+                before = {p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}
+                with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                        mock.patch.dict(builder.os.environ, {'TAKU_RELEASE_HARDENED': env}), \
+                        mock.patch.object(builder.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+                        mock.patch.object(builder.subprocess, 'check_output',
+                                          side_effect=[json.dumps([info]).encode(), 'b' * 40, b'']), \
+                        mock.patch.object(builder.subprocess, 'Popen'), \
+                        mock.patch.object(builder, 'export') as export, \
+                        mock.patch.object(builder, 'run') as commands, \
+                        mock.patch.object(builder, 'ensure_report_server'), \
+                        mock.patch.object(builder, 'state'):
+                    with self.assertRaises(SystemExit):
+                        getattr(builder, action)(**kwargs)
+                commands.assert_not_called()
+                export.assert_not_called()
+                self.assertFalse((self.out / 'attempts').exists())
+                self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}, before)
+                shutil.rmtree(self.out / 'snapshots', ignore_errors=True)
 
     def test_new_retry_and_rebuild_allocate_new_build_number(self):
         snapshot = self.lifecycle_fixture()
@@ -583,13 +710,74 @@ class ConfigFailureGates(unittest.TestCase):
         self.script = self.root / 'scripts/image_build_config.py'
         shutil.copy2(ROOT / 'scripts/image_build_config.py', self.script)
         shutil.copy2(ROOT / 'image/source-lock.json', self.root / 'image/source-lock.json')
+        shutil.copytree(ROOT / 'tooling/build-machines', self.root / 'tooling/build-machines')
 
-    def reject(self, changes, message):
-        data = dict(config.CONFIG)
+    def write_product(self, changes):
+        data = dict(config.PRODUCT_CONFIG)
         data.update(changes)
         (self.root / 'image/build-config.json').write_text(json.dumps(data))
+
+    def write_machine(self, name, changes):
+        data = dict(config.MACHINE_CONFIG)
+        data.update(changes)
+        (self.root / 'tooling/build-machines' / (name + '.json')).write_text(json.dumps(data))
+
+    def load(self, machine=None):
+        env = {k: v for k, v in os.environ.items() if k != 'TAKU_BUILD_MACHINE'}
+        if machine is not None:
+            env['TAKU_BUILD_MACHINE'] = machine
+        with mock.patch.dict(os.environ, env, clear=True):
+            return runpy.run_path(str(self.script))
+
+    def reject(self, changes, message, machine=None):
+        self.write_product(changes)
         with self.assertRaisesRegex(ValueError, message):
-            runpy.run_path(str(self.script))
+            self.load(machine)
+
+    def test_machine_resources_are_rejected_in_product_config(self):
+        for key in ('cpuQuota', 'ninjaJobs', 'r8SerialGc', 'memoryGiB'):
+            with self.subTest(key=key):
+                self.reject({key: config.CONFIG[key]}, 'belong in tooling/build-machines')
+
+    def test_machine_profile_selects_resources_without_changing_product_identity(self):
+        self.write_product({})
+        default = self.load()
+        cloud = self.load('cloud-c3d-standard-60')
+        self.assertEqual(default['MACHINE'], 'macmini-m4-pro-64g')
+        self.assertEqual(default['CONFIG']['ninjaJobs'], 8)
+        self.assertIs(default['CONFIG']['r8SerialGc'], True)
+        self.assertEqual(cloud['MACHINE'], 'cloud-c3d-standard-60')
+        self.assertGreater(cloud['CONFIG']['ninjaJobs'], default['CONFIG']['ninjaJobs'])
+        self.assertIs(cloud['CONFIG']['r8SerialGc'], False)
+        self.assertEqual(cloud['CONFIG']['schema'], 'taku.image-builder/2')
+        for key in ('container', 'sourceVolume', 'builderImage', 'outputDirectory'):
+            self.assertEqual(default['CONFIG'][key], cloud['CONFIG'][key])
+
+    def test_missing_or_non_string_default_profile_is_a_value_error(self):
+        for value in (None, 7):
+            with self.subTest(value=value):
+                data = dict(config.PRODUCT_CONFIG)
+                if value is None:
+                    del data['defaultMachineProfile']
+                else:
+                    data['defaultMachineProfile'] = value
+                (self.root / 'image/build-config.json').write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, 'Invalid build machine profile name'):
+                    self.load()
+
+    def test_unknown_or_unsafe_machine_profile_is_rejected(self):
+        self.reject({}, 'Unknown build machine profile', machine='does-not-exist')
+        self.reject({}, 'Invalid build machine profile name', machine='../image/build-config')
+        for changes, message in [
+                ({'ninjaJobs': config.CONFIG['cpuQuota'] + 1}, 'Ninja jobs'),
+                ({'memoryAndSwapGiB': config.CONFIG['memoryGiB'] - 1}, 'Memory plus swap'),
+                ({'r8SerialGc': 1}, 'boolean for r8SerialGc'),
+                ({'cpuQuota': 0}, 'positive integer for cpuQuota'),
+                ({'extraKnob': 1}, 'Unknown build machine keys'),
+                ({'soongGoMemoryLimitGiB': config.CONFIG['memoryGiB']}, 'Soong Go memory')]:
+            with self.subTest(changes=changes):
+                self.write_machine('fixture-machine', changes)
+                self.reject({}, message, machine='fixture-machine')
 
     def test_source_and_both_cache_volumes_must_be_distinct(self):
         for changes in [{'sourceVolume': config.REFERENCE}, {'sourceVolume': config.PREVIOUS},

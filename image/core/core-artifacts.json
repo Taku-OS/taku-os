@@ -1,0 +1,139 @@
+{
+  "schema": "taku.core-artifacts/1",
+  "corePartitions": [
+    "SYSTEM",
+    "SYSTEM_EXT",
+    "PRODUCT"
+  ],
+  "forbiddenPartitions": [
+    "VENDOR",
+    "ODM",
+    "VENDOR_DLKM",
+    "ODM_DLKM"
+  ],
+  "requiredSuffixes": [
+    "/TakuAssistant.apk",
+    "/agentos-task-broker.jar",
+    "/agentos-virtual-display.jar",
+    "/agentos-resolver-bridge.jar",
+    "/phone-display",
+    "/taku-device",
+    "/device-probe.sh",
+    "/taku-runtime-start",
+    "/bin/taku-netguard",
+    "/bin/codex-aarch64-unknown-linux-musl",
+    "/bin/codex-code-mode-host",
+    "/bin/magpie",
+    "/bin/taku-magpie-gate",
+    "/bin/magpie-runtime",
+    "/etc/init/taku-magpie.rc",
+    "/etc/magpie-LICENSE"
+  ],
+  "requiredEntries": [
+    "SYSTEM_EXT/etc/default-permissions/taku-assistant.xml",
+    "SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk",
+    "SYSTEM_EXT/etc/default-permissions/taku-notebook.xml"
+  ],
+  "requiredProductProperties": {
+    "ro.boot.vendor.overlay.theme": "com.android.internal.systemui.navbar.gestural"
+  },
+  "navigationSuffixes": [
+    "/NavigationBarModeGesturalOverlay.apk",
+    "/TakuGestureOverlay.apk"
+  ],
+  "coreEntryPatterns": [
+    "app/Taku*",
+    "priv-app/Taku*",
+    "overlay/Taku*",
+    "framework/agentos-*",
+    "framework/taku-*",
+    "bin/taku-*",
+    "bin/phone-display",
+    "bin/device-probe.sh",
+    "bin/magpie",
+    "bin/magpie-runtime",
+    "etc/codex/*",
+    "etc/taku/*",
+    "etc/taku-audio/*",
+    "etc/agentos/*",
+    "etc/init/taku-*",
+    "etc/magpie-LICENSE",
+    "etc/default-permissions/taku-*",
+    "etc/permissions/privapp-permissions-org.agentos*",
+    "fonts/taku/*",
+    "media/taku/*",
+    "lib64/taku-*",
+    "lib/taku-*",
+    "bin/codex*",
+    "etc/OpenAI-*",
+    "etc/sysconfig/taku-*",
+    "etc/permissions/org.agentos*",
+    "overlay/AgentOSLab*"
+  ],
+  "coreEntryExcludes": [
+    "app/TakuPersonalProxy/*"
+  ],
+  "platformSignedModules": [
+    "TakuAssistant",
+    "TakuGodMode",
+    "TakuAudioEngine",
+    "TakuMemory",
+    "TakuSurfaces",
+    "TakuArrival",
+    "TakuClock",
+    "TakuWeather",
+    "TakuNotebook",
+    "TakuProactivity",
+    "TakuSurf",
+    "TakuSurfBrowserOverlay",
+    "TakuGestureOverlay",
+    "TakuGoogleAssistantOverlay",
+    "TakuLockscreenFrameworkOverlay",
+    "TakuLockscreenSystemUIOverlay"
+  ],
+  "platformPresignedModules": [
+    "TakuAgent"
+  ],
+  "presignedModules": [
+    "TakuInputMethod",
+    "TakuPersonalProxy"
+  ],
+  "coreLeak": {
+    "sources": [
+      "Android.bp",
+      "system/**/Android.bp",
+      "image/gestures/**/*.bp",
+      "image/browser/**/*.bp",
+      "image/google-services/**/*.bp",
+      "image/taku-core.mk",
+      "image/product-branding.mk",
+      "image/google-services.mk",
+      "image/google-apps.mk",
+      "image/core/**/*.mk",
+      "image/core/**/*.bp"
+    ],
+    "excludeSources": [],
+    "allowedPatterns": [
+      "vendor/(taku|taku-google-apps|lineage|gapps)/",
+      "ro\\.boot\\.vendor\\.overlay\\.theme"
+    ],
+    "forbiddenPatterns": [
+      "tokay",
+      "caimito",
+      "zumapro",
+      "mt6897",
+      "mediatek",
+      "(?<![a-z0-9])zuma(?![a-z0-9])",
+      "(?<![a-z0-9])odm(?![a-z0-9])",
+      "image/devices/",
+      "device/[\\w.-]+/",
+      "vendor/[\\w.-]+/",
+      "TARGET_COPY_OUT_(VENDOR|ODM|VENDOR_DLKM|ODM_DLKM)\\b",
+      "\\b(vendor|odm|soc|device)_specific\\s*:\\s*true",
+      "\\bproprietary\\s*:\\s*true",
+      "\\bvendor\\s*:\\s*true",
+      "PRODUCT_(VENDOR|ODM)_PROPERTIES",
+      "\\bBOARD_VENDOR"
+    ]
+  }
+}

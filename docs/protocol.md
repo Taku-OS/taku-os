@@ -10,16 +10,17 @@ Failure: `{"protocol":"taku/0.1","type":"response","id":"req-1","ok":false,"erro
 
 ## Current methods
 
-[core/methods.json](../core/methods.json) registers 12 implemented methods: 3 metadata methods, 3 read-only device probes and 6 `audio.*` methods.
+[core/methods.json](../core/methods.json) registers 13 implemented methods: 3 metadata methods, 4 read-only device probes and 6 `audio.*` methods.
 
 | Method | Mutates | Input | Output | Entry point and limits |
 | --- | --- | --- | --- | --- |
-| `methods.list` | `false` | `{}` | Array of the 12 methods this repository implements | No device. Separate from the research capability list |
+| `methods.list` | `false` | `{}` | Array of the 13 methods this repository implements | No device. Separate from the research capability list |
 | `capabilities.list` | `false` | `{}` | The capability list as stored | Includes research, emulator and physical-device status. Not every listed capability is a callable method |
 | `extensions.list` | `false` | `{}` | Registry array | Currently the trusted local `device-report` and [`screen-owner`](../examples/extensions/screen-owner/README.md) |
 | `system.info` | `false` | `{}` | model/manufacturer/androidRelease/apiLevel/securityPatch/abi/buildType/selinux/callerUid strings | getprop, getenforce, id. Does not read unique device identifiers |
 | `displays.status` | `false` | `{}` | displayIds:number[]; background:{displayId,active} or null | cmd display. `active` requires that the dynamic ID still exists |
 | `tasks.status` | `false` | `{}` | tasks:{id,state}[]; source/includesPrompts/includesResults | The existing task service `state.json`. Needs root or system UID and a readable filesystem path |
+| `device.capabilities` | `false` | `{}` | `schema:"taku.device-capabilities/1"`; capabilities:{id,status,reason,source,detail}[] | See [device capabilities](device-capabilities.md). `status` is `available`, `degraded` or `unavailable`; `reason` is a stable code or null |
 | `audio.capabilities` | `false` | `{purpose?, settingsScope?, language?}` | Available profiles, voices and readiness for the requested purpose/language | Authorized adb/device bridge and visible microphone host; native caller policy |
 | `audio.session.open` | `true` | `{purpose?, settingsScope?, language?, profileId?, voiceId?, speed?, requestKey?, targetLanguage?, targetPackage?, output?, originalAudio?, outgoingProfileId?, outgoingVoiceId?, outgoingSpeed?, interruptible?}` | Opened audio session record including `sessionId` | Starts dictation, local reading (`SPEAK`) or experimental media/call translation; `MEDIA_TRANSLATE` and `CALL_TRANSLATE` require `targetPackage` |
 | `audio.session.append` | `true` | `{sessionId, index, text}` | Updated speech queue/session state | Session owner, `SPEAK` only; `index` is a non-negative integer and `text` is 1–500 non-blank characters |
@@ -29,7 +30,7 @@ Failure: `{"protocol":"taku/0.1","type":"response","id":"req-1","ok":false,"erro
 
 ### Parameter validation
 
-The 6 metadata and device-probe methods (`methods.list`, `capabilities.list`, `extensions.list`, `system.info`, `displays.status`, `tasks.status`) accept only `{}` and reject any extra parameter with `INVALID_PARAMS`. The 6 `audio.*` methods accept closed, purpose-specific parameter objects defined in [spec/audio.schema.json](../spec/audio.schema.json) and validated before transport in [core/audio-methods.mjs](../core/audio-methods.mjs):
+The 7 metadata and device-probe methods (`methods.list`, `capabilities.list`, `extensions.list`, `system.info`, `displays.status`, `tasks.status`, `device.capabilities`) accept only `{}` and reject any extra parameter with `INVALID_PARAMS`. The 6 `audio.*` methods accept closed, purpose-specific parameter objects defined in [spec/audio.schema.json](../spec/audio.schema.json) and validated before transport in [core/audio-methods.mjs](../core/audio-methods.mjs):
 
 - `purpose` defaults to `DICTATION` and allows `DICTATION`, `SPEAK`, `MEDIA_TRANSLATE` or `CALL_TRANSLATE`. `settingsScope: "assistant-entry"` is allowed only for `DICTATION` without `language` or `profileId` overrides.
 - `interruptible` is a boolean valid only with `purpose: "SPEAK"`.

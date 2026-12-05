@@ -75,12 +75,20 @@ public final class AppPermissionPolicyTest {
         AppPermissionPolicy.Store store = new AppPermissionPolicy.Store(
                 policyFile,
                 (a, scope) -> new AppPermissionPolicy.AutoVerdict(
-                        !a.optBoolean("hasInternet"), true, "Test auto evaluator"));
+                        !a.optBoolean("hasInternet"), true, "Test auto evaluator"),
+                // Resolve a single caller identity on the host, without Android package services.
+                uid -> uid == 10200 ? catalog.optJSONObject(0) : null);
 
         // 1. Default is strict deny.
         JSONObject initial = store.snapshot(catalog, "");
         check("deny".equals(initial.getString("mode")), "default mode must be deny");
         check(!initial.getBoolean("allowRootInYolo"), "default allowRootInYolo must be false");
+        for (int uid : new int[]{0, 1000, 2000}) {
+            check(store.isRootAllowedForUid(uid), "privileged socket access: " + uid);
+        }
+        for (int uid : new int[]{-1, 1001, 9999, 10200, 110200}) {
+            check(!store.isRootAllowedForUid(uid), "default socket denial: " + uid);
+        }
         check(!store.check(catalog.getJSONObject(0), "memory.read").getBoolean("allowed"),
                 "deny mode blocks third-party memory.read");
 
@@ -111,7 +119,9 @@ public final class AppPermissionPolicyTest {
             try { return store.check(catalog.getJSONObject(0), scope).getBoolean("allowed"); }
             catch (Exception failure) { throw new AssertionError(failure); }
         }) == null, "explicit manual root grant permits sensitive operations");
+        check(store.isRootAllowedForUid(10200), "manual root grant reaches socket policy");
         store.setScope("com.user.habit", "taku.root", false, "ui", catalog);
+        check(!store.isRootAllowedForUid(10200), "root revocation reaches socket policy");
 
         // 3. Certificate rotation invalidates manual grant (anti-package-hijack).
         JSONObject hijacked = app("com.user.habit", "Habit", "evil99", "evil99:11:2", true);
@@ -128,6 +138,7 @@ public final class AppPermissionPolicyTest {
                 "auto mode never auto-grants memory.write");
         check(!store.check(catalog.getJSONObject(0), "taku.root").getBoolean("allowed"),
                 "auto mode never auto-grants taku.root");
+        check(!store.isRootAllowedForUid(10200), "auto mode never auto-grants root sockets");
         controlCannotEscalate(store, catalog.getJSONObject(0));
 
         // 5. YOLO mode opens non-root scopes, keeps root off until allowRootInYolo=true,
@@ -137,6 +148,7 @@ public final class AppPermissionPolicyTest {
                 "yolo mode opens memory.write");
         check(!store.check(catalog.getJSONObject(1), "taku.root").getBoolean("allowed"),
                 "yolo mode keeps root closed when allowRootInYolo is false");
+        check(!store.isRootAllowedForUid(10200), "YOLO keeps root socket closed without flag");
         controlCannotEscalate(store, catalog.getJSONObject(1));
         JSONObject afterToggle = store.setScope("com.example.shop", "memory.write", false, "ui", catalog);
         JSONArray apps = afterToggle.getJSONArray("apps");
@@ -166,6 +178,7 @@ public final class AppPermissionPolicyTest {
         Files.writeString(policyFile.toPath(), legacy.put("mode", "yolo").put("allowRootInYolo", true).toString());
         check(!store.check(catalog.getJSONObject(1), "taku.root").getBoolean("allowed"),
                 "a stored allowRootInYolo flag must not open root");
+        check(!store.isRootAllowedForUid(10200), "a stored allowRootInYolo flag must not open root socket");
         check(!store.snapshot(catalog, "").getBoolean("allowRootInYolo"),
                 "a stored allowRootInYolo flag reads back as false");
         store.setMode("deny", null, "ui", catalog);
@@ -213,6 +226,7 @@ public final class AppPermissionPolicyTest {
         Files.writeString(policyFile.toPath(), "{corrupt json");
         check(!store.check(catalog.getJSONObject(0), "taku.control").getBoolean("allowed"),
                 "corrupt policy file must fail closed");
+        check(!store.isRootAllowedForUid(10200), "corrupt socket policy fails closed");
 
         // 7. C5 (P1-8): android:label sanitization, untrusted prompt framing, and deterministic
         //    refusal of non-local network-capable third-party apps in auto mode.

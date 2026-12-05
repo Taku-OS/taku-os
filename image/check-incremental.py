@@ -28,7 +28,8 @@ def verify(old_root, new_root, source_root, results):
         if not previous.get(name) or previous[name] != current.get(name):
             raise ValueError('Incremental build requires the same platform/kernel lock: ' + name)
     # Earlier resume controllers were allowed to change these files without reintegration.
-    controllers = {'image/build.sh', 'image/README.md', 'image/resume-check.py', 'image/verify-artifacts.py'}
+    controllers = {'image/build.sh', 'image/README.md', 'image/resume-check.py', 'image/verify-artifacts.py',
+                   'image/core/verify-core-artifacts.py', 'image/core/core-artifacts.json', 'image/devices/tokay/verify-device-artifacts.py'}
     for name, expected in previous.items():
         if name not in controllers and digest(old_root / name) != expected:
             raise ValueError('Existing integrated input drifted: ' + name)
