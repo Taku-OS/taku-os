@@ -74,18 +74,27 @@ public final class MenuData {
         Images images = new Images(source.getParent(), project);
         validateMenu(menu, images);
         JSONArray dishes = menu.getJSONArray("dishes");
+        long stepStart = System.nanoTime();
         PostCandidates.enrich(source.resolveSibling("post-candidates.json"), menu.getJSONObject("venue"), dishes);
+        reportStepTime("verify-posts", stepStart);
         List<JSONObject> missingArtwork = new ArrayList<>();
         for (int index = 0; index < dishes.length(); index++) {
             JSONObject dish = dishes.getJSONObject(index);
             if (dish.getString("image").isEmpty()) missingArtwork.add(dish);
         }
+        stepStart = System.nanoTime();
         MenuDishArtwork.generate(missingArtwork, images::saveArtwork);
+        reportStepTime("generate-artwork", stepStart);
         images.writeGeneratedCover(dishes);
         PostCandidates.fillThumbnails(dishes, images);
         Files.write(project.resolve("assets/menu-data.json"),
                 menu.toString().getBytes(StandardCharsets.UTF_8));
         writeLabel(project, menu.getJSONObject("venue").getString("name"));
+    }
+
+    private static void reportStepTime(String step, long start) {
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        System.err.println("Menu timing: " + step + " " + elapsed + " ms");
     }
 
     private static void writeLabel(Path project, String name) throws IOException {

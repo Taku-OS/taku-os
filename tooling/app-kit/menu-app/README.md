@@ -36,6 +36,12 @@ digits. The script checks that the package is installed and exposes the Chat
 launch action before emitting this receipt. The app stays closed. Validation
 and build failures exit nonzero and send diagnostics to stderr.
 
+Build diagnostics include elapsed milliseconds for preparing the validator,
+preparing assets, packaging and installing, and verifying installation. Asset
+preparation reports post verification and dish artwork generation separately.
+Build timing starts after the toolchain preflight. The Agent's search and reply
+happen outside this interval.
+
 ## Input
 
 The top-level JSON object contains `venue`, `currency` and `dishes`.
