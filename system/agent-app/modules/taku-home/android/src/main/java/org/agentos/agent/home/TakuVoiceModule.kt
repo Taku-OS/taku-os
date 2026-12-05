@@ -73,9 +73,11 @@ class TakuVoiceModule : Module() {
 
     AsyncFunction("liveState") { AssistantSession.get(context).liveSnapshotJson().toString() }.runOnQueue(Queues.MAIN)
     AsyncFunction("liveAction") { method: String, params: String ->
-      require(method in setOf("assistant/live-start", "assistant/live-stop", "assistant/live-toggle-mic", "assistant/live-set-mic"))
+      require(method in setOf("assistant/live-start", "assistant/live-stop", "assistant/live-toggle-mic", "assistant/live-set-mic",
+        "assistant/live-set-video", "assistant/live-text", "assistant/live-get", "assistant/live-standby"))
+      // Off the UI thread: the provider marshals state changes to it, and live-text waits for Taku Audio's reply.
       context.contentResolver.call(android.net.Uri.parse("content://org.agentos.agent.home-assistant"), method, params, null)?.getString("result")
-    }.runOnQueue(Queues.MAIN)
+    }
     OnStartObserving("onLiveTalk") {
       liveWatcher?.cancel()
       liveWatcher = scope.launch {
@@ -92,6 +94,11 @@ class TakuVoiceModule : Module() {
       val activity = appContext.currentActivity
         ?: throw CodedException("VOICE_UNAVAILABLE", "Open the conversation first", null)
       activity.startActivity(Intent().setClassName("org.agentos.audio", "org.agentos.audio.DictationSettingsActivity"))
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("openAudioSettings") {
+      val activity = appContext.currentActivity
+        ?: throw CodedException("VOICE_UNAVAILABLE", "Open the conversation first", null)
+      activity.startActivity(Intent().setClassName("org.agentos.audio", "org.agentos.audio.AudioHomeActivity"))
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("start") { owner: String, threadId: String -> voiceCall { chat.start(threadId, owner).snapshot() } }.runOnQueue(Queues.MAIN)
     AsyncFunction("finish") { operationId: Long -> chat.finish(operationId) }.runOnQueue(Queues.MAIN)

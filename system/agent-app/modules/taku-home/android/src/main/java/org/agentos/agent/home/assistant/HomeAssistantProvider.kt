@@ -30,7 +30,12 @@ class HomeAssistantProvider : ContentProvider() {
     // The scope is chosen and checked before any parsing for execution or clearing identity.
     val parsed = try { if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg) } catch (_: Exception) { null }
     val scope = HomeAssistantAccess.requiredScope(method, parsed)
-    val allowed = appCtx != null && allowsHomeAssistantCall(method,
+    // Fail closed when the provider is not attached (main #137); the wake attach is accepted only
+    // from the platform-signed Audio Engine, never via a grant.
+    val allowed = appCtx != null && if (method == "assistant/live-attach") callingPackage == "org.agentos.audio" &&
+      appCtx.packageManager.getPackagesForUid(callerUid)?.contains("org.agentos.audio") == true &&
+      appCtx.packageManager.checkSignatures("android", "org.agentos.audio") == android.content.pm.PackageManager.SIGNATURE_MATCH
+    else allowsHomeAssistantCall(method,
       systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
       permitted = { TakuCallerAccess.isAllowed(appCtx, callerUid, scope) },
     )
@@ -47,14 +52,17 @@ class HomeAssistantProvider : ContentProvider() {
       val p = parsed ?: JSONObject(arg)
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
-      val result = if (writesDraft || (method == "assistant/get" && !onUiThread)) {
-        if (onUiThread) throw AssistantException("BUSY", "Draft commands must be called off the UI thread")
+      // live-text waits for Taku Audio to accept the text, so the caller never sees a false success.
+      val awaitsEngine = method == "assistant/live-text"
+      val result = if (writesDraft || awaitsEngine || (method == "assistant/get" && !onUiThread)) {
+        if (onUiThread) throw AssistantException("BUSY", "Draft and live-text commands must be called off the UI thread")
         runBlocking {
           withContext(Dispatchers.Main.immediate) {
             val session = AssistantSession.get(ctx)
             when (method) {
               "assistant/draft" -> session.commitDraft(p.requiredString("text"))
               "assistant/release" -> session.releaseSubmission()
+              "assistant/live-text" -> session.sendLiveText(p.requiredString("sessionId"), p.requiredString("text"))
               else -> try { session.readDraftProjection() } catch (_: GatewayException) { }
             }
             session.toJson()
@@ -102,9 +110,15 @@ class HomeAssistantProvider : ContentProvider() {
           "gesture/event" -> session.gestureEvent(p)
           "gesture/activate" -> session.activateHold(p.getString("id"))
           "assistant/voice-continue" -> session.keepTalking()
-          "assistant/live-start" -> session.startLiveTalk(p.optionalString("threadId").orEmpty())
+          "assistant/live-attach" -> session.attachLiveTalk(p.requiredString("sessionId"))
+          "assistant/live-start" -> session.startLiveTalk(p.optionalString("threadId").orEmpty(),
+            if (!p.has("detached")) false else p.opt("detached") as? Boolean
+              ?: throw AssistantException("INVALID_ARGUMENT", "detached must be a boolean"))
           "assistant/live-stop" -> session.stopLiveTalk(p.optionalString("threadId"), p.optionalString("sessionId"))
           "assistant/live-toggle-mic" -> session.toggleLiveMic(p.optionalString("threadId"))
+          "assistant/live-set-video" -> session.setLiveVideo(p.requiredString("sessionId"), p.requiredString("source"))
+          "assistant/live-get" -> Unit
+          "assistant/live-standby" -> session.setLiveStandby(p.requiredString("sessionId"), p.requiredString("mode"))
           "assistant/live-set-mic" -> session.setLiveMic(p.requiredString("sessionId"), p.opt("muted") as? Boolean
             ?: throw AssistantException("INVALID_ARGUMENT", "muted must be a boolean"))
           "assistant/open" -> {

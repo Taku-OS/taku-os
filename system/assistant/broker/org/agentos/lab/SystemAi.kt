@@ -48,12 +48,14 @@ internal class SystemAi {
 
             @Throws(Exception::class)
             override fun put(key: String, value: String) {
-                TaskBroker.command("/system/bin/settings", "put", "global", key, value)
+                try { TaskBroker.command("/system/bin/settings", "put", "global", key, value) }
+                finally { CONFIG_CACHE.invalidate() }
             }
 
             @Throws(Exception::class)
             override fun delete(key: String) {
-                TaskBroker.command("/system/bin/settings", "delete", "global", key)
+                try { TaskBroker.command("/system/bin/settings", "delete", "global", key) }
+                finally { CONFIG_CACHE.invalidate() }
             }
 
             @Throws(Exception::class)
@@ -68,11 +70,28 @@ internal class SystemAi {
         }
         @JvmField val SETTINGS: SystemAiSettings.Store = SystemAiSettings.unified(RAW_SETTINGS)
         @JvmField var migrationChecked = false
+        /** The one-time setting migrations below completed in this process. */
+        @JvmField var migrationsReady = false
+        /**
+         * Each `settings` call starts a process. Live connect and the voice credential read both
+         * need this configuration within milliseconds, so it is cached briefly. Writes through
+         * RAW_SETTINGS and Settings change events (MagpieSettingsObserverService) drop it.
+         */
+        @JvmField val CONFIG_CACHE = SystemAiConfigCache(2000) { android.os.SystemClock.elapsedRealtime() }
 
         @JvmStatic
         @Throws(Exception::class)
-        fun config(): JSONObject {
-            synchronized(SystemAi::class.java) {
+        fun config(): JSONObject = CONFIG_CACHE.get { synchronized(SystemAi::class.java) { load() } }
+
+        @JvmStatic
+        fun settingsChanged() {
+            CONFIG_CACHE.invalidate()
+            AudioConfigBridge.changed()
+        }
+
+        @Throws(Exception::class)
+        private fun load(): JSONObject {
+            if (!migrationsReady) {
                 if (!migrationChecked) {
                     if (FILE.isFile) {
                         val old = JSONObject(TaskBroker.read(FILE))
@@ -84,16 +103,21 @@ internal class SystemAi {
                 MagpieSettings.migrate()
                 SystemAiSettings.ensurePresentationRoutes(SETTINGS)
                 SystemAiSettings.migrateSlots(SETTINGS)
+                SystemAiSettings.ensureAssistantTextRoute(SETTINGS)
                 SystemAiSettings.ensureMemoryGroup(SETTINGS)
-                val current = SystemAiSettings.read(SETTINGS)
-                val bindings = SETTINGS.get(MagpieSettings.SCENES)
-                if (bindings != null) {
-                    val digest = java.security.MessageDigest.getInstance("SHA-256")
-                        .digest((current.getLong("revision").toString() + "\u0000" + bindings + "\u0000" + SETTINGS.get(MagpieSettings.GROUPS)).toByteArray(StandardCharsets.UTF_8))
-                    current.put("revision", java.nio.ByteBuffer.wrap(digest).long and Long.MAX_VALUE)
-                }
-                return current
+                migrationsReady = true
             }
+            // One `settings list global` instead of a `settings get` per key.
+            val snapshot = SystemAiSettings.snapshot(TaskBroker.command("/system/bin/settings", "list", "global"))
+            val current = SystemAiSettings.read(snapshot)
+            val unified = SystemAiSettings.unified(snapshot)
+            val bindings = unified.get(MagpieSettings.SCENES)
+            if (bindings != null) {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest((current.getLong("revision").toString() + "\u0000" + bindings + "\u0000" + unified.get(MagpieSettings.GROUPS)).toByteArray(StandardCharsets.UTF_8))
+                current.put("revision", java.nio.ByteBuffer.wrap(digest).long and Long.MAX_VALUE)
+            }
+            return current
         }
 
         @JvmStatic
@@ -217,6 +241,7 @@ internal class SystemAi {
                 }
                 "resolveSocialSource" -> return NotebookSocialSourceRequest.resolve(p)
                 "generate" -> return generate(p)
+                "agentAction" -> return agentAction(p)
                 else -> throw IOException("Unknown system AI operation")
             }
         }
@@ -254,14 +279,40 @@ internal class SystemAi {
             else -> "unavailable"
         }
 
+        private const val TEXT_INSTRUCTIONS = "You are Taku's system text assistant. Answer only the current request without using tools or performing actions."
+        const val AGENT_ACTION_CONSUMER = "org.agentos.assistant"
+        const val AGENT_ACTION_PROMPT_LIMIT = 32_000
+        const val AGENT_ACTION_INSTRUCTIONS_LIMIT = 8_000
+
+        /**
+         * Notification AI actions (assistant `AgentActionProvider`): one text-only answer on the
+         * assistant's own consumer and its "App text processing" route, with the assistant's framing
+         * as the system message and the app's request and notification as user content. Same
+         * enablement, route, revision, rate and concurrency checks as [generate]; usage records keep
+         * only consumer, model and status.
+         */
         @JvmStatic
         @Throws(Exception::class)
-        fun generate(p: JSONObject): JSONObject {
+        fun agentAction(p: JSONObject): JSONObject {
+            val instructions = p.getString("instructions")
+            if (blank(instructions) || instructions.length > AGENT_ACTION_INSTRUCTIONS_LIMIT) throw IOException("AI request text is too long or empty")
+            val request = JSONObject().put("consumer", AGENT_ACTION_CONSUMER).put("role", "text").put("prompt", p.getString("prompt"))
+            return generate(request, instructions, AGENT_ACTION_PROMPT_LIMIT)
+        }
+
+        @JvmStatic
+        @Throws(Exception::class)
+        fun generate(p: JSONObject): JSONObject = generate(p, TEXT_INSTRUCTIONS, 0)
+
+        @Throws(Exception::class)
+        private fun generate(p: JSONObject, instructions: String, promptLimitOverride: Int): JSONObject {
             val consumer = p.getString("consumer")
             val role = p.getString("role")
             val prompt = p.getString("prompt")
-            val promptLimit = if (consumer == "org.agentos.notebook" && role == "image") 48_000 else 8_000
+            val promptLimit = if (promptLimitOverride > 0) promptLimitOverride
+                else if (consumer == "org.agentos.notebook" && role == "image") 48_000 else 8_000
             if (blank(prompt) || prompt.length > promptLimit) throw IOException("AI request text is too long or empty")
+            val readTimeout = requestTimeout(p)
             val selected = resolve(consumer, role, p.optString("model"))
             if (selected.optString("kind") == "decision") throw IOException("Use the memory analysis interface for dedicated decision models")
             val started = android.os.SystemClock.elapsedRealtime()
@@ -277,7 +328,7 @@ internal class SystemAi {
                     content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", data)))
                 }
                 current(consumer, selected.getLong("revision"))
-                val response = chat(selected.getString("id"), "You are Taku's system text assistant. Answer only the current request without using tools or performing actions.", content, 1000)
+                val response = chat(selected.getString("id"), instructions, content, 1000, readTimeout)
                 val text = completion(response)
                 current(consumer, selected.getLong("revision"))
                 record(consumer, selected.getString("id"), started, "completed")
@@ -442,7 +493,25 @@ internal class SystemAi {
         @JvmStatic
         @Throws(Exception::class)
         fun chat(model: String, instructions: String?, content: JSONArray?, tokens: Int): JSONObject =
-            http("/v1/chat/completions", chatRequest(model, instructions, content, tokens, false))
+            chat(model, instructions, content, tokens, BODY_READ_TIMEOUT)
+
+        /** [readTimeoutMs] bounds the model call for a caller with its own deadline (Live Talk's proactive judge). */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun chat(model: String, instructions: String?, content: JSONArray?, tokens: Int, readTimeoutMs: Int): JSONObject =
+            http("/v1/chat/completions", chatRequest(model, instructions, content, tokens, false), readTimeoutMs)
+
+        /** Optional `timeoutMs` of a generate request: 500..25000; without it the ordinary 25 s read timeout. */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun requestTimeout(p: JSONObject): Int {
+            if (!p.has("timeoutMs")) return BODY_READ_TIMEOUT
+            val raw = p.get("timeoutMs")
+            if (raw !is Int || raw < 500 || raw > BODY_READ_TIMEOUT) throw IOException("Invalid AI request timeout")
+            return raw
+        }
+
+        private const val BODY_READ_TIMEOUT = 25000
 
         @JvmStatic
         @Throws(Exception::class)
@@ -458,11 +527,14 @@ internal class SystemAi {
             return text
         }
 
-        private fun connection(path: String?, hasBody: Boolean): HttpURLConnection {
+        private fun connection(path: String?, hasBody: Boolean): HttpURLConnection =
+            connection(path, if (hasBody) BODY_READ_TIMEOUT else 4000)
+
+        private fun connection(path: String?, readTimeoutMs: Int): HttpURLConnection {
             val c = URL("http://127.0.0.1:3425" + path).openConnection(Proxy.NO_PROXY) as HttpURLConnection
             c.instanceFollowRedirects = false
-            c.connectTimeout = 1800
-            c.readTimeout = if (hasBody) 25000 else 4000
+            c.connectTimeout = minOf(1800, readTimeoutMs)
+            c.readTimeout = readTimeoutMs
             c.setRequestProperty("Authorization", MagpieGatewayAuth.bearerHeader())
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             return c
@@ -470,8 +542,13 @@ internal class SystemAi {
 
         @JvmStatic
         @Throws(Exception::class)
-        fun http(path: String?, body: JSONObject?): JSONObject {
-            val c = connection(path, body != null)
+        fun http(path: String?, body: JSONObject?): JSONObject =
+            http(path, body, if (body != null) BODY_READ_TIMEOUT else 4000)
+
+        @JvmStatic
+        @Throws(Exception::class)
+        fun http(path: String?, body: JSONObject?, readTimeoutMs: Int): JSONObject {
+            val c = connection(path, readTimeoutMs)
             try {
                 if (body != null) {
                     val data = body.toString().toByteArray(StandardCharsets.UTF_8)

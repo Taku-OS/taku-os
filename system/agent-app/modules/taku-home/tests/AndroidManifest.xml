@@ -8,4 +8,5 @@
  <instrumentation android:name="org.agentos.agent.home.tests.VoiceReplyProbe" android:targetPackage="org.agentos.agent"/>
   <instrumentation android:name="org.agentos.agent.home.tests.RecentsReviewProbe" android:targetPackage="org.agentos.agent" />
   <instrumentation android:name="org.agentos.agent.home.tests.VoiceBackgroundProbe" android:targetPackage="org.agentos.agent" />
+  <instrumentation android:name="org.agentos.agent.home.tests.SystemLiveAdmissionProbe" android:targetPackage="org.agentos.agent" />
 </manifest>

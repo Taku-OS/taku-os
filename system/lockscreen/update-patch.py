@@ -29,6 +29,26 @@ ISLAND = ROOT / 'image/island'
 # scripts accept the layered result.
 LAYERED = {'packages/SystemUI/AndroidManifest.xml': 'island'}
 HOOKS = {
+    SYSTEMUI + 'com/android/systemui/keyguard/ui/view/layout/sections/ClockSection.kt': [
+        ('import com.android.systemui.res.R\n',
+         'import com.android.systemui.res.R\n'
+         f'import {PKG}.TakuLockscreenPolicy\n'),
+        ('this.setScaleX(view.id, scaleX)',
+         'this.setScaleX(view.id, TakuLockscreenPolicy.clockScale(view, scaleX))'),
+        ('this.setScaleY(view.id, scaleY)',
+         'this.setScaleY(view.id, TakuLockscreenPolicy.clockScale(view, scaleY))'),
+    ],
+    SYSTEMUI + 'com/android/systemui/keyguard/ui/binder/KeyguardRootViewBinder.kt': [
+        ('import com.android.systemui.res.R\n',
+         'import com.android.systemui.res.R\n'
+         f'import {PKG}.TakuLockscreenPolicy\n'),
+        ('                                    it.scaleX = scaleViewModel.scale\n'
+         '                                    it.scaleY = scaleViewModel.scale\n',
+         '                                    // Taku uses final-size outlines; preserve relative AOD scaling.\n'
+         '                                    val scale = TakuLockscreenPolicy.clockScale(it, scaleViewModel.scale)\n'
+         '                                    it.scaleX = scale\n'
+         '                                    it.scaleY = scale\n'),
+    ],
     SYSTEMUI + 'com/android/systemui/keyguard/ui/view/layout/sections/transitions/ClockSizeTransition.kt': [
         ('import android.animation.Animator\n',
          'import android.animation.Animator\n'
@@ -83,7 +103,11 @@ HOOKS = {
     SYSTEMUI + 'com/android/systemui/keyguard/ui/binder/KeyguardQuickAffordanceViewBinder.kt': [
         ('import com.android.systemui.res.R\n',
          'import com.android.systemui.res.R\n'
-         f'import {PKG}.TakuLockscreenPolicy\n'),
+         f'import {PKG}.TakuLockscreenPolicy\n'
+         f'import {PKG}.TakuShortcutIcons\n'),
+        ('        IconViewBinder.bind(viewModel.icon, view)\n',
+         '        IconViewBinder.bind(viewModel.icon, view)\n'
+         '        TakuShortcutIcons.bind(view, viewModel.configKey)\n'),
         ('        view.drawable.setTint(\n'
          '            view.context.getColor(\n'
          '                if (viewModel.isActivated) {\n'
@@ -189,11 +213,76 @@ HOOKS = {
         ('    private ClockSize computeDesiredClockSizeForSingleShade() {\n'
          '        if (hasVisibleNotifications()) {\n',
          '    private ClockSize computeDesiredClockSizeForSingleShade() {\n'
-         '        // Taku: compact once authenticated, tall while locked, independent of notifications.\n'
+         '        // Taku: tall until the user drags the notifications open, whatever the lock state.\n'
          '        if (isKeyguardShowing()) {\n'
-         '            return TakuLockscreenPolicy.clockSize(mKeyguardStateController.isUnlocked());\n'
+         '            return TakuLockscreenPolicy.clockSize();\n'
          '        }\n'
          '        if (hasVisibleNotifications()) {\n'),
+    ],
+    'packages/SystemUI/res/values/config.xml': [
+        ('    <string-array name="config_keyguardQuickAffordanceDefaults" translatable="false">\n'
+         '        <item>bottom_start:home</item>\n'
+         '        <item>bottom_end:wallet</item>\n'
+         '    </string-array>\n',
+         '    <!-- Taku: Flashlight at the start and Camera at the end (Figma 979:454), in SystemUI itself so\n'
+         '         a SystemUI-only install has them without the resource overlay. -->\n'
+         '    <string-array name="config_keyguardQuickAffordanceDefaults" translatable="false">\n'
+         '        <item>bottom_start:flashlight</item>\n'
+         '        <item>bottom_end:camera</item>\n'
+         '    </string-array>\n'),
+    ],
+    SYSTEMUI + 'com/android/systemui/keyguard/domain/interactor/LightRevealScrimInteractor.kt': [
+        ('import com.android.systemui.util.kotlin.sample\n',
+         'import com.android.systemui.util.kotlin.sample\n'
+         f'import {PKG}.TakuLockscreenPolicy\n'),
+        ('                val animationDuration =\n'
+         '                    if (it.to == KeyguardState.AOD && isLastSleepDueToFold) {\n',
+         '                val animationDuration =\n'
+         '                    if (TakuLockscreenPolicy.revealsInstantly(it.from, it.to)) {\n'
+         '                        // Taku: waking shows the lock screen at once; no reveal from black.\n'
+         '                        0L\n'
+         '                    } else if (it.to == KeyguardState.AOD && isLastSleepDueToFold) {\n'),
+    ],
+    SYSTEMUI + 'com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt': [
+        ('import com.android.systemui.keyguard.ui.transitions.DeviceEntryIconTransition\n',
+         'import com.android.systemui.keyguard.ui.transitions.DeviceEntryIconTransition\n'
+         f'import {PKG}.TakuLockscreenPolicy\n'),
+        ('    fun lockscreenAlpha(viewState: ViewStateAccessor): Flow<Float> {\n'
+         '        var startAlpha = 1f\n',
+         '    fun lockscreenAlpha(viewState: ViewStateAccessor): Flow<Float> {\n'
+         '        // Taku: the lock screen, wallpaper included, is fully there as the screen turns on.\n'
+         '        if (TakuLockscreenPolicy.INSTANT_WAKE) return transitionAnimation.immediatelyTransitionTo(1f)\n'
+         '        var startAlpha = 1f\n'),
+    ],
+    SYSTEMUI + 'com/android/systemui/keyguard/domain/interactor/KeyguardInteractor.kt': [
+        ('import com.android.systemui.res.R\n',
+         'import com.android.systemui.res.R\n'
+         f'import {PKG}.TakuLockscreenPolicy\n'),
+        ('                    emit(MathUtils.constrainedMap(0f, 1f, 0.82f, 1f, legacyShadeExpansion))\n',
+         '                    // Taku: the lock screen slides up as one opaque layer instead of fading.\n'
+         '                    emit(\n'
+         '                        TakuLockscreenPolicy.swipeAlpha(\n'
+         '                            MathUtils.constrainedMap(0f, 1f, 0.82f, 1f, legacyShadeExpansion)\n'
+         '                        )\n'
+         '                    )\n'),
+        ('                            emit(MathUtils.lerp(translationDistance, 0, legacyShadeExpansion))\n',
+         '                            // Taku: the whole layer moves instead (TakuUnlockSlideSection).\n'
+         '                            emit(\n'
+         '                                TakuLockscreenPolicy.swipeTranslationY(\n'
+         '                                    MathUtils.lerp(translationDistance, 0, legacyShadeExpansion)\n'
+         '                                )\n'
+         '                            )\n'),
+    ],
+    SYSTEMUI + 'com/android/systemui/keyguard/KeyguardUnlockAnimationController.kt': [
+        ('import com.android.systemui.shared.recents.utilities.Utilities\n',
+         'import com.android.systemui.shared.recents.utilities.Utilities\n'
+         f'import {PKG}.TakuLockscreenPolicy\n'),
+        ('const val DISMISS_AMOUNT_SHOW_SURFACE_THRESHOLD = 0.15f\n',
+         '// Taku: Home is requested at the end of the slide; earlier, going away would fade the lock screen.\n'
+         'const val DISMISS_AMOUNT_SHOW_SURFACE_THRESHOLD = TakuLockscreenPolicy.SHOW_HOME_SURFACE_AT\n'),
+        ('const val DISMISS_AMOUNT_EXIT_KEYGUARD_THRESHOLD = 0.3f\n',
+         '// Taku: the unlock completes when the slide does (release or fling), never under the finger.\n'
+         'const val DISMISS_AMOUNT_EXIT_KEYGUARD_THRESHOLD = TakuLockscreenPolicy.EXIT_TO_HOME_AT\n'),
     ],
     SYSTEMUI + 'com/android/systemui/statusbar/notification/interruption/KeyguardNotificationVisibilityProvider.kt': [
         ('import com.android.systemui.CoreStartable\n',

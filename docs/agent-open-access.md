@@ -32,15 +32,19 @@ Permission Center** (`content://org.agentos.assistant.permissions`, persisted at
 Permissions`):
 
 - **`deny` (default)**: rejects all ungranted third-party app access across
-  `memory.read`, `memory.write`, `taku.control`, and `taku.root` (including the
-  `\0taku-godmode` and `\0taku-agent-native` local sockets).
+  `memory.read`, `memory.write`, `taku.control`, `taku.root`, and
+  `taku.agent.invoke` ([notification AI actions](notification-agent-actions.md)) (including the
+  `\0taku-godmode` and `\0taku-agent-native` local sockets). Its only per-app exception is
+  `taku.agent.invoke` from the user's own manual grant for that app (the lock-screen consent alert's
+  Allow or the App Permissions switch); Allow never changes the mode, other stored grants stay
+  inactive, and CLI callers cannot grant that exception (`DENY_MODE_LOCKED`).
 - **`manual`**: requires explicit user toggles in the App Permissions UI per
   `(packageName, certSha256)`; CLI callers cannot escalate out of `manual` mode
   or modify per-app grants (`MANUAL_MODE_LOCKED`).
 - **`auto`**: evaluates non-root requests (`memory.read`, `taku.control`) via
   deterministic package checks and bounded model review cached per APK
-  fingerprint; `memory.write` and `taku.root` remain manual-only.
-- **`yolo`**: grants `memory.read`, `memory.write`, and `taku.control` to
+  fingerprint; `memory.write`, `taku.root` and `taku.agent.invoke` remain manual-only.
+- **`yolo`**: grants `memory.read`, `memory.write`, `taku.control`, and `taku.agent.invoke` to
   installed apps, while `taku.root` always needs a manual grant for the specific
   app, bound to its signing certificate. An app without a single signing
   certificate (multiple or rotated signers) can't hold `taku.root`; `check`,
@@ -56,6 +60,8 @@ When authorized under an active mode or grant, the following surfaces are expose
 | Interface | Read/write surface available to any device-local caller |
 | --- | --- |
 | `org.agentos.audio.open-access` / `settings` | Reads masked credential and configuration state. Can select the Live Talk provider and replace or remove its Gemini key or the fal key shared with translation and cloud dictation. Can choose translation models and change audio and dictation policy with the same validation as the GUI. Only the Audio Engine can retrieve the full keys. A caller can disrupt these features or change which provider or account handles future audio. |
+| `org.agentos.audio.open-access` / `live` | Reads the Live Talk, always-on wake and engine transition log and the last Live end reason. State names and reasons only. |
+| `org.agentos.assistant.open-access` / `attention/list` | Reads every conversation's unanswered `ask_user` / `confirm_action` cards with their question text and answer deadline; answer them with `requests/respond`. |
 | `org.agentos.agent.home-feed` | Reads cards and event history, including form `values`, and invokes card management and actions. For dining receipts, `feed/action` with `actionId:"confirm-dining-share"` prompts for the same user attestation as the reservation card. Feed events expose the request and GUI decision. Event values are not anonymized. |
 | `org.agentos.agent.home-layout` | Reads rendered widget text and invokes enabled widget controls; the receiving widget's PendingIntent may have real effects. |
 | `org.agentos.agent.home-assistant` and `AssistantOverlayActivity` | Opens UI, starts/stops voice, reads transcripts and manages the same session as the GUI. Gesture IDs order pointer events; they are not credentials. Recording continues to depend on Audio Engine availability and Android microphone policy. |

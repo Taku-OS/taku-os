@@ -219,6 +219,16 @@ taku_call "$D" thread/usage '{"threadId":"THREAD_ID"}'
 ```
 
 App Permission Center `read` and `setMode` above use the same policy as Taku AI settings. In manual mode, per-app grants and mode escalation are reserved for its UI (`MANUAL_MODE_LOCKED`).
+Scopes are `memory.read`, `memory.write`, `taku.control`, `taku.root` and `taku.agent.invoke` (the app's notification buttons may run the Taku Agent; see [Notification AI actions](#notification-ai-actions)). Auto mode never grants `memory.write`, `taku.root` or `taku.agent.invoke` by itself. A manual grant without a value for `taku.agent.invoke` (saved before the scope existed, or made by switching other scopes) leaves it undecided: not allowed, and `check` reports `by` `manual:unset` instead of `manual:deny` (the user's explicit off). Block (`deny`) mode refuses every scope except one per-app exception: an app's own manual grant of `taku.agent.invoke`, which only the user makes (the lock-screen consent alert's Allow, or the App permissions screen). `read` shows it in `effectiveScopes` in deny mode; other stored grants stay inactive there. Outside manual mode `setScope` changes one app's grant (`taku.root` cannot be granted this way: `PERMISSION_DENIED`; `taku.agent.invoke` cannot be granted in deny mode: `DENY_MODE_LOCKED`; revoking with `"allowed":false` works in every mode except manual):
+
+```sh
+taku_call "$Q" setScope '{"packageName":"com.example.chat","scope":"taku.agent.invoke","allowed":true}'
+# One app UID against one scope, for trusted enforcement hosts (root/system/shell, platform-signed apps):
+# {ok, allowed, by}. Each check is an access decision recorded in Recent requests (`read` recentEvents,
+# at most 40). "audit":false is a read-only peek: the same verdict, nothing recorded or written (an
+# unreviewed app in auto mode reads by "auto:unreviewed"). Use the peek to ask whether something is available.
+taku_call "$Q" check '{"uid":10123,"scope":"taku.agent.invoke","audit":false}'
+```
 
 Direct `plugin/read` takes `pluginName` and optional `marketplacePath` or `remoteMarketplaceName`. Reload MCP after direct plugin changes. `/system_ext/bin/taku-plugin` shares the plugin GUI's native RPC: `list`, `status`, `install MARKETPLACE_PATH NAME`, `enable ID`, `disable ID`, `uninstall ID` (alias `remove`), `reload`. JSON results; exit 1 signals failure, exit 2 a successful change with failed MCP reload. List covers registered sources including the workspace.
 
@@ -356,6 +366,7 @@ taku_call "$D" requests/list '{"threadId":"THREAD_UUID"}'
 taku_call "$D" requests/read '{"threadId":"THREAD_UUID","key":"REQUEST_UUID"}'
 taku_call "$D" requests/submit '{"threadId":"THREAD_UUID","key":"REQUEST_UUID","values":{"FIELD_ID":"VALUE"}}'
 taku_call "$D" requests/cancel '{"threadId":"THREAD_UUID","key":"REQUEST_UUID"}'
+taku_call "$D" attention/list
 ```
 
 Taku AI account UI is `/system-ai?section=account`. `accounts/login` also accepts `type:"chatgpt"` for browser sign-in. Read/refresh/login/cancel return `{connected,phase,kind,plan,code,url}`; phase is disconnected, starting, pending, verifying, connected or failed. While pending, root/system/shell can read the official `url` (only auth.openai.com or chatgpt.com) and one-time device `code`; third-party callers never receive either. Open the URL, enter the code where requested, then poll `accounts/read` until authorization settles. Avoid logging the challenge. Failure codes: `ACCOUNT_LOGIN_FAILED`, `ACCOUNT_CANCEL_FAILED`.
@@ -386,6 +397,8 @@ An `acp` provider object in `taku_system_ai_config` is projected to Magpie only 
 Pending requests use `/assistant-management?section=requests`. List returns `{threadId,key,method,secure,inline}`; `threadId:""` lists runtime-wide requests. Pass the exact listed thread and key. Inline questions are handled in chat. Read adds `kind,url,details,fields`. Kinds: attestation, accountAuthorization, mcp, questions, toolResult, permissionApproval, commandApproval, fileChangeApproval, action. Each field is `{id,label,secret,required,type,multiline,options}`; type is string, boolean, integer or number. `url` is an HTTPS MCP link or empty.
 
 `requests/submit.values` maps IDs to strings (including booleans and numbers in text form); approvals without fields use `{}`. Secret fields can instead be `{fieldId:value}` JSON in a file descriptor under `extras["credential"]`. Duplicate sources return `KEY_SOURCE_AMBIGUOUS`; missing/unknown/wrongly typed values return `INVALID_ARGUMENT`. Cancel declines. `requests/respond` takes `{threadId,key,response}` for native payloads: normal question answer, `{text}` for tool result, or `{decision:"accept"}` for native approvals. Third-party apps cannot read or answer secret requests (`SECURE_INPUT_REQUIRED`). Attestation needs an upstream token; Taku cannot issue one. Wrong thread, stale key or replay returns `REQUEST_EXPIRED`; unconfirmed delivery returns `REQUEST_RESPONSE_FAILED`.
+
+`attention/list` (`taku.control`, no arguments) returns every conversation's unanswered `ask_user` and `confirm_action` cards, oldest first: `{requests:[{key,method,params:{threadId,turnId,arguments},askedAt,answerBy}]}`. `method` is `phone/askUser` or `phone/confirmAction`; `arguments` is the card as the model asked it (`question`/`options`, or `title`/`summary`/`fields`/`confirmLabel`); `askedAt` and `answerBy` are epoch milliseconds. Answer with `requests/respond` using the listed `threadId` and `key`, the same path as the card: `{"optionIndex":N}` for a question, `{"decision":"confirm"|"modify"|"cancel"}` for a confirmation. While a card waits, the phone shows an audible notification on channel `task_questions` that only says Taku has a question, on the lock screen and in the shade alike (the question itself is read in the conversation, which tapping opens); it is withdrawn when the card is answered, rejected, expires or its turn ends. A task turn has 15 minutes of execution time; time spent waiting on a card asked by the task's own turn or by any sub-agent it spawned does not count. Each card can wait up to 30 minutes from when it was asked (`answerBy`), counting time the phone slept. After that the card is withdrawn: a task waiting on it stops and ends `needs_user` with its completed steps kept, not as a timeout failure; any other turn receives the card as rejected. Answering a card past its deadline fails with "This question has expired".
 
 `readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` or `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it.
 
@@ -447,7 +460,7 @@ Submit attachment IDs in order; attachment-only messages are valid. For follow-u
 
 `composer/restoreTask` with optional `afresh:true` restores the same request and attachments into the empty new-conversation draft. Read its current revision with `composer/read {"threadId":""}` and keep `threadId` set to the conversation that owns the failed task.
 
-Options accept `model,effort,serviceTier,multiAgentMode,permissionMode,responseStyle`; null clears the override. Read `options,effective,models` for available values. Errors: `MODEL_UNAVAILABLE`, `EFFORT_UNSUPPORTED`, `SERVICE_TIER_UNSUPPORTED`. In local Magpie mode, a conversation without its own `model` uses the main assistant's routing group (`scenes.assistant`), followed on every read and send; a `model` written for a conversation, or for the new-chat slot `threadId:""`, overrides it. Deleted Magpie routing groups are filtered against the current shared Settings configuration, even when the runtime model catalog still caches them. A stale model, such as a renamed or deleted routing group, is replaced: `effective` and the send use the assistant's routing group (the catalog default outside Magpie), and a stale conversation override is cleared at the next send once the shared Settings confirm its routing group was deleted. If the routing group bound to the main assistant is itself gone, rebind it in Taku AI settings; sends fail with Magpie's model error until then. Connection selection and composer send reservation are serialized. Options prepared before a switch are retried against the new connection (up to three attempts, then `MODEL_CONNECTION_CHANGED`); no draft is consumed by that rejection. If a selection response is lost, the next read or send first reconciles the broker connection and fails without sending if reconciliation is unavailable. The composer screenshot switch is distinct from Android privacy. Its read/write return `{enabled,invocationScreenshotPending}`; setter needs boolean `enabled`, errors `INVALID_ARGUMENT/SETTINGS_WRITE_FAILED`. `invocationScreenshotPending:true` means the user just long-pressed the power key: the next message the user sends from the assistant overlay that opened then carries that screenshot once, even with the switch off. Only that overlay's own messages (which name its invocation) claim it, so `composer/submit` from the agent or any other conversation never attaches it. It is returned if that message is not sent, spent once it is accepted or queued, and expires with the image after two minutes. Navigation-handle gestures and `cmd voiceinteraction show` do not grant it. `settings --user 0 put secure assist_screenshot_enabled 0` (or `setAssistScreenshots` `false`) turns it off together with every other assistant screenshot. Authorized invocation images last two minutes; `SCREENSHOT_UNAVAILABLE` returns notSent and retains the draft. Reinvoke or turn the preference off. Receipt reads perform no capture or send.
+Options accept `model,effort,serviceTier,multiAgentMode,permissionMode,responseStyle`; null clears the override. Read `options,effective,models` for available values. Errors: `MODEL_UNAVAILABLE`, `EFFORT_UNSUPPORTED`, `SERVICE_TIER_UNSUPPORTED`. In local Magpie mode, a conversation without its own `model` uses the main assistant's routing group (`scenes.assistant`), followed on every read and send; a `model` written for a conversation, or for the new-chat slot `threadId:""`, overrides it. Deleted Magpie routing groups are filtered against the current shared Settings configuration, even when the runtime model catalog still caches them. A stale model, such as a renamed or deleted routing group, is replaced: `effective` and the send use the assistant's routing group (the catalog default outside Magpie), and a stale conversation override is cleared at the next send once the shared Settings confirm its routing group was deleted. If the routing group bound to the main assistant is itself gone, rebind it in Taku AI settings; sends fail with Magpie's model error until then. Connection selection and composer send reservation are serialized. Options prepared before a switch are retried against the new connection (up to three attempts, then `MODEL_CONNECTION_CHANGED`); no draft is consumed by that rejection. If a selection response is lost, the next read or send first reconciles the broker connection and fails without sending if reconciliation is unavailable. The composer screenshot switch is distinct from Android privacy. Its read/write return `{enabled,invocationScreenshotPending}`; setter needs boolean `enabled`, errors `INVALID_ARGUMENT/SETTINGS_WRITE_FAILED`. `invocationScreenshotPending` is retained for compatibility with outstanding one-shot grants. No current assistant entry creates such a grant: the power key toggles detached Live Talk, and navigation gestures and `cmd voiceinteraction show` use manual attachment only. `settings --user 0 put secure assist_screenshot_enabled 0` (or `setAssistScreenshots` `false`) turns it off together with every other assistant screenshot. Authorized invocation images last two minutes; `SCREENSHOT_UNAVAILABLE` returns notSent and retains the draft. Reinvoke or turn the preference off. Receipt reads perform no capture or send.
 
 Interrupt targets the exact active turn, pauses its goal, and returns `TURN_CHANGED` if stale. `cancelQueued` returns `cancellationRequested:true`; re-read task state. Errors: `TASK_THREAD_MISMATCH`, `TASK_FINISHED`, `TURN_STARTED`.
 
@@ -477,6 +490,12 @@ taku_call "$V" settings '{"action":"resetDictation","scope":"assistant-entry"}'
 taku_call "$V" settings '{"action":"selectLiveProvider","profileId":"gemini-live"}'
 taku_call "$V" settings '{"action":"saveLiveKey","key":"GEMINI_API_KEY"}'
 taku_call "$V" settings '{"action":"removeLiveKey"}'
+taku_call "$V" settings '{"action":"selectLiveProvider","profileId":"moss-live"}'
+taku_call "$V" settings '{"action":"saveMossKey","key":"MOSS_API_KEY"}'
+taku_call "$V" settings '{"action":"removeMossKey"}'
+taku_call "$V" settings '{"action":"configureLiveStandby","enabled":true,"hotTimeoutSec":15,"coldTimeoutSec":60,"lockScreenWakeEnabled":true}'
+taku_call "$V" settings '{"action":"configureLiveProactive","style":"off"}'
+taku_call "$V" settings '{"action":"configureLiveProactive","cooldownSec":90,"maxPer10Min":2}'
 taku_call "$V" settings '{"action":"removeFalKey"}'
 ```
 
@@ -487,15 +506,19 @@ platform-signed): an app gets `PERMISSION_DENIED` for them whatever it is grante
 
 | Action | Fields |
 |---|---|
-| `read`, `removeFalKey`, `removeLiveKey` | none |
-| `saveFalKey`, `saveLiveKey` | `key` (trimmed 1–4096 characters, no internal whitespace, control characters or commas) |
-| `selectLiveProvider` | `profileId` (`fal-grok` or `gemini-live`), effective on next open |
+| `read`, `removeFalKey`, `removeLiveKey`, `removeMossKey` | none |
+| `saveFalKey`, `saveLiveKey`, `saveMossKey` | `key` (trimmed 1–4096 characters, no internal whitespace, control characters or commas) |
+| `selectLiveProvider` | `profileId` (`moss-live`, `fal-grok` or `gemini-live`), effective on next open |
+| `configureLiveStandby` | booleans `enabled` and `lockScreenWakeEnabled`, integers `hotTimeoutSec` (5–120) and `coldTimeoutSec` (15–600) |
+| `configureLiveProactive` | any non-empty subset of `style` (`off`, `helpful` or `companion`), integers `cooldownSec` (15–300), `dwellMs` (1500–8000) and `maxPer10Min` (1–12); omitted fields keep their saved value |
 | `selectFalModel` | `model` from `fal.models`; needs a readable key |
 | `setAudioEnabled` | boolean `enabled`; disabling revokes managed sessions |
 | `configureReading`, `resetReading` | `language` (`zh-CN` or `en-US`); configure also needs `voiceId` (shipped choices, `LANG-local-N`) and `speed` (0.5–2.0) |
 | `configureDictation`, `resetDictation` | `scope:"assistant-entry"`; configure also requires `primaryProfileId`, `fallbackProfileId`, `language` |
 
 Dictation defaults to `zipformer`, null fallback, and `system` language. The other profile is `fal-whisper`. A fallback must differ from the primary, and any cloud route needs a readable key. `language` accepts `system/zh-CN/en-US`; unsupported system language returns `UNSUPPORTED_LANGUAGE`. Existing sessions retain their settings. Full chat dictation uses the same saved settings as the home entry (primary, fallback and language), so choosing `fal-whisper` applies there too.
+
+Proactive remarks (`configureLiveProactive`, Taku Audio page "Proactive remarks / 主動開口"): during an unlocked Live Talk that is sharing the screen, Taku may say one very short unprompted remark about the screen the user stays on, evaluated by the System AI vision model. It never runs while locked or without screen sharing. `style` is `off`, `helpful` (practical assistant, default) or `companion` (casual chat); `cooldownSec` is the minimum gap between remarks (default 45), `dwellMs` how long the screen must stay still before it is looked at (default 3000), `maxPer10Min` the spoken remarks allowed in any ten minutes (default 4). Each call updates only the fields it supplies and returns the full settings; an empty change, unknown field (including `enabled`), wrong type, non-integer number or out-of-range value returns `INVALID_ARGUMENT` and saves nothing. The same call from a host: `adb shell content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveProactive","style":"off"}'`. Ordinary third-party apps need a `taku.control` grant in `$Q` (`PERMISSION_DENIED` otherwise). Inside Live Talk the voice tool can switch only `style`; frequency is changed here or on the Taku Audio page.
 
 Read returns `enabled,audioEnabled,systemRevision,audioRevision,reading,dictation,fal,live`. `enabled` (global AI) is read-only here. Dictation backend rows expose availability reasons, processing location, languages and capture/drain limits. `fal` returns `configured,masked,model,models,realtimeAvailable:false,error`; configured means readable, not remotely validated. `KEY_UNREADABLE/MODEL_UNREADABLE` indicate saved-state problems. Replacing/removing keys retains model preference. This API starts no inference/capture and cannot return plaintext keys. Keep real keys out of conversations, task files, logs, Intents and shell history. Use the password field in `am start -n org.agentos.audio/.AudioHomeActivity` for real credentials. Errors include `INVALID_ARGUMENT`, `UNSUPPORTED_OPERATION`, `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`, `SETTINGS_NOT_SAVED`, `CONFIG_UNAVAILABLE`.
 
@@ -1081,13 +1104,17 @@ taku_call "$A" assistant/voice-continue   # Keep talking → existing chat
 taku_call "$A" assistant/live-start '{"threadId":"ID"}'
 taku_call "$A" assistant/live-toggle-mic
 taku_call "$A" assistant/live-set-mic '{"sessionId":"SESSION_ID","muted":true}'
+taku_call "$A" assistant/live-set-video '{"sessionId":"SESSION_ID","source":"screen"}'
+taku_call "$A" assistant/live-text '{"sessionId":"SESSION_ID","text":"Describe what is on screen"}'
+taku_call "$A" assistant/live-get
+taku_call "$A" assistant/live-standby '{"sessionId":"SESSION_ID","mode":"cold"}'
 taku_call "$A" assistant/live-stop
 taku_call "$A" assistant/voice-finish     # release: finalize and submit once
 # Legacy operation without a button on 1-1:
 taku_call "$A" assistant/voice-to-text    # finalize into the editable draft
 ```
 
-Patched Quickstep double-tap opens focused text over the current app; hold starts the selected Taku voice service. Recognition runs only while held; pauses never send. The microphone starts before the speech model or fal key is ready, retaining early audio. During `voice.phase:"Preparing"`, the island shows no listening text or animation; `Capturing` shows “Taku is listening...” and triggers the hold's only vibration, indicating it is time to speak. Releasing stops and finalizes capture, sending a successful nonempty transcript once and leaving the card open for progress and the reply. Releasing before capture starts or with an empty result sends nothing and closes the voice page; errors remain visible. A hold on an idle conversation starts from a clean card: the previous finished turn leaves the session (`assistant/get` `turn` becomes null) and never shows again, even if the hold is cancelled or empty, in which case the island closes. The thread continues, so the next message keeps its context; a running turn, a question or approval stays on the card. Tapping the expanded island card outside suggestion chips runs its primary action (open conversation or missing-fal-key setup); swiping up still collapses it. Cancel revokes undelivered capture. Keep talking enters the same conversation in Live Talk without dropping the active recording. Live utterances resume after the reply; microphone toggles pause/resume and close returns to chat. Audio stops when leaving foreground or turning off the screen; rotation and Keep talking handoff retain capture. The video control is disabled because upstream is unavailable. Outside text, Agent voice-start/open(voice) act as the press: recording continues through pauses until voice-finish releases and sends, or voice-cancel cancels. An unfinished hold is cancelled without sending at 120 s. voice-to-text appends into the draft. Failed/partial/cancelled speech never delivers. Overflow retains the full result for recovery.
+Patched Quickstep double-tap opens focused text over the current app; hold starts the selected Taku voice service. Recognition runs only while held; pauses never send. The microphone starts before the speech model or fal key is ready, retaining early audio. During `voice.phase:"Preparing"`, the island shows no listening text or animation; `Capturing` shows “Taku is listening...” and triggers the hold's only vibration, indicating it is time to speak. Releasing stops and finalizes capture, sending a successful nonempty transcript once and leaving the card open for progress and the reply. Releasing before capture starts or with an empty result sends nothing and closes the voice page; errors remain visible. A hold on an idle conversation starts from a clean card: the previous finished turn leaves the session (`assistant/get` `turn` becomes null) and never shows again, even if the hold is cancelled or empty, in which case the island closes. The thread continues, so the next message keeps its context; a running turn, a question or approval stays on the card. Tapping the expanded island card outside suggestion chips runs its primary action (open conversation or missing-fal-key setup); swiping up still collapses it. Cancel revokes undelivered capture. Keep talking enters the same conversation in Live Talk without dropping the active recording. Live utterances resume after the reply; microphone toggles pause/resume and close returns to chat. Hold-to-talk audio stops when leaving foreground or turning off the screen; a connected Live Talk session keeps listening with the screen off or locked (unless Keep listening when locked is off in Taku Audio, which ends it with `DEVICE_LOCKED`) and continues in the island's Live capsule when its chat leaves the screen; rotation and Keep talking handoff retain capture. The Live Talk panel's video button cycles off, share screen, camera, off; it is enabled only on an active, unmuted MOSS-Live connection. Outside text, Agent voice-start/open(voice) act as the press: recording continues through pauses until voice-finish releases and sends, or voice-cancel cancels. An unfinished hold is cancelled without sending at 120 s. voice-to-text appends into the draft. Failed/partial/cancelled speech never delivers. Overflow retains the full result for recovery.
 
 `assistant/live-start` takes `threadId` (empty begins a new conversation on send); stop/toggle take optional threadId and leave other chats untouched. `voice-continue` requires active (held) recording; `THREAD_UNAVAILABLE` leaves listening open. `assistant/choose-prompt {"text":"PROMPT"}` cancels undelivered capture and opens an editable draft (1–16,000 characters). It does not send.
 
@@ -1097,10 +1124,56 @@ Check recording permission with `cmd appops get org.agentos.audio RECORD_AUDIO` 
 
 `assistant/app-build` takes the current `threadId,turnId` and boolean `active`. Set false on completion. It toggles presentation only; only actual app builds may show a compact pill (also while handed off from the chat). Errors: `INVALID_ARGUMENT`, `STALE_TURN`, `NOT_WORKING`. Read `buildingApp,appBuildTurnId` and `cmd statusbar island state` (`compactVisible`).
 
+Long-pressing the power button (`settings get global power_button_long_press` = `5`,
+Android assistant `invocation_type` = `6`) toggles Live Talk in place. It starts the selected
+Live provider without opening MainActivity or the text overlay; a second long press stops
+that session, including a pending start. After a failed or disconnected session, the next
+long press immediately starts a new session instead of only dismissing the error. `assistant/get` reports `powerButtonLongPress:"live-toggle"`.
+Navigation-handle hold/double-tap retain their voice/text behavior. Other hardware invocations,
+including `cmd voiceinteraction show` without type 6, retain the text overlay.
+
+While unlocked, the Live capsule and screen-edge glow present the detached session. MOSS uses
+its existing automatic screen-sharing policy (`CAPTURE_VIDEO_OUTPUT`, provider support and
+capture/privacy checks); unsupported providers remain audio-only. Read `liveTalk.video` for
+actual capture or its error. Tapping the unlocked capsule opens the new conversation. Stop via
+`assistant/live-stop` or the capsule. This detached session does not require a chat host.
+
+While locked, the entry requires AI and Audio enabled, the selected Live provider configured,
+and `live.standby.lockScreenWakeEnabled:true` (read/change via Taku Audio's existing `settings`
+`read` / `configureLiveStandby`). It starts with no previous chat/history and video `none`;
+unlocking does not automatically enable video for a session entered while locked. D3 blocks
+phone actions and private task details until unlock. The locked capsule contains no captions,
+private history or task details, and offers Stop only; it does not open a conversation.
+Missing policy/configuration yields `POLICY_DISABLED`, `CONFIG_UNAVAILABLE`,
+`PROVIDER_NOT_CONFIGURED` or `DEVICE_LOCKED`; the capsule/API exposes the failure.
+Android must allow the normal microphone foreground-service promotion from the selected
+VoiceInteractionService. A refused first-connection promotion yields `FOREGROUND_REQUIRED`; reconnects retain the
+existing bind/open admission path if re-promotion fails. No alternate
+service-start or permission bypass is used. AEC remains mandatory (`AEC_UNAVAILABLE`).
+
+```sh
+taku_call "$A" assistant/live-start '{"detached":true}'
+taku_call "$A" assistant/live-get '{}'
+taku_call "$A" assistant/live-stop '{}'
+```
+
 The chat waveform button starts Live Talk with one tap. The Live Talk panel
 displays the provider disclosure during the session.
 
-`live-start` accepts the visible chat's `threadId`. Pass `""` for a new chat. A repeated
+Use these `assistant/live-*` operations for Agent access. Direct Audio Engine starts,
+stops and binds (including `ACTION_PROMOTE_LIVE`) require the signature permission
+`org.agentos.audio.USE_AUDIO`; the signed TakuAgent requests it and performs the
+foreground start. Shell/root audio protocol calls keep the existing protected CLI
+bridge. A raw `am start-foreground-service` is not a replacement for `live-start`.
+
+`live-start` accepts the visible chat's `threadId`. Pass `""` for a new chat.
+For the same fresh, detached entry used by the power key, pass `{"detached":true}`
+with no `threadId`; it creates a fresh conversation without opening any Activity.
+If admission fails after that conversation was created (for example, `RESOURCE_BUSY`), an empty conversation may remain.
+Gateway failures retain their original error code, separate from Audio settings errors.
+A nonempty `threadId` with `detached:true` or a non-boolean `detached` returns `INVALID_ARGUMENT`.
+Repeated detached starts return the existing system Live session; a different open session returns `VOICE_BUSY`.
+A repeated
 start on the same active or connecting session returns its current state. To reconnect,
 repeat `live-start` while the same chat is visible. Reconnect uses the current
 provider selection and preserves the mute state and confirmed text context.
@@ -1110,12 +1183,89 @@ Gemini Live retires its connection after its fixed lifetime, the Audio Engine
 replaces it in place with the same confirmed text context: `lifecycle` stays
 `active`, the generation does not change and no error is reported.
 
+`live-set-video` requires a nonempty `sessionId` and `source` (`none`, `screen` or `camera`); starting
+`screen` or `camera` requires an unlocked device. On system builds with `CAPTURE_VIDEO_OUTPUT`,
+MOSS-Live enables `screen` by default once connected while unlocked; `camera` is optional, and the
+model can also switch `screen`/`camera`/`none`, change standby, mute, or stop Live Talk directly via
+`taku_agent` (subject to the Keyguard Action Gate). Video works only with MOSS-Live (`VIDEO_UNSUPPORTED`
+otherwise, or when that connection has no video stream). Read `result.liveTalk.video`
+(`source`, `active`, `masked`, `reason`, `phase`): `phase` is `off`, `switching`, `active`, `paused`,
+`masked` or `error`; `masked:true` with `DEVICE_LOCKED` or `FLAG_SECURE` means frames are withheld for
+privacy, `NETWORK_THROTTLED` (`phase:"paused"`) means video paused for a slow network while audio
+continues, and a refused request reports `phase:"error"` with its error code as `reason`. Screen
+sharing dynamically resizes on orientation/resolution changes (such as full-screen landscape games).
+`live-text` sends typed text (1–12,000 chars) to an active, unmuted Live Talk session and returns only
+after Taku Audio accepted it; otherwise it fails with the engine's code (`INVALID_PARAMS`,
+`SESSION_CHANGED`, `TIMEOUT`, or `LIVE_CONNECTING` in cold standby or while reconnecting: the engine
+starts waking, and you send the text again once `standbyState` is `active`). Call it off the main thread.
+`live-get` returns the same snapshot without changing anything, including `result.liveTalk.connection`
+(`phase`, `attempt`, `maxAttempts`, `rttMs`, `quality`, `uploadQueueBytes`, and `timings`), `error`, and `lastError`
+(retained across `closed`). `connection.timings` is the breakdown of the latest connect attempt, kept after a
+failure and after close: `entry` (`chat`, `keep_talking`, `power_key`, `always_on_wake`, `wake`, `reconnect`,
+`unmute`), `ok`, `failure`, app stages `settingsReadMs`, `createThreadMs`, `releaseForLiveMs`, `preConnectMs`,
+`bindAndCapsMs`, `spareClient`, `configRefreshMs`, `configCacheHit`, engine stages `credentialMs`, `dnsMs`, `tcpMs`,
+`tlsMs`, `wsUpgradeMs`, `connectionReused`, `attachRttMs`, `configureRttMs`, `updateRttMs`, `resumeRejected`,
+`attempts`, `audioIoStartMs`, `routeMs`, `recordAecMs`, `trackMs`, `audioParallel`, `audioWaitMs`, `videoStartMs`,
+`totalEngineMs`, and `totalConnectMs` (milliseconds; a stage not reached, or skipped by a pooled connection, is null).
+Taku Audio's `audio.session.status` carries the engine part as `connectTiming`, also after a failed connect.
+`result.liveTalk.proactive` describes proactive screen remarks: `style` (the saved style pushed by Taku Audio),
+`available` (false when the system build cannot watch the screen, e.g. no `CAPTURE_VIDEO_OUTPUT`, or Live is not
+connected), `lastOutcome` (`none`, `skipped`, `evaluating`, `silent`, `dropped`, `offered`, `spoken`, `refused`,
+`error`, `off`) and `lastReason` (a code such as `COOLDOWN`, `EVALUATION_INTERVAL`, `EVALUATION_BUDGET`,
+`SPOKEN_BUDGET`, `MEDIA_PLAYING`, `DEVICE_LOCKED`, `SCREEN_CHANGED`, `STALE`, `DUPLICATE_TOPIC`,
+`IMAGE_MODEL_UNCONFIGURED`, `APP_AI_DISABLED`, `SYSTEM_AI_DISABLED`, `PROACTIVE_TIMEOUT`, or empty),
+`spokenInWindow` and `evalsInWindow` (remarks spoken and screens evaluated in the last ten minutes; at most one
+evaluation every 15 s and 16 per ten minutes), `consecutiveIgnores` (remarks in a row the user did not answer within
+15 s; each doubles the cooldown up to 300 s) and `cooldownUntilMs` (elapsed-realtime ms before which no remark is
+spoken, or null). These are counters
+and codes only: never screenshots, screen text or what was said. Distinct failure codes include `PROVIDER_BILLING` (HTTP 402 / insufficient
+credits), `PROVIDER_AUTH_FAILED` (401/403), `PROVIDER_RATE_LIMITED` (429), `PROVIDER_NOT_CONFIGURED`,
+`PROVIDER_PROTOCOL_ERROR`, `CONNECT_TIMEOUT`, `NETWORK_FAILED`, `PERMISSION_DENIED`, `AEC_UNAVAILABLE`,
+`DEVICE_LOCKED`, `BATTERY_LOW` and `STANDBY_LIMIT`. With `provider:"moss-live"` the Audio Engine keeps the
+conversation through network drops itself: it retries with 1/2/4/8/16 s backoff for up to 60 s while
+microphone, speaker route and the listening notification stay up, and reports
+`connection.phase:"reconnecting"` (`attempt` stays 0) with `lifecycle` still `active`. When the provider
+retires a connection (about every 60 minutes) it switches to a new one at the next quiet moment. If the
+network is still down after 60 s the session goes to `cold_standby` when the phone can listen locally
+(speaking or a task result reconnects), and otherwise ends `disconnected` with `NETWORK_FAILED`; Live
+Talk does not retry it again. Hot standby that cannot turn cold (no wake model) ends with
+`STANDBY_LIMIT` after `coldTimeoutSec`. For other providers, transient post-connect network drops
+auto-reconnect up to 3 times per conversation (`connection.phase:"reconnecting"`,
+`attempt`/`maxAttempts`); a reconnect that drops again soon after uses the next attempt, after the
+third the session ends `disconnected`, and only `live-start` or a connection that stays up for 60 s
+restores the attempts. Reconnecting keeps the video source last chosen (`none` stays off).
+Billing/auth/config/protocol failures never auto-retry. `standbyState` is `active`,
+`hot_standby` (connected, video paused) or `cold_standby` (disconnected, listening on the phone;
+speaking reconnects and keeps the words that woke it); `live-standby` with `sessionId` and `mode`
+(`hot`, `cold` or `wake`) changes it. `lockScreenMode:true` means the phone is locked: every
+delegated `submit`, `steer`, `cancel` and `confirm` is refused with `state:"blocked"` and
+`code:"UNLOCK_REQUIRED"`, `status` reports task states only, and a finished task is announced only
+as "A background task has finished. Unlock your phone to see the details." (a task waiting for the
+user as "A task needs your input. Unlock your phone to answer it."); its result or question is spoken
+after unlock. While the user shares the screen, a MOSS-Live
+`submit` may ask to attach it: Live Talk takes one still image (secure windows black) and sends the task
+through `live/sendMessage`; when the screen is not shared, masked, locked, or assistant screenshots
+are off, the task goes as text only and the receipt says so. With MOSS-Live, delegated task state changes and throttled live execution steps (`progress` from `live/task-read`) are shared with the model as silent context (omitting task IDs and step details while locked), so it can perceive progress without interrupting. Live Talk sends the model's structured `text` argument directly for `submit`, `correct` and `steer` (falling back to the confirmed spoken transcript only if blank). Completed tasks always announce their outcome aloud in an unlocked session (including vibrate mode and hot standby), falling back to a completion summary when a completed action produces no final reply text; Do Not Disturb or silent mode only suppresses unsolicited wake-ups while locked in cold standby.
+
 `live-set-mic` requires a nonempty `sessionId` and a JSON boolean `muted`. A repeated
 setter with the same target state makes no change. `live-stop` accepts an optional
 `sessionId` and `threadId`. `live-toggle-mic` accepts an optional `threadId`.
 Wrong IDs return `SESSION_CHANGED`. Missing or mistyped required fields return
-`INVALID_ARGUMENT`. Starting or resuming capture requires an unlocked device and the
-visible chat. The errors are `DEVICE_LOCKED`, `HOST_REQUIRED`, and `VOICE_UNAVAILABLE`
+`INVALID_ARGUMENT`. Ordinary chat starts require an unlocked device and the visible chat;
+detached starts use the system entry policy above. Resuming a connected session requires an unlocked device.
+
+Once connected, Live Talk keeps running for its own thread when the chat leaves the
+screen (Home, another app, Collapse) or when another conversation opens; only
+`live-stop`, the panel's close or Back, or ending from the island stops it. Lock/screen-off follows
+`lockScreenWakeEnabled`. A chat session still connecting or handing off from Keep talking ends
+instead; a system-entry session keeps its initial connection without a chat host.
+While it runs without its chat, the island shows a separate Live capsule
+(notification tag `taku-island:live`, read it with `cmd statusbar island state`):
+the capsule text is `Live`, `Listening`, `Speaking`, `Muted`, `Connecting` or
+`Disconnected`, and its card offers Open conversation (`live_open`), Pause/Resume mic
+(`live_mute`, only while active) and End Live Talk (`live_stop`). Agents use the
+same `live-set-mic` and `live-stop` methods. Reconnecting after a disconnect still
+requires the chat. The errors are `DEVICE_LOCKED`, `HOST_REQUIRED`, and `VOICE_UNAVAILABLE`
 when Taku Audio is absent. Audio Engine errors appear in `result.liveTalk.error`.
 `PROVIDER_NOT_CONFIGURED` means the selected provider's key is missing or
 unreadable. `PROVIDER_AUTH_FAILED` means the provider rejected the key. For
@@ -1136,7 +1286,7 @@ Other errors include `NETWORK_FAILED`, `RESOURCE_BUSY`, and `AEC_UNAVAILABLE`.
 `assistant/get` and Live Talk actions return the same `result.liveTalk` shown by the GUI.
 It is null before the first session. Read `sessionId`, `threadId`, `sequence`, `generation`,
 `lifecycle`, `provider`, `muted`, `capturing`, `speech`, `playback`, `input`, `output`,
-`levels`, `task`, `error`, and `setup`. `provider` is the effective `fal-grok` or
+`levels`, `task`, `error`, and `setup`. `provider` is the effective `moss-live`, `fal-grok` or
 `gemini-live` returned by the Audio Engine. It is null until the engine
 accepts the open request for that connection. `liveTalkDisclosure` names the
 provider while that connection is in use and explains the selection otherwise.
@@ -1144,14 +1294,30 @@ Lifecycle values are `connecting`, `active`, `disconnected`, `closed`, and
 `failed`. `playback` exposes a local response ID and state. `input` has
 `itemId`, `text`, and `final`. `output` has `responseId`, `text`, `final`, and
 `source:"generated"`. Generated subtitles have no sample-aligned timestamps.
-`task` carries `requestId`, `taskId`, `turnId`, `state`, `version` and `error`. Read the
+`task` carries `requestId`, `taskId`, `turnId`, `state`, `version`, `error` and `progress` (the latest bounded execution step while running, null when terminal). `tasks` lists every
+task the session tracks, oldest first, with the same fields: when the user asks for something
+new while a task still runs, the running task keeps going in the background and the new one
+starts in its own conversation (at most 8 tasks; a ninth is refused until one finishes, and a new
+submit is also refused with `RESULTS_PENDING` while 8 finished results still wait to be reported;
+unreported results are never dropped). Each
+background outcome is announced once, and so is each distinct question a task (main or background)
+asks the user: `live/task-read` reports the waiting request's identity as `pendingKey`, so a second
+question asked right after the first is announced too, while re-reading the same one is not. Ordinary
+background steps stay silent context. A finished result the user has not heard yet (for example, it
+arrived while they were speaking) stays tracked when they delegate something new, and a refused or
+failed `steer`, `correct`, `cancel` or `confirm` leaves its task reported. By voice, the model can `submit` a task, `steer` a running
+task (sent to its exact running turn; a task still queued without a turn takes the read-only
+correction path instead), `cancel` only on an explicit cancellation, ask for `status` (refreshes active tasks via read-only `live/task-read` and returns observed states, live progress and task outcomes directly to the model: a single task's whole stored result, up to 2,400 characters, or 600 characters each when several tasks are summarized; a result counts as reported only once the provider confirms it received the reply; a mute or reconnect before that leaves it to be announced), and `confirm` only two kinds of
+answer: picking one of a `phone/askUser` question's options, and an explicit spoken cancellation
+of a `phone/confirmAction`. Confirming a high-risk action, `phone/action/requestApproval`,
+free-text questions and secret answers are always answered on screen. Read the
 original chat for full task replies, references, approval and user-input requests. An
 uncertain receipt is reconciled with its original ID. Only a verified `readOnly` task
 can be automatically replaced. If replacement is blocked, use the original chat.
 `voice-continue` requires an active hold. A handoff that cannot open the
 thread reports `THREAD_UNAVAILABLE`.
 
-Grok Voice uses the shared fal key. Gemini Live uses the separate key managed by `saveLiveKey` and `removeLiveKey`. Removing a key ends sessions that depend on it. Provider selection takes effect on the next open, including reconnect, with no automatic fallback. The default is `fal-grok`. Settings `live.profileId` reports the selection and `live.configured` reports whether its key is readable. `live.gemini` exposes `configured`, `masked`, and `error` even when Grok is selected. Its error is null or `KEY_UNREADABLE`. Either provider can be selected before saving its key. Translation model selection is independent.
+Grok Voice uses the shared fal key. Gemini Live uses the separate key managed by `saveLiveKey` and `removeLiveKey`; MOSS-Live uses the separate key managed by `saveMossKey` and `removeMossKey`. Third-party apps cannot save or remove any voice key, even with a `taku.control` grant (`PERMISSION_DENIED`). Removing a key ends sessions that depend on it. Provider selection takes effect on the next open, including reconnect, with no automatic fallback. Until a provider is selected, a new device (or one with a MOSS key) uses `moss-live`, a device that already has a fal key keeps `fal-grok`, and one with only a Gemini key keeps `gemini-live`; the first key save stores that default. Settings `live.profileId` reports the selection and `live.configured` reports whether its key is readable. `live.gemini` and `live.moss` expose `configured`, `masked`, and `error` whichever provider is selected. `live.standby` reports `enabled`, `hotTimeoutSec`, `coldTimeoutSec` and `lockScreenWakeEnabled` (defaults true, 15, 60, true; an unreadable saved value reads as the defaults); the Taku Audio page shows the same switches and timing. `live.proactive` reports `style`, `cooldownSec`, `dwellMs` and `maxPer10Min` (defaults `helpful`, 45, 3000, 4; a malformed saved value reads as the defaults as a whole). `live.imageModelConfigured` is true when System AI binds an image model for the assistant (the `screen` scene); proactive remarks are unavailable when it is false or when top-level `enabled` (System AI) is false, and the Taku Audio page says so. Each error is null or `KEY_UNREADABLE`. Any provider can be selected before saving its key. Translation model selection is independent.
 
 ### Full chat dictation and reply playback
 
@@ -1206,9 +1372,28 @@ settings get secure lock_screen_allow_private_notifications
 settings get secure lock_screen_show_silent_notifications
 # The default lock wallpaper shipped in the image. It is read-only. A wallpaper the user sets replaces it.
 getprop ro.config.lock_wallpaper
+# Which wallpapers the user set (lock screen and system), as WallpaperManagerService keeps them.
+dumpsys wallpaper
 ```
 
-The bottom shortcuts default to Flashlight (`bottom_start`) and Camera (`bottom_end`). They are
+The lock screen has its own wallpaper, independent of Taku Home's background. Taku Home draws its
+own built-in picture and does not follow the system wallpaper. The lock screen shows, in order:
+a wallpaper set for the lock screen only (`source:"lock"`), a static wallpaper set for Home and lock
+screen together (`source:"shared"`), otherwise the Taku default from `ro.config.lock_wallpaper`
+(`source:"default"`). A live wallpaper is not covered (`source:"live"`). The Taku blur and dark gradient
+are drawn over every source. Read it from `cmd statusbar lockscreen state` → `wallpaper`. The user
+picks a lock-screen-only wallpaper in the wallpaper picker ("Lock screen"). There is no stock shell
+command that sets a wallpaper; an app needs `android.permission.SET_WALLPAPER` and
+`WallpaperManager.setStream(..., WallpaperManager.FLAG_LOCK)`.
+
+Waking the screen shows the lock screen at once with its wallpaper: there is no black screen and no
+glow spreading from the power button. Going to sleep still fades to the always-on display. This is
+fixed and has no setting.
+
+The bottom shortcuts default to Flashlight (`bottom_start`) and Camera (`bottom_end`), with no setup.
+A slot the user never changed shows its default; once changed (even to empty), the user's choice is
+kept. Stock availability still applies: Flashlight is hidden on a device without a torch, and Camera
+without a camera or when device policy disables it (`enabled:false` in `shortcuts`). They are
 SystemUI quick affordances. The user changes them by long-pressing the lock screen, then choosing
 Customize and Shortcuts. Agents use `cmd statusbar lockscreen shortcuts`, which reaches the same
 selection store with the picker's rules. The picker's own provider
@@ -1254,20 +1439,108 @@ checks and stock SystemUI paths as a tap, a swipe or a button press. Every reply
 ```sh
 cmd statusbar lockscreen state
 # {ok, state:{keyguardShowing, authenticated, dozing, available, notificationCount,
-#  clockSize:"large"|"small"}}   large = tall clock (locked), small = compact (authenticated)
+#  clockSize:"large"|"small", expanded, expansion, lockStatus:{status:"locked"|"unlocked"|null, visible}}}
+# expanded/expansion (0…1) = the notifications pulled open; clockSize follows it: large (tall clock)
+#  while collapsed, which is how the lock screen always appears, small (compact) while open.
+#  Authentication does not change the layout, only what content shows.
+cmd statusbar lockscreen expand                # the user's drag up: compact clock, full list
+cmd statusbar lockscreen collapse              # drag down: tall clock, newest item above the shortcuts
 # available = keyguardShowing && authenticated: only then are cards and Taku shown or operable.
+# lockStatus = the padlock in the Dynamic Island at the camera: closed while locked, open for 1.5 s
+#  after the user authenticates, then null. visible = the lock screen is drawing it now (false under
+#  the shade, while dozing, and after an unlock that left the lock screen, where the status-bar
+#  island shows it: `cmd statusbar island state` → presentation.lockStatus). A lock screen that
+#  needs no authentication has no padlock. Read-only: it follows the real lock state.
+# island:{key, redacted:"none"|"glyph"|null, card, capsule, cardView} = the Dynamic Island activity
+#  the lock screen shows (also while locked), the key of its pinned card, and the capsule and card
+#  as drawn (null when not drawn). Operate it with `cmd statusbar island ...` (taku-island skill).
+#  Its notifications (capsule and pinned card) are not listed by `lockscreen notifications`.
+# aiWorking:{keys, island:"taku:ai:working"|null, capsule:"Drafting a reply…"|"Taku is working…"|null,
+#  edgeGlow, edgeGlowLevel} = what the lock screen shows while an AI shortcut runs (`lockscreen ai`).
+#  keys = cards whose run is working. island = the Dynamic Island activity for that work while it is
+#  published: an ordinary island activity (source "taku-ai", tier 3: above every app activity, below
+#  calls, alarms and recording), in `cmd statusbar island list` / `get taku:ai:working` (taku-island
+#  skill). It is the island's selection while it lasts, so island.key is "taku:ai:working" too, unless
+#  the user or an Agent moved on with `next` or hid it with `dismiss`.
+#  capsule = its text while the lock screen's capsule draws it: the thinking loader in the disc (the
+#  padlock while locked: island.capsule.disc "lock", else "working") and this text in the pill
+#  ("Drafting a reply…" when every working run is a reply, else "Taku is working…"; Chinese UI:
+#  正在起草回复… / Taku 正在处理…). It has no card: a card already pinned stays (island.card is then
+#  another key), and a tap on the capsule does nothing (`island tap|expand` answer no_card). It exists
+#  only while the keyguard shows; the status-bar island never shows it. edgeGlow = the multicolour glow
+#  around the screen edges (Taku Home's agent working glow) is shown; edgeGlowLevel = its fade, 0…1 (it
+#  fades out after the run is ready, failed or cancelled; still, not flowing, when the animator duration
+#  scale is 0); it needs the lock screen without the shade and not dozing. Read-only: they follow the
+#  runs; `lockscreen ai run|cancel` start and stop them.
+# bouncer:{visible, styled, input:"pin"|"pattern"|"password"|null, glassControls, wallpaper, pin} = the
+#  unlock screen (PIN/pattern/password) in the Taku style. Which input shows follows the device's
+#  screen lock (`locksettings`). Read-only; an Agent cannot enter the credential.
+#  pin:{length, entered} (PIN screen only, else null): length = dots shown, the PIN's length, null when
+#  Android has not stored it; entered = digits typed. With a known length the PIN is checked as soon as
+#  the last digit is typed (there is no enter key); a wrong PIN clears entered back to 0.
+# wallpaper:{source:"lock"|"shared"|"default"|"live"|null, opacity} = where the lock screen's picture
+#  comes from (null before it loads) and the layer's opacity: 1 from the moment the screen wakes,
+#  0 on the always-on display. Read-only.
+# unlockSlide:{enabled, progress} = the swipe-up unlock. enabled = the lock screen needs no
+#  authentication, so a swipe up lifts it as one layer over Taku Home's background; progress 0 at
+#  rest … 1 lifted away. With a PIN, pattern or password, the swipe shows the unlock screen instead.
+#  Read-only; there is no command that unlocks. `input motionevent DOWN|MOVE|UP X Y` from the bottom
+#  edge performs the user's swipe.
 cmd statusbar lockscreen notifications
 # {ok, state, notifications:[{key, package, app, title, text, context, when, conversation,
-#  sensitive, dismissable, clickable, layout:"compact"|"expanded", actions:[{index, title}]}]}
+#  sensitive, dismissable, clickable, expandable, expanded, layout:"compact"|"expanded",
+#  style:"bigText"|"bigPicture"|"inbox"|"messaging"|"media"|"call"|"progress"|"custom"|"actions"|null,
+#  actions:[{index, title}]}]}
+# Cards show compact; expandable = the app defined an expanded form (its notification template, its own
+#  expanded layout, or buttons), named by style. layout/expanded = what the card shows now.
 # Empty while locked. A sensitive card carries the app's public version or only the app name.
+#  groups:[{key, package, app, count, stackVisible, hidden, expanded, keys:[KEY]}] = the cards as the
+#  lock screen shows them: one group per app (package and user), ordered by newest notification, at most
+#  10 newest each (older ones stay in the shade and the app). Collapsed, a group shows stackVisible
+#  cards as a stack (3; 5 for the top group) and "+hidden"; opening or dismissing the front card
+#  brings the next one forward. `notifications` lists every card, also those past a group's 10.
+cmd statusbar lockscreen ai                     # {ok, menu:[{key, index, label, package}], menuOpen, runs:[...]}
+# menu = the AI shortcuts the Taku button offers: AI actions apps put on their notification buttons
+#  (docs/notification-agent-actions.md), exact titles, newest card first, one per card, at most 4, from
+#  apps holding `taku.agent.invoke` or not decided by the user yet (permissions `check` by mode:deny,
+#  mode:manual, auto:manual_only or manual:unset; the lock screen asks first). Left out: apps
+#  the user turned off in App permissions, or declined on a card since the screen came on. No Taku-made
+#  shortcut, no ranking. Empty menu: the button opens Taku.
+# runs:[{key, index, label, result:"reply"|"show"|"task", state:"working"|"ready"|"failed"|"consent",
+#  text, error, reason, needs:["scope","ai"], permissionMode}]
+# state "consent": a centred alert asks "Allow APP to use AI actions with Taku AI?" (Don't allow / Allow);
+#  the card waits. `ai` shows it as consentDialog:{visible, key}.
+#  needs: "scope" = the app's taku.agent.invoke, "ai" = the Taku System Assistant switch in Taku AI.
+#  permissionMode = the App Permission Center mode, informational: Allow never changes it (in "deny"
+#  the user's Allow grants only that app's taku.agent.invoke, the one exception Block mode honours).
+cmd statusbar lockscreen ai run 'KEY' INDEX      # a chip or the card's AI button: opens the card, runs the app's prompt
+cmd statusbar lockscreen ai tone 'KEY' shorter  # rewrite a ready reply draft: shorter | warmer | cooler
+cmd statusbar lockscreen ai send 'KEY' [TEXT]   # "Send reply": the draft (or TEXT) through the app's reply action
+cmd statusbar lockscreen ai cancel 'KEY'        # Cancel / Close: stops the run, drops its text
+cmd statusbar lockscreen ai consent 'KEY' allow # Allow on a "consent" run: grants needs as an Agent, then reruns
+cmd statusbar lockscreen ai consent 'KEY' deny  # Don't allow: ends the run, grants nothing
+# An Agent's Allow follows the App Permission Center's Agent rules: in Block or manual mode the scope
+#  is the user's (the run returns to "consent" with error USER_ONLY; ask the user to tap Allow). Poll `ai`.
+# Errors: NOT_FOUND, NOT_AI_ACTION, NOT_READY, NO_CONSENT_PENDING, INVALID_TONE, INVALID_TEXT,
+#  NOTIFICATION_CHANGED (the app reused the card's key for other content: the run and draft ended; run again),
+#  INVALID_ACTION, CANCELED, KEYGUARD_NOT_SHOWING, LOCKED; a run that fails carries the assistant's code
+#  (NOT_PERMITTED, AGENT_UNAVAILABLE + reason paused|no_model|unavailable, BUSY, TIMEOUT, consent
+#  errors...). Runs and drafts are dropped when the screen turns off.
+cmd statusbar lockscreen card 'KEY' expand      # a long press: the app's expanded form (NOT_EXPANDABLE if none)
+cmd statusbar lockscreen card 'KEY' collapse    # a second long press
+cmd statusbar lockscreen group 'GROUP' expand   # a tap on the stack: the group as a column (opens the list)
+cmd statusbar lockscreen group 'GROUP' collapse # "Collapse"; errors NOT_FOUND, KEYGUARD_NOT_SHOWING
 cmd statusbar lockscreen open 'KEY'            # tap: opens the notification and leaves the lock screen
 cmd statusbar lockscreen dismiss 'KEY'         # swipe: only when dismissable is true
-cmd statusbar lockscreen action 'KEY' INDEX    # a card button; INDEX from actions[].index
+cmd statusbar lockscreen action 'KEY' INDEX    # a card button; INDEX from actions[].index. An AI button
+#  (the app's AI action) does what its tap does: it runs the AI exactly as `ai run KEY INDEX` and answers
+#  like it ({ok, runs:[...]}); an AI reply is sent only by `ai send`.
 cmd statusbar lockscreen taku                  # Taku button: leaves the lock screen, opens Taku
 ```
 
 Take KEY and INDEX from `notifications`. Never build keys yourself. Only the listed buttons are
-accepted. Reply (RemoteInput) and contextual actions are not exposed here. Errors:
+accepted. Contextual actions are not exposed here, and a reply (RemoteInput) action is never sent by
+`action` (`INVALID_ACTION`): an AI reply goes out only through `ai send`. Errors:
 - `KEYGUARD_NOT_SHOWING`: the phone is already unlocked. Use the normal notification and app paths.
 - `LOCKED`: the user has not authenticated.
 - `NOT_FOUND`: the key or index is no longer listed; re-read `notifications`.
@@ -1280,6 +1553,8 @@ accepted. Reply (RemoteInput) and contextual actions are not exposed here. Error
 `open`, `taku` and buttons that start an activity leave the lock screen like the matching tap, so
 only run them when the user asked. If SystemUI could not register the `lockscreen` name, the same commands are under
 `cmd statusbar taku-lockscreen`.
+
+AI actions on notification buttons run through [Notification AI actions](#notification-ai-actions).
 
 ## Location arrival events
 
@@ -1362,6 +1637,69 @@ taku_call "$D" jev/status '{}'
 taku_call "$D" jev/enable '{}'
 taku_call "$D" jev/connect '{"key":"apikey_..."}'
 ```
+
+## Notification AI actions
+
+An app marks a notification button as an AI action with `Notification.Action` extras
+`org.agentos.taku.AGENT_PROMPT` (required, at most 4,000 characters), `org.agentos.taku.AGENT_DATA`
+(optional JSON text, at most 16,000) and `org.agentos.taku.AGENT_RESULT` (`reply`, `show` default, or
+`task`, which acts like `show`). The lock screen runs it through the provider below; the Agent and
+shell can call the same methods. Full contract: `docs/notification-agent-actions.md` in the source tree.
+
+A run is one text-only answer, without tools, from the assistant's Taku AI text route (scene
+`org.agentos.assistant.text`, "App text processing"). It opens no Activity, takes no action, and keeps
+its result in memory for 10 minutes only (never in receipts, task files or logs). The app's prompt is
+framed as a request from that app and the notification as data. `reply` returns only the reply text in
+the conversation's language; `show`/`task` return at most about 120 words.
+
+```sh
+U=content://org.agentos.assistant.agent-actions
+# uid/package = the POSTING app (cmd package list packages -U PACKAGE). The shell's own identity
+# (2000, com.android.shell) needs no grant, which tests the model route.
+taku_call "$U" run '{"uid":2000,"package":"com.android.shell","notificationKey":"test","label":"Summarize","prompt":"Summarize this message in one sentence","data":null,"result":"show","notification":{"app":"Shell","title":"Ana","text":"The meeting moved to 3 pm in room B.","conversation":null,"messages":[{"sender":"Ana","text":"Bring the slides."}]}}'
+# {ok:true,id}. Poll until state is not running:
+taku_call "$U" status '{"id":"RUN_ID"}'
+# {ok,id,state:"running"|"done"|"failed"|"canceled",result:TEXT|null,error:CODE|null}
+# Only a done run in reply mode; tone shorter|warmer|cooler; draft = current (possibly edited) text:
+taku_call "$U" rewrite '{"id":"RUN_ID","tone":"shorter","draft":"Sure, see you at 7 in room B!"}'
+# Stop waiting for a run or discard its result (always ok; the run reads canceled). A canceled run stops
+# counting toward the 2 at once, but its model call runs on (up to 60 s, answer dropped) and holds a System
+# AI slot: a retry meanwhile may end with run error BUSY. Retry after a short wait if so.
+taku_call "$U" cancel '{"id":"RUN_ID"}'
+# Grant what CONSENT_REQUIRED named (only what is still missing). "from" defaults to "agent"; only
+# SystemUI relaying the user's tap counts as "user". {ok,granted:["scope","ai"],origin:"agent"}
+taku_call "$U" consent '{"uid":10123,"package":"com.example.chat","grant":["scope","ai"]}'
+```
+
+Callers: UID 0/1000/2000 and platform-signed components (SystemUI); others get
+`CALLER_NOT_ALLOWED`. The posting app needs App Permission Center `taku.agent.invoke` (default deny,
+never auto-granted, open in YOLO; platform-signed apps pass). Enable the model route with Taku AI on,
+`manageSystemAi` `setApp` `{"app":"org.agentos.assistant","enabled":true}` (see Taku system AI
+settings) and a group bound to `org.agentos.assistant.text`. At most 2 runs at a time.
+
+`run` order: arguments, `PACKAGE_MISMATCH`, `USER_LOCKED`, `AGENT_UNAVAILABLE` with `reason`
+(`paused` = Taku AI paused, `no_model` = nothing bound to App text processing, `unavailable` = System AI
+unreachable or the model unusable; none of these is consent), `NOT_PERMITTED` (no scope and the
+App Permission Center cannot grant this app), then `CONSENT_REQUIRED`
+`{"needs":["scope","ai"],"app":LABEL,"permissionMode":"deny"|"manual"|"auto"|"yolo"}` (`scope` = the
+app's `taku.agent.invoke`, `ai` = the assistant's Taku AI switch), then `BUSY`. On the lock screen the
+lock screen asks the user in a centred alert (Allow / Don't allow) and its Allow calls `consent` as the user. `consent` writes
+`scope` with the App Permission Center's own `setScope` for that app only (the App permissions
+switch; the mode never changes: in `deny` mode it is the one per-app exception Block honours, and
+other apps' stored grants stay inactive), and `ai` with `manageSystemAi setApp`. As an Agent it follows the
+center's Agent rules: `scope` in `deny` or `manual` mode is `USER_ONLY` (nothing changes; ask the user
+to tap Allow on the card); in `auto`/`yolo` it works like `$Q setScope`. Consent errors:
+`USER_ONLY`, `NOT_PERMITTED`, `PACKAGE_MISMATCH`, `MANUAL_MODE_LOCKED`, `APP_NOT_FOUND`,
+`PERMISSION_DENIED`, `CONSENT_FAILED`.
+
+Errors (`{"ok":false,"error":CODE}`): `INVALID_ARGUMENT`, `UNKNOWN_METHOD`, `PROMPT_REQUIRED`,
+`PROMPT_TOO_LONG`, `DATA_TOO_LARGE`, `INVALID_RESULT`, `PACKAGE_MISMATCH` (uid does not own package),
+`CONSENT_REQUIRED` (above), `NOT_PERMITTED` (no `taku.agent.invoke`, not grantable), `USER_LOCKED`,
+`AGENT_UNAVAILABLE` (with `reason`, above), `BUSY` (2 runs in flight, canceled ones excluded, or 4
+model calls including canceled ones still waiting),
+`NOT_FOUND` (unknown or expired id), rewrite `INVALID_TONE`, `DRAFT_REQUIRED`, `DRAFT_TOO_LONG`,
+`NOT_REPLY`, `NOT_DONE`, and `OPERATION_FAILED`. A run's `error` is `AGENT_FAILED`, `TIMEOUT`,
+`EMPTY_RESULT` or `BUSY` (System AI rate limited).
 
 ## Share dining options as a WhatsApp poll
 
@@ -1476,3 +1814,56 @@ the state, ask the user to verify it. After preparing the ride, call
 `taku_phone.handoff_for_review({title,summary})` to keep the same Uber
 screen and draft for user control. The user verifies the live quote and
 performs the final reservation and any payment in Uber.
+
+### Local recordings (Taku Audio)
+
+Use `content call --uri content://org.agentos.audio.open-access --method METHOD --arg 'JSON'`.
+The response has the standard `ok`, `result` or `code` fields.
+
+- `recording/status`: `{}`; enabled, recording, pause reason and configuration.
+- `recording/start`: `{}`; opens the local owner confirmation screen, returning
+  `CONFIRM_ON_DEVICE`. Do not simulate the confirmation.
+- `recording/pause`, `recording/resume`, `recording/stop`: `{}`.
+- `recording/configure`: e.g. `{"segmentSeconds":300,"maxBytes":524288000,"vad":false}`.
+  Segment range 60–900 seconds; 10–2048 MiB; optional local silence filter.
+  Automatic transcription is disabled; do not set `autoTranscribe:true`.
+- `recording/list`: optional `from`, `until` (epoch milliseconds), `offset`,
+  `limit` (1–100), returning metadata without transcript text.
+- `recording/read`: `{"segmentId":"UUID"}`, returns metadata and transcript if present.
+- `recording/transcribe`: `{"segmentId":"UUID","language":"zh-CN"}` (or `en-US`);
+  asynchronous local transcription, read the segment again to see completion.
+- `recording/delete`: `{"segmentId":"UUID"}`.
+
+`PERMISSION_DENIED` for ordinary third-party callers; `UNLOCK_REQUIRED` when
+locked for all content access and start/resume/configure/delete. Stop and Pause
+remain available without revealing archive history. `INVALID_ARGUMENT`,
+`NOT_FOUND`, `MODEL_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, and `RESOURCE_BUSY`
+report invalid parameters, missing data/models, or temporary contention.
+Recording remains off on restart; calls, other active engine sessions, low
+battery and battery saver temporarily pause capture. Never copy transcripts
+into long-term Memory automatically. Do not attempt to work around the
+device's lock or user confirmation; local playback is in Taku Audio.
+
+Recording status includes `lastStopReason` for unexpected stops. Temporary configuration broker unavailability pauses capture without granting new consent; explicit policy disable stops it. VAD segments are sealed after 30 seconds of silence or the configured wall-clock interval, whichever comes first. A stopped service posts a non-content reason notification when notifications are available.
+
+**Always-on wake (MOSS Live):** use the same audio settings provider:
+```sh
+taku_call "$V" settings '{"action":"configureWake","alwaysOnWake":true,"wakeMode":"keyword","keywords":["Hey Taku","嘿 Taku"]}'
+```
+Use `alwaysOnWake:false` to stop; `{"action":"wakeControl","mode":"pause"}` or `"resume"` controls an armed listener; `wakeMode` is `keyword` or `speech` (cold standby only).
+Keywords are a unique nonempty subset of the two shown presets (each preset accepts several
+common pronunciations). Read `result.live.standby`
+and `alwaysOnState` for preference and actual state. Enable only unlocked with microphone FGS
+access. Fresh arming requires visible Taku Audio settings; otherwise `FOREGROUND_REQUIRED`. An armed
+listener comes back by itself if the audio engine process is killed or restarted; after a reboot it
+stays off (`rearm_required`) and the phone shows one reminder notification whose tap opens Taku Audio
+and turns it back on. Otherwise, if `alwaysOnState` is `rearm_required`, open Taku Audio and enable again. A missing model, provider, permission or hardware AEC prevents
+listening. Calls/media, low battery/saver, active audio leases and an active local recording
+(`alwaysOnState:"recording"`) pause passive capture; pausing or stopping the recording resumes it.
+On a wake word the Audio Engine plays a short tone (a vibration in vibrate mode, nothing in silent
+mode or Do Not Disturb) and starts Live Talk itself; Taku Agent then attaches through
+`assistant/live-attach`, an internal signed Audio Engine call, not a public Agent command. Use the
+normal Live controls for manual conversations. If Taku Agent cannot attach, the conversation still
+runs and task requests are answered as unavailable. Lock-screen D3 restrictions still apply. A bounded local buffer preserves speech during connection; `WAKE_CAPTURE_EXPIRED` means it was interrupted or exceeded its bound, so say the wake word again.
+Wake front-end counters (no audio or words) are readable with
+`content call --uri content://org.agentos.audio.open-access --method live --arg ear`.

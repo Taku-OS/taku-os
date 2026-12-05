@@ -9,6 +9,26 @@ SEPOLICY_DIR = ROOT / 'image/sepolicy'
 
 
 class SepolicyContractTests(unittest.TestCase):
+    def test_broker_can_report_enforcement_without_changing_it(self):
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('allow taku_broker selinuxfs:file r_file_perms;', broker)
+        self.assertNotRegex(broker, r'allow taku_broker\s+\S+:security[^;]*(?:setenforce|load_policy)')
+        self.assertNotRegex(broker, r'allow taku_broker selinuxfs:file[^;]*(?:write|w_file_perms)')
+
+    def test_device_regression_denials_are_granted_read_only(self):
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('get_prop(taku_broker, { custom_version_prop build_attestation_prop })', broker)
+        self.assertNotRegex(broker, r'set_prop\(taku_broker,[^)]*(?:custom_version_prop|build_attestation_prop)')
+        self.assertIn('r_dir_file(taku_broker, keychain_data_file)', broker)
+        self.assertNotRegex(broker, r'allow taku_broker keychain_data_file:[^;]*(?:write|create|w_file_perms)')
+        self.assertIn('thermal_service', self.read_te('taku_display.te'))
+        display = self.read_te('taku_display.te')
+        self.assertIn('allow taku_display surfaceflinger:unix_stream_socket { read write };', display)
+        self.assertNotRegex(display, r'allow taku_display surfaceflinger:unix_stream_socket[^;]*(?:connectto|create)')
+        magpie = self.read_te('taku_magpie.te')
+        self.assertIn('allow taku_magpie taku_codex_exec:file getattr;', magpie)
+        self.assertNotRegex(magpie, r'allow taku_magpie[^;]*taku_codex_exec:file[^;]*(?:execute|rx_file_perms)')
+
     def read_te(self, name):
         return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
 
@@ -103,9 +123,19 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertIn('domain_auto_trans(taku_broker, taku_codex_exec, taku_agent_worker)', worker)
         self.assertIn('neverallow { taku_agent_worker taku_system_app } taku_secret_file:', worker)
         self.assertIn('neverallow taku_agent_worker taku_system_app:unix_stream_socket connectto;', worker)
-        # No allow rule in any non-broker/magpie policy may reference taku_secret_file.
+        # No allow rule in any non-broker/magpie policy may reference taku_secret_file. The one
+        # exception is the boot owner repair, which may list directories and change owners but
+        # never open a file.
+        for index, raw in enumerate(self.read_te('taku_data_owner.te').splitlines(), 1):
+            line = raw.split('#', 1)[0].strip()
+            if 'taku_secret_file' not in line:
+                continue
+            self.assertTrue(line.startswith('allow taku_data_owner '), f'taku_data_owner.te:{index}')
+            self.assertNotRegex(line, r'\b(write|create|unlink|rename|append|add_name|remove_name|execute|ioctl|map|r_file_perms|rw_file_perms)\b')
+            if ':dir' not in line:
+                self.assertNotRegex(line, r'\b(read|open)\b', f'taku_data_owner.te:{index} must not open secret files')
         for path in sorted(SEPOLICY_DIR.glob('*.te')):
-            if path.name in ('file.te', 'taku_broker.te', 'taku_magpie.te'):
+            if path.name in ('file.te', 'taku_broker.te', 'taku_magpie.te', 'taku_data_owner.te'):
                 continue
             for index, raw in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
                 line = raw.split('#', 1)[0].strip()

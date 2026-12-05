@@ -1,6 +1,7 @@
 package com.android.systemui.taku.lockscreen
 
 import android.app.PendingIntent
+import android.os.Bundle
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -52,13 +53,26 @@ constructor(
 
     /** Newest first, one card per notification, no grouping or pagination. */
     val cards: StateFlow<List<TakuNotificationCard>> = _cards.asStateFlow()
+    private var all: List<TakuNotificationCard> = emptyList()
+
+    /**
+     * The notifications the Dynamic Island shows on the lock screen (its capsule and its pinned card,
+     * which belong to different activities while Taku AI works beside a pinned card). They are left out
+     * of the cards, for the GUI and the Agent alike, so the same thing is not shown twice.
+     */
+    var represented: Set<String> = emptySet()
+        set(value) {
+            if (field == value) return
+            field = value
+            _cards.value = all.filter { it.key !in value }
+        }
 
     init {
         pipeline.addOnAfterRenderListListener { list -> rebuild(TakuNotificationCard.flatten(list)) }
     }
 
     private fun rebuild(list: List<NotificationEntry>) {
-        val previous = _cards.value.associateBy { it.key }
+        val previous = all.associateBy { it.key }
         val sorted = list.filter { !it.isRowDismissed }.sortedByDescending { it.sbn.postTime }
         entries.clear()
         val cards = sorted.map { entry ->
@@ -69,7 +83,8 @@ constructor(
             else TakuNotificationCard.from(context, entry, sensitive, apps)
         }
         apps.retain(cards.mapTo(HashSet()) { it.packageName })
-        _cards.value = cards
+        all = cards
+        _cards.value = cards.filter { it.key !in represented }
     }
 
     /** Operation result: `{ok:true,...}` or `{ok:false,error:CODE}`, identical for GUI and Agent. */
@@ -113,7 +128,13 @@ constructor(
         return Result.OK
     }
 
-    /** A card button. Only the buttons the card shows are accepted (no reply or contextual actions). */
+    /**
+     * A card's ordinary button: its PendingIntent as the app set it. Only the buttons the card shows are
+     * accepted; contextual actions never are. AI buttons ([TakuCardAction.agent]) run the AI instead
+     * ([TakuNotificationSection.runAi]); callers route them there. As a safety net an action that carries a
+     * RemoteInput (an AI reply button) is refused here (`INVALID_ACTION`): its PendingIntent is only ever
+     * sent with the user's confirmed text, through [reply].
+     */
     fun action(key: String, index: Int): Result {
         checkAvailable()?.let { return it }
         val entry = entries[key] ?: return Result.error("NOT_FOUND")
@@ -122,6 +143,7 @@ constructor(
         if (position < 0) return Result.error("NOT_FOUND")
         if (cards[position].actions.none { it.index == index }) return Result.error("INVALID_ACTION")
         val action = entry.sbn.notification.actions?.getOrNull(index) ?: return Result.error("INVALID_ACTION")
+        if (!action.remoteInputs.isNullOrEmpty()) return Result.error("INVALID_ACTION")
         val intent = action.actionIntent ?: return Result.error("INVALID_ACTION")
         val visibility = NotificationVisibility.obtain(key, position, cards.size, true,
             NotificationVisibility.NotificationLocation.LOCATION_MAIN_AREA)
@@ -136,6 +158,55 @@ constructor(
             }
         }
         clickNotifier.onNotificationActionClick(key, index, action, visibility, false)
+        return Result.OK
+    }
+
+    /**
+     * Sends [text] as the reply of an AI action the user confirmed ("Send reply"): through that action's
+     * own free-form RemoteInput, as the stock inline reply does. Only for a card button that the app
+     * marked as an AI reply; only on the authenticated lock screen.
+     */
+    fun reply(key: String, index: Int, text: String): Result {
+        checkAvailable()?.let { return it }
+        val entry = entries[key] ?: return Result.error("NOT_FOUND")
+        val card = _cards.value.firstOrNull { it.key == key } ?: return Result.error("NOT_FOUND")
+        if (card.actions.none { it.index == index && it.agent?.result == TakuAgentAction.RESULT_REPLY }) {
+            return Result.error("INVALID_ACTION")
+        }
+        val message = text.trim()
+        if (message.isEmpty() || message.length > MAX_REPLY) return Result.error("INVALID_TEXT")
+        val action = entry.sbn.notification.actions?.getOrNull(index) ?: return Result.error("INVALID_ACTION")
+        val input = action.remoteInputs?.firstOrNull { it.allowFreeFormInput } ?: return Result.error("INVALID_ACTION")
+        val intent = android.content.Intent().addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND)
+        android.app.RemoteInput.addResultsToIntent(arrayOf(input), intent,
+            Bundle().apply { putCharSequence(input.resultKey, message) })
+        android.app.RemoteInput.setResultsSource(intent, android.app.RemoteInput.SOURCE_FREE_FORM_INPUT)
+        return try {
+            action.actionIntent.send(context, 0, intent)
+            Result.OK
+        } catch (canceled: PendingIntent.CanceledException) {
+            Log.w(TAG, "Reply to $key was canceled", canceled)
+            Result.error("CANCELED")
+        }
+    }
+
+    /**
+     * A tap inside the app's own expanded layout (its RemoteViews): the app's intent, through the
+     * same path as a card button (an activity dismisses the lock screen first).
+     */
+    fun appIntent(key: String, intent: PendingIntent): Result {
+        checkAvailable()?.let { return it }
+        if (_cards.value.none { it.key == key && it.details?.custom != null }) return Result.error("NOT_FOUND")
+        if (intent.isActivity) {
+            activityStarter.get().startPendingIntentDismissingKeyguard(intent)
+        } else {
+            try {
+                intent.send()
+            } catch (canceled: PendingIntent.CanceledException) {
+                Log.w(TAG, "An intent in $key's expanded layout was canceled", canceled)
+                return Result.error("CANCELED")
+            }
+        }
         return Result.OK
     }
 
@@ -187,7 +258,9 @@ constructor(
                 .put("sensitive", card.sensitive)
                 .put("dismissable", card.dismissable)
                 .put("clickable", card.clickable)
-                .put("layout", if (card.expanded) "expanded" else "compact")
+                // What the app defined for the expanded form (null: nothing, so a long press only nudges).
+                .put("expandable", card.expandable)
+                .put("style", card.details?.style ?: JSONObject.NULL)
                 .put("actions", JSONArray().apply {
                     card.actions.forEach { put(JSONObject().put("index", it.index).put("title", it.title.toString())) }
                 }))
@@ -196,6 +269,8 @@ constructor(
     }
 
     companion object {
+        /** The same bound as the island's reply. */
+        const val MAX_REPLY = 4000
         private const val TAG = "TakuLockscreen"
         const val TAKU_PACKAGE = "org.agentos.agent"
     }
