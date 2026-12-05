@@ -1,6 +1,6 @@
 # Pixel 9 test releases and system updates
 
-Currently for internal development testing on `tokay` (Pixel 9) only. Build archiving, cloud uploading, channel opening, and physical-device upgrade acceptance are four separate states. See [Android 17 baseline](android17-baseline-2026-10-20.md) for candidate facts. Historical C/D installation records remain unchanged; missing installation-tail evidence is not rewritten as success.
+Currently for internal development testing on `tokay` (Pixel 9) only. Build archiving, cloud uploading, channel opening, and physical-device upgrade acceptance are four separate states. See [Android 17 baseline](archive/android17-baseline-2026-10-20.md) for candidate facts. Historical C/D installation records remain unchanged; missing installation-tail evidence is not rewritten as success.
 
 **Latest result, 2026-10-25:** the 275,720-byte incremental I `20261024154635` → J `20261024174448` passed native check/download/install/reboot, formal installation evidence, slot switching, merging, and selected-data retention acceptance. The test endpoint for exact source I is connected using existing R2/Worker/CloudFront. The original D endpoint remains; stable is closed and automation paused. [Actual screenshots, scope, and evidence](reviews/takuos-1.0-ota-2026-10-25/README.md). Historical candidate states follow.
 
@@ -46,7 +46,7 @@ Lightweight plans and baseline/signature/input metadata are in local `out/pixel9
 - pre-upgrade.json (ignored `out/pixel9-android17/ota/test-channel-20261022/D-to-E-20261021174811-20261022160657/device/pre-upgrade.json`): SHA `1b2c9e512cb33f77680cbffa060656e6211fea6f1f4c11be2b1c18c9b86e8dd6`.
 - delivery.json (ignored `out/pixel9-android17/ota/test-channel-20261022/D-to-E-20261021174811-20261022160657/delta-attempt-1/delivery.json`): SHA `83184b9c9b2f447490afaa0a2b0ac0b3a01148833af5a71d9088179fc45b417b`.
 
-Next complete, in order: archive/exact-source canary-feed readback, native-downloaded ZIP byte verification, observer/native-UI installation below, post-reboot E identity/AVB/slot/probe, snapshot merge, and Taku functionality/recovery acceptance. D's earlier no-update page does not prove E downloaded; whether the stream switch changed then was also unconfirmed. Judge actual requests, files, and installation evidence. Original generator/delivery `physicalDeviceVerified=false` / `dataPreservationVerified=false` remain unchanged; packaging/unit tests cannot override them. Automation remains paused. See [latest baseline checkpoint](android17-baseline-2026-10-20.md) for full-package, APK, and history-preservation details.
+Next complete, in order: archive/exact-source canary-feed readback, native-downloaded ZIP byte verification, observer/native-UI installation below, post-reboot E identity/AVB/slot/probe, snapshot merge, and Taku functionality/recovery acceptance. D's earlier no-update page does not prove E downloaded; whether the stream switch changed then was also unconfirmed. Judge actual requests, files, and installation evidence. Original generator/delivery `physicalDeviceVerified=false` / `dataPreservationVerified=false` remain unchanged; packaging/unit tests cannot override them. Automation remains paused. See [latest baseline checkpoint](archive/android17-baseline-2026-10-20.md) for full-package, APK, and history-preservation details.
 
 ## Updater integration scope
 

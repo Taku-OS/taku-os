@@ -6,6 +6,8 @@ import {FeedShot} from '../gallery/FeedGallery';
 import {AppPermissionsScreen} from '../components/AppPermissionsScreen';
 import {isPermissionMode} from '../model/appPermissions';
 import {createFixturePermissionsRepository, FIXTURE_NOW} from '../model/appPermissionsFixture';
+import {ProactiveChatShot, ProactivePanelShot} from '../gallery/ProactiveShots';
+import {languageFor} from '../i18n';
 import {colors, typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
 
@@ -23,6 +25,13 @@ export default function ComponentsPage() {
   if (feedShot) return <FeedShot assetBase={assetBase} cardId={feedShot}/>;
   const permissions = params.get('permissions');
   if (permissions !== null) return <PermissionsShot mode={permissions}/>;
+  // `?proactive=panel|empty|error|<source>|chat` (`&sample=zh` for Chinese sample content): Proactivity on its sample bus.
+  const proactive = params.get('proactive');
+  if (proactive !== null) {
+    const sample = params.get('sample') === 'zh' ? 'zh' : 'en';
+    return proactive === 'chat' ? <ProactiveChatShot language={sample} interface={languageFor(navigator.language)}/>
+      : <ProactivePanelShot variant={/^[a-z][a-z0-9_.-]{1,63}$/.test(proactive) ? proactive : 'panel'} language={sample}/>;
+  }
   return <ComponentGallery assetBase={assetBase}/>;
 }
 

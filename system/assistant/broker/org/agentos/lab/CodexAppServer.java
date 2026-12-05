@@ -36,6 +36,7 @@ public final class CodexAppServer implements AutoCloseable {
     private static final class MissingThread extends IOException {}
     private volatile boolean closed;
     private final boolean magpie;
+    private final String workerRelayId;
     private String defaultModel;
     private final Map<String, String> threadModels = new HashMap<>();
     private static final String EOF = "\u0000";
@@ -211,11 +212,27 @@ public final class CodexAppServer implements AutoCloseable {
         magpie = ModelConnection.local();
         ProcessBuilder builder = new ProcessBuilder(ModelConnection.command())
                 .redirectError(new File("/dev/null"));
-        if (magpie) builder.environment().put("TAKU_MAGPIE_KEY", "taku-android");
+        builder.environment().remove("TAKU_MAGPIE_KEY");
+        String relayId = null;
+        if (magpie) {
+            MagpieWorkerRelay relay = MagpieWorkerRelay.shared();
+            relayId = instance;
+            builder.environment().put("TAKU_MAGPIE_WORKER_TOKEN", relay.issueWorkerToken(relayId));
+        }
+        workerRelayId = relayId;
         builder.environment().put(TurnProcesses.OWNER_ENV, instance);
-        process = builder.start();
+        try {
+            process = builder.start();
+        } catch (Exception unavailable) {
+            if (relayId != null) MagpieWorkerRelay.revokeShared(relayId);
+            throw unavailable;
+        }
         try { processes = new TurnProcesses(instance); }
-        catch (Exception unavailable) { process.destroyForcibly(); throw unavailable; }
+        catch (Exception unavailable) {
+            if (relayId != null) MagpieWorkerRelay.revokeShared(relayId);
+            process.destroyForcibly();
+            throw unavailable;
+        }
         input =
                 new BufferedWriter(
                         new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
@@ -606,6 +623,7 @@ public final class CodexAppServer implements AutoCloseable {
         processes.close();
         NativeBridge.closed();
         closed = true;
+        if (workerRelayId != null) MagpieWorkerRelay.revokeShared(workerRelayId);
         reader.interrupt();
         try {
             input.close();
@@ -862,7 +880,7 @@ public final class CodexAppServer implements AutoCloseable {
                 TaskBroker.state(
                         directory, request, "needs_user", "This device has no connected account. Connect an account to start a conversation; your message draft remains on the phone.");
                 writePanelCompletion(directory, request, "needs_user");
-                TaskBroker.write(new File(directory, "done"), "needs_user");
+                TaskBroker.finish(directory, "needs_user");
                 return;
             }
             AgentSkills.refresh(server, false);
@@ -898,10 +916,9 @@ public final class CodexAppServer implements AutoCloseable {
                     content.put(new JSONObject().put("type", "skill").put("name", skill.getString("name")).put("path", skill.getString("path")));
                 }
             }
-            ComposerInput.appendAttachments(content, request.optJSONArray("attachments"));
             if (cancelledBeforeTurn(directory, request)) return;
-            JSONObject params =
-                    new JSONObject().put("threadId", activeThread).put("input", content);
+            JSONObject params = ComposerInput.turnParams(TaskBroker.ROOT, activeThread,
+                    request.getString("prompt"), content, request.optJSONArray("attachments"));
             for (String key : new String[]{"model", "effort", "multiAgentMode", "serviceTier"})
                 if (request.has(key)) params.put(key, request.opt(key));
             String permission=request.optString("permissionMode","full");
@@ -989,13 +1006,13 @@ public final class CodexAppServer implements AutoCloseable {
                 } catch (Exception historyUnavailable) {
                     // Execution has already reached a real terminal state; a view refresh
                     // failure must not turn completed device work into a failed task.
-                    message += " History has not fully synchronized. Reopen the conversation to refresh.";
+                    message += TaskBroker.HISTORY_UNSYNCED;
                 }
             }
-            if (HarnessContext.auditIncomplete) message += " Some Harness receipts have not been saved; native execution results are unchanged.";
+            if (HarnessContext.auditIncomplete) message += TaskBroker.HARNESS_INCOMPLETE;
             TaskBroker.state(directory, request, status, message);
             writePanelCompletion(directory, request, status);
-            TaskBroker.write(new File(directory, "done"), status);
+            TaskBroker.finish(directory, status);
         } finally {
             PhoneGestures.endTurn(activeThread,activeTurn);
             currentRequest = null;
@@ -1043,7 +1060,7 @@ public final class CodexAppServer implements AutoCloseable {
         if (!new File(directory, "cancel").exists()) return false;
         TaskBroker.state(directory, request, "cancelled", "Cancelled before execution.");
         writePanelCompletion(directory, request, "cancelled");
-        TaskBroker.write(new File(directory, "done"), "cancelled");
+        TaskBroker.finish(directory, "cancelled");
         return true;
     }
 }
