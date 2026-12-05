@@ -21,6 +21,9 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     CleanupWork.Held lock() { return CleanupWork.lock(stateLock); }
     boolean lockHeld() { return stateLock.isHeldByCurrentThread(); }
 
+    // Policy commits advance this under the ledger lock, including changes that are later reverted.
+    private long inspectionPolicyRevision;
+
     static final int MAX_APPS_PER_REQUEST = 5;
 
     /** Requests that may wait for one App at a time. */
@@ -585,9 +588,68 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         return screen.controlRevision + screen.browserReleases;
     }
 
+    record InspectionLease(String threadId, String turnId, String screenKey, String generation,
+            String allocationId, int displayId, int userId, long controlRevision,
+            long policyRevision) {}
+
+    InspectionLease inspectionLease(String session, String turn, String key, String generation,
+            String allocation, long deadlineNanos) throws IOException, InterruptedException {
+        try (CleanupWork.Held held = inspectionLock(deadlineNanos)) {
+            DedicatedScreen screen = own(session);
+            if (key != null && (screen == null || !key.equals(screen.key)
+                    || !generation.equals(screen.generation) || !allocation.equals(screen.allocationId)))
+                throw new IOException("SCREEN_CHANGED");
+            requireInspectionAccess(session, turn, screen);
+            if (screen.apps.isEmpty()) throw new IOException("APPS_NOT_REQUESTED");
+            return new InspectionLease(session, turn, screen.key, screen.generation,
+                    screen.allocationId, screen.display, screen.userId, screen.controlRevision,
+                    inspectionPolicyRevision);
+        }
+    }
+
+    void checkInspectionLease(InspectionLease lease, String topPackage, Set<String> blocked,
+            long deadlineNanos) throws IOException, InterruptedException {
+        try (CleanupWork.Held held = inspectionLock(deadlineNanos)) {
+            DedicatedScreen screen = own(lease.threadId());
+            if (screen == null || !screen.key.equals(lease.screenKey())
+                    || !screen.generation.equals(lease.generation()) || !screen.allocationId.equals(lease.allocationId())
+                    || screen.display != lease.displayId() || screen.userId != lease.userId())
+                throw new IOException("SCREEN_CHANGED");
+            requireInspectionAccess(lease.threadId(), lease.turnId(), screen);
+            if (screen.controlRevision != lease.controlRevision() || inspectionPolicyRevision != lease.policyRevision()
+                    || screen.apps.isEmpty())
+                throw new IOException("SCREEN_CHANGED");
+            if (blocked != null && (blocked.contains(topPackage) || !Collections.disjoint(screen.apps, blocked)))
+                throw new IOException("APP_NOT_ALLOWED");
+            if (topPackage != null && (!screen.apps.contains(topPackage) || screen.handing.contains(topPackage)))
+                throw new IOException(blocked == null ? "SCREEN_CHANGED" : "UNHELD_APP_ON_TOP");
+        }
+    }
+
+    private void requireInspectionAccess(String session, String turn, DedicatedScreen screen) throws IOException {
+        if (!turn.isEmpty() && !turn.equals(activeTurns.get(session))) throw new IOException("TURN_NOT_ACTIVE");
+        if (sessionUnavailable(session) || screen != null && (!agentControls(screen)
+                || screen.closing || !screen.cleanupError.isEmpty() || !turn.isEmpty() && screen.resumeRequired))
+            throw new IOException("SCREEN_AGENT_PAUSED");
+        if (screen == null) throw new IOException("APPS_NOT_REQUESTED");
+        if (screen.occupancy == null || screen.display <= MAIN_DISPLAY || screen.allocationId.isEmpty())
+            throw new IOException("SCREEN_CHANGED");
+        if (!turn.isEmpty() && !turn.equals(screen.turnId)) throw new IOException("TURN_NOT_ACTIVE");
+    }
+
+    private CleanupWork.Held inspectionLock(long deadlineNanos)
+            throws IOException, InterruptedException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0 || !stateLock.tryLock(remaining, TimeUnit.NANOSECONDS))
+            throw new IOException("UI_INSPECT_TIMEOUT");
+        return new CleanupWork.Held(stateLock);
+    }
+
     /** Policy writes and App grants share the ledger lock. Work that waits runs outside it. */
     List<RevokedScreen> configurePolicy(JSONObject patch) throws Exception { try (CleanupWork.Held held3 = lock()) {
         JSONObject policy = WorkspacePolicy.configure(patch);
+        inspectionPolicyRevision++;
         if (!patch.has("blockedPackages")) return List.of();
         grantReady();
         Set<String> blocked = WorkspacePolicy.blockedPackages(policy);
@@ -2443,16 +2505,11 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             for (Asking a : asking) a.item.put("waitReason", userReason(a.text, language));
         }
         if (items.isEmpty()) return new JSONArray();
-        Map<Integer, Set<String>> packages = new HashMap<>();
-        for (int display : displays) packages.putIfAbsent(display, new LinkedHashSet<>());
-        for (PhoneTasks.Task task : listedTasks(items)) {
-            Set<String> onScreen = packages.get(task.displayId());
-            if (onScreen != null) onScreen.add(task.packageName());
-        }
+        Map<Integer, Set<String>> packages = taskPackages(listedTasks(items, tasks::appActivities));
         for (int i = 0; i < items.size(); i++) {
             JSONObject item = items.get(i);
             item.put("mainThreadId", mainSession(item.getString("threadId")));
-            Set<String> onScreen = packages.get(displays.get(i));
+            Set<String> onScreen = packages.getOrDefault(displays.get(i), Set.of());
             item.put("packageName", onScreen.isEmpty() ? "" : onScreen.iterator().next());
             item.put("taskPackages", new JSONArray(onScreen));
         }
@@ -2606,9 +2663,12 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                     app.put("waiting", app.getInt("waiting") + 1);
                 }
         }
-        Map<Integer, String> top = topApps(listedTasks(screens));
-        for (int i = 0; i < screens.size(); i++)
-            screens.get(i).put("topApp", top.getOrDefault(displays.get(i), ""));
+        // The same App workspaces/list reports as packageName, so the model and Home agree.
+        Map<Integer, Set<String>> packages = taskPackages(listedTasks(screens, tasks::appActivities));
+        for (int i = 0; i < screens.size(); i++) {
+            Set<String> onScreen = packages.getOrDefault(displays.get(i), Set.of());
+            screens.get(i).put("topApp", onScreen.isEmpty() ? "" : onScreen.iterator().next());
+        }
         return new JSONObject()
                 .put("you", session)
                 .put("maxScreens", max)
@@ -2626,6 +2686,19 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         return app;
     }
 
+    /**
+     * Each display's distinct App packages from its tasks' current base activities, top task
+     * first. A leftover Android dialog (permission prompt, installer, resolver, chooser) is no App.
+     */
+    private static Map<Integer, Set<String>> taskPackages(List<PhoneTasks.AppActivity> activities) {
+        Map<Integer, Set<String>> packages = new HashMap<>();
+        for (PhoneTasks.AppActivity activity : activities)
+            if (!PhoneTasks.SYSTEM_DIALOG_PACKAGES.contains(activity.packageName()))
+                packages.computeIfAbsent(activity.displayId(), display -> new LinkedHashSet<>())
+                        .add(activity.packageName());
+        return packages;
+    }
+
     /** The App of each display's top task. */
     private static Map<Integer, String> topApps(List<PhoneTasks.Task> now) {
         Map<Integer, String> top = new HashMap<>();
@@ -2633,12 +2706,16 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         return top;
     }
 
+    private interface TaskRead<T> {
+        List<T> read() throws Exception;
+    }
+
     /** Cleanup failures stay queryable even when Android cannot report the current pages. */
-    private List<PhoneTasks.Task> listedTasks(List<JSONObject> items) throws Exception {
+    private static <T> List<T> listedTasks(List<JSONObject> items, TaskRead<T> source) throws Exception {
         if (items.stream().allMatch(item -> item.optString("status").equals("cleanup_failed")))
             return List.of();
         try {
-            return tasks.list();
+            return source.read();
         } catch (Exception unavailable) {
             if (items.stream().noneMatch(item -> item.optString("status").equals("cleanup_failed")))
                 throw unavailable;

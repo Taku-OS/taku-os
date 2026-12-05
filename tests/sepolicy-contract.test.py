@@ -9,6 +9,37 @@ SEPOLICY_DIR = ROOT / 'image/sepolicy'
 
 
 class SepolicyContractTests(unittest.TestCase):
+    def test_broker_can_report_enforcement_without_changing_it(self):
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('allow taku_broker selinuxfs:file r_file_perms;', broker)
+        # Any target form, including brace sets such as `{ kernel }`, and any source set naming the broker.
+        security = re.compile(r'allow\s+(?:taku_broker|\{[^}]*\btaku_broker\b[^}]*\})\s[^;]*:\s*security\b[^;]*\b(?:setenforce|load_policy)\b')
+        for path in SEPOLICY_DIR.glob('*.te'):
+            text = '\n'.join(line.split('#', 1)[0] for line in path.read_text().splitlines())
+            self.assertNotRegex(text, security, path.name)
+        for probe in ('allow taku_broker { kernel }:security setenforce;', 'allow { taku_broker shell } kernel:security { load_policy };'):
+            self.assertRegex(probe, security)
+        self.assertNotRegex(broker, r'allow taku_broker selinuxfs:file[^;]*(?:write|w_file_perms)')
+
+    def test_named_display_hosts_share_the_display_domain(self):
+        display = self.read_te('taku_display.te')
+        self.assertIn('domain_auto_trans({ taku_broker taku_agent_worker shell }, taku_display_host_exec, taku_display)', display)
+        self.assertIn('neverallow taku_display taku_secret_file:', display)
+        wrapper = (ROOT / 'system/display/phone-display').read_text()
+        self.assertIn('setsid /system_ext/bin/taku-display-host "$screen_key" 9>&-', wrapper)
+        self.assertNotIn('org.agentos.lab.VirtualDisplayHost', wrapper)
+
+    def test_ui_inspection_callbacks_cannot_reach_broker_or_credentials(self):
+        inspector = self.read_te('taku_ui_inspect.te')
+        self.assertIn('domain_auto_trans(taku_broker, taku_ui_inspect_exec, taku_ui_inspect)', inspector)
+        self.assertIn('allow appdomain taku_ui_inspect:binder { call transfer };', inspector)
+        self.assertIn('neverallow taku_ui_inspect { taku_secret_file taku_data_file }', inspector)
+        self.assertIn('neverallow taku_ui_inspect { taku_broker taku_system_app }:unix_stream_socket connectto;', inspector)
+        for path in SEPOLICY_DIR.glob('*.te'):
+            text = '\n'.join(line.split('#', 1)[0] for line in path.read_text().splitlines())
+            self.assertNotRegex(text, r'allow\s+appdomain\s+taku_broker:binder')
+            self.assertNotRegex(text, r'binder_call\(appdomain,\s*taku_broker\)')
+
     def read_te(self, name):
         return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
 

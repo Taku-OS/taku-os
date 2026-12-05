@@ -11,8 +11,11 @@ Versioned, user-facing records following Keep a Changelog conventions. Source-pr
 - Add sender selectors (`allowSenders`, `allowPatterns`, `denySenders`, `denyPatterns`) to `notification`, `sms` and `missed_call` bindings, so chat notifications can wake a conversation for chosen people or groups only; existing bindings are unchanged.
 - Add server-side snooze for event proposals (`events/snooze` with `delayMinutes` or `snoozeUntil`): the snooze time is persisted, survives restarts, and the proposal asks again with a fresh notification when it is due.
 - Add Proactivity to Taku Agent's settings. See what can wake Taku without a message from you (notifications, arrivals, calendar, finished tasks, Memory nudges and schedules), switch each source on or off, set quiet hours, and choose per subscription whether it asks first, delivers right away, as a digest or silently, and whether a wake may change anything. The four private sources ask for your permission the first time. What the event bus proposes now appears as a card in the conversation with Confirm, Dismiss and Later, and a turn an event started is marked in the stream instead of looking like your own message.
+- Add `taku_phone.inspect_ui` and `workspaces/inspectUi` for on-demand reading of visible Android controls on an Agent-controlled BScreen. The read runs in an isolated short-lived helper, so app accessibility callbacks never reach the broker or its credentials.
+- Clear a Home BScreen badge when the app has closed and only an Android permission prompt, package installer, resolver, or chooser remains. Apps still open behind another app on the same BScreen keep their badges.
 
 ### Fixed
+- Keep background-screen rendering and Assistant resource loading working under enforcing SELinux, including Assistant APK updates installed on an existing device.
 - Keep model connection switches and composer send reservation in one synchronization boundary; after a lost switch response, reconcile the connection before accepting another send.
 - Pass menu-scan context as photo attachment metadata instead of text framing, and restore a failed spoken menu request into the shared editable input draft after a busy rejection or expired photo without overwriting existing drafts.
 - Keep bundled white Feed glyphs visible on light cards, including the Feed Lab illustration and header sparkle.

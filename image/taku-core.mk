@@ -30,6 +30,8 @@ _taku_core_packages := \
     taku-device-probe \
     phone-display \
     taku-runtime-start \
+    taku-ui-inspect \
+    taku-display-host \
     taku-netguard \
     taku-codex-launcher \
     taku-codex-runtime \

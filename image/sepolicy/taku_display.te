@@ -1,5 +1,11 @@
 type taku_display, domain, coredomain, mlstrustedsubject;
 domain_trans(init, taku_runtime_exec, taku_display)
+# Named screens started through phone-display use the same graphics domain as
+# the init-managed default display, rather than inheriting the caller's domain.
+domain_auto_trans({ taku_broker taku_agent_worker shell }, taku_display_host_exec, taku_display)
+allow taku_display { taku_broker taku_agent_worker shell }:fd use;
+allow { taku_broker taku_agent_worker shell } taku_display:dir getattr;
+neverallow taku_display taku_secret_file:{ dir file lnk_file sock_file fifo_file } *;
 
 net_domain(taku_display)
 binder_use(taku_display)
@@ -7,6 +13,8 @@ userfaultfd_use(taku_display)
 binder_call(taku_display, { system_server surfaceflinger })
 binder_call(system_server, taku_display)
 binder_call(surfaceflinger, taku_display)
+# Choreographer receives its display-event channel from SurfaceFlinger over Binder.
+allow taku_display surfaceflinger:unix_stream_socket { read write };
 allow system_server taku_display:fifo_file { getattr read write };
 allow surfaceflinger taku_display:fifo_file { getattr read write };
 allow taku_display {
@@ -21,6 +29,7 @@ allow taku_display {
     permission_service
     permissionmgr_service
     power_service
+    thermal_service
     settings_service
     surfaceflinger_service
     user_service

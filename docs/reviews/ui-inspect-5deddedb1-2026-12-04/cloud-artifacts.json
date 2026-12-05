@@ -1,0 +1,9 @@
+{
+  "commit": "5deddedb1c1021d5caf43adb12fe6601704022d5",
+  "receiptSha256": "db28e15c434c2315473a0dff6bb1ac660237bc7bfc9f6db30c226203cb635d39",
+  "abi": "arm64-v8a",
+  "assistantSha256": "cf9516a4b89fd283f1bf1330f1d2c46f66b9c04d1dc0b07cc858269c9e91d780",
+  "cloudBuildExit": 0,
+  "target": "lineage_taku_emu_arm64-cp2a-userdebug",
+  "buildNumber": "20261204190000"
+}

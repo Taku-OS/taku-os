@@ -3,11 +3,15 @@ package org.agentos.assistant
 import android.content.Context
 import android.content.Intent
 import android.os.UserManager
+import android.util.JsonReader
+import android.util.JsonToken
 import java.io.IOException
+import java.io.StringReader
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal object WorkspaceCommands {
+    const val INSPECT_UI = "workspaces/inspectUi"
     private val leaseFields = setOf("threadId", "screenKey", "generation")
     private val fields = mapOf(
         "workspaces/list" to setOf("threadId"),
@@ -16,6 +20,7 @@ internal object WorkspaceCommands {
         "workspaces/configure" to setOf("patch"),
         "workspaces/release" to leaseFields + setOf("returnToThread", "allocationId", "controlRevision"),
         "workspaces/preview" to leaseFields + "allocationId",
+        INSPECT_UI to leaseFields + "allocationId",
         "workspaces/open" to leaseFields,
         "workspaces/pause" to leaseFields + setOf("allocationId", "controlRevision"),
         "workspaces/takeControl" to leaseFields + "allocationId",
@@ -33,6 +38,13 @@ internal object WorkspaceCommands {
     fun request(method: String, input: JSONObject): JSONObject {
         val allowed = fields[method] ?: throw IOException("UNKNOWN_WORKSPACE_ACTION")
         if (input.keys().asSequence().any { it !in allowed }) throw IOException("INVALID_ARGUMENT")
+        if (method == INSPECT_UI) {
+            for (field in allowed) {
+                val pattern = if (field == "screenKey") screenKey else uuid
+                requireString(input, field, pattern, "INVALID_ARGUMENT")
+            }
+            return input
+        }
         if ("screenKey" in allowed) {
             requireString(input, "threadId", uuid, "INVALID_SCREEN_THREAD")
             requireString(input, "screenKey", screenKey, "INVALID_SCREEN_KEY")
@@ -56,6 +68,28 @@ internal object WorkspaceCommands {
         if (method == "workspaces/addRequirement") {
             val text = input.opt("text")
             if (text !is String || text.isBlank() || text.length > 4000) throw IOException("INVALID_WORKSPACE_REQUIREMENT")
+        }
+        return input
+    }
+
+    @JvmStatic
+    @Throws(IOException::class)
+    fun inspectionInput(arg: String?): JSONObject {
+        if (arg == null || arg.length > AgentGatewayProtocol.MAX_REQUEST) throw IOException("INVALID_ARGUMENT")
+        val input = JSONObject()
+        try {
+            JsonReader(StringReader(arg)).use { reader ->
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    val key = reader.nextName()
+                    if (input.has(key) || reader.peek() != JsonToken.STRING) throw IOException("INVALID_ARGUMENT")
+                    input.put(key, reader.nextString())
+                }
+                reader.endObject()
+                if (reader.peek() != JsonToken.END_DOCUMENT) throw IOException("INVALID_ARGUMENT")
+            }
+        } catch (_: Exception) {
+            throw IOException("INVALID_ARGUMENT")
         }
         return input
     }

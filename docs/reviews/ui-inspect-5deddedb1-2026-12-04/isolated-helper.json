@@ -1,0 +1,10 @@
+{
+  "enforcing": "Enforcing",
+  "helperProcesses": [
+    "u:r:taku_ui_inspect:s0         system        3137  1895   16010676 131088 0                   0 R app_process",
+    "u:r:taku_ui_inspect:s0         system        3137  1895   16118220 141212 futex_wait.cold     0 S app_process",
+    "u:r:taku_ui_inspect:s0         system        3137  1895   16197400 145256 futex_wait.cold     0 S app_process"
+  ],
+  "inspectionOk": true,
+  "error": null
+}

@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+CODEX_PREBUILT = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'scripts/codex_prebuilt.py'))
 
 
 def sha(path):
@@ -20,6 +21,11 @@ def sha(path):
 
 def git(root, *args):
     return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+
+
+def stage_runtime_executables(root, assets):
+    """Derive the installed binaries from the already locked runtime archives."""
+    CODEX_PREBUILT['stage'](root, assets)
 
 
 def main():
@@ -78,6 +84,7 @@ def main():
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, target)
+        stage_runtime_executables(root, assets)
         target = root / 'system/agent-app/out/TakuAgent.apk'
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(apk, target)

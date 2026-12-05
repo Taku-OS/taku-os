@@ -67,8 +67,14 @@ elif name == 'app_process':
     stub.chmod(0o755)
     for name in ('app_process', 'getprop', 'setprop', 'setsid', 'flock'):
         (binary / name).symlink_to(stub)
+    host = binary / 'taku-display-host'
+    host.write_text((SOURCE.parents[2] / 'image/runtime/taku-display-host').read_text()
+                    .replace('#!/system/bin/sh', '#!/bin/sh')
+                    .replace('/system/bin/app_process', str(binary / 'app_process')))
+    host.chmod(0o755)
     wrapper = root / 'phone-display'
     wrapper.write_text(SOURCE.read_text().replace('/system/bin/app_process', str(binary / 'app_process'))
+                       .replace('/system_ext/bin/taku-display-host', str(host))
                        .replace('/system/bin/flock', str(binary / 'flock'))
                        .replace('/system/bin/sh', '/bin/sh')
                        .replace('/data/local/agentos/virtual-display', str(root / 'display')))
