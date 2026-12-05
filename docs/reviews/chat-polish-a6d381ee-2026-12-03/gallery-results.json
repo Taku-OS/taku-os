@@ -1,0 +1,15 @@
+{
+  "source": "a6d381ee1",
+  "threadId": "01a23b9f-27a9-7871-baa5-b209388c4e83",
+  "panelId": "3149d32c-71f5-4918-8eec-ca6472b071fc",
+  "modelRequests": 1,
+  "quoteDraftCleared": true,
+  "checks": [
+    "Real short travel task completed",
+    "Long press reply actions displayed",
+    "Quote placed into composer without sending",
+    "Pin to Panels created a real Panel",
+    "New Panel opened from list",
+    "Community Plugins list loaded"
+  ]
+}

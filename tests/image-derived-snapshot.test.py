@@ -59,6 +59,19 @@ class Derived(unittest.TestCase):
         for patch in self.patches:
             patch.start(); self.addCleanup(patch.stop)
 
+    def test_staged_pixel_camera_requires_userdebug(self):
+        with mock.patch.dict(IMAGE.os.environ, {}, clear=True):
+            self.assertEqual(IMAGE.pixel_build_variant(self.work), 'user')
+            runtime = self.work / 'out/pixel-camera-runtime'
+            runtime.mkdir(parents=True)
+            with mock.patch.object(IMAGE, 'snapshot') as snapshot, mock.patch.object(IMAGE.subprocess, 'run') as docker:
+                with self.assertRaisesRegex(SystemExit, 'requires TAKU_BUILD_VARIANT=userdebug'):
+                    IMAGE.start()
+                snapshot.assert_not_called()
+                docker.assert_not_called()
+        with mock.patch.dict(IMAGE.os.environ, {'TAKU_BUILD_VARIANT': 'userdebug'}):
+            self.assertEqual(IMAGE.pixel_build_variant(self.work), 'userdebug')
+
     def test_exact_overlay_preserves_assistant_and_locks(self):
         before = {p.relative_to(self.previous): p.read_bytes() for p in self.previous.rglob("*") if p.is_file()}
         target, key = IMAGE.integration_snapshot(self.base, "updater-canary")

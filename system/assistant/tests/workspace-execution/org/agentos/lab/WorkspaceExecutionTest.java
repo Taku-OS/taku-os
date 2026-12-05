@@ -206,6 +206,27 @@ public final class WorkspaceExecutionTest {
         check(required.length()==2&&schema.getJSONObject("properties").has("packages")&&schema.getJSONObject("properties").has("taskTitle")
                 &&!schema.getBoolean("additionalProperties"),"description change preserves the existing request input contract");
     }
+    static void observationContract() throws Exception {
+        Map<String,List<String>> requiredFields=Map.of("tap",List.of("x","y"),
+                "swipe",List.of("fromX","fromY","toX","toY","durationMs"),"type_text",List.of("text"));
+        for(var entry:requiredFields.entrySet()) {
+            JSONObject schema=phoneTool(entry.getKey()).getJSONObject("inputSchema");
+            JSONObject properties=schema.getJSONObject("properties");
+            int optionalFields = entry.getKey().equals("type_text") ? 3 : 2;
+            check(schema.getJSONArray("required").toString().equals(new JSONArray(entry.getValue()).toString())
+                    && properties.length()==entry.getValue().size()+optionalFields,entry.getKey()+" preserves required arguments");
+            check(properties.getJSONObject("after").getJSONArray("enum").toString().equals("[\"observe\"]")
+                    && properties.getJSONObject("mode").getJSONArray("enum").toString().equals("[\"full\",\"compact\"]"),
+                    entry.getKey()+" observation options");
+        }
+        check(!phoneTool("touch").getJSONObject("inputSchema").getJSONObject("properties").has("after"),
+                "held touch remains independent");
+        for(String name:List.of("observe_background","show_background","notebook_query"))
+            check(phoneTool(name).getJSONObject("inputSchema").getJSONArray("required").length()==0, name+" remains callable without arguments");
+        JSONObject observe=phoneTool("observe_background").getJSONObject("inputSchema");
+        check(observe.getJSONObject("properties").getJSONObject("mode").getJSONArray("enum").toString()
+                .equals("[\"full\",\"compact\"]"), "observation formats");
+    }
     static void notebookRecallContract() throws Exception {
         JSONObject schema = phoneTool("notebook_recall").getJSONObject("inputSchema");
         JSONObject properties = schema.getJSONObject("properties");
@@ -261,7 +282,7 @@ public final class WorkspaceExecutionTest {
     }
     public static void main(String[] args)throws Exception {
         duplicatesAndConcurrency();textIdentityAndSteer();utf8ReceiptRecovery();definiteFailures();uncertaintyAndRestart();lateAcknowledgement();imageEvidence();invalidRequests();
-        deliveryTargetIdentity();requestAppsContract();notebookRecallContract();backgroundWebToolContracts();
+        deliveryTargetIdentity();requestAppsContract();observationContract();notebookRecallContract();backgroundWebToolContracts();
         System.out.println("WorkspaceExecutionTest: "+checks+" checks passed (host only; no device/model/business acceptance)");
     }
 }

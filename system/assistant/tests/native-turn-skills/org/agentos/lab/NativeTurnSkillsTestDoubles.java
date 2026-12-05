@@ -186,3 +186,9 @@ final class SkillCommunity {
     static void add(String repo, String path, boolean privateRepo) { throw new AssertionError("Unexpected community write"); }
     static JSONObject install(String source, String name, String commit) { throw new AssertionError("Unexpected install"); }
 }
+
+final class ThreadActivity {
+    static JSONObject markRead(String thread, long now) {
+        throw new AssertionError("Thread activity is outside this fixture");
+    }
+}

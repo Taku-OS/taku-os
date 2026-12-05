@@ -71,7 +71,7 @@ class ArtifactBoundary(unittest.TestCase):
                 if name=='vbmeta':
                     content=bytearray(256);content[:4]=b'AVB0';struct.pack_into('>I',content,120,vbmeta_flags)
                 if name!=omit:z.writestr('IMAGES/'+name+'.img',content)
-            for name in ['priv-app/TakuAssistant/TakuAssistant.apk','framework/agentos-task-broker.jar','framework/agentos-virtual-display.jar','framework/agentos-resolver-bridge.jar','bin/phone-display','bin/taku-device','bin/device-probe.sh','bin/taku-runtime-start','bin/taku-netguard','bin/codex-aarch64-unknown-linux-musl','bin/codex-code-mode-host','bin/magpie','bin/taku-magpie-gate','bin/magpie-runtime','etc/init/taku-magpie.rc','etc/magpie-LICENSE']:
+            for name in ['priv-app/TakuAssistant/TakuAssistant.apk','framework/agentos-task-broker.jar','framework/agentos-virtual-display.jar','framework/agentos-resolver-bridge.jar','bin/phone-display','bin/taku-display-lock','bin/taku-display-migrate','bin/taku-device','bin/device-probe.sh','bin/taku-runtime-start','bin/taku-netguard','bin/codex-aarch64-unknown-linux-musl','bin/codex-code-mode-host','bin/magpie','bin/taku-magpie-gate','bin/magpie-runtime','etc/init/taku-magpie.rc','etc/magpie-LICENSE']:
                 content=b'contract fixture only'
                 if name=='etc/init/taku-magpie.rc' and init_rc_text is not None:
                     content=init_rc_text.encode()
@@ -219,13 +219,15 @@ class ArtifactBoundary(unittest.TestCase):
     def test_eng_variant_is_rejected(self):
         p,r=self.invoke(variant='eng');self.assertNotEqual(p.returncode,0)
     def test_user_and_userdebug_variants_are_accepted(self):
-        for variant in ('user', 'userdebug'):
-            with self.subTest(variant=variant):
-                p,r=self.invoke(variant=variant);self.assertEqual(p.returncode,0,p.stderr)
+        for variant, debuggable in (('user', '0'), ('userdebug', '1')):
+            with self.subTest(variant=variant, debuggable=debuggable):
+                p,r=self.invoke(variant=variant, debuggable=debuggable);self.assertEqual(p.returncode,0,p.stderr)
                 self.assertEqual(json.loads((r/'status.json').read_text())['variant'],variant)
     def test_hardened_security_invariants_reject_regressions(self):
-        p,_=self.invoke(debuggable='1')
+        p,_=self.invoke(variant='user', debuggable='1')
         self.assertNotEqual(p.returncode,0);self.assertIn('ro.debuggable=1',p.stderr)
+        p,_=self.invoke(variant='userdebug', adb_secure='0')
+        self.assertNotEqual(p.returncode,0);self.assertIn('ro.adb.secure=0',p.stderr)
         p,_=self.invoke(adb_secure='0')
         self.assertNotEqual(p.returncode,0);self.assertIn('ro.adb.secure=0',p.stderr)
         p,_=self.invoke(extra_entries={'SYSTEM_EXT/priv-app/TakuGodMode/TakuGodMode.apk':b'leak'})

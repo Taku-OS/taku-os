@@ -29,6 +29,11 @@ with zipfile.ZipFile(packages[0]) as archive:
             raise SystemExit('Audio release lock differs from build input')
         audio=runpy.run_path(str(audio_root/'verify-rom.py'))
         audio['verify'](archive.read,archive.namelist(),json.loads((audio_root/'rom-input-lock.json').read_text()))
+    flclash_root=pathlib.Path(__file__).resolve().parents[1]/'adapters/network-client'
+    if 'SYSTEM_EXT/app/TakuPersonalProxy/TakuPersonalProxy.apk' in names:
+        # A system app is never extracted; without these Android 17 crashes FlClash on launch.
+        flclash=runpy.run_path(str(flclash_root/'prepare-rom.py'))
+        flclash['verify_target_files'](archive,json.loads((flclash_root/'rom-jni-lock.json').read_text()))
     if not run_input.get('googleApps') and any('/TakuInternal' in name for name in names):
         raise SystemExit('Undeclared internal Google app content in an unscoped image')
     if archive.testzip():raise SystemExit('target-files archive failed CRC')
@@ -50,8 +55,8 @@ with zipfile.ZipFile(packages[0]) as archive:
     if expected_variant and build_type!=expected_variant:
         raise SystemExit(f'Target-files build variant {build_type} differs from requested {expected_variant}')
     for prop_name, prop_map in [('SYSTEM/build.prop', system), ('PRODUCT/etc/build.prop', product_props), ('VENDOR/build.prop', vendor)]:
-        if prop_map.get('ro.debuggable') not in (None, '0'):
-            raise SystemExit(f'Hardened build must not set ro.debuggable=1 ({prop_name})')
+        if build_type == 'user' and prop_map.get('ro.debuggable') not in (None, '0'):
+            raise SystemExit(f'Hardened user build must not set ro.debuggable=1 ({prop_name})')
         if prop_map.get('ro.adb.secure') == '0':
             raise SystemExit(f'Hardened build must not set ro.adb.secure=0 ({prop_name})')
     # This is the ROM platform contract, independent of the Agent APK's targetSdk.
@@ -115,7 +120,7 @@ with zipfile.ZipFile(packages[0]) as archive:
     if vbmeta_flags & ~1:
         raise SystemExit('Root vbmeta disables boot verification or has unsupported flags; cannot measure OTA baseline')
     signing_evidence['vbmetaFlags']=vbmeta_flags
-    for suffix in ['/TakuAssistant.apk','/agentos-task-broker.jar','/agentos-virtual-display.jar','/agentos-resolver-bridge.jar','/phone-display','/taku-device','/device-probe.sh','/taku-runtime-start','/bin/taku-netguard','/bin/codex-aarch64-unknown-linux-musl','/bin/codex-code-mode-host','/bin/magpie','/bin/taku-magpie-gate','/bin/magpie-runtime','/etc/init/taku-magpie.rc','/etc/magpie-LICENSE']:
+    for suffix in ['/TakuAssistant.apk','/agentos-task-broker.jar','/agentos-virtual-display.jar','/agentos-resolver-bridge.jar','/phone-display','/bin/taku-display-lock','/bin/taku-display-migrate','/taku-device','/device-probe.sh','/taku-runtime-start','/bin/taku-netguard','/bin/codex-aarch64-unknown-linux-musl','/bin/codex-code-mode-host','/bin/magpie','/bin/taku-magpie-gate','/bin/magpie-runtime','/etc/init/taku-magpie.rc','/etc/magpie-LICENSE']:
         if not any(n.endswith(suffix) for n in names):raise SystemExit('Missing Taku integration: '+suffix)
     forbidden_dev_tokens=('TakuGodMode','taku-godmode','taku-adb','taku-rea','rea-provider','rea-pack.conf','codex.tar.gz','code-mode-host.tar.gz')
     dev_leaks=[n for n in names if any(tok in n for tok in forbidden_dev_tokens)]

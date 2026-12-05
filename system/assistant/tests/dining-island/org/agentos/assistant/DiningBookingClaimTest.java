@@ -39,6 +39,18 @@ public final class DiningBookingClaimTest {
                         DiningBookingClaim.reserve(
                                 recovered, "watch-b", second.booking(), attempt, 0));
 
+        for (String status : List.of("NOT_FOUND", "EXHAUSTED", "EXPIRED")) {
+            JSONObject terminal = new JSONObject(recovered.toString());
+            terminal.getJSONObject("watch-a")
+                    .put("bookingRecovery", new JSONObject().put("status", status));
+            rejects(
+                    "BOOKING_SUBMISSION_UNAVAILABLE",
+                    () -> DiningBookingClaim.reserve(terminal, "watch-a", first.booking(), attempt, 0));
+            rejects(
+                    "BOOKING_EQUIVALENT_OUTCOME_UNKNOWN",
+                    () -> DiningBookingClaim.reserve(terminal, "watch-b", second.booking(), attempt, 0));
+        }
+
         String oldCard = "dining.reservation." + "a".repeat(24);
         JSONObject original =
                 watch("receipt-a", confirmed(first), OLD_ADDRESS, 0)

@@ -25,16 +25,25 @@ const attachRows: {choice: AttachChoice; icon: ChromeIconName; label: 'attachCam
   {choice: 'plugins', icon: 'plugins', label: 'attachPlugins'},
 ];
 
-/** Figma 1-1 (node 1482:1072): 182 dp glass card, 8 dp padding, 24 dp corners; 24 dp icon + Body/xl rows. */
-export function AttachMenu({language, bottom, attachmentLimit, onChoose, onClose}: {
+/** The attach card's corners (Rounded/3xl); its glass backdrop follows them. */
+export const ATTACH_MENU_RADIUS = 24;
+
+/**
+ * Figma 1-1 (node 1725:2101): 182 dp GLASS card (#202020 / 64 %, frost 24), 8 dp padding, 24 dp
+ * corners; 24 dp icon + Body/xl rows. The frost is the conversation's own blur under the card:
+ * [onFrame] reports where the card sits so the list can blur that rect.
+ */
+export function AttachMenu({language, bottom, attachmentLimit, onChoose, onClose, onFrame}: {
   language: Language; bottom: number; attachmentLimit: boolean;
   onChoose: (choice: AttachChoice) => void; onClose: () => void;
+  onFrame?: (frame: {x: number; y: number; width: number; height: number}) => void;
 }) {
   const t = chatText(language);
   return <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
     <Pressable testID="attach-menu-scrim" style={StyleSheet.absoluteFill} accessibilityLabel={t('done')} onPress={onClose}/>
-    <View testID="attach-menu" accessibilityRole="menu" accessibilityLabel={t('attachMenu')} style={[styles.attachCard, {bottom}]}>
-      <GlassRim radius={24}/>
+    <View testID="attach-menu" accessibilityRole="menu" accessibilityLabel={t('attachMenu')} style={[styles.attachCard, {bottom}]}
+      onLayout={event => onFrame?.(event.nativeEvent.layout)}>
+      <GlassRim radius={ATTACH_MENU_RADIUS}/>
       {attachRows.map(row => {
         const disabled = row.choice !== 'plugins' && attachmentLimit;
         return <Pressable key={row.choice} testID={`attach-${row.choice}`} accessibilityRole="menuitem" accessibilityState={{disabled}} disabled={disabled}
@@ -108,7 +117,7 @@ export function PluginChip({plugin, language, disabled, onRemove}: {plugin: {id:
 }
 
 const styles = themedStyles(() => StyleSheet.create({
-  attachCard: {position: 'absolute', left: chatMetrics.side, width: 182, padding: 8, gap: 4, borderRadius: 24, backgroundColor: chatColors.glass},
+  attachCard: {position: 'absolute', left: chatMetrics.side, width: 182, padding: 8, gap: 4, borderRadius: ATTACH_MENU_RADIUS, backgroundColor: chatColors.glass},
   suggestions: {position: 'absolute', left: chatMetrics.side, right: chatMetrics.side, maxHeight: 240, padding: 8, gap: 4,
     borderRadius: 24, backgroundColor: chatColors.glass, overflow: 'hidden'},
   suggestionList: {flexGrow: 0},

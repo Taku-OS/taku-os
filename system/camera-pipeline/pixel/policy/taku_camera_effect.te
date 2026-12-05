@@ -1,0 +1,59 @@
+# Pixel Android17 system_ext policy candidate. Must pass the target platform's
+# neverallow and effective-rule checks; host source tests are not a policy build.
+type taku_camera_effect, domain, coredomain;
+type taku_camera_effect_data_file, file_type, data_file_type, core_data_file_type;
+
+# The init service explicitly selects this domain for app_process64. Do NOT use
+# domain_auto_trans(init, zygote_exec, ...): it would alter unrelated zygotes.
+allow init taku_camera_effect:process transition;
+allow taku_camera_effect init:process sigchld;
+allow taku_camera_effect zygote_exec:file { r_file_perms execute execute_no_trans entrypoint };
+
+binder_use(taku_camera_effect)
+allow taku_camera_effect cameraserver_service:service_manager find;
+allow taku_camera_effect cameraserver:binder { call transfer };
+allow cameraserver taku_camera_effect:binder { call transfer };
+allow taku_camera_effect cameraserver:fd use;
+allow cameraserver taku_camera_effect:fd use;
+
+# Android17 SharedMemory uses process-labelled memfd_file. Do not inherit the
+# emulator's tmpfs/ashmem model: direct ashmem open and tmpfs execute violate
+# the pinned platform neverallows. No ioctl or cross-process execute is granted.
+allow cameraserver taku_camera_effect:memfd_file { getattr read write map };
+allow taku_camera_effect self:memfd_file execute;
+allow taku_camera_effect taku_camera_effect_data_file:dir create_dir_perms;
+allow taku_camera_effect taku_camera_effect_data_file:file { create_file_perms map link };
+# Init precreates the fixed /data/misc child. Its existing file_type directory
+# permissions cover mkdir; domain already inherits parent search. No extra
+# generic parent access or traversal through shell-owned directories is granted.
+type_transition init system_data_file:dir taku_camera_effect_data_file "taku-camera-effect";
+
+# ART/MLKit and the fixed read-only APK/JNI closure. No private app data, camera
+# acquisition, arbitrary vendor HAL access or outbound network permission.
+allow taku_camera_effect system_file:file { r_file_perms map };
+allow taku_camera_effect system_lib_file:file { r_file_perms execute map };
+allow taku_camera_effect apex_info_file:file r_file_perms;
+# The rc pins ART to trusted read-only code and denies ART APEX data artifacts.
+# Data-cache metadata may be read, but no disk-backed data code is executable.
+allow taku_camera_effect dalvikcache_data_file:file { r_file_perms map };
+allow taku_camera_effect binder_device:chr_file rw_file_perms;
+allow taku_camera_effect self:process { fork sigchld signal getsched setsched getcap setrlimit execmem };
+allow taku_camera_effect self:capability sys_nice;
+allow taku_camera_effect self:dir r_dir_perms;
+allow taku_camera_effect self:file r_file_perms;
+allow taku_camera_effect self:lnk_file r_file_perms;
+write_logd(taku_camera_effect)
+
+get_prop(taku_camera_effect, taku_camera_ai_prop)
+get_prop(taku_camera_effect, taku_camera_bridge_prop)
+get_prop(cameraserver, taku_camera_ai_prop)
+get_prop(cameraserver, taku_camera_bridge_prop)
+
+# This is the existing development broker domain, not an extra app privilege.
+# Shell, untrusted_app and the effect process receive no property write grant.
+userdebug_or_eng(`
+    set_prop(su, taku_camera_ai_prop)
+    get_prop(su, taku_camera_bridge_prop)
+    allow su taku_camera_effect_data_file:dir create_dir_perms;
+    allow su taku_camera_effect_data_file:file { create_file_perms map relabelfrom relabelto };
+')

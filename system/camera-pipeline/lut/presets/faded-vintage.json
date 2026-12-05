@@ -1,0 +1,75 @@
+{
+  "presetVersion": 1,
+  "id": "faded-vintage",
+  "title": "褪色旧片",
+  "category": "vintage",
+  "recipe": {
+    "recipeVersion": 1,
+    "inputColorSpace": "srgb",
+    "basic": {
+      "filter": "warm",
+      "intensity": 0.5,
+      "exposure": -0.02,
+      "saturation": 0.5
+    },
+    "toneCurve": {
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0.12,
+          0.19
+        ],
+        [
+          0.4,
+          0.44
+        ],
+        [
+          0.75,
+          0.72
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    "splitToning": {
+      "shadows": {
+        "hueDegrees": 170,
+        "amount": 0.035
+      },
+      "highlights": {
+        "hueDegrees": 48,
+        "amount": 0.055
+      }
+    }
+  },
+  "spatial": {
+    "grainAmount": 0.06,
+    "grainSize": 2,
+    "vignette": 0.28,
+    "chromaticAberration": 0,
+    "softFocus": 0.2,
+    "sharpen": 0
+  },
+  "layers": [
+    {
+      "assetId": "builtin.paper.01",
+      "sha256": "bb02722d841538463c595b76d4c3fbed7f04626ce6ad8033708c919ea80ea8f7",
+      "opacity": 0.7,
+      "blend": "multiply",
+      "seedPolicy": "fixed"
+    }
+  ],
+  "frame": {
+    "style": "none"
+  },
+  "dateStamp": {
+    "enabled": false,
+    "format": "yy.mm.dd",
+    "utcOffsetMinutes": 480
+  }
+}

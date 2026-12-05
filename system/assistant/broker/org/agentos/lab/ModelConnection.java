@@ -12,6 +12,7 @@ final class ModelConnection {
     static final File ROOT = new File("/data/local/agentos/magpie");
     static final File SETTINGS = new File(ROOT, "connection.json");
     static final String BASE = "http://127.0.0.1:3425/v1";
+    static final String WORKER_BASE = MagpieWorkerRelay.BASE_URL;
     private static String installedVersion;
 
     static String version() {
@@ -138,10 +139,10 @@ final class ModelConnection {
             option(command, "model_provider", "magpie");
             option(command, "model", settings.getString("model"));
             option(command, "model_providers.magpie.name", "Magpie · Local");
-            option(command, "model_providers.magpie.base_url", BASE);
-            option(command, "model_providers.magpie.model_catalog_url", BASE + "/codex/models");
+            option(command, "model_providers.magpie.base_url", WORKER_BASE);
+            option(command, "model_providers.magpie.model_catalog_url", WORKER_BASE + "/codex/models");
             option(command, "model_providers.magpie.wire_api", "responses");
-            option(command, "model_providers.magpie.env_key", "TAKU_MAGPIE_KEY");
+            option(command, "model_providers.magpie.env_key", "TAKU_MAGPIE_WORKER_TOKEN");
             command.addAll(Arrays.asList("-c", "model_providers.magpie.requires_openai_auth=false",
                     "-c", "model_providers.magpie.supports_websockets=false"));
         }

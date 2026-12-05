@@ -1,0 +1,290 @@
+{
+  "schema": "taku.flclash-rom-jni/1",
+  "apk": "adapters/network-client/downloads/FlClash-0.9.0-android-arm64-v8a.apk",
+  "apkSha256": "ed06fb1ccf73156dbea07cf906b0ab2f2bececca29a510b288a5621868ff2bcf",
+  "apkBytes": 61435621,
+  "abi": "arm64-v8a",
+  "jni": [
+    {
+      "apkEntry": "lib/arm64-v8a/libapp.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libapp.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/libapp.so",
+      "module": "taku-flclash-libapp",
+      "sha256": "0a8dcb932d5fb3579811eed5639391ede0c36b476c513330ac4780e460d73a61",
+      "bytes": 15598472,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 65536,
+      "executable": false,
+      "soname": null,
+      "needed": []
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/libbarhopper_v3.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libbarhopper_v3.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/libbarhopper_v3.so",
+      "module": "taku-flclash-libbarhopper_v3",
+      "sha256": "ec09597e9eb3aee0eb55ae3366da0d4ba416f5aa35a1af0b3811f50ff46743a1",
+      "bytes": 4946720,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 16384,
+      "executable": false,
+      "soname": "libbarhopper_v3.so",
+      "needed": [
+        "libc.so",
+        "libdl.so",
+        "libjnigraphics.so",
+        "liblog.so",
+        "libm.so"
+      ]
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/libclash.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libclash.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/libclash.so",
+      "module": "taku-flclash-libclash",
+      "sha256": "a682423503b9dc761eb963beb1216c410abbbcba87d98e59782caf2d86de04f0",
+      "bytes": 73665032,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 16384,
+      "executable": false,
+      "soname": null,
+      "needed": [
+        "libandroid.so",
+        "libc.so",
+        "libdl.so",
+        "liblog.so"
+      ]
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/libcrashlytics-common.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libcrashlytics-common.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/libcrashlytics-common.so",
+      "module": "taku-flclash-libcrashlytics-common",
+      "sha256": "b1f16e049e014a244527a788543713dffc9f6bd1a7b4ada1bb6da929ddbbebc3",
+      "bytes": 864800,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 16384,
+      "executable": false,
+      "soname": "libcrashlytics-common.so",
+      "needed": [
+        "libc.so",
+        "libdl.so",
+        "liblog.so",
+        "libm.so",
+        "libz.so"
+      ]
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/libcrashlytics-handler.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libcrashlytics-handler.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/libcrashlytics-handler.so",
+      "module": "taku-flclash-libcrashlytics-handler",
+      "sha256": "bf4695860684ec88979d7dcea363bcbd31a52e20b89519c39739f5db87118cad",
+      "bytes": 222248,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 16384,
+      "executable": false,
+      "soname": "libcrashlytics-handler.so",
+      "needed": [
+        "libc.so",
+        "libdl.so",
+        "liblog.so",
+        "libm.so",
+        "libz.so"
+      ]
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/libcrashlytics-trampoline.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libcrashlytics-trampoline.so",
+      "installPath": "SYSTEM_EXT/bin/taku-flclash/libcrashlytics-trampoline.so",
+      "module": "taku-flclash-libcrashlytics-trampoline",
+      "sha256": "9a68b9d6de1031a31de2e63b576a1dae56fbe6df4fcb7b7619572854afac55cd",
+      "bytes": 4928,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 16384,
+      "executable": true,
+      "soname": null,
+      "needed": [
+        "libc.so",
+        "libdl.so",
+        "liblog.so",
+        "libm.so"
+      ]
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/libcrashlytics.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libcrashlytics.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/libcrashlytics.so",
+      "module": "taku-flclash-libcrashlytics",
+      "sha256": "28b7ffbd3b769abfaca51974a4e846d72807288df21531d658266443e0c36571",
+      "bytes": 232152,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 16384,
+      "executable": false,
+      "soname": "libcrashlytics.so",
+      "needed": [
+        "libc.so",
+        "libdl.so",
+        "liblog.so",
+        "libm.so"
+      ]
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/libdartjni.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libdartjni.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/libdartjni.so",
+      "module": "taku-flclash-libdartjni",
+      "sha256": "03a53757cf7b7630caedc4b342b1c356101cb72e2ad5cb538d1fcb277b9a97fe",
+      "bytes": 131248,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 16384,
+      "executable": false,
+      "soname": "libdartjni.so",
+      "needed": [
+        "libc.so",
+        "libdl.so",
+        "liblog.so",
+        "libm.so"
+      ]
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/libdatastore_shared_counter.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libdatastore_shared_counter.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/libdatastore_shared_counter.so",
+      "module": "taku-flclash-libdatastore_shared_counter",
+      "sha256": "d3e48717c9aa147e0ab21063ba0e8e0211cabf8bf40b222640829519edbf58e1",
+      "bytes": 7112,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 16384,
+      "executable": false,
+      "soname": "libdatastore_shared_counter.so",
+      "needed": [
+        "libc.so",
+        "libdl.so",
+        "libm.so"
+      ]
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/libflutter.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libflutter.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/libflutter.so",
+      "module": "taku-flclash-libflutter",
+      "sha256": "f6236b2e26fa8abd9e438f672c88a33b0ba703421fb12edca304efccd2e11a46",
+      "bytes": 11747864,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 65536,
+      "executable": false,
+      "soname": "libflutter.so",
+      "needed": [
+        "libEGL.so",
+        "libGLESv2.so",
+        "libandroid.so",
+        "libc.so",
+        "libdl.so",
+        "libjnigraphics.so",
+        "liblog.so",
+        "libm.so"
+      ]
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/libimage_processing_util_jni.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libimage_processing_util_jni.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/libimage_processing_util_jni.so",
+      "module": "taku-flclash-libimage_processing_util_jni",
+      "sha256": "0292b063fafccf734472cbb59588e756c2dbca907c72021ba6fbf126385508a2",
+      "bytes": 32528,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 16384,
+      "executable": false,
+      "soname": "libimage_processing_util_jni.so",
+      "needed": [
+        "libandroid.so",
+        "libc.so",
+        "libdl.so",
+        "libjnigraphics.so",
+        "liblog.so",
+        "libm.so"
+      ]
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/librust_api.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/librust_api.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/librust_api.so",
+      "module": "taku-flclash-librust_api",
+      "sha256": "136cf9cf97f4ed1c28404fa4284045318526f7d5ba34b89f41f48a5c11556fdf",
+      "bytes": 1414720,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 16384,
+      "executable": false,
+      "soname": null,
+      "needed": [
+        "libc.so",
+        "libdl.so",
+        "liblog.so",
+        "libm.so"
+      ]
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/libsqlite3.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libsqlite3.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/libsqlite3.so",
+      "module": "taku-flclash-libsqlite3",
+      "sha256": "081df67ee9ab852daea6a0679427e90fc89a0245d06f93dafe2309875c609c5c",
+      "bytes": 1732360,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 16384,
+      "executable": false,
+      "soname": null,
+      "needed": [
+        "libc.so",
+        "libdl.so",
+        "libm.so"
+      ]
+    },
+    {
+      "apkEntry": "lib/arm64-v8a/libsurface_util_jni.so",
+      "path": "adapters/network-client/prebuilt/arm64-v8a/libsurface_util_jni.so",
+      "installPath": "SYSTEM_EXT/lib64/taku-flclash/libsurface_util_jni.so",
+      "module": "taku-flclash-libsurface_util_jni",
+      "sha256": "a5c9d1928ea92ec7a94dff8cf666e7739cd734198b9f0ae1d4e28ea3c86516ba",
+      "bytes": 4896,
+      "elfClass": 64,
+      "machine": 183,
+      "loadAlignment": 16384,
+      "executable": false,
+      "soname": "libsurface_util_jni.so",
+      "needed": [
+        "libandroid.so",
+        "libc.so",
+        "libdl.so",
+        "libm.so"
+      ]
+    }
+  ],
+  "jniSymlinks": [
+    {
+      "path": "SYSTEM_EXT/app/TakuPersonalProxy/lib/arm64",
+      "target": "/system_ext/lib64/taku-flclash",
+      "module": "taku-flclash-native-dir-link"
+    },
+    {
+      "path": "SYSTEM_EXT/lib64/taku-flclash/libcrashlytics-trampoline.so",
+      "target": "/system_ext/bin/taku-flclash/libcrashlytics-trampoline.so",
+      "module": "taku-flclash-libcrashlytics-trampoline-link",
+      "requires": "taku-flclash-libcrashlytics-trampoline"
+    }
+  ]
+}

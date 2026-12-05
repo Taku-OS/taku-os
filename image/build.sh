@@ -40,6 +40,12 @@ finish() {
     if [ "$code" -ne 0 ]; then phase "failed-exit-$code"; fi
 }
 trap finish EXIT
+variant="${TAKU_BUILD_VARIANT:-$(python3 -c "import json; print(json.load(open('/results/run-input.json')).get('buildVariant', 'user'))")}"
+[[ "$variant" = user || "$variant" = userdebug ]] || { echo "Unsupported build variant: $variant" >&2; exit 2; }
+if [[ "$variant" != userdebug && ( -e /taku/out/pixel-camera-runtime || -L /taku/out/pixel-camera-runtime ) ]]; then
+    echo 'The Pixel camera runtime requires TAKU_BUILD_VARIANT=userdebug' >&2
+    exit 2
+fi
 export GIT_TERMINAL_PROMPT=0
 git config --global user.name 'Taku Image Builder'
 git config --global user.email 'taku-image@example.invalid'
@@ -61,6 +67,13 @@ integrate_home_policy() {
     fi
 }
 
+integrate_pixel_camera() {
+    local integrator=/taku/system/camera-pipeline/pixel/integration/runtime.py
+    if [ -f "$integrator" ]; then
+        python3 "$integrator" integrate --source-root /src "$@" > /results/pixel-camera-framework.json
+    fi
+}
+
 integrate_taku() {
     phase integrate
     if [ -f /taku/image/carrier-defaults/manifest.json ]; then
@@ -73,12 +86,16 @@ integrate_taku() {
         python3 /taku/image/google_apps.py --source /src/vendor/taku-google-apps
     fi
     python3 /taku/system/inputmethod/prepare-rom.py --verify-only
+    if [ -f /taku/adapters/network-client/rom-jni-lock.json ]; then
+        python3 /taku/adapters/network-client/prepare-rom.py --verify-only
+    fi
     if [ -f /taku/system/audio-engine/rom-input-lock.json ]; then
         python3 /taku/system/audio-engine/prepare-rom.py
     fi
     mkdir -p vendor/taku
     # Snapshots may predate cached Ninja outputs. Refresh changed inputs only.
     rsync -a --checksum --no-times --delete /taku/ vendor/taku/
+    integrate_pixel_camera
     python3 - <<'PY'
 from pathlib import Path
 p=Path('device/google/caimito/lineage_tokay.mk')
@@ -127,6 +144,7 @@ if [[ "${1:-}" = "--incremental" || "${1:-}" = "--updater-only" || "${1:-}" = "-
 elif [[ "${1:-}" = "--resume" || "${1:-}" = "--verify-only" ]]; then
     phase resume-check
     python3 /taku/image/resume-check.py
+    integrate_pixel_camera --verify-only
     # Resume must not silently build an older framework/PermissionController policy.
     integrate_home_policy --verify-only
     python3 /taku/image/apply-recents-patches.py --source-root /src --results-dir /results --verify-only
@@ -211,6 +229,10 @@ verify_artifacts() {
         python3 /taku/system/ai/verify-rom.py out/target/product/tokay \
             --aapt2 "$PWD/out/host/linux-x86/bin/aapt2" --output /results/system-ai-rom.json
     fi
+    if [ -f /taku/system/camera-pipeline/pixel/integration/runtime.py ]; then
+        python3 /taku/system/camera-pipeline/pixel/integration/runtime.py verify-image \
+            --product out/target/product/tokay
+    fi
     python3 /taku/image/verify-artifacts.py out/target/product/tokay /results
 }
 if [[ "${1:-}" = "--verify-only" ]]; then
@@ -235,8 +257,6 @@ unset SOONG_UI_NINJA_ARGS
 # Kernel distribution was built and checked above from the pinned manifest.
 # Avoid Lineage lunch fetching a second, floating kernel source tree.
 export SKIP_KERNEL_BUILD=true
-variant="${TAKU_BUILD_VARIANT:-$(python3 -c "import json; print(json.load(open('/results/run-input.json')).get('buildVariant', 'user'))")}"
-[[ "$variant" = user || "$variant" = userdebug ]] || { echo "Unsupported build variant: $variant" >&2; exit 2; }
 timing aosp_build
 set +u
 source build/envsetup.sh
@@ -268,6 +288,11 @@ if [[ "${1:-}" = "--telephony-only" ]]; then
     python3 /taku/image/carrier_defaults.py verify-apk --source-root /src --product out/target/product/tokay --results /results
     phase telephony-preview-verified
     exit 0
+fi
+if [ -f /src/vendor/taku/pixel-camera-runtime/product.mk ]; then
+    phase camera-policy
+    m -j"$jobs" system_ext_sepolicy.cil
+    phase compile
 fi
 m -j"$jobs" target-files-package bacon
 set -u

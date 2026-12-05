@@ -16,7 +16,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.view.Display;
 import java.io.*;
 import java.nio.ByteBuffer;
@@ -28,6 +31,7 @@ import java.nio.file.Path;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
@@ -36,6 +40,8 @@ import org.json.JSONObject;
 
 /** Owns a real independent Android display. The local socket exposes its actual frames and display-scoped input. */
 public final class VirtualDisplayHost {
+    private static final int SHELL_UID = 2000;
+    private static final int SHELL_GID = 2000;
     static DisplaySlot slot;
     static File DIR;
     static String SOCKET;
@@ -55,6 +61,10 @@ public final class VirtualDisplayHost {
     static FileLock ownerLock;
     static final Object captureLock=new Object();
     static volatile CaptureRequest pendingCapture;
+    static final ConcurrentLinkedQueue<CaptureRequest> modelCaptures = new ConcurrentLinkedQueue<>();
+    static java.util.function.Consumer<CaptureRequest> requestFrameCheck;
+    // Owned by the frame handler, alongside the Bitmap and Q78 bytes.
+    static long producedNanos, acquiredNanos;
     /** Keeps this screen's own power group awake for its lifetime (BUG-0044); null if unavailable. */
     static PowerManager.WakeLock screenWake;
     static Display screenDisplay;
@@ -64,8 +74,10 @@ public final class VirtualDisplayHost {
     static final class CaptureRequest {
         final String id=UUID.randomUUID().toString();
         final long createdAt=SystemClock.elapsedRealtime();
-        final CountDownLatch done=new CountDownLatch(1);
-        volatile JSONObject result;
+        final CountDownLatch selected=new CountDownLatch(1), done=new CountDownLatch(1);
+        final ModelCapture model;
+        CaptureRequest(ModelCapture model) { this.model = model; }
+        volatile byte[] result;
         volatile Exception error;
     }
     static final ExecutorService input=Executors.newSingleThreadExecutor();
@@ -128,15 +140,41 @@ public final class VirtualDisplayHost {
         lastRewakeAt=now;
         try { lock.release(); lock.acquire(); } catch(RuntimeException e) { System.err.println("screen wake: "+e); }
     }
+    private static void shareWithShell(File path, int systemMode, int shellMode, int privateMode) throws IOException {
+        try {
+            int myUid = Os.getuid();
+            StructStat st = Os.stat(path.getPath());
+            if (st.st_uid != myUid) return;
+            if (myUid == SHELL_UID) {
+                Os.chmod(path.getPath(), shellMode);
+                return;
+            }
+            try {
+                Os.chown(path.getPath(), -1, SHELL_GID);
+                Os.chmod(path.getPath(), systemMode);
+            } catch (ErrnoException chownFailed) {
+                if (Os.stat(path.getPath()).st_gid == SHELL_GID) {
+                    Os.chmod(path.getPath(), systemMode);
+                } else {
+                    Os.chmod(path.getPath(), privateMode);
+                }
+            }
+        } catch (ErrnoException error) {
+            throw new IOException("Failed to set permissions on " + path, error);
+        } catch (RuntimeException stub) {
+            if (!"Stub!".equals(stub.getMessage())) throw stub;
+        }
+    }
     static void write(File file, String text) throws Exception {
         File temp=new File(file.getPath()+".tmp");
         try(FileOutputStream out=new FileOutputStream(temp)){out.write(text.getBytes(StandardCharsets.UTF_8));}
+        shareWithShell(temp, 0640, 0644, 0600);
         if(!temp.renameTo(file)) throw new IOException("rename failed: "+file);
     }
     static int coordinate(String value,int limit){return Math.max(0,Math.min(limit-1,Integer.parseInt(value)));}
     static JSONObject status()throws Exception {
         return new JSONObject(info.toString()).put("frameAt",frameAt).put("frameElapsedMs",frameElapsedMs)
-            .put("frameSequence",frameSequence).put("transport","android-local-socket")
+            .put("frameSequence",frameSequence).put("modelCapture",true).put("transport","android-local-socket")
             .put("keptAwake",screenWake!=null&&screenWake.isHeld());
     }
     static void requireGeneration(String expected)throws IOException {
@@ -153,16 +191,36 @@ public final class VirtualDisplayHost {
             wake();
             return status().toString().getBytes(StandardCharsets.UTF_8);
         }
+        if (p.length == 5 && p[0].equals("model-capture")) {
+            requireGeneration(p[1]);
+            screenUsed();
+            ModelCapture options = ModelCapture.parse(p);
+            CaptureRequest capture = new CaptureRequest(options);
+            modelCaptures.add(capture);
+            try {
+                requestFrameCheck.accept(capture);
+                if (!options.awaitSelection(capture.selected)) {
+                    requireGeneration(p[1]);
+                    throw new IOException(options.afterInput() ? "NO_NEW_FRAME" : "Capture timed out");
+                }
+                if (!capture.done.await(2, TimeUnit.SECONDS)) throw new IOException("Frame encoding timed out");
+                if (capture.error != null) throw capture.error;
+                requireGeneration(p[1]);
+                return capture.result;
+            } finally {
+                modelCaptures.remove(capture);
+            }
+        }
         if(p.length==2 && p[0].equals("capture")){
             requireGeneration(p[1]);
             screenUsed();
             synchronized(captureLock){
                 requireGeneration(p[1]);
-                CaptureRequest capture=new CaptureRequest();pendingCapture=capture;
+                CaptureRequest capture=new CaptureRequest(null);pendingCapture=capture;
                 try{
                     if(!capture.done.await(5,TimeUnit.SECONDS))throw new IOException("Capture timed out waiting for a rendered frame");
                     if(capture.error!=null)throw capture.error;
-                    return capture.result.toString().getBytes(StandardCharsets.UTF_8);
+                    return capture.result;
                 }finally{if(pendingCapture==capture)pendingCapture=null;}
             }
         }
@@ -229,7 +287,7 @@ public final class VirtualDisplayHost {
         LocalSocket raw = new LocalSocket(LocalSocket.SOCKET_STREAM);
         try {
             raw.bind(new LocalSocketAddress(slot.socketFile.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
-            Os.chmod(slot.socketFile.getPath(), 0600);
+            shareWithShell(slot.socketFile, 0660, 0666, 0600);
             server = new LocalServerSocket(raw.getFileDescriptor());
             boundSocket = raw;
         } catch (Exception failure) {
@@ -271,12 +329,89 @@ public final class VirtualDisplayHost {
             }
         }
     }
+    private static void capture(Display display, Bitmap frame, ByteBuffer pixels, CaptureRequest pending, File request) {
+        ModelCapture model = pending == null ? null : pending.model;
+        try {
+            if (model == null && frame == null) return;
+            int state = display.getState();
+            if (!ScreenGuard.screenOn(state)) {
+                long age = pending == null ? System.currentTimeMillis() - request.lastModified()
+                        : SystemClock.elapsedRealtime() - pending.createdAt;
+                if ((model == null || !model.afterInput()) && screenWake != null && ScreenGuard.awaitWake(age)) {
+                    rewakeScreen();
+                    return;
+                }
+            }
+            try {
+                ScreenGuard.requireScreenOn(state);
+                if (frame == null || (model != null && !model.accepts(frameSequence, producedNanos, acquiredNanos))) return;
+                if (model != null) pending.selected.countDown();
+                pixels.clear();
+                frame.copyPixelsToBuffer(pixels);
+                pixels.flip();
+                ScreenGuard.requireNotBlack(ScreenGuard.isBlackRgba(pixels, WIDTH, HEIGHT, frame.getRowBytes(), 4));
+            } catch (IOException refused) {
+                if (pending == null) request.delete();
+                throw refused;
+            }
+            JSONObject result = new JSONObject(info.toString())
+                .put("capturedAt", System.currentTimeMillis()).put("frameAt", frameAt)
+                .put("frameElapsedMs", frameElapsedMs).put("frameAgeMs", SystemClock.elapsedRealtime() - frameElapsedMs)
+                .put("frameSequence", frameSequence).put("captureRequestId", pending == null ? "legacy" : pending.id)
+                .put("displayState", ScreenGuard.stateName(state)).put("keptAwake", screenWake != null && screenWake.isHeld());
+            if (model != null) {
+                pending.result = model.packet(result.put("frameTimestampNanos", producedNanos), jpeg,
+                        out -> encodePng(frame, out));
+            } else {
+                File temp = new File(DIR, "screen.png.tmp");
+                try (FileOutputStream out = new FileOutputStream(temp)) { encodePng(frame, out); }
+                shareWithShell(temp, 0640, 0644, 0600);
+                if (!temp.renameTo(new File(DIR, "screen.png"))) throw new IOException("PNG rename failed");
+                write(new File(DIR, "capture.json"), result.toString());
+                request.delete();
+                if (pending != null) pending.result = result.toString().getBytes(StandardCharsets.UTF_8);
+            }
+        } catch (Exception error) {
+            if (pending != null) pending.error = error;
+            else System.err.println("capture: " + error);
+        }
+        if (pending != null) { pending.done.countDown(); pending.selected.countDown(); }
+    }
+
+    private static void encodePng(Bitmap frame, OutputStream out) throws IOException {
+        if (!frame.compress(Bitmap.CompressFormat.PNG, 100, out)) throw new IOException("PNG encoding failed");
+    }
+
     public static void main(String[] args) throws Exception {
         slot=DisplaySlot.hostArguments(args);DIR=slot.directory;SOCKET=slot.socket;
         slot.checkDirectory();
         DIR.mkdirs();
         slot.checkDirectory();
-        owner=new FileOutputStream(new File(DIR,"host.lock"));
+        if (!slot.key.equals("default")) shareWithShell(DIR.getParentFile(), 03770, 03770, 0700);
+        shareWithShell(DIR, 03770, 03770, 0700);
+        String lockPath = new File(DIR, "host.lock").getPath();
+        int lockFlags = OsConstants.O_WRONLY | OsConstants.O_NOFOLLOW
+                | OsConstants.O_NONBLOCK | OsConstants.O_CLOEXEC;
+        FileDescriptor hostLock;
+        try {
+            hostLock = Os.open(lockPath, lockFlags, 0);
+        } catch (ErrnoException missing) {
+            if (missing.errno != OsConstants.ENOENT) throw missing;
+            try {
+                hostLock = Os.open(lockPath, lockFlags | OsConstants.O_CREAT | OsConstants.O_EXCL, 0660);
+            } catch (ErrnoException raced) {
+                if (raced.errno != OsConstants.EEXIST) throw raced;
+                hostLock = Os.open(lockPath, lockFlags, 0);
+            }
+        }
+        StructStat lockStat = Os.fstat(hostLock);
+        if (!OsConstants.S_ISREG(lockStat.st_mode) || lockStat.st_nlink != 1) {
+            Os.close(hostLock);
+            throw new IOException("Expected a regular, single-link host lock file");
+        }
+        owner = new FileOutputStream(hostLock);
+        if (lockStat.st_uid == Os.getuid() && lockStat.st_gid == SHELL_GID)
+            Os.fchmod(hostLock, 0660);
         ownerLock=owner.getChannel().tryLock();
         if(ownerLock==null){System.err.println("Display host already owns the lock");System.exit(0);return;}
         // Only the new lock owner may clear stale requests from a previous run.
@@ -310,62 +445,46 @@ public final class VirtualDisplayHost {
         info=new JSONObject().put("displayId",displayId).put("name",display.getName()).put("width",WIDTH).put("height",HEIGHT).put("density",DENSITY).put("flags",flags).put("uid",android.os.Process.myUid()).put("pid",android.os.Process.myPid()).put("mirrorSocket",SOCKET)
             .put("alwaysUnlocked",alwaysUnlocked(display))
             .put("screenKey",slot.key).put("generation",generation).put("stateDirectory",DIR.getPath());
-        final Bitmap[] latest={null};final long[] saved={0},sequence={0};
+        final Bitmap[] latest={null};
         ByteBuffer pixels=ByteBuffer.allocateDirect(WIDTH*HEIGHT*4);
-        Runnable capture=()->{try{
-            File request=new File(DIR,"capture.request");
-            CaptureRequest pending=pendingCapture;
-            if((pending==null && !request.exists()) || latest[0]==null)return;
-            // An off/dozing screen renders nothing current and a pure-black frame is never a page:
-            // fail with a retryable code rather than hand the Agent a black image (BUG-0034).
-            int state=display.getState();
-            if(!ScreenGuard.screenOn(state)){
-                // Wake the screen and retry on the next tick or frame before calling it off (BUG-0044).
-                long age=pending!=null?SystemClock.elapsedRealtime()-pending.createdAt:System.currentTimeMillis()-request.lastModified();
-                if(screenWake!=null && ScreenGuard.awaitWake(age)){rewakeScreen();return;}
-            }
-            try {
-                ScreenGuard.requireScreenOn(state);
-                pixels.clear();
-                latest[0].copyPixelsToBuffer(pixels);
-                pixels.flip();
-                ScreenGuard.requireNotBlack(ScreenGuard.isBlackRgba(pixels,WIDTH,HEIGHT,latest[0].getRowBytes(),4));
-            } catch(IOException refused) { if(pending==null)request.delete();throw refused; }
-            File temp=new File(DIR,"screen.png.tmp");
-            try(FileOutputStream out=new FileOutputStream(temp)){
-                if(!latest[0].compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("PNG encoding failed");
-            }
-            if(!temp.renameTo(new File(DIR,"screen.png")))throw new IOException("PNG rename failed");
-            JSONObject result=new JSONObject(info.toString())
-                .put("capturedAt",System.currentTimeMillis()).put("frameAt",frameAt)
-                .put("frameElapsedMs",saved[0]).put("frameAgeMs",android.os.SystemClock.elapsedRealtime()-saved[0])
-                .put("frameSequence",sequence[0]).put("captureRequestId",pending==null?"legacy":pending.id)
-                .put("displayState",ScreenGuard.stateName(state)).put("keptAwake",screenWake!=null&&screenWake.isHeld());
-            write(new File(DIR,"capture.json"),result.toString());
-            request.delete();
-            if(pending!=null){pending.result=result;pending.done.countDown();if(pendingCapture==pending)pendingCapture=null;}
-        }catch(Exception e){CaptureRequest pending=pendingCapture;if(pending!=null){pending.error=e;pending.done.countDown();if(pendingCapture==pending)pendingCapture=null;}System.err.println("capture: "+e);}};
+        File request = new File(DIR, "capture.request");
+        Runnable capture = () -> {
+            CaptureRequest pending = pendingCapture;
+            if (pending != null ? pending.done.getCount() != 0 : request.exists())
+                capture(display, latest[0], pixels, pending, request);
+            for (CaptureRequest model : modelCaptures)
+                if (model.done.getCount() != 0) capture(display, latest[0], pixels, model, request);
+        };
         FrameCoalescer frames=new FrameCoalescer(android.os.SystemClock::uptimeMillis,new FrameCoalescer.Scheduler(){
             public void postDelayed(Runnable task,long delayMs){handler.postDelayed(task,delayMs);}
             public void remove(Runnable task){handler.removeCallbacks(task);}
         },200,()->{try{
             if (!running) return;
-            long now=android.os.SystemClock.elapsedRealtime();
             Bitmap frame;
+            long timestamp, acquired, now;
             try (Image image=reader.acquireLatestImage()) {
                 if(image==null)return;
+                acquired=System.nanoTime();
+                now=SystemClock.elapsedRealtime();
+                timestamp=image.getTimestamp();
                 frame=copyFrame(image);
             }
             ByteArrayOutputStream bytes=new ByteArrayOutputStream();
             if(!frame.compress(Bitmap.CompressFormat.JPEG,78,bytes)){frame.recycle();throw new IOException("JPEG encoding failed");}
-            if(latest[0]!=null)latest[0].recycle();latest[0]=frame;saved[0]=now;sequence[0]++;
-            jpeg=bytes.toByteArray();frameAt=System.currentTimeMillis();frameElapsedMs=now;frameSequence=sequence[0];
+            if(latest[0]!=null)latest[0].recycle();latest[0]=frame;
+            producedNanos=timestamp;acquiredNanos=acquired;
+            jpeg=bytes.toByteArray();frameAt=System.currentTimeMillis();frameElapsedMs=now;frameSequence++;
             // A pending capture must see this final frame even if no later frame arrives.
             capture.run();
         }catch(Exception e){System.err.println("frame: "+e);}});
         // Do not acquire-and-discard inside the throttle window: the last UI frame
         // may be the only remaining notification after a short drag or animation.
         reader.setOnImageAvailableListener(r->frames.onFrameAvailable(),handler);
+        requestFrameCheck = model -> handler.post(() -> {
+            if (model.done.getCount() != 0 && modelCaptures.contains(model)
+                    && (model.model.afterInput() || !frames.hasPendingFrame()))
+                capture(display, latest[0], pixels, model, request);
+        });
         startServer(handler, () -> {
             frames.close();
             reader.setOnImageAvailableListener(null,null);

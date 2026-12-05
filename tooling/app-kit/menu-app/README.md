@@ -36,6 +36,12 @@ digits. The script checks that the package is installed and exposes the Chat
 launch action before emitting this receipt. The app stays closed. Validation
 and build failures exit nonzero and send diagnostics to stderr.
 
+Build diagnostics include elapsed milliseconds for preparing the validator,
+preparing assets, packaging and installing, and verifying installation. Asset
+preparation reports post verification and dish artwork generation separately.
+Build timing starts after the toolchain preflight. The Agent's search and reply
+happen outside this interval.
+
 ## Input
 
 The top-level JSON object contains `venue`, `currency` and `dishes`.
@@ -61,8 +67,24 @@ The top-level JSON object contains `venue`, `currency` and `dishes`.
   `type` and `excerpt`. Verify the post, venue and dish before adding a
   recommendation. The builder checks the identifiers and the HTTPS path to the
   original post. The generated app shows only posts that its corresponding
-  Android social app can handle.
+  Android social app can handle. For a verified YouTube post without a local
+  thumbnail, the builder can package the cover from the video's YouTube ID.
+  Up to eight distinct covers share a two-second fetch budget. An unavailable
+  cover leaves the original post link in the app.
 
 Every build packages the same local HTML, CSS and JavaScript with the validated
 menu data and selected images. Each package gets its own local order and meal
 history.
+
+## Host tests
+
+From the repository root, run the builder preflight tests with
+`node --test tests/menu-app-build.test.mjs`. With Gradle 9.4.1, JDK 17+ and
+Android SDK 36, run the recommendation and cover tests using this command.
+
+```sh
+gradle -p tests/menu-app-host --project-cache-dir "$PWD/out/menu-app-gradle" testDebugUnitTest
+```
+
+The host suite supplies YouTube responses, runs the menu validator and checks
+the menu data and local JPEG inside an AAPT2-linked resource APK.
