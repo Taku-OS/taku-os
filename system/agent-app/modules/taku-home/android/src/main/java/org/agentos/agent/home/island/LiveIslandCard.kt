@@ -39,6 +39,12 @@ internal object LiveIslandCard {
     val connectionPhase: String = "connected",
     val error: String? = null,
     val locked: Boolean = false,
+    /**
+     * The conversation can be opened: unlocked and this Live already has its thread. Every action key the
+     * payload declares must have a matching `Notification.Action`, and the publisher has no open intent
+     * without a thread, so SystemUI would otherwise reject the whole capsule (`missing_action`).
+     */
+    val canOpen: Boolean,
   ) {
     /** The screen or camera is being sent right now; the capsule must always say so (D1). */
     val sharing get() = !locked && videoActive && !videoMasked && videoSource != "none"
@@ -94,9 +100,17 @@ internal object LiveIslandCard {
     else -> "Keep talking while you use other apps."
   }
 
-  /** Action ids in display order; resume is offered only when the session can still talk. */
-  fun actions(view: View): List<String> =
-    if (view.locked) listOf(STOP) else if (view.lifecycle == "active") listOf(OPEN, MUTE, STOP) else listOf(OPEN, STOP)
+  /**
+   * Action ids in display order; resume is offered only when the session can still talk. This is the only
+   * list the payload may name, and the publisher attaches exactly these actions to the notification.
+   */
+  fun actions(view: View): List<String> = buildList {
+    if (canOpen(view)) add(OPEN)
+    if (!view.locked && view.lifecycle == "active") add(MUTE)
+    add(STOP)
+  }
+
+  fun canOpen(view: View) = view.canOpen && !view.locked
 
   fun muteLabel(view: View) = if (view.muted) "Resume mic" else "Pause mic"
 
@@ -110,7 +124,7 @@ internal object LiveIslandCard {
         .put("b", JSONObject().put("type", "text").put("text", status(view))))
       .put("expanded", JSONObject().put("template", "basic").put("title", title(view))
         .put("body", body).put("actions", JSONArray(actions(view)))
-        .apply { if (!view.locked) put("primaryAction", OPEN).put("tapAction", OPEN) })
+        .apply { if (canOpen(view)) put("primaryAction", OPEN).put("tapAction", OPEN) })
   }
 
   private fun bounded(value: String, count: Int) =

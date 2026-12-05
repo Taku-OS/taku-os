@@ -9,7 +9,7 @@ private fun check(condition: Boolean, label: String) { if (!condition) throw Ass
 /** The Live capsule must pass SystemUI's own island payload validator in every Live Talk state. */
 fun main() {
   val taku = IslandPayload.Publisher("org.agentos.agent", true)
-  val base = LiveIslandCard.View("active", muted = false, speech = false, playback = "stopped", input = null, output = null, task = null)
+  val base = LiveIslandCard.View("active", muted = false, speech = false, playback = "stopped", input = null, output = null, task = null, canOpen = true)
   val states = listOf(
     base,
     base.copy(speech = true, input = "What's the weather in Taipei?"),
@@ -29,10 +29,22 @@ fun main() {
     base.copy(lifecycle = "failed", error = "PROVIDER_BILLING"),
     base.copy(lifecycle = "failed", error = "PROVIDER_AUTH_FAILED"),
   )
-  for (view in states) {
+  // A wake-started Live has no conversation thread yet: the same states without an open intent.
+  val threadless = states.map { it.copy(canOpen = false) }
+  for (view in states + threadless + states.map { it.copy(locked = true) }) {
     val payload = LiveIslandCard.payload(view)
     val parsed = IslandPayload.parse(payload.toString(), taku)
     check(parsed.isValid, "valid payload for $view: ${parsed.error}")
+    // Mirror IslandExtractor: every declared key (actions, tapAction, primaryAction) needs a notification
+    // action, and the publisher attaches exactly LiveIslandCard.actions(view).
+    val expanded = payload.getJSONObject("expanded")
+    val declared = (0 until expanded.getJSONArray("actions").length()).map(expanded.getJSONArray("actions")::getString).toMutableSet()
+    listOf("tapAction", "primaryAction").forEach { key -> expanded.optString(key).takeIf(String::isNotEmpty)?.let(declared::add) }
+    check(declared == LiveIslandCard.actions(view).toSet(), "declared keys equal attached actions for $view: $declared")
+    check(LiveIslandCard.OPEN in declared == (view.canOpen && !view.locked), "open offered only with a thread for $view")
+  }
+  for (view in states) {
+    val payload = LiveIslandCard.payload(view)
     val status = payload.getJSONObject("compact").getJSONObject("b").getString("text")
     check(status.length in 1..16, "capsule text bound")
     val expanded = payload.getJSONObject("expanded")
@@ -68,5 +80,8 @@ fun main() {
   check(!safe.toString().contains("private"), "locked card contains no captions or task details")
   check(LiveIslandCard.actions(locked) == listOf(LiveIslandCard.STOP), "locked card only offers stop")
   check(!safe.getJSONObject("expanded").has("tapAction"), "locked card cannot launch a chat")
-  println("PASS LiveIslandCardTest: ${states.size} Live states pass IslandPayload, separate tag, actions and capsule text bounds")
+  val noThread = LiveIslandCard.payload(base.copy(canOpen = false)).getJSONObject("expanded")
+  check(!noThread.has("tapAction") && !noThread.has("primaryAction"), "threadless card declares no open action")
+  check(LiveIslandCard.actions(base.copy(canOpen = false)) == listOf(LiveIslandCard.MUTE, LiveIslandCard.STOP), "threadless card can still pause and end")
+  println("PASS LiveIslandCardTest: ${states.size * 3} Live states (with thread, threadless, locked) pass IslandPayload, separate tag, actions and capsule text bounds")
 }

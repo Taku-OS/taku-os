@@ -137,7 +137,8 @@ class IslandPublisherService : Service() {
     }
     val view = LiveIslandCard.View(live.lifecycle, live.muted, live.speech, live.playback,
       live.input?.text, live.output?.text, live.task?.state, live.standby, live.video.source, live.video.active,
-      live.video.masked, live.video.reason, live.connection.phase, live.error, live.lockScreenMode)
+      live.video.masked, live.video.reason, live.connection.phase, live.error, live.lockScreenMode,
+      canOpen = live.threadId != null)
     val payload = LiveIslandCard.payload(view)
     val actionIds = LiveIslandCard.actions(view)
     val value = payload.toString() + LiveIslandCard.muteLabel(view) + live.threadId
@@ -157,13 +158,14 @@ class IslandPublisherService : Service() {
       .setContentTitle(LiveIslandCard.title(view)).setContentText(LiveIslandCard.body(view).take(200))
       // Until a detached Live has its conversation there is nothing to open; an empty intent could
       // reopen an unrelated chat. The capsule is re-posted once the conversation exists.
-      .apply { if (!view.locked && live.threadId != null) setContentIntent(open) }
+      .apply { if (LiveIslandCard.canOpen(view)) setContentIntent(open) }
       .setVisibility(if (view.locked) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
       .setPublicVersion(Notification.Builder(this, CHANNEL).setSmallIcon(icon).setContentTitle("Taku Live")
         .setContentText("Unlock to view the conversation.").build())
       .setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_SERVICE).setOngoing(true)
       .setShortCriticalText(LiveIslandCard.status(view)).setRequestPromotedOngoing(true)
-    for (id in actionIds) intents[id]?.takeIf { id != LiveIslandCard.OPEN || live.threadId != null }?.let { (label, intent) ->
+    // Exactly the keys the payload declares: one missing action makes SystemUI reject the capsule.
+    for (id in actionIds) intents.getValue(id).let { (label, intent) ->
       val action = Notification.Action.Builder(null as Icon?, label, intent).build()
       actions.putParcelable(id, action)
       notification.addAction(action)
