@@ -32,6 +32,8 @@ Versioned, user-facing records following Keep a Changelog conventions. Source-pr
 - Keep bundled white Feed glyphs visible on light cards, including the Feed Lab illustration and header sparkle.
 - Drop deleted Magpie routing groups from composer choices and sends even when cached by the runtime, falling back to the current assistant route.
 - Fix the preinstalled FlClash proxy crashing on every launch after a clean Android 17 flash or data wipe. Its native libraries now ship read-only beside the app instead of being copied to a writable location that Android 17 refuses to load.
+- Prevent Plugins and Panels from crashing when their glass backdrop measures its position. Measure a native View wrapper instead of the Expo component adapter.
+- Refine the dark chat's glass controls and progressive message blur. Keep a single native backdrop tint; remove the extra top and bottom black overlays that made the screen too dark.
 
 ## [1.4.4] - 2026-12-02
 
