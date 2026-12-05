@@ -314,26 +314,51 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private fun step() {
         lost.getAndSet(null)?.let { (owner, code) -> if(owner == connectionGeneration) connectionLost(code) }
         val item = work.poll(10, TimeUnit.MILLISECONDS)
-        if(item != null) handle(item)
+        val timer = StepTimer()
+        if(item != null) { handle(item); timer.mark(item.javaClass.simpleName) }
         if(stopped.get()) return
         if(!connected && connectDeadline != 0L && SystemClock.elapsedRealtime() >= connectDeadline)
             throw AudioFailure("CONNECT_TIMEOUT", "Live Talk did not become ready")
         if(connected && !muted.get() && connectionGeneration == generation.get()) {
-            io?.capture()
-            io?.play()
+            io?.capture(); timer.mark("capture")
+            io?.play(); timer.mark("play")
             val now = SystemClock.elapsedRealtime()
-            if(now - privacyCheckedAt >= PRIVACY_CHECK_MS) { privacyCheckedAt = now; checkPrivacy() }
+            if(now - privacyCheckedAt >= PRIVACY_CHECK_MS) { privacyCheckedAt = now; checkPrivacy(); timer.mark("privacy") }
             if(standbyState == LiveStandbyPolicy.ACTIVE && now - lastPingSentAt >= PING_INTERVAL_MS) {
                 lastPingSentAt = now
                 if(runCatching { send(MossWireProtocol.ping(now)) }.getOrDefault(false)) pings.sent(now)
+                timer.mark("ping")
             }
         }
         val now = SystemClock.elapsedRealtime()
-        if(link is LiveLink.State.Rotating || link is LiveLink.State.Retrying) link(LiveLink.Input.Tick(now, quietForReconnect()))
-        if(pendingColdCall != null && now >= pendingColdDeadline) applyPendingCold()
-        if(fenceDeadline != 0L && now >= fenceDeadline) refuseFencedCalls()
-        if(connected && LiveProactivePolicy.current !== pushedProactive) pushProactiveConfig()
-        if(!muted.get() && now - standbyCheckedAt >= STANDBY_CHECK_MS) { standbyCheckedAt = now; checkStandby(now) }
+        if(link is LiveLink.State.Rotating || link is LiveLink.State.Retrying) { link(LiveLink.Input.Tick(now, quietForReconnect())); timer.mark("link") }
+        if(pendingColdCall != null && now >= pendingColdDeadline) { applyPendingCold(); timer.mark("pendingCold") }
+        if(fenceDeadline != 0L && now >= fenceDeadline) { refuseFencedCalls(); timer.mark("fence") }
+        if(connected && LiveProactivePolicy.current !== pushedProactive) { pushProactiveConfig(); timer.mark("proactive") }
+        if(!muted.get() && now - standbyCheckedAt >= STANDBY_CHECK_MS) { standbyCheckedAt = now; checkStandby(now); timer.mark("standby") }
+        timer.report(standbyState)
+    }
+
+    /**
+     * Names what made one worker turn slow enough to starve microphone reads (the capture clock allows
+     * 250 ms), so a field log shows the blocking step next to the `captureGap` it caused.
+     */
+    private class StepTimer {
+        private val started = SystemClock.elapsedRealtime()
+        private var at = started
+        private var slowest: String? = null
+        private var slowestMs = 0L
+
+        fun mark(phase: String) {
+            val now = SystemClock.elapsedRealtime()
+            if(now - at > slowestMs) { slowestMs = now - at; slowest = phase }
+            at = now
+        }
+
+        fun report(standby: String) {
+            val total = SystemClock.elapsedRealtime() - started
+            if(total > SLOW_STEP_MS) Log.w("AudioLive", "provider=moss-live slowStep ms=$total phase=$slowest phaseMs=$slowestMs standby=$standby")
+        }
     }
 
     /** Feeds [input] to the connection state machine and carries out what it decides. */
@@ -1406,6 +1431,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         @Volatile var screenShared = false
             private set
         private const val PRIVACY_CHECK_MS = 100L
+        /** A worker turn longer than this is logged with its slowest phase (capture tolerates 250 ms). */
+        private const val SLOW_STEP_MS = 150L
         private const val PING_INTERVAL_MS = 5_000L
         private const val STANDBY_CHECK_MS = 500L
         private const val BATTERY_CHECK_MS = 30_000L
