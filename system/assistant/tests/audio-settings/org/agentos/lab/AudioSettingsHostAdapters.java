@@ -10,7 +10,8 @@ final class SystemAi {
   static final File ROOT;
   static { try { ROOT = Files.createTempDirectory("audio-settings-host-").toFile(); }
     catch (Exception e) { throw new ExceptionInInitializerError(e); } }
-  static JSONObject config() { return new JSONObject().put("enabled", true).put("audioEnabled", true)
+  static int configReads;
+  static JSONObject config() { configReads++; return new JSONObject().put("enabled", true).put("audioEnabled", true)
     .put("revision", 1).put("apps", new JSONObject()); }
   static void save(File file, JSONObject value) throws Exception { Files.writeString(file.toPath(), value.toString()); }
   static void control(JSONObject request) { throw new AssertionError("unrelated policy write"); }

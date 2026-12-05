@@ -344,7 +344,9 @@ their existing meaning; use the scoped backend rows or opened session facts.
 `enabled` is the global system AI state and is read-only here. `audioEnabled` is
 the voice policy switch backed by `taku_ai_audio_enabled` in Settings.Global.
 Turning voice or global AI off revokes managed voice sessions and refuses new
-ones. A globally paused system can retain `audioEnabled:true`.
+ones. A globally paused system can retain `audioEnabled:true`. A direct
+`settings put global taku_ai_*` takes effect at once while the assistant's Settings
+observer runs, and in any case within two seconds.
 
 Failures contain `{ok:false,code,message}`. Codes include `INVALID_ARGUMENT`,
 `UNSUPPORTED_OPERATION`, `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`,
