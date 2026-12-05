@@ -69,11 +69,16 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
   system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt system/audio-engine/src/org/agentos/audio/LiveProactivePolicy.kt \
   system/audio-engine/src/org/agentos/audio/LiveScreenDwellDetector.kt system/audio-engine/tests/live-driver/MossLiveProactiveTest.kt \
   system/audio-engine/src/org/agentos/audio/AudioParameters.kt \
+  system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/live-driver/MossLiveCueTest.kt \
   -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/moss-driver.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveDriverTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveConnectTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveProactiveTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveReconnectTestKt
+"$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveCueTestKt
+# Live connect feedback: start cue once per session, dialing pulse rhythm, silence before capture (pure policy).
+"$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/LiveConnectCuePolicyTest.kt -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/connect-cue.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/connect-cue.jar org.agentos.audio.LiveConnectCuePolicyTestKt
 # Live capture gaps: a single worker stall is survivable, recurring stalls end the session.
 "$KOTLINC" system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/LiveCaptureClock.kt \
   system/audio-engine/tests/LiveCaptureClockTest.kt -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-capture-clock.jar

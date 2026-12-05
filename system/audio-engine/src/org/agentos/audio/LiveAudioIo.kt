@@ -363,6 +363,23 @@ internal class LiveAudioIo(
 
     fun resetVoice() { voicedFrames = 0; quietFrames = 0 }
 
+    /**
+     * Drops what the recorder buffered while the worker was not reading it (between a lost connection
+     * and the next ready), so the dialing pulse played meanwhile is never uploaded. Returns bytes dropped.
+     */
+    fun discardBuffered(): Int {
+        val capture = recorder ?: return 0
+        var dropped = 0
+        lock.withLock {
+            repeat(64) {
+                val count = capture.read(captureBuffer, 0, captureBuffer.size, AudioRecord.READ_NON_BLOCKING)
+                if(count <= 0) return dropped
+                dropped += count
+            }
+        }
+        return dropped
+    }
+
     fun capture() {
         val capture = recorder ?: return
         pendingRoute.getAndSet(null)?.let { route ->

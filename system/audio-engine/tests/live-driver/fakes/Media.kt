@@ -27,6 +27,9 @@ internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, 
   fun reconfigureOutputRate(rate: Int) { if(rate != outputRate) { check(!capturing) { "rate change after capture" }; outputRate = rate; reconfigures++ } }
   fun start() { if(!prepared) prepare(); startCapture() }
   /** With [captureUpload] capture hands a frame to the driver's upload, as the real recorder loop does. */
+  /** Bytes the next [discardBuffered] reports; counts calls so tests see the reconnect drain. */
+  var buffered = 0; var discards = 0
+  fun discardBuffered(): Int { discards++; return buffered.also { buffered = 0 } }
   fun resumeClock() {}; fun stopNow() {}; fun capture() { if(captureUpload) listener.upload(byteArrayOf(1, 2), 2) }; fun play() {}
   fun release(): Boolean { active = false; prepared = false; capturing = false; released++; return true }; fun clear() { outputs.clear() }
   fun setSpeech(value: Boolean) { speaking = value; listener.speechChanged(value) }

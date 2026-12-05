@@ -29,7 +29,9 @@ import java.util.concurrent.atomic.AtomicReference
  */
 internal class MossLiveDriver(private val context: Context, request: AudioRequest, initialWakeCapture: StandbyVadEngine? = null,
     /** The engine-wide client (see [LiveConnectHttp.sharedClient]); this driver never shuts it down. */
-    private val client: OkHttpClient = LiveConnectHttp.sharedClient()) : AudioDriver {
+    private val client: OkHttpClient = LiveConnectHttp.sharedClient(),
+    /** Dialing pulse and connected haptic while connecting (see [LiveConnectCuePolicy]); none in host tests by default. */
+    private val cueSink: LiveConnectCuePolicy.Sink? = null) : AudioDriver {
     private sealed interface Work {
         data class Open(val generation: Long, val socket: WebSocket) : Work
         data class Message(val generation: Long, val json: String) : Work
@@ -167,6 +169,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private var proactiveUnavailable = ""
     private var dwellThread: android.os.HandlerThread? = null
     private var dwell: LiveScreenDwellDetector? = null
+    /** Worker only. */
+    private val cuePolicy = LiveConnectCuePolicy()
     private val audioManager by lazy { context.getSystemService(android.media.AudioManager::class.java) }
     private val keyguard by lazy { context.getSystemService(android.app.KeyguardManager::class.java) }
     private val power by lazy { context.getSystemService(android.os.PowerManager::class.java) }
@@ -280,11 +284,13 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         } catch(error: Exception) {
             val code = (error as? AudioFailure)?.code ?: "AUDIO_UNAVAILABLE"
             Log.w("AudioLive", "provider=moss-live failure=$code detail=${if(error is AudioFailure) error.message else error.javaClass.simpleName}")
+            cue(cuePolicy.stopped("failed", SystemClock.elapsedRealtime()))
             if(!stopped.get()) {
                 connectFailed(code)
                 sink.failed(code)
             }
         } finally {
+            cue(cuePolicy.stopped(if(finishing.get()) "closed" else "released", SystemClock.elapsedRealtime()))
             stopped.set(true)
             connected = false
             generation.incrementAndGet()
@@ -317,6 +323,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         val timer = StepTimer()
         if(item != null) { handle(item); timer.mark(item.javaClass.simpleName) }
         if(stopped.get()) return
+        if(!connected) cue(cuePolicy.tick(SystemClock.elapsedRealtime(), standbyVad != null) { cueSink?.audible() == true })
         if(!connected && connectDeadline != 0L && SystemClock.elapsedRealtime() >= connectDeadline)
             throw AudioFailure("CONNECT_TIMEOUT", "Live Talk did not become ready")
         if(connected && !muted.get() && connectionGeneration == generation.get()) {
@@ -369,7 +376,10 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         for(effect in effects) when(effect) {
             is LiveLink.Effect.Reconnecting -> {
                 dropConnection()
-                if(!stopped.get()) sink.live(LiveAudioEvent.Connection("reconnecting", lastRttMs))
+                if(!stopped.get()) {
+                    sink.live(LiveAudioEvent.Connection("reconnecting", lastRttMs))
+                    cue(cuePolicy.connecting(SystemClock.elapsedRealtime()))
+                }
             }
             is LiveLink.Effect.Reconnect -> { dropConnection(); openConnection() }
             is LiveLink.Effect.GoCold -> {
@@ -432,7 +442,10 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         connectDeadline = SystemClock.elapsedRealtime() + 20000
         val tracker = timing?.takeIf { resumeRejected }?.retry() ?: ConnectTimingTracker().also { it.mark("start") }
         timing = tracker
-        if(!stopped.get()) sink.live(LiveAudioEvent.Connection(if(link is LiveLink.State.Reconnecting) "reconnecting" else "connecting"))
+        if(!stopped.get()) {
+            sink.live(LiveAudioEvent.Connection(if(link is LiveLink.State.Reconnecting) "reconnecting" else "connecting"))
+            cue(cuePolicy.connecting(SystemClock.elapsedRealtime()))
+        }
         val operation = EngineConfig.Control(JSONObject().put("op", "mossCredential"))
         credential = operation
         tracker.mark("credentialStart")
@@ -577,6 +590,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             }
             is Work.Dwell -> if(item.generation == generation.get() && connected) dwellEvent(item)
             Work.MuteChanged -> {
+                cue(cuePolicy.idle("muted", SystemClock.elapsedRealtime()))
                 standbyVad?.stop(); standbyVad = null; preroll = null; videoStandby = false; lastFinalInput = null; pendingColdCall = null; backpressure.resetVideo()
                 if(standbyState != LiveStandbyPolicy.ACTIVE) { standbyState = LiveStandbyPolicy.ACTIVE; sink.live(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE, "mute")) }
                 stopVideo("MIC_MUTED")
@@ -675,6 +689,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     }
 
     private fun ready() {
+        // The dialing pulse stops before anything below can start the microphone or send preroll.
+        cue(cuePolicy.beforeCapture(SystemClock.elapsedRealtime()))
         // Handoff keeps post-keyword speech locally while the socket negotiates. Release before AEC.
         if(deviceLocked() && !LiveStandbyPolicy.current.lockScreenWakeEnabled)throw AudioFailure("DEVICE_LOCKED","Wake disabled while locked")
         standbyVad?.let { capture ->
@@ -706,7 +722,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         // The track was prepared at 48 kHz while the network connected; only a 24 kHz answer rebuilds it.
         audio.reconfigureOutputRate(outputRate)
         val captureStart = SystemClock.elapsedRealtime()
-        if(!audio.capturing) audio.startCapture()
+        // A reconnect keeps the recorder running; what it buffered while the pulse played is dropped.
+        if(audio.capturing) { if(cuePolicy.beats > 0) Log.i("AudioLive", "provider=moss-live connectCue discardBuffered bytes=${audio.discardBuffered()}") }
+        else audio.startCapture()
         val audioDone = SystemClock.elapsedRealtime()
         tracker?.put("audioWaitMs", audioDone - waitStart)
         tracker?.put("audioIoStartMs", ((tracker.value("audioPrepareMs") as? Long) ?: 0L) + (audioDone - captureStart))
@@ -760,6 +778,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             Log.i("AudioLive", "connectTiming provider=moss-live ${tracker.line()}")
         }
         emitConnection("connected", tracker?.snapshot())
+        cue(cuePolicy.connected())
         Log.i("AudioLive", "provider=moss-live ready monotonicMs=${SystemClock.elapsedRealtime()} outputRate=$outputRate")
     }
 
@@ -1237,6 +1256,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
      */
     private fun enterCold(reason: String) {
         if(standbyState != LiveStandbyPolicy.HOT) return
+        cue(cuePolicy.idle("cold_standby", SystemClock.elapsedRealtime()))
         pendingColdCall = null
         standbyState = LiveStandbyPolicy.COLD
         link(LiveLink.Input.Cold)
@@ -1382,6 +1402,17 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         val accepted = ws.send(frame.toByteString())
         if(!accepted && !stopped.get() && current == generation.get()) throw AudioFailure("NETWORK_FAILED", "Live Talk could not send input")
         return accepted
+    }
+
+    private fun cue(effects: List<LiveConnectCuePolicy.Effect>) {
+        for(effect in effects) {
+            when(effect) {
+                is LiveConnectCuePolicy.Effect.Beat -> Log.i("AudioLive", "provider=moss-live connectCue beat=${effect.n}")
+                is LiveConnectCuePolicy.Effect.Silence -> Log.i("AudioLive", "provider=moss-live connectCue ${effect.reason} beats=${effect.beats} waitedMs=${effect.waitedMs}")
+                LiveConnectCuePolicy.Effect.ConnectedTick -> Log.i("AudioLive", "provider=moss-live connectCue connectedTick")
+            }
+            cueSink?.let { sink -> runCatching { sink.apply(effect) } }
+        }
     }
 
     private fun emit(event: LiveAudioEvent) {
