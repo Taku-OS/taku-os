@@ -9,6 +9,8 @@ binder_call(system_server, taku_display)
 binder_call(surfaceflinger, taku_display)
 allow system_server taku_display:fifo_file { getattr read write };
 allow surfaceflinger taku_display:fifo_file { getattr read write };
+# Choreographer receives its vsync channel as a surfaceflinger-owned socket over binder.
+allow taku_display surfaceflinger:unix_stream_socket { read write };
 allow taku_display {
     activity_service
     content_service
