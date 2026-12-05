@@ -14,7 +14,12 @@ import org.json.JSONObject;
 /** Host-only endpoints. NativeBridge and its confirmation validation are production sources. */
 final class PhoneNativeTools {
     @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
-    static Dispatch bindForDispatch(JSONObject call) { return () -> execute(call); }
+    static boolean observedAction(JSONObject call){return false;}
+    static JSONObject bindActionTarget(JSONObject call){return call;}
+    static void actionTurnEnded(String thread,String turn) {}
+    static void clearActionReceipts() {}
+    static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
+    static Dispatch bindForDispatch(JSONObject call,boolean approved) { return () -> execute(call); }
     static void bookingTurnStarted(String thread, String turn) {}
     static void clearBookingTurns() {}
     static final AtomicInteger executions=new AtomicInteger();

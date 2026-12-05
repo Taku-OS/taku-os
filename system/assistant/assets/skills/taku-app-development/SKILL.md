@@ -22,7 +22,8 @@ also qualifies when the current turn supplies a readable menu as its source and 
 no other purpose. Use the ROM menu template for both Menu Scan and manually attached menu photos.
 The on-device compiler and signing tools must be provisioned separately. Use the photo and any
 available OCR rows for content and estimate serving nutrition.
-If a branch is identified, run the source lookup in that workflow before building the app.
+After the toolchain preflight, start the source lookup as soon as the branch and dish names
+are confirmed. Prepare the dish details while the lookup is running if the tool returns a session.
 
 For requests outside the Menu Scan workflow, choose based on the task:
 - Lightweight utility or interactive page: when the React app-kit host, esbuild and API service are actually installed, write real JSX and business code. Read the kit's generation-contract.txt and relevant seed interfaces before using them. UI and Agent calls share the business API.

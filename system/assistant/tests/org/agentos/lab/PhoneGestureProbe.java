@@ -17,7 +17,7 @@ public final class PhoneGestureProbe {
             while((line=input.readLine())!=null)try {
                 JSONObject command=new JSONObject(line),result;
                 if(command.getString("op").equals("touch")) {
-                    int display=PhoneGestures.integer(command,"displayId");
+                    int display=PhoneGestureSession.integer(command,"displayId");
                     result=PhoneGestures.touch(owner,display,command);
                 } else if(command.getString("op").equals("state"))result=PhoneGestures.state();
                 else throw new IllegalArgumentException("Only touch and state are supported");

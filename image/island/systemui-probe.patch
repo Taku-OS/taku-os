@@ -164,7 +164,7 @@
 +    private static final Set<String> PUBLIC = Set.of("capabilities", "canShowIsland");
 +    /** Act on whichever activity the island presents, whoever published it. */
 +    private static final Set<String> GLOBAL = Set.of("next");
-+    private static final Set<String> ADMIN = Set.of("setEnabled", "setAllowed", "setProtocol");
++    private static final Set<String> ADMIN = Set.of("setEnabled", "setAllowed", "setProtocol", "setLockScreen");
 +    /** Name one activity by key; a scoped caller must have published it. */
 +    private static final Set<String> TARGETED =
 +            Set.of("get", "select", "expand", "tap", "dismiss", "hide", "open", "action");
@@ -244,7 +244,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandActivity.kt
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,82 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -272,10 +272,12 @@
 +    val contentService: ComponentName?,
 +    val fallback: String?,
 +    val nativeActions: Map<String, IslandNativeAction> = emptyMap(),
-+    /** `custom` (Taku Island extras), `live-update` or `system`. */
++    /** `custom` (Taku Island extras), `live-update`, `system`, `taku-ai` or `status`. */
 +    val source: String = SOURCE_CUSTOM,
 +    /** [IslandStore] tier, derived from Android roles and SystemUI controllers, never from JSON. */
 +    val tier: Int = IslandStore.TIER_ACTIVITY,
++    /** What SystemUI recognised it as (`call`, `alarm`, `timer`, `media`), never from JSON; null otherwise. */
++    val category: String? = null,
 +) {
 +    /** Capsule content (groups A and B); null means this activity never shows a capsule. */
 +    val compact: JSONObject? get() = payload.optJSONObject("compact")
@@ -284,6 +286,11 @@
 +    val template: String get() = expanded.getString("template")
 +    val title: String get() = expanded.getString("title")
 +    val body: String get() = expanded.optString("body")
++    /**
++     * A capsule and nothing else: no card, no app to open, no actions (Taku AI work). Taps and long
++     * presses on its capsule do nothing; swipes still move to the next activity or hide it.
++     */
++    val capsuleOnly: Boolean get() = source == SOURCE_TAKU_AI
 +    /** Capsule tap: `expand` opens the card, `open` sends the content intent. */
 +    val tap: String get() = payload.optString("tap", "expand")
 +    val cardPosition: String get() = payload.optString("cardPosition", "cover")
@@ -308,6 +315,13 @@
 +        const val SOURCE_CUSTOM = "custom"
 +        const val SOURCE_LIVE_UPDATE = "live-update"
 +        const val SOURCE_SYSTEM = "system"
++        /** A glyph-only system status ([IslandLockStatus]): no card, no actions, never in the store. */
++        const val SOURCE_STATUS = "status"
++        /** Taku AI working on the user's request ([IslandTakuAi]): an activity with a capsule only. */
++        const val SOURCE_TAKU_AI = "taku-ai"
++        /** A status activity's `status` payload field. */
++        const val STATUS_LOCKED = "locked"
++        const val STATUS_UNLOCKED = "unlocked"
 +        /** Reserved picture keys for the notification's own icons (publisher keys cannot start with `_`). */
 +        const val APP_PIC = "_app"
 +        const val LARGE_PIC = "_large"
@@ -468,16 +482,39 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandCameraGeometry.kt
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,47 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
 +import android.graphics.Path
 +import android.graphics.Rect
 +import android.graphics.RectF
++import android.view.View
 +
 +/** Visible camera geometry, distinct from DisplayCutout's padded layout exclusion rectangle. */
 +internal object IslandCameraGeometry {
++    /** Camera centre in the host view's own pixels; [radius] is 0 without a centred punch hole. */
++    class Camera(val x: Int, val y: Float, val radius: Float)
++
++    /**
++     * Where the island's camera circle sits inside [view]: the centred punch hole when the display
++     * has one, else the middle of the view. DisplayCutout's top rectangle is a layout exclusion
++     * (Pixel 8's 122 px box surrounds a 72.5 px hole), so the radius comes from the cutout path;
++     * missing paths and notches report no radius and the capsule draws its design camera.
++     */
++    fun locate(view: View, maxDiameter: Float): Camera {
++        val displayCutout = view.rootWindowInsets?.displayCutout
++        val cutout = displayCutout?.boundingRectTop ?: Rect()
++        val physical = !cutout.isEmpty && cutout.centerX() in view.width / 3..view.width * 2 / 3
++        val location = IntArray(2)
++        view.getLocationOnScreen(location)
++        val camera = if (physical) bounds(displayCutout?.cutoutPath, cutout, maxDiameter) else null
++        val x = if (camera != null) Math.round(camera.centerX()) - location[0]
++            else if (physical) cutout.centerX() - location[0] else view.width / 2
++        return Camera(x, camera?.let { it.centerY() - location[1] } ?: (view.height / 2f),
++            camera?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f)
++    }
++
 +    fun bounds(cutoutPath: Path?, topExclusion: Rect, maxDiameter: Float): RectF? {
 +        if (cutoutPath == null || cutoutPath.isEmpty || topExclusion.isEmpty) return null
 +        // A display path can contain bottom/side cutouts as well. Only inspect the top one.
@@ -557,7 +594,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandCapsuleView.kt
-@@ -0,0 +1,538 @@
+@@ -0,0 +1,643 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -592,7 +629,9 @@
 + * pill shows its text, timer or number in Hanken 12 sp. Another live activity waits as a 32 dp
 + * circle on the far left, where the bar has room; the main capsule never moves for it. On a status
 + * bar shorter than 32 dp everything scales down rather than clipping. Vertical drags are left to
-+ * the shade.
++ * the shade. A system status ([IslandLockStatus]) is the disc alone, holding a padlock. On the lock
++ * screen the status takes the disc of an activity's capsule ([statusOverlay]) and the activity
++ * keeps the pill.
 + */
 +internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
 +    private val longPress: () -> Unit, private val next: () -> Unit, private val hide: () -> Unit) : View(context) {
@@ -641,6 +680,21 @@
 +    private val iconSpent = mutableSetOf<Drawable>()
 +    var secondary = false
 +        private set
++    /** False where the capsule only displays (the lock screen): every touch passes through. */
++    var interactive = true
++        set(value) { field = value; isClickable = value; isLongClickable = value }
++    /**
++     * A status drawn in the disc while the bound activity keeps the pill: the lock screen's padlock
++     * beside a live activity. The activity's own glyph moves into the pill when it has no text.
++     */
++    var statusOverlay: IslandActivity? = null
++    /** Only the activity's glyph may show: no text, timer or number (lock-screen privacy). */
++    var redacted = false
++    /** Padlock shackle: 0 closed, 1 open; null until a status is bound, so the first one does not animate. */
++    private var lockOpen: Float? = null
++    private var lockTarget: Float? = null
++    private var lockAnimation: ValueAnimator? = null
++    private val shackle = Path()
 +    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
 +        override fun onDown(event: MotionEvent) = true
 +        override fun onSingleTapUp(event: MotionEvent): Boolean {
@@ -663,20 +717,27 @@
 +        isClickable = true
 +        isFocusable = true
 +        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-+        setOnClickListener { tap() }
-+        setOnLongClickListener { longPress(); true }
++        // An activity with a capsule only (Taku AI work) has no card or app: its tap and long press do nothing.
++        setOnClickListener { if (item?.capsuleOnly != true) tap() }
++        setOnLongClickListener { if (item?.capsuleOnly != true) longPress(); true }
 +    }
 +
 +    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
 +        super.onInitializeAccessibilityNodeInfo(info)
-+        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Expand"))
++        // A status only announces itself; an activity's gestures do not apply.
++        if (displayOnly(item)) return
++        if (item?.capsuleOnly != true) {
++            info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Expand"))
++        }
 +        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, "Next activity"))
 +        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, "Hide"))
 +    }
 +
++    private fun displayOnly(activity: IslandActivity?) = activity?.source == IslandActivity.SOURCE_STATUS
++
 +    override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean = when (action) {
-+        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> { next(); true }
-+        AccessibilityNodeInfo.ACTION_DISMISS -> { hide(); true }
++        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> if (displayOnly(item)) false else { next(); true }
++        AccessibilityNodeInfo.ACTION_DISMISS -> if (displayOnly(item)) false else { hide(); true }
 +        else -> super.performAccessibilityAction(action, arguments)
 +    }
 +
@@ -759,7 +820,15 @@
 +     * What the disc draws for group A: Taku's AI animation, a progress ring or an icon. Without
 +     * group A it shows the notification's own icon (tinted white), else a plain dot.
 +     */
-+    private fun discSlot(activity: IslandActivity): JSONObject? = glyph(activity.compact?.optJSONObject("a"))
++    private fun discSlot(activity: IslandActivity): JSONObject? = statusOverlay?.let(::statusSlot) ?: ownGlyph(activity)
++
++    private fun statusSlot(status: IslandActivity) = JSONObject().put("type", "lock")
++        .put("open", status.payload.optString("status") == IslandActivity.STATUS_UNLOCKED)
++
++    /** The activity's own glyph, wherever it is drawn. */
++    private fun ownGlyph(activity: IslandActivity): JSONObject? =
++        if (activity.source == IslandActivity.SOURCE_STATUS) statusSlot(activity)
++        else glyph(activity.compact?.optJSONObject("a"))
 +        ?: if (activity.pics.containsKey(IslandActivity.APP_PIC))
 +            JSONObject().put("type", "pic").put("pic", IslandActivity.APP_PIC).put("tint", true) else null
 +
@@ -776,16 +845,21 @@
 +        else -> null
 +    }
 +
-+    /** Group B drawn as a glyph inside the pill (an icon or Taku's AI animation). */
-+    private fun pillGlyph(activity: IslandActivity): JSONObject? =
-+        activity.compact?.optJSONObject("b")?.takeIf { it.optString("type") in setOf("icon", "animation") }?.let(::glyph)
++    /**
++     * Group B drawn as a glyph inside the pill (an icon or Taku's AI animation). Under a status
++     * overlay the disc is taken, so the pill shows the activity's own glyph instead.
++     */
++    private fun pillGlyph(activity: IslandActivity): JSONObject? {
++        val b = activity.compact?.optJSONObject("b")?.takeIf { !redacted && it.optString("type") in setOf("icon", "animation") }?.let(::glyph)
++        return b ?: if (statusOverlay != null) ownGlyph(activity) ?: JSONObject() else null
++    }
 +
 +    /** The publisher's validated accent colour, else Taku's accent. */
 +    private fun accent(activity: IslandActivity): Int = activity.accentColor ?: IslandStyle.ACCENT
 +
 +    /** What the pill says: group B's text, number, clock or percentage. */
 +    private fun pillSlot(activity: IslandActivity): JSONObject? =
-+        activity.compact?.optJSONObject("b")?.takeIf { it.optString("type") in setOf("text", "timer", "countdown", "number", "progress") }
++        activity.compact?.optJSONObject("b")?.takeIf { !redacted && it.optString("type") in setOf("text", "timer", "countdown", "number", "progress") }
 +
 +    private fun pillText(slot: JSONObject?): String = when (slot?.optString("type")) {
 +        "text" -> slot.optString("text")
@@ -860,7 +934,19 @@
 +                }
 +            }
 +        }
-+        contentDescription = "${if (stale) "May be outdated. " else ""}${activity.title}. ${activity.body}. " +
++        bindLock(activity)
++        val overlay = statusOverlay
++        // Taps only where there is a card or an app to reach (TalkBack offers no "double tap" otherwise).
++        val tappable = interactive && !activity.capsuleOnly
++        if (isClickable != tappable) isClickable = tappable
++        if (isLongClickable != tappable) isLongClickable = tappable
++        contentDescription = if (activity.source == IslandActivity.SOURCE_STATUS) activity.title
++            else if (activity.capsuleOnly) (if (overlay != null) "${overlay.title}. " else "") +
++                "${activity.title} Swipe left for the next activity; swipe right to hide." +
++                (if (second != null) " ${second?.title} is also live; tap the circle on the left to show it." else "")
++            else if (overlay != null && redacted) "${overlay.title}. An activity is running."
++            else (if (overlay != null) "${overlay.title}. " else "") +
++            "${if (stale) "May be outdated. " else ""}${activity.title}. ${activity.body}. " +
 +            "Double tap to ${if (activity.tap == "open" && activity.openIntent != null) "open the app" else "expand"}; " +
 +            "long press to expand; swipe left for the next activity; swipe right to hide." +
 +            if (second != null) " ${second?.title} is also live; tap the circle on the left to show it." else ""
@@ -879,7 +965,7 @@
 +            }
 +        }
 +        startIconAnimations()
-+        val moving = listOfNotNull(discSlot(activity), pillGlyph(activity), second?.let(::discSlot))
++        val moving = listOfNotNull(discSlot(activity), pillGlyph(activity), second?.let(::ownGlyph))
 +            .any { it.has("animated") }
 +        if (moving && animation == null && ValueAnimator.areAnimatorsEnabled() && isShown && isAttachedToWindow) animation = ValueAnimator.ofFloat(0f, 1f).apply {
 +            // One repaint clock for both discs. Keep each authored cycle when selection changes:
@@ -902,6 +988,32 @@
 +        invalidate()
 +    }
 +
++    /** The padlock follows the bound status: a change while shown animates the shackle, anything else jumps. */
++    private fun bindLock(activity: IslandActivity) {
++        val status = statusOverlay ?: activity.takeIf { it.source == IslandActivity.SOURCE_STATUS }
++        if (status == null) {
++            lockAnimation?.cancel()
++            lockOpen = null
++            lockTarget = null
++            return
++        }
++        val target = if (status.payload.optString("status") == IslandActivity.STATUS_UNLOCKED) 1f else 0f
++        if (lockTarget == target) return
++        val from = lockOpen
++        lockTarget = target
++        lockAnimation?.cancel()
++        if (from == null || !ValueAnimator.areAnimatorsEnabled() || !isShown) {
++            lockOpen = target
++            return
++        }
++        lockAnimation = ValueAnimator.ofFloat(from, target).apply {
++            duration = LOCK_MS
++            interpolator = android.view.animation.DecelerateInterpolator()
++            addUpdateListener { lockOpen = it.animatedValue as Float; invalidate() }
++            start()
++        }
++    }
++
 +    override fun onAttachedToWindow() {
 +        super.onAttachedToWindow()
 +        item?.let { bind(it, second) }
@@ -910,6 +1022,8 @@
 +    override fun onDetachedFromWindow() {
 +        animation?.cancel()
 +        animation = null
++        lockAnimation?.cancel()
++        lockOpen = lockTarget
 +        stopIconAnimations()
 +        generation++
 +        secondaryGeneration++
@@ -925,6 +1039,7 @@
 +    }
 +
 +    override fun onTouchEvent(event: MotionEvent): Boolean {
++        if (!interactive) return false
 +        if (event.actionMasked == MotionEvent.ACTION_DOWN) { downX = event.x; downY = event.y; vertical = false }
 +        if (event.actionMasked == MotionEvent.ACTION_MOVE && abs(event.y - downY) > abs(event.x - downX) && abs(event.y - downY) > ViewConfiguration.get(context).scaledTouchSlop) {
 +            vertical = true
@@ -1000,6 +1115,7 @@
 +        val motion = slot?.optString("animated").orEmpty()
 +        val icon = slot?.optString("pic")?.let(loaded::get)
 +        when {
++            slot?.optString("type") == "lock" -> drawLock(canvas, cx, cy, lockOpen ?: if (slot.optBoolean("open")) 1f else 0f)
 +            motion == "listening" -> {
 +                paint.color = IslandStyle.TEXT_PRIMARY
 +                val wave = (kotlin.math.sin(listeningPhase * 2 * Math.PI) + 1) / 2
@@ -1054,6 +1170,30 @@
 +    }
 +
 +    /**
++     * White padlock in the 16 dp glyph area: an 11 × 8 dp body under a 1.7 dp shackle. Opening lifts
++     * the shackle 3 dp, so its right leg clears the body while the left one stays in it.
++     */
++    private fun drawLock(canvas: Canvas, cx: Float, cy: Float, open: Float) {
++        // The lifted shackle makes the glyph taller; shift it down to stay centred in the disc.
++        val bodyTop = cy - dp(.7f) + dp(1.5f) * open
++        val arcY = bodyTop - dp(2.6f) - dp(3f) * open
++        val leg = dp(3.1f)
++        paint.color = Color.WHITE
++        paint.style = Paint.Style.FILL
++        canvas.drawRoundRect(cx - dp(5.5f), bodyTop, cx + dp(5.5f), bodyTop + dp(8f), dp(2.2f), dp(2.2f), paint)
++        shackle.rewind()
++        shackle.moveTo(cx - leg, bodyTop + dp(1f))
++        shackle.lineTo(cx - leg, arcY)
++        shackle.arcTo(cx - leg, arcY - leg, cx + leg, arcY + leg, 180f, 180f, false)
++        shackle.lineTo(cx + leg, bodyTop + dp(1f) - dp(4.2f) * open)
++        paint.style = Paint.Style.STROKE
++        paint.strokeWidth = dp(1.7f)
++        paint.strokeCap = Paint.Cap.ROUND
++        canvas.drawPath(shackle, paint)
++        paint.style = Paint.Style.FILL
++    }
++
++    /**
 +     * The waiting activity: a 32 dp circle, as tall as the main disc, with the same 16 dp glyph
 +     * (its own group A, else its notification icon).
 +     */
@@ -1061,7 +1201,7 @@
 +        val other = second ?: return
 +        paint.color = Color.BLACK
 +        canvas.drawCircle(cx, cy, 16 * unit, paint)
-+        drawDisc(canvas, discSlot(other), cx, cy, secondaryIcons)
++        drawDisc(canvas, ownGlyph(other), cx, cy, secondaryIcons)
 +    }
 +
 +    fun state(): JSONObject = JSONObject().put("text", shownText).put("secondary", secondary)
@@ -1090,6 +1230,8 @@
 +    companion object {
 +        /** An app's animated icon loops for at most this long per binding. */
 +        const val ICON_LOOP_MS = 60_000L
++        /** The padlock's shackle opens or closes over this time. */
++        const val LOCK_MS = 300L
 +        private const val ELLIPSIS = "\u2026"
 +        /** Camera centre and pill start from the main capsule's left edge for the 24 dp design camera (dp). */
 +        const val CAMERA_DP = 52
@@ -1578,7 +1720,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandEngine.kt
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,482 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -1595,11 +1737,13 @@
 +import com.android.systemui.dagger.SysUISingleton
 +import com.android.systemui.dagger.qualifiers.Background
 +import com.android.systemui.dagger.qualifiers.Main
++import com.android.systemui.plugins.ActivityStarter
 +import com.android.systemui.settings.UserTracker
 +import com.android.systemui.statusbar.NotificationLockscreenUserManager
 +import com.android.systemui.statusbar.notification.collection.NotifPipeline
 +import com.android.systemui.statusbar.notification.collection.NotificationEntry
 +import com.android.systemui.statusbar.notification.collection.notifcollection.NotifCollectionListener
++import com.android.systemui.statusbar.policy.KeyguardStateController
 +import java.util.concurrent.Executor
 +import javax.inject.Inject
 +import org.json.JSONArray
@@ -1625,6 +1769,8 @@
 +    val policy: IslandPolicy,
 +    private val users: UserTracker,
 +    private val lockscreenUsers: NotificationLockscreenUserManager,
++    private val keyguard: KeyguardStateController,
++    private val activityStarter: dagger.Lazy<ActivityStarter>,
 +    @Main private val handler: Handler,
 +    @Main private val mainExecutor: Executor,
 +    @Background private val worker: Executor,
@@ -1671,8 +1817,37 @@
 +                changed()
 +            }
 +        })
++        // What the lock screen may show follows the lock-screen notification settings, public mode
++        // and per-notification sensitivity, none of which is an island event of its own.
++        lockscreenUsers.addNotificationStateChangedListener(
++            NotificationLockscreenUserManager.NotificationStateChangedListener { if (keyguard.isShowing) changed() })
++        // Coalesced: no recompute without notification-backed activities, never a second one while one
++        // waits, and no render unless their exposure changed ([IslandLockScreenRefresh]).
++        pipeline.addOnAfterRenderListListener {
++            if (lockScreenGate.request(keyguard.isShowing, hasNotificationActivities())) handler.post(lockScreenRefresh)
++        }
 +        refresh()
++    }
 +
++    private val lockScreenGate = IslandLockScreenRefresh()
++    private val lockScreenRefresh = Runnable {
++        val signature = lockScreenSignature()
++        if (lockScreenGate.run(signature)) {
++            changed()
++            lockScreenGate.rendered(signature)
++        }
++    }
++
++    /** Visible activities that come from a posted notification (SystemUI's own sources have none). */
++    private fun notificationActivities() = visible().filter { pipeline.getEntry(it.key) != null }
++
++    private fun hasNotificationActivities() = visible().any { pipeline.getEntry(it.key) != null }
++
++    /** The lock-screen exposure of every notification-backed activity: what a pipeline render can change. */
++    private fun lockScreenSignature(): String = buildString {
++        if (!keyguard.isShowing) return@buildString
++        append(keyguard.canDismissLockScreen()).append('|')
++        for (item in notificationActivities()) append(item.key).append('=').append(lockScreenExposure(item.data)).append(';')
 +    }
 +
 +    fun attachPresentation(value: IslandPresentation) {
@@ -1694,7 +1869,7 @@
 +        }
 +        val extras = sbn.notification.extras
 +        val candidate = sbn.notification.isPromotedOngoing || extras.containsKey(IslandExtractor.EXTRA_V2) ||
-+            IslandSystemNotifications.candidate(sbn.notification)
++            IslandSystemNotifications.candidate(sbn.notification) || IslandSystemNotifications.media(sbn.notification)
 +        if (!candidate) {
 +            store.remove(entry.key)
 +            changed()
@@ -1763,6 +1938,29 @@
 +        diagnostics.addLast(message.take(512))
 +    }
 +
++    /** The phone shows the keyguard and it cannot be dismissed without a credential. */
++    private fun locked() = keyguard.isShowing && !keyguard.canDismissLockScreen()
++
++    /**
++     * What the lock screen may show of [activity] right now ([IslandLockScreenPolicy]). SystemUI's
++     * own sources have no notification and no privacy setting; everything else follows the
++     * notification's visibility and the user's lock-screen notification settings.
++     */
++    fun lockScreenExposure(activity: IslandActivity): Int {
++        val entry = pipeline.getEntry(activity.key)
++        val authenticated = keyguard.canDismissLockScreen()
++        val redaction = entry != null &&
++            lockscreenUsers.getRedactionType(entry) != NotificationLockscreenUserManager.REDACTION_TYPE_NONE
++        // Only asked when it matters: a separate work challenge outlives the device's authentication.
++        val profileLocked = redaction && authenticated && activity.userId != lockscreenUsers.currentUserId &&
++            lockscreenUsers.needsSeparateWorkChallenge(activity.userId) &&
++            context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked(activity.userId) != false
++        return IslandLockScreenPolicy.exposure(policy.lockScreen, activity.tier, activity.nativeAssistant, authenticated,
++            entry?.sbn?.notification?.visibility == android.app.Notification.VISIBILITY_SECRET,
++            entry == null || lockscreenUsers.userAllowsNotificationsInPublic(activity.userId),
++            redaction, profileLocked)
++    }
++
 +    private fun visible() = if (policy.enabled) store.active(SystemClock.elapsedRealtime()) else emptyList()
 +
 +    /** Not extracted yet: a brand-new post whose heads-up decision precedes asynchronous extraction. */
@@ -1790,6 +1988,7 @@
 +    private fun admitted(key: String) = Looper.myLooper() == handler.looper && store.admit(key)
 +
 +    private fun changed() {
++        lockScreenGate.invalidate()
 +        trackedKeys = store.keys()
 +        val active = visible()
 +        presentation?.render(active)
@@ -1818,6 +2017,7 @@
 +        .put("expiresElapsedMs", entry.expiresAt).put("stale", entry.stale(SystemClock.elapsedRealtime()))
 +        .put("dismissed", entry.dismissed).put("active", entry.active(SystemClock.elapsedRealtime()))
 +        .put("triggeredAtElapsedMs", entry.triggeredAt).put("source", entry.data.source).put("tier", entry.data.tier)
++        .put("category", entry.data.category ?: JSONObject.NULL)
 +        .put("timeoutKind", timeoutKind(entry))
 +        .put("availableActions", JSONArray((entry.data.actions.map { (id, action) -> JSONObject().put("id", id).put("title", action.title) } +
 +            entry.data.nativeActions.map { (id, action) -> JSONObject().put("id", id).put("title", action.title) })))
@@ -1827,7 +2027,8 @@
 +    private fun timeoutKind(entry: IslandStore.Entry<IslandActivity>): String {
 +        val requested = entry.data.payload.optInt("timeoutS", 0)
 +        return when {
-+            entry.key.startsWith("taku:system:") || requested >= IslandStore.MAX_LIFETIME_S -> "cap"
++            // SystemUI's own sources (putSystem) last as long as their source, up to the cap.
++            entry.key.startsWith("taku:system:") || entry.key == IslandTakuAi.KEY || requested >= IslandStore.MAX_LIFETIME_S -> "cap"
 +            requested > 0 -> "explicit"
 +            else -> "default"
 +        }
@@ -1876,7 +2077,7 @@
 +                .put("enabled", policy.enabled).put("presentationAttached", presentation != null)
 +                .put("takuProducer", IslandRuntime.producerStatus)
 +                .put("compiledAndDeviceVerified", false)
-+                .put("operations", JSONArray(listOf("list", "get", "select", "next", "tap", "expand", "collapse", "dismiss", "hide", "action", "open", "settings", "setEnabled", "setAllowed")))
++                .put("operations", JSONArray(listOf("list", "get", "select", "next", "tap", "expand", "collapse", "dismiss", "hide", "action", "open", "settings", "setEnabled", "setAllowed", "setLockScreen")))
 +            "canShowIsland" -> JSONObject().put("ok", true).put("enabled", policy.enabled)
 +                .put("package", arg ?: JSONObject.NULL).put("customAllowed", arg != null && policy.canPost(arg))
 +                .put("platformSigned", arg != null && policy.platformSigned(arg))
@@ -1888,11 +2089,13 @@
 +            "settings" -> JSONObject().put("ok", true).put("settings", if (scoped) scopedSettings() else policy.snapshot())
 +            "setEnabled" -> mutate { policy.setEnabled(requireNotNull(arg) { "missing_value" }) }
 +            "setAllowed" -> mutate { policy.setAllowed(arg.orEmpty()) }
++            "setLockScreen" -> mutate { policy.setLockScreen(requireNotNull(arg) { "missing_value" }) }
 +            "setProtocol" -> IslandRuntime.error("read_only_protocol")
 +            "expand" -> mutate(scope) {
 +                require(policy.enabled) { "island_disabled" }
 +                require(store.get(arg)?.active(SystemClock.elapsedRealtime()) == true) { "not_found" }
-+                require(presentation?.expand(requireNotNull(arg)) == true) { "presentation_unavailable" }
++                require(store.get(arg)?.data?.capsuleOnly != true) { NO_CARD }
++                require(presentation?.expand(requireNotNull(arg)) == true) { unavailable() }
 +            }
 +            "collapse" -> mutate(scope) { presentation?.collapse("agent") }
 +            "select" -> mutate(scope) { require(presentation?.select(requireNotNull(arg) { "missing_key" }) == true) { "not_found" } }
@@ -1902,9 +2105,13 @@
 +                // A capsule tap exists only while the island is on, whichever way the tap resolves.
 +                require(policy.enabled) { "island_disabled" }
 +                val activity = requireActivity(arg)
++                // Taku AI work has no card or app: its capsule's tap does nothing.
++                require(!activity.capsuleOnly) { NO_CARD }
 +                val intent = activity.openIntent
-+                if (activity.tap == "open" && intent != null) opened(activity.key, intent)
-+                else require(presentation?.expand(activity.key) == true) { "presentation_unavailable" }
++                if (activity.tap == "open" && intent != null) {
++                    require(!locked() || IslandLockScreenPolicy.openWhileLocked(activity.tier)) { LOCKED }
++                    opened(activity.key, intent)
++                } else require(presentation?.expand(activity.key) == true) { unavailable() }
 +            }
 +            "dismiss", "hide" -> mutate(scope) {
 +                require(arg != null && store.dismiss(arg)) { "not_found" }
@@ -1912,19 +2119,29 @@
 +            }
 +            "open" -> mutate(scope) {
 +                val activity = requireActivity(arg)
-+                opened(activity.key, activity.openIntent ?: throw IllegalArgumentException("action_unavailable"))
++                val intent = activity.openIntent ?: throw IllegalArgumentException("action_unavailable")
++                // Opening the app needs the user (the GUI asks for the credential, an Agent cannot),
++                // except call and alarm screens, which show over the keyguard.
++                require(!locked() || IslandLockScreenPolicy.openWhileLocked(activity.tier)) { LOCKED }
++                opened(activity.key, intent)
 +            }
 +            "action" -> mutate(scope) {
 +                val activity = requireActivity(arg)
 +                val request = JSONObject(extra ?: throw IllegalArgumentException("missing_action"))
 +                val id = request.getString("id")
 +                val native = activity.nativeActions[id]
++                val app = if (native == null) activity.actions[id] else null
++                // The button's own isAuthenticationRequired holds on every card, media, call and alarm ones too.
++                require(!locked() || IslandLockScreenPolicy.actionWhileLocked(activity.tier, native != null, activity.category,
++                    app?.isAuthenticationRequired == true)) { LOCKED }
++                // The lock screen's card takes no keyboard focus; a reply waits for the unlocked card.
++                require(!request.has("reply") || !keyguard.isShowing) { "reply_unavailable_on_lock_screen" }
 +                if (native != null) {
 +                    require(!request.has("reply")) { "reply_unavailable" }
 +                    native.run()
 +                    return@mutate
 +                }
-+                val action = activity.actions[id] ?: throw IllegalArgumentException("action_unavailable")
++                val action = app ?: throw IllegalArgumentException("action_unavailable")
 +                val fill = Intent()
 +                if (request.has("reply")) {
 +                    val reply = request.getString("reply")
@@ -1956,7 +2173,16 @@
 +        presentation?.collapse("opened:$key")
 +    }
 +
++    /** An operation the lock screen cannot present: locked content needs the user, anything else is the surface. */
++    private fun unavailable() = if (locked()) LOCKED else "presentation_unavailable"
++
 +    private fun send(intent: android.app.PendingIntent, fill: Intent = Intent()) {
++        // Authenticated but still on the lock screen: an activity only shows once the keyguard has
++        // gone. While locked, only call and alarm screens get here, and they show over the keyguard.
++        if (intent.isActivity && keyguard.isShowing && keyguard.canDismissLockScreen()) {
++            activityStarter.get().startPendingIntentDismissingKeyguard(intent)
++            return
++        }
 +        val options = ActivityOptions.makeBasic()
 +            .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
 +        intent.send(context, 0, fill, null, handler, null, options.toBundle())
@@ -1969,10 +2195,17 @@
 +        JSONObject().put("ok", true).put("state",
 +            if (scope == IslandAccessPolicy.ALL_ACTIVITIES) JSONObject(snapshot) else state(scope))
 +    } catch (failure: Exception) { IslandRuntime.error(failure.message ?: "operation_failed") }
++
++    companion object {
++        /** The operation needs the user to authenticate; an Agent can never do that for them. */
++        const val LOCKED = "locked"
++        /** `expand` or `tap` on an activity that has a capsule only ([IslandActivity.capsuleOnly]). */
++        const val NO_CARD = "no_card"
++    }
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandExtractor.kt
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,221 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -2019,6 +2252,9 @@
 +                        }
 +                    } else error = result.error
 +                }
++            }
++            if (IslandSystemNotifications.media(notification)) {
++                return Extraction(baseline(sbn, IslandLockScreenPolicy.MEDIA, error), error)
 +            }
 +            if (notification.isPromotedOngoing) {
 +                return Extraction(baseline(sbn, null, error), error)
@@ -2084,8 +2320,9 @@
 +    }
 +
 +    /**
-+     * Android Live Update (or call/alarm/stopwatch adapter) mapped onto the canonical payload:
-+     * A = large icon, else the small icon; B = short critical text, else chronometer, else `when`.
++     * Android Live Update (or call/alarm/stopwatch/Now Playing adapter) mapped onto the canonical
++     * payload: A = large icon, else the small icon; B = short critical text, else chronometer, else
++     * `when`. Now Playing puts the track title in B and keeps the notification's transport actions.
 +     */
 +    private fun baseline(sbn: StatusBarNotification, category: String?, fallback: String?): IslandActivity {
 +        val n = sbn.notification
@@ -2094,7 +2331,10 @@
 +        n.smallIcon?.let { if (validIcon(it, sbn.packageName)) pics[APP_PIC] = it }
 +        n.getLargeIcon()?.let { if (validIcon(it, sbn.packageName)) pics[LARGE_PIC] = it }
 +        val critical = extras.getCharSequence(Notification.EXTRA_SHORT_CRITICAL_TEXT)?.toString()?.take(16)
++        val media = category == IslandLockScreenPolicy.MEDIA
++        val track = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() }
 +        val b = when {
++            media -> track?.let { JSONObject().put("type", "text").put("text", it.take(40)) }
 +            !critical.isNullOrBlank() -> JSONObject().put("type", "text").put("text", critical)
 +            n.`when` > 0 && extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) -> JSONObject()
 +                .put("type", if (extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)) "countdown" else "timer")
@@ -2147,7 +2387,8 @@
 +        }
 +        return IslandActivity(sbn.key, sbn.packageName, sbn.uid, sbn.userId, payload, pics,
 +            actions, n.contentIntent?.takeIf { it.creatorUid == sbn.uid } ?: n.fullScreenIntent?.takeIf { it.creatorUid == sbn.uid },
-+            null, fallback, source = if (category != null) IslandActivity.SOURCE_SYSTEM else IslandActivity.SOURCE_LIVE_UPDATE, tier = tier)
++            null, fallback, source = if (category != null && !media) IslandActivity.SOURCE_SYSTEM else IslandActivity.SOURCE_LIVE_UPDATE,
++            tier = tier, category = category)
 +    }
 +
 +    /** Progress from Android 16 ProgressStyle (rebuilt from extras) or the legacy progress extras. */
@@ -2276,6 +2517,393 @@
 +    VisualInterruptionFilter(setOf(VisualInterruptionType.PEEK), "taku island presents this activity") {
 +    override fun shouldSuppress(entry: NotificationEntry): Boolean =
 +        presenter.replacesHeadsUp(entry.key) { engine.headsUpCandidate(entry.sbn) }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandLockScreenCard.kt
+@@ -0,0 +1,133 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island
++
++import android.content.Context
++import android.graphics.Outline
++import android.graphics.drawable.GradientDrawable
++import android.view.View
++import android.view.ViewOutlineProvider
++import android.widget.FrameLayout
++import org.json.JSONObject
++
++/**
++ * The island's expanded card as an ordinary view, for the lock screen's card column. It draws the
++ * same native cards as [IslandCardWindow] ([IslandAssistantCard], [IslandProgressCard],
++ * [IslandTemplateCard]) with the same fill and corners, but it is part of the page: no window, no
++ * backdrop blur, never over the camera, and no remote surface from the publisher (an app's live
++ * surface stays off the keyguard, so the native template always shows).
++ *
++ * [command] is the island operation a control asks for (`open`, `action`), as (method, key, extra);
++ * the host decides how to run it on the lock screen. [fold] is the card's handle, swipe up or
++ * Close button.
++ */
++class IslandLockScreenCard(context: Context, private val command: (String, String?, String?) -> Unit,
++    private val fold: () -> Unit) : FrameLayout(context) {
++    private val density = resources.displayMetrics.density
++    private var activity: IslandActivity? = null
++    private var kind = ""
++    private var assistant: IslandAssistantCard? = null
++    private var progress: IslandProgressCard? = null
++    private var template: IslandTemplateCard? = null
++    private val fill = GradientDrawable().apply { cornerRadius = IslandStyle.CORNER_DP * density }
++
++    init {
++        background = fill
++        clipToOutline = true
++        outlineProvider = object : ViewOutlineProvider() {
++            override fun getOutline(view: View, outline: Outline) {
++                outline.setRoundRect(0, 0, view.width, view.height, IslandStyle.CORNER_DP * density)
++            }
++        }
++        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
++        visibility = View.GONE
++    }
++
++    /** Key of a payload the card could not draw; it stays folded rather than crashing the keyguard. */
++    private var failedKey: String? = null
++
++    /**
++     * The activity whose card to draw, or null for none. A different kind of card rebuilds the
++     * content. A payload the card cannot draw folds it (the capsule shows the activity instead), as
++     * the status bar closes its card on `render_failed`.
++     */
++    fun show(next: IslandActivity?) {
++        try { bind(next) } catch (failure: Exception) { fail(next, failure) }
++    }
++
++    private fun fail(next: IslandActivity?, failure: Exception) {
++        android.util.Log.w(TAG, "island card cannot draw ${next?.key}", failure)
++        failedKey = next?.key
++        activity = null
++        kind = ""
++        removeAllViews()
++        assistant = null
++        progress = null
++        template = null
++        visibility = View.GONE
++        post { fold() }
++    }
++
++    private fun bind(next: IslandActivity?) {
++        if (next === activity) return
++        activity = next
++        if (next == null) {
++            visibility = View.GONE
++            return
++        }
++        val wanted = (if (next.nativeAssistant) "assistant" else if (next.nativeProgressCard) "progress" else "template") + "|" + next.key
++        if (wanted != kind) {
++            kind = wanted
++            removeAllViews()
++            assistant = null
++            progress = null
++            template = null
++            val collapse: (String) -> Unit = { fold() }
++            val content: View = when {
++                next.nativeAssistant -> IslandAssistantCard(context, command, collapse).also { assistant = it }
++                next.nativeProgressCard -> IslandProgressCard(context, command, collapse).also { progress = it }
++                else -> IslandTemplateCard(context, command, collapse).also { template = it }
++            }
++            addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
++        }
++        fill.setColor(IslandStyle.cardFill(next))
++        assistant?.update(next)
++        progress?.update(next)
++        template?.update(next)
++        failedKey = null
++        visibility = View.VISIBLE
++        requestLayout()
++    }
++
++    /** As tall as the native card asks for at this width, at most a third of the screen, like the window. */
++    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
++        val width = MeasureSpec.getSize(widthMeasureSpec)
++        val current = activity
++        val wanted = try {
++            when {
++                current == null -> 0
++                assistant != null -> assistant!!.desiredHeight(current, width)
++                progress != null -> progress!!.desiredHeight(current, width)
++                else -> template!!.heightFor(width)
++            }
++        } catch (failure: Exception) {
++            fail(current, failure)
++            0
++        }
++        val height = minOf(wanted, resources.displayMetrics.heightPixels / 3)
++        super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
++            MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
++    }
++
++    fun state(): JSONObject = JSONObject().put("key", activity?.key ?: JSONObject.NULL)
++        .put("renderFailed", failedKey ?: JSONObject.NULL)
++        .put("visible", visibility == View.VISIBLE && isShown)
++        .put("layout", kind.substringBefore('|')).put("renderer", "systemui-native")
++        .put("width", width).put("height", height)
++        .put("assistant", assistant?.state() ?: JSONObject.NULL)
++        .put("template", template?.state() ?: JSONObject.NULL)
++        .put("progress", progress?.state() ?: JSONObject.NULL)
++
++    private companion object {
++        const val TAG = "IslandLockScreenCard"
++    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandLockScreenPolicy.java
+@@ -0,0 +1,101 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island;
++
++import java.util.List;
++import java.util.Set;
++
++/**
++ * What the lock screen may show and run for one island activity. Pure rules; the inputs come from
++ * Android (notification visibility, the user's lock-screen notification settings, the keyguard),
++ * never from the publisher's JSON.
++ *
++ * Activities stay on the lock screen in full while the phone is locked, like Live Activities on
++ * iOS; ordinary notifications keep the lock screen's own hide-until-authenticated rule.
++ */
++public final class IslandLockScreenPolicy {
++    /** Not on the lock screen. */
++    public static final int HIDDEN = 0;
++    /** Present, but only as its glyph: no text, timer, number or card. */
++    public static final int GLYPH = 1;
++    /** Capsule and card with their content. */
++    public static final int FULL = 2;
++
++    /** Field [IslandActivity#category] of a Now Playing activity. */
++    public static final String MEDIA = "media";
++
++    private IslandLockScreenPolicy() {}
++
++    /**
++     * @param enabled the "show activities on the lock screen" setting
++     * @param tier {@link IslandStore} tier; calls, alarms, recording and casting, and Taku AI work
++     *     ({@link IslandStore#TIER_TAKU_AI}) are below {@link IslandStore#TIER_ACTIVITY}
++     * @param assistant Taku Agent's assistant activity, available only after authentication
++     * @param authenticated the keyguard can be dismissed without a credential
++     * @param secret the notification is {@code VISIBILITY_SECRET}
++     * @param allowedOnLockScreen the user shows this user's notifications on the lock screen
++     * @param needsRedaction Android would show this notification's public version on a locked
++     *     screen (sensitive content hidden by the user's setting, a one-time code). Android keeps
++     *     reporting it while the keyguard shows, also after the user has authenticated.
++     * @param profileLocked the notification's profile has its own challenge and is still locked
++     */
++    public static int exposure(boolean enabled, int tier, boolean assistant, boolean authenticated,
++            boolean secret, boolean allowedOnLockScreen, boolean needsRedaction, boolean profileLocked) {
++        if (!enabled) return HIDDEN;
++        // Stock Android already shows and operates calls, alarms and recording over the lock screen.
++        // Taku AI work is SystemUI's own text about the user's own request on this lock screen: no
++        // notification content, so there is nothing to hide while locked.
++        if (tier < IslandStore.TIER_ACTIVITY) return FULL;
++        if (secret || !allowedOnLockScreen) return HIDDEN;
++        if (assistant && !authenticated) return HIDDEN;
++        // Authenticating reveals the content, except for a profile that is still locked.
++        return needsRedaction && (!authenticated || profileLocked) ? GLYPH : FULL;
++    }
++
++    /**
++     * Whether a tap may open the activity's screen while the phone is locked: calls and alarms,
++     * whose screens show over the keyguard as in stock Android. Anything else needs the user first.
++     */
++    public static boolean openWhileLocked(int tier) {
++        return tier <= IslandStore.TIER_ALARM;
++    }
++
++    /**
++     * Whether an action button runs while the phone is locked: SystemUI's own controller actions
++     * (stop recording, stop casting), call and alarm actions, and Now Playing transport controls.
++     * Everything else, and opening the app, needs the user to authenticate first. Taku AI work has no
++     * actions, so an Agent's `action` on it answers `action_unavailable`, not `locked`.
++     */
++    public static boolean actionWhileLocked(int tier, boolean nativeAction, String category) {
++        return actionWhileLocked(tier, nativeAction, category, false);
++    }
++
++    /**
++     * As above, for one button: an app button that asks for the user itself
++     * ({@code Notification.Action#isAuthenticationRequired}) waits for authentication even on a
++     * call, alarm or Now Playing card, as the stock shade's buttons do.
++     */
++    public static boolean actionWhileLocked(int tier, boolean nativeAction, String category, boolean authenticationRequired) {
++        if (authenticationRequired) return false;
++        return nativeAction || tier < IslandStore.TIER_ACTIVITY || MEDIA.equals(category);
++    }
++
++    /**
++     * The key of the activity whose card the lock screen pins, or null.
++     *
++     * @param order the activities the lock screen may show, in island order
++     * @param shown the one the lock screen shows (the island's selection)
++     * @param capsuleOnly activities without a card (Taku AI work)
++     * @param full activities the lock screen may show in full ({@link #FULL})
++     * @return the shown activity when it has a card and may show in full. While the shown one has a
++     *     capsule only, the first activity in order that has a card and may show in full: the card
++     *     already pinned stays in the list while Taku works, instead of the column jumping.
++     */
++    public static String cardKey(List<String> order, String shown, Set<String> capsuleOnly, Set<String> full) {
++        if (shown == null) return null;
++        if (!capsuleOnly.contains(shown)) return full.contains(shown) ? shown : null;
++        for (String key : order) {
++            if (!capsuleOnly.contains(key) && full.contains(key)) return key;
++        }
++        return null;
++    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandLockScreenRefresh.java
+@@ -0,0 +1,45 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island;
++
++/**
++ * When a notification-pipeline render should recompute the island's lock-screen exposure. The pipeline
++ * renders often while the keyguard shows, and each recompute asks every notification-backed activity
++ * for its redaction (and, for a separate work challenge, whether that profile is locked). So: only
++ * while the keyguard shows and the store holds notification-backed activities, at most one recompute
++ * pending at a time, and the island re-renders only when the exposure signature differs from what it
++ * last rendered. Main thread only; pure Java for host tests.
++ */
++public final class IslandLockScreenRefresh {
++    private boolean pending;
++    private String rendered;
++
++    /** A pipeline render happened: whether to post a recompute now. */
++    public boolean request(boolean keyguardShowing, boolean notificationBacked) {
++        if (!keyguardShowing || !notificationBacked || pending) return false;
++        pending = true;
++        return true;
++    }
++
++    /**
++     * The posted recompute runs with the current exposure [signature]: whether the island must render
++     * it. Afterwards a new render may be requested again.
++     */
++    public boolean run(String signature) {
++        pending = false;
++        return !signature.equals(rendered);
++    }
++
++    /** The island rendered with this exposure [signature]. */
++    public void rendered(String signature) {
++        rendered = signature;
++    }
++
++    /** The island rendered for another reason; the next recompute renders whatever it finds. */
++    public void invalidate() {
++        rendered = null;
++    }
++
++    public boolean pending() {
++        return pending;
++    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandLockStatus.kt
+@@ -0,0 +1,96 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island
++
++import android.content.Context
++import android.os.Handler
++import android.os.Process
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.dagger.qualifiers.Main
++import com.android.systemui.statusbar.policy.KeyguardStateController
++import javax.inject.Inject
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import org.json.JSONObject
++
++/**
++ * The device's lock state as an island status: a padlock in the capsule's disc, with no pill, card
++ * or actions. It is not a live activity, so it never enters [IslandStore] and neither the island
++ * switch nor an activity's lifetime applies to it.
++ *
++ * Locked while the keyguard shows and cannot be dismissed without authenticating. Authenticating
++ * (or the keyguard leaving) turns it into the open padlock for [UNLOCKED_MS], after which the
++ * status ends. The lock screen draws it in [IslandStatusView]; once the keyguard has gone the
++ * status-bar capsule shows the open padlock, and gets the full time again so an unlock that goes
++ * straight home is still seen. A keyguard that never needs authentication has no status.
++ */
++@SysUISingleton
++class IslandLockStatus @Inject constructor(
++    private val context: Context,
++    private val keyguard: KeyguardStateController,
++    @Main private val handler: Handler,
++) {
++    enum class State(val wire: String?) { NONE(null), LOCKED(IslandActivity.STATUS_LOCKED), UNLOCKED(IslandActivity.STATUS_UNLOCKED) }
++
++    private val mutable = MutableStateFlow(State.NONE)
++    val state: StateFlow<State> = mutable.asStateFlow()
++    private var wasShowing = false
++    private val end = Runnable { mutable.value = State.NONE }
++    private val activities = mapOf(State.LOCKED to build("Locked", State.LOCKED), State.UNLOCKED to build("Unlocked", State.UNLOCKED))
++
++    init {
++        keyguard.addCallback(object : KeyguardStateController.Callback {
++            override fun onKeyguardShowingChanged() = update()
++            override fun onUnlockedChanged() = update()
++        })
++        update()
++    }
++
++    private fun update() {
++        val showing = keyguard.isShowing
++        val locked = showing && !keyguard.canDismissLockScreen()
++        when {
++            locked -> {
++                handler.removeCallbacks(end)
++                mutable.value = State.LOCKED
++            }
++            mutable.value == State.LOCKED -> {
++                mutable.value = State.UNLOCKED
++                endLater()
++            }
++            // The keyguard has just gone: the open padlock moves to the status bar.
++            mutable.value == State.UNLOCKED && wasShowing && !showing -> endLater()
++        }
++        wasShowing = showing
++    }
++
++    private fun endLater() {
++        handler.removeCallbacks(end)
++        handler.postDelayed(end, UNLOCKED_MS)
++    }
++
++    /** The capsule content for the current state, or null without a status. */
++    fun activity(): IslandActivity? = activities[mutable.value]
++
++    /** The open padlock only: what the status bar shows after the keyguard has gone. */
++    fun unlocked(): IslandActivity? = activity().takeIf { mutable.value == State.UNLOCKED }
++
++    /** Ends the open padlock early (a tap on it). The locked state cannot be dismissed. */
++    fun dismiss() {
++        if (mutable.value != State.UNLOCKED) return
++        handler.removeCallbacks(end)
++        mutable.value = State.NONE
++    }
++
++    // The status belongs to the device, not to a user's notifications: SystemUI's own user (0).
++    private fun build(title: String, status: State) = IslandActivity(KEY, context.packageName, Process.myUid(),
++        0, JSONObject().put("version", 2).put("status", status.wire).put("compact", JSONObject())
++            .put("expanded", JSONObject().put("template", "basic").put("title", title)),
++        emptyMap(), emptyMap(), null, null, null, source = IslandActivity.SOURCE_STATUS)
++
++    companion object {
++        const val KEY = "taku:status:lock"
++        /** How long the open padlock stays before the island returns to normal. */
++        const val UNLOCKED_MS = 1500L
++    }
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandModule.kt
@@ -2814,7 +3442,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandPolicy.kt
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,153 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -2836,6 +3464,9 @@
 +        private set
 +    var allowedPackages: Set<String> = emptySet()
 +        private set
++    /** Activities also show on the lock screen. The lock status (padlock) is not an activity. */
++    var lockScreen = true
++        private set
 +    var lastError: String? = null
 +        private set
 +    private var onChanged: () -> Unit = {}
@@ -2845,7 +3476,7 @@
 +        val observer = object : ContentObserver(handler) {
 +            override fun onChange(selfChange: Boolean) { reload() }
 +        }
-+        for (key in listOf(ENABLED, ALLOWED, PROTOCOL)) {
++        for (key in listOf(ENABLED, ALLOWED, PROTOCOL, LOCK_SCREEN)) {
 +            context.contentResolver.registerContentObserver(Settings.Global.getUriFor(key), false, observer)
 +        }
 +        reload()
@@ -2889,6 +3520,12 @@
 +        reload()
 +    }
 +
++    fun setLockScreen(value: String) {
++        require(value == "0" || value == "1") { "invalid_lock_screen" }
++        require(Settings.Global.putString(context.contentResolver, LOCK_SCREEN, value)) { "settings_write_failed" }
++        reload()
++    }
++
 +    fun setAllowed(value: String) {
 +        val packages = validatePackages(value)
 +        require(Settings.Global.putString(context.contentResolver, ALLOWED, packages.sorted().joinToString(","))) {
@@ -2897,14 +3534,24 @@
 +        reload()
 +    }
 +
-+    fun snapshot(): JSONObject = JSONObject().put("enabled", enabled).put("protocol", PROTOCOL_VERSION)
++    fun snapshot(): JSONObject = JSONObject().put("enabled", enabled).put("lockScreen", lockScreen).put("protocol", PROTOCOL_VERSION)
 +        .put("allowedPackages", JSONArray(allowedPackages.sorted())).put("error", lastError ?: JSONObject.NULL)
 +
 +    private fun reload() {
 +        val resolver = context.contentResolver
 +        val oldEnabled = enabled
 +        val oldAllowed = allowedPackages
++        val oldLockScreen = lockScreen
 +        lastError = null
++        when (Settings.Global.getString(resolver, LOCK_SCREEN)) {
++            null -> Settings.Global.putString(resolver, LOCK_SCREEN, if (lockScreen) "1" else "0")
++            "0" -> lockScreen = false
++            "1" -> lockScreen = true
++            else -> {
++                lastError = "invalid_lock_screen"
++                Settings.Global.putString(resolver, LOCK_SCREEN, if (lockScreen) "1" else "0")
++            }
++        }
 +        val rawEnabled = Settings.Global.getString(resolver, ENABLED)
 +        when (rawEnabled) {
 +            null -> Settings.Global.putString(resolver, ENABLED, if (enabled) "1" else "0")
@@ -2926,7 +3573,7 @@
 +        // capability marker; provider/cmd reject protocol writes synchronously.
 +        if (Settings.Global.getString(resolver, PROTOCOL) != PROTOCOL_VERSION.toString())
 +            Settings.Global.putString(resolver, PROTOCOL, PROTOCOL_VERSION.toString())
-+        if (enabled != oldEnabled || allowedPackages != oldAllowed) onChanged()
++        if (enabled != oldEnabled || allowedPackages != oldAllowed || lockScreen != oldLockScreen) onChanged()
 +    }
 +
 +    private fun validatePackages(value: String): Set<String> {
@@ -2942,6 +3589,7 @@
 +    companion object {
 +        const val ENABLED = "taku_island_enabled"
 +        const val ALLOWED = "taku_island_allowed_packages"
++        const val LOCK_SCREEN = "taku_island_lock_screen"
 +        const val PROTOCOL = "taku_island_protocol"
 +        /** The Taku Island protocol (`taku.island.v2`); there is no other custom wire version. */
 +        const val PROTOCOL_VERSION = 2
@@ -2973,13 +3621,12 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandPresenter.kt
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,490 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
 +import android.content.Context
 +import android.content.res.Configuration
-+import android.graphics.Rect
 +import android.os.Handler
 +import android.os.SystemClock
 +import android.view.Display
@@ -3000,6 +3647,9 @@
 +import com.android.systemui.statusbar.policy.KeyguardStateController
 +import javax.inject.Inject
 +import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
 +import kotlinx.coroutines.flow.collect
 +import kotlinx.coroutines.launch
 +import org.json.JSONArray
@@ -3014,6 +3664,7 @@
 +    private val keyguard: KeyguardStateController,
 +    private val headsUp: HeadsUpManager,
 +    private val foreground: IslandForeground,
++    private val lock: IslandLockStatus,
 +    @Main private val handler: Handler,
 +    @Application private val scope: CoroutineScope,
 +) : IslandPresentation {
@@ -3028,6 +3679,8 @@
 +    private var cardRevision = -1L
 +    private var reason = "startup"
 +    private var automatic = false
++    /** The capsule currently draws the lock status instead of an activity. */
++    private var statusShown = false
 +    /** Keys whose heads-up the island replaces right now; read by the interruption filter. */
 +    @Volatile private var presentable: Set<String> = emptySet()
 +    // Consume an accepted alert window once, not once per notification revision. Quiet updates,
@@ -3035,6 +3688,21 @@
 +    private val alertedUntil = mutableMapOf<String, Long>()
 +    private data class Relocated(val view: View, val parent: ViewGroup, val index: Int, val params: ViewGroup.LayoutParams)
 +    private val relocated = mutableListOf<Relocated>()
++
++    /**
++     * What the lock screen draws. The status bar's window is under the keyguard, so the lock screen
++     * hosts its own views for the same island (system/lockscreen: [IslandStatusView] for the capsule,
++     * [IslandLockScreenCard] for the card). [activity] is the selected activity the lock screen may
++     * show; [redacted] limits it to its glyph; [card] is the pinned card: [activity]'s own, or, while
++     * [activity] has a capsule only (Taku AI work), the card of the first activity that has one
++     * ([IslandLockScreenPolicy.cardKey]). The capsule draws [activity] unless it is [card].
++     */
++    data class LockScreen(val activity: IslandActivity? = null, val redacted: Boolean = false, val card: IslandActivity? = null)
++    private val lockScreenState = MutableStateFlow(LockScreen())
++    val lockScreen: StateFlow<LockScreen> = lockScreenState.asStateFlow()
++    /** Lock-screen cards the user folded; they stay folded until the keyguard goes or a new alert. */
++    private val folded = mutableSetOf<String>()
++
 +    private val layout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutCapsule() }
 +
 +    fun start() {
@@ -3050,6 +3718,8 @@
 +                if (keyguard.isShowing) collapse("keyguard")
 +                layoutCapsule()
 +            }
++            // Authentication changes what the lock screen may show.
++            override fun onUnlockedChanged() = layoutCapsule()
 +        })
 +        headsUp.addListener(object : OnHeadsUpChangedListener {
 +            override fun onHeadsUpStateChanged(entry: com.android.systemui.statusbar.notification.collection.NotificationEntry, isHeadsUp: Boolean) {
@@ -3066,6 +3736,7 @@
 +                layoutCapsule()
 +            }
 +        }
++        scope.launch { lock.state.collect { layoutCapsule() } }
 +    }
 +
 +    fun attach(view: PhoneStatusBarView) {
@@ -3073,11 +3744,12 @@
 +        detach()
 +        bar = view
 +        capsule = IslandCapsuleView(view.context,
-+            tap = { if (card != null) invoke("collapse", null) else selected?.let { invoke("tap", it) } },
-+            longPress = { selected?.let { invoke("expand", it) } },
++            // The open padlock has no card or app: any gesture on it just ends it early.
++            tap = { if (statusShown) lock.dismiss() else if (card != null) invoke("collapse", null) else selected?.let { invoke("tap", it) } },
++            longPress = { if (!statusShown) selected?.let { invoke("expand", it) } },
 +            // One activity: nothing to switch to, and no error toast for the gesture.
-+            next = { engine.command("next", null, null) },
-+            hide = { selected?.let { invoke("dismiss", it) } },
++            next = { if (statusShown) lock.dismiss() else engine.command("next", null, null) },
++            hide = { if (statusShown) lock.dismiss() else selected?.let { invoke("dismiss", it) } },
 +        )
 +        view.addView(capsule, FrameLayout.LayoutParams(dp(180), dp(28), Gravity.CENTER))
 +        view.addOnLayoutChangeListener(layout)
@@ -3133,6 +3805,12 @@
 +        layoutCapsule()
 +        if (first != null && first.alertUntil > SystemClock.elapsedRealtime() && alertedUntil[first.key] != first.alertUntil) {
 +            alertedUntil[first.key] = first.alertUntil
++            // On the lock screen an alert pins the activity's card again; nothing times it out there.
++            if (keyguard.isShowing && engine.lockScreenExposure(first.data) != IslandLockScreenPolicy.HIDDEN) {
++                folded.remove(first.key)
++                selected = first.key
++                layoutCapsule()
++            }
 +            // The app in front already shows its own news; its alert neither expands nor waits.
 +            if (card == null && canExpand() && !foreground.suppresses(first.data)) {
 +                selected = first.key
@@ -3157,7 +3835,7 @@
 +
 +    /** Swipe left: the next activity that can show a capsule, wrapping around. */
 +    override fun next(): Boolean {
-+        val candidates = items.filter { showsCapsule(it.data) }
++        val candidates = if (keyguard.isShowing) lockScreenCandidates(lockScreenExposures()) else items.filter { showsCapsule(it.data) }
 +        if (candidates.size < 2) return false
 +        val index = candidates.indexOfFirst { it.key == selected }.coerceAtLeast(0)
 +        return select(candidates[(index + 1) % candidates.size].key)
@@ -3176,6 +3854,15 @@
 +
 +    override fun expand(key: String): Boolean {
 +        val item = items.find { it.key == key } ?: return false
++        if (item.data.capsuleOnly) return false
++        if (keyguard.isShowing) {
++            // The lock screen pins the card in its own column; only content it may show in full.
++            if (!item.data.compactVisible || engine.lockScreenExposure(item.data) != IslandLockScreenPolicy.FULL) return false
++            selected = key
++            folded.remove(key)
++            layoutCapsule()
++            return lockScreenState.value.card?.key == key
++        }
 +        if (!canExpand()) return false
 +        selected = key
 +        if (cardKey == key && card != null) { automatic = false; return true }
@@ -3216,10 +3903,52 @@
 +
 +    override fun collapse(reason: String) {
 +        closeCard(reason)
++        // An Agent's collapse folds the lock screen's pinned card, as the card's own handle does.
++        if (reason == "agent") lockScreenState.value.card?.let { folded.add(it.key) }
 +        layoutCapsule()
 +    }
 +
-+    override fun expandedKey(): String? = cardKey.takeIf { card != null }
++    /** The lock screen card's handle, swipe up or Close button. */
++    fun foldLockScreenCard() {
++        val pinned = lockScreenState.value.card ?: return
++        folded.add(pinned.key)
++        reason = "lock_screen_folded"
++        layoutCapsule()
++    }
++
++    override fun expandedKey(): String? = cardKey.takeIf { card != null } ?: lockScreenState.value.card?.key
++
++    /** [IslandLockScreenPolicy] exposure of every capsule-capable activity, computed once per pass. */
++    private fun lockScreenExposures(): Map<String, Int> =
++        items.filter { it.data.compactVisible }.associate { it.key to engine.lockScreenExposure(it.data) }
++
++    /** Activities the lock screen may show at all, in island order. */
++    private fun lockScreenCandidates(exposures: Map<String, Int>) = items.filter {
++        (exposures[it.key] ?: IslandLockScreenPolicy.HIDDEN) != IslandLockScreenPolicy.HIDDEN
++    }
++
++    private fun layoutLockScreen() {
++        if (!keyguard.isShowing) {
++            folded.clear()
++            lockScreenState.value = LockScreen()
++            return
++        }
++        val exposures = lockScreenExposures()
++        val candidates = lockScreenCandidates(exposures)
++        val current = candidates.find { it.key == selected } ?: candidates.firstOrNull()
++        if (current == null) {
++            lockScreenState.value = LockScreen()
++            return
++        }
++        // The lock screen's choice is the island's selection: taps, `next` and Agents act on it.
++        selected = current.key
++        val full = exposures[current.key] == IslandLockScreenPolicy.FULL
++        val cardKey = IslandLockScreenPolicy.cardKey(candidates.map { it.key }, current.key,
++            candidates.filter { it.data.capsuleOnly }.map { it.key }.toSet(),
++            exposures.filterValues { it == IslandLockScreenPolicy.FULL }.keys)
++        lockScreenState.value = LockScreen(current.data, !full,
++            candidates.find { it.key == cardKey && it.key !in folded }?.data)
++    }
 +
 +    private fun closeCard(reason: String) {
 +        card?.close()
@@ -3235,6 +3964,7 @@
 +
 +    private fun layoutCapsule() {
 +        try { layoutCapsuleNow() } finally {
++            layoutLockScreen()
 +            // An alert only expands for the head of the order. While a call, alarm, recording or
 +            // cast holds it, ordinary activities keep their stock heads-up instead of losing both.
 +            val now = canExpand() && items.none { it.data.tier < IslandStore.TIER_ACTIVITY }
@@ -3253,10 +3983,17 @@
 +        if (context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE && card != null) {
 +            closeCard("landscape")
 +        }
-+        selected = IslandStore.compactSelection(items, selected, card != null, ::showsCapsule)
-+        val activity = items.find { it.key == selected }?.data
++        // The status-bar capsule is hidden under the keyguard; there the lock screen's rules choose
++        // (layoutLockScreen). Foreground suppression must not move a selection made on the lock screen.
++        if (!keyguard.isShowing) selected = IslandStore.compactSelection(items, selected, card != null, ::showsCapsule)
++        val live = items.find { it.key == selected }?.data
++        // Just unlocked: the open padlock takes the capsule for a moment, and the live activity
++        // waits beside it. The lock screen draws its own padlock (IslandStatusView).
++        val status = lock.unlocked().takeIf { card == null }
++        val activity = status ?: live
++        statusShown = false
 +        // The capsule and the card are mutually exclusive: an open card hides every capsule.
-+        if (activity == null || card != null || !showsCapsule(activity) || view.alpha == 0f || keyguard.isShowing ||
++        if (activity == null || card != null || (status == null && !showsCapsule(activity)) || view.alpha == 0f || keyguard.isShowing ||
 +                shade.isAnyExpanded.value || headsUp.isHeadsUpEntry(activity.key)) {
 +            IslandPresentationOwnership.show(if (card != null) activity else null)
 +            pill.visibility = View.GONE
@@ -3264,9 +4001,6 @@
 +            restoreCentered()
 +            return
 +        }
-+        val displayCutout = view.rootWindowInsets?.displayCutout
-+        val cutout = displayCutout?.boundingRectTop ?: Rect()
-+        val physical = !cutout.isEmpty && cutout.centerX() in view.width / 3..view.width * 2 / 3
 +        val contents = view.findViewById<View>(R.id.status_bar_contents)
 +        val contentLeft = view.paddingLeft + (contents?.paddingLeft ?: 0)
 +        val contentRight = view.width - view.paddingRight - (contents?.paddingRight ?: 0)
@@ -3276,21 +4010,17 @@
 +        val icons = view.findViewById<View>(R.id.statusIcons)?.takeIf { it.visibility != View.GONE }?.width ?: 0
 +        // Figma 1:4742 anchors the island to the camera: the disc extends to its left and the pill
 +        // grows to its right. FrameLayout centering would include asymmetric status-bar padding,
-+        // so position from the actual display cutout path. boundingRectTop is a layout exclusion:
-+        // Pixel 8's 122 px box surrounds a 72.5 px hole and must never become the painted circle.
-+        val location = IntArray(2)
-+        view.getLocationOnScreen(location)
-+        val camera = if (physical) IslandCameraGeometry.bounds(displayCutout?.cutoutPath, cutout, dp(64).toFloat()) else null
-+        val cameraX = if (camera != null) Math.round(camera.centerX()) - location[0]
-+            else if (physical) cutout.centerX() - location[0] else view.width / 2
-+        // Missing paths and notches use the design camera, never a radius inferred from padding.
-+        val cameraRadius = camera?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f
-+        val cameraY = camera?.let { it.centerY() - location[1] } ?: (view.height / 2f)
++        // so position from the actual display cutout path (IslandCameraGeometry.locate).
++        val camera = IslandCameraGeometry.locate(view, dp(64).toFloat())
++        val cameraX = camera.x
++        val cameraRadius = camera.radius
++        val cameraY = camera.y
 +        pill.configure(view.height.coerceAtLeast(dp(16)), cameraRadius)
 +        val cameraLeft = pill.cameraOffset()
 +        // Another live activity waits as a circle left of the disc, only where the bar has room;
 +        // the main capsule keeps its camera-anchored position either way.
-+        val wantsSecondary = items.count { showsCapsule(it.data) } > 1
++        val waitingLive = live?.takeIf { status != null && showsCapsule(it) }
++        val wantsSecondary = if (status != null) waitingLive != null else items.count { showsCapsule(it.data) } > 1
 +        val withSecondary = wantsSecondary && IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
 +            cameraX, cameraLeft + pill.leadWidth(), clock, endWidth, icons, dp(12)) > 0
 +        val leftWidth = cameraLeft + if (withSecondary) pill.leadWidth() else 0
@@ -3305,8 +4035,9 @@
 +            return
 +        }
 +        relocateCentered()
-+        pill.stale = items.find { it.key == selected }?.stale(SystemClock.elapsedRealtime()) == true
-+        val waiting = secondary(activity)
++        pill.stale = status == null && items.find { it.key == selected }?.stale(SystemClock.elapsedRealtime()) == true
++        val waiting = if (status != null) waitingLive.takeIf { pill.secondary } else secondary(activity)
++        statusShown = status != null
 +        pill.bind(activity, waiting)
 +        pill.translationX = 0f
 +        pill.visibility = View.VISIBLE
@@ -3361,10 +4092,17 @@
 +        .put("compactVisible", visible != null).put("reason", reason)
 +        .put("foregroundPackage", foreground.foregroundPackage ?: JSONObject.NULL)
 +        .put("suppressedByForeground", JSONArray(items.filter { it.data.compactVisible && foreground.suppresses(it.data) }.map { it.key }))
-+        .put("secondaryKey", visible?.let { items.find { it.key == selected }?.data?.let { secondary(it)?.key } } ?: JSONObject.NULL)
-+        .put("tap", items.find { it.key == selected }?.data?.tap ?: JSONObject.NULL)
++        .put("secondaryKey", visible?.let { items.find { it.key == selected }?.data?.let { if (statusShown) it.key.takeIf { visible.secondary } else secondary(it)?.key } } ?: JSONObject.NULL)
++        .put("tap", items.find { it.key == selected }?.data?.takeUnless { it.capsuleOnly }?.tap ?: JSONObject.NULL)
 +        .put("compact", visible?.state() ?: JSONObject.NULL)
-+        .put("expanded", card != null).put("card", card?.state() ?: JSONObject.NULL)
++        .put("expanded", card != null || lockScreenState.value.card != null).put("card", card?.state() ?: JSONObject.NULL)
++        // Where the island is drawn now, and what the lock screen's own views show of it.
++        .put("surface", if (keyguard.isShowing) "lock-screen" else "status-bar")
++        .put("lockScreen", lockScreenState.value.let { JSONObject().put("key", it.activity?.key ?: JSONObject.NULL)
++            .put("redacted", if (it.activity == null) JSONObject.NULL else if (it.redacted) "glyph" else "none")
++            .put("card", it.card?.key ?: JSONObject.NULL) })
++        // The lock status (IslandLockStatus), and whether this capsule is the one drawing it now.
++        .put("lockStatus", lock.state.value.wire ?: JSONObject.NULL).put("lockStatusInCapsule", visible != null && statusShown)
 +    }
 +
 +    private fun invoke(method: String, arg: String?, extra: String? = null) {
@@ -3733,7 +4471,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandSettingsActivity.kt
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,115 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -3759,6 +4497,7 @@
 +class IslandSettingsActivity : Activity() {
 +    private val uri = Uri.parse("content://com.android.systemui.island")
 +    private lateinit var enabled: Switch
++    private lateinit var lockScreen: Switch
 +    private lateinit var allowed: EditText
 +    private lateinit var summary: TextView
 +    private var refreshing = false
@@ -3779,6 +4518,8 @@
 +        content.addView(TextView(this).apply { text = "Activity island"; textSize = 24f; isAccessibilityHeading = true })
 +        enabled = Switch(this).apply { text = "Show activities in the status bar"; minHeight = padding * 3 }
 +        content.addView(enabled)
++        lockScreen = Switch(this).apply { text = "Show activities on the lock screen"; minHeight = padding * 3 }
++        content.addView(lockScreen)
 +        summary = TextView(this)
 +        content.addView(summary)
 +        val label = TextView(this).apply {
@@ -3811,6 +4552,13 @@
 +                read(false)
 +            }
 +        }
++        lockScreen.setOnCheckedChangeListener { _, checked ->
++            if (!refreshing) {
++                val result = call("setLockScreen", if (checked) "1" else "0")
++                if (!result.optBoolean("ok")) showError(result)
++                read(false)
++            }
++        }
 +        setContentView(scroller)
 +    }
 +    override fun onStart() {
@@ -3825,6 +4573,9 @@
 +        val state = result.getJSONObject("settings")
 +        refreshing = true
 +        enabled.isChecked = state.getBoolean("enabled")
++        lockScreen.isChecked = state.optBoolean("lockScreen", true)
++        // The lock screen follows the main switch: with islands off there is nothing to show there.
++        lockScreen.isEnabled = state.getBoolean("enabled")
 +        refreshing = false
 +        val packages = state.getJSONArray("allowedPackages")
 +        if (replaceDraft || !allowed.hasFocus()) allowed.setText((0 until packages.length()).joinToString(",") { packages.getString(it) })
@@ -3896,7 +4647,7 @@
 +                    else pw.println(IslandRuntime.call(args[0], args.getOrNull(1), args.getOrNull(2)))
 +                }
 +                override fun help(pw: PrintWriter) {
-+                    pw.println("island capabilities | canShowIsland PACKAGE | state | list | get KEY | select KEY | next | tap KEY | expand KEY | collapse | dismiss KEY | hide KEY | open KEY | action KEY JSON | settings | setEnabled 0|1 | setAllowed CSV")
++                    pw.println("island capabilities | canShowIsland PACKAGE | state | list | get KEY | select KEY | next | tap KEY | expand KEY | collapse | dismiss KEY | hide KEY | open KEY | action KEY JSON | settings | setEnabled 0|1 | setLockScreen 0|1 | setAllowed CSV")
 +                }
 +            }
 +        }
@@ -3974,8 +4725,158 @@
 +    }
 +}
 --- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandStatusView.kt
+@@ -0,0 +1,147 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island
++
++import android.content.Context
++import android.content.res.Configuration
++import android.view.View
++import android.view.ViewGroup
++import android.view.WindowInsets
++import org.json.JSONObject
++
++/**
++ * The island's capsule where the status bar is not: a strip across the top of its parent (the lock
++ * screen) that draws the same camera-anchored capsule, with the same geometry, as [IslandPresenter]
++ * does in the status bar. It shows a status (the padlock), an activity, or both: then the status
++ * takes the disc and the activity the pill. Portrait only, like the keyguard.
++ *
++ * A capsule that only shows a status takes no touches. With an activity it takes the capsule's
++ * gestures and reports them through [gestures] (an activity with a capsule only, Taku AI work, reports
++ * its swipes but no taps); vertical drags stay with the lock screen.
++ */
++class IslandStatusView(context: Context) : ViewGroup(context) {
++    /** The capsule's gestures on the shown activity (its notification key). */
++    interface Gestures {
++        fun tap(key: String)
++        fun longPress(key: String)
++        fun next()
++        fun hide(key: String)
++    }
++
++    private val density = resources.displayMetrics.density
++    var gestures: Gestures? = null
++    private val capsule = IslandCapsuleView(context,
++        tap = { activity?.let { gestures?.tap(it.key) } },
++        longPress = { activity?.let { gestures?.longPress(it.key) } },
++        next = { gestures?.next() },
++        hide = { activity?.let { gestures?.hide(it.key) } },
++    ).apply {
++        interactive = false
++        visibility = View.GONE
++    }
++    private var status: IslandActivity? = null
++    private var activity: IslandActivity? = null
++    private var redacted = false
++
++    /**
++     * Right edge the capsule may reach, in screen pixels (the lock screen's status icons), or null
++     * for the view's own width.
++     */
++    var endLimitOnScreen: Int? = null
++        set(value) { if (field != value) { field = value; requestLayout() } }
++
++    init {
++        addView(capsule)
++    }
++
++    /**
++     * What to draw: [status] alone, [activity] alone, or [status] in the disc with [activity] in
++     * the pill; nothing when both are null, after a fade. [redacted] limits the activity to its glyph.
++     */
++    fun show(status: IslandActivity?, activity: IslandActivity?, redacted: Boolean) {
++        if (this.status === status && this.activity === activity && this.redacted == redacted) return
++        this.status = status
++        this.activity = activity
++        this.redacted = redacted
++        capsule.animate().cancel()
++        if (status != null || activity != null || capsule.visibility != View.VISIBLE) place()
++        else capsule.animate().alpha(0f).setDuration(FADE_MS).withEndAction(::place).start()
++    }
++
++    /** Left edge of the drawn capsule on screen, or null while nothing is drawn. */
++    fun capsuleLeftOnScreen(): Int? {
++        if (capsule.visibility != View.VISIBLE || !isShown) return null
++        val origin = IntArray(2)
++        capsule.getLocationOnScreen(origin)
++        return origin[0]
++    }
++
++    fun state(): JSONObject = JSONObject().put("status", status?.payload?.optString("status") ?: JSONObject.NULL)
++        .put("key", activity?.key ?: JSONObject.NULL)
++        .put("visible", capsule.visibility == View.VISIBLE && isShown && alpha > 0f)
++        .put("capsule", if (capsule.visibility == View.VISIBLE) capsule.state() else JSONObject.NULL)
++
++    /** As tall as the status bar (which contains the camera), and never shorter than the capsule. */
++    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
++        val bar = rootWindowInsets?.getInsetsIgnoringVisibility(
++            WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout())?.top ?: 0
++        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), maxOf(bar, (32 * density).toInt()))
++    }
++
++    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) = place()
++
++    // The bar height and the camera come from the window's insets: measure again whenever they can change.
++    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
++        requestLayout()
++        return super.onApplyWindowInsets(insets)
++    }
++
++    override fun onAttachedToWindow() {
++        super.onAttachedToWindow()
++        requestLayout()
++    }
++
++    override fun onConfigurationChanged(newConfig: Configuration) {
++        super.onConfigurationChanged(newConfig)
++        requestLayout()
++    }
++
++    private fun place() {
++        val live = activity
++        val shown = live ?: status
++        if (shown == null || width == 0 || height == 0 ||
++                resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
++            capsule.visibility = View.GONE
++            return
++        }
++        val camera = IslandCameraGeometry.locate(this, 64 * density)
++        capsule.configure(height, camera.radius)
++        capsule.statusOverlay = status.takeIf { live != null }
++        capsule.redacted = redacted && live != null
++        capsule.interactive = live != null
++        val start = camera.x - capsule.cameraOffset()
++        val origin = IntArray(2)
++        getLocationOnScreen(origin)
++        val end = endLimitOnScreen?.let { it - origin[0] }?.coerceAtMost(width) ?: width
++        val capsuleWidth = capsule.layoutWidth(shown, end - start, false)
++        if (start < 0 || capsuleWidth == 0) {
++            capsule.visibility = View.GONE
++            return
++        }
++        capsule.stale = false
++        capsule.bind(shown, null)
++        capsule.alpha = 1f
++        capsule.visibility = View.VISIBLE
++        // Same box as the status-bar capsule: tall enough for the 32 dp disc and the camera circle,
++        // centred on the camera so the neck meets the real hole.
++        val capsuleHeight = minOf(height, maxOf((32 * capsule.unit).toInt(), kotlin.math.ceil(2 * camera.radius + 2).toInt()))
++        val capsuleTop = Math.round(camera.y - capsuleHeight / 2f).coerceIn(0, (height - capsuleHeight).coerceAtLeast(0))
++        capsule.centerShift = camera.y - capsuleTop - capsuleHeight / 2f
++        capsule.measure(MeasureSpec.makeMeasureSpec(capsuleWidth, MeasureSpec.EXACTLY),
++            MeasureSpec.makeMeasureSpec(capsuleHeight, MeasureSpec.EXACTLY))
++        capsule.layout(start, capsuleTop, start + capsuleWidth, capsuleTop + capsuleHeight)
++    }
++
++    private companion object {
++        const val FADE_MS = 200L
++    }
++}
+--- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandStore.java
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,184 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
 +
@@ -3988,8 +4889,9 @@
 +
 +/**
 + * Authoritative, main-thread-confined activity lifetime/revision store; no Android/renderer state.
-+ * Order: system tier (call, alarm, recording/cast) first, then a live alert, then the most recently
-+ * triggered activity. Routine updates never reorder; only a first post or a rising alert triggers.
++ * Order: system tier (call, alarm, recording/cast), then Taku AI work in progress, then a live
++ * alert, then the most recently triggered activity. Routine updates never reorder; only a first post
++ * or a rising alert triggers.
 + */
 +public final class IslandStore<T> {
 +    public static final int MAX_LIFETIME_S = 12 * 60 * 60;
@@ -3998,7 +4900,12 @@
 +    public static final int TIER_CALL = 0;
 +    public static final int TIER_ALARM = 1;
 +    public static final int TIER_RECORDING = 2;
-+    public static final int TIER_ACTIVITY = 3;
++    /**
++     * Taku AI working on the user's request ({@link IslandTakuAi}): below SystemUI's privacy and
++     * time-critical sources, above every ordinary activity and its alerts.
++     */
++    public static final int TIER_TAKU_AI = 3;
++    public static final int TIER_ACTIVITY = 4;
 +    public static final int MAX_ITEMS = 128;
 +    /** A rising alert re-presents an activity at most this often; faster false→true flips stay quiet. */
 +    public static final long ALERT_COOLDOWN_MS = 30_000L;
@@ -4303,7 +5210,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandSystemNotifications.kt
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,37 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -4333,6 +5240,10 @@
 +    }
 +
 +    companion object {
++        /** Now Playing: a media-session notification while it is ongoing, i.e. while it plays. */
++        fun media(n: Notification) = n.isStyle(Notification.MediaStyle::class.java) &&
++            n.flags and Notification.FLAG_ONGOING_EVENT != 0
++
 +        fun candidate(n: Notification) = n.category in setOf(Notification.CATEGORY_CALL, Notification.CATEGORY_ALARM,
 +            Notification.CATEGORY_STOPWATCH) || n.isStyle(Notification.CallStyle::class.java)
 +    }
@@ -4421,6 +5332,74 @@
 +            emptyMap(), emptyMap(), null, null, null, mapOf("stop" to IslandNativeAction("Stop", stop)),
 +            source = IslandActivity.SOURCE_SYSTEM, tier = IslandStore.TIER_RECORDING),
 +            SystemClock.elapsedRealtime())
++    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandTakuAi.kt
+@@ -0,0 +1,65 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island
++
++import android.content.Context
++import android.os.Process
++import android.os.SystemClock
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.settings.UserTracker
++import javax.inject.Inject
++import org.json.JSONObject
++
++/**
++ * Taku AI working on something the user asked for, as one island activity ([KEY], source
++ * [IslandActivity.SOURCE_TAKU_AI], tier [IslandStore.TIER_TAKU_AI]). SystemUI's own producer: no
++ * notification, no app, no JSON from outside. The lock screen's AI shortcuts report their work here
++ * (system/lockscreen `TakuAiWorking`); the island's store, order, selection and presentation do the rest,
++ * as for any activity.
++ *
++ * One activity for all work in progress rather than one per run: the capsule says what Taku is doing
++ * as a whole ("Drafting a reply…" / "Taku is working…"), and several runs would otherwise fill the
++ * island with identical capsules. Its glyph is Taku's AI animation (the dot-matrix thinking loader)
++ * and its pill the producer's text. It has a capsule only ([IslandActivity.capsuleOnly]): no card, no
++ * app, no actions. It carries no notification content, so the lock screen shows it in full while
++ * locked ([IslandLockScreenPolicy]).
++ *
++ * Main thread, like every engine mutation.
++ */
++@SysUISingleton
++class IslandTakuAi @Inject constructor(
++    private val context: Context,
++    private val engine: IslandEngine,
++    private val users: UserTracker,
++) {
++    /** The text shown now, or null while nothing works. */
++    var label: String? = null
++        private set
++
++    /**
++     * [text] while Taku AI works (the capsule's pill), null once nothing works. A new stretch of work
++     * is a new activity: a swipe that hid the previous one does not hide it, and its lifetime starts
++     * again. A changed text updates the activity in place without re-ranking it.
++     */
++    fun update(text: String?) {
++        if (text == label) return
++        val starting = label == null
++        label = text
++        if (text == null || starting) engine.removeSystem(KEY)
++        if (text != null) engine.putSystem(activity(text), SystemClock.elapsedRealtime())
++    }
++
++    private fun activity(text: String) = IslandActivity(KEY, context.packageName, Process.myUid(), users.userId,
++        JSONObject().put("version", 2)
++            .put("compact", JSONObject()
++                .put("a", JSONObject().put("type", "animation").put("name", "ai-working"))
++                .put("b", JSONObject().put("type", "text").put("text", text)))
++            // The title is what the capsule announces; there is no card to draw.
++            .put("expanded", JSONObject().put("template", "basic").put("title", text)),
++        emptyMap(), emptyMap(), null, null, null,
++        source = IslandActivity.SOURCE_TAKU_AI, tier = IslandStore.TIER_TAKU_AI)
++
++    companion object {
++        /** The activity's key in `cmd statusbar island list` / `state`. */
++        const val KEY = "taku:ai:working"
 +    }
 +}
 --- /dev/null

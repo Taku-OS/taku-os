@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -22,6 +22,13 @@ function fixture(t) {
     env: {PATH: process.env.PATH, TMPDIR: root, APP_KIT_TOOLCHAIN_DIR: compiler, APP_KIT_NATIVE_DIR: native},
   });
   return {root, compiler, native, run};
+}
+
+function provisionToolchain(compiler, native) {
+  mkdirSync(compiler);
+  mkdirSync(join(native, 'lib'), {recursive: true});
+  for (const name of compilerFiles) writeFileSync(join(compiler, name), '');
+  for (const name of nativeTools) writeFileSync(join(native, name), '#!/bin/sh\nexit 99\n', {mode: 0o755});
 }
 
 test('preflight and build report every missing dependency before creating a project', t => {
@@ -46,10 +53,7 @@ test('preflight and build report every missing dependency before creating a proj
 
 test('preflight accepts custom tool directories and requires executable native files', t => {
   const {root, compiler, native, run} = fixture(t);
-  mkdirSync(compiler);
-  mkdirSync(join(native, 'lib'), {recursive: true});
-  for (const name of compilerFiles) writeFileSync(join(compiler, name), '');
-  for (const name of nativeTools) writeFileSync(join(native, name), '#!/bin/sh\nexit 99\n', {mode: 0o755});
+  provisionToolchain(compiler, native);
   const before = readdirSync(root, {recursive: true}).sort();
   const ready = run('--check-env');
   assert.equal(ready.status, 0, ready.stderr);
@@ -63,4 +67,59 @@ test('preflight accepts custom tool directories and requires executable native f
   assert.equal(incomplete.status, 69, incomplete.stderr);
   assert.deepEqual(incomplete.stderr.split('\n').filter(line => line.startsWith('APP_KIT_MISSING=')),
     ['APP_KIT_MISSING=executable PATH=' + join(native, 'zipalign')]);
+});
+
+test('build reports elapsed stages on stderr and returns only the verified receipt', t => {
+  const {root, compiler, native} = fixture(t);
+  provisionToolchain(compiler, native);
+
+  // The Android commands advance a fixture clock at each real build boundary.
+  const clock = join(root, 'uptime');
+  const nativeBuilder = join(root, 'build-native.sh');
+  writeFileSync(nativeBuilder, 'echo 21.00 > "$TMPDIR/uptime"\n');
+  writeFileSync(join(native, 'aapt'), `#!/bin/sh
+project=$(dirname "$(dirname "$3")")
+echo "package: name='$(basename "$project")'"
+`);
+  const commands = `
+getprop() { echo 36; }
+dalvikvm() {
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = --output ]; then
+      touch "$2/classes.dex"
+      echo 11.50 > "$TMPDIR/uptime"
+      break
+    fi
+    shift
+  done
+}
+app_process() { echo 14.25 > "$TMPDIR/uptime"; }
+pm() { echo "package:$PACKAGE"; }
+cmd() { echo 22.00 > "$TMPDIR/uptime"; echo "$PACKAGE/.MainActivity"; }
+`;
+  const script = readFileSync(builder, 'utf8')
+    .replace('LAB=/data/local/agentos/light-app-lab', 'LAB="$TMPDIR"')
+    .replace('BUILDER="$KIT/../build-native.sh"', 'BUILDER="$TMPDIR/build-native.sh"')
+    .replace('export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"', commands)
+    .replace('/proc/uptime', '"$TEST_UPTIME"');
+  const run = clockPath => spawnSync('sh', ['-c', script, builder, 'menu.json'], {
+    cwd: root, encoding: 'utf8',
+    env: {PATH: process.env.PATH, TMPDIR: root, TEST_UPTIME: clockPath,
+      APP_KIT_TOOLCHAIN_DIR: compiler, APP_KIT_NATIVE_DIR: native},
+  });
+  const receipt = /^taku-menu-app:org\.agentos\.generated\.menu\.m[0-9a-f]{32}\n$/;
+  writeFileSync(clock, '10.00 0.00\n');
+  const timed = run(clock);
+  assert.equal(timed.status, 0, timed.stderr);
+  assert.match(timed.stdout, receipt);
+  assert.deepEqual(timed.stderr.trimEnd().split('\n'), [
+    'Menu timing: prepare-validator 1500 ms', 'Menu timing: prepare-assets 2750 ms',
+    'Menu timing: package-and-install 6750 ms', 'Menu timing: verify-installation 1000 ms',
+    'Menu timing: total 12000 ms',
+  ]);
+
+  const untimed = run(join(root, 'missing-clock'));
+  assert.equal(untimed.status, 0, untimed.stderr);
+  assert.match(untimed.stdout, receipt);
+  assert.equal(untimed.stderr, '');
 });

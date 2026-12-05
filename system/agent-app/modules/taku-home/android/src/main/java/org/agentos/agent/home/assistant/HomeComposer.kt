@@ -179,5 +179,19 @@ internal class HomeComposer(
 
     fun createThread(gateway: AgentGateway): String = gateway.call("createThread").optJSONObject("thread")
       ?.optString("id")?.takeIf { it.isNotEmpty() } ?: throw GatewayException("THREAD_UNAVAILABLE", "Missing session ID")
+
+    /**
+     * TAKU's conversation (gateway `readMainThread`): its ID, "" when TAKU has none yet, or null
+     * when none is recorded or the recorded one is gone.
+     */
+    fun mainThread(gateway: AgentGateway): String? {
+      val result = gateway.call("readMainThread")
+      return if (result.isNull("threadId")) null else result.optString("threadId").takeIf { it.isEmpty() || it != "null" }
+    }
+
+    /** Records [threadId] as TAKU's conversation, as the chat does when TAKU's first message creates one. */
+    fun claimMainThread(gateway: AgentGateway, threadId: String) {
+      gateway.call("setMainThread", JSONObject().put("threadId", threadId))
+    }
   }
 }

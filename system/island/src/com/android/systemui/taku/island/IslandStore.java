@@ -10,8 +10,9 @@ import java.util.function.Predicate;
 
 /**
  * Authoritative, main-thread-confined activity lifetime/revision store; no Android/renderer state.
- * Order: system tier (call, alarm, recording/cast) first, then a live alert, then the most recently
- * triggered activity. Routine updates never reorder; only a first post or a rising alert triggers.
+ * Order: system tier (call, alarm, recording/cast), then Taku AI work in progress, then a live
+ * alert, then the most recently triggered activity. Routine updates never reorder; only a first post
+ * or a rising alert triggers.
  */
 public final class IslandStore<T> {
     public static final int MAX_LIFETIME_S = 12 * 60 * 60;
@@ -20,7 +21,12 @@ public final class IslandStore<T> {
     public static final int TIER_CALL = 0;
     public static final int TIER_ALARM = 1;
     public static final int TIER_RECORDING = 2;
-    public static final int TIER_ACTIVITY = 3;
+    /**
+     * Taku AI working on the user's request ({@link IslandTakuAi}): below SystemUI's privacy and
+     * time-critical sources, above every ordinary activity and its alerts.
+     */
+    public static final int TIER_TAKU_AI = 3;
+    public static final int TIER_ACTIVITY = 4;
     public static final int MAX_ITEMS = 128;
     /** A rising alert re-presents an activity at most this often; faster false→true flips stay quiet. */
     public static final long ALERT_COOLDOWN_MS = 30_000L;
