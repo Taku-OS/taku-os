@@ -9,7 +9,6 @@ import android.view.accessibility.*;
 import java.io.*;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.HexFormat;
@@ -58,62 +57,58 @@ final class DiningPollUi {
         return result;
     }
 
-    static VerifiedReceipt receipt(State state, int display) throws Exception {
-        return receipt(state, display, null);
+    static VerifiedReceipt receipt(UiAutomation ui, State state, int display, LocalDate provenDate)
+            throws Exception {
+        return receipt(ui, state, display, provenDate, null);
     }
 
-    static VerifiedReceipt receipt(State state, int display, LocalDate provenDate)
+    static VerifiedReceipt receipt(
+            UiAutomation ui, State state, int display, LocalDate provenDate, LocalDate weekdayToday)
             throws Exception {
-        return read(
-                ui -> {
-                    DiningPollReceipt.Receipt r = DiningPollReceipt.read(ui, display, provenDate);
-                    String name = r.restaurant();
-                    Integer year = r.year();
-                    int month = r.month(), day = r.day();
-                    LocalTime time = r.time();
-                    int people = r.partySize();
-                    ZonedDateTime target = state.meal().when();
-                    if (!DiningPollReceipt.matchesDate(r, target))
-                        throw new IOException("RECEIPT_TARGET_CHANGED");
-                    Receipt receipt =
-                            new Receipt(
-                                    ReceiptStatus.CONFIRMED,
-                                    state.booking().key(),
-                                    state.booking().restaurant().id(),
-                                    name,
-                                    target,
-                                    people,
-                                    "",
-                                    "",
-                                    "",
-                                    "",
-                                    new Evidence(
-                                            Source.OPENTABLE_RECEIPT_UI,
-                                            UUID.randomUUID().toString(),
-                                            Instant.now()));
-                    String address = r.address();
-                    String canonical =
-                            normalize(name)
-                                    + "\n"
-                                    + normalize(address)
-                                    + "\n"
-                                    + target.toInstant().toEpochMilli()
-                                    + "\n"
-                                    + people;
-                    String existing =
-                            "dining.reservation."
-                                    + HexFormat.of()
-                                            .formatHex(
-                                                    java.security.MessageDigest.getInstance(
-                                                                    "SHA-256")
-                                                            .digest(
-                                                                    canonical.getBytes(
-                                                                            java.nio.charset
-                                                                                    .StandardCharsets
-                                                                                    .UTF_8)))
-                                            .substring(0, 24);
-                    return new VerifiedReceipt(receipt, address, existing);
-                });
+        DiningPollReceipt.Receipt r = DiningPollReceipt.read(ui, display, provenDate, weekdayToday);
+        String name = r.restaurant();
+        int people = r.partySize();
+        ZonedDateTime target = state.meal().when();
+        if (!DiningPollReceipt.matchesDate(r, target))
+            throw new IOException("RECEIPT_TARGET_CHANGED");
+        Receipt receipt =
+                new Receipt(
+                        ReceiptStatus.CONFIRMED,
+                        state.booking().key(),
+                        state.booking().restaurant().id(),
+                        name,
+                        target,
+                        people,
+                        "",
+                        "",
+                        "",
+                        "",
+                        new Evidence(
+                                Source.OPENTABLE_RECEIPT_UI,
+                                UUID.randomUUID().toString(),
+                                Instant.now()));
+        String address = r.address();
+        String canonical =
+                normalize(name)
+                        + "\n"
+                        + normalize(address)
+                        + "\n"
+                        + target.toInstant().toEpochMilli()
+                        + "\n"
+                        + people;
+        String existing =
+                "dining.reservation."
+                        + HexFormat.of()
+                                .formatHex(
+                                        java.security.MessageDigest.getInstance(
+                                                        "SHA-256")
+                                                .digest(
+                                                        canonical.getBytes(
+                                                                java.nio.charset
+                                                                        .StandardCharsets
+                                                                        .UTF_8)))
+                                .substring(0, 24);
+        return new VerifiedReceipt(receipt, address, existing);
     }
 
     private static String normalize(String value) {

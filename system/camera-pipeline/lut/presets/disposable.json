@@ -1,0 +1,82 @@
+{
+  "presetVersion": 1,
+  "id": "disposable",
+  "title": "一次性相机",
+  "category": "film",
+  "recipe": {
+    "recipeVersion": 1,
+    "inputColorSpace": "srgb",
+    "basic": {
+      "filter": "warm",
+      "intensity": 0.85,
+      "exposure": 0.1,
+      "saturation": 0.85
+    },
+    "toneCurve": {
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0.2,
+          0.16
+        ],
+        [
+          0.5,
+          0.54
+        ],
+        [
+          0.8,
+          0.86
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    "splitToning": {
+      "shadows": {
+        "hueDegrees": 195,
+        "amount": 0.04
+      },
+      "highlights": {
+        "hueDegrees": 35,
+        "amount": 0.055
+      }
+    }
+  },
+  "spatial": {
+    "grainAmount": 0.075,
+    "grainSize": 2,
+    "vignette": 0.5,
+    "chromaticAberration": 0.004,
+    "softFocus": 0.15,
+    "sharpen": 0
+  },
+  "layers": [
+    {
+      "assetId": "builtin.leak.01",
+      "sha256": "911e663075a6ed74609b967f65d20673b024d32a023b19d1c0b510ae4ef623e5",
+      "opacity": 0.5,
+      "blend": "screen",
+      "seedPolicy": "fixed"
+    },
+    {
+      "assetId": "builtin.dust.01",
+      "sha256": "1b32ad20a6bb9cbd5635e87b50e772441a526421f2cdfdefc6daba5afc2dac27",
+      "opacity": 0.4,
+      "blend": "screen",
+      "seedPolicy": "fixed"
+    }
+  ],
+  "frame": {
+    "style": "none"
+  },
+  "dateStamp": {
+    "enabled": true,
+    "format": "yy.mm.dd",
+    "utcOffsetMinutes": 480
+  }
+}

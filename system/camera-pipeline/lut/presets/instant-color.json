@@ -1,0 +1,75 @@
+{
+  "presetVersion": 1,
+  "id": "instant-color",
+  "title": "即时彩色",
+  "category": "instant",
+  "recipe": {
+    "recipeVersion": 1,
+    "inputColorSpace": "srgb",
+    "basic": {
+      "filter": "warm",
+      "intensity": 0.65,
+      "exposure": 0.04,
+      "saturation": 0.75
+    },
+    "toneCurve": {
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0.18,
+          0.23
+        ],
+        [
+          0.5,
+          0.53
+        ],
+        [
+          0.8,
+          0.8
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    "splitToning": {
+      "shadows": {
+        "hueDegrees": 185,
+        "amount": 0.04
+      },
+      "highlights": {
+        "hueDegrees": 40,
+        "amount": 0.045
+      }
+    }
+  },
+  "spatial": {
+    "grainAmount": 0.045,
+    "grainSize": 2,
+    "vignette": 0.2,
+    "chromaticAberration": 0,
+    "softFocus": 0.2,
+    "sharpen": 0
+  },
+  "layers": [
+    {
+      "assetId": "builtin.paper.01",
+      "sha256": "bb02722d841538463c595b76d4c3fbed7f04626ce6ad8033708c919ea80ea8f7",
+      "opacity": 0.4,
+      "blend": "multiply",
+      "seedPolicy": "fixed"
+    }
+  ],
+  "frame": {
+    "style": "polaroid"
+  },
+  "dateStamp": {
+    "enabled": false,
+    "format": "yy.mm.dd",
+    "utcOffsetMinutes": 480
+  }
+}
