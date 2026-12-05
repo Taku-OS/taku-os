@@ -1646,7 +1646,7 @@ date, restaurant-local time, IANA zone and party size.
 
 | Method on `content://org.agentos.assistant.open-access` | Arguments and result |
 | --- | --- |
-| `dining/poll/state` | `{}` reads the watches, current offer keys and booking state. |
+| `dining/poll/state` | `{}` reads the watches, current offer keys, booking state, and background receipt recovery status. |
 | `dining/poll/watch` | `{intentId}` opens or reuses the watcher for an already confirmed send. The native poll receipt supplies its group and options. |
 | `dining/poll/respond` | `{id,key,accepted}` records the user's decision after rechecking the current poll. |
 | `dining/poll/booking-form`, `dining/poll/submit-booking-form` | `{id,key,revision}` reads the active form. Add `values` to submit the exact missing fields shown by the form. Dates use `YYYY-MM-DD`, times use `HH:mm`, zones use IANA names and party size is an integer. |
@@ -1662,6 +1662,36 @@ means the offer or form revision has changed. An equivalent reservation for
 the same branch, time and party may already be confirmed or have an uncertain
 checkout. Inspect or reconcile the existing attempt in either case. A verified
 native receipt publishes or reuses one card in the existing Home Feed.
+
+A saved checkout attempt also appears under the watch's `bookingRecovery`.
+Read it with the same authority as the reservation UI:
+
+```sh
+content call --uri content://org.agentos.assistant.open-access \
+  --method dining/poll/state --arg '{}'
+```
+
+Recovery statuses are `PENDING`, `CONFIRMED`, `NOT_FOUND`, `EXHAUSTED`, and
+`EXPIRED`. The record supplies the attempt count `attempts`, the timestamps
+`nextAttemptAt` and `expiresAt` in epoch milliseconds, and a diagnostic
+`lastError` code when available. A pending attempt
+wakes on usable network. A locked phone defers the lookup by 15 minutes or
+until expiry, without using a retry. The pending notice appears when checkout
+or receipt inspection fails, or the device is offline. It clears after
+confirmation or when the watch leaves recovery. Taku first reads the original receipt when available.
+Otherwise it can open the signed-in OpenTable app on an isolated execution
+display, navigate to the existing reservation detail, and run the same
+verification. Recovery can read and navigate only. It cannot submit, modify,
+cancel, change an account, or start a payment.
+
+`NOT_FOUND` means two separate checks of the loaded list for the current
+OpenTable account found no matching reservation. A guest booking, another account,
+an incomplete list, a pending update from OpenTable, or an unavailable
+screen cannot establish server-side rejection. `EXHAUSTED` and `EXPIRED`
+mean that automatic verification stopped without a verified receipt.
+Keep the existing claim in every case. Only a verified receipt makes the
+booking confirmed. The existing `dining/poll/reconcile` with `{id}` can read
+a visible receipt without sending input.
 
 ### Add the meal to Calendar and prepare a ride
 
