@@ -45,6 +45,17 @@ fun main() {
     // CON373-R1-m1: live text is bounded at 12,000 characters everywhere.
     accepts("audio.live.text", JSONObject().put("sessionId", id).put("text", "x".repeat(12_000)))
     rejects("live text over 12,000", "audio.live.text", JSONObject().put("sessionId", id).put("text", "x".repeat(12_001)))
+    // CON-502: Taku Agent tells the engine it already played the start cue; only Live Talk takes a boolean.
+    for(cue in listOf(true, false)) accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("startCue", cue))
+    for((label, value) in listOf<Pair<String, Any>>("string" to "false", "number" to 0, "null" to JSONObject.NULL))
+        rejects("startCue as $label", "audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("startCue", value))
+    for(other in listOf("DICTATION", "SPEAK", "MEDIA_TRANSLATE", "CALL_TRANSLATE"))
+        rejects("startCue outside Live Talk ($other)", "audio.session.open", JSONObject().put("purpose", other).put("startCue", false))
+    // The complete open Taku Agent's LiveTalk sends (LiveTalk.kt connected()).
+    val history = org.json.JSONArray().put(JSONObject().put("role", "user").put("text", "hi")).put(JSONObject().put("role", "model").put("text", "hello"))
+    for(video in listOf(null, "none", "screen", "camera")) accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK")
+        .put("requestKey", "0f8fad5b-d9cb-469f-a165-70867728950e").put("muted", false).put("history", history).put("startCue", false)
+        .apply { video?.let { put("video", it) } })
     rejects("unknown live profile", "audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("profileId", "moss-live-2"))
-    println("PASS AudioParametersLiveTest: video source, keyframe and silent-context validation; standby receipts; initial video (typed client too); live text bound; moss-live open")
+    println("PASS AudioParametersLiveTest: video source, keyframe and silent-context validation; standby receipts; initial video (typed client too); live text bound; moss-live open; startCue and the full LiveTalk open")
 }

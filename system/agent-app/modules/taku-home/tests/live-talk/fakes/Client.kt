@@ -14,6 +14,13 @@ class AudioClient(context: Context, val listener: Listener) {
   fun connect() { connects++; connectCalls++ }
   fun promoteForeground(camera: Boolean = false): Boolean { promotions++; return promotionAllowed }
   fun call(method: String, params: JSONObject): String {
+    // Every open LiveTalk sends goes through the engine's real field check (CON-502): a field the
+    // engine does not accept fails the run instead of a mocked success. Other methods carry fake
+    // session IDs here, so only the open is checked.
+    if (method == "audio.session.open") try { AudioParameters.validate(method, params) } catch (error: AudioFailure) {
+      System.err.println("FAIL engine rejects audio.session.open ${error.code}: ${error.message} $params")
+      kotlin.system.exitProcess(1)
+    }
     val id = "call-${calls.size}"
     calls.add(Call(id, method, params))
     return id
