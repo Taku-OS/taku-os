@@ -1,22 +1,31 @@
 import {readableIconAsset, type Backdrop} from './feedContrast';
 import React, {useEffect, useLayoutEffect, useRef, type ReactNode} from 'react';
-import {ActivityIndicator, Image, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View} from 'react-native';
+import {ActivityIndicator, Image, Linking, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View} from 'react-native';
 import Slider from '@react-native-community/slider';
 import Svg, {Path, SvgAst} from 'react-native-svg';
 import {ICONS, type IconName} from './feedCatalog';
 import {accent, containsCjk, content, fills, frosted, main, radii, shell, surface, textStyle, tones, type Fill, type TextVariant, type Tone} from './feedTokens';
 import {imageUri, isSvg, useSvgAsset} from './assets';
 import {splitValue} from './value';
+import {hasLinks, linkRuns} from '../chat/replyLinks';
 import iconPaths from '../theme/icons.json';
 import {Icon, type IconName as AppIconName} from '../components/Icon';
 
 export type FeedControlState = {disabled?: boolean; busy?: boolean; selected?: boolean};
 
-export function FeedText({text, variant = 'body-md', tone = 'primary', align, lines, selectable, flex, strike, accessibilityRole}: {
+export function FeedText({text, variant = 'body-md', tone = 'primary', align, lines, selectable, flex, strike, accessibilityRole, links}: {
   text: string; variant?: TextVariant; tone?: Tone; align?: 'left' | 'center' | 'right'; lines?: number; selectable?: boolean; flex?: number; strike?: boolean; accessibilityRole?: 'header';
+  /** Web links in the text (`[label](url)`, bare URLs) show their label and open on tap: a chat reply's lines. */
+  links?: boolean;
 }) {
+  const runs = links ? linkRuns(text) : null;
   return <Text accessibilityRole={accessibilityRole} numberOfLines={lines} selectable={selectable} style={[textStyle(variant, containsCjk(text)), {color: tones[tone]},
-    align ? {textAlign: align} : null, flex != null ? {flex, minWidth: 0} : null, strike && styles.struck]}>{text}</Text>;
+    align ? {textAlign: align} : null, flex != null ? {flex, minWidth: 0} : null, strike && styles.struck]}>
+    {runs && hasLinks(runs) ? runs.map((run, index) => run.url
+      ? <Text key={index} accessibilityRole="link" accessibilityHint={run.url} suppressHighlighting={false} style={styles.link}
+        onPress={() => { void Linking.openURL(run.url!).catch(() => {}); }}>{run.text}</Text>
+      : run.text) : text}
+  </Text>;
 }
 
 export function FeedValue({text, size = 'xl', tone = 'primary', selectable}: {text: string; size?: 'lg' | 'xl' | '2xl'; tone?: Tone; selectable?: boolean}) {
@@ -198,7 +207,7 @@ export function FeedSpinner({size = 'small'}: {size?: 'small' | 'large'}) {
 }
 
 const styles = StyleSheet.create({
-  rowCenter: {flexDirection: 'row', alignItems: 'center'}, shrink: {flexShrink: 1}, struck: {textDecorationLine: 'line-through'},
+  rowCenter: {flexDirection: 'row', alignItems: 'center'}, shrink: {flexShrink: 1}, struck: {textDecorationLine: 'line-through'}, link: {textDecorationLine: 'underline'},
   valueRow: {flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', maxWidth: '100%'}, valueRun: {maxWidth: '100%', flexShrink: 1}, unit: {marginLeft: 1},
   header: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 20}, headerTrailing: {gap: 4, flexShrink: 1},
   tag: {flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', paddingVertical: 2, borderTopLeftRadius: radii.lg, borderBottomRightRadius: radii.lg, overflow: 'hidden'},
