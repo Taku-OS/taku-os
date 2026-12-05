@@ -16,6 +16,17 @@ final class SystemAiSettings {
   public void delete(String key)throws Exception{raw.delete(key);}
   public Map<String,String> list()throws Exception{return raw.list();}
  };}
+ /** All of Settings.Global as printed by one `settings list global`; read-only. */
+ static Store snapshot(String listing){
+  Map<String,String> values=new HashMap<>();
+  for(String line:listing.split("\n")){int i=line.indexOf('=');if(i>0)values.put(line.substring(0,i),line.substring(i+1));}
+  return new Store(){
+   public String get(String key){return values.get(key);}
+   public void put(String key,String value){throw new UnsupportedOperationException("read-only settings snapshot");}
+   public void delete(String key){throw new UnsupportedOperationException("read-only settings snapshot");}
+   public Map<String,String> list(){Map<String,String> out=new HashMap<>();for(Map.Entry<String,String> e:values.entrySet())if(e.getKey().startsWith("taku_ai_"))out.put(e.getKey(),e.getValue());return out;}
+  };
+ }
  static void publishConfig(Store store)throws Exception{
   if(store.get(CONFIG)!=null)return;
   JSONObject c=new JSONObject().put("version",1).put("updated_at",System.currentTimeMillis()).put("updated_by","migration")
@@ -93,6 +104,19 @@ final class SystemAiSettings {
   }
   store.put(GROUPS,groups.toString());store.put(SCENES,scenes.toString());
   if(!groups.toString().equals(store.get(GROUPS))||!scenes.toString().equals(store.get(SCENES)))throw new IllegalStateException("Card and voice scene migration was not saved");
+  store.put(marker,"1");
+ }
+ // The assistant is enabled by default without a persisted app toggle, so migrateSlots never bound its text scene.
+ static void ensureAssistantTextRoute(Store store)throws Exception{
+  String marker="taku_magpie_assistant_text_route_v1";if("1".equals(store.get(marker)))return;
+  JSONArray groups=new JSONArray(Optional.ofNullable(store.get(GROUPS)).orElse("[]"));
+  JSONObject scenes=new JSONObject(Optional.ofNullable(store.get(SCENES)).orElse("{}"));
+  String scene=AiPolicy.ASSISTANT+".text";
+  if(!scenes.has(scene)){
+   scenes.put(scene,legacyGroup(groups,scenes.optString("assistant","codex/gpt-6-luna"),"route-assistant"));
+   store.put(GROUPS,groups.toString());store.put(SCENES,scenes.toString());
+   if(!groups.toString().equals(store.get(GROUPS))||!scenes.toString().equals(store.get(SCENES)))throw new IllegalStateException("Assistant text scene migration was not saved");
+  }
   store.put(marker,"1");
  }
  static void ensureMemoryGroup(Store store)throws Exception{

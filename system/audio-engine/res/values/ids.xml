@@ -17,6 +17,22 @@
  <item type="id" name="audio_save_gemini_key"/>
  <item type="id" name="audio_remove_gemini_key"/>
  <item type="id" name="audio_gemini_key_input"/>
+ <item type="id" name="audio_moss_state"/>
+ <item type="id" name="audio_save_moss_key"/>
+ <item type="id" name="audio_remove_moss_key"/>
+ <item type="id" name="audio_moss_key_input"/>
+ <item type="id" name="audio_live_standby"/>
+ <item type="id" name="audio_always_wake"/>
+ <item type="id" name="audio_wake_mode"/>
+ <item type="id" name="audio_wake_words"/>
+ <item type="id" name="audio_wake_pause"/>
+ <item type="id" name="audio_live_lock_wake"/>
+ <item type="id" name="audio_live_standby_timeouts"/>
+ <item type="id" name="audio_live_proactive_style"/>
+ <item type="id" name="audio_live_proactive_state"/>
+ <item type="id" name="audio_live_proactive_cooldown"/>
+ <item type="id" name="audio_live_proactive_max"/>
+ <item type="id" name="audio_live_proactive_dwell"/>
  <item type="id" name="audio_media"/>
  <item type="id" name="audio_call"/>
  <item type="id" name="audio_reading"/>
@@ -39,4 +55,5 @@
  <item type="id" name="dictation_reset"/>
  <item type="id" name="dictation_fal_state"/>
     <item type="id" name="audio_microphone_permission"/>
+    <item name="audio_recording" type="id"/>
 </resources>

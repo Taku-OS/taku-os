@@ -105,6 +105,7 @@ PY
         python3 /taku/image/apply-display-audio-patch.py --source-root /src --results-dir /results
     fi
     python3 /taku/image/apply-display-power-patch.py --source-root /src --results-dir /results
+    python3 /taku/image/apply-vendor-exclusions.py --source-root /src --results-dir /results
     if [ -f /taku/image/apply-system-uid-cli-patch.py ]; then
         python3 /taku/image/apply-system-uid-cli-patch.py --source-root /src --results-dir /results
     fi
