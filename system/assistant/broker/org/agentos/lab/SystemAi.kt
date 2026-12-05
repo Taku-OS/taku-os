@@ -103,6 +103,7 @@ internal class SystemAi {
                 MagpieSettings.migrate()
                 SystemAiSettings.ensurePresentationRoutes(SETTINGS)
                 SystemAiSettings.migrateSlots(SETTINGS)
+                SystemAiSettings.ensureAssistantTextRoute(SETTINGS)
                 SystemAiSettings.ensureMemoryGroup(SETTINGS)
                 migrationsReady = true
             }
