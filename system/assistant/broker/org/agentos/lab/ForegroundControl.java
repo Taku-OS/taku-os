@@ -184,12 +184,7 @@ final class ForegroundControl {
                 switch(action) {
                     case "tap", "swipe" -> ForegroundDevice.touch(action,args,snapshot,dispatch);
                     case "type" -> ForegroundDevice.type(args,snapshot,dispatch);
-                    case "back" -> {
-                        // BACK is sent to the observed app UID; no unrestricted key injection.
-                        long at=android.os.SystemClock.uptimeMillis();
-                        ForegroundDevice.inject(new android.view.KeyEvent(at,at,android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_BACK,0),snapshot.state.uid(),dispatch);
-                        ForegroundDevice.inject(new android.view.KeyEvent(at,android.os.SystemClock.uptimeMillis(),android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_BACK,0),snapshot.state.uid(),dispatch);
-                    }
+                    case "back" -> ForegroundDevice.back(snapshot.state.uid(),dispatch);
                     case "open" -> {
                         String pkg=args.getString("packageName");
                         if(STORE.denied().contains(pkg))throw new IOException("SENSITIVE_APP");

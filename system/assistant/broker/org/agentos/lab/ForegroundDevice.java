@@ -155,6 +155,19 @@ final class ForegroundDevice {
         int left=snapshot.system.getInt("left"),top=snapshot.system.getInt("top");
         if(x<left||x>=left+snapshot.state.width()||y<top||y>=top+snapshot.state.height())throw new IOException("INVALID_COORDINATE");
     }
+    static void back(int uid,Guard guard)throws Exception {
+        long down=SystemClock.uptimeMillis();boolean pressed=false;
+        try {
+            inject(new KeyEvent(down,down,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_BACK,0),uid,guard);pressed=true;
+            inject(new KeyEvent(down,SystemClock.uptimeMillis(),KeyEvent.ACTION_UP,KeyEvent.KEYCODE_BACK,0),uid,guard);pressed=false;
+        }finally {
+            // Release an interrupted key without completing the Back action in the old app.
+            // As with gesture cancellation, cleanup remains targeted at the original UID.
+            if(pressed)try{inject(KeyEvent.changeFlags(new KeyEvent(down,SystemClock.uptimeMillis(),
+                    KeyEvent.ACTION_UP,KeyEvent.KEYCODE_BACK,0),KeyEvent.FLAG_CANCELED),uid,()->{});}
+            catch(Exception ignored){}
+        }
+    }
     static void type(JSONObject args,Snapshot snapshot,Guard guard)throws Exception {
         String text=args.getString("text");if(text.length()>4000)throw new IOException("INVALID_TEXT");
         String id=args.getString("nodeId");AccessibilityNodeInfo node=snapshot.nodes.get(id);
@@ -164,6 +177,7 @@ final class ForegroundDevice {
         guard.check();
         Bundle values=new Bundle();values.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text);
         if(!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,values))throw new IOException("TEXT_ACTION_REJECTED");
+        guard.check(); // Readback is another observation, and may race a lock or takeover.
         if(!node.refresh()||!text.contentEquals(node.getText()==null?"":node.getText()))throw new IOException("TEXT_READBACK_UNVERIFIED");
     }
     static JSONObject provider(String uri,String method,JSONObject args)throws Exception {
