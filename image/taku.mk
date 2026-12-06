@@ -15,6 +15,15 @@ endif
 # The image builder stages this file only for a source-matched Camera runtime.
 ifneq ($(filter userdebug eng,$(TARGET_BUILD_VARIANT)),)
 -include vendor/taku/pixel-camera-runtime/product.mk
+
+# The optional LIVE observer needs the approved prompt host and native preview.
+ifeq ($(TAKU_PREINSTALL_LIVE_TRYON),true)
+PRODUCT_PACKAGES_DEBUG += TakuProactivity TakuShoppingObserver
+ifneq ($(TAKU_PREINSTALL_TRYON),true)
+$(call soong_config_set,taku_tryon,preinstall,true)
+PRODUCT_PACKAGES_DEBUG += TakuTryOn
+endif
+endif
 endif
 
 # Include in the existing product node to preserve Android inheritance ordering.

@@ -1447,6 +1447,37 @@ only run them when the user asked. If SystemUI could not register the `lockscree
 
 AI actions on notification buttons run through [Notification AI actions](#notification-ai-actions).
 
+### Optional TikTok LIVE outfit preview
+
+Read `content://org.agentos.shopping.api` method `status` for consent switches,
+connection, current LIVE eligibility and preparation state. `configure` only
+changes the actual boolean switches `enabled`, `classification` and `vision`.
+Call `tryOn` after the user's explicit request. It uses the verified current
+LIVE reference and the saved Outfit provider. Recognition and model usage may be
+billable. Use `retry` only after a new explicit user request.
+`select` opens the frozen-frame picker, or accepts paired integer `x` and
+`y` from 0 to 1000 for a point on that frame. `cancel` releases the observer
+preparation. See the setup guide for command results and fixed error codes.
+
+For a running preview, `content://org.taku.tryon.api`
+methods `minimize` and `expand` restore the existing preview without starting
+a model. Use `status.position` for its bounds. The Observer reports
+`phase=preview_active` and withdraws automatic invitations while it is open.
+Verified TikTok LIVE detail surfaces still require the native room anchors.
+
+Use `status.visionAttemptedThisVisit` and `status.reminderShownThisVisit` to
+inspect visit deduplication. A confirmed exit followed by reentry permits a new
+judgment subject to the global 60-second intervals. Product changes and temporary
+unreadable windows preserve the visit.
+
+XMax needs the separate fal matting credential. Read only `mattingKeyConfigured`,
+`status.code` and `diagnostics`; `reference_matting_failed` and
+`reference_matting_timeout` are pre-camera errors. A recognized XMax business
+rejection can include `rtc.providerApiCode` alongside `providerStep` and
+`providerHttpStatus`. Code `46017` means insufficient balance.
+
+See the [Observer setup and device checks](../../../../shopping-observer/README.md).
+
 ## Location arrival events
 
 The Agent shell can register a time-limited arrival watch. Choose the destination with

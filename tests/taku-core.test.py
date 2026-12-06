@@ -28,7 +28,7 @@ PROFILES = tuple(product(('user', 'userdebug', 'eng'), ('', 'false', 'true'),
 PIXEL_BASELINE = '7d79739391f4b6e294325781ec0eec6a48c5d0063eaa4737dd529cadfda8e98a'
 
 
-def expand(makefile, profiles, *, emulator=False):
+def expand(makefile, profiles, *, emulator=False, overrides=()):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         vendor = root / 'vendor/taku'
@@ -63,7 +63,7 @@ def expand(makefile, profiles, *, emulator=False):
             settings += tuple(name + '=' + value for name, value in zip(
                 ('TAKU_INCLUDE_GOOGLE_APPS', 'TAKU_ENABLE_PIXEL_OTA',
                  'TAKU_PREINSTALL_PERSONAL_PROXY', 'TAKU_RELEASE_HARDENED'), values[1:5]) if value)
-            output = subprocess.check_output(['make', 'dump', *settings], cwd=root, text=True)
+            output = subprocess.check_output(['make', 'dump', *settings, *overrides], cwd=root, text=True)
             results.append(dict(line.split('=', 1) for line in output.splitlines()))
         return results
 
@@ -83,6 +83,22 @@ class TakuCoreTest(unittest.TestCase):
         x86_64 = (ROOT / EMU_X86_64).read_text()
         self.assertEqual(x86_64.count('$(call inherit-product, ' + CORE + ')'), 1)
         self.assertNotIn('vendor/taku/image/taku.mk', x86_64)
+
+    def test_live_tryon_requires_a_pixel_debug_opt_in(self):
+        pixel = (ROOT / 'image/taku.mk').read_text()
+        profiles = [(variant,) for variant in ('user', 'userdebug', 'eng')]
+        live_packages = ['TakuProactivity', 'TakuShoppingObserver', 'TakuTryOn']
+        for settings, expected_by_variant in [
+                ((), [[], [], []]),
+                (('TAKU_PREINSTALL_LIVE_TRYON=true',), [[], live_packages, live_packages])]:
+            for build, expected in zip(expand(pixel, profiles, overrides=settings), expected_by_variant):
+                self.assertFalse(set(live_packages) & set(build['PRODUCT_PACKAGES'].split()))
+                self.assertCountEqual(
+                    [name for name in build['PRODUCT_PACKAGES_DEBUG'].split() if name in live_packages],
+                    expected)
+        [build] = expand(pixel, [('userdebug',)],
+                         overrides=('TAKU_PREINSTALL_LIVE_TRYON=true', 'TAKU_PREINSTALL_TRYON=true'))
+        self.assertEqual(build['PRODUCT_PACKAGES_DEBUG'].split().count('TakuTryOn'), 1)
 
     def test_pixel_hardened_default_and_dev_escape_hatch(self):
         pixel = expand((ROOT / 'image/taku.mk').read_text(), PROFILES)
