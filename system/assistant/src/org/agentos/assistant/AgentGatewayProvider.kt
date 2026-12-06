@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
@@ -40,6 +41,8 @@ import org.json.JSONObject
 /** Signed ordinary-UID UI to system-owned runtime boundary. */
 class AgentGatewayProvider : ContentProvider() {
     private val calls = Semaphore(4)
+    /** `live/proactiveEvaluate` has its own single flight (Semaphore(1)) and never uses [calls]. */
+    private val proactiveJudge = LiveProactiveJudge()
     private val streams = LinkedHashMap<String, SessionStream>()
     private val streamExpiry = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "agent-stream-expiry").apply { isDaemon = true }
@@ -123,6 +126,7 @@ class AgentGatewayProvider : ContentProvider() {
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        if (!AgentGatewayProtocol.usesSharedSlots(method)) return proactiveEvaluate(method, arg, extras)
         val callerUid = Binder.getCallingUid()
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
@@ -155,6 +159,7 @@ class AgentGatewayProvider : ContentProvider() {
             } else request = AgentGatewayProtocol.request(method, arg)
             val result = when {
                 method == AgentGatewayProtocol.COMPOSER_ATTACH -> ComposerAttachments.attach(context!!, request, extras, callerUid, callerPid)
+                method == AgentGatewayProtocol.LIVE_SEND_MESSAGE -> liveSend(request, extras)
                 method.startsWith("accounts/") -> AssistantAccounts.command(context!!, method, request, extras, challenge = true)
                 method == "manageAssistant" -> AssistantManagement.execute(context!!, request, extras)
                 method in TakuAccountUi.ACTIONS -> TakuAccountUi.execute(context!!, method, request, extras)
@@ -296,7 +301,9 @@ class AgentGatewayProvider : ContentProvider() {
             }, {
                 NativeClient.rpcSync("turn/steer", JSONObject().put("threadId", thread)
                     .put("expectedTurnId", input.getString("expectedTurnId")).put("input", textInput(input.getString("text"))))
-            }, object : AgentGatewaySubmissions.Fallback {
+            }, if (input.optBoolean("sameTurn")) null else object : AgentGatewaySubmissions.Fallback {
+                // sameTurn: the change applies to the expected turn only; once that turn has ended it is
+                // refused (notSent, TURN_CHANGED) instead of being published as the next task.
                 @Throws(Exception::class)
                 override fun check() { checkSubmitAfterTurn(thread) }
                 @Throws(Exception::class)
@@ -480,6 +487,96 @@ class AgentGatewayProvider : ContentProvider() {
 
     @Throws(Exception::class)
     private fun submit(input: JSONObject): JSONObject = matters.services.submit(input)
+
+    /**
+     * Live Talk's `sendMessage` with the screen the user is sharing. The descriptor must be read-only
+     * and decode as a bounded image; the screenshot policy and an unlocked device are checked here
+     * again, whatever the caller claims. The image becomes this request's screenshot (the task's
+     * context image) and the message then follows the ordinary durable `sendMessage` receipt, so
+     * replays, ownership and live task actions are unchanged.
+     */
+    private fun liveSend(input: JSONObject, extras: Bundle?): JSONObject {
+        val descriptor = extras?.getParcelable("screenshot", android.os.ParcelFileDescriptor::class.java)
+            ?: throw IOException("SCREENSHOT_UNAVAILABLE")
+        descriptor.use {
+            if (!AssistantInvocationCapture.liveScreenshotAllowed(context!!)) throw IOException("SCREENSHOT_UNAVAILABLE")
+            val image = AssistantCaptureBackend.decode(it, false)
+            try { AssistantInvocationCapture.storeLive(context!!, input.getString("requestId"), image) } finally { image.recycle() }
+        }
+        val request = JSONObject(input.toString()).put("liveScreenshot", true)
+        // A failed submission leaves no screenshot behind (a replay stores it again).
+        val receipt = try { submit(request) } catch (failure: Exception) {
+            AssistantInvocationCapture.discard(context!!, input.getString("requestId")); throw failure
+        }
+        AssistantInvocationCapture.settle(context!!, matters.services.liveScreenshotRequest(request), receipt)
+        return receipt
+    }
+
+    /**
+     * `live/proactiveEvaluate`: the same caller checks as every `live/` method, then [LiveProactiveJudge]'s
+     * own single flight instead of the shared [calls] slots, so a slow judge never starves the chat. The
+     * screenshot descriptor is closed on every path, refusals included.
+     */
+    private fun proactiveEvaluate(method: String, arg: String?, extras: Bundle?): Bundle {
+        val output = Bundle()
+        val descriptor = try { extras?.getParcelable("screenshot", ParcelFileDescriptor::class.java) } catch (_: RuntimeException) { null }
+        try {
+            ComposerState.userError(context!!, Binder.getCallingUid())?.let { return error(output, it) }
+            enforceCaller()
+            val identity = Binder.clearCallingIdentity()
+            try {
+                val request = AgentGatewayProtocol.request(method, arg)
+                if (descriptor == null || extras?.keySet() != setOf("screenshot")) throw IOException("INVALID_ARGUMENT")
+                val result = proactiveJudge.evaluate(request, ProactivePorts(descriptor))
+                output.putString("result", JSONObject().put("ok", true).put("result", result).toString())
+            } catch (failure: Exception) {
+                val code = failure.message
+                error(output, if (code != null && java.util.regex.Pattern.matches("[A-Z][A-Z_]{2,80}", code)) code else "RUNTIME_UNAVAILABLE")
+            } finally {
+                Binder.restoreCallingIdentity(identity)
+            }
+        } finally {
+            try { descriptor?.close() } catch (_: IOException) { }
+        }
+        return output
+    }
+
+    private inner class ProactivePorts(private val descriptor: ParcelFileDescriptor) : LiveProactiveJudge.Ports {
+        override fun now(): Long = SystemClock.elapsedRealtime()
+
+        override fun unlocked(): Boolean =
+            context!!.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == false &&
+                context!!.getSystemService(android.os.PowerManager::class.java)?.isInteractive == true
+
+        override fun screenshotAllowed(): Boolean = AssistantInvocationCapture.liveScreenshotAllowed(context!!)
+
+        /** Never the PNG as is: long edge ≤ 768 px, JPEG at falling quality until the data URI fits. */
+        override fun image(): String {
+            val image = AssistantCaptureBackend.decode(descriptor, false)
+            try {
+                val size = LiveProactiveJudge.scaledSize(image.width, image.height)
+                val scaled = if (size[0] == image.width && size[1] == image.height) image
+                    else Bitmap.createScaledBitmap(image, size[0], size[1], true)
+                try {
+                    return LiveProactiveJudge.dataUri { quality ->
+                        val bytes = ByteArrayOutputStream()
+                        if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, bytes)) throw IOException("SCREENSHOT_UNAVAILABLE")
+                        bytes.toByteArray()
+                    }
+                } finally {
+                    if (scaled !== image) scaled.recycle()
+                }
+            } finally {
+                image.recycle()
+            }
+        }
+
+        override fun systemAi(request: JSONObject, timeoutMs: Int): JSONObject = try {
+            NativeClient.exchange(request, timeoutMs)
+        } catch (failure: NativeClient.Failure) {
+            throw LiveProactiveJudge.AiFailure(failure.code, failure.message)
+        }
+    }
 
     private fun checkSubmit(thread: String) { matters.services.checkSubmit(thread) }
 

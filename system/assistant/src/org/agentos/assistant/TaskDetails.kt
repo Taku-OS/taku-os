@@ -10,6 +10,7 @@ import org.json.JSONObject
 internal object TaskDetails {
     private val taskIdPattern = Regex("[0-9]{1,20}")
     private const val maxRecordBytes = 256 * 1024
+    private const val maxResultBytes = 1024 * 1024
     private val sharedTasks = File("/data/local/agentos/runtime/tasks")
 
     @JvmStatic
@@ -32,16 +33,51 @@ internal object TaskDetails {
     fun notificationState(filesDir: File, taskId: String): JSONObject =
         readState(taskDirectory(filesDir, taskId), taskId)
 
+    /**
+     * The task page and Live Talk's history: the public fields plus, when recorded, the task's
+     * conversation and exact turn and a completed task's whole result.
+     */
     @JvmStatic
     @Throws(IOException::class)
-    fun read(filesDir: File, taskId: String): JSONObject {
+    fun read(filesDir: File, taskId: String): JSONObject = read(filesDir, taskId, true)
+
+    /** The public fields only, for callers outside the Taku system (a granted third-party app). */
+    @JvmStatic
+    @Throws(IOException::class)
+    fun readSummary(filesDir: File, taskId: String): JSONObject = read(filesDir, taskId, false)
+
+    private fun read(filesDir: File, taskId: String, full: Boolean): JSONObject {
         val directory = taskDirectory(filesDir, taskId)
         val request = readRecord(File(directory, "request.json"), taskId)
         val state = readState(directory, taskId)
-        return JSONObject().put("taskId", taskId)
+        val result = JSONObject().put("taskId", taskId)
             .put("state", state.optString("state"))
             .put("prompt", request.optString("displayPrompt", state.optString("prompt")))
             .put("message", state.optString("message"))
+        if (!full) return result
+        val thread = (request.opt("conversationId") as? String)?.takeIf(AgentGatewayProtocol::isUuid)
+        if (thread != null) {
+            result.put("threadId", thread)
+            // Only a runtime record of this very task names its turn; never infer it from the newest one.
+            val runtime = readBounded(File(directory, "runtime-info.json"), maxRecordBytes)
+                ?.let { runCatching { JSONObject(it) }.getOrNull() }
+            if (runtime?.opt("taskId") == taskId && runtime.opt("threadId") == thread)
+                (runtime.opt("turnId") as? String)?.takeIf(String::isNotBlank)?.let { result.put("turnId", it) }
+        }
+        if (state.optString("state") == "completed") {
+            val reply = readBounded(File(directory, "result.txt"), maxResultBytes)
+            if (reply != null) result.put("reply", reply).put("resultAvailable", true)
+            else result.put("resultAvailable", false).put("resultCode", "RESULT_UNAVAILABLE")
+        }
+        return result
+    }
+
+    /** The file's text, or null when it is missing, unreadable or larger than [limit] bytes. */
+    private fun readBounded(path: File, limit: Int): String? = try {
+        val bytes = Files.newInputStream(path.toPath()).use { it.readNBytes(limit + 1) }
+        if (bytes.size > limit) null else bytes.toString(Charsets.UTF_8)
+    } catch (_: IOException) {
+        null
     }
 
     private fun taskDirectory(filesDir: File, taskId: String): File {

@@ -85,8 +85,18 @@ android_app {
     certificate: "platform",
     privileged: true,
     system_ext_specific: true,
-    required: ["taku-assistant-default-permissions"],
+    required: ["taku-assistant-default-permissions", "taku-assistant-privapp-permissions"],
     optimize: { enabled: false },
+}
+
+// Privileged permissions the assistant requests itself (exact alarms for calendar events).
+// Without the allowlist entry system_server refuses to finish booting.
+prebuilt_etc {
+    name: "taku-assistant-privapp-permissions",
+    src: "system/assistant/privapp-permissions.xml",
+    filename: "privapp-permissions-org.agentos.assistant.xml",
+    sub_dir: "permissions",
+    system_ext_specific: true,
 }
 
 prebuilt_etc {
@@ -249,6 +259,12 @@ sh_binary {
 sh_binary {
     name: "taku-netguard",
     src: "image/runtime/taku-netguard",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "taku-data-owner",
+    src: "image/runtime/taku-data-owner",
     system_ext_specific: true,
 }
 
