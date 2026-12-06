@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
+import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -28,6 +29,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.agentos.agent.home.ScreenState
+import org.agentos.agent.home.island.SystemIslandBridge
+import org.agentos.agent.home.island.characterIslandToken
 import org.json.JSONArray
 import org.json.JSONObject
 import org.agentos.agent.home.menuscan.MenuCapture
@@ -78,6 +81,7 @@ data class AssistantState(
   val abandoned: Boolean = false,
   /** A successful dictation too long to join the draft, kept whole for reading and copying. */
   val retainedVoice: RetainedVoiceResult? = null,
+  val characterTryOn: CharacterTryOnState? = null,
   val requestGeneration: Long = 0,
   val optionsItemId: String? = null,
   val optionsDismissed: Boolean = false,
@@ -119,7 +123,7 @@ data class AssistantState(
    */
   val holdSupersedesTurn: Boolean get() = turn != null && !turn.active && !working && !needsUser
   /** Closing temporary input must not dismiss its pending result, reply or error. */
-  val overlayVisible: Boolean get() = entry != EntryMode.None || optionsVisible || share != null
+  val overlayVisible: Boolean get() = entry != EntryMode.None || characterTryOn != null || optionsVisible || share != null
 
   /** What "Try again" sends: the draft (restored or edited), else the failed request. */
   val retryText: String? get() = draft.ifBlank { failedText }?.takeIf { it.isNotBlank() }
@@ -370,6 +374,10 @@ class AssistantSession private constructor(private val context: Context, private
   private fun voiceDeviceUnavailable(): Boolean = !org.agentos.agent.home.ScreenState.usable(context)
 
   private fun interruptVoiceForScreenOff() {
+    pendingCharacterInputRequest = null
+    clearCharacterTextInput()
+    activeCharacterInvocation = null
+    characterTryOn.clear()
     ChatVoiceSession.interrupt()
     endLiveTalk()
     if (gesture.held || gesture.phase == VoiceGesture.Phase.Listening ||
@@ -402,12 +410,101 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun publishGesture() = flow.update { it.copy(holdZone = gesture.zone) }
 
+  private var activeCharacterInvocation: String? = null
+  private var stagedCharacterTextInvocation: String? = null
+  private var characterTextInvocation: String? = null
+  private var pendingCharacterInputRequest: String? = null
+
+  private val characterTryOn by lazy {
+    CharacterTryOn(context, scope,
+      eligible = { id -> activeCharacterInvocation == id },
+      unlocked = { !voiceDeviceUnavailable() },
+      publish = { value ->
+        flow.update { it.copy(characterTryOn = value, island = if (value != null) IslandMode.Hidden else it.island) }
+      },
+      handedOff = {
+        activeCharacterInvocation = null
+        flow.update { it.copy(island = IslandMode.Hidden) }
+        closeEntry()
+      },
+    )
+  }
+
+  /** The system screenshot is accepted for the active system invocation across voice or text turns. */
+  internal fun offerCharacterReference(
+    id: String, source: String, invoked: Long, captured: Long, jpeg: ByteArray, forSystemText: Boolean,
+  ): String? {
+    if (pendingCharacterInputRequest != id) discardPendingCharacterInputRequest()
+    clearCharacterTextInput()
+    activeCharacterInvocation = id
+    characterTryOn.offer(id, source, invoked, captured, jpeg)
+    return id.takeIf { forSystemText && CharacterTryOnPolicy.isTikTokSource(source) &&
+      characterTryOn.reference()?.id == it }?.also { stagedCharacterTextInvocation = it }
+  }
+
+  /** The exported overlay can only claim a system capture once, then retain it across rotation. */
+  internal fun openOverlayText(id: String?, restoring: Boolean): String? {
+    if (restoring && id != null && characterTextInvocation == id && flow.value.entry == EntryMode.Text) return id
+    val authorized = id?.takeIf { stagedCharacterTextInvocation == it && characterTryOn.reference()?.id == it }
+    open(EntryMode.Text)
+    characterTextInvocation = authorized
+    return authorized
+  }
+
+  internal fun onCharacterTextStopped(id: String) {
+    if (characterTextInvocation != id) return
+    clearCharacterTextInput()
+    discardPendingCharacterInputRequest()
+    discardCharacterReference(id)
+  }
+
+  private fun clearCharacterTextInput() {
+    stagedCharacterTextInvocation = null
+    characterTextInvocation = null
+  }
+
+  internal fun discardCharacterReference(id: String) {
+    if (activeCharacterInvocation == id) {
+      activeCharacterInvocation = null
+      characterTryOn.clear()
+    }
+  }
+
+  private fun discardPendingCharacterInputRequest() {
+    val invocation = pendingCharacterInputRequest ?: return
+    pendingCharacterInputRequest = null
+    discardCharacterReference(invocation)
+  }
+
+  internal suspend fun requestCharacterTryOn(label: String?): CharacterTryOn.RequestResult {
+    val result = characterTryOn.request(label)
+    if (result is CharacterTryOn.RequestResult.Confirming &&
+        !SystemIslandBridge.isCharacterCardAvailable(context)) {
+      runCatching {
+        context.startActivity(Intent(context, AssistantOverlayActivity::class.java)
+          .putExtra("mode", "character")
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+      }.onFailure { Log.w(TAG, "Character confirmation overlay unavailable: ${it.javaClass.simpleName}") }
+    }
+    return result
+  }
+
+  fun confirmCharacter(requestId: String) = characterTryOn.confirm(requestId)
+
+  fun cancelCharacter(requestId: String) {
+    activeCharacterInvocation = null
+    characterTryOn.cancel(requestId)
+    closeEntry()
+  }
+
   fun prepareHold(id: String, source: String, startedAt: Long): Boolean {
     if (id == gesture.id) return false
     if (live.snapshot?.open == true) throw AssistantException("VOICE_BUSY", "Live Talk is already active")
     if (voice.state.value.listening) throw AssistantException("VOICE_BUSY", "voice is already active")
     val changed = gesture.prepare(id, source, startedAt, android.os.SystemClock.uptimeMillis())
     if (changed) {
+      discardPendingCharacterInputRequest()
+      clearCharacterTextInput()
       heldMenu = if (source == "system") MenuCapture.currentReview() else null
       flow.update { it.copy(holdZone = gesture.zone, voiceEntrySubmitted = false) }
     }
@@ -637,6 +734,8 @@ class AssistantSession private constructor(private val context: Context, private
     if (mode == EntryMode.None) return closeEntry()
     if (mode == EntryMode.Voice) { beginDesktopHold(); return }
     if (mode == EntryMode.Text && !canOpenText) return
+    discardPendingCharacterInputRequest()
+    clearCharacterTextInput()
     if (mode == EntryMode.Text && flow.value.entry != EntryMode.Text) revokeVoice()
     flow.update { it.copy(entry = mode, activityId = it.activityId ?: UUID.randomUUID().toString(), hintExpanded = false, voiceFailure = null, island = if (it.island == IslandMode.Hidden || it.island == IslandMode.Collapsed) IslandMode.Expanded else it.island, error = null) }
     refreshDraft()
@@ -687,6 +786,8 @@ class AssistantSession private constructor(private val context: Context, private
    */
   fun closeEntry() {
     SystemInvocation.end()
+    discardPendingCharacterInputRequest()
+    clearCharacterTextInput()
     endLiveTalk()
     revokeVoice()
     flow.update { s ->
@@ -875,6 +976,10 @@ class AssistantSession private constructor(private val context: Context, private
   private fun reset(next: Editor) {
     SystemInvocation.end()
     endLiveTalk()
+    pendingCharacterInputRequest = null
+    clearCharacterTextInput()
+    activeCharacterInvocation = null
+    characterTryOn.clear()
     liveLaunchJob?.cancel(); liveLaunchJob = null
     revokeVoice()
     replaceEditor(next)
@@ -1050,6 +1155,63 @@ class AssistantSession private constructor(private val context: Context, private
     } }
   }
 
+  private fun openTikTokInputConfirmation(text: String, mode: EntryMode, invocation: String?): Boolean {
+    val current = flow.value
+    if (invocation == null || current.entry != mode || current.voiceContinuous || current.working ||
+        current.sending || current.needsUser || current.pollRetryOperation != null || openingConversation ||
+        current.draftAttachmentNames.isNotEmpty() || pendingCharacterInputRequest != null ||
+        (current.characterTryOn != null && current.characterTryOn.phase != CharacterTryOnPhase.Failed)) return false
+    val reference = characterTryOn.reference() ?: return false
+    if (!CharacterTryOnPolicy.matchesTikTokCommand(text, reference.source, reference.id, invocation)) return false
+    val inputEditor = editor
+    if (composer.savedRequest(inputEditor.threadId) != null || inputEditor.saved?.pending != null) return false
+
+    pendingCharacterInputRequest = invocation
+    if (mode == EntryMode.Voice) {
+      gesture.end(false)
+      publishGesture()
+      voice.cancel()
+    }
+    scope.launch {
+      if (mode == EntryMode.Text) {
+        // Draft attachments can change outside this surface. Read the actual revision before
+        // intercepting its send, and leave attached or already-pending submissions to the composer.
+        val saved = try {
+          composerLock.withLock { composer.read(inputEditor.threadId) }
+        } catch (failure: Exception) {
+          if (failure is kotlinx.coroutines.CancellationException) throw failure
+          if (pendingCharacterInputRequest == invocation) {
+            pendingCharacterInputRequest = null
+            flow.update { it.copy(error = composerError(failure)) }
+          }
+          return@launch
+        }
+        if (pendingCharacterInputRequest != invocation) return@launch
+        if (editor !== inputEditor || flow.value.entry != mode || characterTextInvocation != invocation) {
+          discardPendingCharacterInputRequest()
+          return@launch
+        }
+        acceptDraft(inputEditor, saved)
+        if (saved.attachments.isNotEmpty() || saved.pending != null || composer.savedRequest(inputEditor.threadId) != null) {
+          pendingCharacterInputRequest = null
+          clearCharacterTextInput()
+          try { sendRequest(text) } catch (failure: AssistantException) { recoverFailure(inputEditor, failure.code, text) }
+          return@launch
+        }
+      }
+      val result = requestCharacterTryOn(null)
+      if (pendingCharacterInputRequest != invocation) return@launch
+      pendingCharacterInputRequest = null
+      clearCharacterTextInput()
+      flow.update { it.copy(entry = EntryMode.None, island = IslandMode.Hidden) }
+      // The native card handles configuration failures. An expired reference may leave no card.
+      if (result is CharacterTryOn.RequestResult.Unavailable && flow.value.characterTryOn == null) {
+        Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+      }
+    }
+    return true
+  }
+
   private fun apply(effect: VoiceEffect) {
     if (live.handingOff && effect is VoiceEffect.Failed) {
       live.finishHandoff(null)
@@ -1078,6 +1240,10 @@ class AssistantSession private constructor(private val context: Context, private
         val menu = heldMenu
         heldMenu = null
         if (menu == null) {
+          val systemHold = gesture.id.takeIf {
+            gesture.source == "system" && gesture.phase == VoiceGesture.Phase.Listening && voice.state.value.target == VoiceTarget.Hold
+          }
+          if (openTikTokInputConfirmation(effect.text, EntryMode.Voice, systemHold)) return
           try { send(effect.text, keepVoiceEntry = true) }
           catch (e: AssistantException) { recoverFailure(editor, e.code, effect.text) }
         } else {
@@ -1286,7 +1452,12 @@ class AssistantSession private constructor(private val context: Context, private
   // ---- Messages ------------------------------------------------------------------------
 
   /** Sends the current shared draft or hands off a new text request. */
-  fun send(text: String, keepVoiceEntry: Boolean = false) = sendRequest(text, keepVoiceEntry)
+  fun send(text: String, keepVoiceEntry: Boolean = false) {
+    if (!keepVoiceEntry && characterTextInvocation != null && pendingCharacterInputRequest != null)
+      throw AssistantException("BUSY", "a character preview is already opening")
+    if (!keepVoiceEntry && openTikTokInputConfirmation(text, EntryMode.Text, characterTextInvocation)) return
+    sendRequest(text, keepVoiceEntry)
+  }
 
   private fun sendRequest(
     text: String, keepVoiceEntry: Boolean = false, pollSendIntentId: String? = null,
@@ -1309,6 +1480,8 @@ class AssistantSession private constructor(private val context: Context, private
         waiting != null && menu.threadId != current.threadId))
       throw AssistantException("BUSY", "Finish the current turn before submitting a menu")
     if (waiting != null) return checkDelivery(current, waiting)
+    discardPendingCharacterInputRequest()
+    clearCharacterTextInput()
     if (menu == null) current.menuSubmission = null
     current.stagingMenu = menu != null && menu.threadId != current.threadId
     val edit = current.edit?.takeIf { menu == null && it.text == text }
@@ -1889,7 +2062,8 @@ class AssistantSession private constructor(private val context: Context, private
       .put("retainedResult", s.retainedVoice?.toJson() ?: JSONObject.NULL)
     return JSONObject()
       .put("entry", s.entry.name.lowercase())
-      .put("island", if (candidateShown) s.island.name.lowercase() else org.agentos.agent.home.island.SystemIslandBridge.presentation(context))
+      .put("island", if (candidateShown) s.island.name.lowercase() else
+        SystemIslandBridge.presentation(context, s.characterTryOn?.let { characterIslandToken(it.requestId) }))
       .put("expansionRequest", s.expansionRequest)
       .put("islandRequest", s.island.name.lowercase()).put("islandHost", if (candidateShown) "agent-options" else "systemui")
       .put("listeningHeaderHost", if (context.packageManager.resolveContentProvider("com.android.systemui.island", 0) == null) "unavailable" else "systemui-native")
@@ -1917,6 +2091,13 @@ class AssistantSession private constructor(private val context: Context, private
           .put("suggestions", JSONArray(t.suggestions.map { JSONObject().put("id", it.id).put("label", it.label).put("reply", it.reply) }))
       } ?: JSONObject.NULL)
       .put("voice", voiceJson)
+      .put("characterReference", characterTryOn.reference()?.let { reference -> JSONObject()
+        .put("input", "system").put("sourcePackage", reference.source)
+        .put("expiresAtElapsedMs", reference.expiresAtElapsedMs) } ?: JSONObject.NULL)
+      .put("characterTryOn", s.characterTryOn?.let { request -> JSONObject()
+        .put("requestId", request.requestId).put("phase", request.phase.name.lowercase())
+        .put("label", request.label ?: JSONObject.NULL)
+        .put("message", request.message ?: JSONObject.NULL) } ?: JSONObject.NULL)
       .put("liveTalk", liveSnapshot?.json() ?: JSONObject.NULL)
       .put("liveTalkDisclosure", liveSnapshot?.disclosure ?: LiveTalk.DISCLOSURE)
   }

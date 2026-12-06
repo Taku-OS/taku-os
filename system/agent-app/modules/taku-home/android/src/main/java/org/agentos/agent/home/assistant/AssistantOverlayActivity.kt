@@ -8,20 +8,25 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.agentos.agent.home.design.TakuTheme
+import org.agentos.agent.home.island.SystemIslandBridge
 import org.agentos.agent.home.onboarding.OnboardingRepository
 import org.agentos.agent.home.onboarding.OnboardingRules
 import org.agentos.agent.home.ui.assistant.AssistantLayer
+import org.agentos.agent.home.ui.assistant.CharacterConfirmation
 import org.agentos.agent.home.ui.assistant.ReplyOptionsOverlay
 
 /** Translucent cross-app presentation; Quickstep keeps ownership of the original pointer stream. */
@@ -30,6 +35,7 @@ class AssistantOverlayActivity : AppCompatActivity() {
   private var focusedOnce = false
   private var resumed = false
   private var presenting = false
+  private var characterTextInvocation: String? = null
   private var pollPickerToken: String? = null
   private val overlayOwner = Any()
   private var renderedCandidateIdentity: String? = null
@@ -47,7 +53,7 @@ class AssistantOverlayActivity : AppCompatActivity() {
     // No blur behind (BUG-0051): Android turns cross-window blur off and on by itself (tunnelled
     // video, GPU load), so over video feeds and games the app underneath flickered between blurred
     // and sharp while this window showed. The overlay draws its own surfaces; the app stays as is.
-    presenting = open(intent)
+    presenting = open(intent, restoring = state != null)
     if (!presenting) { finish(); return }
     pollPickerToken = state?.getString("pollPickerToken")
     if (intent.getStringExtra("mode") == "poll-recipient" && pollPickerToken == null) {
@@ -56,12 +62,31 @@ class AssistantOverlayActivity : AppCompatActivity() {
     setContent {
       val ui by session.state.collectAsStateWithLifecycle()
       val scene = rememberGraphicsLayer()
+      val character = ui.characterTryOn
       val candidateIdentity = ui.candidatePresentationIdentity
       val presentingCandidates = ui.optionsVisible || ui.share != null
       LaunchedEffect(ui.overlayVisible) {
         // Release closes the recorder, not the result surface. An explicit dismissal or
         // collapse hands focus back to the underlying app while work may continue.
         if (!ui.overlayVisible) finish()
+      }
+      if (character != null) {
+        val nativeCard = remember(character.requestId) { SystemIslandBridge.isCharacterCardAvailable(this) }
+        if (nativeCard) {
+          // This transparent Activity keeps the gesture owner alive while SystemUI renders.
+          val dismiss = {
+            if (session.state.value.characterTryOn?.requestId == character.requestId) {
+              session.cancelCharacter(character.requestId)
+            }
+          }
+          BackHandler(onBack = dismiss)
+          Box(Modifier.fillMaxSize().pointerInput(character.requestId) {
+            detectTapGestures { dismiss() }
+          })
+        } else {
+          TakuTheme { CharacterConfirmation(character, session) }
+        }
+        return@setContent
       }
       if (presentingCandidates) {
         if (candidateIdentity != null) DisposableEffect(candidateIdentity) {
@@ -88,11 +113,14 @@ class AssistantOverlayActivity : AppCompatActivity() {
     }
   }
 
-  private fun open(intent: Intent): Boolean {
+  private fun open(intent: Intent, restoring: Boolean = false): Boolean {
     if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return false
     // Same rule as Home: while onboarding takes over Home there is no usable AI to present.
     if (OnboardingRules.takesOverHome(OnboardingRepository.get(this).state.value.step)) return false
     when (intent.getStringExtra("mode")) {
+      "character" -> {
+        if (session.state.value.characterTryOn == null) return false
+      }
       "poll-recipient" -> {
         if (session.state.value.share?.pollPickerId != intent.getStringExtra("pickerId")) return false
       }
@@ -105,7 +133,8 @@ class AssistantOverlayActivity : AppCompatActivity() {
       }
       "text" -> {
         if (!session.canOpenText) return false
-        session.open(EntryMode.Text)
+        characterTextInvocation = session.openOverlayText(
+          intent.getStringExtra(SystemAssistantEntry.EXTRA_CHARACTER_TEXT_INVOCATION), restoring)
       }
       "voice" -> {
         val id = intent.getStringExtra("gestureId").orEmpty()
@@ -174,6 +203,7 @@ class AssistantOverlayActivity : AppCompatActivity() {
     if (presenting && intent.getStringExtra("mode") == "voice")
       session.onVoiceSurfaceStopped(intent.getStringExtra("gestureId").orEmpty(), isChangingConfigurations)
     if (hosting) { hosting = false; session.overlayHostEnded() }
+    if (!isChangingConfigurations) characterTextInvocation?.let(session::onCharacterTextStopped)
     super.onStop()
   }
 }
