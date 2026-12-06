@@ -361,6 +361,16 @@ public final class NativeBridgeRoutingTest {
             pendingQuestionsAcrossSessions(server);
             notebookPhonePermissions(server);
             start(THREAD,TURN);
+            NativeBridge.setPhonePermission(THREAD,"full");
+            NativeBridge.requireForegroundTurn(THREAD,TURN,true);
+            NativeBridge.setPhonePermission(THREAD,"readOnly");
+            NativeBridge.requireForegroundTurn(THREAD,TURN,false);
+            try{NativeBridge.requireForegroundTurn(THREAD,TURN,true);throw new AssertionError("readOnly admitted foreground write");}
+            catch(IOException denied){check(denied.getMessage().equals("PERMISSION_DENIED"),"Foreground honors readOnly");}
+            try{NativeBridge.requireForegroundTurn(THREAD,"forged",false);throw new AssertionError("forged turn observed foreground");}
+            catch(IOException denied){check(denied.getMessage().equals("TURN_NOT_ACTIVE"),"Foreground requires actual active turn");}
+            NativeBridge.setPhonePermission(THREAD,"ask");check(NativeBridge.foregroundAsks(THREAD),"Foreground Ask mode uses exact confirmation");
+            NativeBridge.setPhonePermission(THREAD,"full");
             JSONObject original=args(),event=call(1,THREAD,TURN,"confirm_action",original);
             NativeBridge.request(server,event);String first=key(THREAD);
             original.put("title","Forged mutation").getJSONArray("fields").getJSONObject(0).put("value","Forged target");
