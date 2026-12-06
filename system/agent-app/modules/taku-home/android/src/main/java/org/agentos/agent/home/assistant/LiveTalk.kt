@@ -136,8 +136,9 @@ internal class LiveTalk(
     @Volatile var valid = true
   }
 
+  /** [at] is when the provider's call arrived (elapsed realtime); an async call's wait is counted from it. */
   private data class Command(val callId: String, val action: String, val inputs: List<LiveInput>, val version: Long, val permit: Permit,
-    val target: Task? = null, val args: JSONObject = JSONObject())
+    val target: Task? = null, val args: JSONObject = JSONObject(), val at: Long = android.os.SystemClock.elapsedRealtime())
   /** What a progress note changed on [task], so a refused note can be undone and sent again. */
   private data class ProgressNote(val task: Task, val state: String?, val progress: String?, val at: Long,
     val sentState: String? = null, val sentProgress: String? = null) {
@@ -174,15 +175,24 @@ internal class LiveTalk(
     val outcomeKey: String get() = if (state == "needs_user") "needs_user:${pendingKey ?: progress.orEmpty()}" else state
     /** A result the user has not been told about yet. */
     val unreported: Boolean get() = result != null && announcedKey != outcomeKey
-    /** Outcome delivered in a `status` tool reply the engine has not confirmed yet; not announced meanwhile. */
+    /** Outcome delivered in a `status` or async tool reply the engine has not confirmed yet; not announced meanwhile. */
     var statusOfferKey: String? = null
+    /**
+     * The MOSS-Live `taku_agent_submit` call (async_effect) still waiting for this task's outcome. The
+     * outcome goes back as that call's result, which the provider speaks in full; without one (expired,
+     * cancelled, reconnected) it is announced as an ordinary task update.
+     */
+    var asyncCall: String? = null
+    /** When [asyncCall] arrived (elapsed realtime) and the Live Talk connection generation it belongs to. */
+    var asyncAt = 0L
+    var asyncGeneration = -1L
   }
   /**
    * Finished results carried by a `status` reply. They are held from announcements until the provider
    * confirms it received the reply (`ToolDelivered`), and count as reported only then; a refused reply,
    * a mute or reconnect, or no confirmation within [STATUS_CONFIRM_MS] releases them unreported.
    */
-  private class StatusOffer(val callId: String, val delivered: List<Pair<Task, String>>)
+  private class StatusOffer(val callId: String, val delivered: List<Pair<Task, String>>, val private: Boolean = true)
   /** [private] false is the lock-screen notice that a task finished, without its content. */
   private data class Announcement(val offerId: String, val ipcId: String, val task: Task, val outcome: String, val private: Boolean = true)
 
@@ -877,9 +887,16 @@ internal class LiveTalk(
         s.statusReplies.values.removeAll { it === offer }
         for ((task, key) in offer.delivered) {
           if (task.statusOfferKey == key) task.statusOfferKey = null
-          if (task.outcomeKey == key) task.announcedKey = key
+          if (task.outcomeKey == key) { if (offer.private) task.announcedKey = key else task.lockedNoticeKey = key }
         }
       }
+      return
+    }
+    if (kind == "ToolCancelled") {
+      // The provider stopped waiting for an async call; its task is reported as an ordinary update.
+      val call = value.getString("callId")
+      (listOfNotNull(s.task) + s.background).forEach { if (it.asyncCall == call) it.asyncCall = null }
+      s.statusCalls[call]?.let { releaseStatusOffer(s, it) } ?: maybeAnnounce(s)
       return
     }
     if (kind == "Standby") {
@@ -887,6 +904,8 @@ internal class LiveTalk(
       val cold = state == "cold_standby"
       val mode = value.optString("wakeMode").takeIf { cold && it in setOf("keyword", "speech") }
       val word = value.optString("wakeWord").takeIf { mode == "keyword" && it.isNotBlank() && it.length <= 64 }
+      // Cold standby closed the provider connection and every call waiting on it.
+      if (cold) clearAsyncCalls(s)
       update(s) { it.copy(standby = state, wakeMode = mode, wakeWord = word) }
       return
     }
@@ -905,6 +924,8 @@ internal class LiveTalk(
         (listOfNotNull(s.task) + s.background).forEach { task ->
           task.notedState = null; task.notedProgress = null; task.lastProgressNotedAt = 0L
         }
+        // Calls of the old connection died with it.
+        clearAsyncCalls(s)
       }
       update(s) {
         val retrying = s.reconnecting && phase != "connected"
@@ -1257,6 +1278,11 @@ internal class LiveTalk(
     if (thread == null && !parallel && s.view.threadId == null) update(s) { it.copy(threadId = id) }
     if (s.view.speech || s.awaitingResponse) return
     val next = Task(LiveRequest(s.view.sessionId, id, command.callId, command.version, inputs))
+    // A replacement keeps answering the async call the replaced task was going to answer.
+    command.target?.takeIf { it.asyncCall != null }?.let { old ->
+      next.asyncCall = old.asyncCall; next.asyncAt = old.asyncAt; next.asyncGeneration = old.asyncGeneration
+      old.asyncCall = null
+    }
     // A replaced task leaves the list; a still-running task that is not being replaced keeps running beside the new one.
     command.target?.let { s.background.remove(it) }
     // So does a finished task whose result the user has not heard yet (it finished while they spoke);
@@ -1288,6 +1314,12 @@ internal class LiveTalk(
       return
     }
     if (session === s && s.view.open && permit.valid && s.connected && !s.view.muted) {
+      // An accepted async call (taku_agent_submit) gets no receipt: the model already said it is on it
+      // and ended its turn. The call is answered with the task's outcome (see asyncReply).
+      if (command.args.optBoolean("async") && receipt.accepted) {
+        next.asyncCall = command.callId; next.asyncAt = command.at; next.asyncGeneration = s.view.generation
+        return
+      }
       toolReply(s, command.callId, receipt.state, when {
         receipt.accepted -> "The Agent accepted the task (taskId ${receipt.taskId})${if (screenshot != null) " with the shared screen attached" else
           if (command.args.optBoolean("attachScreen")) " as text only; the screen could not be attached" else ""}. It has not finished."
@@ -1724,14 +1756,41 @@ internal class LiveTalk(
     val delivered = tasks.filter { it.terminal && !it.result.isNullOrBlank() && it.unreported }.map { it to it.outcomeKey }
     val id = toolReply(s, callId, "status", summary) ?: return
     if (delivered.isEmpty() || s.view.provider !in VIDEO_PROVIDERS) return
-    val offer = StatusOffer(callId, delivered)
-    for ((task, key) in delivered) task.statusOfferKey = key
+    holdOffer(s, id, StatusOffer(callId, delivered))
+  }
+
+  /** Holds [offer]'s results from announcements until the provider confirms the reply sent as IPC [id]. */
+  private fun holdOffer(s: Session, id: String, offer: StatusOffer) {
+    for ((task, key) in offer.delivered) task.statusOfferKey = key
     s.statusReplies[id] = offer
-    s.statusCalls[callId] = offer
+    s.statusCalls[offer.callId] = offer
     scope.launch {
       delay(STATUS_CONFIRM_MS)
-      if (session === s && s.statusCalls[callId] === offer) releaseStatusOffer(s, offer)
+      if (session === s && s.statusCalls[offer.callId] === offer) releaseStatusOffer(s, offer)
     }
+  }
+
+  /**
+   * Answers [task]'s async call with its outcome [result] (the lock-screen notice while locked). MOSS-Live
+   * speaks a tool result in full, unlike a commentary announcement, which it cuts at 2 s. The outcome
+   * counts as reported only once the provider confirms the result; a refusal, no confirmation, or a call
+   * too old, from another connection or closed by cold standby falls back to the ordinary announcement.
+   */
+  private fun asyncReply(s: Session, task: Task, result: String, private: Boolean): Boolean {
+    val call = task.asyncCall ?: return false
+    // One answer per call: whatever happens next, this call is not tried again.
+    task.asyncCall = null
+    if (s.view.generation != task.asyncGeneration || s.view.standby == "cold_standby" ||
+      android.os.SystemClock.elapsedRealtime() - task.asyncAt >= ASYNC_REPLY_MS) return false
+    val key = task.outcomeKey
+    val id = toolReply(s, call, task.state, result) ?: return false
+    holdOffer(s, id, StatusOffer(call, listOf(task to key), private))
+    return true
+  }
+
+  /** Every async call ended with its connection; outcomes are announced as ordinary task updates. */
+  private fun clearAsyncCalls(s: Session) {
+    (listOfNotNull(s.task) + s.background).forEach { it.asyncCall = null }
   }
 
   /** The reply did not (or may not have) reached the model: its results become announceable again. */
@@ -1885,6 +1944,7 @@ internal class LiveTalk(
       ?: s.background.firstOrNull { (it.terminal || it.state == "needs_user") && due(it) } ?: return
     // While locked only a notice without the task's content is spoken; the result follows after unlock.
     val result = if (locked) (if (task.state == "needs_user") LOCKED_QUESTION_NOTICE else LOCKED_NOTICE) else task.result ?: return
+    if (asyncReply(s, task, result, private = !locked)) return
     val offerId = UUID.randomUUID().toString()
     val ipcId = send(s, "audio.live.result", JSONObject().put("sessionId", engine).put("offerId", offerId)
       .put("afterInput", s.afterInput).put("text", result)) ?: return
@@ -1949,6 +2009,11 @@ internal class LiveTalk(
     private const val MAX_AUTO_RECONNECT = 3
     /** How long a prewarmed engine connection waits to be adopted before it is closed. */
     private const val SPARE_IDLE_MS = 15_000L
+    /**
+     * How long after a MOSS-Live async call arrived its task's outcome may still answer it. The provider
+     * waits 120 s; the margin keeps a late answer from racing its timeout.
+     */
+    private const val ASYNC_REPLY_MS = 110_000L
     /** How long a `status` reply's results wait for the provider's confirmation before they are announced anyway. */
     private const val STATUS_CONFIRM_MS = 10_000L
     /** A connection that stays up this long restores the conversation's automatic reconnect budget. */

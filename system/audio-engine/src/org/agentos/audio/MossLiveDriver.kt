@@ -52,7 +52,16 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private data class ToolCall(val id: String, val itemId: String, val action: String, val text: String, val args: String,
         val result: AtomicReference<String?> = AtomicReference(null), var delivered: Boolean = false, var sent: Boolean = false,
         /** A Live control receipt (standby): its confirmation asks for no spoken reply. */
-        var control: Boolean = false)
+        var control: Boolean = false,
+        /**
+         * When a `taku_agent_submit` (async_effect) call arrived, or 0 for a synchronous call. Its result
+         * comes when the task ends, so it never counts as an unanswered call that keeps Live active;
+         * it only holds off cold standby until the provider's 120 s wait runs out.
+         */
+        val asyncSince: Long = 0L) {
+        val async: Boolean get() = asyncSince != 0L
+        val awaited: Boolean get() = result.get() == null && !async
+    }
     private class MossTurn(id: String, inputId: String?, val runId: String, val turnId: String) : LiveOutputTurn(id, inputId) {
         var played = false
         var stopReported = false
@@ -412,7 +421,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private fun quietForReconnect(): Boolean {
         val audio = io ?: return true
         return !audio.speaking && output == null && audio.outputs.isEmpty() && pendingColdCall == null &&
-            input.let { it == null || it.final || it.text.isEmpty() } && calls.values.none { it.result.get() == null }
+            input.let { it == null || it.final || it.text.isEmpty() } && calls.values.none { it.awaited }
     }
 
     /**
@@ -889,7 +898,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             is MossWireProtocol.Event.AudioStarted -> if(!proactiveTurn) markActivity()
             // A tool call counts only once it passes deduplication (toolCall); response.done repeats
             // calls already seen and must not wake standby.
-            is MossWireProtocol.Event.Ignored, is MossWireProtocol.Event.ItemCreated,
+            is MossWireProtocol.Event.Ignored, is MossWireProtocol.Event.ItemCreated, is MossWireProtocol.Event.ToolCancelRequested,
             is MossWireProtocol.Event.ToolCall, is MossWireProtocol.Event.ToolCalls -> Unit
             else -> touchActivity()
         }
@@ -976,6 +985,12 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 emit(LiveAudioEvent.ToolDelivered(it.id))
                 if(it.id == pendingColdCall) applyPendingCold()
             }
+            is MossWireProtocol.Event.ToolCancelRequested -> {
+                // The provider stopped waiting for this call. The Taku task itself keeps running; Live
+                // Talk reports its outcome through a task update instead.
+                Log.i("AudioLive", "provider=moss-live asyncCancel reason=${event.reason} revision=${event.revision}")
+                calls[event.callId]?.takeIf { it.async && !it.sent }?.let { dropAsync(it, event.reason.ifBlank { "cancelled" }) }
+            }
             is MossWireProtocol.Event.Ignored -> Log.i("AudioLive", "provider=moss-live ignored action=${event.action}")
             else -> Unit
         }
@@ -1030,8 +1045,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     }
 
     private fun toolCall(event: MossWireProtocol.Event.ToolCall) {
-        if(event.callId.isBlank() || event.callId.length > 256 || event.name != MossWireProtocol.TOOL_NAME)
+        if(event.callId.isBlank() || event.callId.length > 256 || event.name !in setOf(MossWireProtocol.TOOL_NAME, MossWireProtocol.SUBMIT_TOOL_NAME))
             throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Live provider returned an unsupported tool")
+        val async = event.name == MossWireProtocol.SUBMIT_TOOL_NAME
         if(!seenCalls.add(event.callId)) return
         if(seenCalls.size > 256) seenCalls.remove(seenCalls.first())
         // Before anything counts as activity: a call during an unprompted remark with no user input is
@@ -1045,7 +1061,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         val args = try { JSONObject(event.arguments.ifBlank { "{}" }) } catch(_: Exception) {
             throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Live provider returned invalid tool arguments")
         }
-        val action = args.optString("action")
+        // taku_agent_submit carries no action: it is always a submit.
+        val action = if(async) "submit" else args.optString("action")
         val text = args.optString("text")
         if(action !in MossWireProtocol.TOOL_ACTIONS || (text.isBlank() && action !in MossWireProtocol.TEXT_OPTIONAL_ACTIONS) || text.length > 12000 ||
             args.has("taskId") && args.optString("taskId").length > 128)
@@ -1055,7 +1072,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         // confirmed input does, even after its reply ended. Without one the call is answered at once.
         val ownerId = MossWireProtocol.toolOwner(input?.id, input?.final == true, lastFinalInput?.id)
         val turn = listOfNotNull(input, lastFinalInput).firstOrNull { it.id == ownerId }
-        Log.i("AudioLive", "provider=moss-live toolCall action=$action hasOwner=${turn != null}")
+        Log.i("AudioLive", "provider=moss-live toolCall action=$action async=$async mode=${event.executionMode} hasOwner=${turn != null}")
         if(turn == null) {
             calls[event.callId] = ToolCall(event.callId, "", action, text, "{}", delivered = true, sent = true)
             send(MossWireProtocol.toolOutput(event.callId, JSONObject().put("state", "notSent").put("message", "No confirmed user input belongs to this call.")))
@@ -1075,7 +1092,10 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         args.opt("standbyMode")?.let { if(it is String && it in MossWireProtocol.STANDBY_MODES) forwarded.put("standbyMode", it) }
         args.opt("proactiveStyle")?.let { if(it is String && it in MossWireProtocol.PROACTIVE_STYLES) forwarded.put("proactiveStyle", it) }
         if(action == "stop" && args.opt("silent") == true) forwarded.put("silent", true)
-        calls[event.callId] = ToolCall(event.callId, turn.id, action, text, forwarded.toString())
+        // Live Talk answers an async call only when its task ends (or asks the user something).
+        if(async) forwarded.put("async", true)
+        calls[event.callId] = ToolCall(event.callId, turn.id, action, text, forwarded.toString(),
+            asyncSince = if(async) SystemClock.elapsedRealtime().coerceAtLeast(1L) else 0L)
         deliverTools()
     }
 
@@ -1151,13 +1171,17 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(standbyState == LiveStandbyPolicy.HOT) link(LiveLink.Input.HotCheck(now,
             LiveStandbyPolicy.current.enabled && coldAvailable(), LiveStandbyPolicy.current.coldTimeoutSec * 1000L))
         val audio = io ?: return
-        val busy = audio.speaking || output != null || audio.outputs.isNotEmpty() || calls.values.any { it.result.get() == null }
+        val busy = audio.speaking || output != null || audio.outputs.isNotEmpty() || calls.values.any { it.awaited }
         if(busy) lastActivity = now
+        expireAsyncCalls(now)
         // A screen the user keeps changing holds Live active (video keeps flowing for proactive remarks),
         // never longer than VISUAL_HOLD_MAX_MS after the user's last activity and never on low battery,
         // battery saver, a locked phone or while other media plays.
         val quietFrom = if(visualHold(now)) maxOf(lastActivity, lastVisualMotion) else lastActivity
-        val next = LiveStandbyPolicy.next(standbyState, LiveStandbyPolicy.current, now - quietFrom, busy, deviceLocked(), coldAvailable())
+        // An async task call still within the provider's wait keeps the connection (hot standby at most),
+        // so its result can still return through the call and be spoken in full.
+        val next = LiveStandbyPolicy.next(standbyState, LiveStandbyPolicy.current, now - quietFrom, busy, deviceLocked(),
+            coldAvailable() && calls.values.none { it.async && it.result.get() == null })
         when(next) {
             standbyState -> Unit
             LiveStandbyPolicy.ACTIVE -> enterActive("activity")
@@ -1528,6 +1552,16 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
 
     /** Cold standby as Live Talk shows it: what the local listener wakes on, from the setting it started with. */
     private fun coldStandby(reason: String) = LiveAudioEvent.Standby(LiveStandbyPolicy.COLD, reason, coldWake.first, coldWake.second)
+
+    /** Async calls the provider no longer waits for (its 120 s limit) are dropped, so cold standby may follow. */
+    private fun expireAsyncCalls(now: Long) {
+        for(call in calls.values.toList()) if(call.async && !call.sent && now - call.asyncSince >= MossWireProtocol.ASYNC_TOOL_MS) dropAsync(call, "timed out")
+    }
+
+    /** Forgets an unanswered async call and tells Live Talk to report its task as an ordinary update. */
+    private fun dropAsync(call: ToolCall, reason: String) {
+        if(calls.remove(call.id, call)) emit(LiveAudioEvent.ToolCancelled(call.id, reason))
+    }
 
     private fun deliverTools() {
         if(muted.get()) return

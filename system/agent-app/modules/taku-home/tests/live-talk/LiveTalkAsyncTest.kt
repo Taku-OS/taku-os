@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.agent.home.assistant
+
+import android.content.Context
+import kotlinx.coroutines.*
+import org.agentos.audio.AudioClient
+import org.json.JSONObject
+import kotlin.coroutines.*
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+
+private fun Any.field(name: String): Any? = javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this)
+private fun LiveTalk.session() = field("session")!!
+private suspend fun LiveTalk.step(name: String) = suspendCoroutine<Any?> { continuation ->
+  try {
+    val method = javaClass.declaredMethods.single { it.name == name && it.parameterCount == 2 }
+    val result = method.apply { isAccessible = true }.invoke(this, session(), continuation)
+    if (result !== COROUTINE_SUSPENDED) continuation.resume(result)
+  } catch (failure: java.lang.reflect.InvocationTargetException) { continuation.resumeWithException(failure.targetException) }
+}
+private fun event(value: JSONObject) {
+  AudioClient.latest.listener.event(JSONObject().put("type", "event").put("data", JSONObject()
+    .put("sessionId", "engine").put("kind", "Live").put("live", value)).toString())
+}
+private fun respond(id: String, ok: Boolean, code: String = "SESSION_CHANGED") {
+  AudioClient.latest.listener.event(JSONObject().put("type", "response").put("id", id).put("ok", ok)
+    .apply { if (!ok) put("error", JSONObject().put("code", code)) }.toString())
+}
+private fun input(id: String, text: String) = event(JSONObject().put("kind", "Input").put("itemId", id).put("text", text).put("final", true))
+private fun tool(id: String, item: String, action: String, text: String, args: JSONObject = JSONObject()) =
+  event(JSONObject().put("kind", "Tool").put("callId", id).put("itemId", item).put("action", action).put("text", text).put("args", args.toString()))
+private fun status(id: String, state: String = "running") =
+  JSONObject().put("taskId", id).put("turnId", "turn-$id").put("state", state)
+    .put("terminal", state == "completed").put("needsUser", state == "needs_user").put("progress", "Searching coffee shops")
+    .put("reply", if (state == "completed") "Found three quiet coffee shops: Alder, Birch and Cedar. All open until 9 pm." else "")
+private fun results() = AudioClient.latest.calls.filter { it.method == "audio.live.result" }
+private fun replies(call: String) = AudioClient.latest.calls.filter { it.method == "audio.live.tool" && it.params.getString("callId") == call }
+
+private class AsyncFixture {
+  val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+  val delivery = LiveTalkDelivery()
+  val states = mutableMapOf<String, JSONObject>()
+  val talk = LiveTalk(Context(), scope, delivery, {}, {})
+  init {
+    android.media.AudioManager.currentMode = android.media.AudioManager.RINGER_MODE_VIBRATE
+    org.agentos.agent.home.ScreenState.isUsable = true
+    delivery.onSubmit = { val id = "t-${delivery.submitted.size}"; states[id] = status(id); LiveReceipt("accepted", id) }
+    delivery.onTask = { _, _, id -> states.getValue(id) }
+    talk.begin(null); talk.connect(talk.snapshot!!.sessionId)
+    val client = AudioClient.latest
+    client.listener.connected()
+    val call = client.calls.last { it.method == "audio.session.open" }
+    client.listener.event(JSONObject().put("type", "response").put("id", call.id).put("ok", true)
+      .put("result", JSONObject().put("sessionId", "engine").put("profileId", "moss-live")).toString())
+    event(JSONObject().put("kind", "Mic").put("muted", false))
+  }
+  /** A `taku_agent_submit` call as the MOSS-Live driver forwards it: action submit, args.async=true. */
+  fun asyncSubmit(item: String) {
+    input(item, "帮我找附近安静的咖啡店")
+    tool("async-$item", item, "submit", "Find three nearby quiet coffee shops", JSONObject().put("async", true))
+  }
+  fun close() { talk.close(); scope.cancel() }
+}
+
+/**
+ * Host regression for CON-518: a MOSS-Live `taku_agent_submit` (async_effect) call is answered with
+ * its task's outcome instead of an immediate receipt, so the provider speaks the whole result; every
+ * case where that call can no longer carry it falls back to the ordinary task announcement.
+ */
+fun main() = runBlocking {
+  // Accepted: no receipt now; the outcome answers the call; once confirmed it is never announced again.
+  val done = AsyncFixture()
+  try {
+    done.asyncSubmit("a")
+    check(done.delivery.submitted.size == 1) { "async submit not dispatched" }
+    check(replies("async-a").isEmpty()) { "an accepted async call got an immediate receipt" }
+    done.states["t-1"] = status("t-1", "completed")
+    done.talk.step("observe")
+    val reply = replies("async-a").single()
+    val result = JSONObject(reply.params.getString("result"))
+    check(result.getString("state") == "completed" && result.getString("message").contains("Alder, Birch and Cedar")) { "outcome: $result" }
+    check(results().isEmpty()) { "outcome was also announced as commentary" }
+    respond(reply.id, ok = true)
+    event(JSONObject().put("kind", "ToolDelivered").put("callId", "async-a"))
+    done.talk.step("observe")
+    check(results().isEmpty() && replies("async-a").size == 1) { "a delivered outcome was reported again" }
+    println("PASS CON-518: accepted async submit gets no receipt; its full outcome answers the call once and counts as reported on ToolDelivered")
+  } finally { done.close() }
+
+  // Dispatch fails (not delivered to the Agent): the call is answered at once so the model can say so.
+  val refused = AsyncFixture()
+  try {
+    refused.delivery.onSubmit = { LiveReceipt("notSent", code = "RUNTIME_UNAVAILABLE") }
+    refused.asyncSubmit("a")
+    check(JSONObject(replies("async-a").single().params.getString("result")).getString("state") == "notSent")
+    println("PASS CON-518: an async submit the Agent did not receive is answered at once")
+  } finally { refused.close() }
+
+  // Locked when asked: the Keyguard Action Gate answers the call with UNLOCK_REQUIRED, nothing is dispatched.
+  val lockedAsk = AsyncFixture()
+  try {
+    org.agentos.agent.home.ScreenState.isUsable = false
+    lockedAsk.asyncSubmit("a")
+    check(lockedAsk.delivery.submitted.isEmpty())
+    check(replies("async-a").single().params.getString("result").contains("UNLOCK_REQUIRED"))
+    println("PASS CON-518: a locked async submit is refused with UNLOCK_REQUIRED")
+  } finally { org.agentos.agent.home.ScreenState.isUsable = true; lockedAsk.close() }
+
+  // Locked when it finishes: the call carries only the lock-screen notice; details follow after unlock.
+  val lockedDone = AsyncFixture()
+  try {
+    lockedDone.asyncSubmit("a")
+    org.agentos.agent.home.ScreenState.isUsable = false
+    lockedDone.states["t-1"] = status("t-1", "completed")
+    lockedDone.talk.step("observe")
+    val reply = replies("async-a").single()
+    val message = JSONObject(reply.params.getString("result")).getString("message")
+    check(message == LiveTalk.LOCKED_NOTICE && !message.contains("Alder")) { "locked outcome leaked: $message" }
+    respond(reply.id, ok = true)
+    event(JSONObject().put("kind", "ToolDelivered").put("callId", "async-a"))
+    lockedDone.talk.step("observe")
+    check(results().isEmpty()) { "locked notice repeated" }
+    org.agentos.agent.home.ScreenState.isUsable = true
+    lockedDone.talk.step("observe")
+    check(results().single().params.getString("text").contains("Alder")) { "details not reported after unlock" }
+    println("PASS CON-518: locked at completion the call carries only the notice; the details follow after unlock")
+  } finally { org.agentos.agent.home.ScreenState.isUsable = true; lockedDone.close() }
+
+  // The engine refuses the answer (call gone): the outcome is announced the ordinary way instead.
+  val dropped = AsyncFixture()
+  try {
+    dropped.asyncSubmit("a")
+    dropped.states["t-1"] = status("t-1", "completed")
+    dropped.talk.step("observe")
+    respond(replies("async-a").single().id, ok = false)
+    check(results().single().params.getString("text").contains("Alder")) { "refused async answer was not announced" }
+    println("PASS CON-518: a refused async answer falls back to the task announcement")
+  } finally { dropped.close() }
+
+  // The provider cancelled the call (cancelled / superseded / its 120 s ran out): the task keeps running and is announced.
+  val cancelled = AsyncFixture()
+  try {
+    cancelled.asyncSubmit("a")
+    event(JSONObject().put("kind", "ToolCancelled").put("callId", "async-a").put("reason", "timed out"))
+    cancelled.states["t-1"] = status("t-1", "completed")
+    cancelled.talk.step("observe")
+    check(replies("async-a").isEmpty() && results().single().params.getString("text").contains("Alder"))
+    println("PASS CON-518: after ToolCancelled the task still runs and its outcome is announced")
+  } finally { cancelled.close() }
+
+  // Older than the provider's wait (minus margin), or across an engine reconnect: announced, not sent to the dead call.
+  val late = AsyncFixture()
+  try {
+    late.asyncSubmit("a")
+    android.os.SystemClock.now += 111_000
+    late.states["t-1"] = status("t-1", "completed")
+    late.talk.step("observe")
+    check(replies("async-a").isEmpty() && results().size == 1) { "an expired call was answered" }
+    println("PASS CON-518: a call older than 110 s is not answered; the outcome is announced")
+  } finally { late.close() }
+  val reconnected = AsyncFixture()
+  try {
+    reconnected.asyncSubmit("a")
+    event(JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
+    event(JSONObject().put("kind", "Connection").put("phase", "connected"))
+    reconnected.states["t-1"] = status("t-1", "completed")
+    reconnected.talk.step("observe")
+    check(replies("async-a").isEmpty() && results().size == 1) { "a call of the old connection was answered" }
+    println("PASS CON-518: after an engine reconnect the old call is not answered; the outcome is announced")
+  } finally { reconnected.close() }
+
+  // Cold standby closed the connection: the call is gone; the outcome is announced the ordinary way.
+  val cold = AsyncFixture()
+  try {
+    cold.asyncSubmit("a")
+    event(JSONObject().put("kind", "Standby").put("state", "cold_standby").put("reason", "quiet"))
+    event(JSONObject().put("kind", "Standby").put("state", "active").put("reason", "task_event"))
+    cold.states["t-1"] = status("t-1", "completed")
+    cold.talk.step("observe")
+    check(replies("async-a").isEmpty() && results().size == 1) { "a call closed by cold standby was answered" }
+    println("PASS CON-518: cold standby ends the async call; the outcome is announced")
+  } finally { cold.close() }
+}

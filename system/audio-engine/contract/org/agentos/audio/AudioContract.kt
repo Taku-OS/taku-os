@@ -36,6 +36,12 @@ sealed interface LiveAudioEvent {
     /** The provider confirmed it received the output of tool call [callId] (MOSS-Live `conversation.item.created`). */
     data class ToolDelivered(val callId: String) : LiveAudioEvent
     /**
+     * The provider stopped waiting for async tool call [callId] (MOSS-Live `taku_agent_submit`): it was
+     * cancelled or superseded, or its 120 s wait ran out ([reason]). The task keeps running; its outcome
+     * is reported as an ordinary task update instead of through the call.
+     */
+    data class ToolCancelled(val callId: String, val reason: String) : LiveAudioEvent
+    /**
      * Video sharing state. [source] is `none`, `screen` or `camera`; [masked] means frames are
      * withheld for privacy (locked device or `FLAG_SECURE`); [phase] is `off`, `switching`,
      * `active`, `paused`, `masked` or `error`; [reason] explains a stop or pause (`DEVICE_LOCKED`,
