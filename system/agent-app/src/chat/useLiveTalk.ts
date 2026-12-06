@@ -1,5 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
+import {AppState} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
+import {settleEntryWake} from './liveEntryWake.ts';
 
 type Caption = {text: string; final: boolean};
 export type LiveVideoState = {
@@ -40,6 +42,9 @@ export type LiveTalkState = {
   connection?: LiveConnectionState;
   /** Two-level standby reported by the Audio Engine. */
   standbyState?: 'active' | 'hot_standby' | 'cold_standby';
+  /** In cold standby: `keyword` reconnects on `wakeWord`, `speech` on any speech; null otherwise. */
+  wakeMode?: 'keyword' | 'speech' | null;
+  wakeWord?: string | null;
   /** The phone is locked: phone actions and private details wait until it is unlocked. */
   lockScreenMode?: boolean;
   error: string | null;
@@ -87,6 +92,32 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
   }, [loading, open, state?.threadId, threadId, selectThread]);
   // Switching conversations keeps Live Talk running for its own thread; only an explicit stop ends it.
   const active = open && (!threadId || state?.threadId === threadId);
+  const wake = useCallback((sessionId: string) => action('assistant/live-standby', {sessionId, mode: 'wake'}), [action]);
+  // Entering the Live page (it becomes this chat's, or the app returns to the foreground on it) wakes a
+  // cold standby once; see settleEntryWake. Leaving the page or the foreground ends a pending entry.
+  const entryPending = useRef(false);
+  const activeNow = useRef(false);
+  const settleEntry = useCallback(() => {
+    if (!entryPending.current) return;
+    const current = latest.current;
+    const verdict = settleEntryWake(current);
+    if (verdict === 'wait') return;
+    entryPending.current = false;
+    if (verdict === 'wake' && current) void wake(current.sessionId).catch(() => {});
+  }, [wake]);
+  useEffect(() => {
+    if (active && !activeNow.current) entryPending.current = AppState.currentState === 'active';
+    if (!active) entryPending.current = false;
+    activeNow.current = active;
+    settleEntry();
+  }, [active, state, settleEntry]);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', next => {
+      entryPending.current = next === 'active' && activeNow.current;
+      settleEntry();
+    });
+    return () => subscription.remove();
+  }, [settleEntry]);
   return {
     state, active,
     start: () => action('assistant/live-start', {threadId}),
@@ -95,5 +126,7 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
       ? action('assistant/live-set-video', {sessionId: state.sessionId, source}) : Promise.resolve(),
     toggleMic: () => state && active
       ? action('assistant/live-set-mic', {sessionId: state.sessionId, muted: !state.muted}) : Promise.resolve(),
+    /** Reconnects a cold standby now (the page's tap-to-reconnect). */
+    wake: () => state && active && state.standbyState === 'cold_standby' ? wake(state.sessionId) : Promise.resolve(),
   };
 }

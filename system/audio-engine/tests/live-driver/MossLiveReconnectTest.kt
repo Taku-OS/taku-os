@@ -127,7 +127,8 @@ fun main() {
   }
   check(live.field("link") == LiveLink.State.Cold && live.field("standbyState") == LiveStandbyPolicy.COLD) { "${live.field("link")}" }
   check(sink.failures.isEmpty() && io.released == 1 && live.field("standbyVad") != null)
-  check(sink.events.filterIsInstance<LiveAudioEvent.Standby>().last() == LiveAudioEvent.Standby(LiveStandbyPolicy.COLD, LiveLink.NETWORK_LOST))
+  check(sink.events.filterIsInstance<LiveAudioEvent.Standby>().last().let { it.state == LiveStandbyPolicy.COLD && it.reason == LiveLink.NETWORK_LOST &&
+    it.wakeMode == "keyword" && it.wakeWord == "Hey Taku" })
   println("PASS outage past 60 s goes to cold standby (network_lost) and releases the audio route")
 
   // Waking from that cold standby with the network still down retries again.

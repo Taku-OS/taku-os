@@ -85,6 +85,12 @@ internal data class LiveTalkSnapshot(
   val tasks: List<LiveTaskView> = emptyList(),
   /** `active`, `hot_standby` or `cold_standby`, as reported by the Audio Engine. */
   val standby: String = "active",
+  /**
+   * In cold standby, what reconnects it as the Audio Engine reports: `keyword` (say [wakeWord]) or
+   * `speech` (any speech); null outside cold standby.
+   */
+  val wakeMode: String? = null,
+  val wakeWord: String? = null,
   /** The phone is locked: phone actions and private details wait until it is unlocked. */
   val lockScreenMode: Boolean = false,
   /** Proactive screen remark diagnostics (style, budgets, last outcome); never screen content. */
@@ -108,6 +114,7 @@ internal data class LiveTalkSnapshot(
     .put("lastError", lastError ?: JSONObject.NULL)
     .put("setup", setup ?: JSONObject.NULL).put("video", video.json()).put("connection", connection.json())
     .put("tasks", JSONArray(tasks.map(LiveTaskView::json))).put("standbyState", standby).put("lockScreenMode", lockScreenMode)
+    .put("wakeMode", wakeMode ?: JSONObject.NULL).put("wakeWord", wakeWord ?: JSONObject.NULL)
     .put("proactive", proactive?.let { JSONObject(it.toString()) } ?: JSONObject.NULL)
 }
 
@@ -278,7 +285,7 @@ internal class LiveTalk(
       prior.reconnectAttempts = 0
       prior.reconnecting = false
       prior.timing = ConnectTiming(entry)
-      update(prior) { it.copy(lifecycle = "connecting", provider = null, error = null, setup = null, standby = "active",
+      update(prior) { it.copy(lifecycle = "connecting", provider = null, error = null, setup = null, standby = "active", wakeMode = null, wakeWord = null,
         connection = LiveConnectionView(phase = "connecting", timings = it.connection.timings)) }
       return
     }
@@ -861,7 +868,11 @@ internal class LiveTalk(
       return
     }
     if (kind == "Standby") {
-      update(s) { it.copy(standby = value.getString("state")) }
+      val state = value.getString("state")
+      val cold = state == "cold_standby"
+      val mode = value.optString("wakeMode").takeIf { cold && it in setOf("keyword", "speech") }
+      val word = value.optString("wakeWord").takeIf { mode == "keyword" && it.isNotBlank() && it.length <= 64 }
+      update(s) { it.copy(standby = state, wakeMode = mode, wakeWord = word) }
       return
     }
     if (kind == "Connection") {
@@ -943,7 +954,7 @@ internal class LiveTalk(
           s.reconnectJob?.cancel(); s.reconnectJob = null
         }
         s.connecting?.cancel()
-        update(s) { it.copy(lifecycle = "active", capturing = !muted, error = null, standby = "active",
+        update(s) { it.copy(lifecycle = "active", capturing = !muted, error = null, standby = "active", wakeMode = null, wakeWord = null,
           connection = if (!muted) it.connection.copy(phase = "connected", attempt = 0, maxAttempts = 0)
             else it.connection.copy(phase = "idle", attempt = 0, maxAttempts = 0)) }
         if (!muted) {

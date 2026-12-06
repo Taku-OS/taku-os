@@ -11,7 +11,7 @@ import {VoiceIcon} from '../chat/VoiceIcon';
 import {AssistantBubble, ComposerGlassRim, GlassRim, QuickStarts} from '../chat/ChatSurfaces';
 import {useLiveTalk} from '../chat/useLiveTalk';
 import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
-import {formatLiveTemplate, liveConnectionBanner, liveVideoLabel, liveVideoStatus, liveVideoSupported, nextVideoSource} from '../chat/liveVideo';
+import {formatLiveTemplate, liveConnectionBanner, liveStandbyHint, liveVideoLabel, liveVideoStatus, liveVideoSupported, nextVideoSource} from '../chat/liveVideo';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
@@ -850,6 +850,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     : voice?.capturing ? 'listening' : 'liveReady';
   const liveDisconnected = voice?.lifecycle === 'disconnected' || voice?.lifecycle === 'failed';
   const liveBanner = liveConnectionBanner(voice);
+  const standbyHint = liveStandbyHint(voice);
+  const coldStandby = voice?.standbyState === 'cold_standby';
+  const wakeLive = () => { void live.wake().catch(error => onVoiceFailure(failureOf(error?.code))); };
   const liveVideoInfo = liveVideoStatus(voice?.video);
   const videoSupported = liveVideoSupported(voice?.provider, voice?.lifecycle, voice?.muted);
   const videoSwitching = voice?.video?.phase === 'switching';
@@ -1198,9 +1201,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {voice ? <View style={[styles.livePanel, {bottom: composerBottom}]} onLayout={event => setComposerBox(event.nativeEvent.layout.height)}>
       <View style={styles.liveTranscript}>
         {/* Waveform plus visible connection, signal, video and actionable error status. */}
-        <View accessible accessibilityLabel={ct(liveStatus)} accessibilityLiveRegion="polite">
+        {/* In cold standby the waveform and the hint below reconnect on a tap. */}
+        <Pressable testID="live-talk-wave" accessible accessibilityRole={coldStandby ? 'button' : undefined} disabled={!coldStandby}
+          accessibilityLabel={standbyHint && coldStandby ? formatLiveTemplate(ct(standbyHint.key), standbyHint.params) : ct(liveStatus)}
+          accessibilityLiveRegion="polite" onPress={wakeLive}>
           <VoiceEffect kind="wave" target="live" level={liveLevel} flat={!voice.capturing} style={{width: 66, height: 28, opacity: voice.capturing ? 1 : 0.45}}/>
-        </View>
+        </Pressable>
         {liveBanner && <Label testID="live-talk-status" role="meta" style={[styles.center,
           liveBanner.tone === 'error' ? {color: colors.error} : styles.secondary]}>
           {formatLiveTemplate(ct(liveBanner.key), liveBanner.params)}
@@ -1213,8 +1219,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           <Pressable testID="live-talk-open-audio-settings" accessibilityRole="button" onPress={() => { void openAudioSettings().catch(() => onVoiceFailure('unavailable')); }} style={styles.liveActionPill}>
             <Label role="label">{ct('liveOpenAudioSettings')}</Label>
           </Pressable>}
-        {!!voice.standbyState && voice.standbyState !== 'active' &&
-          <Label role="meta" style={[styles.center, styles.secondary]}>{ct(voice.standbyState === 'cold_standby' ? 'liveStandbyCold' : 'liveStandbyHot')}</Label>}
+        {standbyHint && (coldStandby
+          ? <Pressable testID="live-talk-standby-wake" accessibilityRole="button" onPress={wakeLive} hitSlop={8}>
+            <Label role="meta" style={[styles.center, styles.secondary]}>{formatLiveTemplate(ct(standbyHint.key), standbyHint.params)}</Label>
+          </Pressable>
+          : <Label role="meta" style={[styles.center, styles.secondary]}>{ct(standbyHint.key)}</Label>)}
         {liveVideoInfo &&
           <Label testID="live-talk-video-status" role="meta" style={[styles.center,
             liveVideoInfo.tone === 'error' ? {color: colors.error} : styles.secondary]}>

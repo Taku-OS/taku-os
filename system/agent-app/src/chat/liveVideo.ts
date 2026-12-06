@@ -88,7 +88,8 @@ export function liveConnectionBanner(state: LiveTalkState | null | undefined): L
       default: return {key: state.lifecycle === 'disconnected' ? 'liveDisconnected' : 'liveFailed', tone: 'error', action: 'reconnect'};
     }
   }
-  if (state.lifecycle === 'active' && !state.muted) {
+  // Cold standby has closed the connection; the standby hint says how to reconnect, never "Connected".
+  if (state.lifecycle === 'active' && !state.muted && state.standbyState !== 'cold_standby') {
     const conn = state.connection;
     // MOSS-Live reconnects inside the Audio Engine; the session stays active meanwhile, through the
     // new connection's handshake, and the last RTT is stale until it is connected again.
@@ -105,6 +106,18 @@ export function liveConnectionBanner(state: LiveTalkState | null | undefined): L
     }
   }
   return null;
+}
+
+/**
+ * The standby hint under the waveform. Cold standby follows the Audio Engine's wake mode: with
+ * `keyword` (the default) only the wake word reconnects, so the hint names it.
+ */
+export function liveStandbyHint(state: LiveTalkState | null | undefined): {key: ChatTextKey; params?: Record<string, string>} | null {
+  if (!state || state.lifecycle === 'closed' || !state.standbyState || state.standbyState === 'active') return null;
+  if (state.standbyState === 'hot_standby') return {key: 'liveStandbyHot'};
+  return state.wakeMode === 'speech'
+    ? {key: 'liveStandbyColdSpeech'}
+    : {key: 'liveStandbyColdKeyword', params: {word: state.wakeWord || 'Hey Taku'}};
 }
 
 export function formatLiveTemplate(template: string, params?: Record<string, string | number>): string {

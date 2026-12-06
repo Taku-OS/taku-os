@@ -1284,7 +1284,13 @@ restores the attempts. Reconnecting keeps the video source last chosen (`none` s
 Billing/auth/config/protocol failures never auto-retry. `standbyState` is `active`,
 `hot_standby` (connected, video paused) or `cold_standby` (disconnected, listening on the phone;
 speaking reconnects and keeps the words that woke it); `live-standby` with `sessionId` and `mode`
-(`hot`, `cold` or `wake`) changes it. `lockScreenMode:true` means the phone is locked: every
+(`hot`, `cold` or `wake`) changes it. In `cold_standby`, `wakeMode` says what reconnects it, as the
+Audio Engine started listening: `keyword` (only the wake word in `wakeWord`, such as `Hey Taku`; the
+default) or `speech` (any speech); both are `null` outside cold standby. The chat shows no RTT then
+(the connection is closed) and its hint names the wake word in keyword mode. Opening or returning to
+the Live Talk chat in the foreground, unlocked and unmuted, sends `live-standby` `wake` once for that
+entry; a session that falls back into cold standby while the chat stays open is not woken again.
+Tapping the waveform or the standby hint in cold standby sends `live-standby` `wake` as well. `lockScreenMode:true` means the phone is locked: every
 delegated `submit`, `steer`, `cancel` and `confirm` is refused with `state:"blocked"` and
 `code:"UNLOCK_REQUIRED"`, `status` reports task states only, and a finished task is announced only
 as "A background task has finished. Unlock your phone to see the details." (a task waiting for the
@@ -1292,7 +1298,7 @@ user as "A task needs your input. Unlock your phone to answer it."); its result 
 after unlock. While the user shares the screen, a MOSS-Live
 `submit` may ask to attach it: Live Talk takes one still image (secure windows black) and sends the task
 through `live/sendMessage`; when the screen is not shared, masked, locked, or assistant screenshots
-are off, the task goes as text only and the receipt says so. With MOSS-Live, delegated task state changes and throttled live execution steps (`progress` from `live/task-read`) are shared with the model as silent context (omitting task IDs and step details while locked), so it can perceive progress without interrupting. Live Talk sends the model's structured `text` argument directly for `submit`, `correct` and `steer` (falling back to the confirmed spoken transcript only if blank). Completed tasks always announce their outcome aloud in an unlocked session (including vibrate mode and hot standby), falling back to a completion summary when a completed action produces no final reply text; Do Not Disturb or silent mode only suppresses unsolicited wake-ups while locked in cold standby.
+are off, the task goes as text only and the receipt says so. With MOSS-Live, delegated task state changes and throttled live execution steps (`progress` from `live/task-read`) are shared with the model as silent context (omitting task IDs and step details while locked), so it can perceive progress without interrupting. Live Talk sends the model's structured `text` argument directly for `submit`, `correct` and `steer` (falling back to the confirmed spoken transcript only if blank). The model ends Live Talk itself with `taku_agent` `stop` (MOSS-Live, Gemini Live and Grok Voice alike) when the user asks to hang up, end or be quiet; this takes the same path as the End button (the island capsule goes, the microphone and video are released, delegated tasks keep running, and an armed always-on wake listener goes back to listening). With `silent:true` ("闭嘴", "shut up", "be quiet") it closes at once and sends the model no receipt, so nothing more is said; otherwise the receipt goes first and the session closes 300 ms later. `stop` is allowed while locked. Pausing for a moment is `mute`, turning off sharing is `video` `none`, and remarks are `proactive` `off`; none of these end the session. A wake-started talk that Taku Agent has not attached closes on `stop` too. Completed tasks always announce their outcome aloud in an unlocked session (including vibrate mode and hot standby), falling back to a completion summary when a completed action produces no final reply text; Do Not Disturb or silent mode only suppresses unsolicited wake-ups while locked in cold standby.
 
 `live-set-mic` requires a nonempty `sessionId` and a JSON boolean `muted`. A repeated
 setter with the same target state makes no change. `live-stop` accepts an optional
@@ -1308,9 +1314,11 @@ screen (Home, another app, Collapse) or when another conversation opens; only
 instead; a system-entry session keeps its initial connection without a chat host.
 While it runs without its chat, the island shows a separate Live capsule
 (notification tag `taku-island:live`, read it with `cmd statusbar island state`):
-the capsule text is `Live`, `Listening`, `Speaking`, `Muted`, `Connecting` or
-`Disconnected`, and its card offers Open conversation (`live_open`), Pause/Resume mic
-(`live_mute`, only while active) and End Live Talk (`live_stop`). Agents use the
+the capsule text is `Live`, `Listening`, `Speaking`, `Muted`, `Standby`, `Sharing`, `Camera`,
+`Connecting`, `Reconnecting` or `Disconnected`, and its card offers Open chat (`live_open`), Pause/Resume mic
+(`live_mute`, only while active) and End (`live_stop`). With a Chinese system language the capsule,
+card and buttons are Simplified Chinese (for example `实时`, `待机`; 打开对话, 暂停麦克风/恢复麦克风, 结束);
+the action keys stay the same. Agents use the
 same `live-set-mic` and `live-stop` methods. Reconnecting after a disconnect still
 requires the chat. The errors are `DEVICE_LOCKED`, `HOST_REQUIRED`, and `VOICE_UNAVAILABLE`
 when Taku Audio is absent. Audio Engine errors appear in `result.liveTalk.error`.

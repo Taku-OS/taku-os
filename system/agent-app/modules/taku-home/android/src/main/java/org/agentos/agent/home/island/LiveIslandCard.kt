@@ -45,59 +45,64 @@ internal object LiveIslandCard {
      * without a thread, so SystemUI would otherwise reject the whole capsule (`missing_action`).
      */
     val canOpen: Boolean,
+    /** The system language is Chinese: the capsule, card and buttons are shown in Simplified Chinese. */
+    val zh: Boolean = false,
   ) {
     /** The screen or camera is being sent right now; the capsule must always say so (D1). */
     val sharing get() = !locked && videoActive && !videoMasked && videoSource != "none"
   }
 
   /** Short capsule text (SystemUI allows 1–16 characters). */
-  fun status(view: View): String = when {
-    view.lifecycle == "connecting" && view.connectionPhase == "reconnecting" -> "Reconnecting"
-    view.lifecycle == "connecting" -> "Connecting"
-    view.lifecycle == "disconnected" || view.lifecycle == "failed" -> "Disconnected"
-    view.sharing -> if (view.videoSource == "camera") "Camera" else "Sharing"
-    view.muted -> "Muted"
-    view.standby != "active" -> "Standby"
-    view.playback == "speaking" -> "Speaking"
-    view.speech -> "Listening"
-    else -> "Live"
-  }
+  fun status(view: View): String = view.text(when {
+    view.lifecycle == "connecting" && view.connectionPhase == "reconnecting" -> "Reconnecting" to "重连中"
+    view.lifecycle == "connecting" -> "Connecting" to "连接中"
+    view.lifecycle == "disconnected" || view.lifecycle == "failed" -> "Disconnected" to "已断开"
+    view.sharing -> if (view.videoSource == "camera") "Camera" to "相机" else "Sharing" to "共享中"
+    view.muted -> "Muted" to "已静音"
+    view.standby != "active" -> "Standby" to "待机"
+    view.playback == "speaking" -> "Speaking" to "说话中"
+    view.speech -> "Listening" to "聆听中"
+    else -> "Live" to "实时"
+  })
 
-  fun title(view: View): String = when {
-    view.lifecycle == "connecting" && view.connectionPhase == "reconnecting" -> "Taku Live · reconnecting"
-    view.lifecycle == "disconnected" || view.lifecycle == "failed" -> "Taku Live disconnected"
-    view.sharing -> if (view.videoSource == "camera") "Taku Live · camera on" else "Taku Live · sharing screen"
-    view.videoMasked && view.videoReason == "FLAG_SECURE" -> "Taku Live · protected screen"
-    view.muted -> "Taku Live · microphone paused"
-    else -> "Taku Live"
-  }
+  fun title(view: View): String = view.text(when {
+    view.lifecycle == "connecting" && view.connectionPhase == "reconnecting" -> "Taku Live · reconnecting" to "Taku 实时语音 · 重连中"
+    view.lifecycle == "disconnected" || view.lifecycle == "failed" -> "Taku Live disconnected" to "Taku 实时语音已断开"
+    view.sharing -> if (view.videoSource == "camera") "Taku Live · camera on" to "Taku 实时语音 · 相机已开启"
+      else "Taku Live · sharing screen" to "Taku 实时语音 · 正在共享屏幕"
+    view.videoMasked && view.videoReason == "FLAG_SECURE" -> "Taku Live · protected screen" to "Taku 实时语音 · 受保护画面"
+    view.muted -> "Taku Live · microphone paused" to "Taku 实时语音 · 麦克风已暂停"
+    else -> "Taku Live" to "Taku 实时语音"
+  })
 
   /** The latest spoken caption, else the delegated task state, else a hint. */
   fun body(view: View): String = when {
-    view.locked && view.lifecycle in setOf("failed", "disconnected") ->
-      "Live Talk unavailable (${view.error ?: "ENGINE_UNAVAILABLE"}). Unlock to check Taku Audio."
-    view.locked -> "Voice only while locked. Unlock to view the conversation."
-    view.lifecycle == "connecting" && view.connectionPhase == "reconnecting" -> "Reconnecting to Live Talk…"
-    view.lifecycle == "disconnected" || view.lifecycle == "failed" -> when (view.error) {
-      "PROVIDER_BILLING" -> "Insufficient Live credits. Open Taku Audio to check your account."
-      "PROVIDER_AUTH_FAILED" -> "Live API key was rejected. Open Taku Audio to update your key."
-      "PROVIDER_NOT_CONFIGURED" -> "Add a key for the selected Live provider in Taku Audio."
-      "POLICY_DISABLED", "POLICY_REVOKED" -> "Voice AI is paused. Enable it in Taku Audio."
-      "FOREGROUND_REQUIRED" -> "Android could not start the microphone. Open Taku Audio and retry."
-      "DEVICE_LOCKED" -> "Unlock the phone or enable Keep listening when locked in Taku Audio."
-      else -> "Open the conversation to reconnect."
-    }
-    view.videoMasked && view.videoReason == "FLAG_SECURE" -> "Screen sharing is paused for protected content."
-    view.videoReason == "NETWORK_THROTTLED" && !view.videoActive -> "Video paused due to slow network; audio continues."
-    view.sharing && view.input.isNullOrBlank() && view.output.isNullOrBlank() ->
-      if (view.videoSource == "camera") "Taku sees your camera. Open the conversation to stop." else "Taku sees your screen. Open the conversation to stop."
+    view.locked && view.lifecycle in setOf("failed", "disconnected") -> view.text(
+      "Live Talk unavailable (${view.error ?: "ENGINE_UNAVAILABLE"}). Unlock to check Taku Audio." to
+        "实时语音不可用（${view.error ?: "ENGINE_UNAVAILABLE"}）。解锁后到 Taku Audio 查看。")
+    view.locked -> view.text("Voice only while locked. Unlock to view the conversation." to "锁屏时仅限语音。解锁后可查看对话。")
+    view.lifecycle == "connecting" && view.connectionPhase == "reconnecting" -> view.text("Reconnecting to Live Talk…" to "正在重新连接实时语音…")
+    view.lifecycle == "disconnected" || view.lifecycle == "failed" -> view.text(when (view.error) {
+      "PROVIDER_BILLING" -> "Insufficient Live credits. Open Taku Audio to check your account." to "实时语音额度不足。请到 Taku Audio 查看账户。"
+      "PROVIDER_AUTH_FAILED" -> "Live API key was rejected. Open Taku Audio to update your key." to "实时语音 API 密钥被拒绝。请到 Taku Audio 更新密钥。"
+      "PROVIDER_NOT_CONFIGURED" -> "Add a key for the selected Live provider in Taku Audio." to "请在 Taku Audio 中为所选的实时语音服务添加密钥。"
+      "POLICY_DISABLED", "POLICY_REVOKED" -> "Voice AI is paused. Enable it in Taku Audio." to "语音 AI 已暂停。请在 Taku Audio 中开启。"
+      "FOREGROUND_REQUIRED" -> "Android could not start the microphone. Open Taku Audio and retry." to "Android 无法启动麦克风。请打开 Taku Audio 后重试。"
+      "DEVICE_LOCKED" -> "Unlock the phone or enable Keep listening when locked in Taku Audio." to "请解锁手机，或在 Taku Audio 中开启锁屏时继续聆听。"
+      else -> "Open the conversation to reconnect." to "打开对话以重新连接。"
+    })
+    view.videoMasked && view.videoReason == "FLAG_SECURE" -> view.text("Screen sharing is paused for protected content." to "当前内容受保护，屏幕共享已暂停。")
+    view.videoReason == "NETWORK_THROTTLED" && !view.videoActive -> view.text("Video paused due to slow network; audio continues." to "网络较慢，视频已暂停，语音继续。")
+    view.sharing && view.input.isNullOrBlank() && view.output.isNullOrBlank() -> view.text(
+      if (view.videoSource == "camera") "Taku sees your camera. Open the conversation to stop." to "Taku 正在看你的相机画面。打开对话可停止。"
+      else "Taku sees your screen. Open the conversation to stop." to "Taku 正在看你的屏幕。打开对话可停止。")
     !view.output.isNullOrBlank() && view.playback == "speaking" -> view.output
     !view.input.isNullOrBlank() -> view.input
     !view.output.isNullOrBlank() -> view.output
-    view.task != null -> "Task ${view.task}"
-    view.muted -> "Resume the microphone to keep talking."
-    view.standby == "cold_standby" -> "Standing by. Speak to continue."
-    else -> "Keep talking while you use other apps."
+    view.task != null -> view.text("Task ${view.task}" to "任务 ${view.task}")
+    view.muted -> view.text("Resume the microphone to keep talking." to "恢复麦克风即可继续对话。")
+    view.standby == "cold_standby" -> view.text("Standing by. Speak to continue." to "待机中。开口即可继续。")
+    else -> view.text("Keep talking while you use other apps." to "使用其他应用时也能继续对话。")
   }
 
   /**
@@ -112,7 +117,20 @@ internal object LiveIslandCard {
 
   fun canOpen(view: View) = view.canOpen && !view.locked
 
-  fun muteLabel(view: View) = if (view.muted) "Resume mic" else "Pause mic"
+  fun muteLabel(view: View) = view.text(if (view.muted) "Resume mic" to "恢复麦克风" else "Pause mic" to "暂停麦克风")
+
+  /**
+   * The expanded card's button labels. Kept short so all three fit side by side on a Pixel 9 width
+   * without the last one reaching the card's rounded edge.
+   */
+  fun actionLabel(view: View, id: String): String = when (id) {
+    OPEN -> view.text("Open chat" to "打开对话")
+    MUTE -> muteLabel(view)
+    STOP -> view.text("End" to "结束")
+    else -> throw IllegalArgumentException("unknown Live island action $id")
+  }
+
+  private fun View.text(choice: Pair<String, String>) = if (zh) choice.second else choice.first
 
   fun payload(view: View): JSONObject {
     val listening = view.lifecycle == "active" && !view.muted

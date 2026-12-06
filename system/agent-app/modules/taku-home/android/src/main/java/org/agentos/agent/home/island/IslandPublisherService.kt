@@ -138,7 +138,7 @@ class IslandPublisherService : Service() {
     val view = LiveIslandCard.View(live.lifecycle, live.muted, live.speech, live.playback,
       live.input?.text, live.output?.text, live.task?.state, live.standby, live.video.source, live.video.active,
       live.video.masked, live.video.reason, live.connection.phase, live.error, live.lockScreenMode,
-      canOpen = live.threadId != null)
+      canOpen = live.threadId != null, zh = resources.configuration.locales[0].language == "zh")
     val payload = LiveIslandCard.payload(view)
     val actionIds = LiveIslandCard.actions(view)
     val value = payload.toString() + LiveIslandCard.muteLabel(view) + live.threadId
@@ -149,9 +149,9 @@ class IslandPublisherService : Service() {
     fun broadcast(kind: String, code: Int) = PendingIntent.getBroadcast(this, ID + code,
       Intent(this, IslandActionReceiver::class.java).setAction(kind).setData(Uri.parse("taku-island://$kind/live")),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    val intents = mapOf(LiveIslandCard.OPEN to ("Open conversation" to open),
-      LiveIslandCard.MUTE to (LiveIslandCard.muteLabel(view) to broadcast(LiveIslandCard.MUTE, 11)),
-      LiveIslandCard.STOP to ("End Live Talk" to broadcast(LiveIslandCard.STOP, 12)))
+    val intents = mapOf(LiveIslandCard.OPEN to (LiveIslandCard.actionLabel(view, LiveIslandCard.OPEN) to open),
+      LiveIslandCard.MUTE to (LiveIslandCard.actionLabel(view, LiveIslandCard.MUTE) to broadcast(LiveIslandCard.MUTE, 11)),
+      LiveIslandCard.STOP to (LiveIslandCard.actionLabel(view, LiveIslandCard.STOP) to broadcast(LiveIslandCard.STOP, 12)))
     val actions = Bundle()
     val icon = Icon.createWithResource(this, applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info)
     val notification = Notification.Builder(this, CHANNEL).setSmallIcon(icon)
@@ -160,8 +160,8 @@ class IslandPublisherService : Service() {
       // reopen an unrelated chat. The capsule is re-posted once the conversation exists.
       .apply { if (LiveIslandCard.canOpen(view)) setContentIntent(open) }
       .setVisibility(if (view.locked) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
-      .setPublicVersion(Notification.Builder(this, CHANNEL).setSmallIcon(icon).setContentTitle("Taku Live")
-        .setContentText("Unlock to view the conversation.").build())
+      .setPublicVersion(Notification.Builder(this, CHANNEL).setSmallIcon(icon).setContentTitle(if (view.zh) "Taku 实时语音" else "Taku Live")
+        .setContentText(if (view.zh) "解锁后可查看对话。" else "Unlock to view the conversation.").build())
       .setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_SERVICE).setOngoing(true)
       .setShortCriticalText(LiveIslandCard.status(view)).setRequestPromotedOngoing(true)
     // Exactly the keys the payload declares: one missing action makes SystemUI reject the capsule.

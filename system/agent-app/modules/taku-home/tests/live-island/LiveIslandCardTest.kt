@@ -83,5 +83,21 @@ fun main() {
   val noThread = LiveIslandCard.payload(base.copy(canOpen = false)).getJSONObject("expanded")
   check(!noThread.has("tapAction") && !noThread.has("primaryAction"), "threadless card declares no open action")
   check(LiveIslandCard.actions(base.copy(canOpen = false)) == listOf(LiveIslandCard.MUTE, LiveIslandCard.STOP), "threadless card can still pause and end")
+  // Simplified Chinese system: the capsule, card and buttons follow it, and every state stays valid.
+  for (view in (states + threadless + states.map { it.copy(locked = true) }).map { it.copy(zh = true) }) {
+    val payload = LiveIslandCard.payload(view)
+    check(IslandPayload.parse(payload.toString(), taku).isValid, "valid zh payload for $view")
+    check(payload.getJSONObject("compact").getJSONObject("b").getString("text").length in 1..16, "zh capsule text bound")
+  }
+  val zh = base.copy(zh = true)
+  check(LiveIslandCard.title(zh.copy(videoSource = "screen", videoActive = true)) == "Taku 实时语音 · 正在共享屏幕", "zh sharing title")
+  check(LiveIslandCard.actions(zh).map { LiveIslandCard.actionLabel(zh, it) } == listOf("打开对话", "暂停麦克风", "结束"), "zh buttons")
+  check(LiveIslandCard.actionLabel(zh.copy(muted = true), LiveIslandCard.MUTE) == "恢复麦克风", "zh resume")
+  check(LiveIslandCard.body(zh.copy(locked = true)).contains("锁屏") && LiveIslandCard.status(zh.copy(standby = "cold_standby")) == "待机", "zh body and status")
+  check(LiveIslandCard.actions(base).map { LiveIslandCard.actionLabel(base, it) } == listOf("Open chat", "Pause mic", "End"), "short English buttons")
+  // Three buttons share one row: keep every label short enough to fit beside the others.
+  for (view in listOf(base, base.copy(muted = true), zh, zh.copy(muted = true)))
+    check(LiveIslandCard.actions(view).sumOf { LiveIslandCard.actionLabel(view, it).length } <= 22, "button row fits for $view")
+  println("PASS LiveIslandCardTest zh: Simplified Chinese capsule, card and buttons; short labels fit one row")
   println("PASS LiveIslandCardTest: ${states.size * 3} Live states (with thread, threadless, locked) pass IslandPayload, separate tag, actions and capsule text bounds")
 }

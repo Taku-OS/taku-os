@@ -136,6 +136,10 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private var standbyCheckedAt = 0L
     private var batteryCheckedAt = 0L
     private var standbyVad: StandbyVadEngine? = initialWakeCapture
+    /** Cold standby's wake mode and first wake keyword (see [LiveAudioEvent.Standby]), set when it starts listening. */
+    private var coldWake: Pair<String, String> = LiveStandbyPolicy.current.let {
+        if(it.wakeMode == "keyword") "keyword" to it.keywords.firstOrNull().orEmpty() else "speech" to ""
+    }
     private var newWakeHandoff = initialWakeCapture != null
     /** Speech that woke cold standby, replayed to the provider before live capture. */
     private var preroll: ByteArray? = null
@@ -584,7 +588,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 // A real call or other media keeps the microphone free; a listener failure returns to a live connection.
                 // Cold standby bumped the generation, so emit() would drop this; it is still this lease's state.
                 if(item.reason == null || item.reason == "CALL" || item.reason == "MEDIA") {
-                    if(!stopped.get()) sink.live(LiveAudioEvent.Standby(LiveStandbyPolicy.COLD, item.reason?.lowercase() ?: "listening"))
+                    if(!stopped.get()) sink.live(coldStandby(item.reason?.lowercase() ?: "listening"))
                 } else {
                     // The listener cannot run: stay connected in hot standby for the rest of this lease
                     // instead of reconnecting, failing and reconnecting again.
@@ -1367,12 +1371,14 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         input = null; output = null; audioContext = null; turns.clear(); calls.clear(); seenCalls.clear(); lastFinalInput = null
         proactiveToolFence = false; proactiveTurn = false; fenceDeadline = 0L; pushedProactive = null
         backpressure.resetVideo()
+        val keywords = LiveStandbyPolicy.current.takeIf { it.wakeMode == "keyword" }?.keywords
+        coldWake = if(keywords != null) "keyword" to keywords.firstOrNull().orEmpty() else "speech" to ""
         val engine = StandbyVadEngine(context, ModelResources.vadModel(ModelResources.root(context)),
             onWake = { pcm -> offer(Work.Wake("speech_wake", pcm)) }, onPaused = { why -> offer(Work.StandbyPaused(why)) },
-            keywords = LiveStandbyPolicy.current.takeIf { it.wakeMode == "keyword" }?.keywords)
+            keywords = keywords)
         standbyVad = engine
         engine.start()
-        sink.live(LiveAudioEvent.Standby(LiveStandbyPolicy.COLD, reason))
+        sink.live(coldStandby(reason))
         Log.i("AudioLive", "provider=moss-live standby=cold reason=$reason")
     }
 
@@ -1512,6 +1518,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         val terminal = event is LiveAudioEvent.Playback && event.state != "speaking" || event is LiveAudioEvent.Speech && !event.active
         if(!stopped.get() && (terminal || !muted.get() && connectionGeneration == generation.get())) sink.live(event)
     }
+
+    /** Cold standby as Live Talk shows it: what the local listener wakes on, from the setting it started with. */
+    private fun coldStandby(reason: String) = LiveAudioEvent.Standby(LiveStandbyPolicy.COLD, reason, coldWake.first, coldWake.second)
 
     private fun deliverTools() {
         if(muted.get()) return

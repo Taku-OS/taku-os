@@ -14,9 +14,17 @@ const react = mock(`
   export const useEffect = (effect, dependencies) => runtime.current.effect(effect, dependencies);
 `);
 const expo = mock('export const requireOptionalNativeModule = () => new Proxy({}, {get: (_target, key) => runtime.native[key]});');
+runtime.appState = {currentState: 'active', listeners: new Set()};
+const reactNative = mock(`
+  export const AppState = {
+    get currentState() { return runtime.appState.currentState; },
+    addEventListener: (_event, listener) => { runtime.appState.listeners.add(listener); return {remove: () => runtime.appState.listeners.delete(listener)}; },
+  };
+`);
 registerHooks({resolve(specifier, context, nextResolve) {
   if (context.parentURL === hookUrl && specifier === 'react') return {url: react, shortCircuit: true};
   if (context.parentURL === hookUrl && specifier === 'expo') return {url: expo, shortCircuit: true};
+  if (context.parentURL === hookUrl && specifier === 'react-native') return {url: reactNative, shortCircuit: true};
   return nextResolve(specifier, context);
 }});
 const {useLiveTalk} = await import('./useLiveTalk.ts');
@@ -156,4 +164,78 @@ test('a late closed snapshot cannot overwrite a newer session', async t => {
   env.emit(previous); await env.settle();
   env.host.result.stop(); await env.settle();
   assert.deepEqual(env.actions, [['assistant/live-stop', {sessionId: 'new'}]]);
+});
+
+const coldSnapshot = (threadId, extra = {}) => {
+  const value = snapshot(threadId);
+  return {liveTalk: {...value.liveTalk, standbyState: 'cold_standby', wakeMode: 'keyword', wakeWord: 'Hey Taku', ...extra}};
+};
+const wakes = actions => actions.filter(([method]) => method === 'assistant/live-standby');
+const appState = async (env, next) => {
+  runtime.appState.currentState = next;
+  for (const listener of [...runtime.appState.listeners]) listener(next);
+  await env.settle();
+};
+
+test('opening the Live page in cold standby reconnects once, not again on the next cold standby', async t => {
+  const env = environment(t, 'current');
+  env.emit(coldSnapshot('current')); await env.settle();
+  assert.deepEqual(wakes(env.actions), [['assistant/live-standby', {sessionId: 'live-1', mode: 'wake'}]]);
+  env.emit(snapshot('current')); await env.settle();
+  // The user stays on the page without talking and the session falls back into cold standby.
+  env.emit(coldSnapshot('current')); await env.settle();
+  env.emit(coldSnapshot('current')); await env.settle();
+  assert.equal(wakes(env.actions).length, 1);
+});
+
+test('returning to the foreground on the Live page reconnects a cold standby once', async t => {
+  const env = environment(t, 'current');
+  env.emit(snapshot('current')); await env.settle();
+  env.emit(coldSnapshot('current')); await env.settle();
+  assert.equal(wakes(env.actions).length, 0, 'a cold standby reached while on the page is not woken');
+  await appState(env, 'background');
+  await appState(env, 'active');
+  assert.equal(wakes(env.actions).length, 1);
+  env.emit(coldSnapshot('current')); await env.settle();
+  assert.equal(wakes(env.actions).length, 1);
+});
+
+test('a locked phone waits for unlock before waking', async t => {
+  const env = environment(t, 'current');
+  env.emit(coldSnapshot('current', {lockScreenMode: true})); await env.settle();
+  assert.equal(wakes(env.actions).length, 0);
+  env.emit(coldSnapshot('current', {lockScreenMode: false})); await env.settle();
+  assert.equal(wakes(env.actions).length, 1, 'unlocking on the page reconnects');
+});
+
+test('a muted session does not wake on entry', async t => {
+  const muted = environment(t, 'current');
+  muted.emit(coldSnapshot('current', {muted: true})); await muted.settle();
+  muted.emit(coldSnapshot('current')); await muted.settle();
+  assert.equal(wakes(muted.actions).length, 0);
+});
+
+test('another chat does not wake the Live session', async t => {
+  const other = environment(t, 'another');
+  other.emit(coldSnapshot('current')); await other.settle();
+  assert.equal(wakes(other.actions).length, 0);
+});
+
+test('in the background the page waits for the foreground before waking', async t => {
+  const hidden = environment(t, 'current');
+  await appState(hidden, 'background');
+  hidden.emit(coldSnapshot('current')); await hidden.settle();
+  assert.equal(wakes(hidden.actions).length, 0);
+  await appState(hidden, 'active');
+  assert.equal(wakes(hidden.actions).length, 1);
+});
+
+test('tapping reconnects a cold standby; outside cold standby it does nothing', async t => {
+  const env = environment(t, 'current');
+  env.emit(snapshot('current')); await env.settle();
+  await env.host.result.wake();
+  assert.equal(wakes(env.actions).length, 0);
+  env.emit(coldSnapshot('current')); await env.settle();
+  await env.host.result.wake();
+  assert.deepEqual(wakes(env.actions), [['assistant/live-standby', {sessionId: 'live-1', mode: 'wake'}]]);
 });
