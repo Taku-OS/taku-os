@@ -21,6 +21,24 @@ final class PhoneNativeTools {
     .put("fields",new JSONObject().put("type","array").put("minItems",1).put("maxItems",8).put("items",field))
     .put("confirmLabel",string(40))
     .put("returnTo",new JSONObject().put("type","string").put("maxLength",300))));
+  tools.getJSONObject(1).getJSONObject("inputSchema").getJSONObject("properties")
+    .put("foregroundActionId",string(100).put("description","Exact proposal ID returned by foreground_act; copy its confirm_action card unchanged."));
+  tools.put(tool("foreground_observe","Observe the current main-screen App: screenshot, redacted UI tree and short-lived frameId. Protected or locked screens are denied. This does not acquire control.",new JSONObject()));
+  tools.put(tool("foreground_start","Start explicitly requested main-screen control with visible glow and Take Over. Requires a fresh observed frame. Navigation or manual App changes end ownership; observe and explicitly start again on the destination.",new JSONObject().put("frameId",string(100)).put("explicit",new JSONObject().put("type","boolean"))));
+  JSONObject foregroundAction=new JSONObject().put("frameId",string(100))
+    .put("action",new JSONObject().put("type","string").put("enum",new JSONArray(java.util.List.of("tap","swipe","type","back","home","recents","switch","open"))))
+    .put("x",new JSONObject().put("type","integer")).put("y",new JSONObject().put("type","integer"))
+    .put("toX",new JSONObject().put("type","integer")).put("toY",new JSONObject().put("type","integer"))
+    .put("durationMs",new JSONObject().put("type","integer").put("minimum",50).put("maximum",2000))
+    .put("nodeId",string(200)).put("text",string(500).put("minLength",0)).put("packageName",string(200))
+    .put("taskId",new JSONObject().put("type","integer")).put("confirmationId",string(100))
+    .put("effect",new JSONObject().put("type","string").put("enum",new JSONArray(java.util.List.of("navigate","edit","payment","send","delete"))))
+    .put("confirmationDetails",string(500));
+  tools.put(tool("foreground_act","Act on the current main-screen frame. For tap/swipe/type, declare effect: navigate/edit for ordinary interaction; payment/send/delete for consequential actions, including image-only buttons and swipe-to-delete. Consequential actions need confirmationDetails with the actual target, amount/message/items and material terms. Never label them navigate/edit to skip confirmation. Known pay/send/delete controls independently require confirmation. Ask mode also confirms other actions. When a confirm_action card is returned, pass it unchanged and await the real response; observe/start again, then send the identical action with its confirmationId. Never invent a receipt. Dispatch consumes the frame; stale frames are rejected. Coordinates are full-display pixels; screenshot origin locates the app image.",foregroundAction,"frameId","action"));
+  tools.put(tool("open_foreground_app","Open a launchable App on the MAIN display, after foreground_observe and foreground_start. This is separate from open_app, which operates on held background displays. Opening a new App ends the old foreground ownership; observe the destination before acting. Ask mode returns a confirm_action proposal; after the real response, observe/start again and pass its confirmationId.",new JSONObject().put("frameId",string(100)).put("packageName",string(200)).put("confirmationId",string(100)),"frameId","packageName"));
+  tools.put(tool("foreground_stop","Immediately return main-screen control to the user.",new JSONObject()));
+  tools.put(tool("foreground_status","Read main-screen ownership, protection settings and optionally Android recent tasks.",new JSONObject().put("recents",new JSONObject().put("type","boolean")),new String[0]));
+  tools.put(tool("foreground_audit","Read seven-day main-screen audit records. Screenshots and typed content are never stored in the audit.",new JSONObject().put("limit",new JSONObject().put("type","integer").put("minimum",1).put("maximum",1000)),new String[0]));
   tools.put(tool("prepare_foreground_draft","Only when the user explicitly requested an unsent reply draft: set text in the already open original conversation on display 0. Exact foreground package and visible conversation title must match; an existing different draft is preserved. This does not navigate, click Send, press Enter, invoke an IME action, or send a message. Report success only when draftPrepared is true and sent is false. If the conversation cannot be verified, ask the user to open it; do not work around the check.",new JSONObject()
     .put("packageName",string(200)).put("conversationTitle",string(160)).put("text",string(4000))));
   tools.put(tool("device_info","Read actual Android version, model and independent display id.",new JSONObject()));
@@ -160,7 +178,7 @@ final class PhoneNativeTools {
   tools.put(ProactiveEvents.definition());
   tools.put(AudioBridge.definition());
   tools.put(PhoneSurf.definition());
-  return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Actions use the server-assigned per-thread execution screen; the model cannot select another thread's screen. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",tools));
+  return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Default to the server-assigned BScreen for background work; never select another thread's screen. Only an explicit user request to control the main screen permits foreground_observe/start/act and open_foreground_app on display 0, with fresh frames and visible Take Over. open_app remains a BScreen operation. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",tools));
  }
  static JSONObject string(int max)throws Exception{return new JSONObject().put("type","string").put("minLength",1).put("maxLength",max);}
  private static JSONObject notebookEntryId()throws Exception{return string(64).put("minLength",64).put("pattern","^[0-9a-f]{64}$");}
@@ -211,6 +229,12 @@ final class PhoneNativeTools {
  static Dispatch bindForDispatch(JSONObject call,boolean approved) {
   DiningBookingInput.Request booking = bookingTurns.scope(call, CodexAppServer.currentRequest, CodexAppServer.activeThread);
   return () -> {
+   if(ForegroundControl.tool(toolName(call))) {
+    JSONObject result=ForegroundControl.nativeCall(call);
+    JSONObject screenshot=result.optJSONObject("screenshot");
+    if(screenshot!=null){result.remove("screenshot");return image(result,"image/png",Base64.getDecoder().decode(screenshot.getString("base64")));}
+    return text(result.toString());
+   }
    PhoneActionObservation observation=observedAction(call)?new PhoneActionObservation(call,approved,ACTION_RECEIPTS):null;
    try{return execute(call,booking,observation);}
    catch(Exception error){

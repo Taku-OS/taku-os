@@ -72,7 +72,7 @@ export type AgentAction =
   | 'takuAccountRead' | 'takuAccountLogin' | 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountLogout' | 'takuAccountClearExpired'
   | 'readAppPermissions' | 'setAppPermissionMode' | 'setAppPermissionScope' | 'resetAppPermission'
   // The event bus's user surface: `{operation, args}`, see model/proactiveEvents.
-  | 'events';
+  | 'events' | 'foreground';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */
 export type {

@@ -3,10 +3,11 @@ package org.agentos.lab;
 import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
 
-/** Only the test entry point is packaged: PhoneDraftHandoff must resolve from the production jar. */
+/** Standalone fixture only: reserve the broker socket; production jar must come first on CLASSPATH. */
 public final class PhoneDraftHandoffAcceptanceProbe {
     public static void main(String[] args) {
-        try {
+        try (android.net.LocalServerSocket reservation = new android.net.LocalServerSocket("taku-agent-native")) {
+            if (android.os.Looper.getMainLooper() == null) android.os.Looper.prepareMainLooper();
             byte[] bytes = System.in.readNBytes(32769);
             if (bytes.length > 32768) throw new IllegalArgumentException("INPUT_LIMIT");
             JSONObject request = new JSONObject(new String(bytes, StandardCharsets.UTF_8));

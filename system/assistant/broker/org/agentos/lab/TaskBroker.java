@@ -240,6 +240,7 @@ public final class TaskBroker {
     }
 
     public static void main(String[] args) throws Exception {
+        if (android.os.Looper.getMainLooper() == null) android.os.Looper.prepareMainLooper();
         // Any app can bind an abstract socket name, and apps can run before the user unlocks. Take
         // the broker's names first, then wait for credential-encrypted storage.
         bindEarly("taku-agent-account", AccountBridge::bindEarly);

@@ -37,15 +37,7 @@ final class PhoneRideReview {
 
     private static JSONObject probe(int displayId) throws Exception {
         try {
-            String output = BoundedCommand.run(new File(TaskBroker.ROOT, "uber-upcoming-read"), 8000,
-                    "/system/bin/env", "CLASSPATH=" + System.getProperty("java.class.path"),
-                    "/system/bin/app_process", "/system/bin", PhoneUberUpcomingProbe.class.getName(),
-                    Integer.toString(displayId));
-            if (output.length() > 16_384) throw new IOException("UBER_INSPECTION_LIMIT");
-            List<String> replies = output.lines().filter(line -> line.startsWith(PhoneUberUpcomingProbe.PREFIX))
-                    .limit(2).toList();
-            if (replies.size() != 1) throw new IOException("UBER_INSPECTION_UNKNOWN");
-            return new JSONObject(replies.get(0).substring(PhoneUberUpcomingProbe.PREFIX.length()));
+            return PhoneUberUpcomingProbe.inspect(displayId);
         } catch (InterruptedException stopped) {
             throw stopped;
         } catch (Exception unavailable) {
