@@ -47,6 +47,9 @@ internal object LiveIslandCard {
     val canOpen: Boolean,
     /** The system language is Chinese: the capsule, card and buttons are shown in Simplified Chinese. */
     val zh: Boolean = false,
+    /** In cold standby, what reconnects: `speech`, or (`keyword`, the default) saying [wakeWord]. */
+    val wakeMode: String? = null,
+    val wakeWord: String? = null,
   ) {
     /** The screen or camera is being sent right now; the capsule must always say so (D1). */
     val sharing get() = !locked && videoActive && !videoMasked && videoSource != "none"
@@ -101,7 +104,9 @@ internal object LiveIslandCard {
     !view.output.isNullOrBlank() -> view.output
     view.task != null -> view.text("Task ${view.task}" to "任务 ${view.task}")
     view.muted -> view.text("Resume the microphone to keep talking." to "恢复麦克风即可继续对话。")
-    view.standby == "cold_standby" -> view.text("Standing by. Speak to continue." to "待机中。开口即可继续。")
+    view.standby == "cold_standby" -> if (view.wakeMode == "speech") view.text("Standing by. Speak to reconnect." to "待机中。开口即可重新连接。")
+      else (view.wakeWord?.takeIf(String::isNotBlank) ?: "Hey Taku").let { word ->
+        view.text("Standing by. Say \"$word\" to reconnect." to "待机中。说「$word」即可重新连接。") }
     else -> view.text("Keep talking while you use other apps." to "使用其他应用时也能继续对话。")
   }
 

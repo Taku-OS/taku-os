@@ -132,8 +132,16 @@ internal object MossWireProtocol {
     fun thinkingParts(content: String): List<String> {
         if (content.length <= APPEND_CHARS) return listOf(thinking(content))
         val body = APPEND_CHARS - 24
-        val count = (content.length + body - 1) / body
-        return List(count) { i -> thinking("[part ${i + 1}/$count] " + content.substring(i * body, minOf(content.length, (i + 1) * body))) }
+        val parts = ArrayList<String>()
+        var offset = 0
+        while (offset < content.length) {
+            var end = minOf(content.length, offset + body)
+            // Never split a surrogate pair across two appends.
+            if (end < content.length && Character.isHighSurrogate(content[end - 1])) end--
+            parts.add(content.substring(offset, end))
+            offset = end
+        }
+        return parts.mapIndexed { i, part -> thinking("[part ${i + 1}/${parts.size}] $part") }
     }
 
     /**

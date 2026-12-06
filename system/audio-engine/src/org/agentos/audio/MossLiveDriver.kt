@@ -1118,7 +1118,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             is LiveAudioCommand.RequestKeyframe -> if(videoSending) video.requestKeyframe()
             is LiveAudioCommand.ContextNote -> {
                 Log.i("AudioLive", "provider=moss-live contextNote len=${command.text.length}")
-                send(MossWireProtocol.thinking(command.text))
+                // A note may be longer than one append; every part reaches the model in order.
+                MossWireProtocol.thinkingParts(command.text).all { send(it) }
             }
             is LiveAudioCommand.SetStandby -> setStandby(command.mode)
             is LiveAudioCommand.Mute -> Unit

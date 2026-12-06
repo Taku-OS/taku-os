@@ -55,3 +55,11 @@ compile_jvm "$OUT/classes" "$OUT/json-20240303.jar:$COROUTINES" \
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkStopTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkColdStandbyTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkHistoryTestKt
+# CON509-M3: the real Grok driver feeding the real LiveTalk, against the Audio Engine's socket/media fakes.
+AUDIO="$ROOT/system/audio-engine"
+rm -rf "$OUT/chain-classes"; mkdir -p "$OUT/chain-classes"
+compile_jvm "$OUT/chain-classes" "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES" -Xfriend-paths="$OUT/classes" -nowarn \
+  "$AUDIO"/tests/live-driver/fakes/*.kt "$AUDIO"/tests/live-driver-basic/fakes/*.kt \
+  "$AUDIO"/contract/org/agentos/audio/*.kt "$AUDIO/src/org/agentos/audio/MossWireProtocol.kt" "$AUDIO/src/org/agentos/audio/GrokLiveDriver.kt" \
+  "$MODULE/tests/live-provider-chain/GrokStopChainTest.kt"
+"$JDK/bin/java" -cp "$OUT/chain-classes:$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.audio.GrokStopChainTestKt

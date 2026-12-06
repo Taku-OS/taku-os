@@ -1083,8 +1083,10 @@ internal class LiveTalk(
     val owned = target(s, requested)
     val prior = s.command
     val textChecked = action in setOf("submit", "correct", "steer")
+    // "Be quiet" may arrive while the user is still making sound; it only closes, so speech does not hold it back.
+    val silentStop = action == "stop" && args.opt("silent") == true
     when {
-      input == null || s.view.speech || (textChecked && (delegatedText.isBlank() || delegatedText.length > AssistantSession.MAX_TEXT)) ||
+      input == null || (s.view.speech && !silentStop) || (textChecked && (delegatedText.isBlank() || delegatedText.length > AssistantSession.MAX_TEXT)) ||
         (!textChecked && input.text.length > AssistantSession.MAX_TEXT) ->
         toolReply(s, call, "notSent", "No confirmed user input belongs to this call.")
       // Keyguard Action Gate: nothing that acts on the phone while it is locked; reading status and history is allowed.
@@ -1107,7 +1109,7 @@ internal class LiveTalk(
       }
       // "Be quiet" ends at once with no receipt, so the model has nothing to answer; a goodbye
       // gets its receipt and a short, bounded wind-down.
-      action == "stop" && args.opt("silent") == true -> end(s)
+      silentStop -> end(s)
       action == "stop" -> {
         toolReply(s, call, "applied", "Ending Live Talk.")
         scope.launch { delay(STOP_GRACE_MS); end(s) }
@@ -1613,12 +1615,12 @@ internal class LiveTalk(
   /**
    * On every ready connection (first connect, engine reconnect, cold standby wake): the preloaded
    * turns this connection did not open with, and the tasks of this session, as silent context.
-   * MOSS-Live keeps what it was told in its own session; a fresh provider session gets it again here.
+   * Every provider keeps what it was told in its own session; a fresh provider session gets it again
+   * here. Only MOSS-Live has `status`/`history`, so only it hears the task list.
    */
   private fun restoreContext(s: Session) {
     val engine = s.engineId ?: return
-    if (session !== s || !s.view.open || !s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS ||
-      s.view.standby == "cold_standby") return
+    if (session !== s || !s.view.open || !s.connected || s.view.muted || s.view.standby == "cold_standby") return
     val notes = ArrayList<String>()
     if (!s.preloadInOpen && s.preloaded.isNotEmpty()) {
       val earlier = s.preloaded.joinToString("\n") { (role, text) -> "${if (role == "model") "Assistant" else "User"}: $text" }
@@ -1631,7 +1633,7 @@ internal class LiveTalk(
       }
     }
     val tasks = (s.completed + s.background + listOfNotNull(s.task)).filter { it.receipt?.taskId != null }
-    if (tasks.isNotEmpty()) notes.add(tasks.joinToString("\n", "Delegated Taku Agent tasks of this Live Talk (query status or history scope=task by taskId):\n") {
+    if (tasks.isNotEmpty() && s.view.provider in VIDEO_PROVIDERS) notes.add(tasks.joinToString("\n", "Delegated Taku Agent tasks of this Live Talk (query status or history scope=task by taskId):\n") {
       "${it.receipt?.taskId}: ${it.state.replace('_', ' ')}"
     }.take(CONTEXT_CHUNK))
     for (note in notes) send(s, "audio.live.context", JSONObject().put("sessionId", engine).put("text", note)) ?: return

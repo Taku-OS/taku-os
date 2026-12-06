@@ -19,7 +19,7 @@ private fun tool(id: String, item: String, action: String, args: JSONObject = JS
   event(JSONObject().put("kind", "Tool").put("callId", id).put("itemId", item).put("action", action).put("text", "").put("args", args.toString()))
 private fun replies(call: String) = AudioClient.latest.calls.filter { it.method == "audio.live.tool" && it.params.optString("callId") == call }
 
-private class StopFixture(locked: Boolean = false) {
+private class StopFixture(locked: Boolean = false, provider: String = "moss-live") {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   var ends = 0
   lateinit var talk: LiveTalk
@@ -31,7 +31,7 @@ private class StopFixture(locked: Boolean = false) {
     client.listener.connected()
     val call = client.calls.last { it.method == "audio.session.open" }
     client.listener.event(JSONObject().put("type", "response").put("id", call.id).put("ok", true)
-      .put("result", JSONObject().put("sessionId", "engine").put("profileId", "moss-live")).toString())
+      .put("result", JSONObject().put("sessionId", "engine").put("profileId", provider)).toString())
     event(JSONObject().put("kind", "Mic").put("muted", false))
   }
   fun close() { talk.close(); scope.cancel(); org.agentos.agent.home.ScreenState.isUsable = true }
@@ -75,6 +75,27 @@ fun main() = runBlocking {
     check(locked.ends == 1 && !locked.talk.snapshot!!.open) { "locked phone refused stop" }
     println("PASS locked phone: stop passes the Keyguard Action Gate")
   } finally { locked.close() }
+
+  // CON509-M3: the user makes new sound before the transcript of "be quiet" is final. A confirmed silent
+  // stop still closes at once; anything else waits for the speech to end, and an unconfirmed input never closes.
+  for (provider in listOf("moss-live", "gemini-live", "fal-grok")) {
+    val speaking = StopFixture(provider = provider)
+    try {
+      event(JSONObject().put("kind", "Speech").put("active", true))
+      input("s1", "be quiet")
+      tool("goodbye-during-speech", "s1", "stop")
+      check(replies("goodbye-during-speech").single().params.getString("result").let { JSONObject(it).getString("state") } == "notSent") {
+        "$provider: a goodbye was taken while the user was speaking" }
+      tool("submit-during-speech", "s1", "submit", JSONObject())
+      check(replies("submit-during-speech").single().params.getString("result").let { JSONObject(it).getString("state") } == "notSent")
+      tool("unowned-quiet", "other", "stop", JSONObject().put("silent", true))
+      check(speaking.ends == 0 && speaking.talk.snapshot!!.open) { "$provider: a silent stop for an unconfirmed input closed Live Talk" }
+      tool("quiet-during-speech", "s1", "stop", JSONObject().put("silent", true))
+      check(speaking.ends == 1 && !speaking.talk.snapshot!!.open) { "$provider: silent stop was refused while speech was active" }
+      check(replies("quiet-during-speech").isEmpty()) { "$provider: silent stop sent a receipt" }
+    } finally { speaking.close() }
+  }
+  println("PASS CON509-M3: a confirmed silent stop closes during speech on every provider; goodbye, submit and unconfirmed stops are held")
 
   // A stop for a session that was already replaced does nothing.
   val stale = StopFixture()

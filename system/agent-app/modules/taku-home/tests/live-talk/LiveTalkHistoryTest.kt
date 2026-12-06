@@ -41,7 +41,7 @@ private fun turn(id: String, user: String, answer: String) = JSONObject().put("i
 private fun sessionOf(thread: String, vararg turns: JSONObject) =
   JSONObject().put("thread", JSONObject().put("id", thread).put("turns", JSONArray(turns.toList()))).put("historyComplete", true)
 
-private class HistoryFixture(val thread: String? = "chat-1", preload: Boolean = true) {
+private class HistoryFixture(val thread: String? = "chat-1", preload: Boolean = true, val provider: String = "moss-live") {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val delivery = LiveTalkDelivery()
   val talk = LiveTalk(Context(), scope, delivery, {}, {})
@@ -65,7 +65,7 @@ private class HistoryFixture(val thread: String? = "chat-1", preload: Boolean = 
     val call = client.calls.last { it.method == "audio.session.open" }
     open = call.params
     client.listener.event(JSONObject().put("type", "response").put("id", call.id).put("ok", true)
-      .put("result", JSONObject().put("sessionId", "engine").put("profileId", "moss-live")).toString())
+      .put("result", JSONObject().put("sessionId", "engine").put("profileId", provider)).toString())
     ready()
   }
   fun close() { talk.close(); scope.cancel() }
@@ -215,5 +215,37 @@ fun main() = runBlocking {
       check(reply("lc").getString("code") == "UNLOCK_REQUIRED")
       println("PASS locked: history is read; submit and confirm still require unlocking")
     } finally { org.agentos.agent.home.ScreenState.isUsable = true; close() }
+  }
+
+  // 7. CON509-M2: every provider gets a late preload on the connection that is already open, locked or
+  //    not. Only MOSS-Live, which has status/history, hears the task list; a closed session gets nothing.
+  for (provider in listOf("gemini-live", "fal-grok")) {
+    HistoryFixture(preload = false, provider = provider).run {
+      try {
+        val states = mutableMapOf<String, JSONObject>()
+        delivery.onSubmit = { val id = "t-${delivery.submitted.size}"; states[id] = JSONObject().put("taskId", id).put("turnId", "turn-$id")
+          .put("state", "running").put("terminal", false); LiveReceipt("accepted", id) }
+        delivery.onTask = { _, _, id -> states.getValue(id) }
+        input("u1", "Find coffee"); tool("s1", "u1", "submit", text = "Find coffee shops nearby")
+        talk.observe()
+        org.agentos.agent.home.ScreenState.isUsable = false
+        talk.refreshLock()
+        check(open.getJSONArray("history").length() == 0) { "open waited for the preload" }
+        delivery.preloadGate!!.complete(Unit)
+        check(contexts().single { it.startsWith("Earlier conversation") }.contains("User: Book dinner for two\nAssistant: Booked Luigi's at 7pm")) {
+          "$provider: ${contexts()}" }
+        check(contexts().none { it.startsWith("Delegated Taku Agent tasks") }) { "$provider was told to use tools it does not have: ${contexts()}" }
+        println("PASS CON509-M2 $provider: a late preload reaches the open connection as silent context, locked too, without the task list")
+      } finally { org.agentos.agent.home.ScreenState.isUsable = true; close() }
+    }
+    HistoryFixture(preload = false, provider = provider).run {
+      try {
+        val before = contexts().size
+        talk.close()
+        delivery.preloadGate!!.complete(Unit)
+        check(contexts().size == before) { "a preload that finished after close reached the engine: ${contexts()}" }
+        println("PASS CON509-M2 $provider: a preload finishing after close is dropped")
+      } finally { close() }
+    }
   }
 }

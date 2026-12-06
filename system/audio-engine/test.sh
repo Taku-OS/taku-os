@@ -76,6 +76,13 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveProactiveTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveReconnectTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveCueTestKt
+# Gemini Live and Grok Voice: late silent context and silent stop against the same socket/media fakes (CON509-M2/M3).
+"$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver-basic/fakes/*.kt \
+  system/audio-engine/tests/live-driver-basic/BasicLiveContextTest.kt \
+  system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
+  system/audio-engine/src/org/agentos/audio/GeminiLiveDriver.kt system/audio-engine/src/org/agentos/audio/GrokLiveDriver.kt \
+  -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/basic-driver.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/basic-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.BasicLiveContextTestKt
 # Live connect feedback: start cue once per session, dialing pulse rhythm, silence before capture (pure policy).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/LiveConnectCuePolicyTest.kt -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/connect-cue.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/connect-cue.jar org.agentos.audio.LiveConnectCuePolicyTestKt

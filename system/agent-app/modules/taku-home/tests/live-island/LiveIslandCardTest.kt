@@ -20,6 +20,8 @@ fun main() {
     base.copy(lifecycle = "disconnected"),
     base.copy(input = "台北今天天氣如何？🌤".repeat(100)),
     base.copy(standby = "hot_standby"),
+    base.copy(standby = "cold_standby", wakeMode = "keyword", wakeWord = "Hey Taku"),
+    base.copy(standby = "cold_standby", wakeMode = "speech"),
     base.copy(standby = "cold_standby"),
     base.copy(videoSource = "screen", videoActive = true),
     base.copy(videoSource = "camera", videoActive = true, muted = true),
@@ -98,6 +100,15 @@ fun main() {
   // Three buttons share one row: keep every label short enough to fit beside the others.
   for (view in listOf(base, base.copy(muted = true), zh, zh.copy(muted = true)))
     check(LiveIslandCard.actions(view).sumOf { LiveIslandCard.actionLabel(view, it).length } <= 22, "button row fits for $view")
+  // CON509-m1: with no caption or task, cold standby says what actually reconnects, as the full screen does.
+  val cold = base.copy(standby = "cold_standby")
+  check(LiveIslandCard.body(cold.copy(wakeMode = "keyword", wakeWord = "Hey Taku")) == "Standing by. Say \"Hey Taku\" to reconnect.", "cold keyword en")
+  check(LiveIslandCard.body(cold.copy(wakeMode = "keyword", wakeWord = "Hey Taku", zh = true)) == "待机中。说「Hey Taku」即可重新连接。", "cold keyword zh")
+  check(LiveIslandCard.body(cold.copy(wakeMode = "speech")) == "Standing by. Speak to reconnect.", "cold speech en")
+  check(LiveIslandCard.body(cold.copy(wakeMode = "speech", zh = true)) == "待机中。开口即可重新连接。", "cold speech zh")
+  check(LiveIslandCard.body(cold) == "Standing by. Say \"Hey Taku\" to reconnect.", "cold without a reported mode defaults to the keyword")
+  check(LiveIslandCard.body(cold.copy(wakeMode = "keyword", wakeWord = "Hi Mochi", input = "hello")) == "hello", "captions still win")
+  println("PASS LiveIslandCardTest cold standby: keyword and speech wake hints in English and Simplified Chinese")
   println("PASS LiveIslandCardTest zh: Simplified Chinese capsule, card and buttons; short labels fit one row")
   println("PASS LiveIslandCardTest: ${states.size * 3} Live states (with thread, threadless, locked) pass IslandPayload, separate tag, actions and capsule text bounds")
 }

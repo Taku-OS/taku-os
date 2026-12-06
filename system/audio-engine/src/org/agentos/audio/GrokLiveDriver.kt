@@ -89,6 +89,8 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
     private var providerSpeech = false
     private val history = ArrayDeque<LiveHistoryTurn>(request.history)
     private var historyChars = request.history.sumOf { it.text.length }
+    /** Silent context for this connection, added between responses so it never splits a turn from its reply. */
+    private val pendingContext = ArrayDeque<String>()
     private val speaking get() = io.speaking
 
     override fun start(sink: AudioDriver.Sink) {
@@ -106,9 +108,9 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
             offer(Work.MuteChanged)
             return
         }
-        if(command is LiveAudioCommand.SetVideo || command is LiveAudioCommand.RequestKeyframe || command is LiveAudioCommand.ContextNote || command is LiveAudioCommand.SetStandby ||
+        if(command is LiveAudioCommand.SetVideo || command is LiveAudioCommand.RequestKeyframe || command is LiveAudioCommand.SetStandby ||
             command is LiveAudioCommand.ProactiveSpeak)
-            throw AudioFailure("UNSUPPORTED_PROFILE", "This Live Talk provider does not support video or silent context")
+            throw AudioFailure("UNSUPPORTED_PROFILE", "This Live Talk provider does not support video")
         if(muted.get()) throw AudioFailure("MIC_MUTED", "Resume Live Talk before sending input")
         if(!connected) throw AudioFailure("LIVE_CONNECTING", "Wait for Live Talk to connect")
         if(command is LiveAudioCommand.ToolResult) {
@@ -157,6 +159,7 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
                 if(connected && !muted.get() && connectionGeneration == generation.get()) {
                     io.capture()
                     io.play()
+                    flushContext()
                     speakReceiptWhenIdle()
                 }
             }
@@ -172,7 +175,7 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
             credential?.close()
             socket?.cancel(); socket = null
             restored = io.release() && restored
-            work.clear(); io.clear(); calls.clear(); history.clear(); parkedInputs.clear(); waitingTools.clear()
+            work.clear(); io.clear(); calls.clear(); history.clear(); parkedInputs.clear(); waitingTools.clear(); pendingContext.clear()
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
             Log.i("AudioLive", "released monotonicMs=${SystemClock.elapsedRealtime()} capturedFrames=${io.capturedFrames} uploadedFrames=${io.uploadedFrames} playbackFrames=${io.playbackFrames} restored=$restored")
@@ -245,7 +248,7 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
                 io.stopPlayback("interrupted", output)
                 if(!io.release()) throw AudioFailure("RESTORE_FAILED", "Live audio route could not be restored")
                 input = null; output = null; nextResponseInput = null; calls.clear(); lastConfirmedInput = ""; confirmedOrder = 0
-                parkedInputs.clear(); waitingTools.clear()
+                parkedInputs.clear(); waitingTools.clear(); pendingContext.clear()
                 responseRequested = false; receiptToSpeak = null; providerSpeech = false; historyAcks = 0
                 io.setSpeech(false)
                 if(muted.get()) {
@@ -457,6 +460,17 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
 
     private fun handleCommand(command: LiveAudioCommand) {
         if(muted.get()) return
+        if(command is LiveAudioCommand.ContextNote) {
+            // Kept in history so a reopened connection starts with it; this connection gets it as a
+            // conversation item with no response.create, so the model does not answer it.
+            if(history.any { it.text == command.text }) return
+            remember("user", command.text)
+            if(connected && history.any { it.text == command.text }) {
+                pendingContext.addLast(command.text)
+                while(pendingContext.size > MAX_PENDING_CONTEXT) pendingContext.removeFirst()
+            }
+            return
+        }
         if(!connected) {
             // live() rejects commands until the provider is ready; a command that raced a
             // reconnect is dropped here without ending the session.
@@ -504,6 +518,15 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
         nextResponseInput = inputId
         responseRequested = true
         return true
+    }
+
+    /**
+     * Adds held context only while no user turn or response is in flight: an item inserted between a
+     * turn and its reply would unlink the reply's tool call from the turn that asked for it.
+     */
+    private fun flushContext() {
+        if(pendingContext.isEmpty() || !idle() || input?.final == false || waitingTools.isNotEmpty()) return
+        sendText(pendingContext.removeFirst())
     }
 
     private fun idle() = !speaking && output == null && io.outputs.isEmpty() && !responseRequested && nextResponseInput == null
@@ -572,5 +595,6 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
 
     private companion object {
         const val MAX_PARKED_INPUTS = 4
+        const val MAX_PENDING_CONTEXT = 16
     }
 }
