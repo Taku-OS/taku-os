@@ -121,22 +121,91 @@ fun main() {
     driver.close()
   }
   gemini().let { (driver, _) ->
-    // Noise the provider never answers: held while the user speaks, released once the turn goes silent.
-    driver.message("""{"serverContent":{"inputTranscription":{"text":"hmm"}}}""")
+    // CON515: no timeout. A turn the provider has not completed holds context however long it takes;
+    // the note stays in history for the next connection, and the turn's own turnComplete releases it.
+    driver.message("""{"serverContent":{"inputTranscription":{"text":"Please think it through"}}}""")
     driver.note()
-    driver.io().setSpeech(true)
-    android.os.SystemClock.now += 20_000
+    android.os.SystemClock.now += 120_000
     driver.invoke("flushContext")
-    check(driver.contextFrames() == 0) { "context interrupted the user's speech" }
-    driver.io().setSpeech(false)
+    check(driver.contextFrames() == 0) { "a slow reply was interrupted by a time guess" }
+    @Suppress("UNCHECKED_CAST") val history = driver.get("history") as java.util.ArrayDeque<LiveHistoryTurn>
+    check(history.any { it.text == NOTE }) { "held context is not kept for the next connection" }
+    driver.message("""{"serverContent":{"turnComplete":true}}""")
     driver.invoke("flushContext")
-    check(driver.contextFrames() == 0) { "an unanswered turn was released before it went quiet" }
-    android.os.SystemClock.now += 15_000
-    driver.invoke("flushContext")
-    check(driver.contextFrames() == 1) { "an unanswered turn held context forever" }
+    check(driver.contextFrames() == 1)
     driver.close()
   }
-  println("PASS CON514-M1 Gemini: context waits for turnComplete and drained playback (spoken, reply-first, tool-only, typed); an unanswered turn releases it")
+  val listener = { driver: GeminiLiveDriver -> driver.io().get("listener") as LiveAudioIo.Listener }
+  for (typed in listOf(false, true)) gemini().let { (driver, _) ->
+    // CON515-M1: question A is answered, the user cuts in with B; A's cancelled reply ends with
+    // interrupted + turnComplete, which must not complete B.
+    driver.message("""{"serverContent":{"inputTranscription":{"text":"First question"}}}""")
+    driver.message("""{"serverContent":{"outputTranscription":{"text":"First answer"}}}""")
+    if (typed) { driver.live(LiveAudioCommand.Text("Actually, second question")); driver.drain() }
+    else listener(driver).localSpeechStarted()
+    driver.message("""{"serverContent":{"interrupted":true}}""")
+    driver.message("""{"serverContent":{"turnComplete":true}}""")
+    driver.io().setSpeech(false) // the driver marks speech on interrupted until the user's speech is over
+    if (!typed) driver.message("""{"serverContent":{"inputTranscription":{"text":"Actually, second question"}}}""")
+    driver.io().clear()
+    driver.note()
+    check(driver.contextFrames() == 0) { "typed=$typed: the cancelled reply's turnComplete released context before B's answer" }
+    driver.message("""{"serverContent":{"outputTranscription":{"text":"Second answer"}}}""")
+    driver.invoke("flushContext")
+    check(driver.contextFrames() == 0) { "typed=$typed: context interrupted B's answer" }
+    driver.message("""{"serverContent":{"turnComplete":true}}""")
+    driver.io().clear()
+    driver.invoke("flushContext"); driver.invoke("flushContext")
+    check(driver.contextFrames() == 1) { "typed=$typed: context not sent exactly once after B's answer: ${driver.contextFrames()}" }
+    driver.close()
+  }
+  gemini().let { (driver, _) ->
+    // A reply cancelled before any of it arrived: its turnComplete is still not B's.
+    driver.message("""{"serverContent":{"inputTranscription":{"text":"First question"}}}""")
+    listener(driver).localSpeechStarted()
+    driver.message("""{"serverContent":{"interrupted":true,"turnComplete":true}}""")
+    driver.io().setSpeech(false)
+    driver.note()
+    check(driver.contextFrames() == 0) { "an empty cancelled reply completed the newer turn" }
+    driver.message("""{"serverContent":{"turnComplete":true}}""")
+    driver.invoke("flushContext")
+    check(driver.contextFrames() == 1)
+    driver.close()
+  }
+  gemini().let { (driver, _) ->
+    // CON515-M2: 20 s of speech with no transcript and no pending context, then the note arrives just
+    // after the user stops: held until the reply completes.
+    listener(driver).localSpeechStarted()
+    android.os.SystemClock.now += 20_000
+    driver.invoke("flushContext")
+    driver.io().setSpeech(false)
+    driver.note()
+    check(driver.contextFrames() == 0) { "a long question's turn was treated as over when speech stopped" }
+    driver.message("""{"serverContent":{"inputTranscription":{"text":"A long question"}}}""")
+    driver.message("""{"serverContent":{"outputTranscription":{"text":"An answer"}}}""")
+    driver.message("""{"serverContent":{"turnComplete":true}}""")
+    driver.io().clear()
+    driver.invoke("flushContext")
+    check(driver.contextFrames() == 1)
+    driver.close()
+  }
+  gemini().let { (driver, _) ->
+    // Note first, then a long question: held throughout, released after its reply.
+    driver.note()
+    check(driver.contextFrames() == 1) { "an idle connection should take context at once" }
+    driver.live(LiveAudioCommand.ContextNote(NOTE + " (more)")); driver.drain()
+    listener(driver).localSpeechStarted()
+    android.os.SystemClock.now += 30_000
+    driver.invoke("flushContext")
+    driver.io().setSpeech(false)
+    driver.invoke("flushContext")
+    check(driver.contextFrames() == 1) { "context went out during or right after a long question" }
+    driver.message("""{"serverContent":{"turnComplete":true}}""")
+    driver.invoke("flushContext")
+    check(driver.contextFrames() == 2)
+    driver.close()
+  }
+  println("PASS CON514-M1/CON515 Gemini: context waits for its own turn's turnComplete and drained playback (spoken, reply-first, tool-only, typed, barge-in, long speech); no timeout")
 
   // CON514-m1: context accepted before or during a goAway replacement reaches the new connection once;
   // a mute drops it, and ordinary commands still never cross to the new connection.
