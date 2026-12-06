@@ -35,17 +35,12 @@ internal object LiveVoiceAnswer {
   /** Keyguard Action Gate for a tool call: what a locked phone answers instead, or null to proceed. */
   fun lockedGate(locked: Boolean, action: String, videoSource: String? = null): String? = when {
     !locked -> null
-    action == "status" -> "status"
-    // Stopping video, muting, standby, or ending the session never exposes private data while locked.
-    action in setOf("stop", "mute", "standby") -> null
+    // Reading task status and conversation history is allowed while locked, like stopping video,
+    // muting, standby or ending the session; only actions on the phone wait for unlocking.
+    action in setOf("status", "history", "stop", "mute", "standby") -> null
     action == "video" && videoSource == "none" -> null
     else -> "UNLOCK_REQUIRED"
   }
-
-  /** Progress while locked: counts only, never task ids or content. */
-  fun lockedStatus(running: Int, finished: Int): String =
-    if (running + finished == 0) "No task has been delegated in this Live Talk session."
-    else "$running task(s) running and $finished finished. The phone is locked; details are available after unlocking."
 
   fun explicitCancel(text: String): Boolean = text.trim().lowercase().trimEnd('.', '!', '。', '！') in EXPLICIT_CANCEL
 

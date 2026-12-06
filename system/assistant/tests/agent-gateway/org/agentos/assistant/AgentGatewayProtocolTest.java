@@ -101,6 +101,14 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("mainReply", new JSONObject(protectedRead.toString()).put("action", "write").toString()));
     }
     public static void main(String[] args) throws Exception {
+        // BUG-0063: TAKU's conversation is one shared record; "" (no thread yet) is a value, not a missing ID.
+        check(AgentGatewayProtocol.request("readMainThread", "{}").length() == 0);
+        check(AgentGatewayProtocol.request("setMainThread", "{\"threadId\":\"\"}").getString("threadId").isEmpty());
+        check(AgentGatewayProtocol.request("setMainThread", "{\"threadId\":\"0f0e0d0c-0b0a-4908-8706-050403020100\"}").has("threadId"));
+        rejects(() -> AgentGatewayProtocol.request("setMainThread", "{\"threadId\":\"not-a-thread\"}"));
+        rejects(() -> AgentGatewayProtocol.request("setMainThread", "{}"));
+        rejects(() -> AgentGatewayProtocol.request("setMainThread", "{\"threadId\":\"\",\"extra\":1}"));
+        rejects(() -> AgentGatewayProtocol.request("readMainThread", "{\"threadId\":\"0f0e0d0c-0b0a-4908-8706-050403020100\"}"));
         JSONObject send = new JSONObject().put("threadId", THREAD).put("requestId", KEY).put("text", "Hello");
         check(AgentGatewayProtocol.request("sendMessage", send.toString()).getString("text").equals("Hello"));
         JSONObject live = new JSONObject(send.toString()).put("taskId", "12345");
@@ -190,6 +198,11 @@ public final class AgentGatewayProtocolTest {
         check(AgentGatewayProtocol.request("reorderSystemAi", "{\"group\":\"memory\",\"members\":[\"a\",\"b\"]}").getJSONArray("members").length()==2);
         rejects(() -> AgentGatewayProtocol.request("steer", new JSONObject().put("threadId", THREAD)
                 .put("expectedTurnId", "turn-1").put("text", "extra").toString()));
+        // CON-518: sameTurn (optional boolean) limits a steer to its expected turn, with no publish-after-turn fallback.
+        check(AgentGatewayProtocol.request("steer", new JSONObject().put("threadId", THREAD).put("expectedTurnId", "turn-1")
+                .put("text", "extra").put("requestId", THREAD).put("sameTurn", true).toString()).getBoolean("sameTurn"));
+        rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("steer", new JSONObject().put("threadId", THREAD)
+                .put("expectedTurnId", "turn-1").put("text", "extra").put("requestId", THREAD).put("sameTurn", "yes").toString()));
         rejects(() -> AgentGatewayProtocol.request("cancelQueued", new JSONObject().put("threadId", THREAD)
                 .put("taskId", "../ready").toString()));
         check(AgentGatewayProtocol.request("cancelQueued", new JSONObject().put("threadId", THREAD)

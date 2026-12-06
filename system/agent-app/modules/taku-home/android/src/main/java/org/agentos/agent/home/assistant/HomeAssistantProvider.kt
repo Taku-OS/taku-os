@@ -30,7 +30,7 @@ class HomeAssistantProvider : ContentProvider() {
     // The scope is chosen and checked before any parsing for execution or clearing identity.
     val parsed = try { if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg) } catch (_: Exception) { null }
     val scope = HomeAssistantAccess.requiredScope(method, parsed)
-    // Fail closed when the provider is not attached (main #137); the wake attach is accepted only
+    // Fail closed when the provider is not attached; the wake attach is accepted only
     // from the platform-signed Audio Engine, never via a grant.
     val allowed = appCtx != null && if (method == "assistant/live-attach") callingPackage == "org.agentos.audio" &&
       appCtx.packageManager.getPackagesForUid(callerUid)?.contains("org.agentos.audio") == true &&

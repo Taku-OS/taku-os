@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -21,6 +22,7 @@ public final class CodexTaskOwnershipTest {
     private static final String EXTERNAL_IMAGE = "https://example.test/image.jpg?ref=data:image/jpeg;base64,AAAA";
     private static final String NON_IMAGE_DATA = "data:text/plain;base64,SGk=";
     private static final String HISTORY_TEXT = "帧 \"imageUrl\": \"" + INLINE_IMAGE + "\"\n原始路径 C:\\notebook";
+    private static final String COMPOSER_REQUEST = "40000000-0000-4000-8000-000000000004";
     private static int checks;
     private static final int ASK_ID=9001;
     /** A sub-agent THREAD spawned, and a main session of its own. */
@@ -103,6 +105,13 @@ public final class CodexTaskOwnershipTest {
                     if (text.equals("owned:live")) {
                         emit(result(request, new JSONObject().put("turn", turn("live-turn", "inProgress"))));
                         event("turn/started", THREAD, "live-turn", null);
+                        continue;
+                    }
+                    if (text.equals("owned:budget")) {
+                        emit(result(request, new JSONObject().put("turn", turn("budget-turn", "inProgress"))));
+                        event("turn/started", THREAD, "budget-turn", null);
+                        event("item/completed", THREAD, "budget-turn", message("mid-budget-progress"));
+                        event("item/completed", THREAD, "budget-turn", message("deadline-progress"));
                         continue;
                     }
                     if (text.equals("owned:starting")) { starting = request; continue; }
@@ -293,7 +302,7 @@ public final class CodexTaskOwnershipTest {
     private static void questionBudget() throws Exception {
         TaskBroker.ROOT = Files.createTempDirectory("question-budget-").toFile();
         resetQuestions();
-        long execution = CodexAppServer.executionLimitNanos, limit = QuestionClock.limitMs;
+        long execution = CodexAppServer.executionLimitOverrideNanos, limit = QuestionClock.limitMs;
         java.util.function.LongSupplier realClock = QuestionClock.now;
         List<Integer> notices = new ArrayList<>();
         PhoneQuestionNotices.reset();
@@ -304,7 +313,7 @@ public final class CodexTaskOwnershipTest {
             PhoneQuestionNotices.check();
 
             // Own card, answered well after the execution budget would have run out.
-            CodexAppServer.executionLimitNanos = millis(800); QuestionClock.limitMs = 20_000;
+            CodexAppServer.executionLimitOverrideNanos = millis(800); QuestionClock.limitMs = 20_000;
             String done = runAsking("301", "owned:ask", () -> {
                 String key = waitForQuestion(ASK_ID);
                 JSONObject pending = NativeBridge.pendingPhoneQuestions().getJSONArray("requests").getJSONObject(0);
@@ -318,7 +327,7 @@ public final class CodexTaskOwnershipTest {
 
             // R1-M1: two cards back to back, each answered inside its own limit, together past it.
             resetQuestions();
-            CodexAppServer.executionLimitNanos = millis(60_000); QuestionClock.limitMs = 1_400;
+            CodexAppServer.executionLimitOverrideNanos = millis(60_000); QuestionClock.limitMs = 1_400;
             done = runAsking("302", "owned:ask-sequential", () -> {
                 String first = waitForQuestion(ASK_ID);
                 Thread.sleep(900);
@@ -331,7 +340,7 @@ public final class CodexTaskOwnershipTest {
 
             // R1-M2: the task waits on its sub-agent's card; the budget pauses for it too.
             resetQuestions();
-            CodexAppServer.executionLimitNanos = millis(800); QuestionClock.limitMs = 20_000;
+            CodexAppServer.executionLimitOverrideNanos = millis(800); QuestionClock.limitMs = 20_000;
             done = runAsking("303", "owned:ask-child", () -> {
                 String key = waitForQuestion(ASK_ID);
                 Thread.sleep(2_000);
@@ -341,14 +350,14 @@ public final class CodexTaskOwnershipTest {
 
             // R1-M2: an unanswered sub-agent card ends the task as needs_user and is withdrawn.
             resetQuestions();
-            CodexAppServer.executionLimitNanos = millis(60_000); QuestionClock.limitMs = 600;
+            CodexAppServer.executionLimitOverrideNanos = millis(60_000); QuestionClock.limitMs = 600;
             done = runAsking("304", "owned:ask-child", () -> waitForQuestion(ASK_ID));
             check(done.equals("needs_user"), "An expired sub-agent card did not end the task as needs_user: " + done);
             check(NativeBridge.pendingQuestions().isEmpty(), "The expired sub-agent card is still pending");
 
             // R1-M2: a card from an unrelated session never pauses this task.
             resetQuestions();
-            CodexAppServer.executionLimitNanos = millis(800); QuestionClock.limitMs = 60_000;
+            CodexAppServer.executionLimitOverrideNanos = millis(800); QuestionClock.limitMs = 60_000;
             done = runAsking("305", "owned:ask-unrelated", () -> waitForQuestion(ASK_ID));
             check(done.equals("failed"), "Another session's card paused this task's budget: " + done);
             check(NativeBridge.pendingQuestions().size() == 1, "The unrelated card was taken away from its own session");
@@ -357,7 +366,7 @@ public final class CodexTaskOwnershipTest {
             resetQuestions();
             CodexAppServer.tick();
             notices.clear();
-            CodexAppServer.executionLimitNanos = millis(60_000); QuestionClock.limitMs = 600;
+            CodexAppServer.executionLimitOverrideNanos = millis(60_000); QuestionClock.limitMs = 600;
             long started = System.nanoTime();
             done = runAsking("306", "owned:ask", () -> waitForQuestion(ASK_ID));
             check(done.equals("needs_user"), "An unanswered card did not end as needs_user: " + done);
@@ -371,7 +380,7 @@ public final class CodexTaskOwnershipTest {
             resetQuestions();
             java.util.concurrent.atomic.AtomicLong elapsed = new java.util.concurrent.atomic.AtomicLong(1_000_000);
             QuestionClock.now = elapsed::get;
-            CodexAppServer.executionLimitNanos = millis(60_000); QuestionClock.limitMs = java.util.concurrent.TimeUnit.MINUTES.toMillis(30);
+            CodexAppServer.executionLimitOverrideNanos = millis(60_000); QuestionClock.limitMs = java.util.concurrent.TimeUnit.MINUTES.toMillis(30);
             started = System.nanoTime();
             done = runAsking("307", "owned:ask", () -> {
                 String key = waitForQuestion(ASK_ID);
@@ -449,7 +458,7 @@ public final class CodexTaskOwnershipTest {
             check(PhoneQuestionNotices.receipt("Broadcast completed: result=-1, data=\"keys:\"").isEmpty(), "An empty receipt is not an empty set");
             check(PhoneQuestionNotices.receipt("Broadcast completed: result=0") == null, "A broadcast nobody reconciled counted as delivered");
         } finally {
-            CodexAppServer.executionLimitNanos = execution; QuestionClock.limitMs = limit; QuestionClock.now = realClock;
+            CodexAppServer.executionLimitOverrideNanos = execution; QuestionClock.limitMs = limit; QuestionClock.now = realClock;
             PhoneQuestionNotices.reset(); PhoneQuestionNotices.send = () -> new java.util.TreeSet<>();
             PhoneQuestionNotices.clock = () -> java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
             if (CodexAppServer.shared != null) CodexAppServer.shared.close(); CodexAppServer.shared = null;
@@ -676,6 +685,71 @@ public final class CodexTaskOwnershipTest {
                     "the same app-server connection handles the next RPC");
         }
     }
+    private static void executionBudgetPolicy() {
+        long shortBudget = TimeUnit.MINUTES.toNanos(15);
+        long chatBudget = TimeUnit.MINUTES.toNanos(90);
+        JSONObject chat = new JSONObject().put("conversationId", THREAD).put("composerRequestId", COMPOSER_REQUEST);
+        check(CodexAppServer.executionLimitNanos(chat) == chatBudget, "Composer user send gets the 90-minute budget");
+        check(CodexAppServer.executionLimitNanos(new JSONObject().put("conversationId", THREAD)) == shortBudget,
+                "Legacy chat / realtime send gets the 15-minute budget");
+        check(CodexAppServer.executionLimitNanos(new JSONObject(chat.toString()).put("panelUpdate", new JSONObject())) == shortBudget,
+                "Bound panel work keeps the 15-minute budget even when sent from the composer");
+        check(CodexAppServer.executionLimitNanos(new JSONObject(chat.toString()).put("kind", "agent_control")) == shortBudget,
+                "Control records do not get the chat budget");
+        check(CodexAppServer.executionLimitNanos(new JSONObject(chat.toString()).put("composerRequestId", "bogus")) == shortBudget,
+                "Malformed composer receipt does not get the chat budget");
+        check(CodexAppServer.executionLimitNanos(new JSONObject().put("composerRequestId", COMPOSER_REQUEST)) == shortBudget,
+                "A request without a valid chat binding keeps the 15-minute budget");
+    }
+
+    private static void fixedExecutionBudget(boolean composer, boolean cancel) throws Exception {
+        TaskBroker.ROOT = Files.createTempDirectory("codex-task-budget-").toFile();
+        File directory = new File(TaskBroker.ROOT, "301");
+        directory.mkdirs();
+        JSONObject request = new JSONObject().put("id", "301").put("conversationId", THREAD).put("prompt", "owned:budget");
+        if (composer) request.put("composerRequestId", COMPOSER_REQUEST);
+        long latest = TimeUnit.MINUTES.toNanos(composer ? 90 : 15);
+        long[] now = {TimeUnit.MINUTES.toNanos(2)};
+        long deadline = now[0] + latest;
+        int[] reads = {0};
+        List<String> progress = new ArrayList<>();
+        AgentViews.eventHook = event -> {
+            if (!event.optString("method").equals("item/completed")) return;
+            JSONObject params = event.getJSONObject("params");
+            if (!params.getString("turnId").equals("budget-turn")) return;
+            String item = params.getJSONObject("item").getString("id");
+            if (item.equals("mid-budget-progress")) {
+                progress.add(item);
+                if (cancel) TaskBroker.write(new File(directory, "cancel"), "1");
+                else now[0] = deadline;
+            } else if (item.equals("deadline-progress") && !cancel) {
+                progress.add(item);
+                now[0] = deadline + 1;
+            }
+        };
+        try {
+            CodexAppServer.run(directory, request, () -> {
+                if (++reads[0] == 1) return now[0]; // Actual start time, after the native turn response.
+                if (reads[0] == 2) now[0] += TimeUnit.MINUTES.toNanos(composer ? 20 : 14);
+                if (reads[0] > 30) throw new AssertionError("Fixed deadline failed to interrupt the turn");
+                return now[0];
+            });
+            JSONObject state = new JSONObject(TaskBroker.read(new File(directory, "state.json")));
+            check(state.getString("state").equals(cancel ? "cancelled" : "failed"), "Correct cancellation/timeout terminal state");
+            check(state.getString("message").startsWith(cancel ? "Stopped." : "Execution timed out."), "Correct terminal reason");
+            check(progress.equals(cancel ? List.of("mid-budget-progress") : List.of("mid-budget-progress", "deadline-progress")),
+                    "The task processed progress up to its fixed deadline");
+            JSONArray calls = CodexAppServer.shared().call("test/observed", new JSONObject()).getJSONArray("interruptions");
+            check(calls.length() == 1 && calls.getJSONObject(0).getString("threadId").equals(THREAD)
+                    && calls.getJSONObject(0).getString("turnId").equals("budget-turn"), "Exactly one correctly bound interruption");
+        } finally {
+            AgentViews.eventHook = null;
+            if (CodexAppServer.shared != null) CodexAppServer.shared.close();
+            CodexAppServer.shared = null;
+            NativeBridge.inbox.clear(); NativeBridge.requests.clear(); NativeBridge.state.clear(); NativeBridge.phonePermissions.clear();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if(args.length>0&&args[0].equals("runtime")){runtime();return;}
         PhoneQuestionNotices.send=()->new java.util.TreeSet<>();
@@ -683,6 +757,10 @@ public final class CodexTaskOwnershipTest {
         liveTaskControl("replace");
         liveTaskControl("cancel");
         readingImageHistoryKeepsTheStdioConnection();
+        executionBudgetPolicy();
+        fixedExecutionBudget(false, false);
+        fixedExecutionBudget(true, false);
+        fixedExecutionBudget(true, true);
         questionBudget();
         System.out.println("CodexTaskOwnershipTest: "+checks+" ownership assertions passed");
     }
@@ -698,7 +776,7 @@ final class TaskBroker {
         Files.writeString(temporary.toPath(),value);
         Files.move(temporary.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
     }
-    static void state(File directory,JSONObject request,String state,String message) throws IOException {write(new File(directory,"state.json"),new JSONObject().put("id",request.getString("id")).put("state",state).toString());}
+    static void state(File directory,JSONObject request,String state,String message) throws IOException {write(new File(directory,"state.json"),new JSONObject().put("id",request.getString("id")).put("state",state).put("message",message).toString());}
     /** Production also publishes a `subagent` event; the bus is outside this test. */
     static void finish(File directory,String outcome) throws IOException {write(new File(directory,"done"),outcome);}
     static String command(String... command) {throw new AssertionError("Device commands are outside this host test");}

@@ -36,6 +36,12 @@ sealed interface LiveAudioEvent {
     /** The provider confirmed it received the output of tool call [callId] (MOSS-Live `conversation.item.created`). */
     data class ToolDelivered(val callId: String) : LiveAudioEvent
     /**
+     * The provider stopped waiting for async tool call [callId] (MOSS-Live `taku_agent_submit`): it was
+     * cancelled or superseded, or its 120 s wait ran out ([reason]). The task keeps running; its outcome
+     * is reported as an ordinary task update instead of through the call.
+     */
+    data class ToolCancelled(val callId: String, val reason: String) : LiveAudioEvent
+    /**
      * Video sharing state. [source] is `none`, `screen` or `camera`; [masked] means frames are
      * withheld for privacy (locked device or `FLAG_SECURE`); [phase] is `off`, `switching`,
      * `active`, `paused`, `masked` or `error`; [reason] explains a stop or pause (`DEVICE_LOCKED`,
@@ -48,8 +54,12 @@ sealed interface LiveAudioEvent {
         val reason: String = "",
         val phase: String = if(active) "active" else if(masked) "masked" else if(reason.isNotBlank()) "error" else "off",
     ) : LiveAudioEvent
-    /** [state] is `active`, `hot_standby` or `cold_standby`; [reason] says why it changed (`quiet`, `speech_wake`, `task_event`, `manual`, `locked`, ...). */
-    data class Standby(val state: String, val reason: String) : LiveAudioEvent
+    /**
+     * [state] is `active`, `hot_standby` or `cold_standby`; [reason] says why it changed (`quiet`, `speech_wake`, `task_event`, `manual`, `locked`, ...).
+     * In cold standby [wakeMode] is what the local listener reconnects on, `keyword` or `speech`, and
+     * [wakeWord] the first wake keyword it listens for (empty for `speech`); both are empty otherwise.
+     */
+    data class Standby(val state: String, val reason: String, val wakeMode: String = "", val wakeWord: String = "") : LiveAudioEvent
     /**
      * Live connection phase and signal quality. [phase] is `connecting`, `handshaking`, `reconnecting` or
      * `connected`; [rttMs] is measured WebSocket ping/pong latency when available; [quality] is

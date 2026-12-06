@@ -1,4 +1,4 @@
-import type {MessageBlock, SessionView} from './session.ts';
+import type {MessageBlock, MessageQuote, SessionView} from './session.ts';
 
 export const FIRST_RESPONSE_TIMEOUT_MS = 60_000;
 export type ResponseErrorKey = 'replyTimeout' | 'replyFailed';
@@ -22,6 +22,8 @@ export interface OptimisticSubmission {
   /** Code of a task message in `error`, localized when shown. */
   errorCode?: string;
   errorKey?: ResponseErrorKey;
+  /** The quote the message was sent with, shown under it until the native record carries it. */
+  quote?: MessageQuote;
 }
 
 export function beginOptimisticSubmission(

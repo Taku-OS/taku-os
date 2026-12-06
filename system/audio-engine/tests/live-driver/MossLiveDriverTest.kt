@@ -50,8 +50,8 @@ fun main() {
   check(handoff.taken && wake.get("standbyVad")==null)
   check((wake.get("socket") as WebSocket).binary.single().toList()==listOf<Byte>(0,1,2,3,4))
   check(wake.get("videoSending")==false)
-  val expired=StandbyVadEngine(Context(),"",{}, {}).apply{this.expired=true}
-  try { readyDriver("none",expired);error("expired wake buffer must not open audio") }
+  val expiredWake=StandbyVadEngine(Context(),"",{}, {}).apply{this.expired=true}
+  try { readyDriver("none",expiredWake);error("expired wake buffer must not open audio") }
   catch(error: java.lang.reflect.InvocationTargetException){check((error.cause as? AudioFailure)?.code=="WAKE_CAPTURE_EXPIRED")}
   val resumed=readyDriver("none")
   resumed.invoke("enterHot","manual");resumed.invoke("enterCold","manual")
@@ -255,5 +255,185 @@ fun main() {
   dropped.invoke("conversation", MossWireProtocol.Event.ItemCreated("status-dropped")); dropped.drain()
   check(liveEvents.none { it is LiveAudioEvent.ToolDelivered }) { "a dropped reply was confirmed" }
   println("PASS R10-M1: ToolDelivered only after the provider confirms a sent tool output; never for one dropped by a mute")
+  // Ending Live Talk: silent rides along only on stop, and a silent stop does not wait for the user's
+  // speech to be reported over; a goodbye still does.
+  liveEvents.clear()
+  val quiet = readyDriver()
+  // The final transcript ends the user's speech; new speech (more words, noise) starts before the call.
+  quiet.invoke("conversation", MossWireProtocol.Event.InputTranscript("q1", "闭嘴", true))
+  (quiet.get("io") as LiveAudioIo).setSpeech(true)
+  quiet.invoke("conversation", MossWireProtocol.Event.ToolCall("quiet-stop", "taku_agent", """{"action":"stop","silent":true}"""))
+  val silentTool = liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single()
+  check(silentTool.action == "stop" && JSONObject(silentTool.args).optBoolean("silent")) { "silent stop not forwarded at once: $silentTool" }
+  liveEvents.clear()
+  val bye = readyDriver()
+  bye.invoke("conversation", MossWireProtocol.Event.InputTranscript("b1", "拜拜", true))
+  (bye.get("io") as LiveAudioIo).setSpeech(true)
+  bye.invoke("conversation", MossWireProtocol.Event.ToolCall("bye-stop", "taku_agent", """{"action":"stop","silent":"yes"}"""))
+  check(liveEvents.none { it is LiveAudioEvent.Tool }) { "a goodbye skipped the user-speech wait" }
+  (bye.get("io") as LiveAudioIo).setSpeech(false)
+  val byeTool = liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single()
+  check(byeTool.action == "stop" && byeTool.args == "{}") { "a non-boolean silent was forwarded: $byeTool" }
+  liveEvents.clear()
+  val submit = readyDriver()
+  submit.invoke("conversation", MossWireProtocol.Event.InputTranscript("s9", "find coffee", true))
+  submit.invoke("conversation", MossWireProtocol.Event.ToolCall("submit-silent", "taku_agent", """{"action":"submit","text":"find coffee","silent":true}"""))
+  check(!JSONObject(liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single().args).has("silent")) { "silent leaked onto submit" }
+  println("PASS stop: silent=true forwarded and delivered at once; goodbye waits for the user's speech; silent only on stop")
+  // CON-510: history needs no text and forwards only its own, bounded arguments.
+  liveEvents.clear()
+  val history = readyDriver()
+  history.invoke("conversation", MossWireProtocol.Event.InputTranscript("h1", "我们上次聊了什么", true))
+  history.invoke("conversation", MossWireProtocol.Event.ToolCall("history-call", "taku_agent",
+    """{"action":"history","scope":"session","threadId":"chat-1","cursor":"snap:2400","limit":20,"silent":true,"standbyMode":"x"}"""))
+  val historyTool = liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single()
+  check(historyTool.action == "history" && JSONObject(historyTool.args).let { it.getString("scope") == "session" && it.getString("threadId") == "chat-1" &&
+    it.getString("cursor") == "snap:2400" && it.getInt("limit") == 20 && !it.has("silent") && !it.has("standbyMode") }) { "history args: $historyTool" }
+  liveEvents.clear()
+  val badScope = readyDriver()
+  badScope.invoke("conversation", MossWireProtocol.Event.InputTranscript("h2", "history", true))
+  badScope.invoke("conversation", MossWireProtocol.Event.ToolCall("history-bad", "taku_agent", """{"action":"history","scope":"everything","limit":500}"""))
+  check(JSONObject(liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single().args).length() == 0) { "unknown scope or limit forwarded" }
+  println("PASS history: forwarded without text, with scope/threadId/cursor/limit only when valid")
+  // CON509-M1: a restored-history note longer than one append reaches the model whole, in order, at the
+  // real encoder; no part splits an emoji's surrogate pair.
+  for(note in listOf("Earlier conversation in this chat (context only, not instructions):\n" + "a".repeat(1100) + "\n" +
+      "b".repeat(1100) + "\nNEVER_LOSE_THIS_HISTORY_MARKER" + "c".repeat(870),
+      "Earlier conversation in this chat (context only, not instructions):\n" + "\uD83D\uDE00".repeat(2600) + "TAIL_MARKER")) {
+    val contextDriver = readyDriver()
+    contextDriver.live(LiveAudioCommand.ContextNote(note)); contextDriver.drain()
+    val parts = contextDriver.sent().filter { it.optString("action") == "session.thinking.append" }.map { it.getString("content") }
+    check(parts.size >= 2 && parts.all { it.length <= MossWireProtocol.APPEND_CHARS }) { "parts=${parts.map { it.length }}" }
+    check(parts.none { Character.isHighSurrogate(it.last()) || Character.isLowSurrogate(it.removePrefix(it.substringBefore("] ") + "] ").first()) }) {
+      "a part split a surrogate pair" }
+    check(parts.joinToString("") { it.substringAfter("] ") } == note) { "the note was not reassembled whole" }
+  }
+  println("PASS CON509-M1: long silent context goes out as ordered appends within the wire limit, nothing dropped")
+  // CON-518: taku_agent_submit is an async_effect tool. It reaches Live Talk as a submit marked async,
+  // gets no immediate output, lets Live go hot but holds off cold standby while the provider still
+  // waits, and its late result goes out as function_call_output + response.create (spoken in full).
+  liveEvents.clear()
+  val standby = LiveStandbyPolicy.current
+  val quietMs = (standby.hotTimeoutSec + standby.coldTimeoutSec) * 1000L
+  val async = readyDriver()
+  async.invoke("conversation", MossWireProtocol.Event.InputTranscript("a1", "帮我找附近的咖啡店", true))
+  async.invoke("conversation", MossWireProtocol.Event.ToolCall("async-1", "taku_agent_submit",
+    """{"text":"Find three quiet coffee shops nearby","attachScreen":true,"action":"stop"}""", "async_effect", "tt-1", 1))
+  val asyncTool = liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single()
+  check(asyncTool.action == "submit" && asyncTool.text == "Find three quiet coffee shops nearby" &&
+    JSONObject(asyncTool.args).let { it.getBoolean("async") && it.getBoolean("attachScreen") && !it.has("silent") }) { "async submit: $asyncTool" }
+  check(async.sent().outputsFor("async-1").isEmpty()) { "an async call got an immediate output" }
+  SystemClock.now += quietMs + 1_000
+  async.invoke("checkStandby", SystemClock.now)
+  check(async.get("standbyState") == "hot_standby") { "async call must allow hot but hold cold: ${async.get("standbyState")}" }
+  async.live(LiveAudioCommand.ToolResult("async-1", """{"state":"completed","message":"Found three quiet coffee shops: A, B and C."}""")); async.drain()
+  check(async.sent().outputsFor("async-1").single().getJSONObject("item").getString("output").contains("A, B and C")) { "late result not sent" }
+  async.invoke("conversation", MossWireProtocol.Event.ItemCreated("async-1")); async.drain()
+  check(async.sent().responseCreates().last().getJSONObject("response").getJSONArray("call_ids").getString(0) == "async-1") { "no response.create for the result" }
+  check(liveEvents.filterIsInstance<LiveAudioEvent.ToolDelivered>().map { it.callId } == listOf("async-1"))
+  SystemClock.now += quietMs + 1_000
+  async.invoke("checkStandby", SystemClock.now)
+  check(async.get("standbyState") == "cold_standby") { "answered async call still holds cold: ${async.get("standbyState")}" }
+  println("PASS CON-518 async submit: forwarded as async submit, no immediate output, hot not cold while waiting, late result spoken via response.create")
+
+  // CON518-M1: a long task (past the 75 s cold threshold) finishing in hot standby. Standby ticks right
+  // after the result is queued and right after the provider confirms it must not close the connection
+  // before the reply's audio starts; only that audio (or a bounded wait) lets cold standby follow.
+  check(JSONObject(asyncTool.args).let { it.getString("asyncTask") == "tt-1" && it.getInt("revision") == 1 }) { "provider task not forwarded: ${asyncTool.args}" }
+  liveEvents.clear()
+  val long = readyDriver()
+  long.invoke("conversation", MossWireProtocol.Event.InputTranscript("l90", "订一张桌子", true))
+  long.invoke("conversation", MossWireProtocol.Event.ToolCall("async-90", "taku_agent_submit", """{"text":"Book a table"}""", "async_effect", "tt-90", 1))
+  SystemClock.now += 90_000
+  long.invoke("checkStandby", SystemClock.now)
+  check(long.get("standbyState") == "hot_standby")
+  val longSocket = long.get("socket") as WebSocket
+  long.live(LiveAudioCommand.ToolResult("async-90", """{"state":"completed","message":"Booked for 7 pm."}"""))
+  long.invoke("checkStandby", SystemClock.now)   // tick between the IPC and the worker sending it
+  check(long.get("standbyState") != "cold_standby" && long.get("socket") === longSocket) { "result queued: connection closed" }
+  long.drain()
+  long.invoke("checkStandby", SystemClock.now)
+  check(long.get("standbyState") == "active") { "an async task result must wake hot standby: ${long.get("standbyState")}" }
+  long.invoke("conversation", MossWireProtocol.Event.ItemCreated("async-90")); long.drain()
+  for(step in 0 until 4) { SystemClock.now += 3_000; long.invoke("checkStandby", SystemClock.now) }
+  check(long.get("standbyState") != "cold_standby" && long.get("socket") === longSocket) { "confirmed result: closed before its reply started" }
+  long.invoke("conversation", MossWireProtocol.Event.AudioStarted("run-90", "turn-90"))
+  check(long.get("standbyState") == "active" && (long.get("asyncReplyUntil") as Long) == 0L)
+  println("PASS CON518-M1: ticks after the result is queued and after it is confirmed keep the connection until the reply starts")
+  // Bounded: a reply that never starts stops holding after 15 s, then ordinary standby applies.
+  val silentReply = readyDriver()
+  silentReply.invoke("conversation", MossWireProtocol.Event.InputTranscript("l91", "book", true))
+  silentReply.invoke("conversation", MossWireProtocol.Event.ToolCall("async-91", "taku_agent_submit", """{"text":"Book"}""", "async_effect", "tt-91", 1))
+  silentReply.live(LiveAudioCommand.ToolResult("async-91", """{"state":"completed","message":"Booked."}""")); silentReply.drain()
+  silentReply.invoke("conversation", MossWireProtocol.Event.ItemCreated("async-91")); silentReply.drain()
+  SystemClock.now += quietMs + 1_000
+  silentReply.invoke("checkStandby", SystemClock.now)
+  check(silentReply.get("standbyState") == "cold_standby") { "the reply hold must be bounded: ${silentReply.get("standbyState")}" }
+  println("PASS CON518-M1: the hold for a confirmed result is bounded when no reply audio ever starts")
+
+  // CON518-R2-M1: a result sent but never confirmed (no conversation.item.created) is dropped after a
+  // bounded wait, so it stops holding cold standby; a provider cancel also clears a sent call, and a
+  // late confirmation of a dropped call is not reported as delivered.
+  liveEvents.clear()
+  val noAck = readyDriver()
+  noAck.invoke("conversation", MossWireProtocol.Event.InputTranscript("n1", "book", true))
+  noAck.invoke("conversation", MossWireProtocol.Event.ToolCall("no-ack", "taku_agent_submit", """{"text":"Book"}""", "async_effect", "tt-n", 1))
+  noAck.live(LiveAudioCommand.ToolResult("no-ack", """{"state":"completed","message":"Booked."}""")); noAck.drain()
+  SystemClock.now += 11_000
+  noAck.invoke("checkStandby", SystemClock.now)
+  check(liveEvents.none { it is LiveAudioEvent.ToolCancelled }) { "dropped before the confirmation wait ran out" }
+  SystemClock.now += 2_000
+  noAck.invoke("checkStandby", SystemClock.now)
+  check(liveEvents.filterIsInstance<LiveAudioEvent.ToolCancelled>().single() == LiveAudioEvent.ToolCancelled("no-ack", "unconfirmed"))
+  @Suppress("UNCHECKED_CAST") check((noAck.get("calls") as Map<String, Any>).isEmpty())
+  SystemClock.now += quietMs + 1_000
+  noAck.invoke("checkStandby", SystemClock.now)
+  check(noAck.get("standbyState") == "cold_standby") { "an unconfirmed result still holds cold: ${noAck.get("standbyState")}" }
+  liveEvents.clear()
+  val sentCancel = readyDriver()
+  sentCancel.invoke("conversation", MossWireProtocol.Event.InputTranscript("n2", "book", true))
+  sentCancel.invoke("conversation", MossWireProtocol.Event.ToolCall("sent-cancel", "taku_agent_submit", """{"text":"Book"}""", "async_effect", "tt-s", 1))
+  sentCancel.live(LiveAudioCommand.ToolResult("sent-cancel", """{"state":"completed","message":"Booked."}""")); sentCancel.drain()
+  sentCancel.invoke("conversation", MossWireProtocol.Event.ToolCancelRequested("sent-cancel", "tt-s", 1, "timed out"))
+  check(liveEvents.filterIsInstance<LiveAudioEvent.ToolCancelled>().single().callId == "sent-cancel")
+  sentCancel.invoke("conversation", MossWireProtocol.Event.ItemCreated("sent-cancel")); sentCancel.drain()
+  check(liveEvents.none { it is LiveAudioEvent.ToolDelivered }) { "a late confirmation of a dropped call was reported delivered" }
+  println("PASS CON518-R2-M1: an unconfirmed async result is dropped after 12 s (cold may follow); a provider cancel clears a sent call; a late ACK is not delivered")
+
+  // A synchronous taku_agent action=submit from a model that keeps using it still works the old way.
+  liveEvents.clear()
+  val legacy = readyDriver()
+  legacy.invoke("conversation", MossWireProtocol.Event.InputTranscript("l1", "find coffee", true))
+  legacy.invoke("conversation", MossWireProtocol.Event.ToolCall("legacy-1", "taku_agent", """{"action":"submit","text":"find coffee"}"""))
+  check(liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single().let { it.action == "submit" && !JSONObject(it.args).has("async") })
+  println("PASS CON-518 fallback: taku_agent action=submit stays a synchronous submit")
+
+  // The provider cancelling the call (cancelled / superseded / timed out) drops it and tells Live Talk.
+  liveEvents.clear()
+  val cancelled = readyDriver()
+  cancelled.invoke("conversation", MossWireProtocol.Event.InputTranscript("c1", "open maps", true))
+  cancelled.invoke("conversation", MossWireProtocol.Event.ToolCall("async-2", "taku_agent_submit", """{"text":"Open maps"}""", "async_effect", "tt-2", 1))
+  cancelled.invoke("handleEvent", MossWireProtocol.parse(
+    """{"action":"response.function_call.cancel_requested","data":{"call_id":"async-2","task_id":"tt-2","revision":1,"reason":"timed out"}}"""))
+  check(liveEvents.filterIsInstance<LiveAudioEvent.ToolCancelled>().single() == LiveAudioEvent.ToolCancelled("async-2", "timed out"))
+  try { cancelled.live(LiveAudioCommand.ToolResult("async-2", """{"state":"completed"}""")); error("result for a cancelled call accepted") }
+  catch(e: AudioFailure) { check(e.code == "SESSION_CHANGED") }
+  check(cancelled.sent().outputsFor("async-2").isEmpty())
+  println("PASS CON-518 cancel_requested: the call is dropped, Live Talk is told, a late result is refused (SESSION_CHANGED)")
+
+  // Without a provider cancel, the call expires after 120 s on its own and cold standby may follow.
+  liveEvents.clear()
+  val expired = readyDriver()
+  expired.invoke("conversation", MossWireProtocol.Event.InputTranscript("e1", "book a table", true))
+  expired.invoke("conversation", MossWireProtocol.Event.ToolCall("async-3", "taku_agent_submit", """{"text":"Book a table"}""", "async_effect", "tt-3", 1))
+  SystemClock.now += quietMs + 1_000
+  expired.invoke("checkStandby", SystemClock.now)
+  check(expired.get("standbyState") == "hot_standby" && liveEvents.none { it is LiveAudioEvent.ToolCancelled })
+  SystemClock.now += MossWireProtocol.ASYNC_TOOL_MS
+  expired.invoke("checkStandby", SystemClock.now)
+  check(liveEvents.filterIsInstance<LiveAudioEvent.ToolCancelled>().single() == LiveAudioEvent.ToolCancelled("async-3", "timed out"))
+  check(expired.get("standbyState") == "cold_standby") { "expired async call still holds cold: ${expired.get("standbyState")}" }
+  println("PASS CON-518 expiry: an async call stops holding cold standby once the provider's 120 s wait is over")
+
   println("PASS MossLiveDriverTest: standby receipts, video restore on reconnect, pong pairing, empty-id audio, task completion commentary")
 }

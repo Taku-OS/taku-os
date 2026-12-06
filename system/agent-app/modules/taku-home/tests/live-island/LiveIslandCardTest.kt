@@ -20,6 +20,8 @@ fun main() {
     base.copy(lifecycle = "disconnected"),
     base.copy(input = "台北今天天氣如何？🌤".repeat(100)),
     base.copy(standby = "hot_standby"),
+    base.copy(standby = "cold_standby", wakeMode = "keyword", wakeWord = "Hey Taku"),
+    base.copy(standby = "cold_standby", wakeMode = "speech"),
     base.copy(standby = "cold_standby"),
     base.copy(videoSource = "screen", videoActive = true),
     base.copy(videoSource = "camera", videoActive = true, muted = true),
@@ -83,5 +85,30 @@ fun main() {
   val noThread = LiveIslandCard.payload(base.copy(canOpen = false)).getJSONObject("expanded")
   check(!noThread.has("tapAction") && !noThread.has("primaryAction"), "threadless card declares no open action")
   check(LiveIslandCard.actions(base.copy(canOpen = false)) == listOf(LiveIslandCard.MUTE, LiveIslandCard.STOP), "threadless card can still pause and end")
+  // Simplified Chinese system: the capsule, card and buttons follow it, and every state stays valid.
+  for (view in (states + threadless + states.map { it.copy(locked = true) }).map { it.copy(zh = true) }) {
+    val payload = LiveIslandCard.payload(view)
+    check(IslandPayload.parse(payload.toString(), taku).isValid, "valid zh payload for $view")
+    check(payload.getJSONObject("compact").getJSONObject("b").getString("text").length in 1..16, "zh capsule text bound")
+  }
+  val zh = base.copy(zh = true)
+  check(LiveIslandCard.title(zh.copy(videoSource = "screen", videoActive = true)) == "Taku 实时语音 · 正在共享屏幕", "zh sharing title")
+  check(LiveIslandCard.actions(zh).map { LiveIslandCard.actionLabel(zh, it) } == listOf("打开对话", "暂停麦克风", "结束"), "zh buttons")
+  check(LiveIslandCard.actionLabel(zh.copy(muted = true), LiveIslandCard.MUTE) == "恢复麦克风", "zh resume")
+  check(LiveIslandCard.body(zh.copy(locked = true)).contains("锁屏") && LiveIslandCard.status(zh.copy(standby = "cold_standby")) == "待机", "zh body and status")
+  check(LiveIslandCard.actions(base).map { LiveIslandCard.actionLabel(base, it) } == listOf("Open chat", "Pause mic", "End"), "short English buttons")
+  // Three buttons share one row: keep every label short enough to fit beside the others.
+  for (view in listOf(base, base.copy(muted = true), zh, zh.copy(muted = true)))
+    check(LiveIslandCard.actions(view).sumOf { LiveIslandCard.actionLabel(view, it).length } <= 22, "button row fits for $view")
+  // CON509-m1: with no caption or task, cold standby says what actually reconnects, as the full screen does.
+  val cold = base.copy(standby = "cold_standby")
+  check(LiveIslandCard.body(cold.copy(wakeMode = "keyword", wakeWord = "Hey Taku")) == "Standing by. Say \"Hey Taku\" to reconnect.", "cold keyword en")
+  check(LiveIslandCard.body(cold.copy(wakeMode = "keyword", wakeWord = "Hey Taku", zh = true)) == "待机中。说「Hey Taku」即可重新连接。", "cold keyword zh")
+  check(LiveIslandCard.body(cold.copy(wakeMode = "speech")) == "Standing by. Speak to reconnect.", "cold speech en")
+  check(LiveIslandCard.body(cold.copy(wakeMode = "speech", zh = true)) == "待机中。开口即可重新连接。", "cold speech zh")
+  check(LiveIslandCard.body(cold) == "Standing by. Say \"Hey Taku\" to reconnect.", "cold without a reported mode defaults to the keyword")
+  check(LiveIslandCard.body(cold.copy(wakeMode = "keyword", wakeWord = "Hi Mochi", input = "hello")) == "hello", "captions still win")
+  println("PASS LiveIslandCardTest cold standby: keyword and speech wake hints in English and Simplified Chinese")
+  println("PASS LiveIslandCardTest zh: Simplified Chinese capsule, card and buttons; short labels fit one row")
   println("PASS LiveIslandCardTest: ${states.size * 3} Live states (with thread, threadless, locked) pass IslandPayload, separate tag, actions and capsule text bounds")
 }

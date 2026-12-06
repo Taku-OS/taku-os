@@ -296,6 +296,68 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn(f'type=volume,source={config.VOLUME},target=/src', launch)
         self.assertEqual((snapshot / 'input-manifest.json').read_text(), json.dumps({'files': []}))
 
+    def camera_lifecycle_fixture(self):
+        snapshot = self.lifecycle_fixture()
+        receipt = snapshot / builder.CAMERA_RUNTIME / 'runtime-manifest.json'
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text('recorded camera receipt')
+        records = [{'path': receipt.relative_to(snapshot).as_posix(), 'sha256': builder.digest(receipt)}]
+        key = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+        (snapshot / 'input-manifest.json').write_text(json.dumps({'digest': key, 'files': records}))
+        run_input = self.out / 'run-input.json'
+        previous = json.loads(run_input.read_text())
+        previous.update(snapshotPath=str(snapshot), snapshotDigest=key, buildVariant='userdebug',
+                        sourceCommit='b' * 40, sourceTreeDirty=False, pixelCameraRuntime=True)
+        run_input.write_text(json.dumps(previous))
+        return snapshot, receipt, previous
+
+    def test_camera_resume_and_legacy_verify_keep_archived_inputs(self):
+        snapshot, _, previous = self.camera_lifecycle_fixture()
+        run_input = self.out / 'run-input.json'
+        for mode in ('resume', 'verify'):
+            with self.subTest(mode=mode):
+                saved = previous.copy()
+                if mode == 'verify':
+                    del saved['buildVariant'], saved['pixelCameraRuntime']
+                run_input.write_text(json.dumps(saved))
+                info = {'Id': hashlib.sha256(mode.encode()).hexdigest(),
+                        'State': {'Running': False, 'ExitCode': 1}, 'HostConfig': {}}
+                with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                        mock.patch.dict(builder.os.environ, {}, clear=True), \
+                        mock.patch.object(builder.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+                        mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([info]).encode()) as inspect, \
+                        mock.patch.object(builder.subprocess, 'Popen'), \
+                        mock.patch.object(builder, 'snapshot') as reseal, \
+                        mock.patch.object(builder, 'run') as commands, \
+                        mock.patch.object(builder, 'ensure_report_server'), \
+                        mock.patch.object(builder, 'state'):
+                    builder.retry(**{mode: True})
+                    reseal.assert_not_called()
+                    inspect.assert_called_once_with(['docker', 'inspect', config.NAME])
+                result = json.loads(run_input.read_text())
+                for field in ('buildNumber', 'snapshotPath', 'snapshotDigest', 'buildVariant',
+                              'sourceCommit', 'sourceTreeDirty', 'pixelCameraRuntime'):
+                    self.assertEqual(result[field], previous[field], field)
+                launch = next(call.args for call in commands.call_args_list if call.args[:2] == ('docker', 'run'))
+                self.assertIn(f'type=bind,source={snapshot},target=/taku,readonly', launch)
+                self.assertIn('TAKU_BUILD_VARIANT=userdebug', launch)
+
+    def test_camera_resume_rejects_variant_override_or_changed_runtime_before_archiving(self):
+        _, receipt, _ = self.camera_lifecycle_fixture()
+        info = {'Id': 'c' * 64, 'State': {'Running': False, 'ExitCode': 1}, 'HostConfig': {}}
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([info]).encode()), \
+                mock.patch.object(builder, 'archive_run_evidence') as archive, \
+                mock.patch.object(builder, 'run') as commands:
+            with mock.patch.dict(builder.os.environ, {'TAKU_BUILD_VARIANT': 'user'}):
+                with self.assertRaisesRegex(SystemExit, 'recorded Pixel camera build variant userdebug'):
+                    builder.retry(resume=True)
+            receipt.write_text('unrecorded camera receipt')
+            with self.assertRaisesRegex(SystemExit, 'staged runtime file differs'):
+                builder.retry(resume=True)
+            archive.assert_not_called()
+            commands.assert_not_called()
+
     def test_new_retry_and_rebuild_allocate_new_build_number(self):
         snapshot = self.lifecycle_fixture()
         expected = '20261020053000'

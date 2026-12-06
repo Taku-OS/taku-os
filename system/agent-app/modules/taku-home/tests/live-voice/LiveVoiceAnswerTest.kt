@@ -33,12 +33,8 @@ fun main() {
   check(LiveVoiceAnswer.lockedGate(true, "video", "screen") == "UNLOCK_REQUIRED", "locked video screen needs unlock")
   check(LiveVoiceAnswer.lockedGate(true, "video", "camera") == "UNLOCK_REQUIRED", "locked video camera needs unlock")
   check(LiveVoiceAnswer.lockedGate(true, "video", "none") == null, "stopping video allowed while locked")
-  for (action in listOf("stop", "mute", "standby"))
-    check(LiveVoiceAnswer.lockedGate(true, action) == null, "safe $action allowed while locked")
-  check(LiveVoiceAnswer.lockedGate(true, "status") == "status", "locked status answers without details")
-  val lockedStatus = LiveVoiceAnswer.lockedStatus(2, 1)
-  check(lockedStatus.contains("2 task(s) running") && lockedStatus.contains("1 finished") && !Regex("[0-9]{3,}").containsMatchIn(lockedStatus), "counts only, no task ids")
-  check(LiveVoiceAnswer.lockedStatus(0, 0).startsWith("No task"), "no tasks")
+  for (action in listOf("status", "history", "stop", "mute", "standby"))
+    check(LiveVoiceAnswer.lockedGate(true, action) == null, "read-only or safe $action allowed while locked")
   // R2-m1: confirm settles (releases the command and replies) only after the answer went through.
   run {
     val events = mutableListOf<String>()

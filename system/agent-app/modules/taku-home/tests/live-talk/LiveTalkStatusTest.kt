@@ -137,7 +137,7 @@ fun main() = runBlocking {
     println("PASS R9-M1: a status query across mute/resume sends nothing for the ended call; the completion is announced")
   } finally { resumed.close() }
 
-  // Control: lock during the await does not send or consume the private result.
+  // CON-510: status is read-only, so a lock during the await still answers with the actual result.
   val locked = StatusFixture()
   try {
     locked.submit("a"); locked.talk.step("observe")
@@ -149,11 +149,8 @@ fun main() = runBlocking {
     locked.talk.refreshLock()
     locked.states["t-1"] = terminalResult("Private result after unlocking")
     pending.complete(locked.states.getValue("t-1"))
-    check(!statusReply("locked-status")!!.params.getString("result").contains("Private result"))
-    org.agentos.agent.home.ScreenState.isUsable = true
-    locked.talk.refreshLock(); locked.talk.step("observe")
-    check(results().last().params.getString("text") == "Private result after unlocking")
-    println("PASS: a lock during status refresh returns only the generic status; unlock still offers the private result")
+    check(statusReply("locked-status")!!.params.getString("result").contains("Private result after unlocking"))
+    println("PASS: a lock during status refresh still returns the task's actual result (read-only while locked)")
   } finally { org.agentos.agent.home.ScreenState.isUsable = true; locked.close() }
 
   // Control: close while refreshing must not publish a reply into a closed conversation.

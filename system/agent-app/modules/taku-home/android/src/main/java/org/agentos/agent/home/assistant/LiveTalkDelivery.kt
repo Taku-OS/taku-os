@@ -38,6 +38,22 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
   private val pendingKey = "pending-requests"
   @Volatile private var pruned = false
 
+  /**
+   * `taku_agent(action="history")`: reads [scope] from the same gateway as the chat, without changing
+   * the selected conversation, and returns its projected text. [allowed] is checked around each read.
+   */
+  suspend fun history(scope: String, threadId: String?, taskId: String?, limit: Int, allowed: () -> Boolean): String = withContext(worker) {
+    LiveHistoryContext.query(scope, threadId, taskId, limit) { method, args ->
+      if (!allowed()) throw GatewayException("INPUT_REVOKED", "History request expired")
+      gateway.call(method, args)
+    }
+  }
+
+  /** The recent turns of [threadId] that Live Talk restores when it opens, oldest first. */
+  suspend fun recentHistory(threadId: String): List<Pair<String, String>> = withContext(worker) {
+    LiveHistoryContext.recent(gateway.call("readSession", JSONObject().put("threadId", threadId).put("refresh", true)))
+  }
+
   suspend fun createThread(): String = withContext(worker) { HomeComposer.createThread(gateway) }
 
   suspend fun reconcileArchived(threadId: String, sessionId: String): LiveRequest? = withContext(worker) {
@@ -108,10 +124,11 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
    * Steers the exact running turn with the user's spoken change. The gateway persists the receipt
    * first; a changed turn becomes the thread's next task, and an unknown delivery is never resent.
    */
-  suspend fun steer(threadId: String, turnId: String, text: String, allowed: () -> Boolean): JSONObject = withContext(worker) {
+  /** [sameTurn] applies the change to [turnId] only; an ended turn is refused instead of starting a new task. */
+  suspend fun steer(threadId: String, turnId: String, text: String, allowed: () -> Boolean, sameTurn: Boolean = false): JSONObject = withContext(worker) {
     if (!allowed()) throw GatewayException("INPUT_REVOKED", "The voice request is no longer current")
     gateway.call("steer", JSONObject().put("threadId", threadId).put("text", text).put("expectedTurnId", turnId)
-      .put("requestId", UUID.randomUUID().toString()))
+      .put("requestId", UUID.randomUUID().toString()).apply { if (sameTurn) put("sameTurn", true) })
   }
 
   /** The pending native request (question, confirmation, approval) of [threadId]'s [turnId], if any. */

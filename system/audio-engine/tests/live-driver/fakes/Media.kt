@@ -11,11 +11,11 @@ internal open class LiveOutputTurn(val id: String, val inputId: String?) {
   var pendingBytes = 0; var startFrame = -1L
 }
 internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, stopped: AtomicBoolean,
-  allowed: () -> Boolean, private val listener: Listener, rate: Int) {
+  allowed: () -> Boolean, private val listener: Listener, rate: Int = 24000) {
   interface Listener {
     fun emit(event: LiveAudioEvent); fun level(level: Float, frames: Int); fun upload(bytes: ByteArray, count: Int): Boolean
-    fun localSpeechStarted(); fun localSpeechMayEnd(): Boolean; fun speechChanged(active: Boolean)
-    fun remember(turn: LiveOutputTurn); fun chunkPlayed(ack: PlaybackChunkAck); fun turnPlayed(turn: LiveOutputTurn)
+    fun localSpeechStarted(); fun localSpeechMayEnd(): Boolean = true; fun speechChanged(active: Boolean) {}
+    fun remember(turn: LiveOutputTurn) {}; fun chunkPlayed(ack: PlaybackChunkAck) {}; fun turnPlayed(turn: LiveOutputTurn) {}
   }
   var active = false; var speaking = false; var prepared = false; var capturing = false
   var outputRate = rate; var prepares = 0; var reconfigures = 0; var released = 0
@@ -32,14 +32,22 @@ internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, 
   fun discardBuffered(): Int { discards++; return buffered.also { buffered = 0 } }
   fun resumeClock() {}; fun stopNow() {}; fun capture() { if(captureUpload) listener.upload(byteArrayOf(1, 2), 2) }; fun play() {}
   fun release(): Boolean { active = false; prepared = false; capturing = false; released++; return true }; fun clear() { outputs.clear() }
-  fun setSpeech(value: Boolean) { speaking = value; listener.speechChanged(value) }
+  /** As the real one: a change is emitted as a Speech event before the driver's callback runs. */
+  fun setSpeech(value: Boolean) {
+    if(speaking == value) return
+    speaking = value
+    if(emitSpeech) listener.emit(LiveAudioEvent.Speech(value))
+    listener.speechChanged(value)
+  }
+  fun resetVoice() {}
   /** Like the real one, a fully played chunk is acknowledged (chunkPlayed) before local playback is cleared. */
   fun stopPlayback(reason: String, turn: LiveOutputTurn?): Long {
     if(ackOnStop) listener.chunkPlayed(PlaybackChunkAck("run", "turn", "chunk"))
     outputs.clear(); return 0L
   }
-  companion object { var captureUpload = false; var ackOnStop = false }
-  fun enqueue(turn: LiveOutputTurn, data: ByteArray, ack: PlaybackChunkAck?) { turn.pendingBytes += data.size }
+  /** MossLiveDriver tests predate Speech events from the fake; the Gemini/Grok tests turn them on. */
+  companion object { var captureUpload = false; var ackOnStop = false; var emitSpeech = false }
+  fun enqueue(turn: LiveOutputTurn, data: ByteArray, ack: PlaybackChunkAck? = null) { turn.pendingBytes += data.size }
 }
 internal class LiveVideoIo(context: Context, private val listener: Listener) {
   interface Listener {

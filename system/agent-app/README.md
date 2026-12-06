@@ -25,23 +25,64 @@ A background preview is read-only; opening it delegates to the
 existing native screen controls. Closing the UI leaves the task running.
 
 The chat is full screen (Figma 2-1). Only its window blurs what lies underneath, so the Feed,
-Home and other apps look alike behind it: the system cross-window blur at σ 64 dp (Backdrop
-Blur/3xl) under Surface/400, or an opaque #E3E3E3 where the device has blur off. Android 17
+Home and other apps look alike behind it: the system cross-window blur under the active
+appearance's tint, Dark σ 12 dp under 88 % black (on trial; the design says 92 %; GLASS frost 24) or Light σ 64 dp
+(Backdrop Blur/3xl) under Surface/400. Where Android reports cross-window blur off
+(`WindowManager.isCrossWindowBlurEnabled()`: no SurfaceFlinger blur support, Settings →
+Developer options → "Allow window-level blurs" off, Battery Saver, or tunnelled video) the window
+is an opaque #121212 / #E3E3E3 instead, and switches back by itself when blur returns. Android 17
 renders this radius smoothly; Android 16's Kawase blur shows a grid at it. The conversation blurs and fades progressively where it
 scrolls under the title row and the composer (`EdgeBlurView`, Android 13+).
+Dark chat uses only the native window tint for backdrop shading. The extra top and
+bottom black gradient overlays were removed after visual review because they made
+the screen too dark. This intentionally omits the separate shading in Figma
+1725:5439. Message edges still use a progressive sigma of 24 dp (R48), separate
+from the body's 12 dp frost.
+Chat controls keep the #202020 / 64 % fill under Figma GLASS's angled highlight
+(`glassRim.ts`, measured on 1725:5528 / 1725:5685 at 12×): the edge lights where it
+faces the upper-left light (about 30 % white) and, weaker, the lower right (20 %),
+stays dark on the two edges facing across, and fades within 1 dp of the edge; the
+body lifts faintly toward the lower right. This is a native approximation of Figma
+GLASS, not its refraction and dispersion renderer; no captured Home bitmap or static
+design background is used. The window backdrop is frost and tint only: Android can
+blur what lies behind another app's window but cannot refract it.
+The conversation's top and bottom edges blur (σ up to 24 dp) and fade from the content's top to
+the status bar and from the composer to the gesture bar in both appearances, so text never runs
+legibly under the title row or the composer; the other pages retain their existing edge treatment. `EdgeBlurView` sets its effect again after every props update, because React Native clears each view's RenderEffect at the end of one.
+A reply card's text uses the reply's own tone in each appearance (white on Dark, Content/800 on
+Light), as plain replies do.
 
 The chat opens on **TAKU**, the one persistent personal main conversation; every other
-conversation is a **Task** (Single Chat). On TAKU the title row reads "TAKU" between the menu (top
-left) and Collapse (top right). Under it, a row of capsules scrolls sideways, one for each Task at
-work with its status: amber "Needs you" while the Task waits on a pending request, blue-grey "In
-progress" while it has an active turn or a queued task. A capsule opens its Task; with no Task at
-work there is no row. A Task that needs the user also has a card in TAKU's stream with what it
+conversation is a **Task** (Single Chat). Which conversation is TAKU is the assistant's record
+(`readMainThread` / `setMainThread`), not this app's: Home's bottom entry and the side-key overlay in
+another app open on it too, so what they send lands in TAKU (BUG-0063), and when TAKU has no thread
+yet the first of them to send creates and claims it. On TAKU the title row holds the menu (top left) and
+Collapse (top right) around Taku's eyes, its title (Figma 1-0 1725:2046; read aloud as "TAKU"). Under it
+the Tasks at work are pinned (1725:1986): one glass capsule each, newest first, with the Task's
+name and what it is doing now, the turn's own reasoning heading ("Searching a hotel") or the tool
+at work, behind a 14 dp web, Panels or pencil glyph (`native.step`). The row scrolls sideways and
+runs through the Home feed's edge lens at both sides (the same AGSL `EDGE_REFRACTION`, kept
+identical by a test): slightly magnified, colours split, softened. Tapping a capsule opens it in
+place (1-1 1725:2761 / 1-2 1725:2880) over a Content/600 scrim and the list's light blur: a glass
+card with the Task's name, its live screen when it drives one (the same workspace preview as the
+chat's screen cards; none otherwise), and what it is doing. That is the turn's own plan when it
+keeps one (`native.plan`: the explanation, then each step ticked, spinning or still to do), else
+its current step. Under it: Stop (interrupts the running turn, or cancels a task still queued),
+Enter task (opens its conversation) and Ask Taku, which quotes the Task (its name, status and plan)
+into TAKU's composer as a `task` quote, the same quote the long-press Quote menu attaches. The
+scrim, Back or a choice closes it. With no Task at work there is no row. A Task that needs the user, or that finished with a reply the user
+has not read (`unread`), leaves the row for a card in TAKU's stream. The decision card shows what it
 asked; a plain choice (`ask_user`, a single-choice runtime question) or a one-tap approval is
-answered there with the gateway's `answer` for that Task's own request, after which the card and
-the capsule both read "In progress" and only "View task" remains. A confirmation with details to
-review, free text or secrets are answered on the Task's page. On a Task's page the menu becomes
-Back to TAKU, the title is the Task's, the capsule row is hidden and the composer reads "Reply in
-this task...". The statuses come from `readSession {statusOnly:true}` of each followed thread,
+answered there with the gateway's `answer` for that Task's own request, after which the card reads
+"In progress" and only "View task" remains. A confirmation with details to review, free text or
+secrets are answered on the Task's page. A finished Task's card (2-1 1725:2396) shows its name and
+the opening of its reply (`lastReplyText`); tapping it opens the Task, which marks it read and
+removes the card. The 2-1 preview image and follow-up suggestions are not drawn yet. On a Task's page the title row's left
+button depends on how it was opened (BUG-0062): from TAKU's own page (a Task card, a finished
+Task's card, Enter task on a pinned Task) it is a chevron back to TAKU; from the Task list or from
+outside the chat it stays the menu, which opens the sidebar and that list in one tap (Taku Bot is
+its first entry). Back still leaves the chat as before. The title is the Task's ("New task" until the runtime names
+it), the capsule row is hidden and the composer reads "Reply in this task...". The statuses come from `readSession {statusOnly:true}` of each followed thread,
 one read at a time and only while TAKU is on screen; nothing is inferred from message text. An
 empty TAKU conversation greets the user with quick starts that put an opening line in the composer
 and send nothing. When a request fails in TAKU's own conversation (or that conversation can no
@@ -51,10 +92,18 @@ creates and claims its new thread. Nothing is removed, so TAKU is never stuck on
 runtime can no longer run. The same step is available on purpose, after a confirmation, as "New
 TAKU conversation" under Taku Home's settings and tools.
 
-The menu opens a drawer over four fifths of the screen (scrim, Close, Back or a swipe closes it):
-TAKU, Panels with their count, Plugins with the number connected, then every Task with its status
-and search. "New task" is pinned under that list at the foot of the drawer, above the personal space
-row, which opens Settings. If tapped during a send, New task opens after that action finishes.
+The menu opens the sidebar (Figma "Single Chat Flow" 0-0 / 0-1): it pushes in from the left while
+the conversation slides right (280 ms; 220 ms back), and its chevron, Back, or choosing anything in
+it slides it out again. Its title row has Settings (left) and the chevron (right). Taku Bot, the
+main conversation, sits on top and opens it; its badge shows the main conversation working (the
+nine-dot loader) or holding a reply the user has not read (orange chat badge), a 24 dp disc inside a 4 dp ring drawn outside it (32 dp overall, 6 dp past the face's corner, as in Figma); its eyes look down at the work while
+it works and up otherwise, with no badge when idle. The badge comes from the Task list, read when the sidebar opens; while the sidebar is open on a Task's page TAKU's own status is followed as well (`chat/takuBotState.ts`), so the working badge clears as TAKU's turn ends and the list read that follows brings its unread badge, without reopening the sidebar. Panels and Plugins follow, then Tasks with its own New task button and every
+Task: the title the model wrote from its first request (the first request itself until then), the
+time of its latest activity (clock today, weekday this week, then the date) or its live status, the
+user's latest message, and an orange dot while a reply is unread. The search field along the
+bottom filters Tasks by title, first and latest message. Titles, latest messages and read marks
+come from the broker (`listThreads`, `markThreadRead`; agents use `manageAssistant threads/list`
+and `thread/markRead`). If tapped during a send, New task opens after that action finishes.
 Panels opens Taku Home (2-5) over the chat on the same blurred window: tabs
 All / Panels / Tasks ("See all" opens the section's tab), search, the real Panels directory, the
 Tasks and the settings and tools (new task, chat/task view, settings, plugin market,
@@ -69,9 +118,17 @@ runs hands it over silently instead (`assistant/handoff`): nothing shows while i
 island card opens with the reply, question or error once the turn has one. It opens from the island's expand button, a double tap
 on the gesture handle or the Taku icon, and swiping up on the handle leaves it like any app.
 Long-pressing a finished reply opens the 0-3 style menu (dimmed, lightly blurred list, the
-reply lifted on a card, Copy and Select pills); replies carry no copy button. The composer shows
-the microphone while empty and the brand send button once there is text; several lines turn its
-pill into a 24 dp rounded rectangle. The microphone dictates through the shared Audio Engine
+reply lifted on a card, Copy and Select pills); replies carry no copy button. An image the user sent stays in its message as a thumbnail that opens full screen, read back from
+the assistant by its stored file (`sent/<fileId>`, kept 90 days); once it is gone the bubble says
+the image is no longer available. A finished Task's card and its quote show the reply's readable
+text, never the reply protocol (`@taku.reply/1`); the expanded Task card's stop pill reads "Stop"
+(1725:2778). The composer shows
+the microphone while empty and the brand send button once there is text. A message that wraps
+stacks it (Figma 1-5 1754:2606): the text full width on top, the actions in a row below, one 32 dp
+rounded rectangle growing upward; it returns to the pill when the text is cleared or shrinks well
+below where it wrapped, so it never flips at the wrap point. The composer is glass: the messages it
+covers show only blurred under it (the list's `EdgeBlur` glass rect, σ 12 dp), as under the "+"
+menu, which takes that backdrop while it is open. The microphone dictates through the shared Audio Engine
 (local, `TakuVoice` in modules/taku-home): the pill shows the 1-5 running transcript, waveform
 and Stop; Stop waits for the last words, adds the text to the draft and Send takes over. Back
 or leaving the conversation cancels the recording. Without the engine, or with voice turned
@@ -124,7 +181,7 @@ real wake turn still need an isolated emulator with matching Assistant, task ser
 
 The gateway carries native primary-reply snapshots as atomic `session/reply` events, alongside ordinary text/tool events, with one broker epoch and per-thread sequence. The Expo reader batches display notifications at 40ms. Hidden views unsubscribe without stopping the native task; reconnects replay from the last applied cursor or replace state with an authoritative snapshot. See [the relay contract](../assistant/SESSION_STREAMING.md).
 
-Ordinary unframed messages keep frozen Markdown chunks and a mutable syntax-aware tail. Enriched Markdown 1.1.1 renders the tail; temporary syntax repair never changes the source used by Copy. Primary cards use the native semantic answer and its deterministic readable text for Copy and history. Noto Sans SC and JetBrains Mono are embedded by the Expo font plugin.
+Ordinary unframed messages keep frozen Markdown chunks and a mutable syntax-aware tail. Enriched Markdown 1.1.1 renders the tail; temporary syntax repair never changes the source used by Copy. Primary cards use the native semantic answer and its deterministic readable text for Copy and history. A text-only reply card is drawn as a chat bubble, and its body text (plain or `body-lg`, not truncated or centred: `replyProse.ts`) renders through the same Markdown renderer as every other reply, so its headings, emphasis, lists, quotes, tables, code and links are formatted rather than shown as typed; headings, captions and other text variants keep their own type, but their web links still open: a Markdown link shows its label and a bare URL its short form (`chat/replyLinks.ts`), and a tap opens the full address in the browser; other schemes stay words. Noto Sans SC and JetBrains Mono are embedded by the Expo font plugin.
 
 ## Migration boundary
 
@@ -153,17 +210,18 @@ repository, not the fixture or `unavailableRepository`. Its current scope is:
 | --- | --- |
 | Installed list and details | Read the God Mode manager through `list` and `show`; display its enabled state, runtime state, manifest and registrations |
 | Install, enable, disable, reload and remove | Forward to the same manager; installation takes a host-readable package path, while the UI's file picker remains unavailable |
-| Catalog and updates | Catalog checks manager availability then returns an empty list; updates returns an empty list without checking remote versions. Neither is evidence that all community plugins are installed or up to date |
-| Sources | Returns only `God Mode / local`; remote add/sync are unavailable. Non-HTTPS source URLs are rejected; the built-in local source cannot be removed |
+| Catalog | God Mode `market`: every plugin the community repository `Taku-OS/taku-os-plugins` publishes, at its newest index record, listed under Community with its declared capabilities, permissions and source. Entries have no install button: they are Codex-format packages, installed with `taku-plugin` as the repository README describes. A detail page says Installed or Not installed as the Codex plugin registry (`plugin/list`, `NAME@taku-creator-local`) reports it, and says nothing when that registry can't be read. An unreachable repository shows a notice; a cached listing shows as stale |
+| Updates | Returns an empty list without checking remote versions; not evidence that plugins are up to date |
+| Sources | Returns `God Mode / local` and the community repository; adding or syncing other sources is unavailable. Non-HTTPS source URLs are rejected; the built-in local source cannot be removed |
 | Import and rollback | Native directory/ZIP selection and this UI's rollback operation return `UNAVAILABLE`, even though the God Mode CLI supports rollback |
 
 Each mutation returns `{ok:true,value}` or `{ok:false,code,message}`; after
 success the UI rereads the manager. Connection failures remain explicit and do
-not substitute fixture state. Future remote catalogs must carry real source
-identity and installation state; verification must come from checked source
-evidence, not a community repository name. `Taku-OS/taku-os-plugins` is not yet
-configured as a source in this adapter, and its repository URL is not itself an
-index URL.
+not substitute fixture state. The community catalog carries its source identity
+(repository, commit and index record path) and package SHA-256, but not
+verification: entries show as Community, not verified.
+
+Agents read the same listing with `taku-plugin godmode market [refresh]`.
 
 Agent commands such as `taku-plugin godmode list`, `show ID`, `install PATH`,
 `enable ID`, `disable ID`, `reload ID` and `remove ID` access this same manager.

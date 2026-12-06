@@ -175,6 +175,9 @@ taku_call "$D" manageAssistant '{"operation":"thread/goal/get","threadId":"THREA
 
 | Operations | Arguments and behavior |
 |---|---|
+| `threads/list` | No fields. The chat sidebar's conversation list `{data:[...],source}`, newest first: `id,name,preview,createdAt,updatedAt,status` from the runtime plus `lastUserText` (the user's latest message, one line, ≤280 characters), `lastReplyText` (the opening of the AI's latest final answer, one line, Markdown marks removed; a finished Task's card in TAKU shows it), `lastUserAt`, `lastReplyAt`, `readAt` (Unix ms) and `unread` (a finished reply the user has not seen; an unread Task that is not working shows as a card in TAKU's stream until it is opened). `name` falls back to the 2–6 word title the model writes from the first request of an unnamed conversation (`thread/name/set` overrides it; titles follow System AI's `agent-ui` switch). The main conversation (TAKU) is in the list too; the GUI shows it as Taku Bot, which needs the GUI's own selection to identify. |
+| `mainThread/get`, `mainThread/set`, `mainThread/clear` | Which conversation is TAKU, the chat's main conversation, where the chat, Home's bottom entry and the side-key overlay send. Get returns `{threadId}`: an ID, `""` when TAKU has no thread yet (its next message creates and claims one), or `null` when none is recorded or it has left the list. Set takes `threadId` (a listed conversation); clear makes TAKU start afresh. |
+| `thread/markRead` | `threadId`. Marks it read now; returns `{threadId,readAt,unread:false}` plus its other activity fields. The sidebar's orange dot and Taku Bot's message badge read this mark. |
 | `thread/name/get`, `thread/name/set` | `threadId`; set adds `name` (1–120 UTF-16 units after trim). Get returns `{threadId,name,title}`; set returns `{threadId,loaded:true}` and updates the title in chat and history. |
 | `thread/goal/get`, `thread/goal/clear`, `thread/goal/set` | `threadId`; set adds `status:"active" or "paused"`, `objective` for active, optional positive integer or null `tokenBudget`. |
 | `thread/queue/list`, `thread/queue/submit` | `threadId`; list takes optional `cursor`; submit takes UUID `requestId` and nonempty `text`, returns `submission:"queued" or "started"`. After a lost reply check queue and conversation before resubmitting. |
@@ -216,6 +219,7 @@ taku_call "$M" forget '{"id":"ID"}'
 taku_call "$D" account/usage/read '{}'
 taku_call "$D" account/rateLimits/read '{}'
 taku_call "$D" thread/usage '{"threadId":"THREAD_ID"}'
+taku_call "$D" thread/step '{"threadId":"THREAD_ID"}'
 ```
 
 App Permission Center `read` and `setMode` above use the same policy as Taku AI settings. In manual mode, per-app grants and mode escalation are reserved for its UI (`MANUAL_MODE_LOCKED`).
@@ -232,7 +236,7 @@ taku_call "$Q" check '{"uid":10123,"scope":"taku.agent.invoke","audit":false}'
 
 Direct `plugin/read` takes `pluginName` and optional `marketplacePath` or `remoteMarketplaceName`. Reload MCP after direct plugin changes. `/system_ext/bin/taku-plugin` shares the plugin GUI's native RPC: `list`, `status`, `install MARKETPLACE_PATH NAME`, `enable ID`, `disable ID`, `uninstall ID` (alias `remove`), `reload`. JSON results; exit 1 signals failure, exit 2 a successful change with failed MCP reload. List covers registered sources including the workspace.
 
-God Mode has a separate root host and registry (`/data/local/agentos/godmode/registry.json`). `taku-plugin godmode` supports `list`, `show ID`, `install PATH`, `install-url '{"url":"HTTPS_URL","sha256":"64_HEX_CHARS","signature":"BASE64"}'`, `enable ID`, `disable ID`, `reload ID`, `rollback ID`, `remove ID`, `tools [TOOLSET]`, `tool ID NAME`, `call-tool ID NAME '{}'`, `checks [ID]`, `run-check ID NAME '{}'`, and `evidence [ID]`. `mcp` publishes live `PLUGIN_ID__TOOL_NAME` entries over stdio; discovery metadata does not install Codex skills. Default abstract socket `taku-godmode`; `TAKU_GODMODE_SOCKET` overrides it (absolute paths use filesystem sockets). Output is JSON. Remote installs require an Ed25519 archive signature that verifies against the publisher key configured by the host operator. Check `show` after a failed change. Errors include `SERVICE_UNAVAILABLE`, `NOT_FOUND`, `INVALID_MANIFEST`, `INVALID_PACKAGE`, `ALREADY_INSTALLED`, `VERSION_DOWNGRADE`, `HOST_VERSION`, `LOAD_FAILED`, `STOP_FAILED`, `DISABLED`, `NO_ROLLBACK`, `RELOAD_FAILED`, `CHECK_FAILED`, `CHECK_TIMEOUT`, `CORRUPT_EVIDENCE` and `EVIDENCE_WRITE_FAILED`. Evidence may contain sensitive untrusted data; check operation state after an evidence write failure. Plugins run as root on the development host; use an isolated device.
+God Mode has a separate root host and registry (`/data/local/agentos/godmode/registry.json`). `taku-plugin godmode` supports `list`, `market [refresh]`, `show ID`, `install PATH`, `install-url '{"url":"HTTPS_URL","sha256":"64_HEX_CHARS","signature":"BASE64"}'`, `enable ID`, `disable ID`, `reload ID`, `rollback ID`, `remove ID`, `tools [TOOLSET]`, `tool ID NAME`, `call-tool ID NAME '{}'`, `checks [ID]`, `run-check ID NAME '{}'`, and `evidence [ID]`. `mcp` publishes live `PLUGIN_ID__TOOL_NAME` entries over stdio; discovery metadata does not install Codex skills. `market [refresh]` lists the community repository `Taku-OS/taku-os-plugins` (the Plugins page's Community section): `{source:{id,name,url},revision,fetchedAt,stale,plugins:[{name,version,versions,description,author,capabilities,permissions,index,package,packageUrl,sha256}]}`, one entry per plugin at its newest `index/NAME/VERSION.json` record, all read at one commit (`revision`). It only lists: entries are Codex-format packages installed with the `taku-plugin validate/pack/catalog-add/install` flow in that repository's README, and their installed state is not reported here: they install into the Codex plugin registry, so read `taku-plugin list` (or `plugin/list`, where they appear as `NAME@taku-creator-local` with `installed`), as the Plugins page does. Records are read eight at a time under one 30 s deadline; a record that is missing, too large, malformed or late leaves out only its plugin (`skipped` counts them), and the listing fails only when there were records and none could be read. The listing is reused for 10 minutes; `refresh` re-reads it. When GitHub can't be reached it returns the last listing with `stale:true,error`, or `OFFLINE` if none was read yet. It runs outside the registry's request queue and does not wait for plugins to load. Default abstract socket `taku-godmode`; `TAKU_GODMODE_SOCKET` overrides it (absolute paths use filesystem sockets). Output is JSON. Remote installs require an Ed25519 archive signature that verifies against the publisher key configured by the host operator. Check `show` after a failed change. Errors include `SERVICE_UNAVAILABLE`, `NOT_FOUND`, `INVALID_MANIFEST`, `INVALID_PACKAGE`, `ALREADY_INSTALLED`, `VERSION_DOWNGRADE`, `HOST_VERSION`, `LOAD_FAILED`, `STOP_FAILED`, `DISABLED`, `NO_ROLLBACK`, `RELOAD_FAILED`, `CHECK_FAILED`, `CHECK_TIMEOUT`, `CORRUPT_EVIDENCE` and `EVIDENCE_WRITE_FAILED`. Evidence may contain sensitive untrusted data; check operation state after an evidence write failure. Plugins run as root on the development host; use an isolated device.
 
 `taku-plugin godmode local '{"target":"local","action":"apk-paths","package":"PACKAGE"}'` returns base/split APK paths. Other actions: `packages`, `read-file` (`path`, returns base64), `shell` (`command`), `processes`, `logcat`, `getprop` (`key`), `settings-get/settings-put` (`namespace,key`, plus `value` to write), `activity-start` (`component`), `activity-stop` (`package`), `display`, `window`, `device-info`, `root`. Command results include `exitCode,output`. Unknown action returns `USAGE`; external targets return `REMOTE_UNAVAILABLE`. REA and its Android runtime are separate installs.
 
@@ -274,7 +278,7 @@ For arrival reminders, `placeReminderStatus` takes `{}` and reports the saved sw
 
 ### Memory
 
-Use the `$M` calls above. `status` reports the saved policy; `browse` returns up to 100 records per page; `get` returns full text and optional revisions. Reads require `queryEnabled:true`. While off, `update` returns ID and revision only. `configure` accepts `enabled,analysisEnabled,queryEnabled,proactive,model,followSystem,sources,retentionDays,userName,autoOrganize,organizeModel,agentBoard,agentProfile,nudges,feedCards,feedDescribe`. `sources` is a package array; preserve existing selections and respect `neverObserved`. `retentionDays` is 0–30. Enable recommendations only when asked: `enabled,analysisEnabled,nudges,feedCards:true`, and selected `sources`; `feedDescribe` uses model calls for generated cards. Memory manages expiry/retraction of its own cards.
+Use the `$M` calls above. `status` reports the saved policy; `browse` returns up to 100 records per page; `get` returns full text and optional revisions. Reads require `queryEnabled:true`. While off, `update` returns ID and revision only. `configure` accepts `enabled,takuChats,analysisEnabled,queryEnabled,proactive,model,followSystem,sources,retentionDays,userName,autoOrganize,organizeModel,agentBoard,agentProfile,nudges,feedCards,feedDescribe`. `takuChats` (default false; also needs `enabled`) keeps Taku conversation turns: the user's messages as ordinary records (`source` `org.agentos.agent`, `speaker:"user"`) and Taku's replies with `speaker:"assistant"`, which `search` reads only when the query asks what Taku said or `takuReplies:true`; the organizer and user card never read replies. `search` takes `limit` 1–50 (default 10), optional `from`/`to` (`YYYY-MM-DD`, device time zone, inclusive; evidence only, no graph nodes) and `takuReplies` (true/false; omitted decides from the query); items carry `seenAt` (local time) and, for conversation turns, `speaker`. `sources` is a package array; preserve existing selections and respect `neverObserved`. `retentionDays` is 0–30. `status.languages` (read-only) lists the languages Memory's privacy and reminder rules read (`en`, `zh`); text in other languages is still stored and searchable but kept out of the user card, agenda lists and reminder context. `status.vectorModel` names the on-device embedding model; search works across these languages (ask in one, find records in the other). Enable recommendations only when asked: `enabled,analysisEnabled,nudges,feedCards:true`, and selected `sources`; `feedDescribe` uses model calls for generated cards. Memory manages expiry/retraction of its own cards.
 
 Page capture requires `org.agentos.memory/.ObservationService` in `settings get secure enabled_accessibility_services` and `accessibility_enabled=1`; preserve other enabled services. Notification capture needs `cmd notification allow_listener org.agentos.memory/.NotificationTap 0`; verify `settings get secure enabled_notification_listeners`. `pm grant org.agentos.memory android.permission.POST_NOTIFICATIONS` allows fallback reminders. Require `observationConnected:true` and a valid `model` in status; model unavailability queues analysis. Use Taku AI for model settings.
 
@@ -398,9 +402,9 @@ Pending requests use `/assistant-management?section=requests`. List returns `{th
 
 `requests/submit.values` maps IDs to strings (including booleans and numbers in text form); approvals without fields use `{}`. Secret fields can instead be `{fieldId:value}` JSON in a file descriptor under `extras["credential"]`. Duplicate sources return `KEY_SOURCE_AMBIGUOUS`; missing/unknown/wrongly typed values return `INVALID_ARGUMENT`. Cancel declines. `requests/respond` takes `{threadId,key,response}` for native payloads: normal question answer, `{text}` for tool result, or `{decision:"accept"}` for native approvals. Third-party apps cannot read or answer secret requests (`SECURE_INPUT_REQUIRED`). Attestation needs an upstream token; Taku cannot issue one. Wrong thread, stale key or replay returns `REQUEST_EXPIRED`; unconfirmed delivery returns `REQUEST_RESPONSE_FAILED`.
 
-`attention/list` (`taku.control`, no arguments) returns every conversation's unanswered `ask_user` and `confirm_action` cards, oldest first: `{requests:[{key,method,params:{threadId,turnId,arguments},askedAt,answerBy}]}`. `method` is `phone/askUser` or `phone/confirmAction`; `arguments` is the card as the model asked it (`question`/`options`, or `title`/`summary`/`fields`/`confirmLabel`); `askedAt` and `answerBy` are epoch milliseconds. Answer with `requests/respond` using the listed `threadId` and `key`, the same path as the card: `{"optionIndex":N}` for a question, `{"decision":"confirm"|"modify"|"cancel"}` for a confirmation. While a card waits, the phone shows an audible notification on channel `task_questions` that only says Taku has a question, on the lock screen and in the shade alike (the question itself is read in the conversation, which tapping opens); it is withdrawn when the card is answered, rejected, expires or its turn ends. A task turn has 15 minutes of execution time; time spent waiting on a card asked by the task's own turn or by any sub-agent it spawned does not count. Each card can wait up to 30 minutes from when it was asked (`answerBy`), counting time the phone slept. After that the card is withdrawn: a task waiting on it stops and ends `needs_user` with its completed steps kept, not as a timeout failure; any other turn receives the card as rejected. Answering a card past its deadline fails with "This question has expired".
+`attention/list` (`taku.control`, no arguments) returns every conversation's unanswered `ask_user` and `confirm_action` cards, oldest first: `{requests:[{key,method,params:{threadId,turnId,arguments},askedAt,answerBy}]}`. `method` is `phone/askUser` or `phone/confirmAction`; `arguments` is the card as the model asked it (`question`/`options`, or `title`/`summary`/`fields`/`confirmLabel`); `askedAt` and `answerBy` are epoch milliseconds. Answer with `requests/respond` using the listed `threadId` and `key`, the same path as the card: `{"optionIndex":N}` for a question, `{"decision":"confirm"|"modify"|"cancel"}` for a confirmation. While a card waits, the phone shows an audible notification on channel `task_questions` that only says Taku has a question, on the lock screen and in the shade alike (the question itself is read in the conversation, which tapping opens); it is withdrawn when the card is answered, rejected, expires or its turn ends. A task turn has 15 minutes of execution time (a chat message sent from the composer has 90); time spent waiting on a card asked by the task's own turn or by any sub-agent it spawned does not count. Each card can wait up to 30 minutes from when it was asked (`answerBy`), counting time the phone slept. After that the card is withdrawn: a task waiting on it stops and ends `needs_user` with its completed steps kept, not as a timeout failure; any other turn receives the card as rejected. Answering a card past its deadline fails with "This question has expired".
 
-`readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` or `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it.
+`readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` or `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it. `thread/step` returns `{threadId,working,activeTurnId,step}`: what the running turn is doing now, as the chat's pinned Task capsules show it. `step` is null with no turn running; otherwise `type` (the item at work: a tool type such as `webSearch`, `commandExecution`, `fileChange`, `mcpToolCall`, `dynamicToolCall`, or `reasoning`, or `agentMessage` while the reply is written), the tool call's own `tool`, `server` and `namespace` when it has them, and `title`, the heading of the turn's latest reasoning summary (≤60 characters), kept while later tools run. Copied from the runtime's items; nothing is inferred.
 
 ## Screen suggestions
 
@@ -428,6 +432,8 @@ taku_call "$D" composer/move '{"threadId":"","revision":"REVISION","targetThread
 taku_call "$D" composer/removeAttachment '{"threadId":"THREAD_UUID","expectedRevision":"REVISION","attachmentId":"ATTACHMENT_UUID"}'
 taku_call "$D" composer/plugin/add '{"threadId":"THREAD_UUID","expectedRevision":"REVISION","pluginId":"org.example.plugin"}'
 taku_call "$D" composer/plugin/remove '{"threadId":"THREAD_UUID","expectedRevision":"REVISION","pluginId":"org.example.plugin"}'
+taku_call "$D" composer/quote/set '{"threadId":"THREAD_UUID","expectedRevision":"REVISION","quote":{"id":"TURN_ID/ITEM_ID","kind":"reply","text":"Quoted text"}}'
+taku_call "$D" composer/quote/clear '{"threadId":"THREAD_UUID","expectedRevision":"REVISION"}'
 taku_call "$D" composer/options/read '{"threadId":"THREAD_UUID"}'
 taku_call "$D" composer/options/write '{"threadId":"THREAD_UUID","options":{"responseStyle":"detailed"}}'
 taku_call "$D" composer/submit '{"threadId":"THREAD_UUID","revision":"REVISION","requestId":"REQUEST_UUID","action":"sendMessage","attachmentIds":[],"pluginIds":[]}'
@@ -455,6 +461,8 @@ Use a lowercase conversation UUID or `threadId:""` for the new-chat slot. Locked
 For a scanned menu image, include optional `menuContext`, for example `{"menuText":"Soup 12","dishes":[{"name":"Soup","printedPrice":"12","bounds":[0.1,0.2,0.8,0.3]}]}`. Bounds are fractions of the original photo in left, top, right, bottom order. The gateway requires an image MIME type, a JSON object with a string `menuText` and an array `dishes`, and at most 16,000 serialized characters (`INVALID_ARGUMENT`). Write the user's words to the draft and submit the photo's attachment ID. The model receives the scan as untrusted context. The editor shows the photo and the user's words. Restoring a failed task recovers the photo and its scan together.
 
 `composer/plugin/add` attaches an installed, enabled God Mode plugin (the composer's `@` picker; list candidates with `pluginManager` `list`) to the next message; `composer/plugin/remove` detaches it. `pluginId` matches `[A-Za-z0-9_.@:-]{1,128}` (`INVALID_ARGUMENT`). Unknown, disabled or unreachable plugins, and removing one not in the draft, return `PLUGIN_UNAVAILABLE`; more than four returns `PLUGIN_LIMIT`. Re-adding a present plugin keeps the revision. Submit the draft's plugin IDs as optional `pluginIds` (same codes); the turn then gets `The user attached the plugin "NAME" (id: ID) to this message. Prefer this plugin's tools for this request: TOOLS.` after the text, and acceptance removes them from the draft. Plugins alone are `INVALID_TEXT`.
+
+`composer/quote/set` takes `{threadId,expectedRevision,quote:{id,kind,text,title?}}` and makes `quote` what the next message replies to (the chat's long press → Quote); `composer/quote/clear` takes `{threadId,expectedRevision}` and removes it. `kind` is `message` (one of the user's messages), `reply` (a Taku reply), `task` (a task card) or `card` (a generated card); `id` matches `[A-Za-z0-9_.:/@-]{1,200}`; `text` must not be blank and is cut to 2,000 characters with control characters (except newlines) turned into spaces; optional `title` (task or card name) is cut to 120. Anything else is `INVALID_ARGUMENT`. A draft holds one quote; setting another replaces it, and setting the same one keeps the revision. Clearing a draft without a quote returns `QUOTE_UNAVAILABLE`. Snapshots show `quote` (the object, or `null`), and recovery entries keep it. Submit the draft's quote as optional `quoteId`; a different or missing quote returns `QUOTE_UNAVAILABLE`. The turn then gets `The user's message replies to WHAT (quote: KIND, id: ID). Quoted:\nTEXT` after the text, where WHAT is `their earlier message`, `an earlier reply from Taku`, `the task "TITLE"` or `the card "TITLE"`; chat history shows it as the message's quote, and acceptance clears it from the draft. A quote alone is `INVALID_TEXT`.
 
 Submit attachment IDs in order; attachment-only messages are valid. For follow-ups use `action:"steer",expectedTurnId`; for Panel updates use `action:"continue",panelId,expectedSourceVersion`. Request IDs are replayable only for identical input (`REQUEST_ID_REUSED`). Check `composer/receipt` after IPC loss: queued/accepted means published, notSent means rejected, missing/deliveryUnknown require review. Settle applies a confirmed receipt to its original revision; release preserves content and unlocks editing. Handoff saves a displaced draft and deduplicates identical handoff IDs. Restore into empty drafts using a recovery entry or a same-thread failed/needs_user task. Re-read after `DRAFT_NOT_EMPTY`, `RECOVERY_UNAVAILABLE` or `TASK_FAILURE_CHANGED`.
 
@@ -605,9 +613,48 @@ Policy is saved before cleanup. Read `revocations` by generation: pending, relea
 
 To match the Taku Home bookmark count, count `result.screens` rows with `homePreviewEligible:true`. An explicit close keeps the row counted with `stopping:true` until the broker removes it. The bookmark opens a blurred Home view with sharp preview cards. The **×** below a card releases that workspace without a confirmation dialog. Home previews return to the previous Home page on exit. A live viewer opened outside Home can also minimize to a movable preview.
 
+### Observe the result of one input action
+
+`tap`, `swipe` and `type_text` return their original text-only receipts when called with their usual arguments. Add `"after":"observe"` to request a frame in the same result. The default and `"mode":"full"` return a 720×1280 PNG. With `"mode":"compact"` the result carries a JPEG at quality 78 with the same coordinates. Use full for small text or precise controls.
+
+```text
+tap({"x":360,"y":640,"after":"observe"})
+swipe({"fromX":360,"fromY":950,"toX":360,"toY":350,"durationMs":400,"after":"observe","mode":"compact"})
+type_text({"text":"東京","after":"observe","mode":"full"})
+```
+
+Each call needs write access, the assigned screen and any required confirmation. After the user gives control back, combined actions are refused while `resumeRequired` is set, until the next admitted turn. Guarded booking input uses its existing page and authorization checks. A swipe requests the frame after releasing the pointer. Typing uses the existing Unicode input helper and requests the frame after input completion. For a drag that needs inspection while held, continue to use separate `touch` phases and `observe_background`.
+
+| Field | Meaning |
+| --- | --- |
+| `action` | The input tool that was called (`tap`, `swipe` or `type_text`). |
+| `actionState` | `rejected_before_input` means this invocation stopped before injection. `dispatched` means the input executor acknowledged the action. `unknown` means delivery is uncertain or this call ID was already attempted. |
+| `observationState` | `fresh_frame` includes a frame produced after dispatch. It may still show an animation. `no_new_frame` means the 600 ms observation window elapsed. `unavailable` covers rejection before input, permission changes, user takeover, socket timeouts and a stopped, replaced, off or black screen. |
+| `callId`, `generation`, `frameSequence` | Identify the call, screen host and returned frame. Without an image the sequence is the pre-input sequence when known. Unavailable identities are null. |
+| `frame` | A returned model frame carries its own `captureRequestId`, `generation`, `displayId`, `frameSequence`, `frameElapsedMs`, `width`, `height`, `mime` and encoded byte count (`bytes`). Image data follows in the same tool result. |
+
+A failed tool result sets `success: false` and includes `error` in its text receipt. Combined actions require a display host with model capture. If an older host reports `rejected_before_input` with `MODEL_CAPTURE_UNAVAILABLE`, use the ordinary action followed by `observe_background({})`.
+
+If the frame or input acknowledgment is missing, use the read-only `observe_background({})` to check the page. Inspect the scroll position or field contents before deciding on further input. Replaying an attempted call ID in the same turn requires a separate observation and never repeats the input. For a smaller standalone observation, use `observe_background({"mode":"compact"})`. Omitted mode or explicit `"full"` uses the original PNG screenshot path. An older display host can still provide that PNG. Start a new conversation after deploying updated tools so the model receives their new schemas.
+
 ### Background screens while the main screen sleeps
 
 The Android 17 image includes the independent display power-group patch. Updating only the Agent APK, broker, or display JAR does not install that framework fix. `alwaysUnlocked:true` and `keptAwake:true` alone do not prove power isolation: use `dumpsys display` to confirm the selected workspace display has a nonzero `displayGroupId`, and `dumpsys power` to check its power group separately from group 0. The main display can be OFF while the workspace is ON. Continue using `observe_background` for actual image/frame evidence; `SCREEN_OFF` or `SCREEN_BLACK_FRAME` is a failure, not an empty app page. A static page may keep the same frame timestamp; verify a screen interaction before treating unchanged frame metadata as a stall.
+
+### Open links, read Chrome addresses, and edit webpage fields on a background screen
+
+1. Discover the installed browser with `taku_phone.apps` and reserve it with `taku_phone.request_apps`.
+2. Call `taku_phone.open_url` with `{"packageName":"com.android.chrome","url":"https://www.liblib.tv/"}` or use the discovered browser's package. Android must resolve the link in that browser. The response confirms dispatch; use `taku_phone.observe_background` to check the page.
+3. Tap the intended webpage editor and verify focus. Call `taku_phone.type_text` with `{"text":"雨夜街角，镜头缓慢推近。","target":"web"}`. Omit `target` or pass `native` for Android text fields.
+4. If a focused web editor prompts for an `@` mention, call `taku_phone.press_key` with `{"key":"AT"}`. Observe the candidate menu before choosing an item. Use `{"key":"ENTER"}` when the observed field uses Enter for the intended action. Check what Enter submits or sends first.
+5. Use the site's save control and verify saved edits by reopening the same document.
+6. To read the current link from a held Android Chrome window, call `taku_phone.read_web_address` with `{"packageName":"com.android.chrome","expectedOrigin":"https://liblib.tv"}`. It returns `url` for the full visible HTTPS toolbar value. When the current page is shown below an empty focused field, tap its edit icon to fill the original URL, select all using `press_key` with `{"key":"SELECT_ALL"}`, and read again. If the unfocused toolbar hides only the scheme, an explicit `allowSchemeElided:true` allows a response containing `candidateUrl` for a complete address on the same expected origin. Open that URL and confirm the saved page identity before returning it as the link. Truncated values still return `BROWSER_ADDRESS_ELIDED`; the option must be a boolean.
+
+Links must be absolute HTTP(S) URLs with a host, no embedded credentials, and at most 4,096 characters. `INVALID_WEB_URL`, `APP_IS_NOT_A_BROWSER`, `BROWSER_CANNOT_OPEN_URL`, and `OPEN_LANDED_ON_MAIN` explain common launch failures. A held browser that lands on display 0 is refused without closing the user's window. `press_key` accepts `ENTER`, `AT`, and `SELECT_ALL` (Ctrl+A). Other keys return `UNSUPPORTED_PHONE_KEY`. Dispatch requires a live background screen. Observe the focused control to verify the result.
+
+Web input pastes at the editor's cursor or selection. It requires a focused webpage editor and a clipboard that the tool can temporarily borrow and restore. `NO_FOCUSED_WEB_EDITOR` means the field must be focused again. `WEB_CLIPBOARD_PROTECTED`, `WEB_CLIPBOARD_SHARED_PROFILE`, and `WEB_CLIPBOARD_CHANGED` mean the tool cannot borrow the clipboard for that action. `WEB_CLIPBOARD_UNAVAILABLE` means the broker could not verify clipboard read access and an unlocked Android user, so the call ends before writing. `WEB_CLIPBOARD_CALLER_UNSUPPORTED` means the clipboard caller has an unsupported UID. `BOOKING_UNSAFE_INPUT` blocks opening arbitrary links or sending keys during scoped booking input. Check the editor and the saved result separately.
+
+Address reads require Chrome on the assigned display and an HTTPS origin with an exact host and port. `BROWSER_NOT_ON_TOP` and `BROWSER_ADDRESS_NOT_VISIBLE` mean the toolbar is unavailable. `BROWSER_ADDRESS_ELIDED` or `BROWSER_ADDRESS_EDITING` mean Chrome has shortened the address or has an active edit. Observe the current tab and select the full live address. `BROWSER_ADDRESS_WRONG_ORIGIN` rejects a different origin. `INVALID_EXPECTED_ORIGIN` rejects non-HTTPS origins and origins with credentials, paths, queries or fragments.
 
 ### Force-close a specified workspace
 
@@ -1057,7 +1104,7 @@ Open returns `{accepted:true,panelId}`; verify navigation readback `{available,v
 
 Results over 256 KiB can return `{ok:true,resultUri}`. Read once, as the same UID, within 30 seconds (e.g. `content read --uri "$RESULT_URI"` on shell or `ContentResolver.openFileDescriptor` from an app). The complete envelope is returned. Buffer: eight results, 16 MiB total, 8 MiB each. Failures include `RESULT_TOO_LARGE` and `RESULT_EXPIRED`.
 
-Common codes: `INVALID_ARGUMENT`, `UNKNOWN_METHOD`, `PANEL_NOT_FOUND`, `MATTER_UNAVAILABLE`, `REPLY_INCOMPLETE`, `SOURCE_CHANGED`, `SOURCE_UNAVAILABLE`, `SOURCE_THREAD_NOT_FOUND`, `SOURCE_ALREADY_PINNED`, `PANEL_UPDATE_AMBIGUOUS`, `PANEL_UPDATE_PENDING`, `STALE_SOURCE`, `VERSION_CONFLICT`, `LIST_CHANGED`, `IDEMPOTENCY_CONFLICT`, `DRAFT_REVIEW_REQUIRED`, `THREAD_BUSY`, `THREAD_QUEUED`, `CARD_STATE_MIGRATION_PENDING`, `MATTER_STORAGE_FULL`, `STORAGE_ERROR`. The chat's drawer and Taku Home's Tasks tab read the same conversation directory as `listThreads` (every conversation but the chat's own main one, TAKU) and open the selected thread; a Task's "Needs you" there is a pending request of that thread, the one `requests/list` returns.
+Common codes: `INVALID_ARGUMENT`, `UNKNOWN_METHOD`, `PANEL_NOT_FOUND`, `MATTER_UNAVAILABLE`, `REPLY_INCOMPLETE`, `SOURCE_CHANGED`, `SOURCE_UNAVAILABLE`, `SOURCE_THREAD_NOT_FOUND`, `SOURCE_ALREADY_PINNED`, `PANEL_UPDATE_AMBIGUOUS`, `PANEL_UPDATE_PENDING`, `STALE_SOURCE`, `VERSION_CONFLICT`, `LIST_CHANGED`, `IDEMPOTENCY_CONFLICT`, `DRAFT_REVIEW_REQUIRED`, `THREAD_BUSY`, `THREAD_QUEUED`, `CARD_STATE_MIGRATION_PENDING`, `MATTER_STORAGE_FULL`, `STORAGE_ERROR`. The chat's sidebar and Taku Home's Tasks tab read the same conversation directory as `listThreads` / `manageAssistant threads/list` (every conversation but the chat's own main one, TAKU, which the sidebar shows as Taku Bot) and open the selected thread; a Task's "Needs you" there is a pending request of that thread, the one `requests/list` returns, and its orange dot is `unread`.
 
 ## Home AI entry and Dynamic Island
 
@@ -1237,15 +1284,27 @@ restores the attempts. Reconnecting keeps the video source last chosen (`none` s
 Billing/auth/config/protocol failures never auto-retry. `standbyState` is `active`,
 `hot_standby` (connected, video paused) or `cold_standby` (disconnected, listening on the phone;
 speaking reconnects and keeps the words that woke it); `live-standby` with `sessionId` and `mode`
-(`hot`, `cold` or `wake`) changes it. `lockScreenMode:true` means the phone is locked: every
+(`hot`, `cold` or `wake`) changes it. In `cold_standby`, `wakeMode` says what reconnects it, as the
+Audio Engine started listening: `keyword` (only the wake word in `wakeWord`, such as `Hey Taku`; the
+default) or `speech` (any speech); both are `null` outside cold standby. The chat shows no RTT then
+(the connection is closed) and its hint names the wake word in keyword mode. Opening or returning to
+the Live Talk chat in the foreground, unlocked and unmuted, sends `live-standby` `wake` once for that
+entry; a session that falls back into cold standby while the chat stays open is not woken again.
+Tapping the waveform or the standby hint in cold standby sends `live-standby` `wake` as well. `lockScreenMode:true` means the phone is locked: every
 delegated `submit`, `steer`, `cancel` and `confirm` is refused with `state:"blocked"` and
-`code:"UNLOCK_REQUIRED"`, `status` reports task states only, and a finished task is announced only
+`code:"UNLOCK_REQUIRED"`, while `status` and `history` answer as usual (they only read), and a finished task is announced only
 as "A background task has finished. Unlock your phone to see the details." (a task waiting for the
 user as "A task needs your input. Unlock your phone to answer it."); its result or question is spoken
 after unlock. While the user shares the screen, a MOSS-Live
 `submit` may ask to attach it: Live Talk takes one still image (secure windows black) and sends the task
 through `live/sendMessage`; when the screen is not shared, masked, locked, or assistant screenshots
-are off, the task goes as text only and the receipt says so. With MOSS-Live, delegated task state changes and throttled live execution steps (`progress` from `live/task-read`) are shared with the model as silent context (omitting task IDs and step details while locked), so it can perceive progress without interrupting. Live Talk sends the model's structured `text` argument directly for `submit`, `correct` and `steer` (falling back to the confirmed spoken transcript only if blank). Completed tasks always announce their outcome aloud in an unlocked session (including vibrate mode and hot standby), falling back to a completion summary when a completed action produces no final reply text; Do Not Disturb or silent mode only suppresses unsolicited wake-ups while locked in cold standby.
+are off, the task goes as text only and the receipt says so. MOSS-Live delegates new tasks through
+its async tool `taku_agent_submit` (`execution_mode:"async_effect"`): the model says it is on it and
+the conversation goes on with no receipt; when the task finishes or asks the user something, its
+outcome answers that call and the model speaks it in full. If the call can no longer carry it (more
+than 110 s old, cancelled by the provider, a reconnect, cold standby, or a refused answer), the
+outcome is announced as an ordinary task update. While locked the call carries only the lock-screen
+notice. With MOSS-Live, delegated task state changes and throttled live execution steps (`progress` from `live/task-read`) are shared with the model as silent context (omitting task IDs and step details while locked), so it can perceive progress without interrupting. Live Talk sends the model's structured `text` argument directly for `submit`, `correct` and `steer` (falling back to the confirmed spoken transcript only if blank). The model ends Live Talk itself with `taku_agent` `stop` (MOSS-Live, Gemini Live and Grok Voice alike) when the user asks to hang up, end or be quiet; this takes the same path as the End button (the island capsule goes, the microphone and video are released, delegated tasks keep running, and an armed always-on wake listener goes back to listening). With `silent:true` ("闭嘴", "shut up", "be quiet") it closes at once, even if the user has started speaking again, and sends the model no receipt, so nothing more is said; otherwise the receipt goes first and the session closes 300 ms later. `stop` is allowed while locked. Pausing for a moment is `mute`, turning off sharing is `video` `none`, and remarks are `proactive` `off`; none of these end the session. A wake-started talk that Taku Agent has not attached closes on `stop` too. When Live Talk opens on a conversation it reads that chat's recent turns (user messages and final replies, at most 24 turns and 12,000 characters) from the Agent gateway beside the connection, never delaying it: read in time, they are the open's history; read later, MOSS-Live and Grok Voice receive them as silent context that they do not answer, and again after each engine reconnect or cold-standby wake; Gemini Live gets them with its next normal connection (such as the provider's periodic connection replacement or resuming after a pause), never in the middle of the current one. MOSS-Live is also told the session's task IDs, since only it has `status` and `history`. This is the same locked or unlocked. Finished tasks whose outcome was reported leave the task list but stay queryable: `status` with their `taskId` still answers (the 20 most recent are kept), and a `status` for the latest task lists them. MOSS-Live's `history` action reads durable history from the gateway, without changing the selected chat: `scope:"threads"` lists recent conversations (`id`, `name`, `lastUserText`, `lastReplyText`, ...), `scope:"session"` reads one conversation (`threadId`, default the Live Talk's own) newest turn first, and `scope:"task"` reads one task by `taskId` with its whole result (`reply`), its conversation and turn, and the turn's `steps`. `limit` (1–50, default 10) caps threads or turns. The receipt is `state:"history"` with `page:{content,hasMore,nextCursor,offset,totalLength}`; `content` is a 2,400-character slice of one JSON text, and `cursor:nextCursor` returns the next slice of the same snapshot (`HISTORY_CURSOR_EXPIRED` asks for a new query). Gateway `readTaskDetail` returns `threadId`, `turnId` (only when the task's own runtime record names it), `reply`/`resultAvailable`/`resultCode` to trusted Taku callers; a granted third-party app keeps `{taskId,state,prompt,message}`. Completed tasks always announce their outcome aloud in an unlocked session (including vibrate mode and hot standby), falling back to a completion summary when a completed action produces no final reply text; Do Not Disturb or silent mode only suppresses unsolicited wake-ups while locked in cold standby.
 
 `live-set-mic` requires a nonempty `sessionId` and a JSON boolean `muted`. A repeated
 setter with the same target state makes no change. `live-stop` accepts an optional
@@ -1261,9 +1320,11 @@ screen (Home, another app, Collapse) or when another conversation opens; only
 instead; a system-entry session keeps its initial connection without a chat host.
 While it runs without its chat, the island shows a separate Live capsule
 (notification tag `taku-island:live`, read it with `cmd statusbar island state`):
-the capsule text is `Live`, `Listening`, `Speaking`, `Muted`, `Connecting` or
-`Disconnected`, and its card offers Open conversation (`live_open`), Pause/Resume mic
-(`live_mute`, only while active) and End Live Talk (`live_stop`). Agents use the
+the capsule text is `Live`, `Listening`, `Speaking`, `Muted`, `Standby`, `Sharing`, `Camera`,
+`Connecting`, `Reconnecting` or `Disconnected`, and its card offers Open chat (`live_open`), Pause/Resume mic
+(`live_mute`, only while active) and End (`live_stop`). With a Chinese system language the capsule,
+card and buttons are Simplified Chinese (for example `实时`, `待机`; 打开对话, 暂停麦克风/恢复麦克风, 结束);
+the action keys stay the same. Agents use the
 same `live-set-mic` and `live-stop` methods. Reconnecting after a disconnect still
 requires the chat. The errors are `DEVICE_LOCKED`, `HOST_REQUIRED`, and `VOICE_UNAVAILABLE`
 when Taku Audio is absent. Audio Engine errors appear in `result.liveTalk.error`.
@@ -1770,7 +1831,7 @@ date, restaurant-local time, IANA zone and party size.
 
 | Method on `content://org.agentos.assistant.open-access` | Arguments and result |
 | --- | --- |
-| `dining/poll/state` | `{}` reads the watches, current offer keys and booking state. |
+| `dining/poll/state` | `{}` reads the watches, current offer keys, booking state, and background receipt recovery status. |
 | `dining/poll/watch` | `{intentId}` opens or reuses the watcher for an already confirmed send. The native poll receipt supplies its group and options. |
 | `dining/poll/respond` | `{id,key,accepted}` records the user's decision after rechecking the current poll. |
 | `dining/poll/booking-form`, `dining/poll/submit-booking-form` | `{id,key,revision}` reads the active form. Add `values` to submit the exact missing fields shown by the form. Dates use `YYYY-MM-DD`, times use `HH:mm`, zones use IANA names and party size is an integer. |
@@ -1786,6 +1847,36 @@ means the offer or form revision has changed. An equivalent reservation for
 the same branch, time and party may already be confirmed or have an uncertain
 checkout. Inspect or reconcile the existing attempt in either case. A verified
 native receipt publishes or reuses one card in the existing Home Feed.
+
+A saved checkout attempt also appears under the watch's `bookingRecovery`.
+Read it with the same authority as the reservation UI:
+
+```sh
+content call --uri content://org.agentos.assistant.open-access \
+  --method dining/poll/state --arg '{}'
+```
+
+Recovery statuses are `PENDING`, `CONFIRMED`, `NOT_FOUND`, `EXHAUSTED`, and
+`EXPIRED`. The record supplies the attempt count `attempts`, the timestamps
+`nextAttemptAt` and `expiresAt` in epoch milliseconds, and a diagnostic
+`lastError` code when available. A pending attempt
+wakes on usable network. A locked phone defers the lookup by 15 minutes or
+until expiry, without using a retry. The pending notice appears when checkout
+or receipt inspection fails, or the device is offline. It clears after
+confirmation or when the watch leaves recovery. Taku first reads the original receipt when available.
+Otherwise it can open the signed-in OpenTable app on an isolated execution
+display, navigate to the existing reservation detail, and run the same
+verification. Recovery can read and navigate only. It cannot submit, modify,
+cancel, change an account, or start a payment.
+
+`NOT_FOUND` means two separate checks of the loaded list for the current
+OpenTable account found no matching reservation. A guest booking, another account,
+an incomplete list, a pending update from OpenTable, or an unavailable
+screen cannot establish server-side rejection. `EXHAUSTED` and `EXPIRED`
+mean that automatic verification stopped without a verified receipt.
+Keep the existing claim in every case. Only a verified receipt makes the
+booking confirmed. The existing `dining/poll/reconcile` with `{id}` can read
+a visible receipt without sending input.
 
 ### Add the meal to Calendar and prepare a ride
 

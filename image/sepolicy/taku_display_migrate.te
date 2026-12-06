@@ -1,0 +1,7 @@
+type taku_display_migrate, domain, coredomain;
+type taku_display_migrate_exec, exec_type, file_type, system_file_type;
+domain_auto_trans(init, taku_display_migrate_exec, taku_display_migrate)
+
+allow taku_display_migrate self:global_capability_class_set { chown fowner fsetid };
+allow taku_display_migrate taku_data_file:dir { getattr open read search write add_name create setattr };
+allow taku_display_migrate taku_data_file:file { getattr open read write setattr };

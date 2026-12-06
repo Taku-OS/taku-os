@@ -30,6 +30,7 @@
 | `system/surfaces/` | Cross-app capsules, suggestion cards, result entries and public SDK, with rendering and action callbacks |
 | `system/taku-surf/` | Platform-signed Taku Surf browser (`org.taku.surf`) with persistent tabs, custom User-Agent, Home web-app installation, and Agent `open-access` / CDP controls |
 | `tooling/app-kit/` | On-phone generated apps, precompiled shell and experimental API tools |
+| `tooling/capcut-draft-tool/` | [CapCut draft inspection and timeline editing](../tooling/capcut-draft-tool/README.md) on configured Android evaluation devices |
 | `tooling/diagnostics/` | Codec and GPU development diagnostics |
 | `tooling/emulator-runtime/` | Host helper scripts for monitoring and recovering Agent services on a running development emulator |
 | `spec/` | Canonical data for protocol schemas, the capability list and extension declarations |

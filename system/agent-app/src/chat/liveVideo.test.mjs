@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {formatLiveTemplate, liveConnectionBanner, liveVideoLabel, liveVideoStatus, liveVideoSupported, nextVideoSource} from './liveVideo.ts';
+import {formatLiveTemplate, liveConnectionBanner, liveStandbyHint, liveVideoLabel, liveVideoStatus, liveVideoSupported, nextVideoSource} from './liveVideo.ts';
+import {chatText} from './chatText.ts';
 
 test('video button cycles off, screen, camera, off', () => {
   assert.equal(nextVideoSource('none'), 'screen');
@@ -71,4 +72,28 @@ test('connection banner maps connecting, reconnecting, signal quality and distin
   assert.deepEqual(liveConnectionBanner({...base, lifecycle: 'failed', error: 'STANDBY_LIMIT'}),
     {key: 'liveErrStandbyLimit', tone: 'warn', action: 'reconnect'});
   assert.equal(formatLiveTemplate('Reconnecting ({attempt}/{max})…', {attempt: 1, max: 3}), 'Reconnecting (1/3)…');
+});
+
+test('cold standby never shows "Connected"; the hint follows the wake mode', () => {
+  const connected = {phase: 'connected', attempt: 0, maxAttempts: 0, rttMs: 35, quality: 'good', uploadQueueBytes: 0};
+  const live = {
+    sessionId: 's1', sequence: 1, generation: 1, threadId: 't1', lifecycle: 'active', provider: 'moss-live',
+    muted: false, capturing: false, speech: false, playback: {state: 'stopped', responseId: null},
+    input: null, output: null, levels: [], task: null, error: null, setup: null, connection: connected,
+  };
+  assert.equal(liveConnectionBanner({...live, standbyState: 'cold_standby', wakeMode: 'keyword', wakeWord: 'Hey Taku'}), null);
+  assert.deepEqual(liveConnectionBanner({...live, standbyState: 'hot_standby'}), {key: 'liveSignalGood', params: {rtt: 35}, tone: 'normal', action: null});
+  assert.equal(liveStandbyHint({...live, standbyState: 'active'}), null);
+  assert.equal(liveStandbyHint({...live, standbyState: 'cold_standby', lifecycle: 'closed'}), null);
+  assert.deepEqual(liveStandbyHint({...live, standbyState: 'hot_standby'}), {key: 'liveStandbyHot'});
+  assert.deepEqual(liveStandbyHint({...live, standbyState: 'cold_standby', wakeMode: 'keyword', wakeWord: '嘿 Taku'}),
+    {key: 'liveStandbyColdKeyword', params: {word: '嘿 Taku'}});
+  // Keyword is the default: a session that has not reported its mode names the default wake word.
+  assert.deepEqual(liveStandbyHint({...live, standbyState: 'cold_standby'}), {key: 'liveStandbyColdKeyword', params: {word: 'Hey Taku'}});
+  assert.deepEqual(liveStandbyHint({...live, standbyState: 'cold_standby', wakeMode: 'speech', wakeWord: null}), {key: 'liveStandbyColdSpeech'});
+  const keyword = liveStandbyHint({...live, standbyState: 'cold_standby', wakeMode: 'keyword', wakeWord: 'Hey Taku'});
+  assert.equal(formatLiveTemplate(chatText('zh')(keyword.key), keyword.params), '本机待机中 · 说「Hey Taku」或点击重新连接');
+  assert.equal(formatLiveTemplate(chatText('en')(keyword.key), keyword.params), 'Local standby · Say "Hey Taku" or tap to reconnect');
+  assert.equal(chatText('zh')('liveStandbyColdSpeech'), '本机待机中 · 开口即可重新连接');
+  assert.equal(chatText('en')('liveStandbyColdSpeech'), 'Local standby · Speak or tap to reconnect');
 });

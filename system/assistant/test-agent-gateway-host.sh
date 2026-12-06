@@ -18,6 +18,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/InvocationGrant.kt \
  system/assistant/src/org/agentos/assistant/ComposerPreferences.kt \
  system/assistant/src/org/agentos/assistant/ComposerPlugins.kt \
+ system/assistant/src/org/agentos/assistant/ComposerQuote.kt \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/src/org/agentos/assistant/AgentGatewaySubmissions.kt \
  system/assistant/src/org/agentos/assistant/PanelProtocol.kt \

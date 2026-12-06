@@ -28,3 +28,6 @@ f0136642ad79db9e3890a1ddd7406fbad11e97f1:image/runtime-assets.lock.json:generic-
 # the public Supabase publishable client key and SecretField.tsx's SHA-256 source-input digest.
 b515282f7f0b0b2a85fa6d3d46cb0ba0ce9f6ef4:system/assistant/src/org/agentos/assistant/TakuAccountClient.java:generic-api-key:20
 b515282f7f0b0b2a85fa6d3d46cb0ba0ce9f6ef4:image/runtime-assets.lock.json:generic-api-key:564
+# PR #138 review-fix commit: FalKeyStore passed the matting preferences file name and Keystore alias
+# inline (names, not secrets). The next commit restores the named constants.
+1f368f6bbb098f7bca1bd62a0a051118f58b63f1:system/tryon/app/src/org/taku/tryon/data/FalKeyStore.java:generic-api-key:17

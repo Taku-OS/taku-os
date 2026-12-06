@@ -178,14 +178,22 @@ class SepolicyContractTests(unittest.TestCase):
         for line in (
             'mkdir /data/local/agentos 0750 system shell',
             'mkdir /data/local/agentos/virtual-display 0770 system shell',
-            'chmod 3770 /data/local/agentos/virtual-display',
-            'mkdir /data/local/agentos/virtual-display/screens 0770 system shell',
             'mkdir /data/local/agentos/runtime 0750 system shell',
             'mkdir /data/local/agentos/runtime/sockets 0770 system shell',
             'chmod 3770 /data/local/agentos/runtime/sockets',
             'chmod 0640 /data/local/agentos/network-proxy',
         ):
             self.assertIn(line, runtime_rc[:restore_idx])
+        display_host = (ROOT / 'system/display/src/org/agentos/lab/VirtualDisplayHost.java').read_text(encoding='utf-8')
+        self.assertIn('exec - root shell -- /system_ext/bin/taku-display-migrate', runtime_rc[restore_idx:])
+        self.assertNotRegex(runtime_rc, r'(?:chmod|chown)[^\n]*virtual-display/[^\n]*\.lock')
+        migration = self.read_te('taku_display_migrate.te')
+        self.assertNotIn('dac_override', migration)
+        self.assertIn('shareWithShell(DIR, 03770, 03770, 0700);', display_host)
+        self.assertIn('OsConstants.O_NOFOLLOW', display_host)
+        self.assertIn('Os.fchmod(hostLock, 0660)', display_host)
+        self.assertNotIn('OsConstants.O_TRUNC', display_host)
+        self.assertNotIn('shareWithShell(DIR, 0770,', display_host)
 
         # P1-6: Broker strips TAKU_MAGPIE_KEY from Codex worker and routes via MagpieWorkerRelay.
         codex_server = (ROOT / 'system/assistant/broker/org/agentos/lab/CodexAppServer.java').read_text(encoding='utf-8')

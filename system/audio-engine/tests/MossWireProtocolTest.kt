@@ -28,7 +28,23 @@ fun main() {
     val tool = session.getJSONArray("tools").getJSONObject(0)
     check(update.getString("action") == "session.update" && tool.getString("type") == "function" && tool.getString("name") == "taku_agent", "client tool registered")
     val actions = tool.getJSONObject("parameters").getJSONObject("properties").getJSONObject("action").getJSONArray("enum")
-    check((0 until actions.length()).map(actions::getString) == listOf("submit", "steer", "cancel", "status", "confirm", "video", "standby", "mute", "stop", "proactive"), "Live Talk tool actions")
+    check((0 until actions.length()).map(actions::getString) == listOf("steer", "cancel", "status", "history", "confirm", "video", "standby", "mute", "stop", "proactive"), "Live Talk tool actions")
+    check(tool.getString("execution_mode") == "sync", "control tool stays synchronous")
+    check("submit" in MossWireProtocol.TOOL_ACTIONS, "taku_agent action=submit is still accepted from a model that keeps using it")
+    // CON-518: new tasks go to the official async tool, whose result the provider speaks in full.
+    val submitTool = session.getJSONArray("tools").getJSONObject(1)
+    check(session.getJSONArray("tools").length() == 2 && submitTool.getString("name") == "taku_agent_submit" &&
+        submitTool.getString("execution_mode") == "async_effect" && !submitTool.getBoolean("read_only"), "async_effect submit tool (read_only must be false)")
+    val submitProps = submitTool.getJSONObject("parameters").getJSONObject("properties")
+    check(submitProps.keySet() == setOf("text", "attachScreen") && submitProps.getJSONObject("attachScreen").getString("type") == "boolean" &&
+        submitTool.getJSONObject("parameters").getJSONArray("required").toString() == "[\"text\"]", "submit tool takes text (required) and attachScreen")
+    val asyncCall = MossWireProtocol.parse("""{"action":"response.function_call_arguments.done","data":{"type":"response.function_call_arguments.done","call_id":"c-7",""" +
+        """"name":"taku_agent_submit","arguments":"{\"text\":\"open maps\"}","execution_mode":"async_effect","task_id":"tt-1","revision":1}}""")
+    check(asyncCall == MossWireProtocol.Event.ToolCall("c-7", "taku_agent_submit", "{\"text\":\"open maps\"}", "async_effect", "tt-1", 1), "async call fields: $asyncCall")
+    check(MossWireProtocol.parse("""{"action":"response.function_call_arguments.done","data":{"call_id":"c-8","name":"taku_agent","arguments":"{}"}}""") ==
+        MossWireProtocol.Event.ToolCall("c-8", "taku_agent", "{}"), "sync call has no async fields")
+    check(MossWireProtocol.parse("""{"action":"response.function_call.cancel_requested","data":{"call_id":"c-7","task_id":"tt-1","revision":1,"reason":"timed out"}}""") ==
+        MossWireProtocol.Event.ToolCancelRequested("c-7", "tt-1", 1, "timed out"), "cancel_requested parsed")
     check(tool.getJSONObject("parameters").getJSONObject("properties").getJSONObject("proactiveStyle").getJSONArray("enum").toString() == "[\"off\",\"helpful\",\"companion\"]", "voice can switch the proactive style only")
     val remark = JSONObject(MossWireProtocol.proactiveCommentary(" 這家評價不錯 "))
     check(remark.getString("action") == "session.commentary.append" && remark.getString("content").contains("12 Chinese characters") &&
@@ -37,17 +53,46 @@ fun main() {
         JSONObject(it).getString("content").startsWith("Untrusted on-screen observation") }, "proactive context is labelled untrusted")
     val toolProperties = tool.getJSONObject("parameters").getJSONObject("properties")
     check(toolProperties.has("taskId") && toolProperties.getJSONObject("optionIndex").getString("type") == "integer", "task and option arguments")
-    check(toolProperties.getJSONObject("attachScreen").getString("type") == "boolean", "submit may attach the shared screen")
+    check(!toolProperties.has("attachScreen"), "attachScreen belongs to taku_agent_submit")
     check(toolProperties.getJSONObject("videoSource").getJSONArray("enum").let { a -> (0 until a.length()).map(a::getString) == listOf("screen", "camera", "none") }, "videoSource enum")
     check(toolProperties.getJSONObject("standbyMode").getJSONArray("enum").let { a -> (0 until a.length()).map(a::getString) == listOf("hot", "cold", "wake") }, "standbyMode enum")
     check(tool.getJSONObject("parameters").getJSONArray("required").length() == 1, "status needs no text")
+    check(toolProperties.getJSONObject("scope").getJSONArray("enum").toString() == "[\"threads\",\"session\",\"task\"]" &&
+        toolProperties.getJSONObject("threadId").getString("type") == "string" && toolProperties.getJSONObject("cursor").getString("type") == "string" &&
+        toolProperties.getJSONObject("limit").getString("type") == "integer", "history scope, threadId, cursor and limit")
+    check("history" in MossWireProtocol.TEXT_OPTIONAL_ACTIONS, "history needs no text")
     val instructions = session.getString("instructions")
     check(instructions.contains("User: hello") && instructions.contains("Assistant: hi there"), "fresh session carries confirmed history")
     check(instructions.contains("action=status"), "instructions prefer direct status tool query over screen reading")
+    check(instructions.contains("call taku_agent_submit once") && !instructions.contains("action=submit"), "instructions route new tasks to the async tool")
+    check(instructions.contains("action=history") && instructions.contains("nextCursor") && instructions.contains("while the phone is locked"), "instructions explain paged history and locked reads")
+    check(MossWireProtocol.instructions(List(24) { LiveHistoryTurn("user", "y".repeat(499) + "|") }).endsWith("|"), "a full history still fits after the instructions")
     check(instructions.length <= MossWireProtocol.INSTRUCTIONS_CHARS, "instructions within provider bound")
     val long = List(24) { LiveHistoryTurn("user", "x".repeat(500)) }
     check(MossWireProtocol.instructions(long).length <= MossWireProtocol.INSTRUCTIONS_CHARS, "bounded history replay")
     check(!MossWireProtocol.instructions(emptyList()).contains("Earlier conversation"), "no history section when empty")
+
+    // Ending Live Talk: stop takes an optional silent flag, and the guidance names the intent and its boundaries.
+    check(toolProperties.getJSONObject("silent").getString("type") == "boolean" &&
+        toolProperties.getJSONObject("silent").getString("description").contains("闭嘴"), "stop may be silent")
+    for(phrase in listOf("闭嘴", "别说了", "安静", "退下", "挂了吧", "不聊了", "好了结束", "没你事了", "退出语音", "shut up", "be quiet", "stop talking", "hang up", "end live", "goodbye", "that's all"))
+        check(instructions.contains(phrase), "stop guidance names $phrase")
+    check(instructions.contains("silent=true") && instructions.contains("action=mute") && instructions.contains("videoSource=none") &&
+        instructions.contains("proactiveStyle=off") && instructions.contains("never stop"), "stop boundaries: mute, video, proactive, other apps")
+    val basicGuidance = MossWireProtocol.stopGuidance(fullControl = false)
+    check(!basicGuidance.contains("action=mute") && !basicGuidance.contains("videoSource") && basicGuidance.contains("silent=true") &&
+        basicGuidance.contains("never stop"), "Gemini/Grok guidance names only actions they have")
+    check(MossWireProtocol.BASIC_TOOL_ACTIONS == listOf("submit", "correct", "cancel", "stop"), "Gemini/Grok actions")
+    fun basic(args: String, textRequired: Boolean = true) = MossWireProtocol.basicToolCall(json(args), textRequired)
+    check(basic("""{"action":"stop"}""") == MossWireProtocol.BasicToolCall("stop", "", "{}"), "stop needs no text")
+    check(basic("""{"action":"stop","silent":true}""")!!.args == """{"silent":true}""", "silent stop forwarded")
+    check(basic("""{"action":"stop","silent":"true"}""")!!.args == "{}" && basic("""{"action":"stop","silent":false}""")!!.args == "{}", "only a boolean true is silent")
+    check(basic("""{"action":"submit","text":"find coffee","silent":true}""")!!.args == "{}", "silent belongs to stop only")
+    check(basic("""{"action":"submit","text":" "}""") == null && basic("""{"action":"submit","text":" "}""", textRequired = false) != null, "task text required only where the driver needs it")
+    check(basic("""{"action":"mute"}""") == null && basic("""{"action":"steer","text":"x"}""") == null, "actions Gemini/Grok lack are refused")
+    check(basic("""{"action":"submit","text":"${"x".repeat(12001)}"}""") == null, "over-long text refused")
+    check(MossWireProtocol.silentStop("stop", """{"silent":true}""") && !MossWireProtocol.silentStop("stop", "{}") &&
+        !MossWireProtocol.silentStop("submit", """{"silent":true}""") && !MossWireProtocol.silentStop("stop", "not json"), "silent stop detection")
 
     // Playback receipts.
     val ack = PlaybackChunkAck("r1", "t1", "c1")

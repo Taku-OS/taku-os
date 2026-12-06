@@ -177,6 +177,8 @@ class AssistantSession private constructor(private val context: Context, private
   private val streamLock = Any()
   private var stream: SessionStreamState? = null
   private var baseline: Set<String> = emptySet()
+  /** The adopted TAKU thread's first snapshot becomes [baseline]: its earlier turns are not this session's. */
+  private var adoptBaseline = false
   private var streamJob: Job? = null
   private var pollJob: Job? = null
   private var voiceJob: Job? = null
@@ -200,7 +202,9 @@ class AssistantSession private constructor(private val context: Context, private
       flow.update { it.copy(voiceContinuous = snapshot.open, voicePaused = paused) }
     liveFlow.value = snapshot
     refreshLiveIsland()
-  }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } }, { entry -> LiveStartCue.play(context, entry) })
+  }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } }, { entry -> LiveStartCue.play(context, entry) },
+    // The model's stop takes the close button's path: island hidden, voice and microphone released.
+    endRequested = { endLiveTalk() })
   private var voiceStartSequence = 0L
   internal var voiceStartPending = false
     private set
@@ -848,6 +852,45 @@ class AssistantSession private constructor(private val context: Context, private
     if (mode == EntryMode.Text && flow.value.entry != EntryMode.Text) revokeVoice()
     flow.update { it.copy(entry = mode, activityId = it.activityId ?: UUID.randomUUID().toString(), hintExpanded = false, voiceFailure = null, island = if (it.island == IslandMode.Hidden || it.island == IslandMode.Collapsed) IslandMode.Expanded else it.island, error = null) }
     refreshDraft()
+    adoptMainThread()
+  }
+
+  /**
+   * BUG-0063: an entry that opens with no conversation of its own (the bottom entry, the side-key
+   * overlay in another app) continues TAKU, the main conversation the chat shows (gateway
+   * `readMainThread`), so what is sent here lands there and never in a new Task. TAKU's earlier
+   * turns stay out of the island ([adoptBaseline]): it opens on its greeting and then shows the
+   * reply to what is sent from here. Words already waiting in the new-conversation draft go along
+   * once (a handoff); a draft holding attachments stays put, and the first message then starts a
+   * conversation as before. With no TAKU thread yet, [ensureComposerThread] creates and claims one.
+   */
+  private fun adoptMainThread() {
+    val current = editor
+    if (current.threadId.isNotEmpty() || flow.value.threadId != null || flow.value.sending) return
+    scope.launch {
+      try {
+        composerLock.withLock {
+          if (editor !== current || flow.value.threadId != null || flow.value.sending) return@withLock
+          val main = withContext(worker) { HomeComposer.mainThread(gateway) }
+          if (main.isNullOrEmpty() || editor !== current || flow.value.threadId != null) return@withLock
+          val waiting = composer.read("")
+          if (waiting.attachments.isNotEmpty() || waiting.pending != null || current.edit != null || editor !== current) return@withLock
+          if (waiting.text.isNotBlank()) {
+            composer.handoff(main, UUID.randomUUID().toString(), waiting.text)
+            composer.write(waiting, "")
+          }
+          if (editor !== current || flow.value.threadId != null) return@withLock
+          replaceEditor(Editor(main))
+          synchronized(streamLock) { adoptBaseline = true }
+          flow.update { it.copy(threadId = main) }
+          ensureStream(main)
+        }
+      } catch (failure: Exception) {
+        if (failure is kotlinx.coroutines.CancellationException) throw failure
+        Log.w(TAG, "main conversation: ${(failure as? GatewayException)?.code ?: failure.message}")
+      }
+      refreshDraft()
+    }
   }
 
   /**
@@ -1061,6 +1104,7 @@ class AssistantSession private constructor(private val context: Context, private
     synchronized(streamLock) {
       stream = next.threadId.takeIf(String::isNotEmpty)?.let(::SessionStreamState)
       baseline = emptySet()
+      adoptBaseline = false
     }
   }
 
@@ -1912,7 +1956,11 @@ class AssistantSession private constructor(private val context: Context, private
   private suspend fun ensureComposerThread(generation: Long, current: Editor): String {
     return threadCreation.resolve(generation, current = { flow.value.threadId }, create = {
       val source = if (flow.value.pollPreparation) null else composer.read("").also { acceptDraft(current, it) }
+      // Whether TAKU has a conversation yet: when it has none, this one becomes it (BUG-0063).
+      val main = runCatching { withContext(worker) { HomeComposer.mainThread(gateway) } }
       val id = withContext(worker) { HomeComposer.createThread(gateway) }
+      if (main.isSuccess && main.getOrNull().isNullOrEmpty())
+        runCatching { withContext(worker) { HomeComposer.claimMainThread(gateway, id) } }
       if (editor !== current) throw kotlinx.coroutines.CancellationException("Assistant session changed")
       current.threadId = id
       if (source != null) {
@@ -1954,6 +2002,7 @@ class AssistantSession private constructor(private val context: Context, private
                 val st = stream ?: return@synchronized false
                 if (st.threadId != threadId) return@synchronized false
                 applied = st.apply(event)
+                if (applied && adoptBaseline) { baseline = st.turns.keys.toSet(); adoptBaseline = false }
                 if (applied) turn = ThreadProjection.latest(st, baseline)
                 st.needsResync
               }

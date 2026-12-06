@@ -76,6 +76,36 @@ fun main() = runBlocking {
     println("PASS R5-M1: refused steer keeps the task reported; completion updates the UI and is announced once")
   } finally { failed.close() }
 
+  // CON519-M1: an ordinary Live steer stays in its turn. While the turn runs, the change is applied to the
+  // tracked task; once it has ended (gateway preflight or a native refusal, both TURN_CHANGED), the model is
+  // told it was not applied, nothing new is published, and the original task's outcome is still reported.
+  for (ended in listOf(false, true)) {
+    val f = Fixture()
+    try {
+      f.submit("a"); f.talk.step("observe")
+      if (ended) f.delivery.onSteer = { _, _, _ ->
+        f.states["t-1"] = status("t-1", "completed")
+        JSONObject().put("state", "notSent").put("code", "TURN_CHANGED")
+      }
+      input("b", "Actually near the station")
+      tool("steer-b", "b", "steer", "Find quiet coffee shops near the station")
+      f.talk.step("observe")
+      check(f.delivery.sameTurnSteers == listOf(true)) { "a Live steer may fall back to a new task: ${f.delivery.sameTurnSteers}" }
+      check(f.delivery.steered.single().second == "turn-t-1") { "steered ${f.delivery.steered}" }
+      check(f.delivery.submitted.size == 1) { "ended=$ended: a second task was published" }
+      val reply = JSONObject(AudioClient.latest.calls.single { it.method == "audio.live.tool" && it.params.optString("callId") == "steer-b" }
+        .params.getString("result"))
+      if (ended) check(reply.getString("state") == "unchanged" && reply.getString("code") == "TURN_CHANGED" &&
+        reply.getString("message").contains("not applied")) { "ended turn: $reply" }
+      else check(reply.getString("state") == "accepted") { "running turn: $reply" }
+      f.states["t-1"] = status("t-1", "completed")
+      f.talk.step("observe")
+      check(f.talk.snapshot!!.task!!.taskId == "t-1" && f.talk.snapshot!!.task!!.state == "completed") { "tracked ${f.talk.snapshot!!.task}" }
+      check(results().single().params.getString("text") == "Found three coffee shops") { "ended=$ended: outcome ${results().size}" }
+    } finally { f.close() }
+  }
+  println("PASS CON519-M1: a Live steer applies to its running turn; after the turn ended it is refused as not applied, no new task, the original outcome is reported")
+
   // R5-M1: a command refused because the phone locked also keeps the task reported.
   val lockedRefusal = Fixture()
   try {
