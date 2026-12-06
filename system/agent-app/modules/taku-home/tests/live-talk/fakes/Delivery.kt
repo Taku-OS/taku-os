@@ -56,9 +56,10 @@ internal class LiveTalkDelivery {
     submitted.add(request)
     return onSubmit(request)
   }
-  suspend fun steer(thread: String, turn: String, text: String, allowed: () -> Boolean): JSONObject {
+  val sameTurnSteers = mutableListOf<Boolean>()
+  suspend fun steer(thread: String, turn: String, text: String, allowed: () -> Boolean, sameTurn: Boolean = false): JSONObject {
     if (!allowed()) throw GatewayException("INPUT_REVOKED", "request revoked before dispatch")
-    steered.add(Triple(thread, turn, text))
+    steered.add(Triple(thread, turn, text)); sameTurnSteers.add(sameTurn)
     return onSteer(thread, turn, text)
   }
   suspend fun pendingRequest(thread: String, turn: String?): JSONObject? = onPendingRequest(thread, turn)

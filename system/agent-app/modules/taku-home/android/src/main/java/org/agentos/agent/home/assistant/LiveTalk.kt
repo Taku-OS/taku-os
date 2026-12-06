@@ -1913,28 +1913,22 @@ internal class LiveTalk(
     val turn = (status.opt("turnId") as? String)?.takeIf(String::isNotBlank) ?: return false
     val text = command.inputs.joinToString("\n", transform = LiveInput::text)
     val permit = s.permit
-    val receipt = delivery.steer(task.request.threadId, turn, text) { permit.valid && command.permit.valid && !locked() }
+    // A revised async task changes only its running turn: the gateway must not publish it as a new task,
+    // whose ownership this Live Talk request could not prove.
+    val async = command.args.optBoolean("async")
+    val receipt = delivery.steer(task.request.threadId, turn, text, { permit.valid && command.permit.valid && !locked() }, sameTurn = async)
     if (!current(s, command)) return true
     s.command = null
     val state = receipt.optString("state").ifBlank { "deliveryUnknown" }
     if (task === s.task) showTask(s, task, task.state)
-    // A revised async task: the running task took the change, and its outcome now answers the new call.
-    if (command.args.optBoolean("async") && state in setOf("accepted", "queued")) {
-      // The old turn ended before the change reached it, so the gateway published the change as a new
-      // task: from now on this task is that one, and the old turn's outcome is superseded by the revision.
-      val published = (receipt.opt("taskId") as? String)?.takeIf { it.isNotBlank() && it != taskId }
-      if (published != null || receipt.optJSONObject("result")?.optBoolean("queuedAfterTurn") == true) {
-        val newId = published ?: run {
-          toolReply(s, command.callId, "deliveryUnknown", "Delivery of the change is unverified. Do not repeat it.")
-          return true
-        }
-        task.receipt = LiveReceipt("accepted", newId)
-        task.turnId = null; task.state = "queued"; task.terminal = false; task.result = null; task.progress = null
-        task.pendingKey = null; task.announcedKey = null; task.lockedNoticeKey = null; task.statusOfferKey = null
-        task.notedState = null; task.notedProgress = null
-        if (task === s.task) showTask(s, task, task.state)
-      }
+    // A revised async task: the running turn took the change, and its outcome now answers the new call.
+    if (async && state == "accepted") {
       bindAsync(s, task, command)
+      return true
+    }
+    if (async && state == "notSent" && receipt.optString("code") == "TURN_CHANGED") {
+      toolReply(s, command.callId, "unchanged", "The task's turn already ended, so the change was not applied. " +
+        "Report its actual outcome; ask the user before starting a new task.", "TURN_CHANGED")
       return true
     }
     toolReply(s, command.callId, state, when (state) {

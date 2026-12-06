@@ -290,7 +290,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "getWorkspaces" -> if (input.has("scope")) java.util.Set.of("scope") else java.util.Set.of("threadId")
                 "resumeThread", "markThreadRead" -> java.util.Set.of("threadId")
                 "sendMessage", LIVE_SEND_MESSAGE -> java.util.Set.of("threadId", "text", "requestId")
-                "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId")
+                "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId", "sameTurn")
                 "interrupt" -> java.util.Set.of("threadId", "turnId")
                 "cancelQueued" -> java.util.Set.of("threadId", "taskId")
                 "readTaskDetail" -> setOf("taskId")
@@ -331,6 +331,7 @@ internal class AgentGatewayProtocol private constructor() {
             if (fields.contains("subscriptionId")) requireId(input, "subscriptionId")
             if (fields.contains("taskId") && !Pattern.matches("[0-9]{1,20}", text(input, "taskId", 20))) throw IOException("INVALID_TASK_ID")
             if (fields.contains("expectedTurnId")) text(input, "expectedTurnId", 160)
+            if (input.has("sameTurn") && input.get("sameTurn") !is Boolean) throw IOException("INVALID_ARGUMENT")
             if (fields.contains("turnId")) text(input, "turnId", 160)
             if (action == "answer") {
                 requireId(input, "key")

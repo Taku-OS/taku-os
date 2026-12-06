@@ -183,6 +183,7 @@ fun main() = runBlocking {
     revised.revision("call-b", "b", "Book a table for 8 pm", "tt-1", 2)
     check(revised.delivery.submitted.size == 1) { "a revision was dispatched as a new task: ${revised.delivery.submitted.map { it.text }}" }
     check(revised.delivery.steered.single().third == "Book a table for 8 pm") { "revision not steered: ${revised.delivery.steered}" }
+    check(revised.delivery.sameTurnSteers == listOf(true)) { "a revision steer must stay in its turn" }
     check(replies("call-b").isEmpty()) { "an accepted revision got an immediate receipt" }
     // A replay of the older revision (new call id) is refused, never run again.
     revised.revision("call-a2", "c", "Book a table for 7 pm", "tt-1", 1)
@@ -194,9 +195,10 @@ fun main() = runBlocking {
     check(replies("call-a").isEmpty() && replies("call-b").size == 1 && results().isEmpty()) { "outcome did not answer only the newest call: a=${replies("call-a").size} b=${replies("call-b").size} results=${results().size}" }
     println("PASS CON518-M2: revision 2 steers the running task (no second submit), an old revision is refused, the outcome answers the newest call")
   } finally { revised.close() }
-  // CON518-R2-M2: the old turn ends between task-read and steer, so the gateway publishes the change as a
-  // new task (accepted + new taskId + queuedAfterTurn). The newest call must get that task's outcome,
-  // never the old turn's.
+  // CON518-R2-M2 / R3: the old turn ends between task-read and steer. A revision steers with sameTurn, so
+  // the gateway refuses it (notSent, TURN_CHANGED) instead of publishing a task this request cannot own:
+  // nothing new is dispatched, call B is told the change was not applied, and the old outcome is
+  // announced as an ordinary update, never as call B's result.
   val moved = AsyncFixture()
   try {
     moved.revision("call-a", "a", "Find restaurants near the station", "tt-1", 1)
@@ -204,18 +206,17 @@ fun main() = runBlocking {
     event(JSONObject().put("kind", "ToolCancelled").put("callId", "call-a").put("reason", "superseded by a new revision"))
     moved.delivery.onSteer = { _, _, _ ->
       moved.states["t-1"] = status("t-1", "completed")
-      moved.states["t-2"] = status("t-2", "running")
-      JSONObject().put("state", "accepted").put("taskId", "t-2").put("result", JSONObject().put("queuedAfterTurn", true))
+      JSONObject().put("state", "notSent").put("code", "TURN_CHANGED")
     }
     moved.revision("call-b", "b", "Find restaurants near the park instead", "tt-1", 2)
-    check(moved.delivery.submitted.size == 1 && moved.delivery.steered.size == 1)
+    check(moved.delivery.sameTurnSteers == listOf(true)) { "the revision steer may fall back to a new task: ${moved.delivery.sameTurnSteers}" }
+    check(moved.delivery.submitted.size == 1) { "a revision whose turn ended was dispatched" }
+    val refusal = JSONObject(replies("call-b").single().params.getString("result"))
+    check(refusal.getString("state") == "unchanged" && refusal.getString("code") == "TURN_CHANGED") { "call B: $refusal" }
+    event(JSONObject().put("kind", "ResponseDone").put("responseId", "r-b").put("itemId", "b"))
     moved.talk.step("observe")
-    check(replies("call-b").isEmpty() && results().isEmpty()) { "the old turn's outcome answered the revision: ${replies("call-b").map { it.params }}" }
-    moved.states["t-2"] = JSONObject(status("t-2", "completed").toString()).put("reply", "Park restaurants: Elm and Oak.")
-    moved.talk.step("observe")
-    val answer = JSONObject(replies("call-b").single().params.getString("result")).getString("message")
-    check(answer.contains("Park restaurants") && !answer.contains("Alder")) { "call B got the wrong outcome: $answer" }
-    println("PASS CON518-R2-M2: a change published as a new task is tracked; the newest call gets that task's outcome, not the old turn's")
+    check(replies("call-b").size == 1 && results().single().params.getString("text").contains("Alder")) { "the old outcome was lost or went to call B" }
+    println("PASS CON518-R3: a revision whose turn ended is refused before any new task is published; the old outcome is announced normally")
   } finally { moved.close() }
 
   // A revision of a task that already finished is refused, not started as a new task; a different task_id still runs in parallel.

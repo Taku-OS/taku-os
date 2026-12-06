@@ -124,10 +124,11 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
    * Steers the exact running turn with the user's spoken change. The gateway persists the receipt
    * first; a changed turn becomes the thread's next task, and an unknown delivery is never resent.
    */
-  suspend fun steer(threadId: String, turnId: String, text: String, allowed: () -> Boolean): JSONObject = withContext(worker) {
+  /** [sameTurn] applies the change to [turnId] only; an ended turn is refused instead of starting a new task. */
+  suspend fun steer(threadId: String, turnId: String, text: String, allowed: () -> Boolean, sameTurn: Boolean = false): JSONObject = withContext(worker) {
     if (!allowed()) throw GatewayException("INPUT_REVOKED", "The voice request is no longer current")
     gateway.call("steer", JSONObject().put("threadId", threadId).put("text", text).put("expectedTurnId", turnId)
-      .put("requestId", UUID.randomUUID().toString()))
+      .put("requestId", UUID.randomUUID().toString()).apply { if (sameTurn) put("sameTurn", true) })
   }
 
   /** The pending native request (question, confirmation, approval) of [threadId]'s [turnId], if any. */

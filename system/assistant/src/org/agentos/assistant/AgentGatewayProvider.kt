@@ -301,7 +301,9 @@ class AgentGatewayProvider : ContentProvider() {
             }, {
                 NativeClient.rpcSync("turn/steer", JSONObject().put("threadId", thread)
                     .put("expectedTurnId", input.getString("expectedTurnId")).put("input", textInput(input.getString("text"))))
-            }, object : AgentGatewaySubmissions.Fallback {
+            }, if (input.optBoolean("sameTurn")) null else object : AgentGatewaySubmissions.Fallback {
+                // sameTurn: the change applies to the expected turn only; once that turn has ended it is
+                // refused (notSent, TURN_CHANGED) instead of being published as the next task.
                 @Throws(Exception::class)
                 override fun check() { checkSubmitAfterTurn(thread) }
                 @Throws(Exception::class)
