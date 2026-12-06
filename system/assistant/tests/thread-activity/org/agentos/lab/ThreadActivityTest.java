@@ -109,7 +109,9 @@ public final class ThreadActivityTest {
                 .put(new JSONObject().put("type", "text").put("text", "Which seat?"))
                 .put(new JSONObject().put("type", "text").put("text", "The user's message replies to an earlier reply from Taku (quote: reply, id: r1). Quoted:\nYour flight is booked"))
                 .put(new JSONObject().put("type", "text").put("text", "The user attached the plugin \"Maps\" (id: maps) to this message."))
-                .put(new JSONObject().put("type", "text").put("text", "User-selected attachment: a.pdf\nLocal path: /data/user/0/org.agentos.assistant/files/composer-attachments/x/a.pdf"))));
+                .put(new JSONObject().put("type", "text").put("text", "User-selected attachment: a.pdf\nLocal path: /data/user/0/org.agentos.assistant/files/composer-attachments/x/a.pdf"))
+                .put(new JSONObject().put("type", "text").put("text", "User-selected attachment: b.pdf\nLocal path: /data/local/agentos/runtime/composer-attachments/b.pdf"))
+                .put(new JSONObject().put("type", "text").put("text", "用户选择的附件：c.pdf\n本机路径：/data/local/agentos/runtime/composer-attachments/c.pdf"))));
         check("Which seat?".equals(ThreadActivity.userText(noted.getJSONObject("item"))), "runtime notes are left out: " + ThreadActivity.userText(noted.getJSONObject("item")));
         JSONObject file = new JSONObject().put("type", "agentMessage").put("phase", "final_answer")
                 .put("text", "Saved to report_2026_q4.csv, *done* and __checked__; a*b and `snake_case` too.");

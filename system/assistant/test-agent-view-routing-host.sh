@@ -46,7 +46,9 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/MainReplySession.kt \
  system/assistant/broker/org/agentos/lab/ThreadListOrder.java \
  system/assistant/broker/org/agentos/lab/AgentViews.kt \
+ system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeTestDoubles.java \
+ system/assistant/tests/native-routing/org/agentos/lab/MeetingFeatureTestDoubles.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeHostServer.java \
  system/assistant/tests/main-reply/org/agentos/lab/MainReplyHostAdapters.java \
  system/assistant/tests/main-reply/android/system/Os.java \

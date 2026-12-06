@@ -32,6 +32,14 @@ CONFIG_KEYS = {
     **{key: ('0', '90', '180', '270') for key in (
         'model_rotation', 'camera_model_rotation.0', 'camera_model_rotation.1')},
 }
+RELAY_ROOT = '/data/misc/taku-meeting-camera-relay'
+RELAY_DIRECTORIES = {
+    '': ('dir', '0750 root system'),
+    '/control': ('control', '0700 system system'),
+    '/lease': ('lease', '0750 system system'),
+    '/source': ('source', '2770 root system'),
+    '/return': ('return', '2770 system system'),
+}
 
 
 def require(condition, message):
@@ -204,6 +212,23 @@ def verify_image(snapshot, product):
     require(re.search(rb'(?m)^/data/misc/taku-camera-effect\(/\.\*\)\?\s+'
                       rb'u:object_r:taku_camera_effect_data_file:s0(?:\s|$)', contexts),
             'Missing Pixel camera private file context')
+    init = regular(system_ext, INSTALL['taku-camera-effect.rc']).read_text()
+    for suffix, (role, ownership) in RELAY_DIRECTORIES.items():
+        path = RELAY_ROOT + suffix
+        policy_type = 'taku_meeting_relay_' + role
+        require('mkdir ' + path + ' ' + ownership in {line.strip() for line in init.splitlines()},
+                'Pixel meeting relay has invalid init ownership: ' + path)
+        require(re.search(rb'\(type\s+' + policy_type.encode() + rb'\s*\)', cil),
+                'Missing Pixel meeting relay SELinux type: ' + policy_type)
+        parent = b'taku_meeting_relay_dir' if suffix else b'system_data_file'
+        basename = Path(path).name.encode()
+        require(re.search(rb'\(typetransition\s+init\s+' + parent + rb'\s+dir\s+"'
+                          + basename + rb'"\s+' + policy_type.encode() + rb'\s*\)', cil),
+                'Missing Pixel meeting relay SELinux transition: ' + path)
+        path_context = (path + ('(/.*)?' if suffix else '')).encode()
+        require(re.search(rb'(?m)^' + re.escape(path_context) + rb'\s+u:object_r:'
+                          + policy_type.encode() + rb':s0(?:\s|$)', contexts),
+                'Missing Pixel meeting relay file context: ' + path)
     print('Verified Pixel camera bridge, runtime payload, boot profile, and installed SELinux policy')
 
 

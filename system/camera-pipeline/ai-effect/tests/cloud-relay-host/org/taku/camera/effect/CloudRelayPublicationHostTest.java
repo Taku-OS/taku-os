@@ -4,6 +4,7 @@ package org.taku.camera.effect;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.os.SystemClock;
+import android.system.Os;
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -181,11 +182,65 @@ public final class CloudRelayPublicationHostTest {
         fallback("explicit stop immediately disables accepted cloud");
         check(get("latest") == null && get("session") == null, "stop clears both session and accepted image");
     }
+    private static void pixelMailboxes(Path root) throws Exception {
+        Os.pixelRoot = Files.createDirectory(root);
+        Files.setAttribute(root, "unix:mode", 0750);
+        Path source = Files.createDirectory(root.resolve("source"));
+        Files.setAttribute(source, "unix:mode", 02770);
+        Path returns = Files.createDirectory(root.resolve("return"));
+        Files.setAttribute(returns, "unix:mode", 02770);
+        Path lease = Files.createDirectory(root.resolve("lease"));
+        Files.setAttribute(lease, "unix:mode", 0750);
+        Path control = lease.resolve("session.properties");
+        try (CloudFrameRelay pixel = new CloudFrameRelay(root.toFile(), true, root)) {
+            Field workerField = CloudFrameRelay.class.getDeclaredField("worker");
+            workerField.setAccessible(true);
+            var worker = (ScheduledExecutorService) workerField.get(pixel);
+            worker.shutdownNow();
+            check(worker.awaitTermination(2, TimeUnit.SECONDS), "Pixel automatic polling stopped");
+            Method poll = CloudFrameRelay.class.getDeclaredMethod("poll");
+            poll.setAccessible(true);
+            Method write = CloudFrameRelay.class.getDeclaredMethod("atomic", String.class, byte[].class);
+            write.setAccessible(true);
+            poll.invoke(pixel);
+            check(!pixel.wantsUnfilteredInput(), "missing Pixel lease keeps local effects");
+            Files.writeString(control, "session=" + TOKEN + "\nexpiresElapsedMs=100000\n");
+            Files.setAttribute(control, "unix:mode", 0644);
+            poll.invoke(pixel);
+            check(!pixel.wantsUnfilteredInput(), "world-readable lease rejected");
+            Files.setAttribute(control, "unix:mode", 0640);
+            Os.foreignOwner = control;
+            poll.invoke(pixel);
+            check(!pixel.wantsUnfilteredInput(), "ordinary UID lease rejected");
+            Os.foreignOwner = null;
+            Os.wrongContext = control;
+            poll.invoke(pixel);
+            check(!pixel.wantsUnfilteredInput(), "generic SELinux label rejected");
+            Os.wrongContext = null;
+            poll.invoke(pixel);
+            check(pixel.wantsUnfilteredInput(), "typed system lease enables original-color session");
+            write.invoke(pixel, "source.jpg", new byte[]{1});
+            write.invoke(pixel, "source.json", ("{\"session\":\"" + TOKEN + "\"}").getBytes(StandardCharsets.UTF_8));
+            check(Files.getPosixFilePermissions(source.resolve("source.jpg")).equals(
+                    PosixFilePermissions.fromString("rw-r-----")), "source file is shared read-only with broker");
+            try {
+                write.invoke(pixel, "remote.jpg", new byte[]{2});
+                throw new AssertionError("effect may not publish broker-owned frames");
+            } catch (InvocationTargetException expected) {
+                check(expected.getCause() instanceof IllegalArgumentException, "effect cannot write return mailbox");
+            }
+            Files.delete(control);
+            poll.invoke(pixel);
+            check(!pixel.wantsUnfilteredInput() && !Files.exists(source.resolve("source.jpg")),
+                    "lease stop restores local processing and cleans owned source");
+        }
+    }
     public static void main(String[] args) throws Exception {
         SystemClock.setElapsedRealtime(10000);
         CloudRelayPublicationHostTest test = new CloudRelayPublicationHostTest(Path.of(args[0]));
         try { test.publicationRaces(); test.safetyInvalidation(); }
         finally { test.relay.close(); }
+        pixelMailboxes(Path.of(args[0]).resolveSibling("pixel"));
         System.out.println("PASS " + assertions + " assertions: production poll/applyLatest publication races, bounded retention and safety invalidation");
     }
 }

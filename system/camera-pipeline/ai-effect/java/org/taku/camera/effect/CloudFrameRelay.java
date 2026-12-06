@@ -7,6 +7,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.os.SystemClock;
+import android.system.Os;
+import android.system.OsConstants;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -30,15 +32,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** Bounded, opt-in development relay. No network, camera acquisition or frame archive.
- * The existing enforcing effect domain owns these private files; a root development
- * helper transports only the current JPEG. Missing/invalid control means OFF.
+ * On Pixel the enforcing effect domain and system broker own separate mailboxes.
+ * Missing or invalid control means OFF.
  */
 public final class CloudFrameRelay implements AutoCloseable {
     static final long SESSION_LIMIT_MS = 90_000, REMOTE_TTL_MS = 1000, FUTURE_SLOP_MS = 100;
     static final int MAX_JPEG_BYTES = 400 * 1024, MAX_PIXELS = 1280 * 960;
     static final Set<PosixFilePermission> FILE_MODE = PosixFilePermissions.fromString("rw-------");
     static final Set<PosixFilePermission> DIR_MODE = PosixFilePermissions.fromString("rwx------");
+    private static final Set<PosixFilePermission> PIXEL_FILE_MODE = PosixFilePermissions.fromString("rw-r-----");
+    private static final Path PIXEL_ROOT = Path.of("/data/misc/taku-meeting-camera-relay");
+    private static final int SYSTEM_UID = 1000;
     private final Path directory;
+    private final boolean pixel;
     private final ScheduledExecutorService worker;
     private final AtomicBoolean sourceBusy = new AtomicBoolean();
     private final AtomicLong exported = new AtomicLong(), sourceDrops = new AtomicLong(), received = new AtomicLong(), applied = new AtomicLong(), rejected = new AtomicLong(), fallbacks = new AtomicLong();
@@ -58,7 +64,17 @@ public final class CloudFrameRelay implements AutoCloseable {
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
 
     public CloudFrameRelay(File configParent) {
-        directory = configParent.toPath().toAbsolutePath().normalize().resolve("cloud-relay");
+        this(configParent, false);
+    }
+
+    CloudFrameRelay(File configParent, boolean pixel) {
+        this(configParent, pixel, PIXEL_ROOT);
+    }
+
+    CloudFrameRelay(File configParent, boolean pixel, Path pixelRoot) {
+        this.pixel = pixel;
+        directory = pixel ? pixelRoot.resolve("source")
+                : configParent.toPath().toAbsolutePath().normalize().resolve("cloud-relay");
         worker = Executors.newSingleThreadScheduledExecutor(command -> {
             Thread thread = new Thread(command, "camera-cloud-relay"); thread.setDaemon(true); return thread;
         });
@@ -121,7 +137,7 @@ public final class CloudFrameRelay implements AutoCloseable {
             try {
                 requireDirectory();
                 // A newly started owner's files are never our cleanup target.
-                Path control = directory.resolve("session.properties");
+                Path control = relayFile("session.properties");
                 if (Files.isRegularFile(control, LinkOption.NOFOLLOW_LINKS)) {
                     try {
                         Properties properties = new Properties();
@@ -137,15 +153,14 @@ public final class CloudFrameRelay implements AutoCloseable {
     }
     private void cleanupPair(String prefix, String token) throws Exception {
         String metadataName = prefix + ".json";
-        Path metadataPath = directory.resolve(metadataName), imagePath = directory.resolve(prefix + ".jpg");
+        Path metadataPath = relayFile(metadataName), imagePath = relayFile(prefix + ".jpg");
         if (!Files.exists(metadataPath, LinkOption.NOFOLLOW_LINKS)) return;
         byte[] metadata = read(metadataName, 4096);
         if (!token.equals(new JSONObject(new String(metadata, StandardCharsets.UTF_8)).getString("session"))) return;
         // Fail closed for non-private or redirected files. This deliberately
         // leaves unprovable files for an explicit administrative cleanup.
         if (Files.exists(imagePath, LinkOption.NOFOLLOW_LINKS)) {
-            if (Files.isSymbolicLink(imagePath) || !Files.isRegularFile(imagePath, LinkOption.NOFOLLOW_LINKS)
-                    || !Files.getPosixFilePermissions(imagePath, LinkOption.NOFOLLOW_LINKS).equals(FILE_MODE)) return;
+            requireFile(imagePath);
             if (!Arrays.equals(metadata, read(metadataName, 4096))) return;
             if (Files.deleteIfExists(imagePath)) cacheDeleted.incrementAndGet();
         }
@@ -191,6 +206,10 @@ public final class CloudFrameRelay implements AutoCloseable {
             if (privateCopy != null) privateCopy.recycle();
             sourceBusy.set(false); sourceDrops.incrementAndGet();
         }
+    }
+
+    boolean wantsUnfilteredInput() {
+        return pixel && enabled(session, SystemClock.elapsedRealtime());
     }
 
     private void exportSource(Bitmap input, Source source, long copiedNs, long capturedMs) {
@@ -293,7 +312,7 @@ public final class CloudFrameRelay implements AutoCloseable {
             // A missing directory is the permanent default. Nothing is created.
             if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) { disable(); return; }
             requireDirectory();
-            if (!Files.exists(directory.resolve("session.properties"), LinkOption.NOFOLLOW_LINKS)) { disable(); return; }
+            if (!Files.exists(relayFile("session.properties"), LinkOption.NOFOLLOW_LINKS)) { disable(); return; }
             byte[] control = read("session.properties", 4096);
             Properties properties = new Properties();
             properties.load(new java.io.ByteArrayInputStream(control));
@@ -316,7 +335,7 @@ public final class CloudFrameRelay implements AutoCloseable {
             controlValid = true;
             Source source = identity;
             if (source == null) return;
-            Path remote = directory.resolve("remote.json");
+            Path remote = relayFile("remote.json");
             if (!Files.exists(remote, LinkOption.NOFOLLOW_LINKS)) return;
             byte[] metadataBytes = read("remote.json", 4096);
             JSONObject metadata = new JSONObject(new String(metadataBytes, StandardCharsets.UTF_8));
@@ -359,7 +378,8 @@ public final class CloudFrameRelay implements AutoCloseable {
         } finally {
             long now = SystemClock.elapsedRealtime();
             expireLatest(now);
-            if (now - lastStatusMs >= 1000 && Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
+            if (now - lastStatusMs >= 1000 && (!pixel || controlValid)
+                    && Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
                 lastStatusMs = now;
                 try { atomic("status.json", status().toString().getBytes(StandardCharsets.UTF_8)); }
                 catch (Throwable ignored) { }
@@ -369,17 +389,57 @@ public final class CloudFrameRelay implements AutoCloseable {
 
     private void requireDirectory() throws Exception {
         Path parent = directory.getParent();
+        if (pixel) {
+            requirePixelIdentity(parent, true, 0, 0750, "dir");
+            requirePixelIdentity(directory, true, 0, 02770, "source");
+            requirePixelIdentity(parent.resolve("return"), true, SYSTEM_UID, 02770, "return");
+            requirePixelIdentity(parent.resolve("lease"), true, SYSTEM_UID, 0750, "lease");
+            return;
+        }
         if (Files.isSymbolicLink(parent) || !parent.toRealPath().equals(parent)
                 || !Files.getPosixFilePermissions(parent, LinkOption.NOFOLLOW_LINKS).equals(DIR_MODE)
                 || Files.isSymbolicLink(directory) || !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
                 || !Files.getPosixFilePermissions(directory, LinkOption.NOFOLLOW_LINKS).equals(DIR_MODE))
             throw new IllegalArgumentException("private relay directory required");
     }
-    private byte[] read(String name, int limit) throws Exception {
-        Path path = directory.resolve(name);
-        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
-                || !Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS).equals(FILE_MODE))
+
+    private Path relayFile(String name) {
+        if (!pixel) return directory.resolve(name);
+        return switch (name) {
+            case "session.properties" -> directory.resolveSibling("lease").resolve(name);
+            case "remote.json", "remote.jpg" -> directory.resolveSibling("return").resolve(name);
+            case "source.json", "source.jpg", "status.json" -> directory.resolve(name);
+            default -> throw new IllegalArgumentException("unknown relay file");
+        };
+    }
+
+    private static void requirePixelIdentity(Path path, boolean directory, int uid, int mode, String role)
+            throws Exception {
+        var stat = Os.lstat(path.toString());
+        boolean shapeMatches = directory ? OsConstants.S_ISDIR(stat.st_mode) : OsConstants.S_ISREG(stat.st_mode);
+        if (!shapeMatches || stat.st_uid != uid || stat.st_gid != SYSTEM_UID || (stat.st_mode & 07777) != mode)
+            throw new IllegalArgumentException("invalid Pixel relay owner or mode");
+        if (directory && !path.toRealPath().equals(path))
+            throw new IllegalArgumentException("invalid Pixel relay path");
+        String context = new String(Os.getxattr(path.toString(), "security.selinux"), StandardCharsets.UTF_8)
+                .replace("\u0000", "");
+        if (!context.equals("u:object_r:taku_meeting_relay_" + role + ":s0"))
+            throw new IllegalArgumentException("invalid Pixel relay context");
+    }
+
+    private void requireFile(Path path) throws Exception {
+        if (pixel) {
+            String role = path.getParent().getFileName().toString();
+            requirePixelIdentity(path, false, role.equals("source") ? 0 : SYSTEM_UID, 0640, role);
+        } else if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+                || !Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS).equals(FILE_MODE)) {
             throw new IllegalArgumentException("private regular file required");
+        }
+    }
+
+    private byte[] read(String name, int limit) throws Exception {
+        Path path = relayFile(name);
+        requireFile(path);
         try (InputStream input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
             ByteArrayOutputStream output = new ByteArrayOutputStream(); byte[] block = new byte[4096]; int count;
             while ((count = input.read(block)) != -1) {
@@ -391,10 +451,15 @@ public final class CloudFrameRelay implements AutoCloseable {
     }
     private void atomic(String name, byte[] bytes) throws Exception {
         requireDirectory();
-        Path destination = directory.resolve(name);
+        Path destination = relayFile(name);
+        if (!destination.getParent().equals(directory)) throw new IllegalArgumentException("not the producer");
         if (Files.isSymbolicLink(destination)) throw new IllegalArgumentException("symlink destination");
         Path temporary = Files.createTempFile(directory, ".effect-relay-", ".tmp", PosixFilePermissions.asFileAttribute(FILE_MODE));
         try {
+            if (pixel) {
+                Files.setPosixFilePermissions(temporary, PIXEL_FILE_MODE);
+                requireFile(temporary);
+            }
             Files.write(temporary, bytes);
             Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally { Files.deleteIfExists(temporary); }

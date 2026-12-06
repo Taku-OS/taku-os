@@ -277,7 +277,7 @@ public final class TryOnController {
             }
             CallTryOnService.Snapshot s=CallTryOnService.snapshot();
             json.put("state",s.state).put("detail",s.detail).put("code",s.code).put("active",s.active)
-                    .put("cleanupPending",CallTryOnService.busy()&&!s.active).put("remainingSeconds",s.remainingSeconds)
+                    .put("cleanupPending",CallTryOnService.nativeBusy()&&!s.active).put("meetingBusy",CallTryOnService.meetingBusy()).put("remainingSeconds",s.remainingSeconds)
                     .put("sourceFrames",s.sourceFrames).put("returnedFrames",s.returnedFrames).put("presentation",s.presentation);
             Bundle bounds=CallTryOnService.position();
             JSONObject position=new JSONObject().put("canMove",bounds.getBoolean("canMove"));

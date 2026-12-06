@@ -1813,7 +1813,17 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun publish(turn: TurnView?) {
     val before = flow.value
-    flow.update { it.withPublishedTurn(turn) }
+    flow.update { state ->
+      val waiting = state.sending || state.pending != null ||
+        state.handoff?.let { it.threadId == state.threadId && it.turnId == turn?.turnId } == true
+      val handingOff = !state.abandoned && !state.needsUser && !voiceStartPending &&
+        !gesture.held && !voice.state.value.listening && !state.voiceContinuous &&
+        turn?.takesMeetingLookPresentationFrom(state.turn, waiting) == true
+      val published = state.withPublishedTurn(turn)
+      if (handingOff) published.copy(entry = EntryMode.None, island = IslandMode.Hidden,
+        voiceEntrySubmitted = false, handoff = null, revealPending = false)
+      else published
+    }
     if (turn?.failed == true && before.error != "TURN_FAILED" && !before.abandoned && !before.sending)
       recoverFailure(editor, "TURN_FAILED", turn.userText ?: before.pending)
   }
@@ -1912,6 +1922,7 @@ class AssistantSession private constructor(private val context: Context, private
       .put("draftAttachmentNames", JSONArray(s.draftAttachmentNames))
       .put("turn", s.turn?.let { t ->
         JSONObject().put("turnId", t.turnId).put("active", t.active).put("failed", t.failed)
+          .put("meetingLookPresentationHandedOff", t.meetingLookPresentationHandedOff)
           .put("userText", t.userText ?: JSONObject.NULL).put("headline", t.headline ?: JSONObject.NULL).put("reply", t.reply ?: JSONObject.NULL)
           .put("steps", JSONArray(t.steps.map { JSONObject().put("id", it.id).put("kind", it.kind.name.lowercase()).put("text", it.text).put("running", it.running) }))
           .put("suggestions", JSONArray(t.suggestions.map { JSONObject().put("id", it.id).put("label", it.label).put("reply", it.reply) }))
