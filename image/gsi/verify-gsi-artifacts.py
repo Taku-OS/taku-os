@@ -29,6 +29,12 @@ GOOGLE_MARKERS = ('GmsCore', 'Phonesky', 'GoogleServicesFramework', 'TakuGoogleA
                   'PrebuiltGmsCore', 'GoogleRestore', 'TakuInternal')
 INIT_EXEC = re.compile(r'^\s*service\s+\S+\s+(/\S+)')
 INIT_CLASSPATH = re.compile(r'^\s*setenv\s+CLASSPATH\s+(\S+)')
+# Public ro.product.* identity must come from the device (CON-436): vendor TEEs such
+# as TrustKernel license the device by brand/model and refuse a generic GSI name.
+SOURCE_ORDER_KEY = 'ro.product.property_source_order'
+SOURCE_ORDER = 'odm,vendor,product,system_ext,system'
+# APEX directories inside the merged system tree; a GSI must not ship .capex files.
+APEX_DIRS = ('system/apex', 'system/system_ext/apex', 'system/product/apex')
 
 
 class GsiViolation(Exception):
@@ -77,6 +83,49 @@ def security_properties(system):
         require(key in found and (where is None or where in found[key]),
                 'Missing %s%s' % (key, '' if where is None else ' in system/' + where))
     return {key: sorted(set(files)) for key, files in sorted(found.items())}
+
+
+def property_values(system, key):
+    """Every value of key across the property files under system/, as (file, value)."""
+    found = []
+    for path in sorted(p for p in system.rglob('*') if p.is_file() and PROPERTY_FILE.search(p.name)):
+        for line in path.read_text(errors='replace').splitlines():
+            if '=' in line and not line.lstrip().startswith('#'):
+                name, value = (part.strip() for part in line.split('=', 1))
+                if name.removesuffix('?').strip() == key:
+                    found.append((path.relative_to(system).as_posix(), value))
+    return found
+
+
+def product_identity_source(system):
+    """ro.product.* derives from odm/vendor first, set once in the product partition."""
+    values = property_values(system, SOURCE_ORDER_KEY)
+    require(values == [('product/etc/build.prop', SOURCE_ORDER)],
+            '%s must be set once to %s in system/product/etc/build.prop, found %s'
+            % (SOURCE_ORDER_KEY, SOURCE_ORDER, values or 'nothing'))
+    for name in ('brand', 'device', 'manufacturer', 'model', 'name'):
+        explicit = property_values(system, 'ro.product.' + name)
+        require(not explicit, 'ro.product.%s is set explicitly in %s; it must derive from the device'
+                % (name, ', '.join(sorted({f for f, _ in explicit}))))
+    return SOURCE_ORDER
+
+
+def uncompressed_apexes(product):
+    """Every APEX must mount before /data is usable: no .capex, no compressed_apex flag."""
+    apexes, compressed = [], []
+    for rel in APEX_DIRS:
+        root = product / rel
+        for path in sorted(root.iterdir()) if root.is_dir() else ():
+            if path.suffix == '.capex':
+                compressed.append(path.relative_to(product).as_posix())
+            elif path.suffix == '.apex':
+                apexes.append(path.relative_to(product).as_posix())
+    require(not compressed, 'GSI ships compressed APEXes (need /data to mount): ' + ', '.join(compressed[:10]))
+    flags = [f for f, v in property_values(product / 'system', 'apexd.config.compressed_apex') if v == 'true']
+    require(not flags, 'apexd.config.compressed_apex=true in system/' + ', system/'.join(flags))
+    require('system/apex/com.android.tethering.apex' in apexes,
+            'Missing system/apex/com.android.tethering.apex (provides netbpfload)')
+    return apexes
 
 
 def device_path(product, path):
@@ -161,11 +210,14 @@ def verify_product(product, debugfs=None, raw_image=None, with_core=True, core_c
     google = sorted(p.relative_to(product).as_posix() for p in system.rglob('*')
                     if any(marker in p.name for marker in GOOGLE_MARKERS))
     require(not google, 'Vanilla GSI contains Google/internal payload: ' + ', '.join(google[:10]))
+    identity_source = product_identity_source(system)
+    apexes = uncompressed_apexes(product)
 
     report = {'schema': 'taku.gsi-verification/1', 'product': PRODUCT_NAME, 'device': DEVICE,
               'layout': 'merged-system', 'systemImageBytes': system_image.stat().st_size,
               'properties': {'ro.debuggable': '1', 'ro.adb.secure': '1', 'lineage.updater.uri': NO_OTA_URI},
               'securityProperties': security,
+              'productPropertySourceOrder': identity_source, 'apexCount': len(apexes),
               'initReferences': init_references(product), 'deviceVerified': False}
     if debugfs:
         report['rootSymlinks'] = image_symlinks(raw_image or system_image, debugfs)

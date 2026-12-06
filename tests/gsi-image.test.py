@@ -70,6 +70,16 @@ class ProductTest(unittest.TestCase):
         self.assertIn('$(LOCAL_DIR)/lineage_taku_gsi_arm64.mk', products)
         self.assertIn('lineage_taku_gsi_arm64-userdebug', products)
 
+    def test_public_identity_follows_the_device_and_apexes_stay_uncompressed(self):
+        # CON-436: TrustKernel rejected the GSI brand/model, /data never came up and the
+        # compressed tethering APEX (netbpfload) could not mount.
+        [config] = expand(GSI_MK.read_text(), [('userdebug', '', '', '')], emulator=True)
+        self.assertIn('ro.product.property_source_order=odm,vendor,product,system_ext,system',
+                      config['PRODUCT_PRODUCT_PROPERTIES'].split())
+        code = '\n'.join(l for l in GSI_MK.read_text().splitlines() if not l.lstrip().startswith('#'))
+        self.assertRegex(code, re.compile(r'^PRODUCT_COMPRESSED_APEX := false$', re.M))
+        self.assertLess(code.rindex('inherit-product'), code.index('PRODUCT_COMPRESSED_APEX := false'))
+
     def test_marks_the_build_as_a_lineage_gsi(self):
         # gsi_release.mk only matches lineage_gsi_%; our product name does not.
         code = '\n'.join(l for l in GSI_MK.read_text().splitlines() if not l.lstrip().startswith('#'))
@@ -107,7 +117,8 @@ class BuildScriptTest(unittest.TestCase):
         steps = ['release_variant.py scan /taku', 'integrate.py --source-root /src --results-dir /results\n',
                  '--verify-only', 'apply-product vendor/taku/image/gsi/lineage_taku_gsi_arm64.mk --hardened false',
                  'lunch "lineage_taku_gsi_arm64-', 'check-build-vars --hardened false',
-                 "TARGET_COPY_OUT_SYSTEM_EXT=system/system_ext", 'droid checkvintf simg2img debugfs',
+                 "TARGET_COPY_OUT_SYSTEM_EXT=system/system_ext", 'PRODUCT_COMPRESSED_APEX=true',
+                 'droid checkvintf simg2img debugfs',
                  'checkvintf" --check-one', 'verify-island-artifacts.py', 'package-dsu.py',
                  'verify-gsi-artifacts.py', 'TAKU_GSI_BUILD_COMPLETE']
         positions = [self.script.index(step) for step in steps]
@@ -155,13 +166,19 @@ def init_paths():
     return paths
 
 
+SOURCE_ORDER_LINE = 'ro.product.property_source_order=odm,vendor,product,system_ext,system\n'
+
+
 def make_product(root, image=True):
     tree = ProductTree(root)
     tree.put('system/build.prop', 'ro.secure=1\nro.debuggable=1\n')
     tree.put('system/system_ext/etc/build.prop', 'ro.taku.image.target=gsi\nro.adb.secure=1\n'
              'lineage.updater.uri=http://127.0.0.1:9/gsi-no-ota\n')
     tree.put('system/product/etc/build.prop', 'ro.product.product.name=lineage_taku_gsi_arm64\n'
-             'ro.product.product.device=generic_arm64\n')
+             'ro.product.product.device=generic_arm64\n' + SOURCE_ORDER_LINE)
+    tree.put('system/apex/com.android.tethering.apex')
+    tree.put('system/apex/com.android.art.apex')
+    tree.put('system/system_ext/apex/com.android.vndk.v34.apex')
     for name in INIT_FILES:
         tree.put('system/system_ext/etc/init/' + Path(name).name, (ROOT / name).read_text())
     for path in init_paths():
@@ -261,6 +278,48 @@ class VerifierTest(unittest.TestCase):
                     self.tree.put(path, original)
         self.tree.put('system/build.prop', 'ro.debuggable=1\n')
         self.fails('Missing ro.secure')
+
+    def test_healthy_product_reports_identity_source_and_apexes(self):
+        report = self.verify()
+        self.assertEqual(report['productPropertySourceOrder'], 'odm,vendor,product,system_ext,system')
+        self.assertEqual(report['apexCount'], 3)
+
+    def test_product_identity_must_derive_from_the_device(self):
+        product_prop = 'system/product/etc/build.prop'
+        base = 'ro.product.product.name=lineage_taku_gsi_arm64\nro.product.product.device=generic_arm64\n'
+        for path, text, message in (
+            (product_prop, base, 'must be set once'),
+            (product_prop, base + 'ro.product.property_source_order=product,odm,vendor,system_ext,system\n',
+             'must be set once'),
+            ('system/build.prop', 'ro.secure=1\nro.debuggable=1\n' + SOURCE_ORDER_LINE, 'must be set once'),
+            ('system/build.prop', 'ro.secure=1\nro.debuggable=1\nro.product.model=Taku GSI on ARM64\n',
+             'ro.product.model is set explicitly in build.prop'),
+            ('system/system_ext/etc/build.prop', 'ro.taku.image.target=gsi\nro.adb.secure=1\n'
+             'lineage.updater.uri=http://127.0.0.1:9/gsi-no-ota\nro.product.brand?=Taku\n',
+             'ro.product.brand is set explicitly'),
+        ):
+            with self.subTest(path=path, message=message):
+                original = (self.root / path).read_text()
+                self.tree.put(path, text)
+                self.fails(message)
+                self.tree.put(path, original)
+        self.verify()
+
+    def test_compressed_apexes_fail(self):
+        capex = self.tree.put('system/apex/com.android.adbd.capex')
+        self.fails('compressed APEXes.*com.android.adbd.capex')
+        capex.unlink()
+        ext = self.tree.put('system/system_ext/apex/com.android.compos.capex')
+        self.fails('compressed APEXes.*system_ext/apex/com.android.compos.capex')
+        ext.unlink()
+        self.tree.put('system/build.prop', 'ro.secure=1\nro.debuggable=1\napexd.config.compressed_apex=true\n')
+        self.fails('apexd.config.compressed_apex=true in system/build.prop')
+        self.tree.put('system/build.prop', 'ro.secure=1\nro.debuggable=1\napexd.config.compressed_apex=false\n')
+        self.verify()
+
+    def test_missing_tethering_apex_fails(self):
+        (self.root / 'system/apex/com.android.tethering.apex').unlink()
+        self.fails('com.android.tethering.apex')
 
     def test_google_and_internal_payload_fail(self):
         self.tree.put('system/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk')
