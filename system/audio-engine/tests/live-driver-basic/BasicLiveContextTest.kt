@@ -45,170 +45,52 @@ private fun GrokLiveDriver.sent() = socket().binary.map { JSONObject(String(it))
 private fun GrokLiveDriver.message(json: String) = invoke("handleMessage", JSONObject(json))
 
 /**
- * CON509-M2: Gemini Live and Grok Voice take restored conversation that arrives after the connection is up
- * as silent context on that connection, by each provider's own protocol, never as a new user request.
+ * Late restored conversation: Grok Voice takes it as silent context on the open connection; Gemini Live
+ * keeps it for the next normal connection (plan B), because any client turn can cut off a Gemini reply.
  * Sockets and Android media are fakes; no provider is contacted.
  */
 fun main() {
   LiveAudioIo.emitSpeech = true
 
-  // Gemini: a non-final client turn (turnComplete=false), sent only while the model is quiet.
-  gemini().let { (driver, _) ->
-    driver.io().setSpeech(true)
-    driver.live(LiveAudioCommand.ContextNote(NOTE)); driver.drain()
-    driver.invoke("flushContext")
-    check(driver.socket().messages.none { it.contains("clientContent") }) { "context interrupted the user's speech" }
-    driver.io().setSpeech(false)
-    driver.invoke("flushContext")
-    val sent = driver.socket().messages.map(::JSONObject).filter { it.has("clientContent") }
-    check(sent.size == 1) { "sent=$sent" }
-    val content = sent.single().getJSONObject("clientContent")
-    check(!content.getBoolean("turnComplete") && content.getJSONArray("turns").getJSONObject(0)
-      .getJSONArray("parts").getJSONObject(0).getString("text") == NOTE) { "content=$content" }
-    check(driver.socket().messages.none { JSONObject(it).optJSONObject("realtimeInput")?.has("text") == true }) {
-      "context was sent as user input that asks for a reply" }
-    // The same note again (a later ready connection of the same session) is not repeated.
-    driver.live(LiveAudioCommand.ContextNote(NOTE)); driver.drain(); driver.invoke("flushContext")
-    check(driver.socket().messages.count { it.contains("clientContent") } == 1)
-    // It stays in the history a goAway replacement connection opens with.
-    @Suppress("UNCHECKED_CAST") val history = driver.get("history") as java.util.ArrayDeque<LiveHistoryTurn>
-    check(history.any { it.text == NOTE }) { "history=$history" }
-    driver.close()
-  }
-  println("PASS CON509-M2 Gemini: late context is a non-final client turn, held while the user speaks, kept for goAway replay")
-
-  // CON514-M1: a final transcript is not the end of the turn. Context waits for the reply's turnComplete
-  // and for playback to drain, for spoken, tool-only and typed turns, and never waits forever.
+  // Gemini (plan B): late context never goes out on the open connection. It is kept in the history the
+  // next normal connection opens with (goAway replacement, reconnect after a mute), once.
   fun GeminiLiveDriver.message(json: String) = invoke("handleMessage", JSONObject(json))
-  fun GeminiLiveDriver.contextFrames() = socket().messages.count { JSONObject(it).has("clientContent") }
-  fun GeminiLiveDriver.note(text: String = NOTE) { live(LiveAudioCommand.ContextNote(text)); drain(); invoke("flushContext") }
-  gemini().let { (driver, _) ->
-    driver.message("""{"serverContent":{"inputTranscription":{"text":"What time was dinner?"}}}""")
-    driver.note()
-    check(driver.contextFrames() == 0) { "context interrupted a turn waiting for its first reply" }
-    driver.message("""{"serverContent":{"outputTranscription":{"text":"Seven."}}}""")
-    driver.invoke("flushContext")
-    check(driver.contextFrames() == 0) { "context interrupted a reply in progress" }
-    driver.message("""{"serverContent":{"turnComplete":true}}""")
-    driver.invoke("flushContext")
-    check(driver.contextFrames() == 0) { "context went out while the reply was still playing" }
-    driver.io().clear()
-    driver.invoke("flushContext"); driver.invoke("flushContext")
-    check(driver.contextFrames() == 1) { "context not sent exactly once after the turn: ${driver.contextFrames()}" }
-    driver.close()
-  }
-  gemini().let { (driver, _) ->
-    // Reply before transcript, then a tool-only reply that waits for its result.
-    driver.message("""{"serverContent":{"outputTranscription":{"text":"Let me check."}}}""")
-    driver.message("""{"serverContent":{"inputTranscription":{"text":"Book a table"}}}""")
-    driver.message("""{"toolCall":{"functionCalls":[{"id":"c1","name":"taku_agent","args":{"action":"submit","text":"Book a table"}}]}}""")
-    driver.message("""{"serverContent":{"turnComplete":true}}""")
-    driver.io().clear()
-    driver.note()
-    check(driver.contextFrames() == 0) { "context went out while a tool call waited for its result" }
-    driver.live(LiveAudioCommand.ToolResult("c1", """{"state":"accepted"}""")); driver.drain()
-    driver.invoke("flushContext")
-    check(driver.contextFrames() == 1) { "context stuck after the tool turn completed" }
-    driver.close()
-  }
-  gemini().let { (driver, _) ->
-    driver.live(LiveAudioCommand.Text("What's next?")); driver.drain()
-    driver.note()
-    check(driver.contextFrames() == 0) { "context interrupted the reply to typed text" }
-    driver.message("""{"serverContent":{"turnComplete":true}}""")
-    driver.invoke("flushContext")
-    check(driver.contextFrames() == 1)
-    driver.close()
-  }
-  gemini().let { (driver, _) ->
-    // CON515: no timeout. A turn the provider has not completed holds context however long it takes;
-    // the note stays in history for the next connection, and the turn's own turnComplete releases it.
-    driver.message("""{"serverContent":{"inputTranscription":{"text":"Please think it through"}}}""")
-    driver.note()
-    android.os.SystemClock.now += 120_000
-    driver.invoke("flushContext")
-    check(driver.contextFrames() == 0) { "a slow reply was interrupted by a time guess" }
-    @Suppress("UNCHECKED_CAST") val history = driver.get("history") as java.util.ArrayDeque<LiveHistoryTurn>
-    check(history.any { it.text == NOTE }) { "held context is not kept for the next connection" }
-    driver.message("""{"serverContent":{"turnComplete":true}}""")
-    driver.invoke("flushContext")
-    check(driver.contextFrames() == 1)
-    driver.close()
-  }
+  fun GeminiLiveDriver.historyFrames() = socket().messages.count { JSONObject(it).has("clientContent") }
+  fun GeminiLiveDriver.note(text: String = NOTE) { live(LiveAudioCommand.ContextNote(text)); drain() }
+  @Suppress("UNCHECKED_CAST") fun GeminiLiveDriver.kept() = (get("history") as java.util.ArrayDeque<LiveHistoryTurn>).count { it.text == NOTE }
   val listener = { driver: GeminiLiveDriver -> driver.io().get("listener") as LiveAudioIo.Listener }
-  for (typed in listOf(false, true)) gemini().let { (driver, _) ->
-    // CON515-M1: question A is answered, the user cuts in with B; A's cancelled reply ends with
-    // interrupted + turnComplete, which must not complete B.
-    driver.message("""{"serverContent":{"inputTranscription":{"text":"First question"}}}""")
-    driver.message("""{"serverContent":{"outputTranscription":{"text":"First answer"}}}""")
-    if (typed) { driver.live(LiveAudioCommand.Text("Actually, second question")); driver.drain() }
-    else listener(driver).localSpeechStarted()
-    driver.message("""{"serverContent":{"interrupted":true}}""")
-    driver.message("""{"serverContent":{"turnComplete":true}}""")
-    driver.io().setSpeech(false) // the driver marks speech on interrupted until the user's speech is over
-    if (!typed) driver.message("""{"serverContent":{"inputTranscription":{"text":"Actually, second question"}}}""")
+  val active = linkedMapOf<String, (GeminiLiveDriver) -> Unit>(
+    "idle" to { _ -> },
+    "barge-in" to { d ->
+      d.message("""{"serverContent":{"inputTranscription":{"text":"First question"}}}""")
+      d.message("""{"serverContent":{"outputTranscription":{"text":"First answer"}}}""")
+      listener(d).localSpeechStarted()
+      d.message("""{"serverContent":{"interrupted":true}}""")
+      d.message("""{"serverContent":{"turnComplete":true}}""") },
+    "long-speech" to { d -> listener(d).localSpeechStarted(); android.os.SystemClock.now += 20_000; d.io().setSpeech(false) },
+    "late-first-packet-of-previous-reply" to { d ->
+      d.message("""{"serverContent":{"inputTranscription":{"text":"A"}}}""")
+      d.live(LiveAudioCommand.Text("B")); d.drain()
+      d.message("""{"serverContent":{"outputTranscription":{"text":"Answer to A"}}}""")
+      d.message("""{"serverContent":{"turnComplete":true}}""") },
+    "tool-receipt" to { d ->
+      d.message("""{"serverContent":{"inputTranscription":{"text":"Book a table"}}}""")
+      d.message("""{"toolCall":{"functionCalls":[{"id":"c1","name":"taku_agent","args":{"action":"submit","text":"Book a table"}}]}}""")
+      d.live(LiveAudioCommand.ToolResult("c1", "{\"state\":\"accepted\"}")); d.drain()
+      d.message("""{"serverContent":{"turnComplete":true}}""") },
+  )
+  for ((name, scenario) in active) gemini().let { (driver, _) ->
+    scenario(driver)
+    driver.note()
     driver.io().clear()
-    driver.note()
-    check(driver.contextFrames() == 0) { "typed=$typed: the cancelled reply's turnComplete released context before B's answer" }
-    driver.message("""{"serverContent":{"outputTranscription":{"text":"Second answer"}}}""")
-    driver.invoke("flushContext")
-    check(driver.contextFrames() == 0) { "typed=$typed: context interrupted B's answer" }
-    driver.message("""{"serverContent":{"turnComplete":true}}""")
-    driver.io().clear()
-    driver.invoke("flushContext"); driver.invoke("flushContext")
-    check(driver.contextFrames() == 1) { "typed=$typed: context not sent exactly once after B's answer: ${driver.contextFrames()}" }
+    android.os.SystemClock.now += 60_000
+    repeat(3) { driver.message("""{"serverContent":{"turnComplete":true}}""") }
+    check(driver.historyFrames() == 0) { "$name: history was sent on the active connection" }
+    check(driver.kept() == 1) { "$name: late history was not kept for the next connection" }
     driver.close()
   }
-  gemini().let { (driver, _) ->
-    // A reply cancelled before any of it arrived: its turnComplete is still not B's.
-    driver.message("""{"serverContent":{"inputTranscription":{"text":"First question"}}}""")
-    listener(driver).localSpeechStarted()
-    driver.message("""{"serverContent":{"interrupted":true,"turnComplete":true}}""")
-    driver.io().setSpeech(false)
-    driver.note()
-    check(driver.contextFrames() == 0) { "an empty cancelled reply completed the newer turn" }
-    driver.message("""{"serverContent":{"turnComplete":true}}""")
-    driver.invoke("flushContext")
-    check(driver.contextFrames() == 1)
-    driver.close()
-  }
-  gemini().let { (driver, _) ->
-    // CON515-M2: 20 s of speech with no transcript and no pending context, then the note arrives just
-    // after the user stops: held until the reply completes.
-    listener(driver).localSpeechStarted()
-    android.os.SystemClock.now += 20_000
-    driver.invoke("flushContext")
-    driver.io().setSpeech(false)
-    driver.note()
-    check(driver.contextFrames() == 0) { "a long question's turn was treated as over when speech stopped" }
-    driver.message("""{"serverContent":{"inputTranscription":{"text":"A long question"}}}""")
-    driver.message("""{"serverContent":{"outputTranscription":{"text":"An answer"}}}""")
-    driver.message("""{"serverContent":{"turnComplete":true}}""")
-    driver.io().clear()
-    driver.invoke("flushContext")
-    check(driver.contextFrames() == 1)
-    driver.close()
-  }
-  gemini().let { (driver, _) ->
-    // Note first, then a long question: held throughout, released after its reply.
-    driver.note()
-    check(driver.contextFrames() == 1) { "an idle connection should take context at once" }
-    driver.live(LiveAudioCommand.ContextNote(NOTE + " (more)")); driver.drain()
-    listener(driver).localSpeechStarted()
-    android.os.SystemClock.now += 30_000
-    driver.invoke("flushContext")
-    driver.io().setSpeech(false)
-    driver.invoke("flushContext")
-    check(driver.contextFrames() == 1) { "context went out during or right after a long question" }
-    driver.message("""{"serverContent":{"turnComplete":true}}""")
-    driver.invoke("flushContext")
-    check(driver.contextFrames() == 2)
-    driver.close()
-  }
-  println("PASS CON514-M1/CON515 Gemini: context waits for its own turn's turnComplete and drained playback (spoken, reply-first, tool-only, typed, barge-in, long speech); no timeout")
+  println("PASS Gemini plan B: idle, barge-in, long speech, a previous reply's late first packet and a tool receipt send no history frame; the note is kept")
 
-  // CON514-m1: context accepted before or during a goAway replacement reaches the new connection once;
-  // a mute drops it, and ordinary commands still never cross to the new connection.
   EngineConfig.credential = "test-fixture"
   try {
     for (order in listOf("before", "during")) gemini().let { (driver, _) ->
@@ -217,22 +99,28 @@ fun main() {
       if (order == "during") driver.live(LiveAudioCommand.ContextNote(NOTE))
       driver.drain()
       driver.message("""{"setupComplete":{}}""")
-      driver.invoke("flushContext")
       val sent = driver.socket().messages.map(::JSONObject)
-      check(sent.count { it.toString().contains("dinner") || it.toString().contains("book the 7pm table") } == 1) { "$order: $sent" }
+      val replay = sent.filter { it.has("clientContent") }
+      check(replay.size == 1 && replay.single().toString().contains("book the 7pm table")) { "$order: $sent" }
       check(sent.none { it.optJSONObject("realtimeInput")?.optString("text") == "stale question" }) { "$order: a stale command crossed connections" }
+      // The same note again on the new connection is not repeated, and still not sent live.
+      driver.note()
+      check(driver.kept() == 1 && driver.historyFrames() == 1)
       driver.close()
     }
     gemini().let { (driver, _) ->
-      driver.live(LiveAudioCommand.ContextNote(NOTE))
-      driver.live(LiveAudioCommand.Mute(true))
-      driver.drain()
-      @Suppress("UNCHECKED_CAST") val history = driver.get("history") as java.util.ArrayDeque<LiveHistoryTurn>
-      check(history.none { it.text == NOTE }) { "context queued before a mute survived it" }
+      // A note accepted earlier rides the reconnect after a mute; one still queued when the mute lands is dropped.
+      driver.note()
+      driver.live(LiveAudioCommand.ContextNote(NOTE + " (queued)"))
+      driver.live(LiveAudioCommand.Mute(true)); driver.drain()
+      driver.live(LiveAudioCommand.Mute(false)); driver.drain()
+      driver.message("""{"setupComplete":{}}""")
+      val replay = driver.socket().messages.filter { JSONObject(it).has("clientContent") }
+      check(replay.size == 1 && replay.single().contains("book the 7pm table") && !replay.single().contains("(queued)")) { "$replay" }
       driver.close()
     }
   } finally { EngineConfig.credential = null }
-  println("PASS CON514-m1 Gemini: context queued before or during a goAway replacement is replayed once; a mute drops it; Text does not cross")
+  println("PASS Gemini plan B: a goAway replacement (note before or during) and the reconnect after a mute open with the late history once; a mute drops a still-queued note; Text does not cross")
 
   // Grok: a conversation item with no response.create, added only between turns.
   grok().let { (driver, events) ->

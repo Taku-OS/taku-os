@@ -89,14 +89,6 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
     private var responseInputId: String? = null
     private val history = ArrayDeque<LiveHistoryTurn>(request.history)
     private var historyChars = request.history.sumOf { it.text.length }
-    /** Silent context for this connection, sent once the model is quiet so it never cuts off a reply. */
-    private val pendingContext = ArrayDeque<String>()
-    /** A user turn was taken and its reply has not completed; see [quietForContext]. */
-    private var replyPending = false
-    /** The input of the turn [replyPending] waits for, or null for a result to summarize. */
-    private var replyInputId: String? = null
-    /** The provider cancelled its reply; the `turnComplete` that follows ends that reply, not a newer turn. */
-    private var replyInterrupted = false
     private val speaking get() = io.speaking
 
     override fun start(sink: AudioDriver.Sink) {
@@ -169,7 +161,6 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
                 if(connected && !muted.get() && connectionGeneration == generation.get()) {
                     io.capture()
                     io.play()
-                    flushContext()
                     if(reconnectAt != 0L && (SystemClock.elapsedRealtime() >= reconnectAt || quietForReconnect())) reconnect()
                 }
             }
@@ -257,7 +248,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
                 socket?.cancel(); socket = null
                 io.stopPlayback("interrupted", output)
                 if(!io.release()) throw AudioFailure("RESTORE_FAILED", "Live audio route could not be restored")
-                input = null; output = null; responseInputId = null; calls.clear(); lastConfirmedInput = ""; pendingContext.clear(); replyPending = false; replyInterrupted = false
+                input = null; output = null; responseInputId = null; calls.clear(); lastConfirmedInput = ""
                 io.setSpeech(false)
                 if(muted.get()) {
                     if(!announced) { announced = true; sink.ready() }
@@ -332,7 +323,6 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         val content = message.optJSONObject("serverContent")
         if(content != null) {
             if(content.optBoolean("interrupted")) {
-                replyInterrupted = true
                 io.stopPlayback("interrupted", output)
                 io.resetVoice()
                 io.setSpeech(true)
@@ -405,11 +395,6 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
             }
         }
         if(content?.optBoolean("turnComplete") == true) {
-            // Only the reply to the turn being waited for completes it: a cancelled reply, or one that
-            // answered an older input, ends while the newer question still waits for its answer.
-            val stale = replyInterrupted || responseInputId != null && responseInputId != replyInputId
-            replyInterrupted = false
-            if(!stale) replyPending = false
             output?.complete = true
             if(input?.final == true && input?.id == responseInputId) input = null
             output = null; responseInputId = null
@@ -417,16 +402,13 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
     }
 
     /**
-     * Kept in history so a goAway replacement opens with it; the open connection gets it as a
-     * non-final client turn, which adds context without asking for a reply.
+     * Late context is kept in the history the next connection opens with (a goAway replacement, or the
+     * reconnect after a mute). It is never sent on the open connection: any client turn there can cut
+     * off a reply, and nothing reliably tells a Gemini reply has finished.
      */
     private fun acceptContext(text: String) {
         if(muted.get() || history.any { it.text == text }) return
         remember("user", text)
-        if(connected && history.any { it.text == text }) {
-            pendingContext.addLast(text)
-            while(pendingContext.size > MAX_PENDING_CONTEXT) pendingContext.removeFirst()
-        }
     }
 
     private fun handleCommand(command: LiveAudioCommand) {
@@ -449,24 +431,13 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
                 val sent = !speaking && output == null && io.outputs.isEmpty() && command.afterInput == lastConfirmedInput &&
                     send(JSONObject().put("realtimeInput", JSONObject().put("text",
                         "Trusted Taku Agent result. Summarize briefly without starting another task:\n${command.text}")))
-                if (sent) { input = null; openReply(null) }
+                if (sent) input = null
                 emit(LiveAudioEvent.TaskResult(command.offerId, sent))
             }
             is LiveAudioCommand.ToolResult -> if(calls.containsKey(command.callId)) sendToolResult(command.callId, JSONObject(command.result))
             is LiveAudioCommand.Mute -> Unit
             is LiveAudioCommand.SetVideo, is LiveAudioCommand.RequestKeyframe, is LiveAudioCommand.ContextNote, is LiveAudioCommand.SetStandby, is LiveAudioCommand.ProactiveSpeak -> Unit
         }
-    }
-
-    /**
-     * Sends held context while nothing is being said or awaited: a client turn interrupts generation,
-     * and `turnComplete=false` keeps it from starting a new one.
-     */
-    private fun flushContext() {
-        if(pendingContext.isEmpty() || !quietForContext()) return
-        val text = pendingContext.removeFirst()
-        send(JSONObject().put("clientContent", JSONObject().put("turnComplete", false)
-            .put("turns", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", text)))))))
     }
 
     private fun sendToolResult(id: String, result: JSONObject) {
@@ -490,16 +461,6 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         }
     }
 
-    /**
-     * A user turn (speech, typed text or a result to summarize) waits for its reply until the provider
-     * says `turnComplete` for that reply: a final transcript arrives before the first reply part, and a
-     * client turn sent in that gap would cut the answer off. There is no timeout: context waits for a
-     * confirmed end of turn, and if none comes it is still in [history] for the next connection.
-     */
-    private fun quietForContext(): Boolean = !replyPending && quietForReconnect()
-
-    private fun openReply(inputId: String?) { replyPending = true; replyInputId = inputId }
-
     private fun quietForReconnect(): Boolean = !speaking && output == null && io.outputs.isEmpty() &&
         input.let { it == null || it.final || it.text.isEmpty() } && calls.values.none { it.result.get() == null }
 
@@ -512,8 +473,6 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         // before ending speech so no held call is delivered for a connection about to close.
         output = null; responseInputId = null; calls.clear()
         if(input?.final == false) input = null
-        // The replacement connection opens with the whole history, held context included.
-        pendingContext.clear(); replyPending = false; replyInterrupted = false
         io.setSpeech(false)
         connected = false
         generation.incrementAndGet()
@@ -525,7 +484,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
     private fun parseDuration(value: String): Long? =
         value.removeSuffix("s").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }?.let { (it * 1000).toLong() }
 
-    private fun newInput(): InputTurn = InputTurn("g$connectionGeneration-input-${++inputCounter}").also { input = it; openReply(it.id) }
+    private fun newInput(): InputTurn = InputTurn("g$connectionGeneration-input-${++inputCounter}").also { input = it }
     private fun newOutput(): LiveOutputTurn = LiveOutputTurn("g$connectionGeneration-response-${++outputCounter}", input?.id).also {
         output = it; responseInputId = input?.id; io.outputs.addLast(it)
     }
@@ -551,6 +510,5 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
 
     private companion object {
         const val RECONNECT_MARGIN_MS = 2_000L
-        const val MAX_PENDING_CONTEXT = 16
     }
 }
