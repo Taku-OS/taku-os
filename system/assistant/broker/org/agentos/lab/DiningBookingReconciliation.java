@@ -3,12 +3,19 @@ package org.agentos.lab;
 import java.io.File;
 import java.io.IOException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Reads a native OpenTable receipt after a booking task ends without interacting with the app. */
+/** Recovers a native OpenTable receipt after the exact booking task ends. */
 final class DiningBookingReconciliation {
     private static final String PACKAGE = DiningBookingInput.PACKAGE;
+    // Leave room in Assistant's 90 s recovery RPC for teardown and the bounded
+    // command runner's admission and forced termination waits.
+    static final long WORK_LIMIT_MS = 50_000;
+    static final long CLEANUP_LIMIT_MS = 8_000;
+    static final long STEP_LIMIT_MS = 7_000;
+    private static final String TIMEOUT = "BOOKING_RECOVERY_TIMEOUT";
 
     private DiningBookingReconciliation() {}
 
@@ -71,15 +78,36 @@ final class DiningBookingReconciliation {
     }
 
     static JSONObject control(JSONObject input, DiningBookingInput.Request request) throws Exception {
+        if (!DiningBookingInput.RECOVER.equals(input.optString("action")))
+            return control(input, request, 0);
+        long deadline = deadlineAfter(WORK_LIMIT_MS);
+        try (CleanupWork waits = boundedWaits(deadline)) {
+            return control(input, request, deadline);
+        } catch (TimeoutException expired) {
+            throw new IOException(TIMEOUT, expired);
+        } catch (CleanupWork.WaitFailed failed) {
+            if (failed.getCause() instanceof TimeoutException) throw new IOException(TIMEOUT, failed);
+            throw failed;
+        }
+    }
+
+    private static JSONObject control(JSONObject input, DiningBookingInput.Request request, long deadline)
+            throws Exception {
         Target original = original(input.optJSONObject("binding"));
         File directory = new File(TaskBroker.TASKS, request.task());
-        if (!new File(directory, "done").isFile()) throw error("BOOKING_RECONCILE_TASK_NOT_ENDED");
+        requireEnded(directory);
         JSONObject saved = new JSONObject(TaskBroker.read(new File(directory, "request.json")));
         DiningBookingInput.requireBooking(request, saved, saved.optString("conversationId"));
         requireIdle(request.thread());
 
         int user = PhoneAppCatalog.currentUser();
         WorkspacePolicy.requireAppAllowed(PACKAGE);
+        if (DiningBookingInput.RECOVER.equals(input.optString("action"))) {
+            if (!"full".equals(saved.optString("permissionMode", "full"))) {
+                throw error("BOOKING_PERMISSION_DENIED");
+            }
+            return recover(input, request, directory, user, deadline);
+        }
         JSONArray tasks = DiningPollInput.taskInventory();
         DedicatedScreens registry = DedicatedScreensOnDevice.shared();
         if (original != null && original.userId() == user
@@ -93,6 +121,61 @@ final class DiningBookingReconciliation {
             });
         }
         return read(input, request, directory, foreground(tasks, user), null, null);
+    }
+
+    private static JSONObject recover(JSONObject input, DiningBookingInput.Request request, File directory,
+            int user, long deadline) throws Exception {
+        var automation = PhoneTextInput.AUTOMATION_LOCK;
+        if (!automation.tryLock(Math.min(3_000, remainingMillis(deadline)), TimeUnit.MILLISECONDS))
+            throw error("BOOKING_RECEIPT_BUSY");
+        try {
+            DiningBookingRecoveryScreen.Guard guard = () -> {
+                remainingMillis(deadline);
+                requireIdle(request.thread());
+                requireEnded(directory);
+                try (CleanupWork.Held held = NativeBridge.lock()) {
+                    if (!"full".equals(NativeBridge.phonePermissions.getOrDefault(request.thread(), "full"))) {
+                        throw error("BOOKING_PERMISSION_DENIED");
+                    }
+                }
+                DiningBookingRecoveryScreen.requireAvailable(user);
+            };
+            guard.verify();
+            DiningPollInput.requireAutomationAvailable();
+            try (DiningBookingRecoveryScreen screen = DiningBookingRecoveryScreen.open(user)) {
+                Target target = screen.launch(guard);
+                guard.verify();
+                screen.verify(target);
+                JSONObject result = DiningPollInput.nativeCall(
+                        target.callback(input, request.task()).put("recoveryScreen", true), deadline);
+                guard.verify();
+                screen.verify(target);
+                if (result.optBoolean("cancelled")) throw error("BOOKING_RECEIPT_TARGET_CHANGED");
+                return result;
+            }
+        } finally {
+            automation.unlock();
+        }
+    }
+
+    static long deadlineAfter(long millis) {
+        return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+    }
+
+    static long remainingMillis(long deadline) throws TimeoutException {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) throw new TimeoutException(TIMEOUT);
+        return Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining));
+    }
+
+    static CleanupWork boundedWaits(long deadline) {
+        return new CleanupWork(() -> {
+            try {
+                return Math.min(STEP_LIMIT_MS, remainingMillis(deadline));
+            } catch (TimeoutException expired) {
+                throw new CleanupWork.WaitFailed(expired);
+            }
+        });
     }
 
     private static boolean visibleOriginal(Target original, JSONArray tasks) throws Exception {
@@ -123,7 +206,7 @@ final class DiningBookingReconciliation {
     private static void verify(DiningBookingInput.Request request, File directory, Target target,
             DedicatedScreens registry, PhoneExecutionScreens.Lease lease) throws Exception {
         requireIdle(request.thread());
-        if (!new File(directory, "done").isFile()) throw error("BOOKING_RECONCILE_TASK_NOT_ENDED");
+        requireEnded(directory);
         if (PhoneAppCatalog.currentUser() != target.userId()) throw error("ANDROID_USER_CHANGED");
         WorkspacePolicy.requireAppAllowed(PACKAGE);
         JSONArray tasks = DiningPollInput.taskInventory();
@@ -136,6 +219,10 @@ final class DiningBookingReconciliation {
                 throw error("BOOKING_RECEIPT_TARGET_CHANGED");
         }
         PhoneGestures.requireIdle();
+    }
+
+    private static void requireEnded(File directory) throws IOException {
+        if (!new File(directory, "done").isFile()) throw error("BOOKING_RECONCILE_TASK_NOT_ENDED");
     }
 
     private static void requireIdle(String thread) throws Exception {

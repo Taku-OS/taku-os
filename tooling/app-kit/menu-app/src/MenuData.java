@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Currency;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -73,17 +74,27 @@ public final class MenuData {
         Images images = new Images(source.getParent(), project);
         validateMenu(menu, images);
         JSONArray dishes = menu.getJSONArray("dishes");
+        long stepStart = System.nanoTime();
         PostCandidates.enrich(source.resolveSibling("post-candidates.json"), menu.getJSONObject("venue"), dishes);
+        reportStepTime("verify-posts", stepStart);
         List<JSONObject> missingArtwork = new ArrayList<>();
         for (int index = 0; index < dishes.length(); index++) {
             JSONObject dish = dishes.getJSONObject(index);
             if (dish.getString("image").isEmpty()) missingArtwork.add(dish);
         }
+        stepStart = System.nanoTime();
         MenuDishArtwork.generate(missingArtwork, images::saveArtwork);
+        reportStepTime("generate-artwork", stepStart);
         images.writeGeneratedCover(dishes);
+        PostCandidates.fillThumbnails(dishes, images);
         Files.write(project.resolve("assets/menu-data.json"),
                 menu.toString().getBytes(StandardCharsets.UTF_8));
         writeLabel(project, menu.getJSONObject("venue").getString("name"));
+    }
+
+    private static void reportStepTime(String step, long start) {
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        System.err.println("Menu timing: " + step + " " + elapsed + " ms");
     }
 
     private static void writeLabel(Path project, String name) throws IOException {
@@ -281,6 +292,8 @@ public final class MenuData {
         private static final int MAX_CANDIDATES = 8;
         private static final int MAX_PARALLEL = 4;
         private static final int BATCH_SECONDS = 6;
+        private static final int THUMBNAIL_SECONDS = 2;
+        private static final int THUMBNAIL_BYTES = 512 * 1024;
         private static final int PAGE_BYTES = 2 * 1024 * 1024;
         private static final int OEMBED_BYTES = 16 * 1024;
         private static final String YOUTUBE = "https://www.youtube.com";
@@ -308,13 +321,28 @@ public final class MenuData {
 
         private record Verified(Candidate candidate, Video video) {}
 
+        private record Thumbnail(String videoId, byte[] image) {}
+
         static void enrich(Path sidecar, JSONObject venue, JSONArray dishes) throws JSONException {
+            int verifiedInputs = 0;
+            for (int index = 0; index < dishes.length(); index++) {
+                verifiedInputs += dishes.getJSONObject(index).getJSONArray("recommendations").length();
+            }
+            System.err.println("Menu posts: " + verifiedInputs + " verified input recommendations");
+
             String place = venue.getString("placeId");
             String[] address = venue.getString("address").split(",", 3);
             Branch branch = new Branch(words(venue.getString("name")), addressWords(address[0]),
                     address.length > 1 ? words(address[1]) : "");
             if (place.isEmpty() || branch.name().isEmpty() || !STREET_NUMBER.matcher(branch.street()).find()
-                    || !branch.street().matches(".*\\p{L}.*") || !Files.isRegularFile(sidecar)) return;
+                    || !branch.street().matches(".*\\p{L}.*")) {
+                System.err.println("Menu post candidates: no verifiable branch address");
+                return;
+            }
+            if (!Files.isRegularFile(sidecar)) {
+                System.err.println("Menu post candidates: no indexed input");
+                return;
+            }
 
             List<Candidate> candidates;
             try {
@@ -323,27 +351,70 @@ public final class MenuData {
                 System.err.println("Menu post candidates: invalid optional input");
                 return;
             }
-            if (candidates.isEmpty()) return;
+            if (candidates.isEmpty()) {
+                System.err.println("Menu post candidates: no eligible indexed input");
+                return;
+            }
 
-            ExecutorService workers = Executors.newFixedThreadPool(Math.min(MAX_PARALLEL, candidates.size()), task -> {
-                Thread thread = new Thread(task, "menu-post-verification");
-                thread.setDaemon(true);
-                return thread;
-            });
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(BATCH_SECONDS);
             List<Callable<Verified>> checks = new ArrayList<>();
             for (Candidate candidate : candidates) {
                 checks.add(() -> verify(candidate, branch, deadline));
             }
             int added = 0;
+            for (Verified result : fetchAll(checks, deadline)) {
+                if (add(result, place)) added++;
+            }
+            System.err.println("Menu post candidates: added " + added + " of " + candidates.size());
+        }
+
+        static void fillThumbnails(JSONArray dishes, Images images) throws JSONException {
+            Map<String, List<JSONObject>> byVideo = new LinkedHashMap<>();
+            for (int index = 0; index < dishes.length(); index++) {
+                JSONArray posts = dishes.getJSONObject(index).getJSONArray("recommendations");
+                for (int postIndex = 0; postIndex < posts.length(); postIndex++) {
+                    JSONObject post = posts.getJSONObject(postIndex);
+                    if (!post.optString("thumbnail").isEmpty()) continue;
+                    String id = RecommendationLinks.youtubeId(post.getString("url"));
+                    if (id == null || byVideo.size() == MAX_CANDIDATES && !byVideo.containsKey(id)) continue;
+                    byVideo.computeIfAbsent(id, key -> new ArrayList<>()).add(post);
+                }
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(THUMBNAIL_SECONDS);
+            List<Callable<Thumbnail>> requests = new ArrayList<>();
+            for (String id : byVideo.keySet()) {
+                requests.add(() -> new Thumbnail(id, fetch(
+                        "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg", THUMBNAIL_BYTES, deadline)));
+            }
+            int saved = 0;
+            for (Thumbnail thumbnail : fetchAll(requests, deadline)) {
+                String localPath = images.saveThumbnail(thumbnail.image());
+                if (localPath.isEmpty()) continue;
+                for (JSONObject post : byVideo.get(thumbnail.videoId())) {
+                    post.put("thumbnail", localPath);
+                }
+                saved++;
+            }
+            System.err.println("Menu post covers: packaged " + saved + " of " + requests.size() + " requested covers");
+        }
+
+        private static <T> List<T> fetchAll(List<Callable<T>> requests, long deadline) {
+            if (requests.isEmpty()) return List.of();
+            List<T> results = new ArrayList<>();
+            ExecutorService workers = Executors.newFixedThreadPool(Math.min(MAX_PARALLEL, requests.size()), task -> {
+                Thread thread = new Thread(task, "menu-post-fetch");
+                thread.setDaemon(true);
+                return thread;
+            });
             try {
-                for (Future<Verified> check : workers.invokeAll(checks, BATCH_SECONDS, TimeUnit.SECONDS)) {
+                long remaining = Math.max(0, deadline - System.nanoTime());
+                for (Future<T> check : workers.invokeAll(requests, remaining, TimeUnit.NANOSECONDS)) {
                     if (check.isCancelled()) continue;
                     try {
-                        Verified result = check.get();
-                        if (result != null && add(result, place)) added++;
+                        T result = check.get();
+                        if (result != null) results.add(result);
                     } catch (ExecutionException ignored) {
-                        // Verification is optional and a failed request cannot invalidate the menu.
+                        // An unavailable post or thumbnail must not invalidate the menu.
                     }
                 }
             } catch (InterruptedException interrupted) {
@@ -351,7 +422,7 @@ public final class MenuData {
             } finally {
                 workers.shutdownNow();
             }
-            System.err.println("Menu post candidates: added " + added + " of " + candidates.size());
+            return results;
         }
 
         private static List<Candidate> read(Path sidecar, JSONArray dishes, Branch branch)
@@ -406,7 +477,7 @@ public final class MenuData {
             Video original = null;
             try {
                 long pageDeadline = Math.min(deadline, System.nanoTime() + TimeUnit.SECONDS.toNanos(2));
-                original = pageVideo(fetch(watch, PAGE_BYTES, pageDeadline));
+                original = pageVideo(new String(fetch(watch, PAGE_BYTES, pageDeadline), StandardCharsets.UTF_8));
             } catch (IOException | JSONException ignored) {
                 // The platform's oEmbed response can identify a post when the page is inaccessible.
             }
@@ -414,8 +485,8 @@ public final class MenuData {
                 if (!branch.matches(original.title() + " " + original.description())) return null;
             } else {
                 try {
-                    original = embedVideo(fetch(YOUTUBE + "/oembed?format=json&url="
-                            + URLEncoder.encode(watch, "UTF-8"), OEMBED_BYTES, deadline));
+                    original = embedVideo(new String(fetch(YOUTUBE + "/oembed?format=json&url="
+                            + URLEncoder.encode(watch, "UTF-8"), OEMBED_BYTES, deadline), StandardCharsets.UTF_8));
                 } catch (IOException | JSONException | IllegalArgumentException failure) {
                     return null;
                 }
@@ -450,7 +521,7 @@ public final class MenuData {
             return new Video(frame.group(1), embed.getString("title"), embed.getString("author_name"), "");
         }
 
-        private static String fetch(String address, int maximum, long deadline) throws IOException {
+        private static byte[] fetch(String address, int maximum, long deadline) throws IOException {
             var url = URI.create(address).toURL();
             Proxy proxy = configuredProxy();
             HttpURLConnection connection = (HttpURLConnection) (proxy == null
@@ -466,7 +537,7 @@ public final class MenuData {
                     while (true) {
                         remainingMillis(deadline);
                         int count = input.read(buffer);
-                        if (count < 0) return response.toString(StandardCharsets.UTF_8.name());
+                        if (count < 0) return response.toByteArray();
                         if (response.size() + count > maximum) throw new IOException("Post metadata exceeds size limit");
                         response.write(buffer, 0, count);
                     }
@@ -605,6 +676,41 @@ public final class MenuData {
             totalEncodedBytes += artwork.length;
             totalPixels += pixels;
             return true;
+        }
+
+        String saveThumbnail(byte[] jpeg) {
+            if (totalBytes + jpeg.length > MAX_TOTAL_IMAGE_BYTES) return "";
+            long previousPixels = totalPixels;
+            Path destination = null;
+            Bitmap bitmap = null;
+            boolean saved = false;
+            try {
+                bitmap = decodeImage("post.jpg", jpeg);
+                Path directory = project.resolve("assets/images");
+                Files.createDirectories(directory);
+                destination = Files.createTempFile(directory, "post-", ".jpg");
+                writeBitmap(bitmap, destination, Bitmap.CompressFormat.JPEG, 90);
+                long bytes = Files.size(destination);
+                if (totalEncodedBytes + bytes > MAX_TOTAL_IMAGE_BYTES) return "";
+                totalBytes += jpeg.length;
+                totalEncodedBytes += bytes;
+                saved = true;
+                return "images/" + destination.getFileName();
+            } catch (IOException | IllegalArgumentException invalid) {
+                return "";
+            } finally {
+                if (bitmap != null) bitmap.recycle();
+                if (!saved) {
+                    totalPixels = previousPixels;
+                    if (destination != null) {
+                        try {
+                            Files.delete(destination);
+                        } catch (IOException ignored) {
+                            // The builder's temporary project is removed after packaging.
+                        }
+                    }
+                }
+            }
         }
 
         void writeGeneratedCover(JSONArray dishes) throws IOException, JSONException {

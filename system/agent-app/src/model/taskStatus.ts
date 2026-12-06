@@ -15,6 +15,56 @@ export interface TaskState {
   status: TaskStatus;
   /** The requests this Task is waiting on, oldest first, that a card can show. */
   questions: PendingQuestion[];
+  /** What its running turn is doing now (broker `native.step`); absent when the runtime has not said. */
+  step?: TaskStep;
+  /** The running turn, which Stop interrupts; '' when none has started. */
+  turnId?: string;
+  /** A published task still queued or starting, which Stop cancels instead. */
+  queuedTaskId?: string;
+  /**
+   * This run of the Task: its published task, else its turn. It stays the same from queued to
+   * running and changes when the Task runs again, so an opened card belongs to one run.
+   */
+  runId?: string;
+  /** The running turn's own plan (`native.plan`, the runtime's turn/plan/updated), when it keeps one. */
+  plan?: TaskPlan;
+}
+
+export type PlanStepStatus = 'pending' | 'inProgress' | 'completed';
+/** A turn's plan as the runtime writes it: why, and its steps in order (1-2 1725:2886). */
+export interface TaskPlan {
+  explanation: string;
+  steps: {text: string; status: PlanStepStatus}[];
+}
+
+export function taskPlan(value: unknown): TaskPlan | undefined {
+  const plan = record(value);
+  const steps = list(plan.plan).map(record).map(item => {
+    const raw = string(item.status);
+    const status: PlanStepStatus = raw === 'completed' ? 'completed' : raw === 'inProgress' || raw === 'in_progress' ? 'inProgress' : 'pending';
+    return {text: string(item.step).trim(), status};
+  }).filter(step => step.text);
+  const explanation = string(plan.explanation).trim();
+  return steps.length || explanation ? {explanation, steps} : undefined;
+}
+
+/**
+ * The running turn's current item, as the broker copies it from the runtime (TurnStep.java): the
+ * item type, a tool call's own names, and the heading of the turn's latest reasoning summary.
+ */
+export interface TaskStep {
+  type: string;
+  tool: string;
+  server: string;
+  namespace: string;
+  title: string;
+}
+
+export function taskStep(value: unknown): TaskStep | undefined {
+  const step = record(value);
+  const type = string(step.type);
+  if (!type) return undefined;
+  return {type, tool: string(step.tool), server: string(step.server), namespace: string(step.namespace), title: string(step.title).trim()};
 }
 
 /**
@@ -59,7 +109,16 @@ export function taskState(read: unknown, threadId: string): TaskState | null {
   const status: TaskStatus = questions.length > 0 || working && unsupported > 0 ? 'needsYou'
     : working ? 'inProgress'
     : ['failed', 'needs_user'].includes(string(task.state)) ? 'failed' : 'done';
-  return {status, questions};
+  if (!working) return {status, questions};
+  const result: TaskState = {status, questions};
+  const step = taskStep(native.step), plan = taskPlan(native.plan), turnId = string(native.activeTurnId);
+  if (step) result.step = step;
+  if (plan) result.plan = plan;
+  const published = task.published === true ? string(task.id) : '';
+  if (turnId) result.turnId = turnId;
+  else if (published) result.queuedTaskId = published;
+  if (published || turnId) result.runId = published || turnId;
+  return result;
 }
 
 /** The same state for the conversation that is open, from the session the chat already follows. */
@@ -70,8 +129,14 @@ export function sessionTaskState(session: SessionView): TaskState | null {
   return {status, questions: session.questions};
 }
 
+const sameStep = (a: TaskStep | undefined, b: TaskStep | undefined) => a === b || !!a && !!b
+  && a.type === b.type && a.tool === b.tool && a.server === b.server && a.namespace === b.namespace && a.title === b.title;
+
+const samePlan = (a: TaskPlan | undefined, b: TaskPlan | undefined) => a === b || !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
+
 function sameState(a: TaskState | undefined, b: TaskState): boolean {
-  return !!a && a.status === b.status && a.questions.length === b.questions.length
+  return !!a && a.status === b.status && sameStep(a.step, b.step) && samePlan(a.plan, b.plan)
+    && a.turnId === b.turnId && a.queuedTaskId === b.queuedTaskId && a.runId === b.runId && a.questions.length === b.questions.length
     && a.questions.every((question, index) => question.key === b.questions[index].key);
 }
 
@@ -123,9 +188,38 @@ export function roundTasks(board: TaskBoard, ids: readonly string[], round: numb
 }
 
 /**
- * The capsules under the title: the Tasks at work, in the list's own order (newest first). A
- * capsule keeps its place when its status changes, so answering a Task turns its capsule where
- * the eye already is instead of moving it.
+ * The Tasks pinned under the title (Figma 1-0 1725:1986): those working, in the list's own order
+ * (newest first). A Task that needs the user, or has finished, leaves the row for a card in the
+ * stream ([taskCards]).
+ */
+export function pinnedTasks<T extends {id: string}>(tasks: readonly T[], board: TaskBoard): {thread: T; state: TaskState; step?: TaskStep}[] {
+  const pinned: {thread: T; state: TaskState; step?: TaskStep}[] = [];
+  for (const thread of tasks) {
+    const state = board.states[thread.id];
+    if (state?.status === 'inProgress' && !board.answered[thread.id]) pinned.push(state.step ? {thread, state, step: state.step} : {thread, state});
+  }
+  return pinned;
+}
+
+const PLAN_MARK: Record<PlanStepStatus, string> = {completed: '✓', inProgress: '→', pending: '·'};
+
+/**
+ * What "Ask Taku" on an expanded Task quotes into TAKU's composer (the composer's `task` quote,
+ * shared with the Quote menu): the Task's name as the title, and as text its status line, then the
+ * plan's explanation and its steps, one per line, marked ✓ done, → running, · to do. Bounded far
+ * below the quote's 2000-character limit.
+ */
+export function taskQuote(id: string, title: string, statusLine: string, plan: TaskPlan | undefined): {kind: 'task'; id: string; title: string; text: string} {
+  const lines = [statusLine.trim()];
+  if (plan?.explanation) lines.push(plan.explanation);
+  for (const step of plan?.steps.slice(0, 20) ?? []) lines.push(`${PLAN_MARK[step.status]} ${step.text}`);
+  const text = lines.filter(Boolean).join('\n');
+  return {kind: 'task', id, title: title.slice(0, 120), text: text.length > 1500 ? `${text.slice(0, 1499)}…` : text};
+}
+
+/**
+ * The Tasks at work, in the list's own order (newest first). A capsule keeps its place when its
+ * status changes, so answering a Task turns its capsule where the eye already is instead of moving it.
  */
 export function liveTasks<T extends {id: string}>(tasks: readonly T[], board: TaskBoard): {thread: T; status: LiveTaskStatus}[] {
   const live: {thread: T; status: LiveTaskStatus}[] = [];
@@ -190,7 +284,8 @@ export function taskDecision(questions: readonly PendingQuestion[], labels: {all
 
 export interface TaskCard<T> {
   thread: T;
-  status: LiveTaskStatus;
+  /** `done`: the Task finished (or failed) and its reply is unread; its card opens it. */
+  status: LiveTaskStatus | 'done';
   /** The request to decide; null once the Task is working on the user's answer. */
   decision: TaskDecision | null;
   /** The choice the user made from the main stream; '' while the Task still needs them. */
@@ -198,10 +293,11 @@ export interface TaskCard<T> {
 }
 
 /**
- * The Task cards in the main stream: every Task that needs the user, and a Task the user just
- * answered from here for as long as it keeps working on that answer.
+ * The Task cards in the main stream: every Task that needs the user, a Task the user just answered
+ * from here for as long as it keeps working on that answer, and every Task that finished with a
+ * reply the user has not read (the list's `unread`), until it is opened.
  */
-export function taskCards<T extends {id: string}>(tasks: readonly T[], board: TaskBoard,
+export function taskCards<T extends {id: string; unread?: boolean; working?: boolean}>(tasks: readonly T[], board: TaskBoard,
   labels: {allowOnce: string; decline: string}): TaskCard<T>[] {
   const cards: TaskCard<T>[] = [];
   for (const thread of tasks) {
@@ -209,6 +305,8 @@ export function taskCards<T extends {id: string}>(tasks: readonly T[], board: Ta
     if (state?.status === 'needsYou') cards.push({thread, status: 'needsYou', decision: taskDecision(state.questions, labels), answer: ''});
     else if (state?.status === 'inProgress' && board.answered[thread.id])
       cards.push({thread, status: 'inProgress', decision: null, answer: board.answered[thread.id]});
+    else if (thread.unread && !thread.working && (state === undefined || state.status === 'done' || state.status === 'failed'))
+      cards.push({thread, status: 'done', decision: null, answer: ''});
   }
   return cards;
 }

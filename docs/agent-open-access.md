@@ -32,15 +32,19 @@ Permission Center** (`content://org.agentos.assistant.permissions`, persisted at
 Permissions`):
 
 - **`deny` (default)**: rejects all ungranted third-party app access across
-  `memory.read`, `memory.write`, `taku.control`, and `taku.root` (including the
-  `\0taku-godmode` and `\0taku-agent-native` local sockets).
+  `memory.read`, `memory.write`, `taku.control`, `taku.root`, and
+  `taku.agent.invoke` ([notification AI actions](notification-agent-actions.md)) (including the
+  `\0taku-godmode` and `\0taku-agent-native` local sockets). Its only per-app exception is
+  `taku.agent.invoke` from the user's own manual grant for that app (the lock-screen consent alert's
+  Allow or the App Permissions switch); Allow never changes the mode, other stored grants stay
+  inactive, and CLI callers cannot grant that exception (`DENY_MODE_LOCKED`).
 - **`manual`**: requires explicit user toggles in the App Permissions UI per
   `(packageName, certSha256)`; CLI callers cannot escalate out of `manual` mode
   or modify per-app grants (`MANUAL_MODE_LOCKED`).
 - **`auto`**: evaluates non-root requests (`memory.read`, `taku.control`) via
   deterministic package checks and bounded model review cached per APK
-  fingerprint; `memory.write` and `taku.root` remain manual-only.
-- **`yolo`**: grants `memory.read`, `memory.write`, and `taku.control` to
+  fingerprint; `memory.write`, `taku.root` and `taku.agent.invoke` remain manual-only.
+- **`yolo`**: grants `memory.read`, `memory.write`, `taku.control`, and `taku.agent.invoke` to
   installed apps, while `taku.root` always needs a manual grant for the specific
   app, bound to its signing certificate. An app without a single signing
   certificate (multiple or rotated signers) can't hold `taku.root`; `check`,
@@ -65,7 +69,7 @@ When authorized under an active mode or grant, the following surfaces are expose
 | `org.agentos.assistant.open-access` / `account/login/start`, `account/login/cancel` | Starts or cancels ChatGPT sign-in and returns the official sign-in URL or device code the account page shows; `open:true` also opens the browser, as Home's ChatGPT chip does. May switch the assistant from Magpie to ChatGPT mode first. |
 | `org.agentos.assistant.open-access` / `jev/status`, `jev/enable`, `jev/connect` | Reads Jev's switch and decision model; `jev/enable` switches Jev on with a Jev model Magpie already serves; `jev/connect` adds a TypeSafe or OpenRouter key as a Magpie provider, binds its Jev model and switches Jev on — the same operations as the onboarding Jev chip. |
 | `org.agentos.assistant.open-access` / `dining/poll/send-*`, `dining/poll/send` | Requires `taku.root`. Uses the same candidate reply and WhatsApp poll journal as the native share UI. The journal contains the group, question, options and task identity. Preparing or sending requires the active execution task bound to that intent. `send-status` can read the journal during WhatsApp automation. |
-| `org.agentos.assistant.open-access` / `dining/poll/state`, `dining/poll/watch`, booking decision and receipt methods | Requires `taku.root`. Reads the exact sent poll's watch and the booking offer, form, task and verified receipt. The native watch supplies actual vote counts. Booking actions require the current offer key and the same native validation as the GUI. |
+| `org.agentos.assistant.open-access` / `dining/poll/state`, `dining/poll/watch`, booking decision and receipt methods | Requires `taku.root`. Reads the exact sent poll's watch and the booking offer, form, task and verified receipt. The native watch supplies actual vote counts. A durable `bookingRecovery` record reports the same reconnect outcome as the GUI. Booking actions require the current offer key and the same native validation as the GUI. |
 | `org.agentos.assistant.open-access` / `dining/poll/calendar-*`, `dining/poll/ride-*` | Requires `taku.root`. Reads the Calendar and ride continuations for a verified reservation. The same offer keys and native forms govern GUI and Agent actions. The ride task hands its existing Uber screen to the user for the final decision. |
 | `org.agentos.assistant.open-access` / `account/status` | Reads whether ChatGPT is signed in, whether AI is available (ChatGPT or Magpie), the plan type and the account phase. The sign-in URL and one-time code are never included. |
 | `org.taku.widgets.data` | Reads media/alarm metadata, invokes media transport and launches the corresponding calendar/alarm/music UI. Third-party callers need `taku.control`. |

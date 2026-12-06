@@ -52,9 +52,14 @@ compile_jvm "$perm_out" "$cp:$ANDROID_JAR" \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
+ system/assistant/src/org/agentos/assistant/AgentActionPolicy.java \
  system/assistant/tests/org/agentos/lab/AppPermissionPolicyTest.java \
+ system/assistant/tests/org/agentos/lab/AgentInvokeScopeTest.java \
+ system/assistant/tests/org/agentos/assistant/AgentActionPolicyTest.java \
  system/assistant/tests/org/agentos/lab/NotebookSourceReviewTest.java \
  system/assistant/tests/org/agentos/ai/AiClientErrorTest.java
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AppPermissionPolicyTest
+"$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AgentInvokeScopeTest
+"$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AgentActionPolicyTest
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NotebookSourceReviewTest
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.ai.AiClientErrorTest

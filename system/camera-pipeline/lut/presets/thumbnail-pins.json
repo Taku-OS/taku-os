@@ -1,0 +1,45 @@
+{
+  "schema": "taku.film-catalog-thumbnail-pins.v1",
+  "thumbnails": {
+    "cool-film": {
+      "file": "thumbnails/cool-film.png",
+      "sha256": "51d36dd4727c6492cd3686bdf8e8efa6af5e16123d0d9bdeacf56af4a662b2b8"
+    },
+    "date-film": {
+      "file": "thumbnails/date-film.png",
+      "sha256": "71b7048e65efd8d6191b7d7b4d3861fc6510b7659c38ccac5dc988131da5a519"
+    },
+    "disposable": {
+      "file": "thumbnails/disposable.png",
+      "sha256": "b95b22786e25a03834e517f8fe08b92dab6210e0ce2e61217eebfd783fdb2ba8"
+    },
+    "dusty-film": {
+      "file": "thumbnails/dusty-film.png",
+      "sha256": "fe01a49b11d575c2a23db613086d2f9e07c0220f23fcd0d5081b73235d0bb8fd"
+    },
+    "faded-vintage": {
+      "file": "thumbnails/faded-vintage.png",
+      "sha256": "8e843331a743911d1c245cddc4e287e8d953fa7f02ff304d0c83c50d422425a6"
+    },
+    "instant-color": {
+      "file": "thumbnails/instant-color.png",
+      "sha256": "1c510ff8ff495e9e5c31ffca20ecaeecd62535506a7df86d4a583361cd0a1d50"
+    },
+    "lomo-contrast": {
+      "file": "thumbnails/lomo-contrast.png",
+      "sha256": "c73d484b89f4530af1167d2176f6aec39df8d7f1d27c666f00a9426dfd1e3912"
+    },
+    "mono-grain": {
+      "file": "thumbnails/mono-grain.png",
+      "sha256": "3649fe159bd18a93154ec63468eb2b5ecd97032c4c74026702fdb6d8685bec93"
+    },
+    "night-flash": {
+      "file": "thumbnails/night-flash.png",
+      "sha256": "484b96135fd81c92577856a1ca7fc33314cca43cd3aca3ac93b918a3b3360c87"
+    },
+    "warm-film": {
+      "file": "thumbnails/warm-film.png",
+      "sha256": "67b964a5b3bb7ac33864097eb31ee45141253fc4b8bf671a318acd29c371e941"
+    }
+  }
+}

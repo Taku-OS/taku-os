@@ -28,6 +28,17 @@ test('a query filters across name, description and category; blank categories re
   assert.deepEqual(marketSections(installed, [], 'zzz', 'Popular'), []);
 });
 
+test('community entries not installed come last under their own title; installed ones join their category', () => {
+  const installed = [plugin('org.taku.rea', 'REA', {category: 'Developer tools', installed: true})];
+  const catalog = [plugin('zeta', 'zeta', {category: 'community', trust: 'community'}), plugin('alpha', 'alpha', {category: 'community', trust: 'community'})];
+  const sections = marketSections(installed, catalog, '', 'Popular', 'Community');
+  assert.deepEqual(sections.map(s => [s.key, s.title, s.items.map(i => i.id)]), [
+    ['category:Developer tools', 'Developer tools', ['org.taku.rea']],
+    ['community', 'Community', ['alpha', 'zeta']],
+  ]);
+  assert.deepEqual(marketSections(installed, catalog, 'zet', 'Popular', 'Community').map(s => s.key), ['community']);
+});
+
 test('the installed strip shows seven marks, or six and +N', () => {
   assert.deepEqual(installedStrip([1, 2, 3]), {shown: [1, 2, 3], more: 0});
   assert.deepEqual(installedStrip([1, 2, 3, 4, 5, 6, 7]), {shown: [1, 2, 3, 4, 5, 6, 7], more: 0});
