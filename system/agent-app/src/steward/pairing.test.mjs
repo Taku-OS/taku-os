@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {BridgeClient, BridgeError} from './client.ts';
+import {BridgeError} from './client.ts';
 import {parseInfo} from './contract.ts';
 import {discoveryCode, isRejectedPairingCode, watchPairingDiscovery} from './pairing.ts';
 
-const loopback = 'http://127.0.0.1:47928';
 const ready = parseInfo({computerId: 'macbook', pairingActive: true, lanUrls: []});
 const onboarding = readFileSync(new URL('./Onboarding.tsx', import.meta.url), 'utf8');
 
@@ -29,10 +28,7 @@ test('returning to Connect skips the dismissed environment even after another co
 });
 
 test('a rejected code can be replaced and editing stays available after entering six digits', async () => {
-  const bridge = new BridgeClient(loopback, null, async () => ({
-    ok: false, status: 401, text: async () => '{"error":"The pairing code is invalid or has expired."}',
-  }));
-  await assert.rejects(bridge.pair('012345', 'Pixel'), isRejectedPairingCode);
+  assert.equal(isRejectedPairingCode(new BridgeError('Code expired', 'UNAUTHORIZED', 401)), true);
   assert.equal(isRejectedPairingCode(new BridgeError('Unavailable', 'TIMEOUT')), false);
   assert.match(onboarding, /const \[editing, setEditing\] = useState\(initialCode\.length !== 6\)/);
   assert.match(onboarding, /\{editing \? <TextInput value=\{code\} onChangeText=\{value => \{ setCode\(value\.replace\(\/\\D\/g, ''\)\.slice\(0, 6\)\)/);

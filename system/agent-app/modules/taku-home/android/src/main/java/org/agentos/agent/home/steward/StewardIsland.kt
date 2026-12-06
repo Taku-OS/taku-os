@@ -215,7 +215,7 @@ object StewardIsland {
     computerId = session.computerId, computerName = "", sessionId = session.sessionId, provider = session.provider,
     title = session.title, body = session.summary, primary = StewardNotifications.Event.defaultPrimary("approval_requested"),
     secondary = StewardNotifications.Action("open_session", "Open session"), approvalId = session.approvalId,
-    sessionTitle = session.title,
+    sessionTitle = session.title, pairingVersion = session.pairingVersion,
   )
 
   /** Every button asks for unlock first, as on the lock-screen card. */

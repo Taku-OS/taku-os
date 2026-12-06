@@ -1,7 +1,7 @@
 /**
  * The one My projects runtime of the JavaScript process. Taku Home's Feed card and Panel and the
  * session page all read this store, so a computer is polled, streamed and notified once however
- * many surfaces show it. Paired computers persist (AsyncStorage in the app); the live session
+ * many surfaces show it. The native pairing store is authoritative; the live session
  * lists are a disposable cache of the bridges and never stand in for them: a computer that does
  * not answer shows as offline with its last list, never as invented data.
  */
@@ -9,16 +9,15 @@ import {createStore, type StoreApi} from 'zustand/vanilla';
 import {
   mergeSteps, parseActivity, parseSession, parseStep, parseTrigger, permissionModeKind, record, text,
   type AgentInfo, type ApprovalDecision, type ActivityStep, type BridgeInfo, type BridgeProject, type Delivery, type NotificationTrigger,
-  type PairResult, type PendingApproval, type SessionDetail, type SessionSummary,
+  type PendingApproval, type SessionDetail, type SessionSummary,
 } from './contract.ts';
 import {BridgeClient, BridgeError, type MessageInput, type NewSessionInput} from './client.ts';
-import type {SseConnection, SseHandlers, SseMessage} from './sse.ts';
+import type {SseConnection, SseMessage} from './sse.ts';
 import {cleanTitle, sessionKey, shouldResurface, type ScopedSession, type SessionMark} from './presentation.ts';
 
 export interface ComputerRecord {
-  computerId: string; name: string; os: string; location: string; token: string;
-  /** Pairing origin and the optional mDNS origin verified during USB pairing. */
-  pairedUrl: string; lanUrl: string; lastUrl: string; agents: AgentInfo[]; pairedAt: number;
+  computerId: string; name: string; os: string; location: string;
+  version: string; relay: boolean; agents: AgentInfo[];
 }
 export interface ComputerLive {
   online: boolean; checkedAt: number; syncedAt: number; error: string; streaming: boolean; sessions: SessionSummary[];
@@ -59,19 +58,17 @@ export interface StewardState {
 }
 
 export interface StewardDeps {
-  readComputers(): Promise<string | null>;
-  writeComputers(json: string): Promise<void>;
+  readComputers(): Promise<unknown>;
+  removeComputer(computerId: string): Promise<unknown>;
   /** The phone-side session marks; absent in callers that keep none. */
   readMarks?(): Promise<string | null>;
   writeMarks?(json: string): Promise<void>;
   /** Unsent composer text per session; absent in callers that keep none. */
   readDrafts?(): Promise<string | null>;
   writeDrafts?(json: string): Promise<void>;
-  makeClient(baseUrl: string, token: string | null): BridgeClient;
-  openStream(url: string, headers: Record<string, string>, handlers: SseHandlers, lastEventId?: string): SseConnection;
-  notify(trigger: NotificationTrigger, computerId: string): void;
+  makeClient(computer: ComputerRecord): BridgeClient;
+  notify(trigger: NotificationTrigger, computerId: string, version: string): void;
   cancelNotification(computerId: string, sessionId: string, resolved?: true | string): void;
-  mirror(computers: {computerId: string; name: string; token: string; pairedUrl: string; urls: string[]}[]): void;
   now(): number;
 }
 
@@ -89,18 +86,13 @@ const DRAFT_WRITE_MS = 400;
 
 export const emptyLive = (): ComputerLive => ({online: false, checkedAt: 0, syncedAt: 0, error: '', streaming: false, sessions: []});
 
-export function parseStoredComputers(raw: string | null): ComputerRecord[] {
-  if (!raw) return [];
-  try {
-    const value = JSON.parse(raw);
-    if (!Array.isArray(value)) return [];
-    return value.map(record).filter(c => text(c.computerId) && text(c.token)).map(c => ({
-      computerId: text(c.computerId), name: text(c.name) || 'Environment', os: text(c.os), location: text(c.location), token: text(c.token),
-      lanUrl: text(c.lanUrl), pairedUrl: text(c.pairedUrl) || (Array.isArray(c.urls) ? text(c.urls[0]) : ''),
-      lastUrl: text(c.lastUrl),
-      agents: Array.isArray(c.agents) ? c.agents as AgentInfo[] : [], pairedAt: typeof c.pairedAt === 'number' ? c.pairedAt : 0,
-    }));
-  } catch { return []; }
+export function parseStoredComputers(value: unknown): ComputerRecord[] {
+  if (!Array.isArray(value)) return [];
+  const computers = value.map(record).filter(c => text(c.computerId) && text(c.version)).map(c => ({
+    computerId: text(c.computerId), name: text(c.name) || 'Environment', os: text(c.os), location: text(c.location),
+    version: text(c.version), relay: c.relay === true, agents: Array.isArray(c.agents) ? c.agents as AgentInfo[] : [],
+  }));
+  return [...new Map(computers.map(computer => [computer.computerId, computer])).values()];
 }
 
 export function parseStoredMarks(raw: string | null): Record<string, SessionMark> {
@@ -174,20 +166,6 @@ export function effectiveMode(choice: ModelChoice | undefined, session: Pick<Ses
 export const isBusy = (session: Pick<SessionSummary, 'status'> | null | undefined): boolean =>
   session?.status === 'running' || session?.status === 'needs_you';
 
-const loopbackOrigin = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
-const localOrigin = /^https?:\/\/[a-z0-9.-]+\.local(?::\d+)?$/i;
-
-// Only USB pairings can also use their explicitly verified mDNS endpoint.
-export function candidateUrls(computer: Pick<ComputerRecord, 'pairedUrl'> & Partial<Pick<ComputerRecord, 'lanUrl' | 'lastUrl'>>): string[] {
-  try {
-    const origin = new URL(computer.pairedUrl);
-    if (!['http:', 'https:'].includes(origin.protocol) || origin.origin !== computer.pairedUrl) return [];
-    const urls = [origin.origin];
-    if (loopbackOrigin.test(origin.origin) && computer.lanUrl && localOrigin.test(computer.lanUrl)) urls.push(computer.lanUrl);
-    return computer.lastUrl === urls[1] ? urls.reverse() : urls;
-  } catch { return []; }
-}
-
 export class StewardRuntime {
   readonly store: StoreApi<StewardState>;
   private started = false;
@@ -206,7 +184,7 @@ export class StewardRuntime {
   private draftTimer: ReturnType<typeof setTimeout> | null = null;
   /** Resolves once stored drafts are read. */
   draftsReady: Promise<void> = Promise.resolve();
-  private verified = new Map<string, {token: string; url: string; until: number}>();
+  private pairingRead = 0;
   private foreground = true;
   private refreshes = new Map<string, Promise<void>>();
   private refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -238,14 +216,13 @@ export class StewardRuntime {
         // A mark set before the read finished wins over the stored one.
         this.store.setState({loaded: true, computers, marks: {...stored, ...this.state.marks},
           live: Object.fromEntries(computers.map(c => [c.computerId, this.state.live[c.computerId] ?? emptyLive()]))});
-        this.mirror();
       }, () => { this.store.setState({loaded: true}); });
     }
     return this.loading.then(() => {
       if (this.started) return;
       this.started = true;
       void this.refreshAll();
-      this.poll = setInterval(() => { if (this.foreground) void this.refreshIdle(); }, POLL_MS);
+      this.poll = setInterval(() => { if (this.foreground) void this.syncPairings().then(() => this.refreshIdle()); }, POLL_MS);
       this.watchdog = setInterval(() => this.checkStreams(), WATCHDOG_MS);
     });
   }
@@ -280,34 +257,28 @@ export class StewardRuntime {
 
   // ---- Pairing ---------------------------------------------------------------------------
 
-  /** Saves a confirmed pairing and starts following that computer. */
-  async addComputer(baseUrl: string, result: PairResult): Promise<ComputerRecord> {
-    const info = result.computer;
-    const computerId = info.computerId;
-    if (!computerId || !candidateUrls({pairedUrl: baseUrl}).length) throw new BridgeError('Invalid pairing response', 'PAIRING_FAILED');
-    let lanUrl = '';
-    if (loopbackOrigin.test(baseUrl)) {
-      const candidates = [...new Set(info.lanUrls)].filter(url => localOrigin.test(url)).slice(0, 4);
-      lanUrl = await Promise.any(candidates.map(async url => {
-        await this.deps.makeClient(url, result.token).verifyPeer(computerId);
-        return url;
-      })).catch(() => '');
+  async syncPairings(): Promise<void> {
+    const read = ++this.pairingRead;
+    const raw = await this.deps.readComputers().catch(() => null);
+    if (raw === null || read !== this.pairingRead) return;
+    const computers = parseStoredComputers(raw);
+    const previous = this.state.computers;
+    for (const old of previous) {
+      const next = computers.find(c => c.computerId === old.computerId);
+      if (!next || next.version !== old.version) this.clearComputer(old.computerId);
     }
-    const record: ComputerRecord = {
-      computerId, name: info.name, os: info.os, location: info.location, token: result.token,
-      pairedUrl: baseUrl, lanUrl, lastUrl: lanUrl || baseUrl, agents: info.agents, pairedAt: this.deps.now(),
-    };
-    const computers = [...this.state.computers.filter(c => c.computerId !== computerId), record];
-    this.store.setState({computers, live: {...this.state.live, [computerId]: this.state.live[computerId] ?? emptyLive()}});
-    await this.persist();
-    if (this.started) {
-      this.disconnect(computerId);
-    }
-    await this.refresh(computerId).catch(() => {});
-    return record;
+    this.store.setState({computers, live: Object.fromEntries(computers.map(c =>
+      [c.computerId, this.state.live[c.computerId] ?? emptyLive()]))});
+    await Promise.all(computers.filter(c => !previous.some(old => old.computerId === c.computerId && old.version === c.version))
+      .map(computer => this.refresh(computer.computerId).catch(() => {})));
   }
 
   async removeComputer(computerId: string): Promise<void> {
+    await this.deps.removeComputer(computerId);
+    await this.syncPairings();
+  }
+
+  private clearComputer(computerId: string): void {
     this.disconnect(computerId);
     const prefix = computerId + '/';
     const remaining = <T>(map: Record<string, T>) => Object.fromEntries(Object.entries(map).filter(([key]) => !key.startsWith(prefix)));
@@ -317,7 +288,6 @@ export class StewardRuntime {
     for (const id of sessions) this.deps.cancelNotification(computerId, id, true);
     const live = {...state.live};
     delete live[computerId];
-    this.verified.delete(computerId);
     this.cursors.delete(computerId);
     this.sessionDecision.delete(computerId);
     for (const key of this.handledRequests) if (key.startsWith(prefix)) this.handledRequests.delete(key);
@@ -325,20 +295,12 @@ export class StewardRuntime {
       marks: remaining(state.marks), details: remaining(state.details), grants: remaining(state.grants),
       choices: remaining(state.choices), outbox: remaining(state.outbox), autoApproved: remaining(state.autoApproved),
       delivery: remaining(state.delivery), resurfaced: remaining(state.resurfaced)});
-    await this.persist();
+    this.refreshes.delete(computerId);
     this.persistMarks();
-    await this.draftsReady;
-    for (const key of this.drafts.keys()) if (key.startsWith(prefix)) this.saveDraft(computerId, key.slice(prefix.length), '');
-    this.flushDrafts();
-  }
-
-  private async persist(): Promise<void> {
-    this.mirror();
-    await this.deps.writeComputers(JSON.stringify(this.state.computers));
-  }
-
-  private mirror(): void {
-    this.deps.mirror(this.state.computers.map(c => ({computerId: c.computerId, name: c.name, token: c.token, pairedUrl: c.pairedUrl, urls: candidateUrls(c)})));
+    void this.draftsReady.then(() => {
+      for (const key of this.drafts.keys()) if (key.startsWith(prefix)) this.saveDraft(computerId, key.slice(prefix.length), '');
+      this.flushDrafts();
+    });
   }
 
   private updateComputer(computerId: string, change: Partial<ComputerRecord>): void {
@@ -351,7 +313,6 @@ export class StewardRuntime {
     });
     if (!changed) return;
     this.store.setState({computers});
-    void this.persist().catch(() => {});
   }
 
   private setLive(computerId: string, change: Partial<ComputerLive>): void {
@@ -362,40 +323,17 @@ export class StewardRuntime {
 
   // ---- Requests --------------------------------------------------------------------------
 
-  /** Runs [call] against the computer, moving to the next address when one is unreachable. */
+  /** All bridge operations start from the native pairing selected for this computer. */
   async withClient<T>(computerId: string, call: (client: BridgeClient) => Promise<T>): Promise<T> {
     const computer = this.computer(computerId);
     if (!computer) throw new BridgeError('This environment is no longer paired', 'NOT_PAIRED');
-    let failure: unknown = null;
-    for (const url of candidateUrls(computer)) {
-      try {
-        const verified = this.verified.get(computerId);
-        if (verified?.url !== url || verified.token !== computer.token || verified.until <= this.deps.now()) {
-          await this.deps.makeClient(url, computer.token).verifyPeer(computerId);
-          this.verified.set(computerId, {url, token: computer.token, until: this.deps.now() + 60_000});
-        }
-        if (this.computer(computerId)?.token !== computer.token) throw new BridgeError('Pairing changed', 'NOT_PAIRED');
-      } catch (error) {
-        failure = error;
-        continue;
-      }
-      try {
-        const client = this.deps.makeClient(url, computer.token);
-        const result = await call(client);
-        if (this.computer(computerId)?.token !== computer.token) throw new BridgeError('Pairing changed', 'NOT_PAIRED');
-        if (url !== this.computer(computerId)?.lastUrl) {
-          this.updateComputer(computerId, {lastUrl: url});
-          this.disconnect(computerId);
-        }
-        this.connect(computerId, client);
-        return result;
-      } catch (error) {
-        failure = error;
-        this.verified.delete(computerId);
-        if (!(error instanceof BridgeError) || !['UNREACHABLE', 'TIMEOUT'].includes(error.code)) throw error;
-      }
+    const client = this.deps.makeClient(computer);
+    const result = await call(client);
+    if (this.computer(computerId)?.version !== computer.version) {
+      throw new BridgeError('Pairing changed', 'ERR_SESSION_REPLACED');
     }
-    throw failure ?? new BridgeError('The environment is unreachable', 'UNREACHABLE');
+    this.connect(computerId, client);
+    return result;
   }
 
   background(): void { this.foreground = false; this.flushDrafts(); }
@@ -413,16 +351,17 @@ export class StewardRuntime {
   refresh(computerId: string): Promise<void> {
     const running = this.refreshes.get(computerId);
     if (running) return running;
+    const version = this.computer(computerId)?.version;
     const read = this.withClient(computerId, client => client.sessions()).then(({computer, sessions}) => {
-      if (!this.computer(computerId)) return;
+      if (this.computer(computerId)?.version !== version) return;
       if (computer) this.adoptInfo(computerId, computer);
       this.applySessions(computerId, sessions);
       this.setLive(computerId, {online: true, error: '', checkedAt: this.deps.now(), syncedAt: this.deps.now()});
     }, error => {
-      if (!this.computer(computerId)) return;
+      if (this.computer(computerId)?.version !== version) return;
       this.setLive(computerId, {online: false, checkedAt: this.deps.now(), error: error instanceof BridgeError ? error.code : 'UNREACHABLE'});
       throw error;
-    }).finally(() => { this.refreshes.delete(computerId); });
+    }).finally(() => { if (this.refreshes.get(computerId) === read) this.refreshes.delete(computerId); });
     this.refreshes.set(computerId, read);
     return read;
   }
@@ -489,7 +428,7 @@ export class StewardRuntime {
     this.streams.set(computerId, slot);
     if (slot.connection || slot.retry) return;
     slot.lastActivity = this.deps.now();
-    slot.connection = this.deps.openStream(client.eventsUrl(), client.headersFor('GET', '/api/events'), {
+    slot.connection = client.events({
       onOpen: () => {
         slot.backoff = 2000;
         slot.lastActivity = this.deps.now();
@@ -508,7 +447,6 @@ export class StewardRuntime {
         slot.connection = null;
         if (!this.computer(computerId) || !this.started) return;
         this.setLive(computerId, {streaming: false});
-        if (!rotated) this.verified.delete(computerId);
         this.reconnect(computerId, rotated);
       },
     }, this.cursors.get(computerId) || undefined);
@@ -535,7 +473,6 @@ export class StewardRuntime {
       if (slot.connection && this.deps.now() - slot.lastActivity > STALE_STREAM_MS) {
         slot.connection.close();
         slot.connection = null;
-        this.verified.delete(computerId);
         this.setLive(computerId, {streaming: false});
         this.reconnect(computerId, true);
       }
@@ -558,7 +495,7 @@ export class StewardRuntime {
         this.setLive(computerId, {streaming: false});
       }
     }
-    void this.refreshIdle();
+    void this.syncPairings().then(() => this.refreshIdle());
   }
 
   private disconnect(computerId: string): void {
@@ -600,6 +537,8 @@ export class StewardRuntime {
     if (this.notified.has(event.eventId)) return;
     this.notified.add(event.eventId);
     if (this.notified.size > 512) this.notified.delete(this.notified.values().next().value!);
+    const computer = this.computer(computerId);
+    if (!computer) return;
     const key = sessionKey(computerId, event.sessionId);
     const trigger = {...event, sessionTitle: cleanTitle(this.state.marks[key]?.customTitle || event.sessionTitle
       || this.session(computerId, event.sessionId)?.title || event.title)};
@@ -613,12 +552,12 @@ export class StewardRuntime {
         const currentId = trigger.kind === 'approval_requested' ? detail.pendingApproval?.id : detail.pendingQuestion?.id;
         if (this.session(computerId, trigger.sessionId)?.status !== 'needs_you' || currentId !== requestId ||
             this.handledRequests.has(key + '#' + requestId)) return;
-        this.deps.notify(trigger, computerId);
+        this.deps.notify(trigger, computerId, computer.version);
       }).catch(() => {});
       return;
     }
     if (this.watchers.has(key)) return;
-    this.deps.notify(trigger, computerId);
+    this.deps.notify(trigger, computerId, computer.version);
   }
 
   private addSteps(computerId: string, sessionId: string, steps: ActivityStep[]): void {
@@ -815,7 +754,7 @@ export class StewardRuntime {
     } catch (error) {
       if (error instanceof BridgeError && error.status === 409 && (busy || /active|running|busy/i.test(error.message))) {
         this.enqueue(key, input);
-        void this.refresh(computerId).catch(() => {});
+        await this.refresh(computerId).catch(() => {});
         return 'queued';
       }
       throw error;

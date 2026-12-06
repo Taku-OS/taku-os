@@ -2,10 +2,9 @@
 // modes, Queue / Steer, drafts, Last-Event-ID resume and dead-stream probing, running steps, the
 // Changes sheet's long lines and the Panel's own height motion.
 import test from 'node:test';
-import {fixtureAuth} from './test/bridgeAuth.mjs';
+import {fixtureClient} from './test/bridgeAuth.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {BridgeClient} from './client.ts';
 import {
   mergeSteps, parseActivity, parseCapabilities, parseCreated, parseDelivery, parseDetail, parseSession, permissionModeKind, permissionModeLabel, stepKind,
 } from './contract.ts';
@@ -37,20 +36,19 @@ function runtime(routes, {now = () => 1_000_000, drafts = null} = {}) {
   const net = bridge(routes);
   const notified = [], streams = [];
   let savedDrafts = drafts;
+  const openStream = (url, handlers, lastEventId) => {
+    const s = {url, handlers, lastEventId, closed: false, close() { s.closed = true; }};
+    streams.push(s);
+    return s;
+  };
   const steward = new StewardRuntime({
-    readComputers: async () => JSON.stringify([{computerId: 'mbp', name: 'MacBook Pro', token: 'secret', urls: ['http://mbp.local:47928'], lastUrl: 'http://mbp.local:47928'}]),
-    writeComputers: async () => {},
+    readComputers: async () => [{computerId: 'mbp', name: 'MacBook Pro', version: 'fixture-v1'}],
+    removeComputer: async () => {},
     readDrafts: async () => savedDrafts,
     writeDrafts: async json => { savedDrafts = json; },
-    makeClient: (baseUrl, token) => new BridgeClient(baseUrl, token, net.fetchImpl, 500, fixtureAuth),
-    openStream: (url, headers, handlers, lastEventId) => {
-      const s = {url, headers, handlers, lastEventId, closed: false, close() { s.closed = true; }};
-      streams.push(s);
-      return s;
-    },
+    makeClient: () => fixtureClient('http://mbp.local:47928', net.fetchImpl, openStream),
     notify: trigger => notified.push(trigger.eventId),
     cancelNotification: () => {},
-    mirror: () => {},
     now,
   });
   return {steward, net, notified, streams, drafts: () => savedDrafts};
@@ -92,16 +90,15 @@ test('client: new sessions post provider, folder and first message; decline send
     'POST /api/sessions/s1/approve': {status: 202, json: {}},
     'POST /api/sessions/s1/message': {status: 202, json: {delivery: 'steer'}},
   });
-  const client = new BridgeClient('http://mbp', 'tok', net.fetchImpl, 500, fixtureAuth);
+  const client = fixtureClient('http://mbp', net.fetchImpl);
   assert.equal(await client.createSession({provider: 'codex', cwd: '/Users/me/app', text: 'Fix the flaky test', permissionMode: ''}), 'codex:abc');
   assert.deepEqual(net.calls[0].body, {provider: 'codex', cwd: '/Users/me/app', text: 'Fix the flaky test'});
-  assert.equal(net.calls[0].headers.Authorization, 'Taku1 fixture POST /api/sessions');
   await client.approve('s1', 'a1', 'deny', '  Use the staging database  ');
   await client.approve('s1', 'a2', 'allow_once', 'ignored');
   assert.deepEqual(net.calls.slice(1).map(c => c.body), [{approvalId: 'a1', decision: 'deny', reason: 'Use the staging database'}, {approvalId: 'a2', decision: 'allow_once'}]);
   assert.equal(await client.send('s1', {text: 'also update docs', permissionMode: 'auto'}), 'steer');
   assert.deepEqual(net.calls.at(-1).body, {text: 'also update docs', permissionMode: 'auto'});
-  const empty = new BridgeClient('http://mbp', 'tok', bridge({'POST /api/sessions': {status: 202, json: {}}}).fetchImpl, 500, fixtureAuth);
+  const empty = fixtureClient('http://mbp', bridge({'POST /api/sessions': {status: 202, json: {}}}).fetchImpl);
   await assert.rejects(empty.createSession({provider: 'claude', cwd: '/x', text: 'hi'}), {code: 'NO_SESSION'});
 });
 
@@ -446,8 +443,8 @@ test('surfaces: the session page shows its mode, steps, queue and keeps its draf
   assert.match(screen, /useState\(\(\) => steward\.draft\(computerId, sessionId\)\)/);
   assert.match(screen, /steward\.saveDraft\(computerId, sessionId, value\)/);
   assert.match(screen, /return \(\) => \{ current = false; steward\.flushDrafts\(\); \};/);
-  const sse = code('sse.ts');
-  assert.match(sse, /xhr\.setRequestHeader\('Last-Event-ID', lastEventId\)/);
+  const transport = readFileSync(new URL('../../modules/taku-home/android/src/main/java/org/agentos/agent/home/steward/StewardTransport.kt', import.meta.url), 'utf8');
+  assert.match(transport, /request\.header\("Last-Event-ID", lastEventId\)/);
   assert.match(code('store.ts'), /if \(status === 'active'\) steward\.resume\(\);/);
 });
 
@@ -464,7 +461,7 @@ test('a 403 cannot downgrade a session decision to allow_once or create a grant'
   assert.deepEqual(steward.state.grants, {});
 });
 
-test('healthy SSE and background sessions skip polling and verified reads reuse the proof', async t => {
+test('healthy SSE and background sessions skip HTTP polling', async t => {
   t.mock.timers.enable({apis: ['setInterval']});
   const {steward, streams, net} = runtime({'GET /api/sessions': sessionList([])});
   t.after(() => steward.stop());
@@ -482,5 +479,4 @@ test('healthy SSE and background sessions skip polling and verified reads reuse 
   t.mock.timers.tick(20_000);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(count(), healthy);
-  assert.equal(net.calls.filter(c => c.url.includes('/api/info?')).length, 1);
 });

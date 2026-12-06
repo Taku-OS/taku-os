@@ -5,11 +5,37 @@
  * degrades to a no-op there.
  */
 import {requireOptionalNativeModule} from 'expo';
-import type {RequestAuth} from './client.ts';
+import {BridgeClient, BridgeError} from './client.ts';
+import {parseInfo, record} from './contract.ts';
+import {receiveSse} from './sse.ts';
+import type {ComputerRecord} from './runtime.ts';
 import type {NotificationTrigger} from './contract.ts';
 
-type NativeSteward = RequestAuth & {
-  setComputers(json: string): void;
+type Sub = {remove(): void};
+type NativeStreamEvent = {key: string; kind: 'open' | 'chunk' | 'close'; chunk?: string; status?: number};
+type NativeSteward = {
+  addListener(event: 'stewardChanged', listener: () => void): Sub;
+  addListener(event: 'stewardStream', listener: (event: NativeStreamEvent) => void): Sub;
+  pairedComputers(): Promise<string>;
+  discoverComputer(base: string, timeout: number): Promise<string>;
+  pairComputer(base: string, expected: string, code: string, device: string): Promise<string>;
+  removeComputer(id: string): Promise<string>;
+  bridgeRequest(id: string, version: string, method: string, path: string, body: string | null, timeout: number): Promise<string>;
+  mediaUri(id: string, version: string, path: string): string | null;
+  openBridgeStream(key: string, id: string, version: string, cursor: string | null): boolean;
+  closeBridgeStream(key: string): void;
+  pendingRelayPair(): {id: string; code: string} | null;
+  clearRelayPair(id: string): void;
+  relayStatus(): Promise<string>;
+  relayMachines(): Promise<string>;
+  inspectRelayCode(code: string): Promise<string>;
+  decideRelayCode(inspection: string, approve: boolean): Promise<string>;
+  bindRelayMachine(id: string, code: string | null, device: string): Promise<string>;
+  renameRelayMachine(id: string, name: string): Promise<string>;
+  unlinkRelayMachine(id: string): Promise<string>;
+  openRelayPreview(id: string): Promise<string>;
+  openRelayAccount(): void;
+  submitRelayLink(link: string): boolean;
   notify(json: string): boolean;
   cancelSession(computerId: string, sessionId: string): void;
   resolveSessionRequest?(computerId: string, sessionId: string, requestId: string): void;
@@ -26,16 +52,81 @@ type NativeSteward = RequestAuth & {
 
 const native = requireOptionalNativeModule<NativeSteward>('TakuSteward');
 
-export const bridgeAuth: RequestAuth | undefined = native ?? undefined;
-
 export const hasSteward = (): boolean => native != null;
 
-/** Credentials the notification's Approve once action needs without the JavaScript runtime. */
-export interface NativeComputer {computerId: string; name: string; token: string; pairedUrl: string; urls: string[]}
-
-export function mirrorComputers(computers: NativeComputer[]): void {
-  try { native?.setComputers(JSON.stringify(computers)); } catch { /* the notification action then opens the session */ }
+function required(): NativeSteward {
+  if (!native) throw new BridgeError('My projects is unavailable on this device', 'NATIVE_UNAVAILABLE');
+  return native;
 }
+
+async function reply<T>(wire: Promise<string>): Promise<T> {
+  const value = JSON.parse(await wire);
+  if (value.error) throw new BridgeError(value.message ?? value.error, value.error, value.status, value.source, record(value.details));
+  return value.result as T;
+}
+
+export function watchPairings(update: () => void): Sub | undefined { return native?.addListener('stewardChanged', update); }
+export const pairedComputers = () => native ? reply<unknown>(native.pairedComputers()) : Promise.resolve([]);
+export const removePairing = (id: string) => reply(required().removeComputer(id));
+export const discoverComputer = async (url: string, timeout: number) => parseInfo(await reply(required().discoverComputer(url, timeout)));
+export const pairComputer = async (url: string, expected: string, code: string) =>
+  parseInfo(await reply(required().pairComputer(url, expected, code, deviceName())));
+
+let streamSequence = 0;
+
+export function nativeClient(computer: ComputerRecord): BridgeClient {
+  const {computerId: id, version} = computer;
+  return new BridgeClient({
+    request: (method, path, body, timeout = 8000) => reply(required().bridgeRequest(id, version, method, path, body ?? null, timeout)),
+    media: path => required().mediaUri(id, version, path),
+    events(handlers, lastEventId) {
+      const bridge = required();
+      const key = String(++streamSequence);
+      const chunk = receiveSse(handlers, lastEventId);
+      const close = () => {
+        subscription.remove();
+        bridge.closeBridgeStream(key);
+      };
+      const subscription = bridge.addListener('stewardStream', event => {
+        if (event.key !== key) return;
+        if (event.kind === 'open') handlers.onOpen();
+        if (event.kind === 'chunk' && event.chunk) {
+          try { chunk(event.chunk); } catch { close(); handlers.onClose(0); }
+        }
+        if (event.kind === 'close') { close(); handlers.onClose(event.status ?? 0); }
+      });
+      if (!bridge.openBridgeStream(key, id, version, lastEventId ?? null)) {
+        subscription.remove();
+        queueMicrotask(() => handlers.onClose(0));
+      }
+      return {close};
+    },
+  });
+}
+
+export interface RelayQuota {used: number; limit: number; effectivePlan: string; overLimit: boolean; upgradeRequired: boolean}
+export interface RelayInspection {
+  inspection: string; displayName: string; hostname: string; os: string; arch: string;
+  keyThumbprint: string; quota: RelayQuota;
+}
+export interface RelayMachine {
+  id: string; displayName: string; hostname: string; status: string; online: boolean; preview: boolean; computerId?: string;
+}
+
+export const relayPair = {
+  pending: () => native?.pendingRelayPair() ?? null,
+  clear: (id: string) => native?.clearRelayPair(id),
+  scan: (link: string) => native?.submitRelayLink(link) ?? false,
+  status: () => reply<{signedIn: boolean}>(required().relayStatus()),
+  machines: () => reply<{machines: RelayMachine[]; quota: RelayQuota}>(required().relayMachines()),
+  inspect: (code: string) => reply<RelayInspection>(required().inspectRelayCode(code)),
+  decide: (inspection: string, approve: boolean) => reply(required().decideRelayCode(inspection, approve)),
+  bind: async (id: string, code?: string) => parseInfo(await reply(required().bindRelayMachine(id, code ?? null, deviceName()))),
+  rename: (id: string, name: string) => reply(required().renameRelayMachine(id, name)),
+  unlink: (id: string) => reply<{revoked: boolean; kicked: boolean}>(required().unlinkRelayMachine(id)),
+  preview: (id: string) => reply(required().openRelayPreview(id)),
+  login: () => required().openRelayAccount(),
+};
 
 /** The lock-screen card's fields, mapped once so the native side stays a renderer. */
 export function notificationPayload(trigger: NotificationTrigger, computerId: string) {
@@ -47,8 +138,8 @@ export function notificationPayload(trigger: NotificationTrigger, computerId: st
   };
 }
 
-export function postNotification(trigger: NotificationTrigger, computerId: string): boolean {
-  try { return native?.notify(JSON.stringify(notificationPayload(trigger, computerId))) ?? false; } catch { return false; }
+export function postNotification(trigger: NotificationTrigger, computerId: string, pairingVersion: string): boolean {
+  try { return native?.notify(JSON.stringify({...notificationPayload(trigger, computerId), pairingVersion})) ?? false; } catch { return false; }
 }
 
 export function cancelSessionNotification(computerId: string, sessionId: string, resolved?: true | string): void {

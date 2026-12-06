@@ -1,15 +1,11 @@
-/**
- * Server-sent events for `GET /api/events`. React Native's fetch has no streaming body, so the
- * transport is an XMLHttpRequest whose growing `responseText` is fed to [SseParser]. The parser is
- * pure (spec framing: `event:`/`data:`/`id:` fields, blank-line dispatch, comments ignored).
- */
-
+/** Incremental framing of the native event stream. */
 export interface SseMessage {event: string; data: string; id: string}
 
 export class SseParser {
   private buffer = '';
   private event = '';
   private data: string[] = [];
+  private dataLength = 0;
   private id = '';
   private pendingId: string;
 
@@ -30,7 +26,10 @@ export class SseParser {
     const out: SseMessage[] = [];
     for (;;) {
       const match = /\r\n|\r|\n/.exec(this.buffer);
-      if (!match) break;
+      if (!match) {
+        if (this.buffer.length > 512 * 1024) throw new Error('Event line exceeded limit');
+        break;
+      }
       // A lone CR at the very end may be the first half of CRLF; wait for the next chunk.
       if (match[0] === '\r' && match.index === this.buffer.length - 1) break;
       const line = this.buffer.slice(0, match.index);
@@ -46,7 +45,7 @@ export class SseParser {
       this.id = this.pendingId;
       if (!this.data.length) { this.event = ''; return null; }
       const message = {event: this.event || 'message', data: this.data.join('\n'), id: this.id};
-      this.event = ''; this.data = [];
+      this.event = ''; this.data = []; this.dataLength = 0;
       return message;
     }
     if (line.startsWith(':')) return null;
@@ -55,7 +54,11 @@ export class SseParser {
     let value = colon < 0 ? '' : line.slice(colon + 1);
     if (value.startsWith(' ')) value = value.slice(1);
     if (field === 'event') this.event = value;
-    else if (field === 'data') this.data.push(value);
+    else if (field === 'data') {
+      this.dataLength += value.length + 1;
+      if (this.dataLength > 512 * 1024) throw new Error('Event exceeded limit');
+      this.data.push(value);
+    }
     else if (field === 'id' && !value.includes('\0')) this.pendingId = value;
     return null;
   }
@@ -74,51 +77,11 @@ export interface SseHandlers {
   onActivity?(lastEventId: string): void;
 }
 
-/**
- * Opens one stream; the caller owns reconnecting. [lastEventId] resumes after the last event this
- * phone saw (`Last-Event-ID`), so the bridge replays what was missed while the socket was down.
- */
-export function openSse(url: string, headers: Record<string, string>, handlers: SseHandlers, lastEventId?: string): SseConnection {
-  const xhr = new XMLHttpRequest();
+/** Receives fragments from OkHttp; the runtime owns reconnecting with the last cursor. */
+export function receiveSse(handlers: SseHandlers, lastEventId?: string) {
   const parser = new SseParser(lastEventId);
-  let seen = 0, opened = false, closed = false;
-  const finish = () => {
-    if (closed) return;
-    closed = true;
-    handlers.onClose(xhr.status);
+  return (chunk: string) => {
+    for (const message of parser.push(chunk)) handlers.onMessage(message);
+    handlers.onActivity?.(parser.lastEventId);
   };
-  const drain = () => {
-    const body = xhr.responseText ?? '';
-    if (body.length > seen) {
-      const chunk = body.slice(seen);
-      seen = body.length;
-      for (const message of parser.push(chunk)) handlers.onMessage(message);
-      handlers.onActivity?.(parser.lastEventId);
-      if (seen >= 512 * 1024 && !closed) {
-        closed = true;
-        xhr.abort();
-        handlers.onClose(200, true);
-      }
-    }
-  };
-  xhr.open('GET', url);
-  for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
-  xhr.setRequestHeader('Accept', 'text/event-stream');
-  xhr.setRequestHeader('Cache-Control', 'no-cache');
-  if (lastEventId) xhr.setRequestHeader('Last-Event-ID', lastEventId);
-  xhr.onreadystatechange = () => {
-    if (closed) return;
-    if (xhr.readyState >= 2 && !opened && xhr.status >= 200 && xhr.status < 300) { opened = true; handlers.onOpen(); }
-    if (xhr.readyState >= 3 && xhr.status >= 200 && xhr.status < 300) drain();
-    if (xhr.readyState === 4) finish();
-  };
-  xhr.onprogress = () => { if (!closed && xhr.status >= 200 && xhr.status < 300) drain(); };
-  xhr.onerror = finish;
-  xhr.ontimeout = finish;
-  xhr.send();
-  return {close() {
-    if (closed) return;
-    closed = true;
-    try { xhr.abort(); } catch { /* already gone */ }
-  }};
 }

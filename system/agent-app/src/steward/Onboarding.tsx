@@ -8,9 +8,9 @@ import {ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View, type La
 import * as Clipboard from 'expo-clipboard';
 import {CameraView, useCameraPermissions} from 'expo-camera';
 import {DEFAULT_BRIDGE_URL, normalizeBaseUrl, parsePairingQr, providerName, type BridgeInfo, type BridgeProject, type Provider} from './contract.ts';
-import {BridgeClient, BridgeError} from './client.ts';
+import {BridgeError} from './client.ts';
 import {Icon, ProviderTile} from './icons';
-import {deviceName, requestNotifications} from './native.ts';
+import {discoverComputer, pairComputer, relayPair, requestNotifications} from './native.ts';
 import {discoveryCode, isRejectedPairingCode, watchPairingDiscovery} from './pairing.ts';
 import {steward, useSteward} from './store.ts';
 import {Dot, PillButton, Toggle, ink, type, ui} from './ui';
@@ -75,14 +75,14 @@ function usePairingCard({scroll, viewportHeight, keyboardVisible}: OnboardingVie
   };
 }
 
-export function Onboarding({initial, onDone, onPaired, ...viewport}: OnboardingViewport & {
-  initial?: {computerId: string}; onDone: () => void; onPaired?: (computerId: string) => void;
+export function Onboarding({initial, onDone, onPaired, onRelay, ...viewport}: OnboardingViewport & {
+  initial?: {computerId: string}; onDone: () => void; onPaired?: (computerId: string) => void; onRelay?: () => void;
 }) {
   const [step, setStep] = useState<Step>(initial ? {kind: 'connected', computerId: initial.computerId} : {kind: 'connect'});
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const found = useCallback((baseUrl: string, info: BridgeInfo, code: string) => setStep({kind: 'pairing', baseUrl, info, code}), []);
   return <View style={{flex: 1}}>
-    {step.kind === 'connect' ? <ConnectStep dismissed={dismissed} onFound={found} viewport={viewport}/>
+    {step.kind === 'connect' ? <ConnectStep dismissed={dismissed} onFound={found} onRelay={onRelay} viewport={viewport}/>
       : step.kind === 'pairing' ? <PairingStep {...step} viewport={viewport} onBack={() => {
         setDismissed(current => new Set([...current, step.info.computerId]));
         setStep({kind: 'connect'});
@@ -94,8 +94,8 @@ export function Onboarding({initial, onDone, onPaired, ...viewport}: OnboardingV
 
 // ---- Connect ------------------------------------------------------------------------------
 
-function ConnectStep({dismissed, onFound, viewport}: {
-  dismissed: ReadonlySet<string>; onFound: (baseUrl: string, info: BridgeInfo, code: string) => void; viewport: OnboardingViewport;
+function ConnectStep({dismissed, onFound, onRelay, viewport}: {
+  dismissed: ReadonlySet<string>; onFound: (baseUrl: string, info: BridgeInfo, code: string) => void; onRelay?: () => void; viewport: OnboardingViewport;
 }) {
   const [code, setCode] = useState(() => newPairingCode());
   const [issuedAt, setIssuedAt] = useState(() => Date.now());
@@ -115,7 +115,7 @@ function ConnectStep({dismissed, onFound, viewport}: {
   }, [issuedAt]);
   useEffect(() => {
     if (manual || scanning) return;
-    return watchPairingDiscovery(() => new BridgeClient(DEFAULT_BRIDGE_URL, null).info(2500), info => {
+    return watchPairingDiscovery(() => discoverComputer(DEFAULT_BRIDGE_URL, 2500), info => {
       const pairingCode = info ? discoveryCode(info, copied ? code : '', dismissed, computers) : undefined;
       if (info && pairingCode) {
         onFound(DEFAULT_BRIDGE_URL, info, pairingCode);
@@ -130,7 +130,7 @@ function ConnectStep({dismissed, onFound, viewport}: {
   };
   if (scanning) return <QrScanner onCancel={() => setScanning(false)} onCode={async (baseUrl, scanned) => {
     setScanning(false);
-    const info = await new BridgeClient(baseUrl, null).info(4000).catch(() => null);
+    const info = await discoverComputer(baseUrl, 4000).catch(() => null);
     if (info) onFound(baseUrl, info, scanned);
   }}/>;
   return <View>
@@ -163,6 +163,7 @@ function ConnectStep({dismissed, onFound, viewport}: {
     </View>
     {ready && !copied && !manual ? <AltRow icon="link" title={`${ready.name} is ready to pair`}
       onPress={() => onFound(DEFAULT_BRIDGE_URL, ready, '')}/> : null}
+    {onRelay ? <AltRow icon="link" title="Use Taku Relay away from home" onPress={onRelay}/> : null}
     <AltRow icon="qr" title="Pair with a QR code"
       onPress={() => { setCopiedCode(''); setReady(null); setScanning(true); }}/>
     {manual ? <ManualPair onFound={onFound} viewport={viewport}/> : <AltRow icon="link" title="Enter the environment’s address"
@@ -192,7 +193,7 @@ function ManualPair({onFound, viewport}: {
     if (!baseUrl) { setError('Enter the address the bridge shows.'); return; }
     setBusy(true); setError('');
     try {
-      const info = await new BridgeClient(baseUrl, null).info(5000);
+      const info = await discoverComputer(baseUrl, 5000);
       if (!info.pairingActive) setError('Pairing isn’t open in that environment. Start pairing in the bridge first.');
       else onFound(baseUrl, info, code);
     } catch (e) { setError(pairError(e)); } finally { setBusy(false); }
@@ -224,6 +225,12 @@ function QrScanner({onCode, onCancel}: {onCode: (baseUrl: string, code: string) 
       <CameraView style={StyleSheet.absoluteFill} facing="back" barcodeScannerSettings={{barcodeTypes: ['qr']}}
         onBarcodeScanned={({data}) => {
           if (handled.current) return;
+          if (data.startsWith('taku-relay:')) {
+            if (!relayPair.scan(data)) { setError('That QR code isn’t a valid Relay pairing link.'); return; }
+            handled.current = true;
+            onCancel();
+            return;
+          }
           const pairing = parsePairingQr(data);
           if (!pairing) { setError('That QR code isn’t a Taku bridge pairing code.'); return; }
           handled.current = true;
@@ -278,18 +285,15 @@ function PairingStep({baseUrl, info: initialInfo, code: initialCode, onBack, onP
   // Agents may still be signing in while the user compares codes; keep their state current.
   useEffect(() => {
     const timer = setInterval(() => {
-      void new BridgeClient(baseUrl, null).info(3000).then(setInfo, () => {});
+      void discoverComputer(baseUrl, 3000).then(setInfo, () => {});
     }, 3000);
     return () => clearInterval(timer);
   }, [baseUrl]);
   const confirm = async () => {
     setBusy(true); setError('');
     try {
-      const result = await new BridgeClient(baseUrl, null).pair(code, deviceName());
-      const pairedInfo = {...info, ...result.computer,
-        computerId: result.computer.computerId || info.computerId, name: result.computer.name || info.name,
-        lanUrls: [...new Set([...result.computer.lanUrls, ...info.lanUrls])]};
-      const computer = await steward.addComputer(baseUrl, {...result, computer: pairedInfo});
+      const computer = await pairComputer(baseUrl, info.computerId, code);
+      await steward.syncPairings();
       onPaired(computer.computerId);
       // Lock-screen cards need the notification permission; ask once an environment can send them.
       void requestNotifications();

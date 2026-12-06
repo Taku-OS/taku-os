@@ -12,8 +12,9 @@ import {Alert, Animated, Keyboard, Pressable, ScrollView, StyleSheet, Text, View
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 import {Icon, ProviderTile} from './icons';
 import {AutoHeight, useLeavingList, type ShownRow} from './Motion';
-import {openSessionPage} from './native.ts';
+import {openSessionPage, relayPair, watchPairings} from './native.ts';
 import {Onboarding} from './Onboarding';
+import {RelayPanel} from './RelayPanel';
 import {NewSessionSheet} from './SessionSheets';
 import {isSettled, panelFeedbackBottom, panelZones, plural, sessionKey, syncedLine, zoneHeights, PANEL_HEIGHTS, TILE, type ScopedSession} from './presentation.ts';
 import {
@@ -27,7 +28,7 @@ type ProjectsOverview = ReturnType<typeof useProjectsOverview>;
 
 // `computer` is one environment's Connected page; `back` is where its Done returns (the session
 // list right after pairing, the environment list when opened from there).
-type PanelView = {kind: 'list'} | {kind: 'onboarding'} | {kind: 'computers'} | {kind: 'computer'; computerId: string; back: 'list' | 'computers'};
+type PanelView = {kind: 'relay'} | {kind: 'list'} | {kind: 'onboarding'} | {kind: 'computers'} | {kind: 'computer'; computerId: string; back: 'list' | 'computers'};
 
 const keyOf = (scoped: ScopedSession) => sessionKey(scoped.computerId, scoped.session.id);
 
@@ -55,9 +56,15 @@ function MyProjectsPanelContent({bottomInset = 150}: {topInset?: number; bottomI
   const now = useNow();
   const sessions = useMemo(() => allSessions(state), [state]);
   const unpaired = state.loaded && !state.computers.length;
-  const effective: PanelView = unpaired && view.kind !== 'computer' ? {kind: 'onboarding'} : view;
-  const close = () => setView({kind: 'list'});
-  const title = effective.kind === 'computers' ? 'Environments' : 'My projects';
+  const effective: PanelView = unpaired && view.kind === 'list' ? {kind: 'onboarding'} : view;
+  useEffect(() => {
+    const openPending = () => { if (relayPair.pending()) setView({kind: 'relay'}); };
+    const subscription = watchPairings(openPending);
+    openPending();
+    return () => subscription?.remove();
+  }, []);
+  const close = () => { const pending = relayPair.pending(); if (pending) relayPair.clear(pending.id); setView({kind: 'list'}); };
+  const title = effective.kind === 'computers' ? 'Environments' : effective.kind === 'relay' ? 'Taku Relay' : 'My projects';
   const page = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const onboardingScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [onboardingHeight, setOnboardingHeight] = useState(0);
@@ -82,11 +89,12 @@ function MyProjectsPanelContent({bottomInset = 150}: {topInset?: number; bottomI
         keyboardShouldPersistTaps="handled">
         {/* Right after pairing, stay on the Connected page so the folders can be shared before Done. */}
         {effective.kind === 'onboarding' ? <Onboarding scroll={onboardingScroll} viewportHeight={onboardingHeight}
-          keyboardVisible={keyboardVisible} onDone={close} onPaired={computerId => setView({kind: 'computer', computerId, back: 'list'})}/>
+          keyboardVisible={keyboardVisible} onDone={close} onRelay={() => setView({kind: 'relay'})} onPaired={computerId => setView({kind: 'computer', computerId, back: 'list'})}/>
           : effective.kind === 'computer' ? <Onboarding key={effective.computerId} initial={{computerId: effective.computerId}}
             scroll={onboardingScroll} viewportHeight={onboardingHeight} keyboardVisible={keyboardVisible}
             onDone={() => setView(effective.back === 'list' ? {kind: 'list'} : {kind: 'computers'})}/>
-          : <Computers state={state} onOpen={computerId => setView({kind: 'computer', computerId, back: 'computers'})} onAdd={() => setView({kind: 'onboarding'})}/>}
+          : effective.kind === 'relay' ? <RelayPanel onPaired={computerId => setView({kind: 'computer', computerId, back: 'list'})}/>
+          : <Computers state={state} onRelay={() => setView({kind: 'relay'})} onOpen={computerId => setView({kind: 'computer', computerId, back: 'computers'})} onAdd={() => setView({kind: 'onboarding'})}/>}
       </ScrollView>}
     {menu && effective.kind === 'list' ? <>
       <Pressable style={StyleSheet.absoluteFill} onPress={() => setMenu(false)} accessibilityLabel="Close menu"/>
@@ -334,7 +342,7 @@ function SettledDrawer({open, count, swiping, appear, leaving, onToggle, childre
   </AutoHeight>;
 }
 
-function Computers({state, onOpen, onAdd}: {state: ProjectsOverview; onOpen: (computerId: string) => void; onAdd: () => void}) {
+function Computers({state, onOpen, onAdd, onRelay}: {state: ProjectsOverview; onOpen: (computerId: string) => void; onAdd: () => void; onRelay: () => void}) {
   const remove = (computerId: string, name: string) => Alert.alert(`Remove ${name}?`, undefined,
     [{text: 'Cancel', style: 'cancel'}, {text: 'Remove', style: 'destructive', onPress: () => { void steward.removeComputer(computerId); }}]);
   return <View style={{marginTop: 12, gap: 10}}>
@@ -357,10 +365,12 @@ function Computers({state, onOpen, onAdd}: {state: ProjectsOverview; onOpen: (co
         </Pressable>
         <View style={[ui.row, {gap: 8, marginTop: 14}]}>
           <PillButton label="Shared folders" variant="secondary" size="sm" onPress={() => onOpen(c.computerId)} style={{flex: 1}}/>
-          <PillButton label="Remove" variant="outline" size="sm" onPress={() => remove(c.computerId, c.name)} style={{flex: 1}}/>
+          {c.relay ? <PillButton label="Relay settings" variant="outline" size="sm" onPress={onRelay} style={{flex: 1}}/> :
+            <PillButton label="Remove" variant="outline" size="sm" onPress={() => remove(c.computerId, c.name)} style={{flex: 1}}/>}
         </View>
       </View>;
     })}
+    <PillButton label="Manage Taku Relay" variant="secondary" onPress={onRelay}/>
     <PillButton label="Connect an environment" icon="plus" onPress={onAdd} style={{marginTop: 4}}/>
   </View>;
 }

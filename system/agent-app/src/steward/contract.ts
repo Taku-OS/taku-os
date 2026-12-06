@@ -59,7 +59,6 @@ export interface SessionDetail {
   activity: ActivityStep[];
 }
 export interface BridgeProject {id: string; name: string; path: string; provider: Provider | null; shared: boolean}
-export interface PairResult {token: string; computer: BridgeInfo; projects: BridgeProject[]}
 export interface NotificationTrigger {
   approvalId: string; eventId: string; kind: NotificationKind; sessionId: string; provider: Provider; computerName: string;
   requestId?: string;
@@ -440,13 +439,6 @@ export function parseProjects(v: unknown): BridgeProject[] {
     const shared = project.shared ?? project.enabled ?? project.share;
     return {id, name: firstText(project.name) || path.split('/').filter(Boolean).pop() || id, path, provider, shared: shared !== false};
   }).filter((p): p is BridgeProject => !!p);
-}
-
-export function parsePair(v: unknown): PairResult | null {
-  const value = record(v);
-  const token = text(value.token);
-  if (!token) return null;
-  return {token, computer: parseInfo(value.computer), projects: parseProjects(value.projects)};
 }
 
 /** Only the four event kinds that warrant interrupting the user; never a running summary. */

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {SseParser, openSse} from './sse.ts';
+import {SseParser, receiveSse} from './sse.ts';
 
 test('frames events across arbitrary chunk boundaries', () => {
   const parser = new SseParser();
@@ -26,34 +26,11 @@ test('an event field without data dispatches nothing and does not leak into the 
   assert.deepEqual(parser.push('event: ping\n\ndata: x\n\n'), [{event: 'message', data: 'x', id: ''}]);
 });
 
-test('rotation resumes from the last completed frame and explicit close is silent', t => {
-  const sockets = [];
-  class Xhr {
-    headers = {};
-    status = 200;
-    readyState = 3;
-    constructor() { sockets.push(this); }
-    open() {}
-    send() {}
-    setRequestHeader(name, value) { this.headers[name] = value; }
-    abort() { this.aborted = true; this.onerror(); }
-  }
-  const previous = globalThis.XMLHttpRequest;
-  globalThis.XMLHttpRequest = Xhr;
-  t.after(() => { if (previous) globalThis.XMLHttpRequest = previous; else delete globalThis.XMLHttpRequest; });
-  let cursor = '';
-  const closes = [];
-  const handlers = {onOpen() {}, onMessage() {}, onActivity(id) { cursor = id; },
-    onClose(status, rotated) { closes.push([status, rotated]); }};
-  const first = openSse('http://environment.local/api/events', {}, handlers);
-  sockets[0].responseText = 'id: 7\ndata: complete\n\n:' + 'x'.repeat(512 * 1024) + '\n\nid: 8\ndata: partial';
-  sockets[0].onprogress();
-  assert.deepEqual(closes, [[200, true]]);
-  assert.ok(sockets[0].aborted);
-  first.close();
-  const second = openSse('http://environment.local/api/events', {}, handlers, cursor);
-  assert.equal(sockets[1].headers['Last-Event-ID'], '7');
-  second.close();
-  assert.ok(sockets[1].aborted);
-  assert.equal(closes.length, 1);
+test('a resumed native stream keeps the last completed cursor across heartbeat and partial data', () => {
+  const activity = [], messages = [];
+  const push = receiveSse({onActivity: id => activity.push(id), onMessage: message => messages.push(message)}, '7');
+  push(': heartbeat\n\nid: 8\ndata: pending');
+  push('\n\nid: 9\n\n');
+  assert.deepEqual(activity, ['7', '9']);
+  assert.deepEqual(messages, [{event: 'message', data: 'pending', id: '8'}]);
 });

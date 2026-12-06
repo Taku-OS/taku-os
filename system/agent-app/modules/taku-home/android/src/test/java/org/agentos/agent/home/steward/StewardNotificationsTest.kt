@@ -158,11 +158,14 @@ class StewardNotificationsTest {
           }
         }
         val url = "http://127.0.0.1:${server.localPort}"
-        val paired = StewardComputers.Computer("paired", "test", "test-token", listOf(url))
+        val context = RuntimeEnvironment.getApplication()
+        StewardComputers.importLegacy(context, """[{"computerId":"paired","name":"Test","token":"test-token","pairedUrl":"$url"}]""")
+        val bridge = StewardBridge.get(context)
+        val version = bridge.approvalVersion("paired")!!
         org.junit.Assert.assertThrows(StewardBridge.BridgeException::class.java) {
-          StewardBridge.approveOnce(paired, "session", "original")
+          bridge.approveOnce("paired", version, "session", "original")
         }
-        StewardBridge.approveOnce(paired, "session", "original")
+        bridge.approveOnce("paired", version, "session", "original")
         val captured = requests.get(5, TimeUnit.SECONDS)
         assertTrue(captured.take(2).all { it.startsWith("GET /api/info?device=") && !it.contains("Authorization:", true) })
         assertTrue(captured.last().startsWith("POST /api/sessions/session/approve "))
@@ -186,20 +189,22 @@ class StewardNotificationsTest {
   }
 
   @Test fun mirroredComputersNeedATokenAndAnAddress() {
-    val computers = StewardComputers.parse("""[
+    val rows = org.json.JSONArray("""[
       {"computerId":"mbp","name":"MacBook Pro","token":"t","pairedUrl":"http://127.0.0.1:47928","urls":["http://127.0.0.1:47928","ftp://x"]},
       {"computerId":"studio","name":"Mac Studio","token":"","urls":["http://studio.local:47928"]},
       {"computerId":"box","name":"dev-box","token":"t","urls":[]}
     ]""")
-    assertEquals(listOf("mbp"), computers.map { it.computerId })
+    val computers = StewardComputers.objects(rows).mapNotNull(StewardComputers::localRecord)
+    assertEquals(listOf("mbp"), computers.map { it.id })
     assertEquals(listOf("http://127.0.0.1:47928"), computers[0].urls)
   }
 
   @Test fun usbPairedComputersRetainLocalMdnsFallbackAndRejectOtherHosts() {
-    val computers = StewardComputers.parse("""[
+    val rows = org.json.JSONArray("""[
       {"computerId":"usb","name":"MacBook Pro","token":"t","pairedUrl":"http://127.0.0.1:47928","urls":["http://macbook-pro.local:47928","http://192.168.1.5:47928","http://evil.com:47928","http://127.0.0.1:47928"]},
       {"computerId":"lan","name":"Mac Studio","token":"t","pairedUrl":"http://192.168.1.5:47928","urls":["http://127.0.0.1:47928","http://studio.local:47928","http://192.168.1.5:47928"]}
     ]""")
+    val computers = StewardComputers.objects(rows).mapNotNull(StewardComputers::localRecord)
     assertEquals(listOf("http://macbook-pro.local:47928", "http://127.0.0.1:47928"), computers[0].urls)
     assertEquals(listOf("http://192.168.1.5:47928"), computers[1].urls)
   }

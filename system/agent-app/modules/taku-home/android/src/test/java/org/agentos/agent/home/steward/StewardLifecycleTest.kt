@@ -18,12 +18,12 @@ import org.robolectric.Shadows.shadowOf
 class StewardLifecycleTest {
   private val context: Context get() = RuntimeEnvironment.getApplication()
 
-  @Test fun feedTracksThePairedMirrorAcrossRemovalAndColdStart() = runBlocking {
+  @Test fun feedTracksNativePairingAcrossRemovalAndColdStart() = runBlocking {
     val flow = StewardComputers.paired(context)
     assertFalse(flow.first())
-    StewardComputers.save(context, """[{"computerId":"one","token":"test","pairedUrl":"http://one.local","urls":[]}]""")
+    StewardComputers.importLegacy(context, """[{"computerId":"one","token":"test","pairedUrl":"http://one.local","urls":[]}]""")
     assertTrue(flow.first())
-    StewardComputers.save(context, "[]")
+    StewardComputers.removeLocal(context, "one")
     assertFalse(flow.first())
   }
 

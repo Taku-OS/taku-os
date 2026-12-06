@@ -30,7 +30,8 @@ test('My projects and lock-screen cards open the session window, not the chat de
   assert.match(module, /StewardSessionActivity\.intent\(/);
   const notifications = read(`${kotlin}/StewardNotifications.kt`);
   assert.match(notifications, /StewardSessionActivity\.intent\(context, computerId, sessionId, openDiff, fromActivity = false\)/);
-  assert.doesNotMatch(notifications + module, /taku-agent:|steward-session/);
+  const openSession = module.slice(module.indexOf('Function("openSession")'), module.indexOf('Function("closeSession")'));
+  assert.doesNotMatch(notifications + openSession, /taku-agent:|steward-session/);
   const root = read('src/steward/SessionRoot.tsx');
   assert.doesNotMatch(root, /expo-router/);
   assert.doesNotMatch(read('src/steward/SessionScreen.tsx'), /expo-router|Reply to |Ask for changes/);
@@ -62,7 +63,7 @@ test('the model pill fits its text and the Model sheet keeps the v4 list before 
 test('My projects shows every Recent session and says environment, not computer', () => {
   assert.doesNotMatch(read('src/steward/MyProjectsPanel.tsx'), /RECENT_LIMIT|groups\.idle\.slice/);
   const dir = new URL('./', import.meta.url);
-  for (const file of readdirSync(dir).filter(name => /\.tsx?$/.test(name))) {
+  for (const file of readdirSync(dir).filter(name => /\.tsx?$/.test(name) && name !== 'RelayPanel.tsx')) {
     const source = readFileSync(new URL(file, dir), 'utf8').split('\n')
       .filter(line => !/^\s*(\/\/|\*|\/\*\*)/.test(line)).join('\n');
     // Quoted strings and JSX text only; identifiers such as computerId stay as the bridge names them.

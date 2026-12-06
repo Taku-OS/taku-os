@@ -53,7 +53,7 @@ object StewardNotifications {
   data class Event(
     val eventId: String, val kind: String, val computerId: String, val computerName: String, val sessionId: String,
     val provider: String, val title: String, val body: String, val primary: Action, val secondary: Action, val approvalId: String,
-    val sessionTitle: String, val requestId: String = "",
+    val sessionTitle: String, val requestId: String = "", val pairingVersion: String = "",
   ) {
     val canApprove: Boolean get() = kind == "approval_requested" && primary.id == "approve_once" && approvalId.isNotBlank()
     val needsYou: Boolean get() = kind == "approval_requested" || kind == "question_asked"
@@ -76,7 +76,7 @@ object StewardNotifications {
           json.optString("title").ifBlank { "My projects" }, json.optString("body"),
           action("primary", defaultPrimary(kind)), action("secondary", Action("open_session", "Open session")),
           json.opt(EXTRA_APPROVAL) as? String ?: "", json.optString("sessionTitle").ifBlank { "Session" },
-          requestId = json.opt("requestId") as? String ?: "",
+          requestId = json.opt("requestId") as? String ?: "", pairingVersion = json.optString("pairingVersion"),
         )
       }
 
@@ -212,6 +212,7 @@ object StewardNotifications {
 
   private fun approveIntent(context: Context, event: Event, code: Int): PendingIntent {
     val intent = Intent(context, StewardActionReceiver::class.java).setAction(ACTION_APPROVE)
+      .putExtra("pairingVersion", event.pairingVersion)
       .putExtra(EXTRA_COMPUTER, event.computerId).putExtra(EXTRA_SESSION, event.sessionId).putExtra(EXTRA_EVENT, event.eventId)
       .setData(android.net.Uri.Builder().scheme("taku-approval").appendPath(event.computerId).appendPath(event.sessionId).appendPath(event.approvalId).build())
       .putExtra(EXTRA_APPROVAL, event.approvalId)
@@ -222,7 +223,7 @@ object StewardNotifications {
   fun toJson(event: Event): JSONObject = JSONObject()
     .put(EXTRA_APPROVAL, event.approvalId).put("eventId", event.eventId).put("kind", event.kind).put("computerId", event.computerId).put("computerName", event.computerName)
     .put("sessionId", event.sessionId).put("provider", event.provider).put("title", event.title).put("body", event.body)
-    .put("sessionTitle", event.sessionTitle).put("requestId", event.requestId)
+    .put("sessionTitle", event.sessionTitle).put("requestId", event.requestId).put("pairingVersion", event.pairingVersion)
     .put("primary", JSONObject().put("id", event.primary.id).put("label", event.primary.label))
     .put("secondary", JSONObject().put("id", event.secondary.id).put("label", event.secondary.label))
 

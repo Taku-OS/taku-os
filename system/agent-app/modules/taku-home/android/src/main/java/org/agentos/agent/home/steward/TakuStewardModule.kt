@@ -19,13 +19,16 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.InterruptedIOException
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * JavaScript bridge for My projects (src/steward/native.ts): lock-screen cards for bridge events,
  * the Activity island while sessions run or wait,
- * the paired-environment mirror the Approve once action reads, the Home hop to the My projects page,
+ * the native pairing and transport used by Approve once, the Home hop to the My projects page,
  * the session window ([StewardSessionActivity]), the Feed card height and a single-photo picker.
  */
 class TakuStewardModule : Module() {
@@ -33,24 +36,105 @@ class TakuStewardModule : Module() {
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
   private val decoder = Executors.newSingleThreadExecutor { Thread(it, "steward-image") }
   private val requests = AtomicInteger()
+  private val streamWorkers = Executors.newFixedThreadPool(12) { Thread(it, "steward-events") }
+  private val streams = ConcurrentHashMap<String, StewardCall>()
+  private var changeListener: AutoCloseable? = null
+  private val bridge get() = StewardBridge.get(context)
+  private val handoff get() = RelayPairHandoff(context)
+
 
   override fun definition() = ModuleDefinition {
     Name("TakuSteward")
 
-    Function("peerChallenge") { token: String, computerId: String -> BridgeAuth.challenge(token, computerId) }
-
-    Function("requestAuthorization") { token: String, method: String, path: String, body: String ->
-      BridgeAuth.authorization(token, method, path, body)
+    Events("stewardChanged", "stewardStream")
+    OnStartObserving("stewardChanged") {
+      changeListener = bridge.listen { sendEvent("stewardChanged", emptyMap<String, Any>()) }
+    }
+    OnStopObserving("stewardChanged") {
+      changeListener?.close()
+      changeListener = null
     }
 
-    Function("setComputers") { json: String ->
-      StewardComputers.save(context, json)
+    AsyncFunction("pairedComputers") { reply { bridge.list() } }
+
+    AsyncFunction("discoverComputer") { base: String, timeout: Int ->
+      reply { bridge.discover(base, timeout.toLong()) }
+    }
+
+    AsyncFunction("pairComputer") { base: String, expected: String, code: String, device: String ->
+      reply { bridge.pairDirect(base, expected, code, device) }
+    }
+
+    AsyncFunction("removeComputer") { id: String -> reply { bridge.remove(id); JSONObject() } }
+
+    AsyncFunction("bridgeRequest") { id: String, version: String, method: String, path: String, body: String?, timeout: Int ->
+      reply { JSONObject(bridge.request(id, version, method, path, body, timeout.toLong())) }
+    }
+
+    Function("mediaUri") { id: String, version: String, path: String ->
+      runCatching { bridge.mediaUri(id, version, path) }.getOrNull()
+    }
+
+    Function("openBridgeStream") { key: String, id: String, version: String, cursor: String? ->
+      val run = StewardCall()
+      val current = bridge
+      if (streams.size >= 12 || streams.putIfAbsent(key, run) != null) return@Function false
+      fun event(type: String, extra: Map<String, Any> = emptyMap()) {
+        if (streams[key] == run) sendEvent("stewardStream", mapOf("key" to key, "kind" to type) + extra)
+      }
+      streamWorkers.execute {
+        var status = 0
+        try {
+          current.events(id, version, cursor, run, { event("open") }, { event("chunk", mapOf("chunk" to it)) })
+        } catch (failure: StewardBridge.BridgeException) {
+          status = failure.status
+        } catch (_: IOException) { /* the runtime reconnects from its last cursor */ }
+        finally {
+          event("close", mapOf("status" to status))
+          streams.remove(key, run)
+        }
+      }
+      true
+    }
+    Function("closeBridgeStream") { key: String -> streams.remove(key)?.cancel(); Unit }
+
+    Function("submitRelayLink") { link: String ->
+      val code = RelayPairCode.fromLink(link) ?: return@Function false
+      MyProjectsHome.stageRelayCode(context, code)
+      true
+    }
+    Function("pendingRelayPair") { handoff.pending() }
+    Function("clearRelayPair") { id: String -> handoff.clear(id) }
+    AsyncFunction("relayStatus") { reply { bridge.relayStatus() } }
+    AsyncFunction("relayMachines") { reply { bridge.relayMachines() } }
+    AsyncFunction("inspectRelayCode") { code: String -> reply { bridge.inspect(code) } }
+    AsyncFunction("decideRelayCode") { inspection: String, approve: Boolean -> reply { bridge.decide(inspection, approve) } }
+    AsyncFunction("bindRelayMachine") { id: String, code: String?, device: String ->
+      reply { bridge.bindRelay(id, code, device) }
+    }
+    AsyncFunction("renameRelayMachine") { id: String, name: String -> reply { bridge.renameMachine(id, name) } }
+    AsyncFunction("unlinkRelayMachine") { id: String -> reply { bridge.unlinkMachine(id) } }
+    AsyncFunction("openRelayPreview") { id: String ->
+      reply { RelayPreviewProvider.launch(context, id, "/"); JSONObject() }
+    }
+    Function("openRelayAccount") {
+      val activity = appContext.currentActivity
+      val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("taku-agent:///system-ai?section=account"))
+        .setClassName(context.packageName, "${context.packageName}.MainActivity")
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      (activity ?: context).startActivity(intent)
     }
 
     Function("notify") { json: String ->
-      val event = StewardNotifications.Event.parse(JSONObject(json)) ?: return@Function false
+      val value = JSONObject(json)
+      val event = StewardNotifications.Event.parse(value) ?: return@Function false
+      val version = value.optString("pairingVersion")
       val app = context.applicationContext
-      StewardIsland.dispatch { StewardNotifications.post(app, event) }
+      StewardIsland.dispatch {
+        if (StewardBridge.get(app).approvalVersion(event.computerId) == version) {
+          StewardNotifications.post(app, event)
+        }
+      }
     }
 
     Function("cancelSession") { computerId: String, sessionId: String ->
@@ -149,7 +233,26 @@ class TakuStewardModule : Module() {
       }
     }
 
-    OnDestroy { decoder.shutdown() }
+    OnDestroy {
+      changeListener?.close()
+      streams.values.forEach(StewardCall::cancel)
+      streams.clear()
+      streamWorkers.shutdownNow()
+      decoder.shutdown()
+    }
+  }
+
+  private fun reply(work: () -> Any): String = try {
+    JSONObject().put("result", work()).toString()
+  } catch (error: Exception) {
+    val failure = when (error) {
+      is StewardBridge.BridgeException -> error
+      is InterruptedIOException -> StewardBridge.BridgeException("TIMEOUT")
+      is IOException -> StewardBridge.BridgeException("UNREACHABLE")
+      else -> StewardBridge.BridgeException("INVALID_RESPONSE")
+    }
+    JSONObject().put("error", failure.code).put("status", failure.status)
+      .put("source", failure.source).put("message", failure.publicMessage).put("details", failure.details).toString()
   }
 
   @androidx.annotation.RequiresApi(Build.VERSION_CODES.P)

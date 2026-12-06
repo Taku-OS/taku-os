@@ -42,6 +42,7 @@ final class TakuAccountStore {
         final String userId;
         final String email;
         final long updatedAtMs;
+        final String relayGeneration;
 
         Session(
                 String accessToken,
@@ -50,6 +51,12 @@ final class TakuAccountStore {
                 String userId,
                 String email,
                 long updatedAtMs) {
+            this(accessToken, refreshToken, expiresAtMs, userId, email, updatedAtMs,
+                    java.util.UUID.randomUUID().toString());
+        }
+
+        Session(String accessToken, String refreshToken, long expiresAtMs, String userId,
+                String email, long updatedAtMs, String relayGeneration) {
             if (isBlank(accessToken) || isBlank(refreshToken)) {
                 throw new IllegalArgumentException("Session tokens must not be blank");
             }
@@ -65,6 +72,7 @@ final class TakuAccountStore {
             this.userId = userId.trim();
             this.email = email.trim();
             this.updatedAtMs = updatedAtMs;
+            this.relayGeneration = relayGeneration;
         }
 
         private JSONObject toJson() throws Exception {
@@ -74,7 +82,8 @@ final class TakuAccountStore {
                     .put("expiresAtMs", expiresAtMs)
                     .put("userId", userId)
                     .put("email", email)
-                    .put("updatedAtMs", updatedAtMs);
+                    .put("updatedAtMs", updatedAtMs)
+                    .put("relayGeneration", relayGeneration);
         }
 
         private static Session fromJson(JSONObject json) throws Exception {
@@ -84,7 +93,10 @@ final class TakuAccountStore {
                     json.getLong("expiresAtMs"),
                     json.getString("userId"),
                     json.getString("email"),
-                    json.optLong("updatedAtMs", 0L));
+                    json.optLong("updatedAtMs", 0L),
+                    json.optString("relayGeneration", java.util.UUID.nameUUIDFromBytes(
+                            ("relay:" + json.getString("userId") + ":" + json.optLong("updatedAtMs"))
+                                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString()));
         }
 
         private static boolean isBlank(String value) {

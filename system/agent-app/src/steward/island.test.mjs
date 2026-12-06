@@ -10,7 +10,7 @@ const session = (id, status, extra = {}) => ({
 });
 const live = (sessions, extra = {}) => ({online: true, checkedAt: NOW, syncedAt: NOW, error: '', streaming: true, sessions, ...extra});
 const state = (sessions, extra = {}) => ({
-  loaded: true, computers: [{computerId: 'mbp', name: 'MacBook Pro'}], live: {mbp: live(sessions)}, marks: {}, grants: {}, details: {}, ...extra,
+  loaded: true, computers: [{computerId: 'mbp', name: 'MacBook Pro', version: 'fixture-v1'}], live: {mbp: live(sessions)}, marks: {}, grants: {}, details: {}, ...extra,
 });
 
 const waiting = (id, attentionKind = 'approval', extra = {}) => session(id, 'needs_you', {attentionKind, ...extra});
@@ -21,7 +21,7 @@ test('only approvals and questions reach the island', () => {
     waiting('e'), waiting('q', 'question'), waiting('unknown', null),
   ]), NOW);
   assert.deepEqual(rows.map(r => [r.sessionId, r.status, r.attention]), [['e', 'needs_you', 'approval'], ['q', 'needs_you', 'question']]);
-  assert.deepEqual(rows[0], {computerId: 'mbp', sessionId: 'e', provider: 'claude', title: 'Title e', summary: '', requestId: '', approvalId: '',
+  assert.deepEqual(rows[0], {computerId: 'mbp', sessionId: 'e', provider: 'claude', pairingVersion: 'fixture-v1', title: 'Title e', summary: '', requestId: '', approvalId: '',
     status: 'needs_you', attention: 'approval', updatedAt: NOW - 1000});
 });
 

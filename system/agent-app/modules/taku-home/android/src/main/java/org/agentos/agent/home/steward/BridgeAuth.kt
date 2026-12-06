@@ -14,6 +14,12 @@ internal object BridgeAuth {
     doFinal(message.toByteArray(Charsets.UTF_8)).hex()
   }
 
+  fun matches(actual: String, expected: String) = MessageDigest.isEqual(
+    actual.toByteArray(Charsets.US_ASCII), expected.toByteArray(Charsets.US_ASCII),
+  )
+
+  fun version(identity: String, generation: String?) = sha("steward pairing\n${generation.orEmpty()}\n$identity")
+
   fun challenge(token: String, computerId: String, nonce: String = UUID.randomUUID().toString()): List<String> {
     val key = sha(token)
     return listOf(sha(key), nonce, mac(key, "peer\n$computerId\n$nonce"))
