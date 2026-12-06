@@ -1913,10 +1913,10 @@ internal class LiveTalk(
     val turn = (status.opt("turnId") as? String)?.takeIf(String::isNotBlank) ?: return false
     val text = command.inputs.joinToString("\n", transform = LiveInput::text)
     val permit = s.permit
-    // A revised async task changes only its running turn: the gateway must not publish it as a new task,
-    // whose ownership this Live Talk request could not prove.
+    // A Live steer changes only the running turn: the gateway must not publish it as a new task, which
+    // this Live Talk would neither track nor be able to prove it owns (CON519-M1).
     val async = command.args.optBoolean("async")
-    val receipt = delivery.steer(task.request.threadId, turn, text, { permit.valid && command.permit.valid && !locked() }, sameTurn = async)
+    val receipt = delivery.steer(task.request.threadId, turn, text, { permit.valid && command.permit.valid && !locked() }, sameTurn = true)
     if (!current(s, command)) return true
     s.command = null
     val state = receipt.optString("state").ifBlank { "deliveryUnknown" }
@@ -1926,7 +1926,7 @@ internal class LiveTalk(
       bindAsync(s, task, command)
       return true
     }
-    if (async && state == "notSent" && receipt.optString("code") == "TURN_CHANGED") {
+    if (state == "notSent" && receipt.optString("code") == "TURN_CHANGED") {
       toolReply(s, command.callId, "unchanged", "The task's turn already ended, so the change was not applied. " +
         "Report its actual outcome; ask the user before starting a new task.", "TURN_CHANGED")
       return true
