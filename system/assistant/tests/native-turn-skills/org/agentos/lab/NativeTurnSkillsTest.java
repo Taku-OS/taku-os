@@ -14,12 +14,13 @@ public final class NativeTurnSkillsTest {
     private static final String NAME = "taku-open-access";
     private static final String LIBTV = "taku-libtv";
     private static final String HIGGSFIELD = "taku-higgsfield";
+    private static final String TIKTOK = "taku-tiktok";
     private static final String V1 = "---\nname: taku-open-access\ndescription: Old device access.\n---\nVersion one.\n";
     private static final String V2 = V1.replace("Old device access.", "New device access.") + "New command.\n";
     private static final String V3 = V2 + "Another new command.\n";
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings",
-            NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD);
+            NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, TIKTOK);
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -41,7 +42,7 @@ public final class NativeTurnSkillsTest {
         unsafe.putObject(unsafe.staticFieldBase(target), unsafe.staticFieldOffset(target), home);
     }
     private static String document(String name) throws IOException {
-        if (name.equals(LIBTV) || name.equals(HIGGSFIELD)) {
+        if (name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(TIKTOK)) {
             return Files.readString(Path.of("system/assistant/assets/skills", name, "SKILL.md"));
         }
         return "---\nname: " + name + "\ndescription: Fixture skill.\n---\n";
@@ -200,6 +201,30 @@ public final class NativeTurnSkillsTest {
             }
         }
     }
+    private static void upgradeTikTokOnNativeTurn() throws Exception {
+        try (Rig rig = new Rig(true, "", TIKTOK)) {
+            rig.start("turn/start");
+            File body = new File(rig.home, TIKTOK + "/SKILL.md");
+            File receipt = new File(HarnessContext.store().root, "installed-skills/" + TIKTOK + ".json");
+            // Simulate a previous official APK, using its real managed receipt.
+            String old = "---\nname: taku-tiktok\ndescription: Earlier TikTok instructions.\n---\n";
+            TaskBroker.write(body, old);
+            JSONObject record = new JSONObject(TaskBroker.read(receipt));
+            TaskBroker.write(receipt, record.put("bodySha256", HarnessStore.hash(old)).toString());
+            rig.start("turn/start");
+            check(TaskBroker.read(body).equals(document(TIKTOK)), "managed TikTok instructions upgrade on the next native turn");
+            check(new JSONObject(TaskBroker.read(receipt)).getString("bodySha256").equals(HarnessStore.hash(document(TIKTOK))),
+                    "TikTok upgrade receipt proves the actual bundled bytes");
+            String edited = document(TIKTOK) + "\nUser's local workflow.\n";
+            TaskBroker.write(body, edited);
+            rig.start("turn/start");
+            check(TaskBroker.read(body).equals(edited), "TikTok local edits survive native discovery");
+            JSONObject skill = find(HarnessContext.read(rig.thread).getJSONObject("current").getJSONArray("skills"), TIKTOK);
+            check(skill.getString("bodySha256").equals(HarnessStore.hash(edited)), "native context reflects retained TikTok edits");
+            check(new JSONObject(TaskBroker.read(receipt)).getString("bodySha256").equals(HarnessStore.hash(document(TIKTOK))),
+                    "discovery does not bless local edits as official TikTok bytes");
+        }
+    }
     private static void exclusionsAndFailure(String method) throws Exception {
         try (Rig rig = new Rig(false, "")) {
             MemoryGen.threads.add(rig.thread);
@@ -317,6 +342,8 @@ public final class NativeTurnSkillsTest {
             installsFigmaMotionFromBundle();
             installBuiltinOnNativeTurn(LIBTV);
             installBuiltinOnNativeTurn(HIGGSFIELD);
+            installBuiltinOnNativeTurn(TIKTOK);
+            upgradeTikTokOnNativeTurn();
             for (String method : List.of("turn/start", "thread/realtime/start")) {
                 for (boolean existing : new boolean[]{false, true})
                     for (String reason : List.of("", "LOCAL_MODIFIED", "UNVERIFIED_BASELINE")) upgrade(method, existing, reason);

@@ -31,6 +31,21 @@ public final class BuiltinSkillUpdateTest {
     }
     public static void main(String[] args) throws Exception {
         try (Rig rig = new Rig()) {
+            // The specialized open-access updater must not rewrite another bundled skill.
+            String bundled = Files.readString(java.nio.file.Path.of("system/assistant/assets/skills/taku-tiktok/SKILL.md"));
+            File tiktok = new File(rig.root, "taku-tiktok/SKILL.md");
+            tiktok.getParentFile().mkdirs();
+            TaskBroker.write(tiktok, bundled);
+            JSONObject metadata = AgentSkills.metadata(tiktok);
+            check(metadata.getString("name").equals("taku-tiktok"), "real TikTok asset has discoverable native metadata");
+            check(!metadata.getString("description").isBlank(), "TikTok discovery carries a description");
+            rig.install(); rig.sync(V2);
+            check(TaskBroker.read(tiktok).equals(bundled), "open-access upgrade leaves TikTok instructions intact");
+            TaskBroker.write(tiktok, bundled + "\nLocal workflow.\n");
+            rig.sync(V3);
+            check(TaskBroker.read(tiktok).equals(bundled + "\nLocal workflow.\n"), "open-access upgrade preserves neighboring local edits");
+        }
+        try (Rig rig = new Rig()) {
             rig.install();
             check(rig.record().getString("bodySha256").equals(HarnessStore.hash(V1)), "bootstrap verifies exact official bytes");
             File other = new File(rig.body.getParentFile(), "user-notes.txt"); TaskBroker.write(other, "my notes");
