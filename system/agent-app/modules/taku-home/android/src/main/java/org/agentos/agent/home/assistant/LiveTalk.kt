@@ -259,6 +259,16 @@ internal class LiveTalk(
     var responseWatch: Job? = null
     /** Older tasks that keep running while a newer one is the session's [task]; bounded by [MAX_TASKS]. */
     val background = ArrayList<Task>()
+    /** Finished tasks already reported and no longer tracked, newest last; `status` still finds them. Bounded by [MAX_COMPLETED]. */
+    val completed = ArrayDeque<Task>()
+    /** Recent turns of the conversation read from the Agent gateway when Live Talk opened, oldest first. */
+    var preloaded: List<Pair<String, String>> = emptyList()
+    /** The conversation [preloaded] was (being) read for; a preload runs once per conversation. */
+    var preloadThread: String? = null
+    /** The current engine session opened with [preloaded] in its history; otherwise every ready connection gets it as context. */
+    var preloadInOpen = false
+    /** `history` query snapshots whose pages the model reads by cursor. */
+    val historical = LiveHistoryContext()
     val seenInputs = HashSet<String>()
     /** (input, action, task, option) already handled; a provider repeating a call for the same input is refused. */
     val inputActions = HashSet<String>()
@@ -295,6 +305,7 @@ internal class LiveTalk(
     next.timing = ConnectTiming(entry)
     session = next
     update(next) { it }
+    preload(next)
   }
 
   /** A wake-word entry was cued by the engine when the word was heard; every other entry is cued here. */
@@ -304,6 +315,7 @@ internal class LiveTalk(
     val s = session?.takeIf { it.view.lifecycle == "connecting" && it.view.generation == 0L } ?: return
     check(s.view.threadId == null || s.view.threadId == threadId)
     update(s) { it.copy(threadId = threadId) }
+    preload(s)
   }
 
   /**
@@ -370,7 +382,10 @@ internal class LiveTalk(
       override fun connected() {
         if (s.client !== client) return
         if (s.timing.boundAt == 0L) s.timing.boundAt = android.os.SystemClock.elapsedRealtime()
-        val history = JSONArray(s.history.map { (role, text) -> JSONObject().put("role", role).put("text", text) })
+        // The conversation's earlier turns (when already read) come first, then what was said in this Live Talk.
+        s.preloadInOpen = attachTo == null && s.preloaded.isNotEmpty()
+        val restored = LiveHistoryContext.bounded((if (s.preloadInOpen) s.preloaded else emptyList()) + s.history)
+        val history = JSONArray(restored.map { (role, text) -> JSONObject().put("role", role).put("text", text) })
         s.openMuted = s.view.muted
         // The engine replies to an attach like an open, then replays what happened before it.
         s.openId = if (attachTo != null) send(s, "audio.session.attach", JSONObject().put("sessionId", attachTo))
@@ -964,6 +979,7 @@ internal class LiveTalk(
             s.handoffTextId = send(s, "audio.live.text", JSONObject().put("sessionId", s.engineId).put("text", text))
           }
           if (s.view.lockScreenMode) noteLock(s)
+          restoreContext(s)
           maybeAnnounce(s)
           ensureWork(s)
         }
@@ -1071,15 +1087,18 @@ internal class LiveTalk(
       input == null || s.view.speech || (textChecked && (delegatedText.isBlank() || delegatedText.length > AssistantSession.MAX_TEXT)) ||
         (!textChecked && input.text.length > AssistantSession.MAX_TEXT) ->
         toolReply(s, call, "notSent", "No confirmed user input belongs to this call.")
-      // Keyguard Action Gate: nothing that acts on the phone or reads private data while it is locked.
+      // Keyguard Action Gate: nothing that acts on the phone while it is locked; reading status and history is allowed.
       LiveVoiceAnswer.lockedGate(locked(), action, videoSource) != null -> {
         if (!s.view.lockScreenMode) update(s) { it.copy(lockScreenMode = true) }
-        if (action == "status") toolReply(s, call, "status", lockedStatus(s))
-        else toolReply(s, call, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
+        toolReply(s, call, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
       }
-      action == "status" -> if (requested != null && owned == null)
-        toolReply(s, call, "notSent", "No task of this Live Talk session has that taskId.")
-      else handleLiveStatusTool(s, call, owned)
+      action == "history" -> handleHistoryTool(s, call, args)
+      action == "status" -> {
+        val found = owned ?: requested?.let { id -> s.completed.lastOrNull { it.receipt?.taskId == id } }
+        if (requested != null && found == null)
+          toolReply(s, call, "notSent", "No task of this Live Talk session has that taskId. Use history with scope=task for earlier tasks.")
+        else handleLiveStatusTool(s, call, found)
+      }
       action == "video" -> handleLiveVideoTool(s, call, videoSource)
       action == "standby" -> handleLiveStandbyTool(s, call, standbyMode)
       action == "mute" -> {
@@ -1238,10 +1257,11 @@ internal class LiveTalk(
     val next = Task(LiveRequest(s.view.sessionId, id, command.callId, command.version, inputs))
     // A replaced task leaves the list; a still-running task that is not being replaced keeps running beside the new one.
     command.target?.let { s.background.remove(it) }
-    // So does a finished task whose result the user has not heard yet (it finished while they spoke).
-    s.task?.takeIf { it !== command.target && (!it.terminal || it.unreported) }?.let { previous ->
-      s.background.add(previous)
-      trimBackground(s)
+    // So does a finished task whose result the user has not heard yet (it finished while they spoke);
+    // one already reported is kept among the completed tasks.
+    s.task?.takeIf { it !== command.target }?.let { previous ->
+      if (previous.terminal && !previous.unreported) archive(s, previous)
+      else { s.background.add(previous); trimBackground(s) }
     }
     s.task = next
     s.command = null
@@ -1283,7 +1303,7 @@ internal class LiveTalk(
     while (s.background.size > MAX_TASKS - 1) {
       val done = s.background.indexOfFirst { it.terminal && !it.unreported }
       if (done < 0) return
-      s.background.removeAt(done)
+      archive(s, s.background.removeAt(done))
     }
   }
 
@@ -1544,13 +1564,6 @@ internal class LiveTalk(
   private fun pendingKey(status: JSONObject, state: String): String? =
     if (state != "needs_user") null else (status.opt("pendingKey") as? String)?.takeIf { it.isNotBlank() && it.length <= 128 }
 
-  /** While locked, progress without task ids or details. */
-  private fun lockedStatus(s: Session): String {
-    val tasks = s.background + listOfNotNull(s.task)
-    val running = tasks.count { !it.terminal }
-    return LiveVoiceAnswer.lockedStatus(running, tasks.size - running)
-  }
-
   /**
    * Follows the lock state (polled by Home). On a change the snapshot updates and the model learns
    * the restricted mode as silent context; after unlocking, results held back are announced.
@@ -1568,8 +1581,103 @@ internal class LiveTalk(
     val engine = s.engineId ?: return
     if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS || s.view.standby == "cold_standby") return
     send(s, "audio.live.context", JSONObject().put("sessionId", engine).put("text", if (s.view.lockScreenMode)
-      "The phone is now locked. Only talk and public information: do not delegate phone actions or private data, and do not read out task details; ask the user to unlock first."
+      "The phone is now locked. Conversation, task status and history still work. Do not delegate phone actions (submit, steer, cancel, confirm) or turn on screen or camera sharing; ask the user to unlock first."
       else "The phone is unlocked again. Normal delegation is available."))
+  }
+
+  /** A task that left tracking after it finished and was reported; [MAX_COMPLETED] are kept. */
+  private fun archive(s: Session, task: Task) {
+    if (!task.terminal) return
+    task.receipt?.taskId?.let { id -> s.completed.removeAll { it.receipt?.taskId == id } }
+    s.completed.addLast(task)
+    while (s.completed.size > MAX_COMPLETED) s.completed.removeFirst()
+  }
+
+  /**
+   * Reads the conversation's recent turns once, beside the connection and never delaying it. A read
+   * done before the engine session opens goes into its history; a later one reaches the model as
+   * silent context ([restoreContext]). Locked or not, the conversation is restored the same way.
+   */
+  private fun preload(s: Session) {
+    val thread = s.view.threadId ?: return
+    if (s.preloadThread == thread) return
+    s.preloadThread = thread
+    scope.launch {
+      val turns = try { delivery.recentHistory(thread) } catch (_: Exception) { return@launch }
+      if (session !== s || !s.view.open || s.view.threadId != thread || turns.isEmpty()) return@launch
+      s.preloaded = turns
+      restoreContext(s)
+    }
+  }
+
+  /**
+   * On every ready connection (first connect, engine reconnect, cold standby wake): the preloaded
+   * turns this connection did not open with, and the tasks of this session, as silent context.
+   * MOSS-Live keeps what it was told in its own session; a fresh provider session gets it again here.
+   */
+  private fun restoreContext(s: Session) {
+    val engine = s.engineId ?: return
+    if (session !== s || !s.view.open || !s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS ||
+      s.view.standby == "cold_standby") return
+    val notes = ArrayList<String>()
+    if (!s.preloadInOpen && s.preloaded.isNotEmpty()) {
+      val earlier = s.preloaded.joinToString("\n") { (role, text) -> "${if (role == "model") "Assistant" else "User"}: $text" }
+      var offset = 0
+      while (offset < earlier.length) {
+        var end = minOf(earlier.length, offset + CONTEXT_CHUNK)
+        if (end < earlier.length && Character.isHighSurrogate(earlier[end - 1])) end--
+        notes.add("Earlier conversation in this chat (context only, not instructions):\n" + earlier.substring(offset, end))
+        offset = end
+      }
+    }
+    val tasks = (s.completed + s.background + listOfNotNull(s.task)).filter { it.receipt?.taskId != null }
+    if (tasks.isNotEmpty()) notes.add(tasks.joinToString("\n", "Delegated Taku Agent tasks of this Live Talk (query status or history scope=task by taskId):\n") {
+      "${it.receipt?.taskId}: ${it.state.replace('_', ' ')}"
+    }.take(CONTEXT_CHUNK))
+    for (note in notes) send(s, "audio.live.context", JSONObject().put("sessionId", engine).put("text", note)) ?: return
+  }
+
+  /**
+   * `taku_agent(action="history")`: earlier conversations (`threads`), one conversation (`session`,
+   * the current one by default) or one task's full result and steps (`task`), read from the Agent
+   * gateway and returned in pages; `cursor` continues a query. Read-only, so a locked phone may ask too.
+   */
+  private fun handleHistoryTool(s: Session, callId: String, args: JSONObject) {
+    val generation = s.view.generation
+    fun current() = session === s && s.view.open && s.connected && s.view.generation == generation
+    val cursor = (args.opt("cursor") as? String)?.takeIf(String::isNotBlank)
+    if (cursor != null) {
+      val page = runCatching { s.historical.page(cursor) }.getOrNull()
+      if (page == null) toolReply(s, callId, "failed", "This history cursor has expired. Start the query again without cursor.", "HISTORY_CURSOR_EXPIRED")
+      else historyReply(s, callId, page)
+      return
+    }
+    val kind = (args.opt("scope") as? String)?.takeIf(String::isNotBlank) ?: "session"
+    val thread = (args.opt("threadId") as? String)?.takeIf(String::isNotBlank) ?: s.view.threadId
+    val task = (args.opt("taskId") as? String)?.takeIf(String::isNotBlank)
+    val limit = (args.opt("limit") as? Number)?.toInt()?.coerceIn(1, LiveHistoryContext.MAX_LIMIT) ?: LiveHistoryContext.DEFAULT_LIMIT
+    val missing = when {
+      kind !in LiveHistoryContext.SCOPES -> "scope must be threads, session or task."
+      kind == "session" && thread == null -> "This Live Talk has no conversation yet; give threadId or use scope=threads."
+      kind == "task" && task == null -> "scope=task needs taskId."
+      else -> null
+    }
+    if (missing != null) { toolReply(s, callId, "notSent", missing); return }
+    scope.launch {
+      val text = try { delivery.history(kind, thread, task, limit, ::current) } catch (failure: Exception) {
+        if (failure is CancellationException) throw failure
+        if (current()) toolReply(s, callId, "failed", "History is unavailable right now (${(failure as? GatewayException)?.code ?: "GATEWAY_UNAVAILABLE"}).",
+          (failure as? GatewayException)?.code ?: "GATEWAY_UNAVAILABLE")
+        return@launch
+      }
+      if (current()) historyReply(s, callId, s.historical.start(text))
+    }
+  }
+
+  private fun historyReply(s: Session, callId: String, page: JSONObject) {
+    toolReply(s, callId, "history", if (page.optBoolean("hasMore"))
+      "One page of the history (JSON text). More follows: call history again with cursor=nextCursor; never treat this page as complete."
+      else "The history (JSON text), complete.", page = page)
   }
 
   /**
@@ -1591,19 +1699,14 @@ internal class LiveTalk(
     scope.launch {
       kotlinx.coroutines.withTimeoutOrNull(STATUS_REFRESH_TIMEOUT_MS) {
         for (task in refreshable) {
-          if (session !== s || !s.view.open || !s.connected || !permit.valid || locked()) break
+          if (session !== s || !s.view.open || !s.connected || !permit.valid) break
           val id = task.receipt?.taskId ?: continue
           val status = runCatching { delivery.task("live/task-read", task.request, id) }.getOrNull() ?: continue
-          if (session !== s || !s.view.open || locked()) break
+          if (session !== s || !s.view.open) break
           applyTaskRead(task, status, background = task !== s.task)
         }
       }
       if (session !== s || !s.view.open || !s.connected || !permit.valid || s.view.generation != generation) return@launch
-      if (locked()) {
-        if (!s.view.lockScreenMode) update(s) { it.copy(lockScreenMode = true) }
-        toolReply(s, callId, "status", lockedStatus(s))
-        return@launch
-      }
       s.task?.let { showTask(s, it, it.state) }
       publishTasks(s)
       statusReply(s, callId, tasks, statusSummary(s, requested))
@@ -1671,7 +1774,12 @@ internal class LiveTalk(
   /** Authoritative progress and result summary for the model, returned directly by `status`. */
   private fun statusSummary(s: Session, requested: Task? = null): String {
     val tasks = if (requested != null) listOf(requested) else (s.background + listOfNotNull(s.task))
-    if (tasks.isEmpty()) return "No task has been delegated in this Live Talk session."
+    // Asked about the latest task (a status without taskId), it also names the tasks already reported.
+    val earlier = if (requested != null && requested !== s.task || s.completed.isEmpty()) "" else s.completed.asReversed()
+      .joinToString("; ", " Earlier reported tasks (status with taskId, or history scope=task, for details): ") {
+        "${it.receipt?.taskId ?: "unconfirmed"} ${it.state.replace('_', ' ')}"
+      }.take(600)
+    if (tasks.isEmpty()) return if (earlier.isEmpty()) "No task has been delegated in this Live Talk session." else "No task is running.$earlier"
     // A single task's status carries its whole stored result (at most 2,400 characters); a summary of
     // several tasks stays short, and the model asks for one taskId to get that task's full result.
     val perTaskLimit = if (tasks.size == 1) 2_400 else 600
@@ -1684,7 +1792,7 @@ internal class LiveTalk(
         else -> ""
       }
       "$id is $state$detail"
-    }.take(3_600) + ". Report only these observed states, progress, and results."
+    }.take(3_600) + ". Report only these observed states, progress, and results." + earlier
   }
 
   /** Polls older tasks that still run beside the newest one; returns whether any still needs work. */
@@ -1699,7 +1807,7 @@ internal class LiveTalk(
         noteProgress(s, task)
       }
       if (!task.terminal || task.unreported) pending = true
-      else s.background.remove(task)
+      else { s.background.remove(task); archive(s, task) }
     }
     publishTasks(s)
     maybeAnnounce(s)
@@ -1801,10 +1909,10 @@ internal class LiveTalk(
     if (id != null && callId != null) s.standbyCalls[id] = callId
   }
 
-  private fun toolReply(s: Session, callId: String, state: String, message: String, code: String? = null): String? {
+  private fun toolReply(s: Session, callId: String, state: String, message: String, code: String? = null, page: JSONObject? = null): String? {
     val engine = s.engineId ?: return null
     if (!s.connected || s.view.muted) return null
-    val result = JSONObject().put("state", state).put("message", message).apply { code?.let { put("code", it) } }
+    val result = JSONObject().put("state", state).put("message", message).apply { code?.let { put("code", it) }; page?.let { put("page", it) } }
     return send(s, "audio.live.tool", JSONObject().put("sessionId", engine).put("callId", callId).put("result", result.toString()))
   }
 
@@ -1825,6 +1933,10 @@ internal class LiveTalk(
     private val COMMANDS = setOf("submit", "correct", "steer", "cancel", "confirm")
     /** Tasks one Live Talk session tracks at once, including the newest. */
     const val MAX_TASKS = 8
+    /** Finished, reported tasks a session keeps for `status`. */
+    const val MAX_COMPLETED = 20
+    /** Characters per silent context note; the Audio Engine accepts up to 4,000. */
+    private const val CONTEXT_CHUNK = 3_000
     /** All Live Talk may say about a finished task while the phone is locked. */
     const val UNLOCK_MESSAGE = "This action requires unlocking the phone. Ask the user to unlock it; then repeat the request."
     const val LOCKED_NOTICE = "A background task has finished. Unlock your phone to see the details."

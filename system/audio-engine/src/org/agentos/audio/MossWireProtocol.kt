@@ -26,9 +26,11 @@ internal object MossWireProtocol {
     const val APPEND_CHARS = 2000
     const val TOOL_NAME = "taku_agent"
     /** Live Talk delegation and direct Live control actions. */
-    val TOOL_ACTIONS = listOf("submit", "steer", "cancel", "status", "confirm", "video", "standby", "mute", "stop", "proactive")
+    val TOOL_ACTIONS = listOf("submit", "steer", "cancel", "status", "history", "confirm", "video", "standby", "mute", "stop", "proactive")
     /** Actions that do not require a non-blank `text` argument. */
-    val TEXT_OPTIONAL_ACTIONS = setOf("status", "video", "standby", "mute", "stop", "proactive")
+    val TEXT_OPTIONAL_ACTIONS = setOf("status", "history", "video", "standby", "mute", "stop", "proactive")
+    /** `history` scopes: recent conversations, one conversation, or one task's full result and steps. */
+    val HISTORY_SCOPES = listOf("threads", "session", "task")
     /** `liveProactive.style` values the voice tool may set. */
     val PROACTIVE_STYLES = listOf("off", "helpful", "companion")
     val VIDEO_SOURCES = listOf("screen", "camera", "none")
@@ -180,7 +182,12 @@ internal object MossWireProtocol {
             .put("action", JSONObject().put("type", "string").put("enum", JSONArray(TOOL_ACTIONS)))
             .put("text", JSONObject().put("type", "string").put("description",
                 "Clear, self-contained task instruction, correction, or steering update for Taku Agent, synthesizing the user's intent, conversation context, and visible screen or camera details."))
-            .put("taskId", JSONObject().put("type", "string").put("description", "The Taku task to steer, cancel, check or answer, from an earlier receipt. Omit for the most recent task."))
+            .put("taskId", JSONObject().put("type", "string").put("description", "The Taku task to steer, cancel, check or answer, from an earlier receipt. Omit for the most recent task. For history scope=task: the task to read."))
+            .put("scope", JSONObject().put("type", "string").put("enum", JSONArray(HISTORY_SCOPES))
+                .put("description", "For history: threads lists recent conversations, session reads one conversation (the current one unless threadId is given), task reads one task's full result and steps by taskId."))
+            .put("threadId", JSONObject().put("type", "string").put("description", "For history scope=session: the conversation to read, from a threads listing. Omit for the current conversation."))
+            .put("cursor", JSONObject().put("type", "string").put("description", "For history: the nextCursor of the previous page, to read the next page of the same query."))
+            .put("limit", JSONObject().put("type", "integer").put("description", "For history: how many conversations (threads) or most recent turns (session) to read, 1 to 50; default 10."))
             .put("optionIndex", JSONObject().put("type", "integer").put("description", "For confirm: the zero-based option the user chose for Taku's question."))
             .put("attachScreen", JSONObject().put("type", "boolean").put("description", "For submit: attach the screen the user is sharing right now, when the task is about what is on screen."))
             .put("videoSource", JSONObject().put("type", "string").put("enum", JSONArray(VIDEO_SOURCES))
@@ -195,7 +202,8 @@ internal object MossWireProtocol {
                 "Use video with videoSource (screen, camera, none) to switch screen sharing or the camera on demand; standby with standbyMode (hot, cold, wake) to control standby; " +
                 "mute to pause the microphone; stop to end Live Talk (silent=true when the user wants silence now); proactive with proactiveStyle (off, helpful, companion) when the user asks you to stop or change unprompted screen remarks. " +
                 "Use submit for phone actions/lookups with a well-structured, actionable requirement in text; steer with updated instructions in text to adjust a running task; " +
-                "cancel only for an explicit cancellation; status to query authoritative live progress and full results directly from Taku Agent (prefer status over reading screen video); and confirm only to relay the user's " +
+                "cancel only for an explicit cancellation; status to query authoritative live progress and full results directly from Taku Agent (prefer status over reading screen video); " +
+                "history with scope (threads, session, task) to read earlier conversations, other chats or a task's complete result and steps, page by page with cursor; and confirm only to relay the user's " +
                 "spoken choice for a question Taku asked. High-risk confirmations and approvals must be made on screen. The receipt is authoritative; " +
                 "it does not grant user confirmation.")
             .put("parameters", JSONObject().put("type", "object").put("properties", properties)
@@ -213,6 +221,9 @@ internal object MossWireProtocol {
             "combining the user's intent, multi-turn context, and what you see on screen or camera (set attachScreen=true when visual details on screen help). " +
             "Keep talking while delegated work runs; silent progress updates arrive as context notes while Taku Agent works. " +
             "Whenever the user asks about delegated task progress, status, or results, ALWAYS call taku_agent action=status to get authoritative live data directly from the tool instead of reading or guessing from the screen video (tasks often run on background virtual displays). " +
+            "For what was said before in this or another chat, or for a task's complete result and steps, call taku_agent action=history (scope=threads, session or task with taskId) instead of guessing from memory; " +
+            "when page.hasMore is true, call history again with cursor=page.nextCursor and join page.content in order; never present one page as the whole history. " +
+            "Status and history only read, so they work while the phone is locked; phone actions (submit, steer, cancel, confirm) and turning on screen or camera sharing need unlocking. " +
             "Use steer with clear updated instructions in text for a changed condition, and cancel only for an explicit cancellation. " +
             "When a trusted Taku Agent task update arrives, announce the outcome aloud in ONE ultra-short sentence (at most 12 Chinese characters or 8 English words) in the user's language; give full details when the user asks. " +
             "Never invent task acceptance, progress, results, permissions, or confirmations. Only report the actual tool receipt, observed progress, and trusted Taku Agent result messages. " +

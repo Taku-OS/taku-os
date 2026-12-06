@@ -1063,6 +1063,12 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         }
         val forwarded = JSONObject()
         args.opt("taskId")?.let { if(it is String && it.isNotBlank()) forwarded.put("taskId", it) }
+        if(action == "history") {
+            args.opt("scope")?.let { if(it is String && it in MossWireProtocol.HISTORY_SCOPES) forwarded.put("scope", it) }
+            args.opt("threadId")?.let { if(it is String && it.isNotBlank() && it.length <= 128) forwarded.put("threadId", it) }
+            args.opt("cursor")?.let { if(it is String && it.isNotBlank() && it.length <= 128) forwarded.put("cursor", it) }
+            args.opt("limit")?.let { if(it is Number && it.toDouble() == it.toInt().toDouble() && it.toInt() in 1..50) forwarded.put("limit", it.toInt()) }
+        }
         if(args.opt("attachScreen") == true && action == "submit") forwarded.put("attachScreen", true)
         args.opt("optionIndex")?.let { if(it is Number && it.toDouble() == it.toInt().toDouble() && it.toInt() in 0..31) forwarded.put("optionIndex", it.toInt()) }
         args.opt("videoSource")?.let { if(it is String && it in MossWireProtocol.VIDEO_SOURCES) forwarded.put("videoSource", it) }

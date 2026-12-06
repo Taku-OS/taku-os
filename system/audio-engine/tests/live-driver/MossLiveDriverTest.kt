@@ -280,5 +280,20 @@ fun main() {
   submit.invoke("conversation", MossWireProtocol.Event.ToolCall("submit-silent", "taku_agent", """{"action":"submit","text":"find coffee","silent":true}"""))
   check(!JSONObject(liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single().args).has("silent")) { "silent leaked onto submit" }
   println("PASS stop: silent=true forwarded and delivered at once; goodbye waits for the user's speech; silent only on stop")
+  // CON-510: history needs no text and forwards only its own, bounded arguments.
+  liveEvents.clear()
+  val history = readyDriver()
+  history.invoke("conversation", MossWireProtocol.Event.InputTranscript("h1", "我们上次聊了什么", true))
+  history.invoke("conversation", MossWireProtocol.Event.ToolCall("history-call", "taku_agent",
+    """{"action":"history","scope":"session","threadId":"chat-1","cursor":"snap:2400","limit":20,"silent":true,"standbyMode":"x"}"""))
+  val historyTool = liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single()
+  check(historyTool.action == "history" && JSONObject(historyTool.args).let { it.getString("scope") == "session" && it.getString("threadId") == "chat-1" &&
+    it.getString("cursor") == "snap:2400" && it.getInt("limit") == 20 && !it.has("silent") && !it.has("standbyMode") }) { "history args: $historyTool" }
+  liveEvents.clear()
+  val badScope = readyDriver()
+  badScope.invoke("conversation", MossWireProtocol.Event.InputTranscript("h2", "history", true))
+  badScope.invoke("conversation", MossWireProtocol.Event.ToolCall("history-bad", "taku_agent", """{"action":"history","scope":"everything","limit":500}"""))
+  check(JSONObject(liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single().args).length() == 0) { "unknown scope or limit forwarded" }
+  println("PASS history: forwarded without text, with scope/threadId/cursor/limit only when valid")
   println("PASS MossLiveDriverTest: standby receipts, video restore on reconnect, pong pairing, empty-id audio, task completion commentary")
 }

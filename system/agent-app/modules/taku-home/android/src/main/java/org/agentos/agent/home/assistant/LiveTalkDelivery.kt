@@ -38,6 +38,22 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
   private val pendingKey = "pending-requests"
   @Volatile private var pruned = false
 
+  /**
+   * `taku_agent(action="history")`: reads [scope] from the same gateway as the chat, without changing
+   * the selected conversation, and returns its projected text. [allowed] is checked around each read.
+   */
+  suspend fun history(scope: String, threadId: String?, taskId: String?, limit: Int, allowed: () -> Boolean): String = withContext(worker) {
+    LiveHistoryContext.query(scope, threadId, taskId, limit) { method, args ->
+      if (!allowed()) throw GatewayException("INPUT_REVOKED", "History request expired")
+      gateway.call(method, args)
+    }
+  }
+
+  /** The recent turns of [threadId] that Live Talk restores when it opens, oldest first. */
+  suspend fun recentHistory(threadId: String): List<Pair<String, String>> = withContext(worker) {
+    LiveHistoryContext.recent(gateway.call("readSession", JSONObject().put("threadId", threadId).put("refresh", true)))
+  }
+
   suspend fun createThread(): String = withContext(worker) { HomeComposer.createThread(gateway) }
 
   suspend fun reconcileArchived(threadId: String, sessionId: String): LiveRequest? = withContext(worker) {

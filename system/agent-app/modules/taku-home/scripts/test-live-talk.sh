@@ -23,6 +23,7 @@ compile_jvm "$OUT/classes" "$OUT/json-20240303.jar:$COROUTINES" \
   "$ROOT"/system/audio-engine/contract/org/agentos/audio/*.kt \
   "$ROOT/system/audio-engine/src/org/agentos/audio/AudioParameters.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveTalk.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveHistoryContext.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveVoiceAnswer.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/SystemLivePolicy.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveProactiveGate.kt" \
@@ -38,7 +39,8 @@ compile_jvm "$OUT/classes" "$OUT/json-20240303.jar:$COROUTINES" \
   "$MODULE/tests/live-talk/LiveTalkReconnectTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkStartCueTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkStopTest.kt" \
-  "$MODULE/tests/live-talk/LiveTalkColdStandbyTest.kt"
+  "$MODULE/tests/live-talk/LiveTalkColdStandbyTest.kt" \
+  "$MODULE/tests/live-talk/LiveTalkHistoryTest.kt"
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkReportingTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkInterleavingTestKt
@@ -52,3 +54,4 @@ compile_jvm "$OUT/classes" "$OUT/json-20240303.jar:$COROUTINES" \
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkStartCueTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkStopTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkColdStandbyTestKt
+"$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkHistoryTestKt

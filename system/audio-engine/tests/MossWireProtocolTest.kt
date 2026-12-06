@@ -28,7 +28,7 @@ fun main() {
     val tool = session.getJSONArray("tools").getJSONObject(0)
     check(update.getString("action") == "session.update" && tool.getString("type") == "function" && tool.getString("name") == "taku_agent", "client tool registered")
     val actions = tool.getJSONObject("parameters").getJSONObject("properties").getJSONObject("action").getJSONArray("enum")
-    check((0 until actions.length()).map(actions::getString) == listOf("submit", "steer", "cancel", "status", "confirm", "video", "standby", "mute", "stop", "proactive"), "Live Talk tool actions")
+    check((0 until actions.length()).map(actions::getString) == listOf("submit", "steer", "cancel", "status", "history", "confirm", "video", "standby", "mute", "stop", "proactive"), "Live Talk tool actions")
     check(tool.getJSONObject("parameters").getJSONObject("properties").getJSONObject("proactiveStyle").getJSONArray("enum").toString() == "[\"off\",\"helpful\",\"companion\"]", "voice can switch the proactive style only")
     val remark = JSONObject(MossWireProtocol.proactiveCommentary(" 這家評價不錯 "))
     check(remark.getString("action") == "session.commentary.append" && remark.getString("content").contains("12 Chinese characters") &&
@@ -41,9 +41,15 @@ fun main() {
     check(toolProperties.getJSONObject("videoSource").getJSONArray("enum").let { a -> (0 until a.length()).map(a::getString) == listOf("screen", "camera", "none") }, "videoSource enum")
     check(toolProperties.getJSONObject("standbyMode").getJSONArray("enum").let { a -> (0 until a.length()).map(a::getString) == listOf("hot", "cold", "wake") }, "standbyMode enum")
     check(tool.getJSONObject("parameters").getJSONArray("required").length() == 1, "status needs no text")
+    check(toolProperties.getJSONObject("scope").getJSONArray("enum").toString() == "[\"threads\",\"session\",\"task\"]" &&
+        toolProperties.getJSONObject("threadId").getString("type") == "string" && toolProperties.getJSONObject("cursor").getString("type") == "string" &&
+        toolProperties.getJSONObject("limit").getString("type") == "integer", "history scope, threadId, cursor and limit")
+    check("history" in MossWireProtocol.TEXT_OPTIONAL_ACTIONS, "history needs no text")
     val instructions = session.getString("instructions")
     check(instructions.contains("User: hello") && instructions.contains("Assistant: hi there"), "fresh session carries confirmed history")
     check(instructions.contains("action=status"), "instructions prefer direct status tool query over screen reading")
+    check(instructions.contains("action=history") && instructions.contains("nextCursor") && instructions.contains("while the phone is locked"), "instructions explain paged history and locked reads")
+    check(MossWireProtocol.instructions(List(24) { LiveHistoryTurn("user", "y".repeat(499) + "|") }).endsWith("|"), "a full history still fits after the instructions")
     check(instructions.length <= MossWireProtocol.INSTRUCTIONS_CHARS, "instructions within provider bound")
     val long = List(24) { LiveHistoryTurn("user", "x".repeat(500)) }
     check(MossWireProtocol.instructions(long).length <= MossWireProtocol.INSTRUCTIONS_CHARS, "bounded history replay")

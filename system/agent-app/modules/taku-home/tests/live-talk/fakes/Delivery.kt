@@ -20,6 +20,22 @@ internal class LiveTalkDelivery {
   var onTask: suspend (String, LiveRequest, String) -> JSONObject = { _, _, _ -> JSONObject() }
   var onSteer: suspend (String, String, String) -> JSONObject = { _, _, _ -> JSONObject().put("state", "accepted") }
   var onPendingRequest: (String, String?) -> JSONObject? = { _, _ -> null }
+  /** Gateway reads by method, for history tests; the default answers like an empty gateway. */
+  var onGateway: (String, JSONObject) -> JSONObject = { _, _ -> JSONObject() }
+  val gatewayReads = mutableListOf<Pair<String, JSONObject>>()
+  /** Suspends preloads until completed, to model a gateway slower than the connection. */
+  var preloadGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+  suspend fun history(scope: String, threadId: String?, taskId: String?, limit: Int, allowed: () -> Boolean): String =
+    LiveHistoryContext.query(scope, threadId, taskId, limit) { method, args ->
+      if (!allowed()) throw GatewayException("INPUT_REVOKED", "History request expired")
+      gatewayReads.add(method to args); onGateway(method, args)
+    }
+  suspend fun recentHistory(threadId: String): List<Pair<String, String>> {
+    preloadGate?.await()
+    val args = JSONObject().put("threadId", threadId).put("refresh", true)
+    gatewayReads.add("readSession" to args)
+    return LiveHistoryContext.recent(onGateway("readSession", args))
+  }
   suspend fun reconcileArchived(thread: String, session: String): LiveRequest? = null
   suspend fun reconcile(request: LiveRequest) = LiveReceipt("notSent")
   suspend fun task(method: String, request: LiveRequest, taskId: String, allowed: () -> Boolean = { true }): JSONObject {
