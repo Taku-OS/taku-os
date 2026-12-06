@@ -130,3 +130,22 @@ adb -s SERIAL shell am instrument -w org.agentos.agent.home.tests/.VoiceBackgrou
 surface IDs, finalization cancellation and injected lock/start-failure races without background
 Activity transitions. The JS hook tests execute `useLiveTalk` for null/empty startup, lazy thread
 adoption, a mounted old page during native handoff, explicit stop and subscription lifetime.
+
+## Detached System Live admission (power entry)
+
+Use the same unminified and signed Agent target described above, on a **fresh**
+unlocked disposable Taku AVD with the real Taku Audio package installed and no
+chat Activity open. The probe uses the production AssistantSession, executes
+starts/cancellation before the settings IO continuation can connect, and lets
+the main looper process late responses. It checks a pending system session's
+ownership across chat focus, power toggle, detached API idempotence and stale
+session stop. It does not inject audio or call a configured Live provider.
+
+```sh
+adb -s SERIAL shell am instrument -w org.agentos.agent.home.tests/.SystemLiveAdmissionProbe
+```
+
+Require both `report.passed:true` (six cases) and `INSTRUMENTATION_CODE: -1`.
+This is not Android hardware dispatch: independently run the actual selected
+SystemAssistantSession via the power key over a third-party Activity on the
+same-source Taku image, and verify active capture and policy transitions.
