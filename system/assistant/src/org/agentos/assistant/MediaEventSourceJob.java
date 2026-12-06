@@ -11,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.UserManager;
+import android.os.Bundle;
 import android.provider.CallLog;
 import android.provider.MediaStore;
 import android.util.Log;
@@ -21,7 +22,7 @@ import org.agentos.lab.SensitiveAppPolicy;
 import org.json.JSONObject;
 
 /**
- * The `screenshot`, `file_download` and `missed_call` proactive event sources. A JobScheduler
+ * The `album_photo`, `screenshot`, `file_download` and `missed_call` proactive event sources. A JobScheduler
  * content-trigger job observes {@code MediaStore.Images}, {@code MediaStore.Downloads} and
  * {@code CallLog.Calls} (the platform registers the ContentObserver, so no Assistant process has to stay
  * resident); each run reads only rows newer than the last one handled and reschedules itself.
@@ -32,7 +33,7 @@ import org.json.JSONObject;
  */
 public final class MediaEventSourceJob extends JobService {
     static final int JOB_ID = 0x45564e54;
-    static final String SHOTS = "screenshots", DOWNLOADS = "downloads", CALLS = "missed_calls";
+    static final String PHOTOS = "album_photos", SHOTS = "screenshots", DOWNLOADS = "downloads", CALLS = "missed_calls";
     /** How long a row still being written may hold back newer rows: screenshots save in seconds, downloads can take hours. */
     static final long PENDING_IMAGE_SECONDS = 10 * 60, PENDING_DOWNLOAD_SECONDS = 6 * 3600;
     private static final String[] IMAGE = {
@@ -82,42 +83,50 @@ public final class MediaEventSourceJob extends JobService {
     static void scan(Context context) {
         UserManager users = context.getSystemService(UserManager.class);
         if (users != null && !users.isUserUnlocked()) return;
-        screenshots(context);
+        images(context, false);
+        images(context, true);
         downloads(context);
         missedCalls(context);
     }
 
-    private static void screenshots(Context context) {
-        long mark = DeviceEventSources.watermark(context, SHOTS);
+    private static void images(Context context, boolean photos) {
+        String collection = photos ? PHOTOS : SHOTS;
+        long mark = DeviceEventSources.watermark(context, collection);
         Uri uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-        if (mark < 0) { DeviceEventSources.setWatermark(context, SHOTS, lastId(context, uri, MediaStore.Images.Media._ID)); return; }
+        if (mark < 0) { DeviceEventSources.setWatermark(context, collection, lastId(context, uri, MediaStore.Images.Media._ID)); return; }
         long handled = mark;
-        try (Cursor row = context.getContentResolver().query(uri, IMAGE, MediaStore.Images.Media._ID + ">?", new String[]{Long.toString(mark)},
-                MediaStore.Images.Media._ID + " ASC")) {
+        // MediaStore hides pending rows by default. Include them explicitly, otherwise a newer finished
+        // row can advance the watermark past an unfinished camera photo that later becomes visible.
+        Bundle query = new Bundle();
+        query.putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, MediaStore.Images.Media._ID + ">?");
+        query.putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[]{Long.toString(mark)});
+        query.putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER, MediaStore.Images.Media._ID + " ASC");
+        query.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+        try (Cursor row = context.getContentResolver().query(uri, IMAGE, query, null)) {
             while (row != null && row.moveToNext()) {
                 // Still being written: report it, and everything after it, next time. An abandoned pending row stops blocking after a while.
-                if (row.getInt(9) != 0 && System.currentTimeMillis() / 1000 - row.getLong(4) < PENDING_IMAGE_SECONDS) break;
+                if (MediaImageRows.hold(row.getInt(9) != 0, row.getLong(4), System.currentTimeMillis() / 1000)) break;
                 if (row.getInt(9) != 0) { handled = row.getLong(0); continue; }
                 handled = row.getLong(0);
                 String path = DeviceEventSources.text(row, 2);
-                if (!path.toLowerCase(java.util.Locale.ROOT).contains("screenshots")) continue;
+                if (MediaImageRows.screenshot(path) == photos) continue;
                 String name = DeviceEventSources.text(row, 1);
                 long taken = row.isNull(3) ? row.getLong(4) * 1000 : row.getLong(3);
                 JSONObject fields = new JSONObject().put("mediaId", handled).put("displayName", name).put("relativePath", path).put("takenAt", taken)
                         .put("width", row.getInt(5)).put("height", row.getInt(6)).put("sizeBytes", row.getLong(7)).put("ownerPackage", DeviceEventSources.text(row, 8));
                 Matcher labeled = LABELED.matcher(name);
-                if (labeled.matches()) {
+                if (!photos && labeled.matches()) {
                     String label = labeled.group(1);
                     fields.put("appLabel", label);
                     String pkg = packageForLabel(context, label);
                     if (!pkg.isEmpty()) fields.put("appPackage", pkg);
                 }
-                DeviceEventSources.publish("screenshot", fields);
+                DeviceEventSources.publish(photos ? "album_photo" : "screenshot", fields);
             }
         } catch (Exception unavailable) {
-            Log.w(DeviceEventSources.TAG, "Screenshots unavailable: " + unavailable.getMessage());
+            Log.w(DeviceEventSources.TAG, "Images unavailable: " + unavailable.getMessage());
         }
-        if (handled != mark) DeviceEventSources.setWatermark(context, SHOTS, handled);
+        if (handled != mark) DeviceEventSources.setWatermark(context, collection, handled);
     }
 
     private static void downloads(Context context) {
