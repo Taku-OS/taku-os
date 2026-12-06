@@ -336,6 +336,41 @@ fun main() {
   check(async.get("standbyState") == "cold_standby") { "answered async call still holds cold: ${async.get("standbyState")}" }
   println("PASS CON-518 async submit: forwarded as async submit, no immediate output, hot not cold while waiting, late result spoken via response.create")
 
+  // CON518-M1: a long task (past the 75 s cold threshold) finishing in hot standby. Standby ticks right
+  // after the result is queued and right after the provider confirms it must not close the connection
+  // before the reply's audio starts; only that audio (or a bounded wait) lets cold standby follow.
+  check(JSONObject(asyncTool.args).let { it.getString("asyncTask") == "tt-1" && it.getInt("revision") == 1 }) { "provider task not forwarded: ${asyncTool.args}" }
+  liveEvents.clear()
+  val long = readyDriver()
+  long.invoke("conversation", MossWireProtocol.Event.InputTranscript("l90", "订一张桌子", true))
+  long.invoke("conversation", MossWireProtocol.Event.ToolCall("async-90", "taku_agent_submit", """{"text":"Book a table"}""", "async_effect", "tt-90", 1))
+  SystemClock.now += 90_000
+  long.invoke("checkStandby", SystemClock.now)
+  check(long.get("standbyState") == "hot_standby")
+  val longSocket = long.get("socket") as WebSocket
+  long.live(LiveAudioCommand.ToolResult("async-90", """{"state":"completed","message":"Booked for 7 pm."}"""))
+  long.invoke("checkStandby", SystemClock.now)   // tick between the IPC and the worker sending it
+  check(long.get("standbyState") != "cold_standby" && long.get("socket") === longSocket) { "result queued: connection closed" }
+  long.drain()
+  long.invoke("checkStandby", SystemClock.now)
+  check(long.get("standbyState") == "active") { "an async task result must wake hot standby: ${long.get("standbyState")}" }
+  long.invoke("conversation", MossWireProtocol.Event.ItemCreated("async-90")); long.drain()
+  for(step in 0 until 4) { SystemClock.now += 3_000; long.invoke("checkStandby", SystemClock.now) }
+  check(long.get("standbyState") != "cold_standby" && long.get("socket") === longSocket) { "confirmed result: closed before its reply started" }
+  long.invoke("conversation", MossWireProtocol.Event.AudioStarted("run-90", "turn-90"))
+  check(long.get("standbyState") == "active" && (long.get("asyncReplyUntil") as Long) == 0L)
+  println("PASS CON518-M1: ticks after the result is queued and after it is confirmed keep the connection until the reply starts")
+  // Bounded: a reply that never starts stops holding after 15 s, then ordinary standby applies.
+  val silentReply = readyDriver()
+  silentReply.invoke("conversation", MossWireProtocol.Event.InputTranscript("l91", "book", true))
+  silentReply.invoke("conversation", MossWireProtocol.Event.ToolCall("async-91", "taku_agent_submit", """{"text":"Book"}""", "async_effect", "tt-91", 1))
+  silentReply.live(LiveAudioCommand.ToolResult("async-91", """{"state":"completed","message":"Booked."}""")); silentReply.drain()
+  silentReply.invoke("conversation", MossWireProtocol.Event.ItemCreated("async-91")); silentReply.drain()
+  SystemClock.now += quietMs + 1_000
+  silentReply.invoke("checkStandby", SystemClock.now)
+  check(silentReply.get("standbyState") == "cold_standby") { "the reply hold must be bounded: ${silentReply.get("standbyState")}" }
+  println("PASS CON518-M1: the hold for a confirmed result is bounded when no reply audio ever starts")
+
   // A synchronous taku_agent action=submit from a model that keeps using it still works the old way.
   liveEvents.clear()
   val legacy = readyDriver()

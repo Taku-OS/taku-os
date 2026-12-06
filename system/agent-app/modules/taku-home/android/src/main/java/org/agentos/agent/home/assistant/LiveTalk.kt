@@ -186,6 +186,9 @@ internal class LiveTalk(
     /** When [asyncCall] arrived (elapsed realtime) and the Live Talk connection generation it belongs to. */
     var asyncAt = 0L
     var asyncGeneration = -1L
+    /** The MOSS-Live async task this Taku task carries out, and the latest revision of it applied here. */
+    var providerTask: String? = null
+    var revision = 0
   }
   /**
    * Finished results carried by a `status` reply. They are held from announcements until the provider
@@ -1092,16 +1095,21 @@ internal class LiveTalk(
     val item = value.getString("itemId")
     // The confirmed input stays usable for every call of its turn; repeats are refused below.
     val input = s.input?.takeIf { it.itemId == "${s.view.generation}:$item" }
-    val action = value.getString("action")
     val toolText = value.optString("text").trim()
     // Live AI fully owns the structured delegated instruction for submit/correct/steer, falling back
     // to the confirmed spoken transcript only if the model omitted text.
     val delegatedText = toolText.ifBlank { input?.text.orEmpty() }
     val args = runCatching { JSONObject(value.optString("args", "{}")) }.getOrDefault(JSONObject())
+    // A new revision of an async task already delegated here (the model changed its arguments) changes
+    // that task instead of starting another one; a replayed or older revision is never run again.
+    val providerTask = (args.opt("asyncTask") as? String)?.takeIf { args.optBoolean("async") && it.isNotBlank() }
+    val revised = providerTask?.let { id -> (listOfNotNull(s.task) + s.background + s.completed).lastOrNull { it.providerTask == id } }
+    val revision = args.optInt("revision", 1)
+    val action = if (revised != null && value.getString("action") == "submit" && !revised.terminal && revision > revised.revision) "steer" else value.getString("action")
     val requested = (args.opt("taskId") as? String)?.takeIf(String::isNotBlank)
     val videoSource = (args.opt("videoSource") as? String)?.takeIf(String::isNotBlank)
     val standbyMode = (args.opt("standbyMode") as? String)?.takeIf(String::isNotBlank)
-    val owned = target(s, requested)
+    val owned = if (action == "steer" && revised != null) revised else target(s, requested)
     val prior = s.command
     val textChecked = action in setOf("submit", "correct", "steer")
     // "Be quiet" may arrive while the user is still making sound; it only closes, so speech does not hold it back.
@@ -1115,6 +1123,10 @@ internal class LiveTalk(
         if (!s.view.lockScreenMode) update(s) { it.copy(lockScreenMode = true) }
         toolReply(s, call, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
       }
+      revised != null && action == "submit" ->
+        if (revised.terminal && revision > revised.revision)
+          toolReply(s, call, "unchanged", "That task already finished, so it was not changed. Report its actual outcome; ask the user before starting a new task.")
+        else toolReply(s, call, "notSent", "A newer revision of this task is already being handled.")
       action == "history" -> handleHistoryTool(s, call, args)
       action == "status" -> {
         val found = owned ?: requested?.let { id -> s.completed.lastOrNull { it.receipt?.taskId == id } }
@@ -1278,6 +1290,8 @@ internal class LiveTalk(
     if (thread == null && !parallel && s.view.threadId == null) update(s) { it.copy(threadId = id) }
     if (s.view.speech || s.awaitingResponse) return
     val next = Task(LiveRequest(s.view.sessionId, id, command.callId, command.version, inputs))
+    next.providerTask = (command.args.opt("asyncTask") as? String)?.takeIf(String::isNotBlank) ?: command.target?.providerTask
+    next.revision = if (next.providerTask != null) maxOf(command.args.optInt("revision", 1), command.target?.revision ?: 0) else 0
     // A replacement keeps answering the async call the replaced task was going to answer.
     command.target?.takeIf { it.asyncCall != null }?.let { old ->
       next.asyncCall = old.asyncCall; next.asyncAt = old.asyncAt; next.asyncGeneration = old.asyncGeneration
@@ -1317,7 +1331,7 @@ internal class LiveTalk(
       // An accepted async call (taku_agent_submit) gets no receipt: the model already said it is on it
       // and ended its turn. The call is answered with the task's outcome (see asyncReply).
       if (command.args.optBoolean("async") && receipt.accepted) {
-        next.asyncCall = command.callId; next.asyncAt = command.at; next.asyncGeneration = s.view.generation
+        bindAsync(s, next, command)
         return
       }
       toolReply(s, command.callId, receipt.state, when {
@@ -1788,6 +1802,13 @@ internal class LiveTalk(
     return true
   }
 
+  /** [task]'s outcome will answer the async call [command] (see [asyncReply]); it applies that call's revision. */
+  private fun bindAsync(s: Session, task: Task, command: Command) {
+    task.asyncCall = command.callId; task.asyncAt = command.at; task.asyncGeneration = s.view.generation
+    (command.args.opt("asyncTask") as? String)?.takeIf(String::isNotBlank)?.let { task.providerTask = it }
+    task.revision = maxOf(task.revision, command.args.optInt("revision", 0))
+  }
+
   /** Every async call ended with its connection; outcomes are announced as ordinary task updates. */
   private fun clearAsyncCalls(s: Session) {
     (listOfNotNull(s.task) + s.background).forEach { it.asyncCall = null }
@@ -1897,6 +1918,11 @@ internal class LiveTalk(
     s.command = null
     val state = receipt.optString("state").ifBlank { "deliveryUnknown" }
     if (task === s.task) showTask(s, task, task.state)
+    // A revised async task: the running task took the change, and its outcome now answers the new call.
+    if (command.args.optBoolean("async") && state in setOf("accepted", "queued")) {
+      bindAsync(s, task, command)
+      return true
+    }
     toolReply(s, command.callId, state, when (state) {
       "accepted" -> "The running task received the change. It has not finished."
       "queued" -> "The task's turn had ended, so the change was queued as its next request."

@@ -158,6 +158,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private var coldUnavailable = false
     /** A model-requested cold standby waiting for its receipt to be confirmed before the connection closes. */
     private var pendingColdCall: String? = null
+    /**
+     * After the provider confirmed an async task result and its reply was requested, cold standby waits
+     * until that reply's audio starts or this time (elapsed realtime) passes, so the outcome is heard.
+     */
+    private var asyncReplyUntil = 0L
     private var pendingColdDeadline = 0L
     /** The last confirmed user input; a tool call after its reply ended still belongs to it. */
     private var lastFinalInput: InputTurn? = null
@@ -440,7 +445,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         // and the old socket's own failure callback is ignored.
         generation.incrementAndGet()
         // Calls next: ending speech below delivers held calls, and none may go to a retiring connection.
-        calls.clear(); seenCalls.clear(); input = null; lastFinalInput = null; pendingColdCall = null
+        calls.clear(); seenCalls.clear(); input = null; lastFinalInput = null; pendingColdCall = null; asyncReplyUntil = 0L
         proactiveToolFence = false; proactiveTurn = false; fenceDeadline = 0L; pushedProactive = null
         if(wasConnected) io?.let { audio -> audio.stopPlayback("interrupted", output); audio.setSpeech(false) }
         output = null; audioContext = null; turns.clear()
@@ -590,6 +595,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                     // Typed text, a task result and a video request are the user's or a task's activity; tool
                     // receipts, silent context and keyframe requests never end standby.
                     if(item.command is LiveAudioCommand.Text || item.command is LiveAudioCommand.Result || item.command is LiveAudioCommand.SetVideo) markActivity()
+                    // An async task's outcome is a task result too (a control receipt never is).
+                    if(item.command is LiveAudioCommand.ToolResult && calls[item.command.callId]?.async == true) markActivity()
                     handleCommand(item.command)
                 }
             is Work.Wake -> wake(item.reason, item.preroll)
@@ -651,7 +658,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                     audio.clear()
                 }
                 io = null
-                input = null; output = null; audioContext = null; turns.clear(); calls.clear(); seenCalls.clear()
+                input = null; output = null; audioContext = null; turns.clear(); calls.clear(); seenCalls.clear(); asyncReplyUntil = 0L
                 proactiveToolFence = false; proactiveTurn = false; fenceDeadline = 0L; pushedProactive = null
                 link(if(muted.get()) LiveLink.Input.Mute else LiveLink.Input.Unmute)
                 if(muted.get()) {
@@ -895,7 +902,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             is MossWireProtocol.Event.InputTranscript -> markActivity()
             // An unprompted remark's own audio is not the user's activity: it neither wakes standby nor
             // extends the user's activity (the speaking itself still counts as busy).
-            is MossWireProtocol.Event.AudioStarted -> if(!proactiveTurn) markActivity()
+            is MossWireProtocol.Event.AudioStarted -> if(!proactiveTurn) { markActivity(); asyncReplyUntil = 0L }
             // A tool call counts only once it passes deduplication (toolCall); response.done repeats
             // calls already seen and must not wake standby.
             is MossWireProtocol.Event.Ignored, is MossWireProtocol.Event.ItemCreated, is MossWireProtocol.Event.ToolCancelRequested,
@@ -980,6 +987,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             is MossWireProtocol.Event.ItemCreated -> calls[event.callId]?.takeIf { it.sent }?.let {
                 // A control receipt needs no spoken reply: asking for one would end the standby it confirms.
                 if(!it.control) send(MossWireProtocol.responseCreate(it.id))
+                // The spoken outcome of an async task follows; keep the connection until it starts.
+                if(it.async) { asyncReplyUntil = SystemClock.elapsedRealtime() + ASYNC_REPLY_HOLD_MS; markActivity() }
                 calls.remove(it.id)
                 // The provider holds this tool output now; Live Talk counts results it carried as reported.
                 emit(LiveAudioEvent.ToolDelivered(it.id))
@@ -1093,7 +1102,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         args.opt("proactiveStyle")?.let { if(it is String && it in MossWireProtocol.PROACTIVE_STYLES) forwarded.put("proactiveStyle", it) }
         if(action == "stop" && args.opt("silent") == true) forwarded.put("silent", true)
         // Live Talk answers an async call only when its task ends (or asks the user something).
-        if(async) forwarded.put("async", true)
+        if(async) {
+            forwarded.put("async", true)
+            // The provider's task and revision: a revision of a task already delegated changes that task.
+            event.taskId.takeIf { it.isNotBlank() && it.length <= 128 }?.let { forwarded.put("asyncTask", it); forwarded.put("revision", event.revision.coerceAtLeast(1)) }
+        }
         calls[event.callId] = ToolCall(event.callId, turn.id, action, text, forwarded.toString(),
             asyncSince = if(async) SystemClock.elapsedRealtime().coerceAtLeast(1L) else 0L)
         deliverTools()
@@ -1181,7 +1194,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         // An async task call still within the provider's wait keeps the connection (hot standby at most),
         // so its result can still return through the call and be spoken in full.
         val next = LiveStandbyPolicy.next(standbyState, LiveStandbyPolicy.current, now - quietFrom, busy, deviceLocked(),
-            coldAvailable() && calls.values.none { it.async && it.result.get() == null })
+            coldAvailable() && calls.values.none { it.async } && now >= asyncReplyUntil)
         when(next) {
             standbyState -> Unit
             LiveStandbyPolicy.ACTIVE -> enterActive("activity")
@@ -1399,7 +1412,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             audio.clear()
         }
         io = null
-        input = null; output = null; audioContext = null; turns.clear(); calls.clear(); seenCalls.clear(); lastFinalInput = null
+        input = null; output = null; audioContext = null; turns.clear(); calls.clear(); seenCalls.clear(); lastFinalInput = null; asyncReplyUntil = 0L
         proactiveToolFence = false; proactiveTurn = false; fenceDeadline = 0L; pushedProactive = null
         backpressure.resetVideo()
         val keywords = LiveStandbyPolicy.current.takeIf { it.wakeMode == "keyword" }?.keywords
@@ -1614,6 +1627,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         private const val BATTERY_CHECK_MS = 30_000L
         /** Longest wait for the provider to confirm a cold-standby receipt before the connection closes anyway. */
         private const val COLD_RECEIPT_MS = 2_000L
+        /** Longest wait for a confirmed async task result's reply to start before cold standby may close the connection. */
+        private const val ASYNC_REPLY_HOLD_MS = 15_000L
         private const val CREDENTIAL_POLL_MS = 20L
         /** Pre-ready held speech: the 20 s connect deadline of 16 kHz PCM16. */
         private const val HELD_SPEECH_MAX = 20 * 32_000

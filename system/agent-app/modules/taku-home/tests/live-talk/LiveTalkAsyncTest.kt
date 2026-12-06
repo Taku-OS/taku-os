@@ -58,6 +58,11 @@ private class AsyncFixture {
     input(item, "帮我找附近安静的咖啡店")
     tool("async-$item", item, "submit", "Find three nearby quiet coffee shops", JSONObject().put("async", true))
   }
+  /** A call for MOSS-Live async task [task] at [revision], as the driver forwards it. */
+  fun revision(call: String, item: String, text: String, task: String, revision: Int) {
+    input(item, text)
+    tool(call, item, "submit", text, JSONObject().put("async", true).put("asyncTask", task).put("revision", revision))
+  }
   fun close() { talk.close(); scope.cancel() }
 }
 
@@ -167,6 +172,40 @@ fun main() = runBlocking {
     check(replies("async-a").isEmpty() && results().size == 1) { "a call of the old connection was answered" }
     println("PASS CON-518: after an engine reconnect the old call is not answered; the outcome is announced")
   } finally { reconnected.close() }
+
+  // CON518-M2: the model revises its async task (same task_id, revision 2, new call): the running task is
+  // steered, not dispatched again, and its outcome answers the newest call only.
+  val revised = AsyncFixture()
+  try {
+    revised.revision("call-a", "a", "Book a table for 7 pm", "tt-1", 1)
+    revised.talk.step("observe")
+    event(JSONObject().put("kind", "ToolCancelled").put("callId", "call-a").put("reason", "superseded by a new revision"))
+    revised.revision("call-b", "b", "Book a table for 8 pm", "tt-1", 2)
+    check(revised.delivery.submitted.size == 1) { "a revision was dispatched as a new task: ${revised.delivery.submitted.map { it.text }}" }
+    check(revised.delivery.steered.single().third == "Book a table for 8 pm") { "revision not steered: ${revised.delivery.steered}" }
+    check(replies("call-b").isEmpty()) { "an accepted revision got an immediate receipt" }
+    // A replay of the older revision (new call id) is refused, never run again.
+    revised.revision("call-a2", "c", "Book a table for 7 pm", "tt-1", 1)
+    check(revised.delivery.submitted.size == 1 && JSONObject(replies("call-a2").single().params.getString("result")).getString("state") == "notSent")
+    // The model answers the refused replay; the conversation is quiet again.
+    event(JSONObject().put("kind", "ResponseDone").put("responseId", "r-c").put("itemId", "c"))
+    revised.states["t-1"] = status("t-1", "completed")
+    revised.talk.step("observe")
+    check(replies("call-a").isEmpty() && replies("call-b").size == 1 && results().isEmpty()) { "outcome did not answer only the newest call: a=${replies("call-a").size} b=${replies("call-b").size} results=${results().size}" }
+    println("PASS CON518-M2: revision 2 steers the running task (no second submit), an old revision is refused, the outcome answers the newest call")
+  } finally { revised.close() }
+  // A revision of a task that already finished is refused, not started as a new task; a different task_id still runs in parallel.
+  val finished = AsyncFixture()
+  try {
+    finished.revision("call-a", "a", "Book a table for 7 pm", "tt-1", 1)
+    finished.states["t-1"] = status("t-1", "completed")
+    finished.talk.step("observe")
+    finished.revision("call-b", "b", "Book a table for 8 pm", "tt-1", 2)
+    check(finished.delivery.submitted.size == 1 && JSONObject(replies("call-b").single().params.getString("result")).getString("state") == "unchanged")
+    finished.revision("call-c", "c", "Find a taxi", "tt-2", 1)
+    check(finished.delivery.submitted.size == 2 && replies("call-c").isEmpty()) { "an independent async task was not dispatched" }
+    println("PASS CON518-M2: a revision of a finished task is refused; a different task_id is a separate task")
+  } finally { finished.close() }
 
   // Cold standby closed the connection: the call is gone; the outcome is announced the ordinary way.
   val cold = AsyncFixture()
