@@ -56,7 +56,10 @@ fun main() {
   // next normal connection opens with (goAway replacement, reconnect after a mute), once.
   fun GeminiLiveDriver.message(json: String) = invoke("handleMessage", JSONObject(json))
   fun GeminiLiveDriver.historyFrames() = socket().messages.count { JSONObject(it).has("clientContent") }
-  fun GeminiLiveDriver.note(text: String = NOTE) { live(LiveAudioCommand.ContextNote(text)); drain() }
+  // The worker loop's idle work runs between items; any per-loop sender a driver has is run here too, so a
+  // driver that sent history live would show it.
+  fun GeminiLiveDriver.tick() { javaClass.declaredMethods.filter { it.name == "flushContext" }.forEach { it.isAccessible = true; it.invoke(this) } }
+  fun GeminiLiveDriver.note(text: String = NOTE) { live(LiveAudioCommand.ContextNote(text)); drain(); tick() }
   @Suppress("UNCHECKED_CAST") fun GeminiLiveDriver.kept() = (get("history") as java.util.ArrayDeque<LiveHistoryTurn>).count { it.text == NOTE }
   val listener = { driver: GeminiLiveDriver -> driver.io().get("listener") as LiveAudioIo.Listener }
   val active = linkedMapOf<String, (GeminiLiveDriver) -> Unit>(
@@ -84,7 +87,7 @@ fun main() {
     driver.note()
     driver.io().clear()
     android.os.SystemClock.now += 60_000
-    repeat(3) { driver.message("""{"serverContent":{"turnComplete":true}}""") }
+    repeat(3) { driver.message("""{"serverContent":{"turnComplete":true}}"""); driver.tick() }
     check(driver.historyFrames() == 0) { "$name: history was sent on the active connection" }
     check(driver.kept() == 1) { "$name: late history was not kept for the next connection" }
     driver.close()
