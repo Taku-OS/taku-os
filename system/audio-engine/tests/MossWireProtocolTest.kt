@@ -49,6 +49,28 @@ fun main() {
     check(MossWireProtocol.instructions(long).length <= MossWireProtocol.INSTRUCTIONS_CHARS, "bounded history replay")
     check(!MossWireProtocol.instructions(emptyList()).contains("Earlier conversation"), "no history section when empty")
 
+    // Ending Live Talk: stop takes an optional silent flag, and the guidance names the intent and its boundaries.
+    check(toolProperties.getJSONObject("silent").getString("type") == "boolean" &&
+        toolProperties.getJSONObject("silent").getString("description").contains("闭嘴"), "stop may be silent")
+    for(phrase in listOf("闭嘴", "别说了", "安静", "退下", "挂了吧", "不聊了", "好了结束", "没你事了", "退出语音", "shut up", "be quiet", "stop talking", "hang up", "end live", "goodbye", "that's all"))
+        check(instructions.contains(phrase), "stop guidance names $phrase")
+    check(instructions.contains("silent=true") && instructions.contains("action=mute") && instructions.contains("videoSource=none") &&
+        instructions.contains("proactiveStyle=off") && instructions.contains("never stop"), "stop boundaries: mute, video, proactive, other apps")
+    val basicGuidance = MossWireProtocol.stopGuidance(fullControl = false)
+    check(!basicGuidance.contains("action=mute") && !basicGuidance.contains("videoSource") && basicGuidance.contains("silent=true") &&
+        basicGuidance.contains("never stop"), "Gemini/Grok guidance names only actions they have")
+    check(MossWireProtocol.BASIC_TOOL_ACTIONS == listOf("submit", "correct", "cancel", "stop"), "Gemini/Grok actions")
+    fun basic(args: String, textRequired: Boolean = true) = MossWireProtocol.basicToolCall(json(args), textRequired)
+    check(basic("""{"action":"stop"}""") == MossWireProtocol.BasicToolCall("stop", "", "{}"), "stop needs no text")
+    check(basic("""{"action":"stop","silent":true}""")!!.args == """{"silent":true}""", "silent stop forwarded")
+    check(basic("""{"action":"stop","silent":"true"}""")!!.args == "{}" && basic("""{"action":"stop","silent":false}""")!!.args == "{}", "only a boolean true is silent")
+    check(basic("""{"action":"submit","text":"find coffee","silent":true}""")!!.args == "{}", "silent belongs to stop only")
+    check(basic("""{"action":"submit","text":" "}""") == null && basic("""{"action":"submit","text":" "}""", textRequired = false) != null, "task text required only where the driver needs it")
+    check(basic("""{"action":"mute"}""") == null && basic("""{"action":"steer","text":"x"}""") == null, "actions Gemini/Grok lack are refused")
+    check(basic("""{"action":"submit","text":"${"x".repeat(12001)}"}""") == null, "over-long text refused")
+    check(MossWireProtocol.silentStop("stop", """{"silent":true}""") && !MossWireProtocol.silentStop("stop", "{}") &&
+        !MossWireProtocol.silentStop("submit", """{"silent":true}""") && !MossWireProtocol.silentStop("stop", "not json"), "silent stop detection")
+
     // Playback receipts.
     val ack = PlaybackChunkAck("r1", "t1", "c1")
     val chunk = json(MossWireProtocol.playbackChunkCompleted(ack))

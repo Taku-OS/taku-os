@@ -1064,6 +1064,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         args.opt("videoSource")?.let { if(it is String && it in MossWireProtocol.VIDEO_SOURCES) forwarded.put("videoSource", it) }
         args.opt("standbyMode")?.let { if(it is String && it in MossWireProtocol.STANDBY_MODES) forwarded.put("standbyMode", it) }
         args.opt("proactiveStyle")?.let { if(it is String && it in MossWireProtocol.PROACTIVE_STYLES) forwarded.put("proactiveStyle", it) }
+        if(action == "stop" && args.opt("silent") == true) forwarded.put("silent", true)
         calls[event.callId] = ToolCall(event.callId, turn.id, action, text, forwarded.toString())
         deliverTools()
     }
@@ -1513,10 +1514,12 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     }
 
     private fun deliverTools() {
-        if(io?.speaking == true || muted.get()) return
+        if(muted.get()) return
+        // A silent stop on a final transcript goes at once, without waiting for the user's speech to be reported over.
+        val speaking = io?.speaking == true
         val confirmed = MossWireProtocol.deliverable(input?.id, input?.final == true, lastFinalInput?.id)
         if(confirmed.isEmpty()) return
-        for(call in calls.values) if(!call.delivered && call.itemId in confirmed) {
+        for(call in calls.values) if(!call.delivered && call.itemId in confirmed && (!speaking || MossWireProtocol.silentStop(call.action, call.args))) {
             call.delivered = true
             emit(LiveAudioEvent.Tool(call.id, call.itemId, call.action, call.text, call.args))
         }

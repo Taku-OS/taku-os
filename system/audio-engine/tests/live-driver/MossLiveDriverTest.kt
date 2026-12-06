@@ -255,5 +255,30 @@ fun main() {
   dropped.invoke("conversation", MossWireProtocol.Event.ItemCreated("status-dropped")); dropped.drain()
   check(liveEvents.none { it is LiveAudioEvent.ToolDelivered }) { "a dropped reply was confirmed" }
   println("PASS R10-M1: ToolDelivered only after the provider confirms a sent tool output; never for one dropped by a mute")
+  // Ending Live Talk: silent rides along only on stop, and a silent stop does not wait for the user's
+  // speech to be reported over; a goodbye still does.
+  liveEvents.clear()
+  val quiet = readyDriver()
+  // The final transcript ends the user's speech; new speech (more words, noise) starts before the call.
+  quiet.invoke("conversation", MossWireProtocol.Event.InputTranscript("q1", "闭嘴", true))
+  (quiet.get("io") as LiveAudioIo).setSpeech(true)
+  quiet.invoke("conversation", MossWireProtocol.Event.ToolCall("quiet-stop", "taku_agent", """{"action":"stop","silent":true}"""))
+  val silentTool = liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single()
+  check(silentTool.action == "stop" && JSONObject(silentTool.args).optBoolean("silent")) { "silent stop not forwarded at once: $silentTool" }
+  liveEvents.clear()
+  val bye = readyDriver()
+  bye.invoke("conversation", MossWireProtocol.Event.InputTranscript("b1", "拜拜", true))
+  (bye.get("io") as LiveAudioIo).setSpeech(true)
+  bye.invoke("conversation", MossWireProtocol.Event.ToolCall("bye-stop", "taku_agent", """{"action":"stop","silent":"yes"}"""))
+  check(liveEvents.none { it is LiveAudioEvent.Tool }) { "a goodbye skipped the user-speech wait" }
+  (bye.get("io") as LiveAudioIo).setSpeech(false)
+  val byeTool = liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single()
+  check(byeTool.action == "stop" && byeTool.args == "{}") { "a non-boolean silent was forwarded: $byeTool" }
+  liveEvents.clear()
+  val submit = readyDriver()
+  submit.invoke("conversation", MossWireProtocol.Event.InputTranscript("s9", "find coffee", true))
+  submit.invoke("conversation", MossWireProtocol.Event.ToolCall("submit-silent", "taku_agent", """{"action":"submit","text":"find coffee","silent":true}"""))
+  check(!JSONObject(liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single().args).has("silent")) { "silent leaked onto submit" }
+  println("PASS stop: silent=true forwarded and delivered at once; goodbye waits for the user's speech; silent only on stop")
   println("PASS MossLiveDriverTest: standby receipts, video restore on reconnect, pong pairing, empty-id audio, task completion commentary")
 }

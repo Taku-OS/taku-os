@@ -541,13 +541,15 @@ class AudioEngineService : Service(), LiveVideoHost {
 
     /**
      * Taku Agent did not attach in time: standby requests are applied here (the engine confirms them
-     * itself); anything that needs the task service is told it is unavailable, and the talk goes on.
+     * itself) and stop ends the talk; anything that needs the task service is told it is unavailable, and the talk goes on.
      */
     private fun answerUnattached(w: WakeLive,tool: LiveAudioEvent.Tool) {
         if(w.reply!=null || w.sessionId.isEmpty() || !w.answered.add(tool.callId))return
         runCatching {
             val mode=if(tool.action=="standby")runCatching{JSONObject(tool.args).optString("standbyMode")}.getOrDefault("") else ""
-            if(mode in setOf("hot","cold","wake"))runtime.live(WAKE_OWNER,w.sessionId,LiveAudioCommand.SetStandby(mode,tool.callId))
+            // Ending the talk needs no task service: close it as the Agent's close would.
+            if(tool.action=="stop")runtime.close(WAKE_OWNER,w.sessionId)
+            else if(mode in setOf("hot","cold","wake"))runtime.live(WAKE_OWNER,w.sessionId,LiveAudioCommand.SetStandby(mode,tool.callId))
             else runtime.live(WAKE_OWNER,w.sessionId,LiveAudioCommand.ToolResult(tool.callId,JSONObject().put("state","failed")
                 .put("message","The task service is not available right now; keep talking with the user.").put("code","TASK_SERVICE_UNAVAILABLE").toString()))
         }

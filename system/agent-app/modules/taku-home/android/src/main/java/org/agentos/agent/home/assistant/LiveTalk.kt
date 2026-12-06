@@ -119,6 +119,11 @@ internal class LiveTalk(
   private val recoverHandoff: (String) -> Unit,
   /** Plays the start cue for a user entry the moment it is accepted (see [LiveStartCue]). */
   private val startCue: (entry: String) -> Unit = {},
+  /**
+   * Ends Live Talk the way the close button does (the owner's end path, which also hides the island
+   * and releases voice); without an owner it is [close].
+   */
+  private val endRequested: (() -> Unit)? = null,
 ) {
   private class Permit {
     @Volatile var valid = true
@@ -471,6 +476,12 @@ internal class LiveTalk(
     spare = null
     spareExpiry?.cancel(); spareExpiry = null
     if (old.target == null) runCatching { old.client.close() }
+  }
+
+  /** The model asked to end [s]; a session already replaced or closed is left alone. */
+  private fun end(s: Session) {
+    if (session !== s || !s.view.open) return
+    endRequested?.invoke() ?: close()
   }
 
   fun close() {
@@ -1064,9 +1075,12 @@ internal class LiveTalk(
         toolReply(s, call, "applied", "Microphone paused.")
         scope.launch { delay(250); if (session === s && s.view.open) setMuted(true) }
       }
+      // "Be quiet" ends at once with no receipt, so the model has nothing to answer; a goodbye
+      // gets its receipt and a short, bounded wind-down.
+      action == "stop" && args.opt("silent") == true -> end(s)
       action == "stop" -> {
         toolReply(s, call, "applied", "Ending Live Talk.")
-        scope.launch { delay(300); if (session === s && s.view.open) close() }
+        scope.launch { delay(STOP_GRACE_MS); end(s) }
       }
       action == "proactive" -> handleLiveProactiveTool(s, call, (args.opt("proactiveStyle") as? String)?.takeIf(String::isNotBlank))
       requested != null && owned == null -> toolReply(s, call, "notSent", "No task of this Live Talk session has that taskId.")
@@ -1795,6 +1809,8 @@ internal class LiveTalk(
     private val ENGINE_RECONNECT_PROVIDERS = setOf("moss-live")
     const val DISCLOSURE = "Live Talk sends microphone audio, conversation context, and task details for spoken replies to the provider selected in Taku Audio (MOSS-Live, Grok Voice via fal, or Google Gemini Live)."
     private const val RESPONSE_GRACE_MS = 8_000L
+    /** A polite stop lets its receipt reach the model before Live Talk closes; never longer. */
+    private const val STOP_GRACE_MS = 300L
     private val COMMANDS = setOf("submit", "correct", "steer", "cancel", "confirm")
     /** Tasks one Live Talk session tracks at once, including the newest. */
     const val MAX_TASKS = 8
