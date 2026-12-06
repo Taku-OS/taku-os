@@ -11,6 +11,11 @@ service taku_camera_effect /system/bin/app_process64 -Xdeny-art-apex-data-files 
 
 on post-fs-data
     mkdir /data/misc/taku-camera-effect 0700 root root
+    mkdir /data/misc/taku-meeting-camera-relay 0750 root system
+    mkdir /data/misc/taku-meeting-camera-relay/control 0700 system system
+    mkdir /data/misc/taku-meeting-camera-relay/lease 0750 system system
+    mkdir /data/misc/taku-meeting-camera-relay/source 2770 root system
+    mkdir /data/misc/taku-meeting-camera-relay/return 2770 system system
     setprop sys.taku.camera.ai 0
 
 on property:sys.boot_completed=1 && property:ro.taku.camera.bridge=pixel9-framework-v1

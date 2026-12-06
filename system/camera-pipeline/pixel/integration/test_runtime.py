@@ -122,12 +122,23 @@ class PixelRuntimeTest(unittest.TestCase):
         cameraserver.write_bytes(b'\x7fELFtaku-pixel\x00')
         policy = system_ext / 'etc/selinux/system_ext_sepolicy.cil'
         policy.parent.mkdir(parents=True)
-        policy.write_text('(type taku_camera_effect)\n(type taku_camera_effect_data_file)\n'
-                          '(typetransition init system_data_file dir "taku-camera-effect" '
-                          'taku_camera_effect_data_file)\n')
+        declarations = [
+            '(type taku_camera_effect)',
+            '(type taku_camera_effect_data_file)',
+            '(typetransition init system_data_file dir "taku-camera-effect" taku_camera_effect_data_file)',
+        ]
+        for suffix, (role, _) in runtime.RELAY_DIRECTORIES.items():
+            label = 'taku_meeting_relay_' + role
+            parent = 'taku_meeting_relay_dir' if suffix else 'system_data_file'
+            name = Path(runtime.RELAY_ROOT + suffix).name
+            declarations += [f'(type {label})', f'(typetransition init {parent} dir "{name}" {label})']
+        policy.write_text('\n'.join(declarations) + '\n')
         shutil.copyfile(runtime.HERE.parent / 'policy/file_contexts',
                         policy.with_name('system_ext_file_contexts'))
         runtime.verify_image(self.root, product)
+        policy.write_text('\n'.join(declarations[:-1]) + '\n')
+        with self.assertRaisesRegex(SystemExit, 'Missing Pixel meeting relay SELinux transition'):
+            runtime.verify_image(self.root, product)
         policy.write_text('(type taku_camera_effect)\n')
         with self.assertRaisesRegex(SystemExit, 'SELinux type'):
             runtime.verify_image(self.root, product)

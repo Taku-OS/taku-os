@@ -2,6 +2,7 @@
 """Static contract checks for enforcing Taku SELinux policies (Android 17 / API 37)."""
 import pathlib
 import re
+import subprocess
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -11,6 +12,30 @@ SEPOLICY_DIR = ROOT / 'image/sepolicy'
 class SepolicyContractTests(unittest.TestCase):
     def read_te(self, name):
         return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
+
+    def test_pixel_broker_relay_rules_survive_debug_macro_expansion(self):
+        policy = ROOT / 'system/camera-pipeline/pixel/policy/taku_camera_effect.te'
+        # Exercise the Android build variant macro's quote handling with no
+        # AOSP checkout or networking requirement for this host test.
+        macro = (
+            "define(`userdebug_or_eng', `ifelse(target_build_variant, "
+            "`userdebug', `$1', target_build_variant, `eng', `$1')')dnl\n"
+        )
+        broker_rules = (
+            'allow taku_broker cameraserver_service:service_manager find;',
+            'allow taku_broker cameraserver:binder { call transfer };',
+            'allow taku_broker selinuxfs:file { open read };',
+            'set_prop(taku_broker, taku_camera_ai_prop)',
+            'get_prop(taku_broker, taku_camera_bridge_prop)',
+        )
+        for variant in ('user', 'userdebug', 'eng'):
+            with self.subTest(variant=variant):
+                expanded = subprocess.run(
+                    ['m4', f'-Dtarget_build_variant={variant}', '-', str(policy)],
+                    input=macro, text=True, capture_output=True, check=True,
+                ).stdout
+                for rule in broker_rules:
+                    self.assertEqual(rule in expanded, variant != 'user', rule)
 
     def test_no_permissive_or_su_domains_in_sepolicy_or_init_rc(self):
         for path in sorted(SEPOLICY_DIR.glob('*.te')):

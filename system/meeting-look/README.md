@@ -16,6 +16,15 @@ private preview uses the app's front Camera2 stream. The separate Zoom handoff n
 system camera bridge and matching camera-effect payload. The Agent entry uses the Surfaces/SystemUI
 host, Home voice entry and Audio runtime.
 
+The Pixel Zoom relay is provisioned by init on the opt-in camera `userdebug`
+image. The non-root task broker owns the session lease and return frames, while
+the camera effect service owns source frames. The broker keeps its recovery
+journal in a separate private directory. A live relay temporarily bypasses the
+local LUT and restores the previous camera-effect switch when it stops, while
+the device's saved camera settings stay in the effect service's private directory.
+The same handoff and stop actions and status work from the UI and Agent API.
+If switch restoration cannot be confirmed, status reports `recovery_required`.
+
 Open **AI try-on → Outfit** and set **XMax region** to match the account. **Save model settings**
 saves both the Outfit model selection and its region. The meeting preview always uses XMax,
 regardless of the Outfit model selection. To save the meeting video key, select **XMax** in

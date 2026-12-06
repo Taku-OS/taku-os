@@ -102,7 +102,7 @@ public final class EffectService extends Binder {
         modelPath = model;
         preloadConfiguration(configFile, false);
         configuration(-1); // No configuration I/O or LUT parsing runs in frame work.
-        cloudRelay = new CloudFrameRelay(configFile.getParentFile());
+        cloudRelay = new CloudFrameRelay(configFile.getParentFile(), bridgeProfile.framework);
         // Prepare on the same display-priority worker that owns frame work. Native
         // pthread workers inherit its nice value when the shared pool is created.
         int[] frameWorker = prepareFrameWorker();
@@ -593,7 +593,11 @@ public final class EffectService extends Binder {
                 }
             }
             FrameDelivery delivery = new FrameDelivery();
-            if (processor instanceof LutEngine)
+            // A live Pixel relay uses the original camera colors for its model.
+            // The broker never opens or rewrites the private filter configuration.
+            if (processor instanceof LutEngine && cloudRelay.wantsUnfilteredInput())
+                delivery.onResult(input, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            else if (processor instanceof LutEngine)
                 ((LutEngine) processor).process(input, timestampMs, frame.deadlineNs, delivery);
             else processor.process(input, timestampMs, delivery);
             if (snapshot.diagnosticTiming)

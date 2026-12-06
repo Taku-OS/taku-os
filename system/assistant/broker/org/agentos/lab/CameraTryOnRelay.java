@@ -19,6 +19,7 @@ import java.util.concurrent.*;
 final class CameraTryOnRelay {
  static final int MAX_JPEG=400*1024, MAX_JSON=2048, MAX_CONFIG=65536;
  static final String JOURNAL="tryon-phone-recovery.json", BACKUP="tryon-phone-backup.properties";
+ static final String PIXEL_RELAY_ROOT = "/data/misc/taku-meeting-camera-relay";
  private static final String CONFIG = "config.properties";
  private static final String STAGED = CONFIG + ".new";
  private static final String DATA_CONTEXT = "u:object_r:taku_camera_effect_data_file:s0";
@@ -36,15 +37,22 @@ final class CameraTryOnRelay {
  static boolean active(){synchronized(engine){return engine.active!=null;}}
  interface Backend {
   File directory();
+  default boolean managesConfig() { return true; }
+  default File relayFile(String name) { return new File(new File(directory(), "cloud-relay"), name); }
   void guard() throws Exception;
   String enabled() throws Exception;
   void enable(String value) throws Exception;
+  default void enableExpected(String value,String expected)throws Exception {
+   if(!enabled().equals(expected))throw new NoSwitchWrite(fail("configuration_changed"));
+   enable(value);
+  }
   void awaitReceipt(String name, String sha) throws Exception;
   long now();boolean exists(File path)throws Exception;byte[] read(File path,int max)throws Exception;
   void atomic(File path,byte[] bytes,boolean exclusive)throws Exception;void directory(File path)throws Exception;
   void remove(File path)throws Exception;
  }
  static final class Pending extends IOException {}
+ static final class NoSwitchWrite extends IOException { NoSwitchWrite(Exception cause){super(cause);} }
  static final class Failure extends IOException {final String code;Failure(String c){code=c;}}
  static Failure fail(String c){return new Failure(c);}
  static JSONObject result(boolean ok,String code)throws JSONException{return new JSONObject().put("ok",ok).put("code",code);}
@@ -64,7 +72,7 @@ final class CameraTryOnRelay {
  static final class Engine {
   final Backend io;Session active;String lastCode="idle",lastSession="";boolean recovered,lastRestored;long nextRecoveryAt;
   Engine(Backend b){io=b;}
-  File root(String name){return new File(io.directory(),name);}File relay(String name){return new File(root("cloud-relay"),name);}File lock(String name){return new File(relay("launcher.lock"),name);}
+  File root(String name){return new File(io.directory(),name);}File relay(String name){return io.relayFile(name);}File lock(String name){return new File(relay("launcher.lock"),name);}
   synchronized JSONObject control(JSONObject request){
    try {
     if(request==null)throw fail("invalid_request");keys(request,"op","args");if(!"cameraTryOn".equals(request.optString("op")))throw fail("invalid_request");
@@ -88,39 +96,84 @@ final class CameraTryOnRelay {
    if(io.now()>=s.expiry){stopQuiet("expired");throw fail("expired");}
    Properties p=properties(io.read(relay("session.properties"),MAX_JSON));
    if(!s.id.equals(p.getProperty("session"))||!Long.toString(s.expiry).equals(p.getProperty("expiresElapsedMs"))||p.containsKey("token"))throw fail("lease_changed");
-   Properties owner=properties(io.read(lock("owner.properties"),MAX_JSON));if(!s.id.equals(owner.getProperty("session"))||!Long.toString(s.expiry).equals(owner.getProperty("expiresElapsedMs")))throw fail("lease_changed");
+   if(io.managesConfig()){
+    Properties owner=properties(io.read(lock("owner.properties"),MAX_JSON));
+    if(!s.id.equals(owner.getProperty("session"))||!Long.toString(s.expiry).equals(owner.getProperty("expiresElapsedMs")))throw fail("lease_changed");
+   }else if(pixelOwner(s).getLong("expiresElapsedMs")!=s.expiry)throw fail("lease_changed");
+  }
+  JSONObject pixelOwner(Session s)throws Exception {
+   JSONObject owner=new JSONObject(new String(io.read(root(JOURNAL),4096),StandardCharsets.UTF_8));
+   if(owner.getInt("version")!=2||!s.id.equals(owner.getString("session"))
+       ||!s.originalAi.equals(owner.getString("originalAi")))throw fail("lease_changed");
+   return owner;
   }
   JSONObject start(long duration)throws Exception {
-   recover();if(active!=null)throw fail("session_busy");if(io.exists(root(JOURNAL))||io.exists(root(BACKUP)))throw fail("recovery_required");
+   recover();if(active!=null)throw fail("session_busy");
+   if(io.exists(root(JOURNAL))||(io.managesConfig()&&io.exists(root(BACKUP))))throw fail("recovery_required");
    io.guard();io.directory(relay(""));
-   if(io.exists(relay("session.properties"))||io.exists(relay("launcher.lock")))throw fail("session_busy");
-   for(String file:new String[]{STAGED,"agent-filter-pending.json","agent-background-pending.json"})if(io.exists(root(file)))throw fail("configuration_busy");
+   if(io.exists(relay("session.properties"))||(io.managesConfig()&&io.exists(relay("launcher.lock"))))throw fail("session_busy");
    Session s=new Session();byte[] random=new byte[16];new SecureRandom().nextBytes(random);StringBuilder id=new StringBuilder();for(byte b:random)id.append(String.format(Locale.ROOT,"%02x",b&255));s.id=id.toString();
-   s.started=s.lastActivity=io.now();s.expiry=s.started+90000;s.original=io.read(root(CONFIG),MAX_CONFIG);s.originalSha=sha(s.original);s.originalAi=io.enabled();
+   s.started=s.lastActivity=io.now();s.expiry=s.started+90000;s.originalAi=io.enabled();
    if(!Arrays.asList("0","1").contains(s.originalAi))throw fail("configuration_invalid");
-   String mode=properties(s.original).getProperty("mode","fake");if(!Arrays.asList("lut","solid","image").contains(mode))throw fail("configuration_invalid");
-   s.temporary=mode.equals("lut")?join(s.original,text("\n\nintensity=0\n")):s.original;s.temporarySha=sha(s.temporary);if(s.temporary.length>MAX_CONFIG)throw fail("configuration_invalid");
-   // mkdir is exclusive against the old PC launcher; never reclaim an unknown/stale lock.
-   io.directory(relay("launcher.lock"));
-   try {io.atomic(lock("owner.properties"),text("session="+s.id+"\nexpiresElapsedMs="+(s.started+90000)+"\n"),true);}
-   catch(Exception failure){throw fail("session_busy");}
+   if (io.managesConfig()) prepareConfig(s);
+   if(io.managesConfig()){
+    // mkdir is exclusive against the old PC launcher; never reclaim an unknown/stale lock.
+    io.directory(relay("launcher.lock"));
+    try {io.atomic(lock("owner.properties"),text("session="+s.id+"\nexpiresElapsedMs="+(s.started+90000)+"\n"),true);}
+    catch(Exception failure){throw fail("session_busy");}
+   }else{
+    // Pixel has a single broker writer. Its exclusive journal is both the
+    // ownership record and the durable restoration instruction.
+    save(s,true);
+   }
    active=s;lastSession=s.id;lastRestored=false;
    try {
-    io.atomic(root(BACKUP),s.original,true);save(s);
-    if(!s.originalSha.equals(s.temporarySha))publish(s,s.temporary,s.originalSha);else io.awaitReceipt("config-loaded.sha256",s.originalSha);
-    if(!sha(io.read(root(CONFIG),MAX_CONFIG)).equals(s.temporarySha)||!io.enabled().equals(s.originalAi))throw fail("configuration_changed");
-    io.enable("1");s.enabled=true;save(s);
+    if (io.managesConfig()) {
+     io.atomic(root(BACKUP),s.original,true);save(s);
+     if(!s.originalSha.equals(s.temporarySha))publish(s,s.temporary,s.originalSha);else io.awaitReceipt("config-loaded.sha256",s.originalSha);
+     if(!sha(io.read(root(CONFIG),MAX_CONFIG)).equals(s.temporarySha))throw fail("configuration_changed");
+    }
+    if(!io.enabled().equals(s.originalAi))throw fail("configuration_changed");
+    if(io.managesConfig()){
+     io.enable("1");s.enabled=true;save(s);
+    }else{
+     if(s.originalAi.equals("0")){
+      s.enabled=true;save(s);  // Restore only a property transition we may have started.
+     }
+     try{
+      io.enableExpected("1",s.originalAi);
+     }catch(NoSwitchWrite unchanged){
+      s.enabled=false;save(s);
+      throw unchanged;
+     }
+    }
     if(io.now()>=s.expiry)throw fail("setup_timeout");
-    s.started=io.now();s.expiry=s.started+90000;save(s);io.atomic(lock("owner.properties"),text("session="+s.id+"\nexpiresElapsedMs="+s.expiry+"\n"),false);
+    s.started=io.now();s.expiry=s.started+90000;save(s);
+    if(io.managesConfig())io.atomic(lock("owner.properties"),text("session="+s.id+"\nexpiresElapsedMs="+s.expiry+"\n"),false);
     io.atomic(relay("session.properties"),text("session="+s.id+"\nexpiresElapsedMs="+s.expiry+"\n"),true);
     s.lastActivity=io.now();lastCode="started";
     return status(s).put("code","started");
    }catch(Exception failure){JSONObject stopped=stop("start_failed");if(!stopped.optBoolean("ok"))return stopped;throw fail("start_failed");}
   }
+  void prepareConfig(Session s)throws Exception {
+   for(String file:new String[]{STAGED,"agent-filter-pending.json","agent-background-pending.json"})
+    if(io.exists(root(file)))throw fail("configuration_busy");
+   s.original=io.read(root(CONFIG),MAX_CONFIG);s.originalSha=sha(s.original);
+   String mode=properties(s.original).getProperty("mode","fake");
+   if(!Arrays.asList("lut","solid","image").contains(mode))throw fail("configuration_invalid");
+   s.temporary=mode.equals("lut")?join(s.original,text("\n\nintensity=0\n")):s.original;
+   s.temporarySha=sha(s.temporary);
+   if(s.temporary.length>MAX_CONFIG)throw fail("configuration_invalid");
+  }
   static byte[] join(byte[] a,byte[] b){byte[] both=Arrays.copyOf(a,a.length+b.length);System.arraycopy(b,0,both,a.length,b.length);return both;}
-  void save(Session s)throws Exception {
-   JSONObject j=new JSONObject().put("version",1).put("session",s.id).put("expiresElapsedMs",s.expiry).put("originalAi",s.originalAi).put("originalSha256",s.originalSha).put("temporarySha256",s.temporarySha).put("published",s.published).put("enabled",s.enabled).put("candidateSha256",s.candidateSha==null?"":s.candidateSha);
-   io.atomic(root(JOURNAL),text(j.toString()),!io.exists(root(JOURNAL)));
+  void save(Session s)throws Exception{save(s,!io.exists(root(JOURNAL)));}
+  void save(Session s,boolean exclusive)throws Exception {
+   JSONObject j=new JSONObject().put("version",io.managesConfig()?1:2).put("session",s.id)
+       .put("expiresElapsedMs",s.expiry).put("originalAi",s.originalAi);
+   if(io.managesConfig()) j.put("originalSha256",s.originalSha).put("temporarySha256",s.temporarySha)
+       .put("published",s.published).put("enabled",s.enabled).put("candidateSha256",s.candidateSha==null?"":s.candidateSha);
+   else j.put("switchArmed",s.enabled);
+   io.atomic(root(JOURNAL),text(j.toString()),exclusive);
   }
   void publish(Session s,byte[] bytes,String expected)throws Exception {
    if(io.exists(root(STAGED)))throw fail("configuration_busy");String digest=sha(bytes);io.atomic(root(STAGED),bytes,true);s.candidateSha=digest;save(s);
@@ -210,37 +263,89 @@ final class CameraTryOnRelay {
    if(now-s.lastActivity>5000){stopQuiet("client_lost");return;}
    if((s.lastSourceAt==0&&now-s.started>30000)||(s.lastSourceAt>0&&now-s.lastSourceAt>4000)){stopQuiet("source_stalled");return;}
    if((s.lastReturnAt==0&&s.firstSourceAt>0&&now-s.firstSourceAt>30000)||(s.lastReturnAt>0&&now-s.lastReturnAt>4000)){stopQuiet("return_stalled");return;}
-   validateLease(s);if(!sha(io.read(root(CONFIG),MAX_CONFIG)).equals(s.temporarySha)||!io.enabled().equals("1"))stopQuiet("configuration_changed");
+   validateLease(s);
+   if(!io.enabled().equals("1")||(io.managesConfig()&&!sha(io.read(root(CONFIG),MAX_CONFIG)).equals(s.temporarySha)))
+    stopQuiet("configuration_changed");
   }catch(Exception error){stopQuiet("channel_failed");}}
   void recover()throws Exception {
-   if(recovered||active!=null||io.now()<nextRecoveryAt)return;nextRecoveryAt=io.now()+1000;if(!io.exists(root(JOURNAL))){recovered=!io.exists(root(BACKUP));if(!recovered)lastCode="recovery_required";return;}
+   if(recovered||active!=null||io.now()<nextRecoveryAt)return;
+   nextRecoveryAt=io.now()+1000;
+   if(!io.exists(root(JOURNAL))){
+    recovered=!io.managesConfig()||!io.exists(root(BACKUP));
+    if(!recovered)lastCode="recovery_required";
+    return;
+   }
    try{io.guard();}catch(Exception unavailable){recovered=false;lastRestored=false;lastCode="recovery_required";return;}
-   try {JSONObject j=new JSONObject(new String(io.read(root(JOURNAL),4096),StandardCharsets.UTF_8));Session s=new Session();s.id=j.getString("session");if(!s.id.matches("[a-f0-9]{32}"))throw fail("recovery_required");s.originalAi=j.getString("originalAi");if(!Arrays.asList("0","1").contains(s.originalAi))throw fail("recovery_required");s.original=io.read(root(BACKUP),MAX_CONFIG);s.originalSha=sha(s.original);if(!s.originalSha.equals(j.getString("originalSha256")))throw fail("recovery_required");s.temporarySha=j.getString("temporarySha256");if(!s.temporarySha.matches("[a-f0-9]{64}"))throw fail("recovery_required");s.expiry=j.getLong("expiresElapsedMs");s.published=j.optBoolean("published");s.enabled=j.optBoolean("enabled");String candidate=j.optString("candidateSha256","");if(!candidate.isEmpty()){if(!candidate.matches("[a-f0-9]{64}"))throw fail("recovery_required");s.candidateSha=candidate;}active=s;lastSession=s.id;recovered=stop("recovered").optBoolean("ok",false);}
+   try {
+    JSONObject j=new JSONObject(new String(io.read(root(JOURNAL),4096),StandardCharsets.UTF_8));
+    if(j.getInt("version")!=(io.managesConfig()?1:2))throw fail("recovery_required");
+    Session s=new Session();s.id=j.getString("session");s.originalAi=j.getString("originalAi");
+    if(!s.id.matches("[a-f0-9]{32}")||!Arrays.asList("0","1").contains(s.originalAi))throw fail("recovery_required");
+    s.expiry=j.getLong("expiresElapsedMs");
+    if(io.managesConfig()) recoverConfig(s,j);
+    active=s;lastSession=s.id;recovered=stop("recovered").optBoolean("ok",false);
+   }
    catch(Exception failure){recovered=false;lastCode="recovery_required";lastRestored=false;active=null;}
   }
+  void recoverConfig(Session s,JSONObject j)throws Exception {
+   s.original=io.read(root(BACKUP),MAX_CONFIG);s.originalSha=sha(s.original);
+   if(!s.originalSha.equals(j.getString("originalSha256")))throw fail("recovery_required");
+   s.temporarySha=j.getString("temporarySha256");
+   if(!s.temporarySha.matches("[a-f0-9]{64}"))throw fail("recovery_required");
+   s.published=j.optBoolean("published");s.enabled=j.optBoolean("enabled");
+   String candidate=j.optString("candidateSha256","");
+   if(!candidate.isEmpty()){
+    if(!candidate.matches("[a-f0-9]{64}"))throw fail("recovery_required");
+    s.candidateSha=candidate;
+   }
+  }
   void stopQuiet(String code){try{stop(code);}catch(Exception ignored){lastCode="recovery_required";lastRestored=false;active=null;}}
-  boolean restorationConfirmed()throws Exception {return lastRestored&&!io.exists(root(JOURNAL))&&!io.exists(root(BACKUP));}
+  boolean restorationConfirmed()throws Exception {return lastRestored&&!io.exists(root(JOURNAL))&&(!io.managesConfig()||!io.exists(root(BACKUP)));}
   JSONObject idleStop()throws Exception {boolean restored=restorationConfirmed();return result(restored,restored?(lastCode.equals("idle")?"no_session":lastCode):"recovery_required").put("active",false).put("restored",restored);}
   JSONObject stop(String code)throws Exception {
    Session s=active;if(s==null)return idleStop();
    try {
     // Never remove another owner or overwrite an external configuration update.
-    Properties lockOwner=properties(io.read(lock("owner.properties"),MAX_JSON));if(!s.id.equals(lockOwner.getProperty("session")))throw fail("lease_changed");
+    if(io.managesConfig()){
+     Properties lockOwner=properties(io.read(lock("owner.properties"),MAX_JSON));
+     if(!s.id.equals(lockOwner.getProperty("session")))throw fail("lease_changed");
+    }else pixelOwner(s);
     if(io.exists(relay("session.properties"))){Properties lease=properties(io.read(relay("session.properties"),MAX_JSON));if(!s.id.equals(lease.getProperty("session")))throw fail("lease_changed");io.remove(relay("session.properties"));}
     Thread.sleep(100);boolean pixelsClean=cleanupFrames(s);
-    if(!sha(io.read(root(BACKUP),MAX_CONFIG)).equals(s.originalSha))throw fail("recovery_required");
-    String current=sha(io.read(root(CONFIG),MAX_CONFIG));if(!current.equals(s.temporarySha)&&!current.equals(s.originalSha))throw fail("configuration_changed");
-    if(!io.enabled().equals(s.originalAi)&&!io.enabled().equals("1"))throw fail("configuration_changed");
-    if(s.originalAi.equals("0"))io.enable("0");
-    if(io.exists(root(STAGED))){if(s.candidateSha==null||!sha(io.read(root(STAGED),MAX_CONFIG)).equals(s.candidateSha))throw fail("recovery_required");io.remove(root(STAGED));s.candidateSha=null;}
-    if(!current.equals(s.originalSha))publish(s,s.original,current);else io.awaitReceipt("config-loaded.sha256",s.originalSha);
-    if(!sha(io.read(root(CONFIG),MAX_CONFIG)).equals(s.originalSha))throw fail("configuration_changed");
-    if(s.originalAi.equals("1"))io.enable("1");
-    if(!io.enabled().equals(s.originalAi))throw fail("recovery_required");
+    if(io.managesConfig()) restoreConfig(s);else restorePixelSwitch(s);
+    if(io.managesConfig()&&!io.enabled().equals(s.originalAi))throw fail("recovery_required");
     if(!pixelsClean||!cleanupFrames(s))throw fail("recovery_required");
-    if(io.exists(lock("owner.properties"))){Properties owner=properties(io.read(lock("owner.properties"),MAX_JSON));if(!s.id.equals(owner.getProperty("session")))throw fail("lease_changed");io.remove(lock("owner.properties"));io.remove(relay("launcher.lock"));}
-    io.remove(root(JOURNAL));io.remove(root(BACKUP));active=null;lastRestored=true;lastCode=code;return result(true,code).put("active",false).put("restored",true);
+    if(io.managesConfig()&&io.exists(lock("owner.properties"))){
+     Properties owner=properties(io.read(lock("owner.properties"),MAX_JSON));
+     if(!s.id.equals(owner.getProperty("session")))throw fail("lease_changed");
+     io.remove(lock("owner.properties"));io.remove(relay("launcher.lock"));
+    }
+    io.remove(root(JOURNAL));
+    if(io.managesConfig())io.remove(root(BACKUP));
+    active=null;lastRestored=true;lastCode=code;return result(true,code).put("active",false).put("restored",true);
    }catch(Exception failure){active=null;recovered=false;nextRecoveryAt=io.now()+1000;lastRestored=false;lastCode="recovery_required";return result(false,"recovery_required").put("active",false).put("restored",false);}
+  }
+  void restoreConfig(Session s)throws Exception {
+   if(!sha(io.read(root(BACKUP),MAX_CONFIG)).equals(s.originalSha))throw fail("recovery_required");
+   String current=sha(io.read(root(CONFIG),MAX_CONFIG));
+   if(!current.equals(s.temporarySha)&&!current.equals(s.originalSha))throw fail("configuration_changed");
+   if(!io.enabled().equals(s.originalAi)&&!io.enabled().equals("1"))throw fail("configuration_changed");
+   if(s.originalAi.equals("0"))io.enable("0");
+   if(io.exists(root(STAGED))){
+    if(s.candidateSha==null||!sha(io.read(root(STAGED),MAX_CONFIG)).equals(s.candidateSha))throw fail("recovery_required");
+    io.remove(root(STAGED));s.candidateSha=null;
+   }
+   if(!current.equals(s.originalSha))publish(s,s.original,current);else io.awaitReceipt("config-loaded.sha256",s.originalSha);
+   if(!sha(io.read(root(CONFIG),MAX_CONFIG)).equals(s.originalSha))throw fail("configuration_changed");
+   if(s.originalAi.equals("1"))io.enable("1");
+  }
+  void restorePixelSwitch(Session s)throws Exception {
+   if(!pixelOwner(s).getBoolean("switchArmed"))return;
+   String enabled=io.enabled();
+   if(enabled.equals(s.originalAi))return;
+   if(!enabled.equals("1"))throw fail("configuration_changed");
+   io.enableExpected(s.originalAi,enabled);
+   if(!io.enabled().equals(s.originalAi))throw fail("recovery_required");
   }
   boolean cleanupFrames(Session s)throws Exception {
    boolean clean=true;for(String stem:new String[]{"source","remote"})try{JSONObject m=new JSONObject(new String(io.read(relay(stem+".json"),MAX_JSON),StandardCharsets.UTF_8));if(s.id.equals(m.optString("session"))){io.remove(relay(stem+".json"));if(io.exists(relay(stem+".jpg")))io.remove(relay(stem+".jpg"));}else clean=false;}catch(Pending|FileNotFoundException|NoSuchFileException absent){}catch(Exception invalid){clean=false;}return clean;
@@ -254,15 +359,44 @@ final class CameraTryOnRelay {
   }throw fail("jpeg_invalid");
  }
  static final class DeviceBackend implements Backend {
+  private static final int SYSTEM_UID = 1000;
+  private static final String BROKER_CONTEXT = "u:r:taku_broker:s0";
+  private static final String RELAY_DIRECTORY_CONTEXT = "u:object_r:taku_meeting_relay_dir:s0";
+  private static final String CONTROL_CONTEXT = "u:object_r:taku_meeting_relay_control:s0";
+  private static final String LEASE_CONTEXT = "u:object_r:taku_meeting_relay_lease:s0";
+  private static final String OUTGOING_CONTEXT = "u:object_r:taku_meeting_relay_return:s0";
+  private static final String INCOMING_CONTEXT = "u:object_r:taku_meeting_relay_source:s0";
+  private static final Set<String> FRAME_NAMES = Set.of("source.json", "source.jpg", "remote.json", "remote.jpg");
   /** Android streams borrowing an external descriptor do not own or close it. */
   static final class OwnedFd implements AutoCloseable {
    final FileDescriptor fd;OwnedFd(FileDescriptor value){fd=value;}
    public void close()throws ErrnoException{if(fd.valid())Os.close(fd);}
   }
   public File directory() { return new File(EffectProperty.dataRoot()); }
+  @Override public boolean managesConfig() { return !EffectProperty.pixelProfile(); }
+  File pixelDirectory(String name) { return new File(directory().getParentFile(),name); }
+  @Override public File relayFile(String name) {
+   if(managesConfig())return Backend.super.relayFile(name);
+   if(name.isEmpty())return directory();
+   if(name.equals("session.properties"))return new File(pixelDirectory("lease"),name);
+   if(name.equals("source.json")||name.equals("source.jpg"))return new File(pixelDirectory("source"),name);
+   if(name.equals("remote.json")||name.equals("remote.jpg"))return new File(pixelDirectory("return"),name);
+   return new File(directory(),name);
+  }
   public long now() { return SystemClock.elapsedRealtime(); }
 
   public void guard() throws Exception {
+   if(!managesConfig()){
+    Class<?> selinux=Class.forName("android.os.SELinux");
+    if(android.os.Process.myUid()!=SYSTEM_UID||!EffectProperty.debuggable()
+        ||!Boolean.TRUE.equals(selinux.getMethod("isSELinuxEnforced").invoke(null))
+        ||!BROKER_CONTEXT.equals(selinux.getMethod("getContext").invoke(null)))
+     throw fail("effect_domain_unavailable");
+    path(directory());
+    directoryStat(directory().getParentFile());
+    for(String name:List.of("control","lease","return","source"))directoryStat(pixelDirectory(name));
+    return;
+   }
    if (android.os.Process.myUid() != 0 || !command("/system/bin/getenforce").trim().equals("Enforcing")) {
     throw fail("effect_domain_unavailable");
    }
@@ -287,24 +421,41 @@ final class CameraTryOnRelay {
   }
 
   public void enable(String value) throws Exception {
-   File config = new File(directory(), CONFIG);
-   String digest = sha(read(config, MAX_CONFIG));
-   String expected = enabled();
-   // Prepare the fixed-property writer before the gate closes camera admission.
-   try (PreparedPropertySetter setter = PreparedPropertySetter.prepare(value)) {
-    SwitchGate.commit(value, digest, expected, () -> {
-     if (!sha(read(config, MAX_CONFIG)).equals(digest) || !enabled().equals(expected)) {
-      throw fail("configuration_changed");
-     }
-    }, () -> {
-     setter.writeAndAwait();
-     if (!enabled().equals(value)) throw fail("effect_switch_unconfirmed");
-    });
+   enableExpected(value,enabled());
+  }
+
+  @Override public void enableExpected(String value,String expected)throws Exception {
+   boolean[] writing={false};
+   try{
+    if(!enabled().equals(expected))throw fail("configuration_changed");
+    if(!managesConfig()&&expected.equals(value)){
+     SwitchGate.requireAvailable(expected);
+     return;
+    }
+    // Pixel's switch CAS binds the owned recovery journal. The private camera
+    // configuration is written only by the effect process and its debug tools.
+    File transaction = new File(directory(), managesConfig()?CONFIG:JOURNAL);
+    String digest = sha(read(transaction, MAX_CONFIG));
+    // Prepare the fixed-property writer before the gate closes camera admission.
+    try (PreparedPropertySetter setter = PreparedPropertySetter.prepare(value)) {
+     SwitchGate.commit(value, digest, expected, () -> {
+      if (!sha(read(transaction, MAX_CONFIG)).equals(digest) || !enabled().equals(expected)) {
+       throw fail("configuration_changed");
+      }
+     }, () -> {
+      writing[0]=true;
+      setter.writeAndAwait();
+      if (!enabled().equals(value)) throw fail("effect_switch_unconfirmed");
+     });
+    }
+   }catch(Exception failure){
+    if(!managesConfig()&&!writing[0])throw new NoSwitchWrite(failure);
+    throw failure;
    }
   }
 
   public void awaitReceipt(String name, String sha) throws Exception {
-   if (!RECEIPTS.contains(name) || !sha.matches("[a-f0-9]{64}")) throw fail("invalid_config_receipt");
+   if (!managesConfig()||!RECEIPTS.contains(name) || !sha.matches("[a-f0-9]{64}")) throw fail("invalid_config_receipt");
    File receipt = new File(directory(), name);
    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
    while (System.nanoTime() < until) {
@@ -317,34 +468,104 @@ final class CameraTryOnRelay {
    throw fail("configuration_load_unconfirmed");
   }
   void path(File f)throws Exception {
+   if(!managesConfig()){
+    File control=directory();
+    File parent=f.getParentFile();
+    String name=f.getName();
+    if(!(f.equals(control)
+        ||(parent.equals(control)&&name.equals(JOURNAL))
+        ||(parent.equals(pixelDirectory("lease"))&&name.equals("session.properties"))
+        ||(parent.equals(pixelDirectory("source"))&&(name.equals("source.json")||name.equals("source.jpg")))
+        ||(parent.equals(pixelDirectory("return"))&&(name.equals("remote.json")||name.equals("remote.jpg"))))
+        ||!f.getCanonicalPath().equals(f.getPath()))throw fail("path_invalid");
+    return;
+   }
    String p=f.getPath(),base=directory().getPath();if(!p.equals(base)&&!p.startsWith(base+"/"))throw fail("path_invalid");
    String[] parts=p.substring(base.length()).split("/");for(String part:parts)if(!part.isEmpty()&&!part.matches("[a-zA-Z0-9_.-]+"))throw fail("path_invalid");
    if(!f.getCanonicalPath().equals(p.replaceAll("/+$","")))throw fail("path_invalid");
    File parent=f.getParentFile();if(!f.equals(directory())&&(!parent.equals(directory())&&!parent.equals(new File(directory(),"cloud-relay"))&&!parent.equals(new File(directory(),"cloud-relay/launcher.lock"))))throw fail("path_invalid");
   }
-  void directoryStat(File f)throws Exception{StructStat st=Os.lstat(f.getPath());if(!OsConstants.S_ISDIR(st.st_mode)||st.st_uid!=0||st.st_gid!=0||(st.st_mode&07777)!=0700)throw fail("private_directory_required");String label=new String(Os.getxattr(f.getPath(),"security.selinux"),StandardCharsets.UTF_8).replace("\u0000","");if(!label.equals(DATA_CONTEXT))throw fail("private_directory_required");}
+  String label(File f)throws Exception{
+   return new String(Os.getxattr(f.getPath(),"security.selinux"),StandardCharsets.UTF_8).replace("\u0000","");
+  }
+  void directoryStat(File f)throws Exception{
+   StructStat st=Os.lstat(f.getPath());
+   int uid=0,gid=0,mode=0700;String context=DATA_CONTEXT;
+   if(!managesConfig()){
+    gid=SYSTEM_UID;
+    if(f.equals(directory().getParentFile())){context=RELAY_DIRECTORY_CONTEXT;mode=0750;}
+    else if(f.equals(pixelDirectory("source"))){context=INCOMING_CONTEXT;mode=02770;}
+    else if(f.equals(pixelDirectory("return"))){context=OUTGOING_CONTEXT;uid=SYSTEM_UID;mode=02770;}
+    else if(f.equals(pixelDirectory("lease"))){context=LEASE_CONTEXT;uid=SYSTEM_UID;mode=0750;}
+    else if(f.equals(directory())){context=CONTROL_CONTEXT;uid=SYSTEM_UID;}
+    else throw fail("path_invalid");
+   }
+   if(!OsConstants.S_ISDIR(st.st_mode)||st.st_uid!=uid||st.st_gid!=gid||(st.st_mode&07777)!=mode
+       ||!label(f).equals(context))throw fail("private_directory_required");
+  }
   void privateLabel(File f)throws Exception {Os.setxattr(f.getPath(),"security.selinux",text(DATA_CONTEXT+"\u0000"),0);}
-  void ancestors(File f)throws Exception {path(f);directoryStat(directory());File parent=f.getParentFile();if(!parent.equals(directory())){directoryStat(new File(directory(),"cloud-relay"));if(!parent.equals(new File(directory(),"cloud-relay")))directoryStat(parent);}}
+  void ancestors(File f)throws Exception {
+   path(f);directoryStat(directory());
+   File parent=f.getParentFile();
+   if(!managesConfig()){
+    directoryStat(directory().getParentFile());
+    if(!parent.equals(directory()))directoryStat(parent);
+    return;
+   }
+   if(!parent.equals(directory())){
+    directoryStat(new File(directory(),"cloud-relay"));
+    if(!parent.equals(new File(directory(),"cloud-relay")))directoryStat(parent);
+   }
+  }
   public boolean exists(File f)throws Exception {path(f);try{Os.lstat(f.getPath());return true;}catch(ErrnoException missing){if(missing.errno==OsConstants.ENOENT)return false;throw missing;}}
   public void directory(File f)throws Exception {
+   if(!managesConfig()){
+    path(f);
+    if(!f.equals(directory()))throw fail("path_invalid");
+    directoryStat(f);return;
+   }
    path(f);if(f.equals(new File(directory(),"cloud-relay"))&&exists(f)){directoryStat(f);return;}
    if(exists(f))throw fail("session_busy");Os.mkdir(f.getPath(),0700);privateLabel(f);directoryStat(f);
   }
   public byte[] read(File f,int max)throws Exception {
    ancestors(f);StructStat before;try{before=Os.lstat(f.getPath());}catch(ErrnoException absent){if(absent.errno==OsConstants.ENOENT)throw new Pending();throw absent;}
-   regular(before,max);
+   regular(f,before,max);regularLabel(f);
    // Close the borrowing stream first, then its raw descriptor, including constructor/read failures.
-   try(OwnedFd owned=new OwnedFd(Os.open(f.getPath(),OsConstants.O_RDONLY|OsConstants.O_NOFOLLOW|OsConstants.O_CLOEXEC,0));FileInputStream input=new FileInputStream(owned.fd)){StructStat opened=Os.fstat(owned.fd);regular(opened,max);if(opened.st_dev!=before.st_dev)throw fail("private_file_required");
+   try(OwnedFd owned=new OwnedFd(Os.open(f.getPath(),OsConstants.O_RDONLY|OsConstants.O_NOFOLLOW|OsConstants.O_CLOEXEC,0));FileInputStream input=new FileInputStream(owned.fd)){StructStat opened=Os.fstat(owned.fd);regular(f,opened,max);if(opened.st_dev!=before.st_dev)throw fail("private_file_required");
     if(opened.st_ino!=before.st_ino){if(f.getName().equals("source.json")||f.getName().equals("source.jpg"))throw new Pending();throw fail("private_file_changed");}if(opened.st_size!=before.st_size)throw fail("private_file_changed");
     ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int n;while((n=input.read(buffer))!=-1){if(out.size()+n>max)throw fail("private_file_required");out.write(buffer,0,n);}if(out.size()!=opened.st_size)throw fail("private_file_changed");return out.toByteArray();
    }
   }
-  void regular(StructStat s,int max)throws Exception{if(!OsConstants.S_ISREG(s.st_mode)||s.st_uid!=0||s.st_gid!=0||(s.st_mode&07777)!=0600||s.st_size<1||s.st_size>max)throw fail("private_file_required");}
+  void regular(File f,StructStat s,int max)throws Exception{
+   int uid=0,gid=0,mode=0600;
+   if(!managesConfig()){
+    File parent=f.getParentFile();
+    uid=parent.equals(pixelDirectory("source"))?0:SYSTEM_UID;gid=SYSTEM_UID;
+    mode=f.getName().equals(JOURNAL)?0600:0640;
+   }
+   if(!OsConstants.S_ISREG(s.st_mode)||s.st_uid!=uid||s.st_gid!=gid||(s.st_mode&07777)!=mode
+       ||s.st_size<1||s.st_size>max)throw fail("private_file_required");
+  }
+  private void regularLabel(File f)throws Exception{
+   if(managesConfig())return;
+   File parent=f.getParentFile();
+   String expected=parent.equals(pixelDirectory("source"))?INCOMING_CONTEXT
+       :parent.equals(pixelDirectory("return"))?OUTGOING_CONTEXT
+       :parent.equals(pixelDirectory("lease"))?LEASE_CONTEXT:CONTROL_CONTEXT;
+   if(!label(f).equals(expected))throw fail("private_file_required");
+  }
   public void atomic(File f,byte[] bytes,boolean exclusive)throws Exception {
-   ancestors(f);if(exists(f)){StructStat st=Os.lstat(f.getPath());regular(st,Math.max(MAX_CONFIG,MAX_JPEG));if(exclusive)throw fail("file_busy");}
+   ancestors(f);
+   if(!managesConfig()&&f.getParentFile().equals(pixelDirectory("source")))throw fail("path_invalid");
+   if(exists(f)){StructStat st=Os.lstat(f.getPath());regular(f,st,Math.max(MAX_CONFIG,MAX_JPEG));regularLabel(f);if(exclusive)throw fail("file_busy");}
    File temp=new File(f.getParentFile(),".phone-tryon-"+UUID.randomUUID()+".tmp");
    // Resource ordering preserves the write failure and still cleans the temporary after close failure.
-   try(AutoCloseable cleanup=()->{if(temp.exists())Files.delete(temp.toPath());}) {try(OwnedFd owned=new OwnedFd(Os.open(temp.getPath(),OsConstants.O_WRONLY|OsConstants.O_CREAT|OsConstants.O_EXCL|OsConstants.O_NOFOLLOW|OsConstants.O_CLOEXEC,0600));FileOutputStream out=new FileOutputStream(owned.fd)){out.write(bytes);if(f.getParentFile().equals(directory())||f.getName().equals("session.properties")||f.getName().equals("owner.properties"))out.getFD().sync();}privateLabel(temp);
+   try(AutoCloseable cleanup=()->{if(temp.exists())Files.delete(temp.toPath());}) {try(OwnedFd owned=new OwnedFd(Os.open(temp.getPath(),OsConstants.O_WRONLY|OsConstants.O_CREAT|OsConstants.O_EXCL|OsConstants.O_NOFOLLOW|OsConstants.O_CLOEXEC,0600));FileOutputStream out=new FileOutputStream(owned.fd)){
+    if(!managesConfig()&&(f.getName().equals("session.properties")||FRAME_NAMES.contains(f.getName())))Os.fchmod(owned.fd,0640);
+    out.write(bytes);
+    if(f.getParentFile().equals(directory())||f.getName().equals("session.properties")||f.getName().equals("owner.properties"))out.getFD().sync();
+   }
+    if(managesConfig())privateLabel(temp);
     if(exclusive)Os.link(temp.getPath(),f.getPath());else Os.rename(temp.getPath(),f.getPath());
    }
   }
@@ -353,10 +574,13 @@ final class CameraTryOnRelay {
    try{st=Os.lstat(f.getPath());}catch(ErrnoException missing){
     // cleanupFrames checked the cache metadata's session before calling remove. The
     // effect process may concurrently finish the same owned cleanup after lease removal.
-    if(missing.errno==OsConstants.ENOENT&&f.getParentFile().equals(new File(directory(),"cloud-relay"))&&Arrays.asList("source.json","source.jpg","remote.json","remote.jpg").contains(f.getName()))return;
+    if(missing.errno==OsConstants.ENOENT&&FRAME_NAMES.contains(f.getName())&&f.equals(relayFile(f.getName())))return;
     throw missing;
    }
-   if(OsConstants.S_ISDIR(st.st_mode)){directoryStat(f);Files.delete(f.toPath());}else{regular(st,Math.max(MAX_JPEG,MAX_CONFIG));Files.delete(f.toPath());}
+   if(OsConstants.S_ISDIR(st.st_mode)){
+    if(!managesConfig())throw fail("path_invalid");
+    directoryStat(f);Files.delete(f.toPath());
+   }else{regular(f,st,Math.max(MAX_JPEG,MAX_CONFIG));regularLabel(f);Files.delete(f.toPath());}
   }
  }
 
@@ -403,7 +627,7 @@ final class CameraTryOnRelay {
  }
 
  private interface CommitCheck { void check() throws Exception; }
- /** Same-process private root lease; all preparation and endpoint discovery
+ /** Same-process private switch lease; all preparation and endpoint discovery
   * precede begin. Only CAS + the existing fixed setter + end run while Ready.
   * No host command, app_process, new endpoint, domain change or policy is added.
   */
@@ -439,6 +663,10 @@ final class CameraTryOnRelay {
    if(r.status!=0)throw new IOException("相机 gate 不可用："+r.status);
    if(r.epoch<=0||r.serial<0||r.enabled<0||r.enabled>1||r.deadline<=0||r.deadline>MAX_LEASE_NS)throw new IOException("相机 gate 能力无效");
    return r;
+  }
+  static void requireAvailable(String expected)throws Exception {
+   if(cap(endpoint(),new Binder()).enabled!=Integer.parseInt(expected))
+    throw new IOException("相机效果开关已被其他操作修改");
   }
   static void commit(String target,String sha,String expected,CommitCheck cas,CommitCheck setter)throws Exception {
    if(!target.matches("[01]")||!expected.matches("[01]")||!sha.matches("[a-f0-9]{64}"))throw new IOException("相机 gate 参数无效");
@@ -553,8 +781,12 @@ final class CameraTryOnRelay {
    return "pixel9-framework-v1".equals(profile)?"/data/misc/taku-camera-effect":"/data/local/tmp/taku-camera-effect";
   }
   static String dataRoot(){
-   try{return rootFor(PROFILE);}
+   try{return pixelProfile()?PIXEL_RELAY_ROOT+"/control":rootFor(PROFILE);}
    catch(IOException unsupported){throw new IllegalStateException("相机桥数据目录构建配置不受支持",unsupported);}
+  }
+  static boolean pixelProfile(){return "pixel9-framework-v1".equals(PROFILE);}
+  static boolean debuggable()throws Exception {
+   return GET!=null&&"1".equals(GET.invoke(null,"ro.debuggable"));
   }
   static String bridgeService()throws IOException{return serviceFor(PROFILE);}
   private static java.lang.reflect.Method accessor(){

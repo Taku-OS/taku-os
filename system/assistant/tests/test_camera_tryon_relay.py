@@ -10,7 +10,13 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[3]
 STUBS = {
  'android/os/SystemClock.java': 'package android.os; public class SystemClock { public static long elapsedRealtime() { return System.nanoTime() / 1_000_000; } }',
- 'android/os/Process.java': 'package android.os; public class Process { public static int myUid() { return 0; } }',
+ 'android/os/Process.java': 'package android.os; public class Process { public static int uid; public static int myUid() { return uid; } }',
+ 'android/os/SELinux.java': '''package android.os; public final class SELinux {
+  public static boolean enforced=true;
+  public static String context="u:r:taku_broker:s0";
+  public static boolean isSELinuxEnforced(){return enforced;}
+  public static String getContext(){return context;}
+ }''',
  'android/os/IBinder.java': 'package android.os; public interface IBinder { boolean transact(int code, Parcel in, Parcel out, int flags); String getInterfaceDescriptor(); IBinder getExtension(); }',
  'android/os/Binder.java': '''package android.os;
  public class Binder implements IBinder {
@@ -31,10 +37,11 @@ STUBS = {
   public void recycle() {}
  }''',
  'android/os/SystemProperties.java': '''package android.os;public final class SystemProperties {
- public static String value="0";public static int reads;public static boolean fail;
+ public static String value="0",debug="1";public static int reads;public static boolean fail;
  public static String get(String key) {
   String profile = System.getProperty("tryon.test.profile", "");
   if (key.equals("ro.taku.camera.bridge")) return profile;
+  if (key.equals("ro.debuggable")) return debug;
   String expected = profile.equals("pixel9-framework-v1") ? "sys.taku.camera.ai" : "vendor.taku.camera.ai";
   if (!key.equals(expected)) throw new AssertionError("unexpected property " + key);
   reads++;
@@ -59,6 +66,7 @@ STUBS = {
  public static int liveCount(){int n=0;for(FileDescriptor f:opened.keySet())if(f.valid())n++;return n;}
  public static void mkdir(String p,int m)throws ErrnoException{try{Files.createDirectory(Path.of(p));}catch(IOException e){throw error("mkdir",e);}}
  public static void rename(String a,String b)throws ErrnoException{try{Files.move(Path.of(a),Path.of(b),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}catch(IOException e){throw error("rename",e);}}
+ public static void fchmod(FileDescriptor f,int mode)throws ErrnoException{Open o=opened.get(f);if(o==null)throw new ErrnoException("fchmod",9);}
  public static void link(String a,String b)throws ErrnoException{try{Files.createLink(Path.of(b),Path.of(a));}catch(IOException e){throw error("link",e);}}
  public static byte[] getxattr(String p,String n){return "u:object_r:taku_camera_effect_data_file:s0".getBytes(StandardCharsets.UTF_8);}
  public static void setxattr(String p,String n,byte[] b,int f){}
@@ -108,6 +116,62 @@ public final class TryOnRelayHostTest {
   public void remove(File f)throws Exception{if(failLeaseRemoval&&f.getName().equals("session.properties")){failLeaseRemoval=false;throw new IOException("injected unlink");}if(f.getName().equals(vanishBeforeRemove)){vanishBeforeRemove=null;Files.delete(f.toPath());try{new CameraTryOnRelay.DeviceBackend().remove(f);}catch(android.system.ErrnoException error){observedRemovalErrno=error.errno;throw error;}return;}Files.delete(f.toPath());}
  }
  static JSONObject call(CameraTryOnRelay.Engine e,String action,JSONObject p)throws Exception{return e.control(new JSONObject().put("op","cameraTryOn").put("args",p.put("action",action)));}
+ static class PixelFake extends Fake {
+  boolean dieAfterSwitch, externalSwitch;
+  PixelFake(Path p)throws Exception{super(p,"lut");}
+  @Override public boolean managesConfig(){return false;}
+  @Override public void awaitReceipt(String name,String sha){throw new AssertionError("Pixel must not open config receipts");}
+  @Override public byte[] read(File f,int max)throws Exception{
+   if(f.getName().equals("config.properties")||f.getName().equals(CameraTryOnRelay.BACKUP))
+    throw new AssertionError("Pixel must not read private camera config");
+   return super.read(f,max);
+  }
+  @Override public void enable(String v){
+   super.enable(v);
+   if(dieAfterSwitch){dieAfterSwitch=false;throw new AssertionError("simulated broker death after switch");}
+  }
+  @Override public void enableExpected(String value,String expected)throws Exception{
+   if(externalSwitch){
+    ai="1";externalSwitch=false;
+    throw new CameraTryOnRelay.NoSwitchWrite(CameraTryOnRelay.fail("configuration_changed"));
+   }
+   if(!ai.equals(expected))throw new CameraTryOnRelay.NoSwitchWrite(CameraTryOnRelay.fail("configuration_changed"));
+   if(!value.equals(expected))enable(value);
+  }
+ }
+ static void pixelRecovery(Path root)throws Exception{
+  for(String initial:new String[]{"0","1"}){
+   PixelFake f=new PixelFake(root.resolve(initial));f.ai=initial;
+   File cameraConfig=new File(f.directory(),"config.properties");
+   byte[] unchanged=Files.readAllBytes(cameraConfig.toPath());
+   CameraTryOnRelay.Engine e=new CameraTryOnRelay.Engine(f);
+   if(initial.equals("0")){
+    f.dieAfterSwitch=true;
+    try{start(e);throw new IllegalStateException("broker death was not injected");}
+    catch(AssertionError death){check(death.getMessage().contains("simulated broker death"),"write may succeed before acknowledgement");}
+    check(f.ai.equals("1")&&e.root(CameraTryOnRelay.JOURNAL).isFile()&&!e.relay("session.properties").exists(),
+        "property recovery is already durable before the session becomes available");
+   }else{
+    code(start(e),"started");
+    check(f.events.isEmpty(),"Pixel start does not modify the already enabled local effect");
+   }
+   CameraTryOnRelay.Engine restarted=new CameraTryOnRelay.Engine(f);
+   restarted.tick();
+   check(restarted.lastRestored&&f.ai.equals(initial),"new broker restores the original property");
+   check(!e.root(CameraTryOnRelay.JOURNAL).exists()&&!e.root(CameraTryOnRelay.BACKUP).exists(),
+       "Pixel recovery needs no private-config backup");
+   check(Arrays.equals(unchanged,Files.readAllBytes(cameraConfig.toPath())),"Pixel never changes camera config");
+   String token=start(restarted).getString("session");
+   code(call(restarted,"stop",request(token)),"stopped");
+   check(f.ai.equals(initial),"normal Pixel stop restores prior property");
+  }
+  PixelFake changed=new PixelFake(root.resolve("external-switch"));
+  changed.externalSwitch=true;
+  CameraTryOnRelay.Engine attempt=new CameraTryOnRelay.Engine(changed);
+  code(start(attempt),"start_failed");
+  check(changed.ai.equals("1")&&!attempt.root(CameraTryOnRelay.JOURNAL).exists(),
+      "definite pre-write failure does not restore an external switch change");
+ }
  static JSONObject start(CameraTryOnRelay.Engine e)throws Exception{return call(e,"start",new JSONObject().put("durationMs",60000));}
  static JSONObject request(String id){return new JSONObject().put("session",id);}
  static void code(JSONObject value,String expected){check(value.getString("code").equals(expected),"expected "+expected+" got "+value);}
@@ -197,8 +261,19 @@ public final class TryOnRelayHostTest {
    System.out.println("Camera effect property: missing Android getter fails closed.");return;
   }
   if (args.length == 1 && args[0].equals("--pixel-profile")) {
-   check(new CameraTryOnRelay.DeviceBackend().directory().getPath().equals("/data/misc/taku-camera-effect"),
-       "Pixel bridge resolves its private SELinux data directory");
+   CameraTryOnRelay.DeviceBackend pixel=new CameraTryOnRelay.DeviceBackend();
+   check(pixel.directory().getPath().equals("/data/misc/taku-meeting-camera-relay/control"),
+       "Pixel broker resolves a private control directory independent of camera config");
+   check(pixel.relayFile("session.properties").getParentFile().getName().equals("lease")
+       &&pixel.relayFile("source.jpg").getParentFile().getName().equals("source")
+       &&pixel.relayFile("remote.jpg").getParentFile().getName().equals("return"),"per-producer directories");
+   failure(()->pixel.guard(),"effect_domain_unavailable"); // Pixel rejects even UID 0 in the wrong contract.
+   android.os.Process.uid=1000;android.os.SELinux.context="u:r:system_app:s0";
+   failure(()->pixel.guard(),"effect_domain_unavailable");
+   android.os.SELinux.context="u:r:taku_broker:s0";android.os.SELinux.enforced=false;
+   failure(()->pixel.guard(),"effect_domain_unavailable");
+   android.os.SELinux.enforced=true;android.os.SystemProperties.debug="0";
+   failure(()->pixel.guard(),"effect_domain_unavailable");
    livePropertyReads();
    System.out.println("Pixel 9 fixed camera property and data directory: " + checks + " checks passed.");
    return;
@@ -233,6 +308,7 @@ public final class TryOnRelayHostTest {
   Fake expiry=new Fake(root.resolve("expiry"),"lut");CameraTryOnRelay.Engine ex=new CameraTryOnRelay.Engine(expiry);start(ex);expiry.now=91000;ex.tick();check(ex.active==null&&ex.lastCode.equals("expired")&&expiry.ai.equals("0"),"hard expiry restores");
   for(Object invalid:new Object[]{0,60001,1.5,"60000",true})code(call(ex,"start",new JSONObject().put("durationMs",invalid)),"invalid_request");
   cleanupRemovalRaces(root.resolve("cleanup-races"));cleanupRemovalGuards(root.resolve("cleanup-guards"));
+  pixelRecovery(root.resolve("pixel-recovery"));
   descriptorLifecycle(root.resolve("device-backend"));livePropertyReads();
   System.out.println("CameraTryOnRelay host: "+checks+" assertions passed; no device, camera, cloud or credentials.");
  }
