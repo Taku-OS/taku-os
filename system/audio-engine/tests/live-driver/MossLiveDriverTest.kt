@@ -371,6 +371,35 @@ fun main() {
   check(silentReply.get("standbyState") == "cold_standby") { "the reply hold must be bounded: ${silentReply.get("standbyState")}" }
   println("PASS CON518-M1: the hold for a confirmed result is bounded when no reply audio ever starts")
 
+  // CON518-R2-M1: a result sent but never confirmed (no conversation.item.created) is dropped after a
+  // bounded wait, so it stops holding cold standby; a provider cancel also clears a sent call, and a
+  // late confirmation of a dropped call is not reported as delivered.
+  liveEvents.clear()
+  val noAck = readyDriver()
+  noAck.invoke("conversation", MossWireProtocol.Event.InputTranscript("n1", "book", true))
+  noAck.invoke("conversation", MossWireProtocol.Event.ToolCall("no-ack", "taku_agent_submit", """{"text":"Book"}""", "async_effect", "tt-n", 1))
+  noAck.live(LiveAudioCommand.ToolResult("no-ack", """{"state":"completed","message":"Booked."}""")); noAck.drain()
+  SystemClock.now += 11_000
+  noAck.invoke("checkStandby", SystemClock.now)
+  check(liveEvents.none { it is LiveAudioEvent.ToolCancelled }) { "dropped before the confirmation wait ran out" }
+  SystemClock.now += 2_000
+  noAck.invoke("checkStandby", SystemClock.now)
+  check(liveEvents.filterIsInstance<LiveAudioEvent.ToolCancelled>().single() == LiveAudioEvent.ToolCancelled("no-ack", "unconfirmed"))
+  @Suppress("UNCHECKED_CAST") check((noAck.get("calls") as Map<String, Any>).isEmpty())
+  SystemClock.now += quietMs + 1_000
+  noAck.invoke("checkStandby", SystemClock.now)
+  check(noAck.get("standbyState") == "cold_standby") { "an unconfirmed result still holds cold: ${noAck.get("standbyState")}" }
+  liveEvents.clear()
+  val sentCancel = readyDriver()
+  sentCancel.invoke("conversation", MossWireProtocol.Event.InputTranscript("n2", "book", true))
+  sentCancel.invoke("conversation", MossWireProtocol.Event.ToolCall("sent-cancel", "taku_agent_submit", """{"text":"Book"}""", "async_effect", "tt-s", 1))
+  sentCancel.live(LiveAudioCommand.ToolResult("sent-cancel", """{"state":"completed","message":"Booked."}""")); sentCancel.drain()
+  sentCancel.invoke("conversation", MossWireProtocol.Event.ToolCancelRequested("sent-cancel", "tt-s", 1, "timed out"))
+  check(liveEvents.filterIsInstance<LiveAudioEvent.ToolCancelled>().single().callId == "sent-cancel")
+  sentCancel.invoke("conversation", MossWireProtocol.Event.ItemCreated("sent-cancel")); sentCancel.drain()
+  check(liveEvents.none { it is LiveAudioEvent.ToolDelivered }) { "a late confirmation of a dropped call was reported delivered" }
+  println("PASS CON518-R2-M1: an unconfirmed async result is dropped after 12 s (cold may follow); a provider cancel clears a sent call; a late ACK is not delivered")
+
   // A synchronous taku_agent action=submit from a model that keeps using it still works the old way.
   liveEvents.clear()
   val legacy = readyDriver()

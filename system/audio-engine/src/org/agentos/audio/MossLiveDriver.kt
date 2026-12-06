@@ -58,7 +58,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
          * comes when the task ends, so it never counts as an unanswered call that keeps Live active;
          * it only holds off cold standby until the provider's 120 s wait runs out.
          */
-        val asyncSince: Long = 0L) {
+        val asyncSince: Long = 0L,
+        /** When an async call's result went out (elapsed realtime); it then waits for the provider's confirmation. */
+        var sentAt: Long = 0L) {
         val async: Boolean get() = asyncSince != 0L
         val awaited: Boolean get() = result.get() == null && !async
     }
@@ -998,7 +1000,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 // The provider stopped waiting for this call. The Taku task itself keeps running; Live
                 // Talk reports its outcome through a task update instead.
                 Log.i("AudioLive", "provider=moss-live asyncCancel reason=${event.reason} revision=${event.revision}")
-                calls[event.callId]?.takeIf { it.async && !it.sent }?.let { dropAsync(it, event.reason.ifBlank { "cancelled" }) }
+                calls[event.callId]?.takeIf { it.async }?.let { dropAsync(it, event.reason.ifBlank { "cancelled" }) }
             }
             is MossWireProtocol.Event.Ignored -> Log.i("AudioLive", "provider=moss-live ignored action=${event.action}")
             else -> Unit
@@ -1145,6 +1147,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             }
             is LiveAudioCommand.ToolResult -> calls[command.callId]?.let { call ->
                 call.sent = true
+                call.sentAt = SystemClock.elapsedRealtime()
                 send(MossWireProtocol.toolOutput(call.id, JSONObject(command.result)))
             }
             is LiveAudioCommand.SetVideo -> setVideo(command.source)
@@ -1566,9 +1569,16 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     /** Cold standby as Live Talk shows it: what the local listener wakes on, from the setting it started with. */
     private fun coldStandby(reason: String) = LiveAudioEvent.Standby(LiveStandbyPolicy.COLD, reason, coldWake.first, coldWake.second)
 
-    /** Async calls the provider no longer waits for (its 120 s limit) are dropped, so cold standby may follow. */
+    /**
+     * Async calls the provider no longer waits for (its 120 s limit), and results it never confirmed
+     * within [ASYNC_CONFIRM_MS] (Live Talk has announced those as ordinary updates by then), are dropped
+     * so cold standby may follow.
+     */
     private fun expireAsyncCalls(now: Long) {
-        for(call in calls.values.toList()) if(call.async && !call.sent && now - call.asyncSince >= MossWireProtocol.ASYNC_TOOL_MS) dropAsync(call, "timed out")
+        for(call in calls.values.toList()) if(call.async) when {
+            call.sent && call.sentAt != 0L && now - call.sentAt >= ASYNC_CONFIRM_MS -> dropAsync(call, "unconfirmed")
+            now - call.asyncSince >= MossWireProtocol.ASYNC_TOOL_MS -> dropAsync(call, "timed out")
+        }
     }
 
     /** Forgets an unanswered async call and tells Live Talk to report its task as an ordinary update. */
@@ -1629,6 +1639,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         private const val COLD_RECEIPT_MS = 2_000L
         /** Longest wait for a confirmed async task result's reply to start before cold standby may close the connection. */
         private const val ASYNC_REPLY_HOLD_MS = 15_000L
+        /** Longest wait for the provider to confirm an async result; Live Talk falls back after 10 s. */
+        private const val ASYNC_CONFIRM_MS = 12_000L
         private const val CREDENTIAL_POLL_MS = 20L
         /** Pre-ready held speech: the 20 s connect deadline of 16 kHz PCM16. */
         private const val HELD_SPEECH_MAX = 20 * 32_000

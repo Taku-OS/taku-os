@@ -194,6 +194,30 @@ fun main() = runBlocking {
     check(replies("call-a").isEmpty() && replies("call-b").size == 1 && results().isEmpty()) { "outcome did not answer only the newest call: a=${replies("call-a").size} b=${replies("call-b").size} results=${results().size}" }
     println("PASS CON518-M2: revision 2 steers the running task (no second submit), an old revision is refused, the outcome answers the newest call")
   } finally { revised.close() }
+  // CON518-R2-M2: the old turn ends between task-read and steer, so the gateway publishes the change as a
+  // new task (accepted + new taskId + queuedAfterTurn). The newest call must get that task's outcome,
+  // never the old turn's.
+  val moved = AsyncFixture()
+  try {
+    moved.revision("call-a", "a", "Find restaurants near the station", "tt-1", 1)
+    moved.talk.step("observe")
+    event(JSONObject().put("kind", "ToolCancelled").put("callId", "call-a").put("reason", "superseded by a new revision"))
+    moved.delivery.onSteer = { _, _, _ ->
+      moved.states["t-1"] = status("t-1", "completed")
+      moved.states["t-2"] = status("t-2", "running")
+      JSONObject().put("state", "accepted").put("taskId", "t-2").put("result", JSONObject().put("queuedAfterTurn", true))
+    }
+    moved.revision("call-b", "b", "Find restaurants near the park instead", "tt-1", 2)
+    check(moved.delivery.submitted.size == 1 && moved.delivery.steered.size == 1)
+    moved.talk.step("observe")
+    check(replies("call-b").isEmpty() && results().isEmpty()) { "the old turn's outcome answered the revision: ${replies("call-b").map { it.params }}" }
+    moved.states["t-2"] = JSONObject(status("t-2", "completed").toString()).put("reply", "Park restaurants: Elm and Oak.")
+    moved.talk.step("observe")
+    val answer = JSONObject(replies("call-b").single().params.getString("result")).getString("message")
+    check(answer.contains("Park restaurants") && !answer.contains("Alder")) { "call B got the wrong outcome: $answer" }
+    println("PASS CON518-R2-M2: a change published as a new task is tracked; the newest call gets that task's outcome, not the old turn's")
+  } finally { moved.close() }
+
   // A revision of a task that already finished is refused, not started as a new task; a different task_id still runs in parallel.
   val finished = AsyncFixture()
   try {

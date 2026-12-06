@@ -1920,6 +1920,20 @@ internal class LiveTalk(
     if (task === s.task) showTask(s, task, task.state)
     // A revised async task: the running task took the change, and its outcome now answers the new call.
     if (command.args.optBoolean("async") && state in setOf("accepted", "queued")) {
+      // The old turn ended before the change reached it, so the gateway published the change as a new
+      // task: from now on this task is that one, and the old turn's outcome is superseded by the revision.
+      val published = (receipt.opt("taskId") as? String)?.takeIf { it.isNotBlank() && it != taskId }
+      if (published != null || receipt.optJSONObject("result")?.optBoolean("queuedAfterTurn") == true) {
+        val newId = published ?: run {
+          toolReply(s, command.callId, "deliveryUnknown", "Delivery of the change is unverified. Do not repeat it.")
+          return true
+        }
+        task.receipt = LiveReceipt("accepted", newId)
+        task.turnId = null; task.state = "queued"; task.terminal = false; task.result = null; task.progress = null
+        task.pendingKey = null; task.announcedKey = null; task.lockedNoticeKey = null; task.statusOfferKey = null
+        task.notedState = null; task.notedProgress = null
+        if (task === s.task) showTask(s, task, task.state)
+      }
       bindAsync(s, task, command)
       return true
     }
