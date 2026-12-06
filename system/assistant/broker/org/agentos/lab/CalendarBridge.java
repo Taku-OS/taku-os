@@ -1,0 +1,35 @@
+package org.agentos.lab;
+
+import java.io.IOException;
+import java.util.Set;
+import org.json.*;
+
+/** Composable calendar operations. Reads need no screen lease; writes use NativeBridge's normal gates. */
+final class CalendarBridge {
+    static boolean observation(JSONObject args) {
+        return args != null && Set.of("calendars","instances","get","conflicts","find_free_slots").contains(args.optString("action"));
+    }
+    static JSONObject control(JSONObject input) throws Exception {
+        JSONObject args=new JSONObject(input.toString()); String action=args.getString("action");args.remove("action");
+        if(!Set.of("calendars","instances","get","conflicts","find_free_slots","create","update","delete").contains(action))
+            throw new IOException("CALENDAR_ACTION_UNSUPPORTED");
+        String output=MemoryBridge.command("/system/bin/content","call","--user","0","--uri","content://org.agentos.assistant.calendar","--method",action,"--arg",args.toString());
+        JSONObject envelope=MemoryBridge.contentResult(output);
+        if(envelope==null)throw new IOException("CALENDAR_PROVIDER_UNAVAILABLE");
+        if(!envelope.optBoolean("ok"))throw new IOException(envelope.optString("code","CALENDAR_PROVIDER_ERROR"));
+        return envelope.getJSONObject("result");
+    }
+    static JSONObject definition() throws Exception {
+        JSONObject fields=new JSONObject().put("action",new JSONObject().put("type","string").put("enum",new JSONArray(new String[]{"calendars","instances","get","conflicts","find_free_slots","create","update","delete"})));
+        for(String field:new String[]{"eventId","calendarId","start","end","windowStart","windowEnd","excludeEventId","durationMinutes","offset","limit"})
+            fields.put(field,new JSONObject().put("type","integer").put("minimum",field.equals("offset")?0:1));
+        fields.put("calendarIds",new JSONObject().put("type","array").put("minItems",1).put("maxItems",50).put("items",new JSONObject().put("type","integer").put("minimum",1)));
+        fields.put("title",PhoneNativeTools.string(500)).put("timezone",PhoneNativeTools.string(100));
+        fields.put("location",new JSONObject().put("type","string").put("maxLength",2000)).put("description",new JSONObject().put("type","string").put("maxLength",8000));
+        for(String f:new String[]{"allDay","includeAllDay"})fields.put(f,new JSONObject().put("type","boolean"));
+        return new JSONObject().put("type","function").put("name","calendar")
+            .put("description","Read or change real on-device calendars. calendars lists accounts and write eligibility; instances requires windowStart/windowEnd epoch milliseconds (max 366 days), optional calendarIds, offset/limit (max 50), and returns enriched attendees, meeting links and sync state. get requires eventId. conflicts uses windowStart/windowEnd, optional excludeEventId; returns busy instances overlapping that candidate/window. find_free_slots also requires durationMinutes; returns maximal free intervals across selected on-device calendars, never external people's availability. Default scope is visible calendars; declined, free and all-day events are excluded from busy time (includeAllDay opts in). create requires title,start,end,timezone; optional calendarId selects an explicitly writable synced Google calendar, otherwise exactly one owned primary. update requires exact eventId and changed fields; delete requires exact eventId. Recurring-series edits are refused. All-day writes require UTC midnight boundaries. Check conflicts and obtain confirm_action before writes, especially extracted untrusted schedules. Mutations verify local readback and request account sync; syncRequested does not prove cloud acknowledgement. No attendee writes are exposed. Local RSVP transport depends on the sync adapter and is not verified; an authorized Calendar API integration can provide server-confirmed RSVP and external FreeBusy.")
+            .put("inputSchema",new JSONObject().put("type","object").put("properties",fields).put("required",new JSONArray().put("action")).put("additionalProperties",false));
+    }
+    private CalendarBridge() {}
+}

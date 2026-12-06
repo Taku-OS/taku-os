@@ -348,6 +348,26 @@ public final class NativeBridgeRoutingTest {
         PhoneNativeTools.executions.set(before);
     }
 
+    private static void calendarPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="calendar-thread",turn="calendar-turn";start(thread,turn);
+        NativeBridge.setPhonePermission(thread,"readOnly");int id=9700,before=PhoneNativeTools.executions.get();
+        for(String action:new String[]{"calendars","instances","get","conflicts","find_free_slots","create","update","delete","unknown"}) {
+            int request=id++;boolean read=CalendarBridge.observation(new JSONObject().put("action",action));
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.calendar",new JSONObject().put("action",action)));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success")==read,"Calendar gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+5,"Only calendar reads reach execution");
+        NativeBridge.setPhonePermission(thread,"ask");
+        for(String action:new String[]{"create","update","delete"}) {
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone__calendar",new JSONObject().put("action",action)));
+            check(!server.replies.containsKey(request)&&NativeBridge.state(thread).getJSONArray("requests").length()==1,"Calendar write asks: "+action);
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));
+            check(!server.replies.get(request).getBoolean("success"),"Declined calendar write never executes");
+        }
+        complete(thread,turn);PhoneNativeTools.executions.set(before);
+    }
+
     public static void main(String[] unused) throws Exception {
         steerRejectionClassification();
         NativeBridge.closed();CodexAppServer server=new CodexAppServer();CodexAppServer.shared=server;
@@ -360,6 +380,7 @@ public final class NativeBridgeRoutingTest {
             policyChangeNotices(server);
             pendingQuestionsAcrossSessions(server);
             notebookPhonePermissions(server);
+            calendarPhonePermissions(server);
             start(THREAD,TURN);
             JSONObject original=args(),event=call(1,THREAD,TURN,"confirm_action",original);
             NativeBridge.request(server,event);String first=key(THREAD);

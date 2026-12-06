@@ -13,6 +13,7 @@ import org.json.JSONObject;
 
 /** Host-only endpoints. NativeBridge and its confirmation validation are production sources. */
 final class PhoneNativeTools {
+    static JSONObject string(int max) throws Exception {return new JSONObject().put("type","string").put("maxLength",max); }
     @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
     static boolean observedAction(JSONObject call){return false;}
     static JSONObject bindActionTarget(JSONObject call){return call;}
@@ -79,7 +80,7 @@ final class ModelConnection {
     static JSONObject control(JSONObject input) {return new JSONObject();}
 }
 final class TakuChatMemory { static void request(String method,JSONObject params,boolean fromClient,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} }
-final class MemoryBridge { static JSONObject control(JSONObject input) { return new JSONObject(); } }
+final class MemoryBridge { static String command(String... args){throw new UnsupportedOperationException();} static JSONObject contentResult(String output){throw new UnsupportedOperationException();} static JSONObject control(JSONObject input) { return new JSONObject(); } }
 final class MemoryGen {
     static final java.util.List<JSONObject> events=new java.util.ArrayList<>();
     static void event(JSONObject event) { events.add(new JSONObject(event.toString())); }

@@ -214,6 +214,13 @@ final class ProactiveEventSources {
             String value = clip(in.optString(field), field.equals("location") ? MAX_TITLE : MAX_NAME, false);
             if (!value.isEmpty()) payload.put(field, value);
         }
+        String meetingLink = in.optString("meetingLink");
+        if (meetingLink.length() <= 2048 && meetingLink.matches("(?i)https?://[^\\s<>]+")) payload.put("meetingLink", meetingLink);
+        JSONArray conflicts = in.optJSONArray("conflictTitles"), conflictTitles = new JSONArray();
+        if (conflicts != null) for (int i = 0; i < conflicts.length() && i < 5; i++)
+            conflictTitles.put(clip(conflicts.optString(i), 120, false));
+        payload.put("conflictCount", Math.max(0, Math.min(10000, in.optInt("conflictCount"))))
+                .put("conflictTitles", conflictTitles);
         JSONArray attendees = in.optJSONArray("attendees"), shown = new JSONArray();
         int total = attendees == null ? 0 : attendees.length();
         for (int i = 0; i < total && shown.length() < MAX_ATTENDEES; i++) {
@@ -227,6 +234,14 @@ final class ProactiveEventSources {
             if (row.length() > 0) shown.put(row);
         }
         if (total > 0) payload.put("attendees", shown).put("attendeeCount", total);
+        // The payload limit is bytes, while field limits are characters. Keep actionable fields
+        // when possible and signal any context omitted for large multilingual records.
+        while (payload.toString().getBytes(StandardCharsets.UTF_8).length > ProactiveEventBus.MAX_PAYLOAD_BYTES) {
+            payload.put("contextTruncated", true);
+            if (shown.length() > 0) shown.remove(shown.length() - 1);
+            else if (conflictTitles.length() > 0) conflictTitles.remove(conflictTitles.length() - 1);
+            else { payload.remove("meetingLink"); break; }
+        }
         long calendarId = in.optLong("calendarId", -1);
         String matchKey = calendarId >= 0 ? "cal-" + calendarId : "cal-unknown";
         return new Normalized(matchKey, "cal:" + eventId + ":" + begin, payload, null, null);

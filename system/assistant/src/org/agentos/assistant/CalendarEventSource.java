@@ -67,6 +67,10 @@ public final class CalendarEventSource extends BroadcastReceiver {
                 JSONObject fields = new JSONObject().put("eventId", instance.eventId()).put("begin", instance.begin()).put("end", row.getLong(2))
                         .put("allDay", instance.allDay()).put("title", text(row, 4)).put("location", text(row, 5)).put("organizer", text(row, 6))
                         .put("calendarId", row.getLong(7)).put("calendarName", text(row, 8)).put("attendees", attendees(context, instance.eventId()));
+                JSONObject details = CalendarStore.event(context, instance.eventId(), true);
+                fields.put("meetingLink", details.optString("meetingLink"));
+                JSONObject conflicts = CalendarStore.conflictSummary(context, instance.begin(), row.getLong(2), instance.eventId());
+                fields.put("conflictCount", conflicts.getInt("conflictCount")).put("conflictTitles", conflicts.getJSONArray("conflictTitles"));
                 publish(fields);
             }
         } catch (Exception unavailable) {
@@ -77,8 +81,11 @@ public final class CalendarEventSource extends BroadcastReceiver {
 
     private static void publish(JSONObject fields) {
         try {
+            Log.i(TAG, "Calendar context prepared: meetingLink=" + !fields.optString("meetingLink").isEmpty()
+                    + " conflictCount=" + fields.optInt("conflictCount"));
             NativeClient.exchange(new JSONObject().put("op", "proactiveEventSource").put("producer", "org.agentos.assistant")
                     .put("source", "calendar").put("fields", fields), 10_000);
+            Log.i(TAG, "Calendar event published");
         } catch (Exception failure) {
             // The next scan inside the window retries; the task service drops the repeat if this one landed.
             Log.w(TAG, "Calendar event not published: " + failure.getMessage());

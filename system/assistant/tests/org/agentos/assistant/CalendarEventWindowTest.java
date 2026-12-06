@@ -19,7 +19,7 @@ public final class CalendarEventWindowTest {
         check(!CalendarEventWindow.due(new CalendarEventWindow.Instance(1, NOW + 5 * MIN, false, true), NOW), "Declined meetings are skipped");
         // The next scan lands when the next meeting enters the 15-minute window.
         check(CalendarEventWindow.nextScan(List.of(at(40)), NOW) == NOW + 25 * MIN, "Scan exactly 15 minutes before the next meeting");
-        check(CalendarEventWindow.nextScan(List.of(at(5), at(20), at(90)), NOW) == NOW + 5 * MIN, "Meetings already inside the window do not pull the scan earlier");
+        check(CalendarEventWindow.nextScan(List.of(at(5), at(20), at(90)), NOW) == NOW + MIN, "Meetings inside the window retry each minute until their start");
         check(CalendarEventWindow.nextScan(List.of(), NOW) == NOW + 30 * MIN, "Idle calendars are rescanned every 30 minutes for new meetings");
         check(CalendarEventWindow.nextScan(List.of(at(300)), NOW) == NOW + 30 * MIN, "Far meetings still allow the 30-minute rescan");
         check(CalendarEventWindow.nextScan(List.of(new CalendarEventWindow.Instance(1, NOW + 15 * MIN + 10_000, false, false)), NOW) == NOW + MIN, "Never sooner than one minute");
