@@ -13,6 +13,8 @@ Treble device and keeps that device's vendor, boot and kernel.
 | Debuggable | dev release block (`ro.debuggable=1`), applied by `release_variant.py apply-product` | `check-build-vars`, verifier |
 | ADB | authentication stays on (`ro.adb.secure=1`); `WITH_ADB_INSECURE` is never defined | `release_variant.py scan`, `check-build-vars`, verifier |
 | Release-preview | not offered for the GSI | `build.sh` refuses `TAKU_RELEASE_HARDENED=true` |
+| Public device identity | `ro.product.property_source_order=odm,vendor,product,system_ext,system` in the product partition, so `ro.product.{brand,device,manufacturer,model,name}` resolve from the device's odm/vendor values; Taku identity stays in `ro.taku.*` and `ro.product.product.*`. Vendor TEEs such as TrustKernel license the device by brand/model and refuse a generic GSI name | verifier requires exactly that source order and rejects any explicit `ro.product.{brand,device,manufacturer,model,name}` |
+| APEX compression | none (`PRODUCT_COMPRESSED_APEX := false`): every APEX mounts without `/data`, including `com.android.tethering` (netbpfload) | `build.sh` refuses `PRODUCT_COMPRESSED_APEX=true`; verifier rejects any `.capex`, `apexd.config.compressed_apex=true` and a missing `system/apex/com.android.tethering.apex` |
 
 ## Build
 
@@ -32,7 +34,7 @@ The build runs the Core integrator (apply and verify-only), builds `droid` for
 | File | Content |
 | --- | --- |
 | `release-variant.json` | resolved build variables (dev, AVB on, no `WITH_ADB_INSECURE`) |
-| `gsi-layout.txt` | `TARGET_COPY_OUT_SYSTEM_EXT` / `TARGET_COPY_OUT_PRODUCT` |
+| `gsi-layout.txt` | `TARGET_COPY_OUT_SYSTEM_EXT` / `TARGET_COPY_OUT_PRODUCT` / `PRODUCT_COMPRESSED_APEX` |
 | `checkvintf-system.log` | `checkvintf --check-one` over the built `/system` |
 | `island-artifacts.json`, `assistant-pair.json` | the shared SystemUI/Agent/Assistant checks |
 | `gsi-artifacts.json` | GSI layer + Core gate (modules, platform signer, 16 KB ELF alignment, no vendor/odm) |

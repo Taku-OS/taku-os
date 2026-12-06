@@ -29,7 +29,7 @@ GOOGLE_MARKERS = ('GmsCore', 'Phonesky', 'GoogleServicesFramework', 'TakuGoogleA
                   'PrebuiltGmsCore', 'GoogleRestore', 'TakuInternal')
 INIT_EXEC = re.compile(r'^\s*service\s+\S+\s+(/\S+)')
 INIT_CLASSPATH = re.compile(r'^\s*setenv\s+CLASSPATH\s+(\S+)')
-# Public ro.product.* identity must come from the device (CON-436): vendor TEEs such
+# Public ro.product.* identity must come from the device: vendor TEEs such
 # as TrustKernel license the device by brand/model and refuse a generic GSI name.
 SOURCE_ORDER_KEY = 'ro.product.property_source_order'
 SOURCE_ORDER = 'odm,vendor,product,system_ext,system'
@@ -121,7 +121,7 @@ def uncompressed_apexes(product):
             elif path.suffix == '.apex':
                 apexes.append(path.relative_to(product).as_posix())
     require(not compressed, 'GSI ships compressed APEXes (need /data to mount): ' + ', '.join(compressed[:10]))
-    flags = [f for f, v in property_values(product / 'system', 'apexd.config.compressed_apex') if v == 'true']
+    flags = [f for f, v in property_values(product / 'system', 'apexd.config.compressed_apex') if v.lower() in ('true', '1')]
     require(not flags, 'apexd.config.compressed_apex=true in system/' + ', system/'.join(flags))
     require('system/apex/com.android.tethering.apex' in apexes,
             'Missing system/apex/com.android.tethering.apex (provides netbpfload)')

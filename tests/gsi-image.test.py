@@ -71,7 +71,7 @@ class ProductTest(unittest.TestCase):
         self.assertIn('lineage_taku_gsi_arm64-userdebug', products)
 
     def test_public_identity_follows_the_device_and_apexes_stay_uncompressed(self):
-        # CON-436: TrustKernel rejected the GSI brand/model, /data never came up and the
+        # TrustKernel rejected the GSI brand/model, /data never came up and the
         # compressed tethering APEX (netbpfload) could not mount.
         [config] = expand(GSI_MK.read_text(), [('userdebug', '', '', '')], emulator=True)
         self.assertIn('ro.product.property_source_order=odm,vendor,product,system_ext,system',
@@ -313,6 +313,8 @@ class VerifierTest(unittest.TestCase):
         self.fails('compressed APEXes.*system_ext/apex/com.android.compos.capex')
         ext.unlink()
         self.tree.put('system/build.prop', 'ro.secure=1\nro.debuggable=1\napexd.config.compressed_apex=true\n')
+        self.fails('apexd.config.compressed_apex=true in system/build.prop')
+        self.tree.put('system/build.prop', 'ro.secure=1\nro.debuggable=1\napexd.config.compressed_apex=1\n')
         self.fails('apexd.config.compressed_apex=true in system/build.prop')
         self.tree.put('system/build.prop', 'ro.secure=1\nro.debuggable=1\napexd.config.compressed_apex=false\n')
         self.verify()

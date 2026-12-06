@@ -33,7 +33,7 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += ro.taku.image.target=gsi
 # ro.product.product.*. Some vendor TEEs license the device by these values:
 # TrustKernel on the Dimensity 8300 WP500 Ultra rejected "Taku GSI on ARM64",
 # KeyMint stopped working, /data metadata encryption failed and the DSU boot
-# died (CON-436). The product partition loads last, so this value wins.
+# died. The product partition loads last, so this value wins.
 PRODUCT_PRODUCT_PROPERTIES += ro.product.property_source_order=odm,vendor,product,system_ext,system
 
 # Every APEX must be mountable without /data. A compressed APEX (.capex) is only

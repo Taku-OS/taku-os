@@ -60,7 +60,7 @@ for name in TARGET_COPY_OUT_SYSTEM_EXT TARGET_COPY_OUT_PRODUCT; do
 done > /results/gsi-layout.txt
 grep -qx 'TARGET_COPY_OUT_SYSTEM_EXT=system/system_ext' /results/gsi-layout.txt
 grep -qx 'TARGET_COPY_OUT_PRODUCT=system/product' /results/gsi-layout.txt
-# APEXes must mount without /data (CON-436); the artifact gate re-checks the image.
+# APEXes must mount without /data; the artifact gate re-checks the image.
 echo "PRODUCT_COMPRESSED_APEX=$(get_build_var PRODUCT_COMPRESSED_APEX)" >> /results/gsi-layout.txt
 if grep -qx 'PRODUCT_COMPRESSED_APEX=true' /results/gsi-layout.txt; then
     echo "The GSI must not compress APEXes (PRODUCT_COMPRESSED_APEX=true)" >&2
