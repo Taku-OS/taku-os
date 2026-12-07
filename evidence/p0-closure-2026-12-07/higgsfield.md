@@ -17,7 +17,7 @@ Implementation is ready for main-framework review. **The persistent Pixel broker
 - `album_photo` is a private, Assistant-only first-party source, with `camera`/`album` keys, bounded metadata, `photo:<mediaId>` dedupe, separate `album_photos` watermark, pending-row hold/expiry, screenshot exclusion, Taku self-loop exclusion and SensitiveAppPolicy. Image queries explicitly include pending rows so a later finished row cannot skip one still being written.
 - The event bus itself remains payload-agnostic. The task materializer displays the owner's existing binding label on Proposal messages/notifications; this can carry a quoted estimate/cap. Confirmation still controls `ready`; model relevance/pricing decisions remain in the skill.
 - Skills document Projects via background Chrome, direct `job_status.results.rawUrl` delivery, durable job IDs, one-shot timer waits, read-only wake limitations, bounded safe retries, and Proposal-before-spend subscriptions. A live upstream ref-only submission issue is avoided by sending the exact complete quoted parameters, including explicit model.
-- APK version is 91: Pixel had version 90, so the normal deployment helper correctly rejected main's version 81. Increasing the version preserved Android's upgrade/signature checks.
+- APK version was temporarily bumped to 91 during Pixel 9 deployment (Pixel had test build 90, so normal deployment rejected main's version 81 while preserving Android upgrade/signature checks), then aligned back to sequential `versionCode=82` (`20261207-assistant`) for the `main` PR.
 
 ## Host validation
 

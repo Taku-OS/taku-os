@@ -14,12 +14,46 @@ final class MediaDownload {
     interface Pause { void sleep(long millis) throws InterruptedException; }
     static final class Rejected extends IOException { Rejected(String code) { super(code); } }
     static URL url(String value) throws IOException {
+        URI uri;
         try {
-            URI uri = new URI(value);
+            uri = new URI(value);
             if (value.length() > 8192 || !"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
                     || uri.getRawUserInfo() != null || uri.getRawFragment() != null) throw new Exception();
-            return uri.toURL();
         } catch (Exception invalid) { throw new Rejected("MEDIA_HTTPS_URL_REQUIRED"); }
+        if (!allowedHost(uri.getHost())) throw new Rejected("MEDIA_HOST_NOT_ALLOWED");
+        try { return uri.toURL(); }
+        catch (Exception invalid) { throw new Rejected("MEDIA_HTTPS_URL_REQUIRED"); }
+    }
+    private static boolean allowedHost(String rawHost) {
+        String host = rawHost.toLowerCase(java.util.Locale.ROOT);
+        while (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+        if (host.isEmpty() || host.equals("localhost") || host.endsWith(".localhost")
+                || host.endsWith(".local") || host.endsWith(".internal")) return false;
+        if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
+        if (!isIpLiteral(host)) return true;
+        try {
+            InetAddress addr = InetAddress.getByName(host);
+            if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
+                    || addr.isSiteLocalAddress() || addr.isMulticastAddress()) return false;
+            byte[] b = addr.getAddress();
+            if (b.length == 4) {
+                int b0 = b[0] & 255, b1 = b[1] & 255;
+                if (b0 == 0 || (b0 == 100 && b1 >= 64 && b1 <= 127)) return false;
+            } else if (b.length == 16 && (b[0] & 0xfe) == 0xfc) {
+                return false;
+            }
+            return true;
+        } catch (Exception invalid) { return false; }
+    }
+    private static boolean isIpLiteral(String host) {
+        if (host.indexOf(':') >= 0) return true;
+        boolean hasDigit = false;
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (c >= '0' && c <= '9') hasDigit = true;
+            else if (c != '.') return false;
+        }
+        return hasDigit;
     }
     static String filename(String id) throws Exception {
         if (id == null || id.isBlank() || id.length() > 200) throw new Rejected("MEDIA_ID_INVALID");

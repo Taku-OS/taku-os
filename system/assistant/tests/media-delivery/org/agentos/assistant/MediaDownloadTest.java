@@ -33,7 +33,12 @@ public final class MediaDownloadTest {
         try {
             for (String address : List.of("http://example.com/x", "file:///tmp/x", "https://user:pass@example.com/x", "https://example.com/x#secret", "bad"))
                 rejects("MEDIA_HTTPS_URL_REQUIRED", () -> MediaDownload.url(address));
+            for (String blocked : List.of("https://localhost/x", "https://sub.localhost/x", "https://printer.local/x",
+                    "https://127.0.0.1/x", "https://10.0.0.1/x", "https://169.254.169.254/latest", "https://192.168.1.1/x",
+                    "https://172.16.0.1/x", "https://100.64.0.1/x", "https://0.0.0.0/x", "https://[::1]/x", "https://[fe80::1]/x", "https://[fc00::1]/x"))
+                rejects("MEDIA_HOST_NOT_ALLOWED", () -> MediaDownload.url(blocked));
             check(MediaDownload.url("https://example.com/x?token=private").getProtocol().equals("https"), "signed HTTPS accepted");
+            check(MediaDownload.url("https://1.1.1.1/video.mp4").getProtocol().equals("https"), "public IP HTTPS accepted");
             rejects("MEDIA_ID_INVALID", () -> MediaDownload.filename(" "));
             rejects("MEDIA_SIZE_LIMIT_INVALID", () -> MediaDownload.limit(15));
             rejects("MEDIA_SIZE_LIMIT_INVALID", () -> MediaDownload.limit(MediaDownload.MAX_BYTES+1));
@@ -71,6 +76,8 @@ public final class MediaDownloadTest {
             rejects("MEDIA_INVALID_MP4",()->MediaDownload.fetch("https://example.com/x","invalid",1024,dir,u->invalid,m->{}));
             Response downgrade = new Response(302,MP4,24,"http://example.com/x");
             rejects("MEDIA_HTTPS_URL_REQUIRED",()->MediaDownload.fetch("https://example.com/x","downgrade",1024,dir,u->downgrade,m->{}));
+            Response ssrfRedirect = new Response(302,MP4,24,"https://169.254.169.254/meta");
+            rejects("MEDIA_HOST_NOT_ALLOWED",()->MediaDownload.fetch("https://example.com/x","ssrf-redirect",1024,dir,u->ssrfRedirect,m->{}));
             Response redirect = new Response(302,MP4,24,"/next"); calls.set(0);
             MediaDownload.fetch("https://example.com/x","redirect",1024,dir,u->calls.incrementAndGet()==1?redirect:good,m->{});
             check(calls.get()==2,"relative HTTPS redirect");
