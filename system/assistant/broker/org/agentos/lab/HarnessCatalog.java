@@ -50,7 +50,9 @@ final class HarnessCatalog {
         throw new IOException("Assistant package unavailable");
     }
     static String asset(String path) throws Exception {
-        int limit = path.startsWith("assets/skills/") ? 256 * 1024 : 128 * 1024;
+        // The preset schemas and prompt share one contract; its packaged size exceeds 128 KiB.
+        int limit = path.equals("assets/native/reply-contract.json") || path.startsWith("assets/skills/")
+                ? 256 * 1024 : 128 * 1024;
         try(ZipFile apk=new ZipFile(apk())) {
             ZipEntry entry=apk.getEntry(path);
             if(entry==null)throw new IOException("Harness asset missing: "+path);
