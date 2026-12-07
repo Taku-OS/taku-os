@@ -12,7 +12,7 @@ class UiCardRequest {
         private val SCHEMA_KEYWORDS = setOf("$" + "schema", "type", "properties", "required", "additionalProperties", "anyOf", "const", "enum",
             "items", "minItems", "maxItems", "minLength", "maxLength", "pattern", "minimum", "maximum", "exclusiveMinimum")
         @JvmField
-        val KINDS: Set<String> = java.util.Set.of("metric", "collection", "choices", "timeline", "route", "media", "progress", "input", "text", "sources", "overlay")
+        val KINDS: Set<String> = java.util.Set.of("metric", "collection", "choices", "timeline", "route", "media", "progress", "input", "text", "sources", "overlay", "preset")
         const val ROLES = " Use generic roles metric, collection, choices, timeline, route, media, progress, input, text, sources, overlay." +
             " Every block, item and action needs a semantic stable lowercase a-z0-9-hyphen ID (1-64 characters), never an index or display label." +
             " Preserve IDs when the same entity changes or moves. Values are tagged text/number/money/boolean/instant/duration objects;" +
@@ -26,7 +26,7 @@ class UiCardRequest {
         @Throws(Exception::class)
         fun schema(): JSONObject {
             val item = `object`(JSONObject().put("id", id()).put("label", string(0, 80)).put("value", valueSchema())
-                .put("detail", string(0, 200)).put("url", linkSchema()).put("image", linkSchema()).put("icon", string(0, 40)))
+                .put("detail", string(0, 200)).put("url", linkSchema()).put("image", imageSchema()).put("icon", string(0, 40)))
             val config = `object`(JSONObject().put("layout", enumeration("list", "horizontal", "table", "grid"))
                 .put("emphasis", enumeration("hero", "inline")).put("editor", enumeration("text", "number", "range", "toggle", "time"))
                 .put("size", enumeration("full_size", "medium_size", "small_size")).put("group", id()).put("icon", string(0, 40))
@@ -35,11 +35,15 @@ class UiCardRequest {
                 .put("captureSource", enumeration("microphone", "playback"))
                 .put("language", string(0, 80)).put("targetLanguage", string(0, 80)).put("recordAudio", type("boolean"))
                 .put("imageFilter", enumeration("warm", "mono")).put("filterStrength", type("number").put("minimum", 0).put("maximum", 1))
-                .put("analysisPrompt", string(0, 1000)), JSONArray())
+                .put("analysisPrompt", string(0, 1000))
+                .put("preset", string(1, 40).put("pattern", "^[a-z_]{1,40}$")).put("fallbackFrom", string(0, 40)), JSONArray())
+            // data is a preset block's own data; its shape is checked against the preset's schema in the reply contract.
             val block = `object`(JSONObject().put("id", id())
                 .put("kind", type("string").put("enum", JSONArray(KINDS.stream().sorted().toArray())))
                 .put("title", string(0, 80)).put("text", string(0, 1000)).put("value", valueSchema())
-                .put("image", linkSchema()).put("url", linkSchema()).put("items", array(item, 0, 20)).put("config", config))
+                .put("image", imageSchema()).put("url", linkSchema()).put("items", array(item, 0, 20)).put("config", config)
+                .put("data", type("object")),
+                JSONArray().put("id").put("kind").put("title").put("text").put("value").put("image").put("url").put("items").put("config"))
             val actionProperties = JSONObject().put("id", id()).put("label", string(1, 40)).put("reply", string(1, 300))
                 .put("style", enumeration("primary", "secondary")).put("actionRef", string(1, 200))
             val action = `object`(actionProperties, JSONArray().put("id").put("label").put("reply").put("style"))
@@ -98,6 +102,10 @@ class UiCardRequest {
                 val items = block.getJSONArray("items")
                 unique(items)
                 for (j in 0 until items.length()) validateValue(items.getJSONObject(j).getJSONObject("value"))
+                // Only a preset block names a preset and carries data.
+                val preset = block.getString("kind") == "preset"
+                if (preset != block.has("data") || preset != config.has("preset"))
+                    throw IllegalArgumentException("preset data and kind differ")
                 if (block.getString("kind") == "input") {
                     val editor = config.optString("editor", "text")
                     val valueType = block.getJSONObject("value").getString("type")
@@ -256,6 +264,12 @@ class UiCardRequest {
 
         @Throws(Exception::class)
         private fun linkSchema(): JSONObject = string(0, 500).put("pattern", "^(|https?://\\S+)$")
+
+        /** Card images: a source's HTTPS URL, a user's sent image (taku-media://attachment/<id>) or a bundled asset. */
+        const val IMAGE_PATTERN = "^(|https://\\S+|taku-media://attachment/[A-Za-z0-9-]{1,64}|asset:feed/[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*)$"
+
+        @Throws(Exception::class)
+        private fun imageSchema(): JSONObject = string(0, 500).put("pattern", IMAGE_PATTERN)
 
         @Throws(Exception::class)
         private fun type(type: String): JSONObject = JSONObject().put("type", type)

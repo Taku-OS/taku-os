@@ -13,6 +13,7 @@ import {isReplyProse} from '../chat/replyProse';
 import {AgentMarkdown} from '../native/Markdown';
 import {useChatAppearance} from '../chat/chatTheme';
 import type {Tone} from '../feed/feedTokens';
+import {presetRenderers} from './presets';
 
 const align = {start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch'} as const;
 const justify = {start: 'flex-start', center: 'center', end: 'flex-end', between: 'space-between'} as const;
@@ -35,6 +36,8 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
   Card: ({props, children}) => {
     const chatReply = useContext(ChatReplySurface), tone = useReplyTone();
     const titleWaiting = useRegionSkeleton('title', props.title), subtitleWaiting = useRegionSkeleton('subtitle', props.subtitle);
+    // A preset draws its own surface (and its lead-in bubble); the card only stacks it.
+    if (props.surface === 'none') return <View style={styles.cardBody}>{children}</View>;
     if (chatReply) return <AssistantBubble>
       {props.title ? <FeedText text={props.title} variant="body-lg-medium" tone={tone} links/> : titleWaiting ? <FeedPlaceholder kind="text"/> : null}
       {props.subtitle ? <FeedText text={props.subtitle} variant="body-lg" tone={tone} links/> : subtitleWaiting ? <FeedPlaceholder kind="text"/> : null}
@@ -103,6 +106,7 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
   MediaSurface: ({props}) => <MediaSurface {...props}/>,
   Overlay: ({props, children}) => <Overlay {...props}>{children}</Overlay>,
   Progress: ({props}) => <Progress {...props}/>,
+  ...presetRenderers,
 }});
 export const registry = {...drawingRegistry, AssemblyRegion};
 const styles = StyleSheet.create({

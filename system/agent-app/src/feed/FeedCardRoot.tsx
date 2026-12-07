@@ -5,6 +5,7 @@ import {JSONUIProvider, Renderer, createStateStore, type Spec} from '@json-rende
 import {validateFeedSpec} from './feedCatalog';
 import {FeedActionError, FeedBackdrop, feedRegistry} from './feedRegistry';
 import {FeedStatus, FeedText} from './feedVisual';
+import {CardSurfaceContext, CardThemeContext} from './cardTheme';
 import {dispatchAction, getCard, onCardChanged, reportCardHeight, type DispatchResult} from './native';
 
 export type FeedCard = {
@@ -63,8 +64,9 @@ export function FeedCardView({card, onDispatch, onHeight}: {
   const half = card.layout?.span === 'half';
   // Text is drawn on the light glass surface, or over the photo of a media card.
   const backdrop = (card.layout as {surface?: string} | undefined)?.surface === 'media' ? 'photo' : 'light';
+  // Feed cards are always the light variant (docs/gui-card-refactor-proposal.md §5).
   return <View collapsable={false} style={[styles.root, half && styles.half]} onLayout={e => onHeight?.(e.nativeEvent.layout.height)}>
-    <FeedActionError.Provider value={setActionError}>
+    <CardThemeContext.Provider value="light"><CardSurfaceContext.Provider value="feed"><FeedActionError.Provider value={setActionError}>
       {issues.length ? <Summary text={card.summary}/> : <CardBoundary key={card.id} fallback={card.summary}>
         <JSONUIProvider registry={feedRegistry} store={store} handlers={handlers}>
           <FeedBackdrop.Provider value={backdrop}>
@@ -72,7 +74,7 @@ export function FeedCardView({card, onDispatch, onHeight}: {
           </FeedBackdrop.Provider>
         </JSONUIProvider>
       </CardBoundary>}
-    </FeedActionError.Provider>
+    </FeedActionError.Provider></CardSurfaceContext.Provider></CardThemeContext.Provider>
     {actionError ? <View style={styles.error}><FeedStatus text={actionError} state="error"/></View> : null}
   </View>;
 }

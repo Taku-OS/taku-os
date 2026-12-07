@@ -31,7 +31,7 @@ final class HarnessCatalog {
         return replyContract;
     }
     private static void schema(JSONObject rule,boolean stateValue) throws Exception {
-        java.util.Set<String> supported=java.util.Set.of("$schema","type","properties","required","additionalProperties","anyOf","const","enum","items","maxLength","maximum","minimum","exclusiveMinimum","pattern");
+        java.util.Set<String> supported=java.util.Set.of("$schema","type","properties","required","additionalProperties","anyOf","const","enum","items","maxItems","minItems","maxLength","minLength","maximum","minimum","exclusiveMinimum","pattern");
         if(rule.length()==0)throw new IOException("Undeclared unconstrained reply schema");
         for(java.util.Iterator<String> keys=rule.keys();keys.hasNext();)if(!supported.contains(keys.next()))throw new IOException("Unsupported reply schema keyword");
         JSONObject properties=rule.optJSONObject("properties");

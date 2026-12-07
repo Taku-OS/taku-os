@@ -1,0 +1,190 @@
+{
+  "schema": "taku.main-reply/1",
+  "lifecycle": {"phase": "completed"},
+  "readableText": "Here it is.\nHotels\nCozy Cabin · $280 · night\nLake House · $310\nBook",
+  "provenance": {
+    "threadId": "10000000-0000-0000-0000-000000000001",
+    "turnId": "20000000-0000-0000-0000-000000000001",
+    "contractHash": "7b5f061bc525dd6a20336cefe2b970306d751842ef9737eb425d894959bbc663",
+    "kind": "primary-assistant-reply",
+    "anchorOrdinal": 0,
+    "anchorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sourceItemIds": []
+  },
+  "id": "reply-84aabd204ca0fcf1eff94484a118767c",
+  "key": "reply-84aabd204ca0fcf1eff94484a118767c",
+  "card": {
+    "request": {
+      "mode": "card",
+      "summary": "",
+      "blocks": [
+        {
+          "image": "",
+          "data": {
+            "label": "Hotels",
+            "items": [
+              {
+                "image": "taku-media://attachment/0f8fad5b-d9cb-469f-a165-70867728950e",
+                "unit": "night",
+                "price": "$280",
+                "id": "cozy",
+                "title": "Cozy Cabin"
+              },
+              {
+                "price": "$310",
+                "id": "lake",
+                "title": "Lake House"
+              }
+            ],
+            "recommended": "lake"
+          },
+          "kind": "preset",
+          "id": "answer",
+          "text": "Here it is.",
+          "title": "",
+          "value": {
+            "type": "text",
+            "value": null
+          },
+          "items": [],
+          "config": {"preset": "hotel_list"},
+          "url": ""
+        },
+        {
+          "image": "",
+          "kind": "choices",
+          "id": "answer-choice",
+          "text": "",
+          "title": "",
+          "value": {
+            "type": "text",
+            "value": null
+          },
+          "items": [
+            {
+              "image": "",
+              "icon": "",
+              "id": "cozy",
+              "label": "Cozy Cabin",
+              "detail": "",
+              "value": {
+                "type": "text",
+                "value": null
+              },
+              "url": ""
+            },
+            {
+              "image": "",
+              "icon": "",
+              "id": "lake",
+              "label": "Lake House",
+              "detail": "",
+              "value": {
+                "type": "text",
+                "value": null
+              },
+              "url": ""
+            }
+          ],
+          "config": {},
+          "url": ""
+        }
+      ],
+      "title": "",
+      "version": 2,
+      "actions": [{
+        "style": "primary",
+        "id": "book",
+        "label": "Book",
+        "reply": "Book this hotel."
+      }],
+      "key": "reply-84aabd204ca0fcf1eff94484a118767c"
+    },
+    "view": {
+      "catalogVersion": "taku-chat-feed-1",
+      "signature": "{\"version\":2,\"mode\":\"card\",\"layout\":\"compose\",\"blocks\":[{\"id\":\"answer\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"hotel_list\"}},{\"id\":\"answer-choice\",\"kind\":\"choices\",\"type\":\"text\",\"config\":{}}],\"actions\":[\"book\"]}",
+      "metrics": {
+        "level": "primary",
+        "ms": 0,
+        "llmUsage": null,
+        "jevSteps": 0,
+        "inputTokens": null,
+        "fallback": ""
+      },
+      "spec": {
+        "root": "root",
+        "elements": {
+          "root": {
+            "children": ["preset"],
+            "type": "Card",
+            "props": {"surface": "none"}
+          },
+          "preset": {
+            "children": ["action-book"],
+            "type": "HotelListPreset",
+            "props": {
+              "data": {"$state": "/data/blocksById/answer/data"},
+              "selection": {"$bindState": "/ui/collections/answer-choice/selectedItemIds"},
+              "options": {"$state": "/data/blocksById/answer-choice/items"},
+              "text": {"$state": "/data/blocksById/answer/text"}
+            }
+          },
+          "action-book": {
+            "children": [],
+            "type": "Button",
+            "props": {
+              "variant": {"$state": "/data/actionsById/book/style"},
+              "icon": "sparkle",
+              "disabled": {"$state": "/data/actionsById/book/disabled"},
+              "label": {"$state": "/data/actionsById/book/label"}
+            },
+            "on": {"press": {
+              "action": "reply",
+              "params": {
+                "select": ["/ui/collections/answer-choice/selectedItemIds"],
+                "actionId": "book",
+                "text": {"$state": "/data/actionsById/book/reply"}
+              }
+            }}
+          }
+        }
+      }
+    },
+    "assembly": {
+      "fields": {
+        "blocks/answer-choice/items/cozy/image": "absent",
+        "blocks/answer-choice/items/cozy/url": "absent",
+        "blocks/answer-choice/items/cozy/icon": "absent",
+        "blocks/answer-choice/items/lake/image": "absent",
+        "blocks/answer-choice/items/lake/url": "absent",
+        "blocks/answer/config": "ready",
+        "blocks/answer/text": "ready",
+        "blocks/answer-choice/image": "absent",
+        "blocks/answer-choice/url": "absent",
+        "title": "absent",
+        "body": "ready",
+        "blocks/answer/value": "absent",
+        "blocks/answer/image": "absent",
+        "blocks/answer-choice/items/cozy/label": "ready",
+        "blocks/answer-choice/items/lake/label": "ready",
+        "blocks/answer-choice/text": "absent",
+        "blocks/answer-choice/config": "absent",
+        "blocks/answer-choice/items/lake/icon": "absent",
+        "blocks/answer-choice/items/lake/detail": "absent",
+        "summary": "absent",
+        "blocks/answer-choice/items/lake/value": "absent",
+        "blocks/answer/url": "absent",
+        "blocks/answer-choice/items/cozy/value": "absent",
+        "blocks/answer-choice/items/cozy/detail": "absent",
+        "blocks/answer-choice/value": "absent",
+        "blocks/answer-choice/items": "ready",
+        "blocks/answer/title": "absent",
+        "blocks/answer/items": "absent",
+        "actions": "ready",
+        "blocks/answer-choice/title": "absent"
+      },
+      "version": 1
+    }
+  },
+  "revision": 4
+}

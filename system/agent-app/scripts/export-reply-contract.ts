@@ -7,11 +7,12 @@ import process from 'node:process';
 import {fileURLToPath} from 'node:url';
 import {z} from 'zod';
 import {CATALOG_VERSION, catalog} from '../src/model/genuiCatalog.ts';
+import {PRESETS, PRESET_NAMES, type PresetDefinition} from '../src/model/presets.ts';
 
 type Rule = Record<string, unknown>;
 const keywords: Record<string, true> = {
   $schema: true, additionalProperties: true, anyOf: true, const: true, enum: true, exclusiveMinimum: true,
-  items: true, maxLength: true, maximum: true, minimum: true, pattern: true, properties: true, required: true, type: true,
+  items: true, maxItems: true, maxLength: true, maximum: true, minItems: true, minLength: true, minimum: true, pattern: true, properties: true, required: true, type: true,
 };
 const object = (value: unknown): value is Rule => !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -45,7 +46,7 @@ function freeText(rule: Rule): boolean {
   return rule.type === 'string' || Array.isArray(rule.anyOf) && rule.anyOf.some(child => object(child) && freeText(child));
 }
 
-const contentNames: Record<string, true> = {value: true, checked: true, draft: true, items: true, options: true, config: true, selection: true};
+const contentNames: Record<string, true> = {value: true, checked: true, draft: true, items: true, options: true, config: true, selection: true, data: true};
 const layoutStrings: Record<string, true> = {width: true, height: true};
 function contentProps(props: Rule): string[] {
   const properties = object(props.properties) ? props.properties : {};
@@ -72,10 +73,15 @@ const actions = Object.fromEntries(['setState', 'openURL', 'reply'].map(name => 
   if (!entry) throw new Error(`Missing primary reply action ${name}`);
   return [name, {params: normalize(z.toJSONSchema(entry.params) as Rule, `actions.${name}`)}];
 }));
+/** Each preset's component and, for a choosable one, the data array mirrored as its choices block. */
+const presets = Object.fromEntries(PRESET_NAMES.map(name => {
+  const preset: PresetDefinition = PRESETS[name];
+  return [name, {component: preset.component, choices: preset.choices}];
+}));
 const base = {
   schema: 'taku.reply-contract/1', protocol: 'taku.reply/1', catalogVersion: CATALOG_VERSION,
   limits: {sourceChars: 262144, lineChars: 16384, records: 4096, elements: 96, depth: 32},
-  components, actions,
+  components, actions, presets,
 };
 const contractHash = createHash('sha256').update(canonical(base)).digest('hex');
 const prompt = [
@@ -83,6 +89,18 @@ const prompt = [
   'This contract applies only when the latest confirmed replyContract.mode is primary-card. When mode is upstream-schema, this protocol is disabled and the caller outputSchema or private task instructions remain authoritative. Do not change reasoning, commentary, tool arguments or tool results into card records.',
   `For your final answer, start with the exact line @taku.reply/1 followed by LF. Then emit strict JSONL: one complete JSON object per line, ending every line with LF. No Markdown fences, prose outside records, array wrapper, comments or duplicate keys. Internal newlines in string values are escaped. Every record has a positive integer n, starting at1 and increasing by1. Catalog version is ${CATALOG_VERSION}.`,
   'Emit a short useful content block and its components early, then add the rest. Do not wait to write the whole answer. Each complete valid record can appear immediately. Keep the same semantic IDs and component IDs. Later facts update bound data, never an existing component tree. All factual text, values, images, URLs and action labels occur once in semantic data; component content props bind them.',
+  'PRESETS FIRST: for a common result (a flight, hotels, weather, an item to order, smart-home devices, or any list of results) answer with one preset instead of composing elements. Taku draws a preset as a designed card; you supply only its name and data. Use the element records below only when no preset fits, and plain prose without a card when the answer is conversational.',
+  'preset: {n,type:"preset",id,preset,text?,data,actions?}. A preset reply is exactly begin, optional card, one preset record, done: at most one preset per reply, and no block, item, action or element records in it. id is a semantic block ID. text is the one short sentence shown before the card, e.g. "Done. Flight is booked." data follows that preset\'s data schema exactly (CURRENT COMPONENTS <component>.props.data); omit unknown optional fields, never invent facts. actions: up to 3 {id,label,reply,style} follow-up buttons, as action records below; reply is the message a tap sends, and for hotels, lists and options the item on screen or chosen is sent with it. Data that does not fit its schema is drawn as the generic list preset instead.',
+  'Preset images (airlineIcon, brandIcon, icon, image, sourceIcons, camera.image) are an https URL taken from the actual source of the facts, taku-media://attachment/<id> for an image the user sent (the <id> of its composer-attachments/<id> file), or omitted. Never invent or guess an image URL; the card has a designed placeholder.',
+  `PRESETS (name, component: use):\n${PRESET_NAMES.map(name => `- ${name}, ${PRESETS[name].component}: ${PRESETS[name].description}`).join('\n')}`,
+  'Preset reply example:',
+  '@taku.reply/1',
+  JSON.stringify({n: 1, type: 'begin', catalogVersion: CATALOG_VERSION, mode: 'card'}),
+  JSON.stringify({n: 2, type: 'preset', id: 'flight', preset: 'flight', text: 'Done. Flight is booked.',
+    data: {airline: 'Air Canada', flightNo: 'AC 801', status: 'Flight booked', from: {code: 'YHZ', time: '23:00', date: 'Nov 2', city: 'Halifax'},
+      to: {code: 'KIX', time: '09:12', date: 'Nov 3', city: 'Osaka'}, duration: '13h 48m', price: '$580', cabin: 'Premium Economy'},
+    actions: [{id: 'detail', label: 'View detail', reply: 'Show the details of this flight booking.', style: 'secondary'}]}),
+  JSON.stringify({n: 3, type: 'done'}),
   'Records and exact fields (unknown fields fail):',
   'begin: {n,type:"begin",catalogVersion,mode:"card"|"panel",title?,summary?,pending?}. First record only. The native owner supplies request version/key, thread/turn/source identities, provenance and completion. Never emit those fields.',
   'mode: use "panel" only when the user explicitly asks for a panel (or a dashboard, tracker or board to keep), or when the answer is ongoing reference worth keeping at hand, such as a trip plan, schedule, checklist, status board or tracker. Only panel replies offer Pin to Panels. Everything else, including greetings, questions, clarifications and one-off answers, uses "card".',

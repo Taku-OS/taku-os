@@ -438,6 +438,79 @@ public final class MainReplyHostTest {
         stream.finish("completed");return stream;
     }
 
+
+    private static final String FLIGHT="{\"airline\":\"Air Canada\",\"flightNo\":\"AC 801\",\"status\":\"Flight booked\",\"from\":{\"code\":\"YHZ\",\"time\":\"23:00\",\"date\":\"Nov 2\",\"city\":\"Halifax\"},\"to\":{\"code\":\"KIX\",\"time\":\"09:12\",\"date\":\"Nov 3\",\"city\":\"Osaka\"},\"duration\":\"13h 48m\",\"price\":\"$580\",\"cabin\":\"Premium Economy\"}";
+    private static final String DETAIL="[{\"id\":\"detail\",\"label\":\"View detail\",\"reply\":\"Show the details of this flight booking.\",\"style\":\"secondary\"}]";
+    private static String presetRecord(int n,String id,String preset,String data,String actions) {
+        return line("{\"n\":"+n+",\"type\":\"preset\",\"id\":\""+id+"\",\"preset\":\""+preset+"\",\"text\":\"Here it is.\",\"data\":"+data+(actions==null?"":",\"actions\":"+actions)+"}");
+    }
+    private static MainReplyStream presetReply(String preset,String data,String actions) {
+        MainReplyStream stream=stream();stream.push("@taku.reply/1\n"+begin()+presetRecord(2,"answer",preset,data,actions)+done(3));stream.finish("completed");return stream;
+    }
+    private static JSONObject elements(MainReplyStream stream) {return stream.snapshot().getJSONObject("card").getJSONObject("view").getJSONObject("spec").getJSONObject("elements");}
+
+    private static void presets() throws Exception {
+        MainReplyStream flight=presetReply("flight",FLIGHT,DETAIL);
+        check(phase(flight).equals("completed"),"A preset reply is begin, one preset record and done");
+        JSONObject block=firstBlock(flight);
+        check(block.getString("kind").equals("preset")&&block.getJSONObject("config").getString("preset").equals("flight")&&!block.getJSONObject("config").has("fallbackFrom"),"Valid data keeps its preset");
+        check(block.getJSONObject("data").getJSONObject("to").getString("code").equals("KIX")&&block.getString("text").equals("Here it is."),"The preset block holds the data and the lead-in");
+        JSONObject nodes=elements(flight);
+        check(nodes.getJSONObject("root").getString("type").equals("Card")&&nodes.getJSONObject("root").getJSONObject("props").getString("surface").equals("none"),"The card only hosts the preset's own surface");
+        check(nodes.getJSONObject("preset").getString("type").equals("FlightPreset")&&nodes.getJSONObject("preset").getJSONArray("children").getString(0).equals("action-detail"),"The native layout draws the preset and its buttons");
+        JSONObject press=nodes.getJSONObject("action-detail").getJSONObject("on").getJSONObject("press").getJSONObject("params");
+        check(press.getString("actionId").equals("detail")&&press.getJSONObject("text").getString("$state").equals("/data/actionsById/detail/reply"),"Preset buttons are ordinary declared reply actions");
+        check(!nodes.getJSONObject("action-detail").getJSONObject("props").has("icon"),"Only a primary action carries the sparkle");
+        String readable=flight.snapshot().getString("readableText");
+        check(readable.startsWith("Here it is.\n")&&readable.contains("Air Canada")&&readable.contains("Osaka · 09:12 · KIX · Nov 3"),"Copy and history read the preset's facts: "+readable);
+
+        String hotels="{\"label\":\"Hotels\",\"items\":[{\"id\":\"cozy\",\"title\":\"Cozy Cabin\",\"image\":\"taku-media://attachment/0f8fad5b-d9cb-469f-a165-70867728950e\",\"price\":\"$280\",\"unit\":\"night\"},{\"id\":\"lake\",\"title\":\"Lake House\",\"price\":\"$310\"}],\"recommended\":\"lake\"}";
+        MainReplyStream hotel=presetReply("hotel_list",hotels,"[{\"id\":\"book\",\"label\":\"Book\",\"reply\":\"Book this hotel.\",\"style\":\"primary\"}]");
+        check(phase(hotel).equals("completed"),"A user's sent image is a valid preset image");
+        JSONArray blocks=request(hotel).getJSONArray("blocks");
+        JSONObject choice=blocks.getJSONObject(1);
+        check(choice.getString("id").equals("answer-choice")&&choice.getString("kind").equals("choices")&&choice.getJSONArray("items").getJSONObject(1).getString("label").equals("Lake House"),"Choosable entries are mirrored as an ordinary choices block");
+        nodes=elements(hotel);
+        check(nodes.getJSONObject("preset").getJSONObject("props").getJSONObject("selection").getString("$bindState").equals("/ui/collections/answer-choice/selectedItemIds"),"The preset binds the mirrored selection");
+        check(nodes.getJSONObject("action-book").getJSONObject("on").getJSONObject("press").getJSONObject("params").getJSONArray("select").getString(0).equals("/ui/collections/answer-choice/selectedItemIds"),"Its buttons send the item on screen");
+        check(nodes.getJSONObject("action-book").getJSONObject("props").getString("icon").equals("sparkle"),"The primary action carries the sparkle");
+        check(!hotel.snapshot().getString("readableText").contains("Lake House\nLake House"),"The mirrored choices are not read twice");
+        // The app parses this same file (agent-app src/model/presetReply.test.mjs): one card shape on both sides.
+        File fixture=new File("system/agent-app/src/model/presetReplyFixture.json");
+        if("1".equals(System.getenv("TAKU_WRITE_PRESET_FIXTURE")))Files.writeString(fixture.toPath(),hotel.snapshot().toString(2)+"\n");
+        JSONObject expected=json(Files.readString(fixture.toPath()));
+        check(expected.getJSONObject("card").similar(hotel.snapshot().getJSONObject("card"))&&expected.getString("readableText").equals(hotel.snapshot().getString("readableText")),"The broker's preset card matches the app's fixture");
+
+        MainReplyStream invalid=presetReply("flight","{\"airline\":\"Air Canada\",\"from\":{\"code\":\"YHZ\",\"time\":\"23:00\"}}",DETAIL);
+        block=firstBlock(invalid);
+        check(phase(invalid).equals("completed")&&block.getJSONObject("config").getString("preset").equals("list")&&block.getJSONObject("config").getString("fallbackFrom").equals("flight"),"Data that does not fit is drawn as the generic list, never a failed reply");
+        check(block.getJSONObject("data").getJSONArray("items").getJSONObject(0).getString("title").equals("Air Canada"),"The fallback keeps the data's text");
+        check(elements(invalid).getJSONObject("preset").getString("type").equals("ListPreset"),"The fallback uses the list layout");
+        MainReplyStream unknown=presetReply("boarding_pass","{\"rows\":[{\"name\":\"Seat 12A\",\"gate\":\"B4\"},{\"name\":\"Seat 12B\"}]}",null);
+        block=firstBlock(unknown);
+        check(phase(unknown).equals("completed")&&block.getJSONObject("config").getString("fallbackFrom").equals("boarding_pass")&&block.getJSONObject("data").getJSONArray("items").length()==2,"An unknown preset becomes a list of its rows");
+        MainReplyStream remote=presetReply("hotel_list","{\"items\":[{\"id\":\"a\",\"title\":\"A\",\"image\":\"http://example.com/a.jpg\"}]}",null);
+        check(firstBlock(remote).getJSONObject("config").getString("preset").equals("list"),"Insecure image URLs do not pass a preset");
+
+        String[] misuse={
+            "@taku.reply/1\n"+begin()+presetRecord(2,"a","flight",FLIGHT,null)+presetRecord(3,"b","flight",FLIGHT,null),
+            "@taku.reply/1\n"+begin()+presetRecord(2,"a","flight",FLIGHT,null)+line(BLOCK.replace("\"n\":2","\"n\":3")),
+            "@taku.reply/1\n"+begin()+line(BLOCK)+presetRecord(3,"a","flight",FLIGHT,null),
+            "@taku.reply/1\n"+begin()+presetRecord(2,"a","flight",FLIGHT,null)+line("{\"n\":3,\"type\":\"action\",\"id\":\"go\",\"label\":\"Go\",\"reply\":\"Go\",\"style\":\"primary\"}"),
+            "@taku.reply/1\n"+begin()+presetRecord(2,"a","flight",FLIGHT,"[{\"id\":\"go\",\"label\":\"Go\",\"reply\":\"Go\",\"style\":\"primary\",\"actionRef\":\"forged\"}]"),
+            "@taku.reply/1\n"+begin()+presetRecord(2,"a","flight",FLIGHT,null).replace("\"data\"","\"extra\":1,\"data\"")
+        };
+        for(String wire:misuse) {MainReplyStream stream=stream();stream.push(wire);check(code(stream).equals("INVALID_REPLY_RECORD"),"One preset, alone, with exact fields: "+wire);}
+        MainReplyStream crowded=stream();crowded.push("@taku.reply/1\n"+begin()+presetRecord(2,"a","flight",FLIGHT,"[{\"id\":\"a\",\"label\":\"A\",\"reply\":\"A\",\"style\":\"primary\"},{\"id\":\"b\",\"label\":\"B\",\"reply\":\"B\",\"style\":\"secondary\"},{\"id\":\"c\",\"label\":\"C\",\"reply\":\"C\",\"style\":\"secondary\"},{\"id\":\"d\",\"label\":\"D\",\"reply\":\"D\",\"style\":\"secondary\"}]"));
+        check(code(crowded).equals("REPLY_LIMIT_EXCEEDED"),"A preset has at most three buttons");
+
+        MainReplyStream media=stream();
+        media.push("@taku.reply/1\n"+begin()+line("{\"n\":2,\"type\":\"block\",\"id\":\"photo\",\"kind\":\"media\",\"title\":\"Your photo\",\"image\":\"taku-media://attachment/0f8fad5b-d9cb-469f-a165-70867728950e\",\"config\":{\"mediaType\":\"image\"}}")+line(ROOT)
+            +line("{\"n\":4,\"type\":\"element\",\"id\":\"photo-view\",\"parent\":\"root\",\"component\":\"MediaSurface\",\"props\":{\"title\":{\"$state\":\"/data/blocksById/photo/title\"},\"image\":{\"$state\":\"/data/blocksById/photo/image\"},\"config\":{\"$state\":\"/data/blocksById/photo/config\"}}}")+done(5));
+        media.finish("completed");
+        check(phase(media).equals("completed"),"A media block with an image and no link completes (TAKU-555 13)");
+    }
+
     private static void groupMembership() {
         check(phase(groupedView(true,false,true)).equals("completed"),"Grouped duration details render inside their metric owner");
         check(phase(groupedView(false,false,true)).equals("failed"),"A grouped duration cannot escape the primary metric's expandable descendants");
@@ -449,7 +522,7 @@ public final class MainReplyHostTest {
         contract=json(Files.readString(new File(args[0]).toPath()));
         JSONObject hashed=new JSONObject(contract.toString());hashed.remove("contractHash");hashed.remove("prompt");
         check(MainReplyStream.manifestHash(hashed).equals(contract.getString("contractHash")),"Native canonical encoding matches the real exporter manifest hash");
-        incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();
+        incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();presets();
         System.out.println("MainReplyHostTest: "+assertions+" assertions passed");
     }
 }
