@@ -57,6 +57,7 @@ const components = {
   MediaSurface: {props: z.strictObject({...content, image: z.string().optional(), url: z.string().optional()}), slots: [], description: 'Real native image, audio/video, camera or explicitly started capture session; preserve media ownership.'},
   Overlay: {props: z.strictObject({...content, image: z.string().optional()}), slots: ['default'], description: 'Content and child layout over a supplied image.'},
   Progress: {props: z.strictObject(content), slots: [], description: 'Typed numeric progress using config min/max; unknown stays unknown.'},
+  Chart: {props: z.strictObject({title: z.string().optional(), items, kind: z.enum(['bar', 'line', 'ring']).optional()}), slots: [], description: 'Native chart of a collection block\'s numeric, money or duration item values: bar compares items, line shows a trend in item order, ring shows shares of a whole. Bind items to /data/blocksById/<id>/items; unknown values are left out.'},
   Field: {props: z.strictObject({...content, draft: z.union([z.string(), z.number(), z.boolean(), z.null()])}), slots: [], description: 'Controlled typed draft; bind under /ui/fields/<id>/draft.'},
   ...presetComponents,
 };

@@ -1,8 +1,10 @@
 /** The preset components as json-render renderers, shared by the chat/Panel and Feed registries. */
 import React, {type ReactNode} from 'react';
-import type {FlightData, FlightListData, FoodOrderData, HotelListData, ListData, OrderItemData, PlaceListData, PollData, PriceWatchData, ProductListData, RecommendationData, RideData, SmartHomeData, TrainListData, WeatherData} from '../../model/presets';
+import type {FlightData, FlightListData, FoodOrderData, HotelListData, ListData, OrderItemData, PlaceListData, PollData, PriceWatchData, ProductListData, RecommendationData, RideData, SmartHomeData, TrainListData, WeatherData, ParcelData, RecurringPlanData, BillSplitData, VideoTranslationData, MeetingNotesData, BriefingData, TaskFollowupData, MusicData, ChecklistData, VehicleStatusData, MediaDigestData, PhotoStyleData, CameraGuideData, MessageDigestData} from '../../model/presets';
 import {FlightListPreset, PlaceListPreset, ProductListPreset, RidePreset, TrainListPreset} from './ChoicePresets';
 import {FoodOrderPreset, PollPreset, PriceWatchPreset, RecommendationPreset} from './DecisionPresets';
+import {BillSplitPreset, BriefingPreset, ChecklistPreset, MeetingNotesPreset, ParcelPreset, RecurringPlanPreset, TaskFollowupPreset} from './InfoPresets';
+import {CameraGuidePreset, MediaDigestPreset, MessageDigestPreset, MusicPreset, PhotoStylePreset, VehicleStatusPreset, VideoTranslationPreset} from './MediaPresets';
 import {FlightPreset} from './FlightPreset';
 import {HotelListPreset} from './HotelListPreset';
 import {ListPreset} from './ListPreset';
@@ -38,6 +40,23 @@ export const presetRenderers = {
   RecommendationPreset: ({props, children}: Plain<RecommendationData>) => <RecommendationPreset text={props.text} data={props.data}>{children}</RecommendationPreset>,
   PollPreset: ({props, children, bindings}: Choosable<PollData>) =>
     <PollPreset text={props.text} data={props.data} selection={props.selection} binding={bindings?.selection}>{children}</PollPreset>,
+  ParcelPreset: ({props, children}: Plain<ParcelData>) => <ParcelPreset text={props.text} data={props.data}>{children}</ParcelPreset>,
+  RecurringPlanPreset: ({props, children}: Plain<RecurringPlanData>) => <RecurringPlanPreset text={props.text} data={props.data}>{children}</RecurringPlanPreset>,
+  BillSplitPreset: ({props, children}: Plain<BillSplitData>) => <BillSplitPreset text={props.text} data={props.data}>{children}</BillSplitPreset>,
+  VideoTranslationPreset: ({props, children}: Plain<VideoTranslationData>) => <VideoTranslationPreset text={props.text} data={props.data}>{children}</VideoTranslationPreset>,
+  MeetingNotesPreset: ({props, children}: Plain<MeetingNotesData>) => <MeetingNotesPreset text={props.text} data={props.data}>{children}</MeetingNotesPreset>,
+  BriefingPreset: ({props, children}: Plain<BriefingData>) => <BriefingPreset text={props.text} data={props.data}>{children}</BriefingPreset>,
+  TaskFollowupPreset: ({props, children}: Plain<TaskFollowupData>) => <TaskFollowupPreset text={props.text} data={props.data}>{children}</TaskFollowupPreset>,
+  MusicPreset: ({props, children}: Plain<MusicData>) => <MusicPreset text={props.text} data={props.data}>{children}</MusicPreset>,
+  ChecklistPreset: ({props, children}: Plain<ChecklistData>) => <ChecklistPreset text={props.text} data={props.data}>{children}</ChecklistPreset>,
+  VehicleStatusPreset: ({props, children}: Plain<VehicleStatusData>) => <VehicleStatusPreset text={props.text} data={props.data}>{children}</VehicleStatusPreset>,
+  MediaDigestPreset: ({props, children}: Plain<MediaDigestData>) => <MediaDigestPreset text={props.text} data={props.data}>{children}</MediaDigestPreset>,
+  PhotoStylePreset: ({props, children, bindings}: Choosable<PhotoStyleData>) =>
+    <PhotoStylePreset text={props.text} data={props.data} selection={props.selection} binding={bindings?.selection}>{children}</PhotoStylePreset>,
+  CameraGuidePreset: ({props, children, bindings}: Choosable<CameraGuideData>) =>
+    <CameraGuidePreset text={props.text} data={props.data} selection={props.selection} binding={bindings?.selection}>{children}</CameraGuidePreset>,
+  MessageDigestPreset: ({props, children, bindings}: Choosable<MessageDigestData>) =>
+    <MessageDigestPreset text={props.text} data={props.data} selection={props.selection} binding={bindings?.selection}>{children}</MessageDigestPreset>,
   ListPreset: ({props, children, bindings}: Choosable<ListData>) =>
     <ListPreset text={props.text} data={props.data} selection={props.selection} binding={bindings?.selection}>{children}</ListPreset>,
 };

@@ -121,7 +121,89 @@ export const pollData = z.strictObject({
   confirmed: text(60).optional(), recommended: id.optional(),
 });
 
+export const parcelData = z.strictObject({
+  title: text(40), subtitle: text(60).optional(),
+  items: z.array(z.strictObject({id, name: text(40), code: text(16), station: text(60), carrier: text(24).optional(), icon: image.optional(),
+    deadline: text(24).optional(), urgent: z.boolean().optional(), picked: z.boolean().optional()})).max(8),
+});
+export const recurringPlanData = z.strictObject({
+  merchant: text(40), icon: image.optional(), label: text(24).optional(), schedule: text(40), changed: text(40).optional(),
+  item: z.strictObject({name: text(40), image: image.optional(), note: text(60).optional()}),
+  today: z.strictObject({status: text(24), note: text(60).optional()}).optional(), last: text(60).optional(), next: text(60).optional(),
+});
+export const billSplitData = z.strictObject({
+  title: text(48), meta: text(60).optional(), budget: text(24).optional(),
+  members: z.array(z.strictObject({name: text(24), avatar: image.optional()})).max(8).optional(),
+  costs: z.array(z.strictObject({label: text(32), amount: text(16), rule: text(40).optional()})).max(6).optional(), total: text(16),
+  shares: z.array(z.strictObject({id, name: text(24), amount: text(16), note: text(60).optional(), paid: z.boolean().optional()})).max(8),
+  summary: text(80).optional(),
+});
+export const photoStyleData = z.strictObject({
+  source: image, preview: image.optional(), styles: z.array(z.strictObject({id, name: text(16), image: image.optional()})).max(6),
+  selected: id.optional(), strength: text(8).optional(),
+});
+export const cameraGuideData = z.strictObject({
+  image: image.optional(), hint: text(60), status: text(24).optional(),
+  framings: z.array(z.strictObject({id, label: text(12)})).max(3).optional(), selected: id.optional(),
+});
+export const videoTranslationData = z.strictObject({
+  title: text(48), duration: text(12).optional(), poster: image.optional(), position: text(12).optional(), status: text(24).optional(),
+  current: z.strictObject({source: text(120), translated: text(120)}).optional(),
+  subtitles: z.array(z.strictObject({time: text(12), source: text(200), translated: text(200), active: z.boolean().optional()})).max(20),
+});
+export const meetingNotesData = z.strictObject({
+  state: z.enum(['recording', 'done']), elapsed: text(12).optional(), title: text(60), meta: text(80).optional(),
+  decisions: z.array(text(120)).max(8).optional(),
+  todos: z.array(z.strictObject({id, text: text(120), assignee: text(24).optional(), status: text(16).optional(), at: text(12).optional(), done: z.boolean().optional()})).max(12).optional(),
+});
+export const briefingData = z.strictObject({
+  title: text(40), schedule: text(60).optional(), status: text(24).optional(),
+  sources: z.array(z.strictObject({name: text(32), note: text(40).optional(), icon: image.optional()})).max(6).optional(),
+  items: z.array(z.strictObject({id, title: text(100), time: text(24).optional(), source: text(32).optional(), image: image.optional()})).max(10),
+  history: z.array(text(12)).max(7).optional(),
+});
+export const taskFollowupData = z.strictObject({
+  title: text(40), subtitle: text(60).optional(), total: text(8).optional(),
+  groups: z.array(z.strictObject({label: text(24), tone: z.enum(['info', 'alert', 'waiting']).optional(),
+    tasks: z.array(z.strictObject({id, title: text(100), app: text(24).optional(), icon: image.optional(), ref: text(40).optional(),
+      assignee: text(8).optional(), due: text(24).optional(), overdue: z.boolean().optional()})).max(6)})).max(4),
+  notice: z.strictObject({app: text(24), text: text(100)}).optional(),
+});
+export const musicData = z.strictObject({
+  title: text(60), artist: text(60), artwork: image.optional(), state: z.enum(['playing', 'paused', 'stopped']), app: text(24).optional(),
+  elapsed: text(8).optional(), remaining: text(8).optional(), progress: z.number().min(0).max(1).optional(),
+});
+export const messageDigestData = z.strictObject({
+  app: text(24), icon: image.optional(),
+  items: z.array(z.strictObject({id, author: text(32), avatar: image.optional(), time: text(16).optional(), channel: text(32).optional(),
+    text: text(400), tag: text(16).optional()})).max(6),
+});
+export const checklistData = z.strictObject({
+  title: text(40), items: z.array(z.strictObject({id, text: text(80), done: z.boolean()})).max(12),
+});
+export const vehicleStatusData = z.strictObject({
+  name: text(32), icon: image.optional(), image: image.optional(), level: z.number().min(0).max(1), levelText: text(8),
+  range: text(24).optional(), status: text(40).optional(),
+});
+export const mediaDigestData = z.strictObject({
+  app: text(24), icon: image.optional(), summary: text(120), images: z.array(image).max(3), authors: z.array(text(24)).max(3).optional(),
+});
+
 export type FlightData = z.infer<typeof flightData>;
+export type ParcelData = z.infer<typeof parcelData>;
+export type RecurringPlanData = z.infer<typeof recurringPlanData>;
+export type BillSplitData = z.infer<typeof billSplitData>;
+export type PhotoStyleData = z.infer<typeof photoStyleData>;
+export type CameraGuideData = z.infer<typeof cameraGuideData>;
+export type VideoTranslationData = z.infer<typeof videoTranslationData>;
+export type MeetingNotesData = z.infer<typeof meetingNotesData>;
+export type BriefingData = z.infer<typeof briefingData>;
+export type TaskFollowupData = z.infer<typeof taskFollowupData>;
+export type MusicData = z.infer<typeof musicData>;
+export type MessageDigestData = z.infer<typeof messageDigestData>;
+export type ChecklistData = z.infer<typeof checklistData>;
+export type VehicleStatusData = z.infer<typeof vehicleStatusData>;
+export type MediaDigestData = z.infer<typeof mediaDigestData>;
 export type RideData = z.infer<typeof rideData>;
 export type FlightListData = z.infer<typeof flightListData>;
 export type TrainListData = z.infer<typeof trainListData>;
@@ -141,7 +223,7 @@ export type ListData = z.infer<typeof listData>;
  * choices names the data array whose entries the user picks from (a hotel, a cup size): the broker
  * mirrors it as a `<id>-choice` choices block, so selection and dispatch use the existing path.
  */
-export interface PresetDefinition {component: string; data: z.ZodType; choices: {array: 'items' | 'options' | 'vehicles'; label: 'title' | 'label' | 'name' | 'flightNo' | 'number'} | null; description: string}
+export interface PresetDefinition {component: string; data: z.ZodType; choices: {array: 'items' | 'options' | 'vehicles' | 'styles' | 'framings'; label: 'title' | 'label' | 'name' | 'flightNo' | 'number' | 'author'} | null; description: string}
 export const PRESETS = {
   flight: {component: 'FlightPreset', data: flightData, choices: null,
     description: 'One flight: airline, flight number, status, both ends (airport code, time, date, city), duration, price and cabin. Use for a booked, found or tracked flight.'},
@@ -171,6 +253,34 @@ export const PRESETS = {
     description: 'One recommendation (a dish, a place, an item) with a photo, the reason, the preferences it fits and up to three alternatives.'},
   poll: {component: 'PollPreset', data: pollData, choices: {array: 'options', label: 'title'},
     description: 'A group decision: the draft status and deadline, members with availability and preferences, and options to choose from with time and details.'},
+  parcel: {component: 'ParcelPreset', data: parcelData, choices: null,
+    description: 'Parcels to pick up today: name, pickup code (shown masked until tapped), station, deadline, urgency and whether it was picked up.'},
+  recurring_plan: {component: 'RecurringPlanPreset', data: recurringPlanData, choices: null,
+    description: 'A recurring order or plan (a weekday coffee): merchant, schedule and change, the item, today\'s status, the last order and the next reminder.'},
+  bill_split: {component: 'BillSplitPreset', data: billSplitData, choices: null,
+    description: 'A shared bill: members, cost categories and how each is split, the total, each person\'s share with paid marks, and who owes whom.'},
+  photo_style: {component: 'PhotoStylePreset', data: photoStyleData, choices: {array: 'styles', label: 'name'},
+    description: 'A camera or photo style: the original and the preview side by side, styles to choose from and the strength.'},
+  camera_guide: {component: 'CameraGuidePreset', data: cameraGuideData, choices: {array: 'framings', label: 'label'},
+    description: 'Composition guidance for a photo: the frame with a rule-of-thirds grid, the hint, the alignment status and framings to choose from (half, full body).'},
+  video_translation: {component: 'VideoTranslationPreset', data: videoTranslationData, choices: null,
+    description: 'A translated video: poster, position and status, the current bilingual caption and the subtitle list with the active line.'},
+  meeting_notes: {component: 'MeetingNotesPreset', data: meetingNotesData, choices: null,
+    description: 'Meeting notes: while recording, the elapsed time; when done, the title, time and attendees, decisions, and to-dos with owners and audio timestamps.'},
+  briefing: {component: 'BriefingPreset', data: briefingData, choices: null,
+    description: 'A scheduled briefing or digest: its schedule, sources, the latest items with source and time, and earlier editions.'},
+  task_followup: {component: 'TaskFollowupPreset', data: taskFollowupData, choices: null,
+    description: 'Work to follow up across apps (Slack, Linear): groups such as mine, overdue and waiting, each task\'s source, assignee and due time, and a missing-connection notice.'},
+  music: {component: 'MusicPreset', data: musicData, choices: null,
+    description: 'What is playing: artwork, title, artist, state and progress. Show only playback the player actually reported.'},
+  message_digest: {component: 'MessageDigestPreset', data: messageDigestData, choices: {array: 'items', label: 'author'},
+    description: 'Messages that need attention from one app (Slack, email), one per page: author, channel, time, text and a relevance tag.'},
+  checklist: {component: 'ChecklistPreset', data: checklistData, choices: null,
+    description: 'A to-do list with done marks and progress.'},
+  vehicle_status: {component: 'VehicleStatusPreset', data: vehicleStatusData, choices: null,
+    description: 'A vehicle or device battery: charge level as a gauge, range and status.'},
+  media_digest: {component: 'MediaDigestPreset', data: mediaDigestData, choices: null,
+    description: 'New posts or photos from one app (Instagram) as a fanned stack with a one-line summary.'},
   list: {component: 'ListPreset', data: listData, choices: {array: 'items', label: 'title'},
     description: 'Any other set of results: one row per item with title, subtitle, detail, a deciding value (price, time, score) and an optional image. Use when no other preset fits.'},
 } as const satisfies Record<string, PresetDefinition>;
@@ -200,6 +310,20 @@ export const presetComponents = {
   PriceWatchPreset: entry('price_watch', plain(priceWatchData)),
   RecommendationPreset: entry('recommendation', plain(recommendationData)),
   PollPreset: entry('poll', choosable(pollData)),
+  ParcelPreset: entry('parcel', plain(parcelData)),
+  RecurringPlanPreset: entry('recurring_plan', plain(recurringPlanData)),
+  BillSplitPreset: entry('bill_split', plain(billSplitData)),
+  PhotoStylePreset: entry('photo_style', choosable(photoStyleData)),
+  CameraGuidePreset: entry('camera_guide', choosable(cameraGuideData)),
+  VideoTranslationPreset: entry('video_translation', plain(videoTranslationData)),
+  MeetingNotesPreset: entry('meeting_notes', plain(meetingNotesData)),
+  BriefingPreset: entry('briefing', plain(briefingData)),
+  TaskFollowupPreset: entry('task_followup', plain(taskFollowupData)),
+  MusicPreset: entry('music', plain(musicData)),
+  MessageDigestPreset: entry('message_digest', choosable(messageDigestData)),
+  ChecklistPreset: entry('checklist', plain(checklistData)),
+  VehicleStatusPreset: entry('vehicle_status', plain(vehicleStatusData)),
+  MediaDigestPreset: entry('media_digest', plain(mediaDigestData)),
   ListPreset: entry('list', choosable(listData)),
 };
 
@@ -211,6 +335,6 @@ export function defaultChoice(name: PresetName, data: unknown): string | null {
   if (!preset.choices || !data || typeof data !== 'object') return null;
   const record = data as Record<string, unknown>, entries = record[preset.choices.array];
   const ids = Array.isArray(entries) ? entries.map(entry => (entry as {id?: unknown}).id).filter((value): value is string => typeof value === 'string') : [];
-  const preferred = record[name === 'order_item' ? 'selected' : 'recommended'];
+  const preferred = record[name === 'order_item' || name === 'photo_style' || name === 'camera_guide' ? 'selected' : 'recommended'];
   return typeof preferred === 'string' && ids.includes(preferred) ? preferred : ids[0] ?? null;
 }

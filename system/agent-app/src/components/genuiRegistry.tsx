@@ -14,6 +14,7 @@ import {AgentMarkdown} from '../native/Markdown';
 import {useChatAppearance} from '../chat/chatTheme';
 import type {Tone} from '../feed/feedTokens';
 import {presetRenderers} from './presets';
+import {Chart} from './genuiChart';
 
 const align = {start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch'} as const;
 const justify = {start: 'flex-start', center: 'center', end: 'flex-end', between: 'space-between'} as const;
@@ -106,6 +107,7 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
   MediaSurface: ({props}) => <MediaSurface {...props}/>,
   Overlay: ({props, children}) => <Overlay {...props}>{children}</Overlay>,
   Progress: ({props}) => <Progress {...props}/>,
+  Chart: ({props}) => <Chart title={props.title} items={props.items} kind={props.kind}/>,
   ...presetRenderers,
 }});
 export const registry = {...drawingRegistry, AssemblyRegion};

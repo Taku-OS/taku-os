@@ -1,11 +1,19 @@
 /** Pieces shared by the preset cards: surface, lead-in, images, chips, dots and the action row. */
-import React, {Children, useState, type ReactNode} from 'react';
+import React, {Children, useContext, useState, type ReactNode} from 'react';
 import {StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle} from 'react-native';
 import {containsCjk, radii, textStyle, type TextVariant, type Tone} from '../../feed/feedTokens';
 import {toneColor, useCardSurface, useCardTheme, usePalette} from '../../feed/cardTheme';
 import {FeedImage, FeedText} from '../../feed/feedVisual';
 import {AssistantBubble} from '../../chat/ChatSurfaces';
+import {CardLanguage} from '../genuiWidgets';
 import {cardMediaUri, sentImageUri} from '../../native/composerPicker';
+
+/** The few fixed words a preset draws itself; everything else is the reply's own data. */
+const WORDS = {
+  en: {decisions: 'Decisions', todos: 'To-dos', total: 'Total', source: 'Source:', hotels: 'Hotels'},
+  zh: {decisions: '决策', todos: '待办', total: '合计', source: '来源：', hotels: '酒店'},
+} as const;
+export const usePresetWords = () => WORDS[useContext(CardLanguage) === 'zh' ? 'zh' : 'en'];
 
 /** Themed text with a style override, for the few Figma styles outside the named variants. */
 export function Label({text, variant = 'body-md', tone = 'primary', lines, align, style}: {

@@ -8,7 +8,7 @@ import {useBoundProp} from '@json-render/react-native';
 import {radii} from '../../feed/feedTokens';
 import {FeedIcon} from '../../feed/feedVisual';
 import {defaultChoice, type HotelListData} from '../../model/presets';
-import {ActionRow, Chip, Dots, Label, PresetFrame, PresetImage, PresetShell} from './parts';
+import {ActionRow, Chip, Dots, Label, PresetFrame, PresetImage, PresetShell, usePresetWords} from './parts';
 
 type Hotel = HotelListData['items'][number];
 
@@ -46,11 +46,11 @@ export function HotelListPreset({text, data, selection, binding, children}: {
     const next = data.items[Math.round(offset / Math.max(1, width))];
     if (next && next.id !== selectedId && binding) setBound([next.id]);
   };
-  const label = data.label ?? 'Hotels';
+  const words = usePresetWords(), label = data.label ?? words.hotels;
   return <PresetShell text={text}><PresetFrame>
     <View style={styles.header}>
       {data.sourceIcons?.length ? <View style={styles.source}>
-        <Label text="Source:" tone="secondary"/>
+        <Label text={words.source} tone="secondary"/>
         <View style={{width: 16 + (data.sourceIcons.length - 1) * 8, height: 16}}>
           {[...data.sourceIcons].reverse().map((icon, i, all) => <View key={icon} style={[styles.sourceIcon, {left: (all.length - 1 - i) * 8}]}>
             <PresetImage src={icon} width={14} height={14} radius={7}/>

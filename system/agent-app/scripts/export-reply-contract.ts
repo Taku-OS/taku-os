@@ -84,15 +84,45 @@ const base = {
   components, actions, presets,
 };
 const contractHash = createHash('sha256').update(canonical(base)).digest('hex');
+
+/**
+ * A preset's data in a compact typed notation for the prompt (`?` optional, `≤N` the limit,
+ * `image` an image reference). The full JSON schema stays in the contract for validation.
+ */
+function compact(rule: Rule): string {
+  if (Array.isArray(rule.anyOf)) return rule.anyOf.filter(object).map(compact).join('|');
+  if (Array.isArray(rule.enum)) return rule.enum.map(value => JSON.stringify(value)).join('|');
+  switch (rule.type) {
+    case 'object': {
+      const properties = object(rule.properties) ? rule.properties : {}, required = Array.isArray(rule.required) ? rule.required : [];
+      return `{${Object.entries(properties).map(([name, child]) => `${name}${required.includes(name) ? '' : '?'}:${object(child) ? compact(child) : '?'}`).join(', ')}}`;
+    }
+    case 'array': return `[${object(rule.items) ? compact(rule.items) : '?'}]${typeof rule.maxItems === 'number' ? `≤${rule.maxItems}` : ''}`;
+    case 'string': return typeof rule.pattern === 'string' && rule.pattern.includes('taku-media') ? 'image'
+      : typeof rule.pattern === 'string' && rule.pattern.startsWith('^[a-z0-9-]') ? 'id' : typeof rule.pattern === 'string' && rule.pattern.includes('https') ? 'https-url'
+      : `text${typeof rule.maxLength === 'number' ? `≤${rule.maxLength}` : ''}`;
+    case 'number': return typeof rule.minimum === 'number' && typeof rule.maximum === 'number' ? `number ${rule.minimum}..${rule.maximum}` : 'number';
+    case 'integer': return 'integer';
+    case 'boolean': return 'boolean';
+    default: return '?';
+  }
+}
+const presetComponentNames = new Set(PRESET_NAMES.map(name => PRESETS[name].component));
+const composable = Object.fromEntries(Object.entries(components).filter(([name]) => !presetComponentNames.has(name)));
+const presetFields = PRESET_NAMES.map(name => {
+  const props = (components[PRESETS[name].component] as {props: Rule}).props;
+  const data = object(props.properties) && object(props.properties.data) ? props.properties.data : {};
+  return `- ${name}: ${PRESETS[name].description}\n  data ${compact(data)}`;
+});
 const prompt = [
   'PRIMARY CONVERSATION REPLY: Your answer itself is one progressive card, using the supplied typed data and components. Do not call another model or a formatting/layout tool for this reply. Tools for actual user work, observations, confirmations and continuing Matters retain their existing authority. Never claim an external operation succeeded without its actual evidence.',
   'This contract applies only when the latest confirmed replyContract.mode is primary-card. When mode is upstream-schema, this protocol is disabled and the caller outputSchema or private task instructions remain authoritative. Do not change reasoning, commentary, tool arguments or tool results into card records.',
   `For your final answer, start with the exact line @taku.reply/1 followed by LF. Then emit strict JSONL: one complete JSON object per line, ending every line with LF. No Markdown fences, prose outside records, array wrapper, comments or duplicate keys. Internal newlines in string values are escaped. Every record has a positive integer n, starting at1 and increasing by1. Catalog version is ${CATALOG_VERSION}.`,
   'Emit a short useful content block and its components early, then add the rest. Do not wait to write the whole answer. Each complete valid record can appear immediately. Keep the same semantic IDs and component IDs. Later facts update bound data, never an existing component tree. All factual text, values, images, URLs and action labels occur once in semantic data; component content props bind them.',
   'PRESETS FIRST: for a common result (a flight, hotels, weather, an item to order, smart-home devices, or any list of results) answer with one preset instead of composing elements. Taku draws a preset as a designed card; you supply only its name and data. Use the element records below only when no preset fits, and plain prose without a card when the answer is conversational.',
-  'preset: {n,type:"preset",id,preset,text?,data,actions?}. A preset reply is exactly begin, optional card, one preset record, done: at most one preset per reply, and no block, item, action or element records in it. id is a semantic block ID. text is the one short sentence shown before the card, e.g. "Done. Flight is booked." data follows that preset\'s data schema exactly (CURRENT COMPONENTS <component>.props.data); omit unknown optional fields, never invent facts. actions: up to 3 {id,label,reply,style} follow-up buttons, as action records below; reply is the message a tap sends, and for hotels, lists and options the item on screen or chosen is sent with it. Data that does not fit its schema is drawn as the generic list preset instead.',
+  'preset: {n,type:"preset",id,preset,text?,data,actions?}. A preset reply is exactly begin, optional card, one preset record, done: at most one preset per reply, and no block, item, action or element records in it. id is a semantic block ID of at most 57 characters. text is the one short sentence shown before the card, e.g. "Done. Flight is booked." data follows that preset\'s fields below exactly; omit unknown optional fields, never invent facts. actions: up to 3 {id,label,reply,style} follow-up buttons, as action records below; reply is the message a tap sends, and for hotels, lists and options the item on screen or chosen is sent with it. Data that does not fit its schema is drawn as the generic list preset instead.',
   'Preset images (airlineIcon, brandIcon, providerIcon, sourceIcon(s), icon, image, avatar, map, camera.image) come only from real sources: taku-media://attachment/<id> for an image the user sent (the <id> of its composer-attachments/<id> file); taku_phone crop_card_image for a picture shown whole on your background screen; taku_phone fetch_card_image for a public hotel, place, landmark or product, given the https page your facts came from; or an https image URL from that source. Otherwise omit the field: the card has a designed placeholder. Never invent or guess an image URL, and never fetch images for private content or people.',
-  `PRESETS (name, component: use):\n${PRESET_NAMES.map(name => `- ${name}, ${PRESETS[name].component}: ${PRESETS[name].description}`).join('\n')}`,
+  `PRESETS (name: use, then its data fields; ? optional, ≤N the limit, id a lowercase a-z0-9- ID, image an image reference as below):\n${presetFields.join('\n')}`,
   'Preset reply example:',
   '@taku.reply/1',
   JSON.stringify({n: 1, type: 'begin', catalogVersion: CATALOG_VERSION, mode: 'card'}),
@@ -128,8 +158,8 @@ const prompt = [
   JSON.stringify({n: 8, type: 'item', blockId: 'options', id: 'plus', label: 'Plus', value: {type: 'money', value: '1200', currency: 'USD', scale: 2}, detail: 'Higher supplied price.'}),
   JSON.stringify({n: 9, type: 'done'}),
   'For editable controls declare an input block with a complete tagged value/config and a Field with title,text,value,config bound to that block and draft bound to /ui/fields/<id>/draft. For a numeric range supply number|null and {editor:"range",min,max,step} together. Keep edits separate from new source values. Do not add a second prose copy: native derives Copy/search/history text from this semantic answer.',
-  'CURRENT COMPONENTS (props are resolved-value JSON schemas; dynamic contentProps must bind semantic data):',
-  JSON.stringify(components),
+  'CURRENT COMPONENTS for element records (props are resolved-value JSON schemas; dynamic contentProps must bind semantic data; preset components are reached only through preset records):',
+  JSON.stringify(composable),
   'CURRENT ACTIONS (only declared native-guarded local paths/actions):',
   JSON.stringify(actions),
 ].join('\n');

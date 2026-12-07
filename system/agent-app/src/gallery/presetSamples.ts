@@ -70,6 +70,55 @@ export const SAMPLES: {name: PresetName; text: string; data: Record<string, unkn
     members: [{name: 'Me', availability: 'Going', pref: 'No beef'}, {name: 'Maya', availability: 'Going', pref: 'Spicy'}, {name: 'Leo', availability: 'No reply', pref: 'Vegetarian'}, {name: 'Jun', availability: 'Going'}],
     options: [{id: 'oak', title: 'Oak & Ember', meta: 'American · 4.8 (1.2k)', time: 'Sat 19:00'}, {id: 'kazu', title: 'Kazu Modern Japanese', meta: 'Japanese · 4.6 (892)', time: 'Sat 20:00'}],
     confirmed: '2 of 4 confirmed from the group chat', recommended: 'oak'}},
+  {name: 'parcel', text: 'Two parcels arrived today.', actions: [action('codes', 'Pickup details', 'secondary')], data: {
+    title: '2 parcels today', subtitle: 'Pick them up before they time out', items: [
+      {id: 'shoes', name: 'Running shoes', code: '378612', station: 'Sunshine Garden station', carrier: 'Cainiao', deadline: 'By 18:00', urgent: true},
+      {id: 'books', name: 'Two books', code: '524409', station: 'Sunshine Garden station', carrier: 'Cainiao', deadline: 'By 20:00', picked: true}]}},
+  {name: 'recurring_plan', text: 'Your weekday coffee is set for 09:00.', actions: [action('later', 'Later', 'secondary'), action('now', 'Order now', 'primary')], data: {
+    merchant: 'Studio North', label: 'Coffee plan', schedule: 'Weekdays · 09:00', changed: 'Changed from 08:50',
+    item: {name: 'Oat latte', image: 'asset:feed/starbucks/iced-latte.webp', note: 'Confirm before each order'},
+    today: {status: 'Waiting for you', note: 'Usually reminds you at 09:00'}, last: 'Yesterday · Completed', next: 'Tomorrow 09:00 · Weekdays'}},
+  {name: 'bill_split', text: 'Here is how Saturday splits.', actions: [action('request', 'Send requests', 'primary')], data: {
+    title: 'Saturday · SoMa · 4 people', meta: 'Dinner · Mar 9', budget: '$50 per person',
+    members: [{name: 'Me'}, {name: 'Maya'}, {name: 'Leo'}, {name: 'Jun'}],
+    costs: [{label: 'Food', amount: '$144', rule: 'Split four ways · $36 each'}, {label: 'Drinks', amount: '$24', rule: 'Maya and Jun · $12 each'}],
+    total: '$168', shares: [{id: 'me', name: 'Me', amount: '$36', note: 'Food'}, {id: 'maya', name: 'Maya', amount: '$48', note: 'Food + drinks', paid: true},
+      {id: 'leo', name: 'Leo', amount: '$36', note: 'Food'}, {id: 'jun', name: 'Jun', amount: '$48', note: 'Food + drinks'}],
+    summary: 'Owed to Maya: $120 in total'}},
+  {name: 'photo_style', text: 'Black and white at 70%.', actions: [action('shoot', 'Take photo', 'secondary'), action('apply', 'Apply style', 'primary')], data: {
+    source: 'asset:feed/presets/sample-hotel.jpg', styles: [{id: 'warm', name: 'Warm film'}, {id: 'mono', name: 'Black & white'}], selected: 'mono', strength: '70%'}},
+  {name: 'camera_guide', text: 'Step back to keep the stairs in the frame.', actions: [action('shoot', 'Take photo', 'primary')], data: {
+    image: 'asset:feed/presets/sample-hotel.jpg', hint: 'Step back · keep the stairs', status: 'Align', framings: [{id: 'half', label: 'Half'}, {id: 'full', label: 'Full'}], selected: 'full'}},
+  {name: 'video_translation', text: 'Translating the travel video.', actions: [action('open', 'Open video', 'secondary')], data: {
+    title: 'Travel diary', duration: '03:21', poster: 'asset:feed/home/wallpaper.jpg', position: '00:42', status: 'Translating',
+    current: {source: 'We can start here.', translated: '我们可以从这里开始。'},
+    subtitles: [{time: '00:18', source: 'The view here is amazing.', translated: '这里的风景真棒。'}, {time: '00:42', source: 'We can start here.', translated: '我们可以从这里开始。', active: true}]}},
+  {name: 'meeting_notes', text: 'Notes from the product review.', actions: [action('share', 'Share notes', 'primary')], data: {
+    state: 'done', title: 'Office product requirements', meta: 'Wed, Jun 12 · 14:00–15:00 · 5 people',
+    decisions: ['Ship the export feature in the June release', 'Keep the free plan limit at 3 projects'],
+    todos: [{id: 'spec', text: 'Write the export spec', assignee: 'Zhang', status: 'To confirm', at: '04:12'}, {id: 'design', text: 'Update the pricing page', assignee: 'Li', at: '08:35'}]}},
+  {name: 'briefing', text: "Today's briefing is ready.", actions: [action('pause', 'Pause briefing', 'secondary')], data: {
+    title: 'Daily briefing', schedule: 'Every day 08:00 · local time', status: 'On',
+    sources: [{name: 'X', note: 'Selected posts'}, {name: 'Figma Blog', note: 'Official blog'}],
+    items: [{id: 'a', title: 'A more visual way to collaborate on design is emerging', time: '2 h ago', source: 'Figma Blog'},
+      {id: 'b', title: 'New growth for the creator economy', time: '5 h ago', source: 'X'}], history: ['4/21', '4/20', '4/19']}},
+  {name: 'task_followup', text: 'Here is what needs you across Slack and Linear.', actions: [action('connect', 'Connect Slack', 'primary')], data: {
+    title: 'Follow-ups', subtitle: 'From Slack and Linear', total: '20', groups: [
+      {label: 'Needs me', tone: 'info', tasks: [{id: 'a', title: 'Review the onboarding copy', app: 'Slack', ref: '#product', assignee: 'YL', due: 'Today 17:00'}]},
+      {label: 'Overdue', tone: 'alert', tasks: [{id: 'b', title: 'Fix the export crash', app: 'Linear', ref: 'ENG-142', assignee: 'ZZ', due: '3 days ago', overdue: true}]}],
+    notice: {app: 'Slack not connected', text: 'Connect Slack to sync your tasks from it'}}},
+  {name: 'music', text: 'Playing on your speaker.', actions: [action('pause', 'Pause', 'secondary')], data: {
+    title: 'The Visit', artist: 'Agar Agar', state: 'playing', app: 'Spotify', elapsed: '2:22', remaining: '-1:48', progress: 0.57}},
+  {name: 'message_digest', text: 'Two messages need you.', actions: [action('task', 'Add to tasks', 'secondary'), action('reply', 'Reply', 'primary')], data: {
+    app: 'Slack', icon: 'asset:feed/slack/logo.svg', items: [
+      {id: 'm1', author: 'Maya', time: '10:24', channel: '#design', text: 'Can you check the new onboarding flow before 3pm? @You', tag: 'Relevant'},
+      {id: 'm2', author: 'Leo', time: '09:58', channel: '#eng', text: 'The release branch is cut; please review the changelog.'}]}},
+  {name: 'checklist', text: "Today's list.", actions: [], data: {
+    title: 'Today', items: [{id: 'a', text: 'Book the hotel', done: true}, {id: 'b', text: 'Pay electricity bill', done: true}, {id: 'c', text: 'Call the dentist', done: false}, {id: 'd', text: 'Pick up parcels', done: false}]}},
+  {name: 'vehicle_status', text: 'Your car is at 31%.', actions: [action('charge', 'Find a charger', 'primary')], data: {
+    name: 'Model Y', level: 0.31, levelText: '31%', range: '102 km range', status: 'Parked · Locked'}},
+  {name: 'media_digest', text: 'New posts from people you follow.', actions: [], data: {
+    app: 'Instagram', summary: '3 new posts from friends since this morning', images: ['asset:feed/presets/sample-hotel.jpg', 'asset:feed/home/wallpaper.jpg', 'asset:feed/presets/flight-sky.jpg']}},
   {name: 'list', text: 'Three ways home tonight.', actions: [action('choose', 'Book this ride', 'primary')], data: {
     app: 'Rides', heading: 'Home · 12 min', items: [
       {id: 'comfort', title: 'Comfort', subtitle: 'Roomier car · 4 min away', value: '$32–40', valueNote: 'Estimate'},
