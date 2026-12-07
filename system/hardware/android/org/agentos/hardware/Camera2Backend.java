@@ -120,6 +120,7 @@ final class Camera2Backend implements CameraHub.Backend {
         CameraManager manager = context.getSystemService(CameraManager.class);
         AtomicReference<String> failure = new AtomicReference<>();
         CountDownLatch done = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean settled = new java.util.concurrent.atomic.AtomicBoolean();
         try {
             String id = pick(manager);
             CameraCharacteristics characteristics = manager.getCameraCharacteristics(id);
@@ -141,19 +142,21 @@ final class Camera2Backend implements CameraHub.Backend {
             reader.setOnImageAvailableListener(sink, handler);
             manager.openCamera(id, executor, new CameraDevice.StateCallback() {
                 @Override public void onOpened(CameraDevice opened) {
+                    // An open that already timed out must not take over: close the late device.
+                    if (!settled.compareAndSet(false, true)) { opened.close(); return; }
                     device = opened;
                     done.countDown();
                 }
 
                 @Override public void onDisconnected(CameraDevice gone) {
                     gone.close();
-                    if (done.getCount() > 0) { failure.set("disconnected"); done.countDown(); }
+                    if (settled.compareAndSet(false, true)) { failure.set("disconnected"); done.countDown(); }
                     else if (gone == device) report("CAMERA_UNAVAILABLE");
                 }
 
                 @Override public void onError(CameraDevice failed, int error) {
                     failed.close();
-                    if (done.getCount() > 0) { failure.set("error " + error); done.countDown(); }
+                    if (settled.compareAndSet(false, true)) { failure.set("error " + error); done.countDown(); }
                     // A device this backend already closed (e.g. during recovery) is not a loss.
                     else if (failed == device) report(error == ERROR_CAMERA_DISABLED ? "SENSOR_PRIVACY" : "CAMERA_UNAVAILABLE");
                 }
@@ -166,11 +169,25 @@ final class Camera2Backend implements CameraHub.Backend {
             throw unavailable(error);
         }
         try {
-            await(done, failure, "open");
+            if (!done.await(WAIT_MS, TimeUnit.MILLISECONDS) && settled.compareAndSet(false, true)) {
+                throw new HardwareError(HardwareError.CAMERA_UNAVAILABLE, "open timed out");
+            }
+            done.await(WAIT_MS, TimeUnit.MILLISECONDS);
+            if (failure.get() != null) throw new HardwareError(HardwareError.CAMERA_UNAVAILABLE, "open: " + failure.get());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            settled.set(true);
+            close();
+            throw new HardwareError(HardwareError.CAMERA_UNAVAILABLE, "open interrupted");
         } catch (HardwareError error) {
             close();
             throw error;
         }
+    }
+
+    @Override public boolean available(String consumerId) {
+        Surface surface = surfaces.surface(consumerId);
+        return surface != null && surface.isValid();
     }
 
     @Override public void configure(List<String> wanted) throws HardwareError {

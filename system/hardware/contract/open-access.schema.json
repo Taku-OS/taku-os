@@ -291,7 +291,7 @@
           }
         }
       },
-      "notes": "The uri is readable once, by the same UID, for 60 s. The reader picks the largest YUV size with a long side of at most 1280."
+      "notes": "The uri is readable once, by the same UID, for 60 s. A stop or lock while the snapshot waits fails it (ESTOP_ACTIVE / DEVICE_LOCKED); nothing taken afterwards is handed out. The reader picks the largest YUV size with a long side of at most 1280."
     },
     "camera/stream/open": {
       "scope": "hardware.camera.read",
@@ -344,7 +344,7 @@
           }
         }
       },
-      "notes": "Open the uri within ttlMs. Each delivered frame renews the lease; closing the reader ends it and releases the camera. Oldest frames drop when the queue is full."
+      "notes": "Open the uri within max(ttlMs, 10 s). While the reader is open and keeps up, the lease stays alive even without frames; a reader holding the pipe without draining it expires after ttlMs; closing the reader ends the lease and releases the camera. Oldest frames drop when the queue is full. A stop or lock during camera start fails the call (ESTOP_ACTIVE / DEVICE_LOCKED)."
     },
     "camera/consumer/attach": {
       "scope": "UID 0/1000/2000, platform-signed or same-certificate system components",
@@ -363,7 +363,7 @@
           }
         }
       },
-      "notes": "The broker drops a consumer when its process dies, when it stops taking buffers (three lost buffers or 2.5 s without agent frames), on emergency stop or camera loss; reasons CONSUMER_DIED, CONSUMER_STALLED, ESTOP."
+      "notes": "The broker drops a consumer when its process dies, when it stops taking buffers (three lost buffers or 2.5 s without agent frames), when the phone locks, on emergency stop or camera loss; reasons CONSUMER_DIED, CONSUMER_STALLED, DEVICE_LOCKED, ESTOP or the loss code."
     },
     "camera/consumer/detach": {
       "scope": "the consumer's own UID",

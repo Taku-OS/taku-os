@@ -18,6 +18,8 @@ public final class HardwareSpikeTest {
         cameraLossReachesEveryConsumer();
         deadConsumerLeavesAgentStreamRunning();
         wedgedReconfigureReopensOnce();
+        failedAddRollsBackOrReportsLoss();
+        pendingLeaseIgnoresTtlUntilActivated();
         frameRingDropsOldest();
         frameRecordsRoundTrip();
         ch343IsCdcAcmAndVendorChipsAreNot();
@@ -118,6 +120,41 @@ public final class HardwareSpikeTest {
         camera.failConfigures = 2;
         expect(HardwareError.CAMERA_UNAVAILABLE, () -> hub.detach("live"));
         check(hub.recoveries() == 2, "a second failure is reported, not retried forever");
+    }
+
+    static void failedAddRollsBackOrReportsLoss() throws Exception {
+        FakeCamera camera = new FakeCamera();
+        List<String> lost = new ArrayList<>();
+        CameraHub hub = new CameraHub(camera, lost::add);
+        camera.failConfigures = 99;
+        expect(HardwareError.CAMERA_UNAVAILABLE, () -> hub.attach("live"));
+        check(!hub.isOpen() && camera.opens == camera.closes && hub.consumerCount() == 0, "a failed first attach leaves nothing open");
+        camera.failConfigures = 0;
+        hub.subscribe("L1");
+        camera.failConfigures = 2;
+        expect(HardwareError.CAMERA_UNAVAILABLE, () -> hub.attach("live"));
+        check(hub.isOpen() && hub.targets().equals(List.of(CameraHub.READER)) && hub.readers() == 1, "the existing reader is restored without the failed consumer");
+        camera.failConfigures = 99;
+        expect(HardwareError.CAMERA_UNAVAILABLE, () -> hub.attach("live"));
+        check(!hub.isOpen() && hub.readers() == 0 && lost.size() >= 1, "a failure that cannot be repaired closes the device and reports the loss");
+        camera.failConfigures = 0;
+        hub.subscribe("L2");
+        hub.shutdown();
+        check(!hub.isOpen() && hub.readers() == 0, "shutdown releases whatever is registered");
+    }
+
+    static void pendingLeaseIgnoresTtlUntilActivated() throws Exception {
+        FakeClock clock = new FakeClock();
+        Leases leases = new Leases(clock);
+        Leases.Lease lease = leases.openPending(Leases.KIND_CAMERA, "camera:back", 2000, false, 1000, null);
+        clock.advanceMs(5000);
+        check(leases.expireOverdue().isEmpty(), "a pending lease does not expire while setup waits on hardware");
+        check(leases.activate(lease.id) && leases.expiresInMs(lease.id) == 1000, "activation starts the full TTL");
+        clock.advanceMs(1001);
+        check(leases.expireOverdue().equals(List.of(lease.id)), "after activation the TTL applies");
+        Leases.Lease revoked = leases.openPending(Leases.KIND_CAMERA, "camera:back", 2000, false, 1000, null);
+        leases.emergencyStop("test");
+        check(!leases.activate(revoked.id), "a pending lease revoked by a stop cannot be activated");
     }
 
     // ---- Frames ----

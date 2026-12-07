@@ -37,6 +37,8 @@ public final class Leases {
         final long ttlNanos;
         final SafeStop safeStop;
         long lastBeat;
+        /** Still being set up (e.g. the camera is opening): revocable, but its TTL has not started. */
+        boolean pending;
 
         Lease(String id, String kind, String resource, int uid, boolean actuator, long ttlNanos, SafeStop safeStop, long now) {
             this.id = id;
@@ -73,6 +75,36 @@ public final class Leases {
     }
 
     public Lease open(String kind, String resource, int uid, boolean actuator, long ttlMs, SafeStop safeStop) throws HardwareError {
+        return open(kind, resource, uid, actuator, ttlMs, safeStop, false);
+    }
+
+    /**
+     * Like {@link #open} but the TTL does not run until {@link #activate}: setup that waits on hardware
+     * cannot expire the lease, while an emergency stop, locking or close still revoke it.
+     */
+    public Lease openPending(String kind, String resource, int uid, boolean actuator, long ttlMs, SafeStop safeStop) throws HardwareError {
+        return open(kind, resource, uid, actuator, ttlMs, safeStop, true);
+    }
+
+    /** Starts the TTL from now. False when the lease was revoked meanwhile. */
+    public synchronized boolean activate(String id) {
+        return activate(id, 0);
+    }
+
+    /**
+     * Starts the TTL, but allows at least [firstWindowMs] until the first heartbeat (e.g. for a caller
+     * to start the process that opens the stream). Later heartbeats get the normal TTL.
+     */
+    public synchronized boolean activate(String id, long firstWindowMs) {
+        Lease lease = leases.get(id);
+        if (lease == null) return false;
+        lease.pending = false;
+        long extra = Math.max(0, firstWindowMs * 1_000_000L - lease.ttlNanos);
+        lease.lastBeat = clock.nanos() + extra;
+        return true;
+    }
+
+    private Lease open(String kind, String resource, int uid, boolean actuator, long ttlMs, SafeStop safeStop, boolean pending) throws HardwareError {
         if (ttlMs < MIN_TTL_MS || ttlMs > MAX_TTL_MS) throw new HardwareError(HardwareError.INVALID_ARGUMENT, "ttlMs out of range");
         synchronized (this) {
             if (estopReason != null) throw new HardwareError(HardwareError.ESTOP_ACTIVE, estopReason);
@@ -86,6 +118,7 @@ public final class Leases {
                 }
             }
             Lease lease = new Lease("L" + nextId++, kind, resource, uid, actuator, ttlMs * 1_000_000L, safeStop, clock.nanos());
+            lease.pending = pending;
             leases.put(lease.id, lease);
             return lease;
         }
@@ -95,7 +128,7 @@ public final class Leases {
         Lease lease = leases.get(id);
         if (lease == null) throw new HardwareError(HardwareError.LEASE_NOT_FOUND, id);
         long now = clock.nanos();
-        if (now - lease.lastBeat > lease.ttlNanos) throw new HardwareError(HardwareError.LEASE_EXPIRED, id);
+        if (!lease.pending && now - lease.lastBeat > lease.ttlNanos) throw new HardwareError(HardwareError.LEASE_EXPIRED, id);
         lease.lastBeat = now;
     }
 
@@ -104,7 +137,7 @@ public final class Leases {
         if (estopReason != null) throw new HardwareError(HardwareError.ESTOP_ACTIVE, estopReason);
         Lease lease = leases.get(id);
         if (lease == null || lease.uid != uid) throw new HardwareError(HardwareError.LEASE_NOT_FOUND, id);
-        if (clock.nanos() - lease.lastBeat > lease.ttlNanos) throw new HardwareError(HardwareError.LEASE_EXPIRED, id);
+        if (!lease.pending && clock.nanos() - lease.lastBeat > lease.ttlNanos) throw new HardwareError(HardwareError.LEASE_EXPIRED, id);
         return lease;
     }
 
@@ -129,7 +162,7 @@ public final class Leases {
         synchronized (this) {
             long now = clock.nanos();
             leases.values().removeIf(lease -> {
-                if (now - lease.lastBeat <= lease.ttlNanos) return false;
+                if (lease.pending || now - lease.lastBeat <= lease.ttlNanos) return false;
                 overdue.add(lease);
                 return true;
             });

@@ -32,6 +32,14 @@ public final class CameraHub {
         void repeat(List<String> targets) throws HardwareError;
 
         void close();
+
+        /**
+         * Whether a consumer's output can still be configured. A consumer whose registration was already
+         * removed (its release is queued) is pruned instead of failing every later configuration.
+         */
+        default boolean available(String consumerId) {
+            return true;
+        }
     }
 
     /** Told when the camera is lost for everyone (another client with higher priority, sensor privacy, error). */
@@ -47,6 +55,8 @@ public final class CameraHub {
     private volatile int readersView;
     private volatile int consumersView;
     private int recoveries;
+    /** Set when a failed recovery dropped every output; reported once the hub lock is released. */
+    private String pendingLoss;
     private List<String> configured = List.of();
     private List<String> repeating = List.of();
     private final Set<String> consumers = new LinkedHashSet<>();
@@ -58,35 +68,99 @@ public final class CameraHub {
     }
 
     /** A process attached its own surface (Live Talk's encoder). [id] names the output in [Backend.configure]. */
-    public synchronized void attach(String id) throws HardwareError {
+    public void attach(String id) throws HardwareError {
         if (READER.equals(id)) throw new HardwareError(HardwareError.INVALID_ARGUMENT, "reserved output id");
-        consumers.add(id);
         try {
-            apply();
-        } catch (HardwareError error) {
-            consumers.remove(id);
-            throw error;
+            synchronized (this) {
+                consumers.add(id);
+                try {
+                    apply();
+                } catch (HardwareError error) {
+                    consumers.remove(id);
+                    rollback();
+                    throw error;
+                }
+            }
+        } finally {
+            reportLoss();
         }
     }
 
     /** Detach on request, or from the consumer's Binder death notification: the session drops its orphaned output. */
-    public synchronized void detach(String id) throws HardwareError {
-        if (consumers.remove(id)) apply();
-    }
-
-    /** A snapshot request or a stream lease wants frames from the reader. */
-    public synchronized void subscribe(String leaseId) throws HardwareError {
-        readers.add(leaseId);
+    public void detach(String id) throws HardwareError {
         try {
-            apply();
-        } catch (HardwareError error) {
-            readers.remove(leaseId);
-            throw error;
+            synchronized (this) {
+                if (!consumers.remove(id)) return;
+                try {
+                    apply();
+                } catch (HardwareError error) {
+                    rollback();
+                    throw error;
+                }
+            }
+        } finally {
+            reportLoss();
         }
     }
 
-    public synchronized void unsubscribe(String leaseId) throws HardwareError {
-        if (readers.remove(leaseId)) apply();
+    /** A snapshot request or a stream lease wants frames from the reader. */
+    public void subscribe(String leaseId) throws HardwareError {
+        try {
+            synchronized (this) {
+                readers.add(leaseId);
+                try {
+                    apply();
+                } catch (HardwareError error) {
+                    readers.remove(leaseId);
+                    rollback();
+                    throw error;
+                }
+            }
+        } finally {
+            reportLoss();
+        }
+    }
+
+    public void unsubscribe(String leaseId) throws HardwareError {
+        try {
+            synchronized (this) {
+                if (!readers.remove(leaseId)) return;
+                try {
+                    apply();
+                } catch (HardwareError error) {
+                    rollback();
+                    throw error;
+                }
+            }
+        } finally {
+            reportLoss();
+        }
+    }
+
+    /**
+     * After a failed change: bring the device in line with what remains registered (one more attempt),
+     * or close it and drop every registration, reporting the loss. Never leaves a device open that no
+     * registration owns, and never a published state that differs from the device.
+     */
+    private void rollback() {
+        try {
+            apply();
+        } catch (HardwareError stillFailing) {
+            closeDevice();
+            consumers.clear();
+            readers.clear();
+            if (pendingLoss == null) pendingLoss = stillFailing.code;
+            publish();
+        }
+    }
+
+    private void reportLoss() {
+        String reason;
+        synchronized (this) {
+            reason = pendingLoss;
+            pendingLoss = null;
+        }
+        if (reason != null) listener.lost(reason);
     }
 
     /** CameraDevice.StateCallback.onDisconnected/onError: every consumer loses the camera at once. */
@@ -163,17 +237,42 @@ public final class CameraHub {
             reconcile();
         } catch (HardwareError wedged) {
             // A consumer that stopped taking buffers can wedge a reconfiguration. Start the device over
-            // once with the outputs that remain; a second failure is a real loss.
-            backend.close();
-            open = false;
-            configured = List.of();
-            repeating = List.of();
+            // once with the outputs that remain; a second failure is a real loss for everyone.
+            closeDevice();
             recoveries++;
-            reconcile();
+            try {
+                reconcile();
+            } catch (HardwareError lost) {
+                closeDevice();
+                throw lost;
+            }
         }
     }
 
+    private void closeDevice() {
+        backend.close();
+        open = false;
+        configured = List.of();
+        repeating = List.of();
+    }
+
+    /**
+     * Releases the camera whatever is registered. The broker calls this after an emergency stop has
+     * revoked every lease and consumer, so anything still here has no owner.
+     */
+    public synchronized void shutdown() {
+        if (open) closeDevice();
+        consumers.clear();
+        readers.clear();
+        publish();
+    }
+
     private void reconcile() throws HardwareError {
+        consumers.removeIf(id -> !backend.available(id));
+        if (consumers.isEmpty() && readers.isEmpty()) {
+            if (open) closeDevice();
+            return;
+        }
         if (!open) {
             backend.open();
             open = true;

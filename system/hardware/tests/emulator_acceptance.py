@@ -61,6 +61,13 @@ def frames_summary(frames):
             'maxGapMs': round(max(gaps)), 'size': f"{frames[0]['w']}x{frames[0]['h']}"}
 
 
+def unlock(dev):
+    """Screen on, keyguard dismissed (no PIN is set outside the lock scenario)."""
+    dev.sh('input keyevent KEYCODE_WAKEUP')
+    dev.sh('wm dismiss-keyguard')
+    time.sleep(1)
+
+
 def wait_idle(dev, seconds=15):
     deadline = time.time() + seconds
     while time.time() < deadline:
@@ -103,11 +110,15 @@ def scenario_stream(dev):
 
 def scenario_watchdog(dev):
     opened = dev.call('camera/stream/open', {'fps': 5, 'ttlMs': 1000})
-    time.sleep(3)
+    # Nobody opens the URI: it lapses after the open window (10 s), not the 1 s heartbeat TTL.
+    time.sleep(5)
+    early = any(l['leaseId'] == opened.get('leaseId') for l in dev.call('status').get('leases', []))
+    time.sleep(7)
     status = dev.call('status')
     gone = not any(l['leaseId'] == opened.get('leaseId') for l in status.get('leases', []))
     expired = dev.logcat(r'lease expired ' + re.escape(opened.get('leaseId', '?')))
-    return {'pass': opened.get('ok') is True and gone and bool(expired), 'expiredLog': expired[-1:] if expired else [],
+    return {'pass': opened.get('ok') is True and early and gone and bool(expired), 'aliveWithinOpenWindow': early,
+            'expiredLog': expired[-1:] if expired else [],
             'idleAfter': wait_idle(dev)}
 
 
@@ -141,7 +152,8 @@ def scenario_consumer_death(dev):
 
 def scenario_consumer_stall(dev):
     attach = start_consumer(dev)
-    opened = dev.call('camera/stream/open', {'fps': 5, 'ttlMs': 10000})
+    # The documented defaults (ttlMs 2000): the agent reader must outlive the frozen consumer.
+    opened = dev.call('camera/stream/open', {'fps': 10, 'queue': 2})
     data = dev.read(opened.get('uri'), 45)
     frames = records(data)
     dropped = dev.logcat(r'dropping (it|them)')
@@ -155,6 +167,7 @@ def scenario_consumer_stall(dev):
 
 
 def scenario_estop(dev):
+    unlock(dev)
     attach = start_consumer(dev)
     leases = [dev.call('camera/stream/open', {'fps': 5, 'ttlMs': 10000}) for _ in range(3)]
     stop = dev.call('estop', {'reason': 'acceptance'})
@@ -163,10 +176,20 @@ def scenario_estop(dev):
     refused = dev.call('camera/snapshot', {})
     told = dev.logcat(r'event lost reason=ESTOP')
     clear = dev.call('estop/clear')
-    time.sleep(3)
-    ui = dev.sh('uiautomator dump /sdcard/ui.xml >/dev/null && cat /sdcard/ui.xml')
     tapped = False
-    button = re.search(r'text="Clear"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', ui)
+    button = None
+    for _ in range(10):
+        time.sleep(1.5)
+        ui = dev.sh('uiautomator dump /sdcard/ui.xml >/dev/null && cat /sdcard/ui.xml')
+        # A loaded emulator sometimes shows "System UI isn't responding" over everything; wait it out.
+        anr = re.search(r'text="Wait"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', ui)
+        if anr:
+            x1, y1, x2, y2 = map(int, anr.groups())
+            dev.sh(f'input tap {(x1 + x2) // 2} {(y1 + y2) // 2}')
+            continue
+        button = re.search(r'text="Clear"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', ui)
+        if button:
+            break
     if button:
         x1, y1, x2, y2 = map(int, button.groups())
         dev.sh(f'input tap {(x1 + x2) // 2} {(y1 + y2) // 2}')
@@ -184,12 +207,15 @@ def scenario_estop(dev):
 
 
 def scenario_lock(dev):
+    unlock(dev)
+    attach = start_consumer(dev)
     dev.sh('locksettings set-pin 1234')
     dev.sh('input keyevent KEYCODE_WAKEUP')
     opened = dev.call('camera/stream/open', {'fps': 2, 'ttlMs': 10000})
     dev.sh('input keyevent KEYCODE_SLEEP')
     time.sleep(3)
     status = dev.call('status')
+    told = dev.logcat(r'event lost reason=DEVICE_LOCKED')
     refused = dev.call('camera/stream/open', {'fps': 2, 'ttlMs': 10000})
     dev.sh('input keyevent KEYCODE_WAKEUP')
     dev.sh('wm dismiss-keyguard')
@@ -197,11 +223,14 @@ def scenario_lock(dev):
     dev.sh('input text 1234 && input keyevent KEYCODE_ENTER')
     time.sleep(3)
     dev.sh('locksettings clear --old 1234')
-    time.sleep(1)
+    unlock(dev)
     unlocked = dev.call('status')
-    ok = (opened.get('ok') and status.get('locked') is True and not status['leases']
+    ok = (opened.get('ok') and '"ok":true' in attach and status.get('locked') is True and not status['leases']
+          and status['camera']['consumers'] == 0 and not status['camera']['open'] and bool(told)
           and refused.get('code') == 'DEVICE_LOCKED' and unlocked.get('locked') is False)
-    return {'pass': bool(ok), 'lockedStatus': {k: status.get(k) for k in ('locked', 'leases')},
+    dev.sh(f'am force-stop {PROBE}')
+    return {'pass': bool(ok), 'lockedStatus': {k: status.get(k) for k in ('locked', 'leases', 'camera')},
+            'consumerToldLog': told[-1:] if told else [],
             'newLeaseWhileLocked': refused.get('code'), 'unlockedAfter': unlocked.get('locked') is False, 'idleAfter': wait_idle(dev)}
 
 
@@ -220,10 +249,43 @@ def scenario_third_party(dev):
             'sameCertificateProbe': [l.split('TakuHardwareProbe: ')[-1][:80] for l in trusted]}
 
 
+def broker_resources(dev):
+    pid = dev.sh('pidof org.agentos.hardware').strip()
+    counts = dev.sh(f"su 0 sh -c 'ls /proc/{pid}/task | wc -l; ls /proc/{pid}/fd | wc -l'").split()
+    return {'pid': pid, 'threads': int(counts[0]), 'fds': int(counts[1])} if len(counts) == 2 else {'pid': pid}
+
+
+def scenario_stalled_reader(dev):
+    """Readers that hold the pipe but stop reading: the lease must end and the writer and its FD must go."""
+    wait_idle(dev)
+    before = broker_resources(dev)
+    revoked = []
+    for _ in range(5):
+        opened = dev.call('camera/stream/open', {'fps': 10, 'queue': 2, 'format': 'yuv'})
+        lease = opened.get('leaseId')
+        # `sleep` never reads, so `content read` blocks and our pipe fills.
+        proc = subprocess.Popen(dev.base + ['shell', f"content read --uri {opened.get('uri')} | sleep 20"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        ended = False
+        for _ in range(40):
+            time.sleep(0.25)
+            if not any(l['leaseId'] == lease for l in dev.call('status').get('leases', [])):
+                ended = True
+                break
+        revoked.append(ended)
+        proc.kill()
+        dev.sh("pkill -f commands.content ; pkill -f 'content read' ; pkill sleep")
+    idle = wait_idle(dev)
+    time.sleep(1)
+    after = broker_resources(dev)
+    stable = 'fds' in before and after.get('pid') == before['pid'] and after['fds'] <= before['fds'] + 1 and after['threads'] <= before['threads'] + 1
+    return {'pass': all(revoked) and idle and stable, 'revoked': revoked, 'before': before, 'after': after, 'idleAfter': idle}
+
+
 SCENARIOS = {
     'status': scenario_status, 'snapshot': scenario_snapshot, 'stream': scenario_stream, 'watchdog': scenario_watchdog,
     'consumer_death': scenario_consumer_death, 'consumer_stall': scenario_consumer_stall, 'estop': scenario_estop,
-    'lock': scenario_lock, 'third_party': scenario_third_party,
+    'lock': scenario_lock, 'stalled_reader': scenario_stalled_reader, 'third_party': scenario_third_party,
 }
 
 

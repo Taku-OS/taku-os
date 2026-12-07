@@ -24,7 +24,7 @@ public final class HardwareCameraClient {
     public static final Uri HARDWARE = Uri.parse("content://org.agentos.hardware.open-access");
 
     public interface Listener {
-        /** `ESTOP`, `CONSUMER_STALLED`, `CONSUMER_DIED` or a camera loss code. Main thread. */
+        /** `ESTOP`, `CONSUMER_STALLED`, `CONSUMER_DIED`, `DEVICE_LOCKED` or a camera loss code. Main thread. */
         void lost(String reason);
     }
 

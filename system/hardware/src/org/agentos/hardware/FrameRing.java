@@ -44,6 +44,7 @@ public final class FrameRing {
     private final int capacity;
     private final ArrayDeque<Frame> frames = new ArrayDeque<>();
     private long dropped;
+    private boolean closed;
 
     public FrameRing(int capacity) {
         if (capacity < 1) throw new IllegalArgumentException("capacity");
@@ -51,6 +52,7 @@ public final class FrameRing {
     }
 
     public synchronized void offer(Frame frame) {
+        if (closed) return;
         while (frames.size() >= capacity) {
             frames.removeFirst();
             dropped++;
@@ -59,14 +61,27 @@ public final class FrameRing {
         notifyAll();
     }
 
+    /** Null on timeout, or at once (and from then on) after {@link #close()}. */
     public synchronized Frame poll(long timeoutMs) throws InterruptedException {
         long deadline = System.currentTimeMillis() + timeoutMs;
-        while (frames.isEmpty()) {
+        while (frames.isEmpty() || closed) {
+            if (closed) return null;
             long left = deadline - System.currentTimeMillis();
             if (left <= 0) return null;
             wait(left);
         }
         return frames.removeFirst();
+    }
+
+    /** Drops queued frames, refuses new ones and wakes every waiting poll. */
+    public synchronized void close() {
+        closed = true;
+        frames.clear();
+        notifyAll();
+    }
+
+    public synchronized boolean closed() {
+        return closed;
     }
 
     public synchronized long dropped() {
