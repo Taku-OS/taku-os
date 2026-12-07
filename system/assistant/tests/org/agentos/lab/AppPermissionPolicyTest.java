@@ -285,6 +285,53 @@ public final class AppPermissionPolicyTest {
                 && userMessage.contains("</UNTRUSTED_APP_METADATA_JSON>"),
                 "gatekeeper message must explicitly delimit untrusted metadata");
 
+        hardwareScopesAreManualAndCertificateBound();
         System.out.println("AppPermissionPolicyTest passed");
+    }
+
+    /** hardware.* scopes: never by Auto or YOLO, never by an agent, only the user's grant for this certificate. */
+    private static void hardwareScopesAreManualAndCertificateBound() throws Exception {
+        File dir = Files.createTempDirectory("app-perm-hardware-test").toFile();
+        JSONArray catalog = new JSONArray()
+                .put(app("com.example.robot", "Robot", "cc33", "cc33:10:1", false));
+        JSONObject robot = catalog.getJSONObject(0);
+        AppPermissionPolicy.Store store = new AppPermissionPolicy.Store(new File(dir, "app-permissions.json"),
+                (a, scope) -> new AppPermissionPolicy.AutoVerdict(true, true, "allow everything"));
+        String[] hardware = {"hardware.camera.read", "hardware.peripheral.io", "hardware.sensor.read"};
+        for (String scope : hardware) {
+            check(!store.check(robot, scope).getBoolean("allowed"), "deny mode blocks " + scope);
+        }
+        store.setMode("auto", null, "ui", catalog);
+        for (String scope : hardware) {
+            JSONObject verdict = store.check(robot, scope);
+            check(!verdict.getBoolean("allowed") && "auto:manual_only".equals(verdict.getString("by")),
+                    "auto never grants " + scope + ": " + verdict);
+        }
+        store.setMode("yolo", false, "ui", catalog);
+        for (String scope : hardware) {
+            check(!store.check(robot, scope).getBoolean("allowed"), "yolo does not open " + scope);
+        }
+        try {
+            store.setScope("com.example.robot", "hardware.peripheral.io", true, "cli", catalog);
+            throw new AssertionError("an agent must not grant hardware scopes");
+        } catch (IOException expected) {
+            check("PERMISSION_DENIED".equals(expected.getMessage()), "agent grant refused: " + expected.getMessage());
+        }
+        store.setScope("com.example.robot", "hardware.camera.read", true, "ui", catalog);
+        check(store.check(robot, "hardware.camera.read").getBoolean("allowed"), "user grant allows camera read");
+        check(!store.check(robot, "hardware.peripheral.io").getBoolean("allowed"), "other hardware scopes stay off");
+        JSONObject undecided = store.check(robot, "hardware.sensor.read");
+        check("manual:unset".equals(undecided.getString("by")), "an untouched hardware scope is undecided: " + undecided);
+        JSONObject resigned = app("com.example.robot", "Robot", "", "x:10:1", false);
+        check(!store.check(resigned, "hardware.camera.read").getBoolean("allowed"),
+                "a grant does not follow an app without its recorded certificate");
+        JSONObject swapped = app("com.example.robot", "Robot", "dd44", "dd44:10:1", false);
+        check(!store.check(swapped, "hardware.camera.read").getBoolean("allowed"),
+                "a grant does not follow a differently signed app");
+        store.setScope("com.example.robot", "hardware.camera.read", false, "cli", catalog);
+        check(!store.check(robot, "hardware.camera.read").getBoolean("allowed"), "anyone may revoke");
+        store.setMode("deny", null, "ui", catalog);
+        store.setScope("com.example.robot", "hardware.camera.read", true, "ui", catalog);
+        check(!store.check(robot, "hardware.camera.read").getBoolean("allowed"), "block mode keeps hardware closed");
     }
 }

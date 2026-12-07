@@ -9,7 +9,8 @@
 // ---- Gateway contract (must match the native AgentGatewayProvider byte-for-byte) ----
 
 export type PermissionMode = 'deny' | 'manual' | 'auto' | 'yolo';
-export type PermissionScope = 'memory.read' | 'memory.write' | 'taku.control' | 'taku.root' | 'taku.agent.invoke';
+export type PermissionScope = 'memory.read' | 'memory.write' | 'taku.control' | 'taku.root' | 'taku.agent.invoke'
+  | 'hardware.camera.read' | 'hardware.peripheral.io' | 'hardware.sensor.read';
 
 export interface ScopeGrantMap {
   'memory.read': boolean;
@@ -18,6 +19,10 @@ export interface ScopeGrantMap {
   'taku.root': boolean;
   /** Notification AI actions: the app's notification buttons may run the Taku Agent. */
   'taku.agent.invoke': boolean;
+  /** Hardware broker access (camera frames, connected devices, sensors). Only the user grants these. */
+  'hardware.camera.read': boolean;
+  'hardware.peripheral.io': boolean;
+  'hardware.sensor.read': boolean;
 }
 
 export interface ManagedAppEntry {
@@ -63,9 +68,12 @@ export interface AppPermissionParams {
 }
 
 export const PERMISSION_MODES: readonly PermissionMode[] = ['deny', 'manual', 'auto', 'yolo'];
-export const PERMISSION_SCOPES: readonly PermissionScope[] = ['memory.read', 'memory.write', 'taku.control', 'taku.agent.invoke', 'taku.root'];
+export const PERMISSION_SCOPES: readonly PermissionScope[] = ['memory.read', 'memory.write', 'taku.control', 'taku.agent.invoke',
+  'hardware.camera.read', 'hardware.peripheral.io', 'hardware.sensor.read', 'taku.root'];
+/** Physical-world scopes: never granted by Auto or opened by YOLO, never by an agent; only the user's switch. */
+export const HARDWARE_SCOPES: readonly PermissionScope[] = ['hardware.camera.read', 'hardware.peripheral.io', 'hardware.sensor.read'];
 /** Scopes that Auto mode may never grant by itself. */
-export const MANUAL_ONLY_SCOPES: readonly PermissionScope[] = ['memory.write', 'taku.root', 'taku.agent.invoke'];
+export const MANUAL_ONLY_SCOPES: readonly PermissionScope[] = ['memory.write', 'taku.root', 'taku.agent.invoke', ...HARDWARE_SCOPES];
 
 // ---- Repository ----
 
@@ -120,6 +128,8 @@ function scopeMap(value: unknown): ScopeGrantMap | null {
     'memory.read': map['memory.read'] as boolean, 'memory.write': map['memory.write'] as boolean,
     'taku.control': map['taku.control'] as boolean, 'taku.root': map['taku.root'] as boolean,
     'taku.agent.invoke': map['taku.agent.invoke'] as boolean,
+    'hardware.camera.read': map['hardware.camera.read'] as boolean, 'hardware.peripheral.io': map['hardware.peripheral.io'] as boolean,
+    'hardware.sensor.read': map['hardware.sensor.read'] as boolean,
   };
 }
 
@@ -181,15 +191,17 @@ export function parseAppPermissionsSnapshot(raw: unknown): PermissionResult<AppP
 
 // ---- Presentation helpers ----
 
-export const emptyScopes = (): ScopeGrantMap => ({'memory.read': false, 'memory.write': false, 'taku.control': false, 'taku.root': false, 'taku.agent.invoke': false});
+export const emptyScopes = (): ScopeGrantMap => ({'memory.read': false, 'memory.write': false, 'taku.control': false, 'taku.root': false, 'taku.agent.invoke': false,
+  'hardware.camera.read': false, 'hardware.peripheral.io': false, 'hardware.sensor.read': false});
 export const grantedScopes = (map: ScopeGrantMap): PermissionScope[] => PERMISSION_SCOPES.filter(scope => map[scope]);
 export const hasAnyGrant = (map: ScopeGrantMap): boolean => PERMISSION_SCOPES.some(scope => map[scope]);
 export const hasCustomGrant = (entry: Pick<ManagedAppEntry, 'grantSource'>): boolean => entry.grantSource !== 'default';
 
-export type AccessSummary = {memory: 'none' | 'read' | 'write' | 'readWrite'; control: boolean; agent: boolean; root: boolean};
+export type AccessSummary = {memory: 'none' | 'read' | 'write' | 'readWrite'; control: boolean; agent: boolean; hardware: boolean; root: boolean};
 export function accessSummary(map: ScopeGrantMap): AccessSummary {
   const read = map['memory.read'], write = map['memory.write'];
-  return {memory: read && write ? 'readWrite' : read ? 'read' : write ? 'write' : 'none', control: map['taku.control'], agent: map['taku.agent.invoke'], root: map['taku.root']};
+  return {memory: read && write ? 'readWrite' : read ? 'read' : write ? 'write' : 'none', control: map['taku.control'], agent: map['taku.agent.invoke'],
+    hardware: HARDWARE_SCOPES.some(scope => map[scope]), root: map['taku.root']};
 }
 
 export type AppFilter = 'all' | 'allowed' | 'custom' | 'root';
