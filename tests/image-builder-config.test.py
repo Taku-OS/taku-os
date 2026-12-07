@@ -223,9 +223,10 @@ class BuilderIsolation(unittest.TestCase):
             makefile.unlink()
             with self.assertRaisesRegex(SystemExit, 'Generated audio ROM makefile missing or differs'):
                 builder.snapshot()
-        self.assertEqual(validator.call_args_list[:2], [
+        self.assertEqual(validator.call_args_list[:3], [
             mock.call(str(self.root / 'image/agent_ui.py')),
             mock.call(str(self.root / 'system/memory/tools/tokenizer_bin.py')),
+            mock.call(str(self.root / 'system/audio-engine/prepare-rom.py')),
         ])
         records = json.loads((snapshot / 'input-manifest.json').read_text())['files']
         paths = {record['path'] for record in records}
