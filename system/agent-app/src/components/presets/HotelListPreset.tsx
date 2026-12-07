@@ -12,6 +12,13 @@ import {ActionRow, Chip, Dots, Label, PresetFrame, PresetImage, PresetShell, use
 
 type Hotel = HotelListData['items'][number];
 
+/** "/night" after the price: a unit already written as "per night", "/晚" or "每晚" is kept as written. */
+export function priceUnit(unit: string): string {
+  const trimmed = unit.trim();
+  if (/^(\/|per\s|每)/i.test(trimmed)) return trimmed.startsWith('/') ? trimmed : ` ${trimmed}`;
+  return `/${trimmed}`;
+}
+
 function HotelPage({hotel}: {hotel: Hotel}) {
   return <View style={styles.page}>
     <View style={styles.photo}><PresetImage src={hotel.image} label={hotel.title} height={174} fallback={hotel.title}/></View>
@@ -26,7 +33,7 @@ function HotelPage({hotel}: {hotel: Hotel}) {
       </View>
       {hotel.price ? <View style={styles.price}>
         <Label text={hotel.price} variant="heading-xl" lines={1}/>
-        {hotel.unit ? <Label text={hotel.unit.startsWith('/') ? hotel.unit : `/${hotel.unit}`} variant="body-lg" tone="secondary" lines={1}/> : null}
+        {hotel.unit ? <Label text={priceUnit(hotel.unit)} variant="body-lg" tone="secondary" lines={1}/> : null}
       </View> : null}
     </View>
   </View>;

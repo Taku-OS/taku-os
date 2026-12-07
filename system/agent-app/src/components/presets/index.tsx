@@ -13,6 +13,7 @@ import {ListPreset} from './ListPreset';
 import {OrderItemPreset} from './OrderItemPreset';
 import {SmartHomePreset} from './SmartHomePreset';
 import {WeatherPreset} from './WeatherPreset';
+import {HalfSpan} from './parts';
 
 type Span = {span?: 'full' | 'half'};
 type Context<P> = {props: P & Span; children?: ReactNode; bindings?: Record<string, string>};
@@ -51,7 +52,8 @@ const renderers = {
   BriefingPreset: ({props, children}: Plain<BriefingData>) => <BriefingPreset text={props.text} data={props.data}>{children}</BriefingPreset>,
   TaskFollowupPreset: ({props, children}: Plain<TaskFollowupData>) => <TaskFollowupPreset text={props.text} data={props.data}>{children}</TaskFollowupPreset>,
   MusicPreset: ({props, children}: Plain<MusicData>) => <MusicPreset text={props.text} data={props.data}>{children}</MusicPreset>,
-  ChecklistPreset: ({props, children}: Plain<ChecklistData>) => <ChecklistPreset text={props.text} data={props.data}>{children}</ChecklistPreset>,
+  ChecklistPreset: ({props, children, bindings}: Choosable<ChecklistData>) =>
+    <ChecklistPreset text={props.text} data={props.data} selection={props.selection} binding={bindings?.selection}>{children}</ChecklistPreset>,
   VehicleStatusPreset: ({props, children}: Plain<VehicleStatusData>) => <VehicleStatusPreset text={props.text} data={props.data}>{children}</VehicleStatusPreset>,
   MediaDigestPreset: ({props, children}: Plain<MediaDigestData>) => <MediaDigestPreset text={props.text} data={props.data}>{children}</MediaDigestPreset>,
   PhotoStylePreset: ({props, children, bindings}: Choosable<PhotoStyleData>) =>
@@ -70,7 +72,8 @@ const renderers = {
 
 /** In a Panel grid a module takes the full row, or half of it beside the next half module. */
 function Module({span, children}: Span & {children: ReactNode}) {
-  return span ? <View style={span === 'half' ? styles.half : styles.full}>{children}</View> : <>{children}</>;
+  if (!span) return <>{children}</>;
+  return <HalfSpan.Provider value={span === 'half'}><View style={span === 'half' ? styles.half : styles.full}>{children}</View></HalfSpan.Provider>;
 }
 
 export const presetRenderers = Object.fromEntries(Object.entries(renderers).map(([name, render]) => [name,

@@ -243,8 +243,10 @@ export type ListData = z.infer<typeof listData>;
 /**
  * choices names the data array whose entries the user picks from (a hotel, a cup size): the broker
  * mirrors it as a `<id>-choice` choices block, so selection and dispatch use the existing path.
+ * checked makes it a multiple choice the user ticks (a checklist): the selection is the set of
+ * entries whose checked field is true, and starts as that set in the data.
  */
-export interface PresetDefinition {component: string; data: z.ZodType; choices: {array: 'items' | 'options' | 'vehicles' | 'styles' | 'framings' | 'days'; label: 'title' | 'label' | 'name' | 'flightNo' | 'number' | 'author'} | null; description: string;
+export interface PresetDefinition {component: string; data: z.ZodType; choices: {array: 'items' | 'options' | 'vehicles' | 'styles' | 'framings' | 'days'; label: 'title' | 'label' | 'name' | 'flightNo' | 'number' | 'author' | 'text'; checked?: 'done'} | null; description: string;
   /** Small enough to share a Panel row with another half-width module. */
   half?: boolean}
 export const PRESETS = {
@@ -298,8 +300,8 @@ export const PRESETS = {
     description: 'What is playing: artwork, title, artist, state and progress. Show only playback the player actually reported.'},
   message_digest: {component: 'MessageDigestPreset', data: messageDigestData, choices: {array: 'items', label: 'author'},
     description: 'Messages that need attention from one app (Slack, email), one per page: author, channel, time, text and a relevance tag.'},
-  checklist: {half: true, component: 'ChecklistPreset', data: checklistData, choices: null,
-    description: 'A to-do list with done marks and progress.'},
+  checklist: {half: true, component: 'ChecklistPreset', data: checklistData, choices: {array: 'items', label: 'text', checked: 'done'},
+    description: 'A to-do list with done marks and progress; the user ticks rows on the card, and the ticked set is its selection.'},
   vehicle_status: {half: true, component: 'VehicleStatusPreset', data: vehicleStatusData, choices: null,
     description: 'A vehicle or device battery: charge level as a gauge, range and status.'},
   media_digest: {component: 'MediaDigestPreset', data: mediaDigestData, choices: null,
@@ -352,7 +354,7 @@ export const presetComponents = {
   TaskFollowupPreset: entry('task_followup', plain(taskFollowupData)),
   MusicPreset: entry('music', plain(musicData)),
   MessageDigestPreset: entry('message_digest', choosable(messageDigestData)),
-  ChecklistPreset: entry('checklist', plain(checklistData)),
+  ChecklistPreset: entry('checklist', choosable(checklistData)),
   VehicleStatusPreset: entry('vehicle_status', plain(vehicleStatusData)),
   MediaDigestPreset: entry('media_digest', plain(mediaDigestData)),
   ItineraryPreset: entry('itinerary', choosable(itineraryData)),
@@ -363,10 +365,19 @@ export const presetComponents = {
 
 export const choiceBlockId = (presetId: string) => `${presetId}-choice`;
 
-/** The item a choosable preset starts on: its recommendation, else the first entry. */
+/** The entries a ticked preset (a checklist) starts with: those marked done in its data; null for any other preset. */
+export function checkedChoices(name: PresetName, data: unknown): string[] | null {
+  const choices: PresetDefinition['choices'] = PRESETS[name].choices;
+  if (!choices?.checked || !data || typeof data !== 'object') return null;
+  const entries = (data as Record<string, unknown>)[choices.array], field = choices.checked;
+  return Array.isArray(entries) ? entries.filter(entry => entry && typeof entry === 'object' && (entry as Record<string, unknown>)[field] === true)
+    .map(entry => (entry as {id?: unknown}).id).filter((value): value is string => typeof value === 'string') : [];
+}
+
+/** The item a choosable preset starts on: its recommendation, else the first entry. A ticked preset has none. */
 export function defaultChoice(name: PresetName, data: unknown): string | null {
   const preset: PresetDefinition = PRESETS[name];
-  if (!preset.choices || !data || typeof data !== 'object') return null;
+  if (!preset.choices || preset.choices.checked || !data || typeof data !== 'object') return null;
   const record = data as Record<string, unknown>, entries = record[preset.choices.array];
   const ids = Array.isArray(entries) ? entries.map(entry => (entry as {id?: unknown}).id).filter((value): value is string => typeof value === 'string') : [];
   const preferred = record[name === 'order_item' || name === 'photo_style' || name === 'camera_guide' || name === 'itinerary' ? 'selected' : 'recommended'];

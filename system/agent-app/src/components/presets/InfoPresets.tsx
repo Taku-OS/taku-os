@@ -9,7 +9,8 @@ import Svg, {Path} from 'react-native-svg';
 import {accent, radii} from '../../feed/feedTokens';
 import {usePalette} from '../../feed/cardTheme';
 import {FeedIcon, FeedProgress} from '../../feed/feedVisual';
-import type {BillSplitData, BriefingData, ChecklistData, MeetingNotesData, ParcelData, RecurringPlanData, TaskFollowupData} from '../../model/presets';
+import {useBoundProp} from '@json-render/react-native';
+import {checkedChoices, type BillSplitData, type BriefingData, type ChecklistData, type MeetingNotesData, type ParcelData, type RecurringPlanData, type TaskFollowupData} from '../../model/presets';
 import {ActionRow, Chip, Label, PresetFrame, PresetImage, PresetShell, mediaSource, usePresetWords} from './parts';
 
 type Props<D> = {text?: string; data: D; children?: ReactNode};
@@ -207,18 +208,29 @@ export function TaskFollowupPreset({text, data, children}: Props<TaskFollowupDat
 }
 
 /** The Feed's Today card (1:1901): a title with its done count, rows with checkboxes and a progress bar. */
-export function ChecklistPreset({text, data, children}: Props<ChecklistData>) {
-  const done = data.items.filter(item => item.done).length;
+/**
+ * Rows tick and untick on the card. The ticked set is the card's choices selection, so it is kept
+ * with the card, read and set by agents through card-view, and sent with the card's actions.
+ */
+export function ChecklistPreset({text, data, selection, binding, children}: Props<ChecklistData> & {selection?: string[] | null; binding?: string}) {
+  const [bound, setBound] = useBoundProp<string[] | null | undefined>(selection, binding);
+  const ticked = new Set(Array.isArray(bound) ? bound : checkedChoices('checklist', data) ?? []);
+  const done = data.items.filter(item => ticked.has(item.id)).length;
+  const toggle = (id: string) => setBound(data.items.map(item => item.id).filter(other => other === id ? !ticked.has(id) : ticked.has(other)));
   return <PresetShell text={text}><PresetFrame>
     <View style={styles.between}>
       <Label text={data.title} variant="body-lg-medium" lines={1} style={styles.flex}/>
       <Label text={`${done}/${data.items.length}`} variant="heading-lg" tone="secondary"/>
     </View>
     <View style={styles.rows}>
-      {data.items.map(item => <View key={item.id} style={styles.share}>
-        <Label text={item.text} tone={item.done ? 'tertiary' : 'primary'} lines={2} style={[styles.flex, item.done ? styles.struck : null]}/>
-        <Check done={item.done}/>
-      </View>)}
+      {data.items.map(item => {
+        const on = ticked.has(item.id);
+        return <Pressable key={item.id} accessibilityRole="checkbox" accessibilityState={{checked: on, disabled: !binding}} accessibilityLabel={item.text}
+          disabled={!binding} onPress={() => toggle(item.id)} style={styles.share}>
+          <Label text={item.text} tone={on ? 'tertiary' : 'primary'} lines={2} style={[styles.flex, on ? styles.struck : null]}/>
+          <Check done={on}/>
+        </Pressable>;
+      })}
     </View>
     {data.items.length ? <FeedProgress value={done / data.items.length} tone="green"/> : null}
     <ActionRow>{children}</ActionRow>

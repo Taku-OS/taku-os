@@ -6,7 +6,7 @@ import {list, record, type Json} from './session.ts';
 import {parseMainReply, parseUiView} from './genuiCompose.ts';
 import {CATALOG_VERSION} from './genuiCatalog.ts';
 import {parseCardView, parsePinCapability, type CardChange, type CardView, type PinCapability} from './panel.ts';
-import {choiceBlockId, defaultChoice} from './presets.ts';
+import {checkedChoices, choiceBlockId, defaultChoice} from './presets.ts';
 
 export interface CardSubmission {requestId: string; fingerprint: string; phase: 'sending' | 'accepted' | 'unknown'; receipt?: Json}
 export const canSyncMatter = (presentation: CardPresentation): boolean => presentation.kind === 'matter' || presentation.reply.lifecycle.phase === 'completed';
@@ -326,8 +326,11 @@ export function commandValues(id: string): Json {
       const selected = ((collections[block.id] ?? {}) as Json).selectedItemIds;
       // A preset's choices start on the item it shows first (its recommendation), not on nothing.
       const owner = card.request.blocks.find(other => other.kind === 'preset' && choiceBlockId(other.id) === block.id);
+      // A checklist's ticks are the selection itself, so an empty one means nothing is ticked.
+      const ticked = owner?.config.preset ? checkedChoices(owner.config.preset, owner.data) : null;
       const shown = owner?.config.preset ? defaultChoice(owner.config.preset, owner.data) : null;
-      values[block.id] = Array.isArray(selected) && selected.length ? selected : shown ? [shown] : selected ?? [];
+      values[block.id] = ticked ? (Array.isArray(selected) ? selected : ticked)
+        : Array.isArray(selected) && selected.length ? selected : shown ? [shown] : selected ?? [];
     }
   }
   return values;

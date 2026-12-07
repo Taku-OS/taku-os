@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {parseMainReply, parseUiView, rejectReason} from './genuiCompose.ts';
 import {cardState, parseUiRequest, selectedLabels, templateSpec} from './genui.ts';
-import {PRESETS, PRESET_NAMES, defaultChoice, presetComponents} from './presets.ts';
+import {PRESETS, PRESET_NAMES, checkedChoices, defaultChoice, presetComponents} from './presets.ts';
 import {catalog} from './genuiCatalog.ts';
 import {feedComponents} from '../feed/feedCatalog.ts';
 import {cardThemeFor} from '../feed/cardTheme.ts';
@@ -103,6 +103,19 @@ test('a Panel reply with several modules is admitted and laid out as the broker 
   const modules = panel.card.request.blocks.filter(block => block.kind === 'preset');
   assert.deepEqual(modules.map(block => block.config.span), ['full', 'half', 'half', 'full', 'full']);
   assert.deepEqual(modules.find(block => block.id === 'flight').config.actions, ['detail']);
+});
+
+test('a checklist module starts ticked as its data says, and keeps the user\'s ticks', () => {
+  const panel = JSON.parse(readFileSync(new URL('./panelReplyFixture.json', import.meta.url), 'utf8'));
+  const request = parseUiRequest(panel.card.request);
+  assert.deepEqual(checkedChoices('checklist', request.blocks.find(block => block.id === 'todo').data), ['jr']);
+  assert.equal(defaultChoice('checklist', request.blocks.find(block => block.id === 'todo').data), null);
+  assert.equal(request.blocks.find(block => block.id === 'todo-choice').config.multi, true);
+  assert.deepEqual(cardState(request).ui.collections['todo-choice'].selectedItemIds, ['jr']);
+  assert.deepEqual(cardState(request).ui.collections['days-choice'].selectedItemIds, []);
+  // Unticking everything is a choice of its own, not a return to the data's marks.
+  assert.deepEqual(cardState(request, {collections: {'todo-choice': {selectedItemIds: []}}}).ui.collections['todo-choice'].selectedItemIds, []);
+  assert.deepEqual(cardState(request, {collections: {'todo-choice': {selectedItemIds: ['yen', 'jr']}}}).ui.collections['todo-choice'].selectedItemIds, ['yen', 'jr']);
 });
 
 test('a Feed card may be one preset with its dispatch buttons', async () => {

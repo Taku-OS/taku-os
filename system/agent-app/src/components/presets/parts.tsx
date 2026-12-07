@@ -1,5 +1,5 @@
 /** Pieces shared by the preset cards: surface, lead-in, images, chips, dots and the action row. */
-import React, {Children, useContext, useState, type ReactNode} from 'react';
+import React, {Children, createContext, useContext, useState, type ReactNode} from 'react';
 import {StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle} from 'react-native';
 import {containsCjk, radii, textStyle, type TextVariant, type Tone} from '../../feed/feedTokens';
 import {toneColor, useCardSurface, useCardTheme, usePalette} from '../../feed/cardTheme';
@@ -14,6 +14,10 @@ const WORDS = {
   zh: {decisions: '决策', todos: '待办', total: '合计', source: '来源：', hotels: '酒店'},
 } as const;
 export const usePresetWords = () => WORDS[useContext(CardLanguage) === 'zh' ? 'zh' : 'en'];
+
+/** True inside a half-width Panel module, where a preset draws its compact arrangement. */
+export const HalfSpan = createContext(false);
+export const useHalf = () => useContext(HalfSpan);
 
 /** Themed text with a style override, for the few Figma styles outside the named variants. */
 export function Label({text, variant = 'body-md', tone = 'primary', lines, align, style}: {

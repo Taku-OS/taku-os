@@ -143,8 +143,11 @@ export function sampleRequest({name, text, data, actions}: typeof SAMPLES[number
   const id = name.replace(/_/g, '-'), choices = (PRESETS[name] as PresetDefinition).choices;
   const entries = choices ? (data[choices.array] as {id: string}[] | undefined) ?? [] : [];
   const blocks = [block(id, {text, data, config: {preset: name}})];
-  if (choices && entries.length) blocks.push(block(choiceBlockId(id), {kind: 'choices', items: entries.map(entry => ({
-    id: entry.id, label: String((entry as Record<string, unknown>)[choices.label]), value: empty, detail: '', url: '', image: '', icon: ''}))}));
+  // As the broker mirrors it: a checklist's choice is multiple, each item holding its done mark.
+  const checked = choices?.checked;
+  if (choices && entries.length) blocks.push(block(choiceBlockId(id), {kind: 'choices', config: checked ? {multi: true} : {}, items: entries.map(entry => ({
+    id: entry.id, label: String((entry as Record<string, unknown>)[choices.label]), detail: '', url: '', image: '', icon: '',
+    value: checked ? {type: 'boolean' as const, value: (entry as Record<string, unknown>)[checked] === true} : empty}))}));
   return {version: 2, key: `gallery-${id}`, mode: 'card', title: '', summary: '', blocks, actions};
 }
 

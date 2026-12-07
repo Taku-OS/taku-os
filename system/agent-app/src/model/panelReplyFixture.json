@@ -5,7 +5,7 @@
   "provenance": {
     "threadId": "10000000-0000-0000-0000-000000000001",
     "turnId": "20000000-0000-0000-0000-000000000001",
-    "contractHash": "df3a8106c00bd376ec1c98a243f42079602dd68773f3b664f38aef6cc20ffb79",
+    "contractHash": "a5d0abfa72ba0fa48dc0e3638709b735ba60d286ccf64199a594c8f5973b958d",
     "kind": "primary-assistant-reply",
     "anchorOrdinal": 0,
     "anchorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -73,6 +73,45 @@
             "actions": [],
             "span": "half"
           },
+          "url": ""
+        },
+        {
+          "image": "",
+          "kind": "choices",
+          "id": "todo-choice",
+          "text": "",
+          "title": "",
+          "value": {
+            "type": "text",
+            "value": null
+          },
+          "items": [
+            {
+              "image": "",
+              "icon": "",
+              "id": "jr",
+              "label": "Buy the JR pass",
+              "detail": "",
+              "value": {
+                "type": "boolean",
+                "value": true
+              },
+              "url": ""
+            },
+            {
+              "image": "",
+              "icon": "",
+              "id": "yen",
+              "label": "Exchange yen",
+              "detail": "",
+              "value": {
+                "type": "boolean",
+                "value": false
+              },
+              "url": ""
+            }
+          ],
+          "config": {"multi": true},
           "url": ""
         },
         {
@@ -236,7 +275,7 @@
     },
     "view": {
       "catalogVersion": "taku-chat-feed-1",
-      "signature": "{\"version\":2,\"mode\":\"panel\",\"layout\":\"compose\",\"blocks\":[{\"id\":\"apps\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"app_group\",\"span\":\"full\"}},{\"id\":\"days\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"itinerary\",\"span\":\"full\"}},{\"id\":\"days-choice\",\"kind\":\"choices\",\"type\":\"text\",\"config\":{}},{\"id\":\"flight\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"flight\",\"span\":\"full\"}},{\"id\":\"music\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"music\",\"span\":\"half\"}},{\"id\":\"todo\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"checklist\",\"span\":\"half\"}}],\"actions\":[\"detail\",\"edit\"]}",
+      "signature": "{\"version\":2,\"mode\":\"panel\",\"layout\":\"compose\",\"blocks\":[{\"id\":\"apps\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"app_group\",\"span\":\"full\"}},{\"id\":\"days\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"itinerary\",\"span\":\"full\"}},{\"id\":\"days-choice\",\"kind\":\"choices\",\"type\":\"text\",\"config\":{}},{\"id\":\"flight\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"flight\",\"span\":\"full\"}},{\"id\":\"music\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"music\",\"span\":\"half\"}},{\"id\":\"todo\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"checklist\",\"span\":\"half\"}},{\"id\":\"todo-choice\",\"kind\":\"choices\",\"type\":\"text\",\"config\":{\"multi\":true}}],\"actions\":[\"detail\",\"edit\"]}",
       "metrics": {
         "level": "primary",
         "ms": 0,
@@ -322,6 +361,8 @@
             "type": "ChecklistPreset",
             "props": {
               "data": {"$state": "/data/blocksById/todo/data"},
+              "selection": {"$bindState": "/ui/collections/todo-choice/selectedItemIds"},
+              "options": {"$state": "/data/blocksById/todo-choice/items"},
               "text": {"$state": "/data/blocksById/todo/text"},
               "span": "half"
             }
@@ -354,20 +395,29 @@
         "blocks/days/text": "absent",
         "blocks/days-choice/title": "absent",
         "blocks/days/config": "ready",
+        "blocks/todo-choice/items/yen/label": "ready",
         "blocks/days-choice/items/d2/image": "absent",
         "blocks/days-choice/items/d2/icon": "absent",
         "blocks/apps/text": "absent",
         "blocks/todo/image": "absent",
         "blocks/days-choice/text": "absent",
+        "blocks/todo-choice/items/yen/value": "ready",
         "blocks/days-choice/items/d2/label": "ready",
         "body": "ready",
         "blocks/todo/text": "absent",
         "blocks/days/title": "absent",
         "blocks/days-choice/items/d1/value": "absent",
         "blocks/todo/items": "absent",
+        "blocks/todo-choice/items/jr/value": "ready",
         "blocks/days-choice/items/d2/value": "absent",
+        "blocks/todo-choice/image": "absent",
+        "blocks/todo-choice/items/jr/image": "absent",
+        "blocks/todo-choice/text": "absent",
         "blocks/flight/config": "ready",
+        "blocks/todo-choice/items/jr/label": "ready",
         "blocks/days-choice/value": "absent",
+        "blocks/todo-choice/items/yen/url": "absent",
+        "blocks/todo-choice/items/yen/icon": "absent",
         "blocks/days-choice/items/d1/icon": "absent",
         "blocks/apps/value": "absent",
         "blocks/apps/title": "absent",
@@ -375,16 +425,21 @@
         "blocks/days-choice/config": "absent",
         "blocks/todo/value": "absent",
         "blocks/flight/text": "absent",
+        "blocks/todo-choice/items/yen/detail": "absent",
         "actions": "ready",
+        "blocks/todo-choice/title": "absent",
         "blocks/days/value": "absent",
         "blocks/days-choice/items/d2/detail": "absent",
+        "blocks/todo-choice/items/jr/url": "absent",
         "blocks/music/items": "absent",
         "blocks/music/value": "absent",
         "blocks/flight/image": "absent",
+        "blocks/todo-choice/config": "ready",
         "blocks/music/title": "absent",
         "title": "ready",
         "blocks/apps/image": "absent",
         "blocks/days-choice/url": "absent",
+        "blocks/todo-choice/items/jr/icon": "absent",
         "blocks/days-choice/items/d1/image": "absent",
         "blocks/flight/title": "absent",
         "blocks/music/url": "absent",
@@ -399,11 +454,16 @@
         "blocks/days-choice/image": "absent",
         "blocks/todo/url": "absent",
         "blocks/music/text": "absent",
+        "blocks/todo-choice/items/jr/detail": "absent",
         "blocks/days-choice/items/d1/url": "absent",
+        "blocks/todo-choice/url": "absent",
         "blocks/flight/url": "absent",
         "blocks/flight/items": "absent",
+        "blocks/todo-choice/value": "absent",
+        "blocks/todo-choice/items": "ready",
         "blocks/days/url": "absent",
         "blocks/todo/title": "absent",
+        "blocks/todo-choice/items/yen/image": "absent",
         "blocks/apps/url": "absent",
         "blocks/days-choice/items/d1/detail": "absent"
       },

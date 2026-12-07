@@ -30,6 +30,7 @@ Versioned, user-facing records following Keep a Changelog conventions. Source-pr
 
 ### Fixed
 - Allow the bundled preset reply contract up to 256 KiB so starting a conversation no longer crashes the Broker; other asset limits remain unchanged.
+- Fix the GUI preset issues found in Taku OS acceptance: the weather card's sky now covers the whole card, half-width weather and music modules use a compact layout instead of overlapping and truncating, and hotel units already written as "per night" no longer gain an extra "/". Checklist rows can now be ticked on the card: the ticked set is the card's multiple-choice selection, starts as the items marked done, and agents read and set it with `card-view/read` and `card-view/apply`. Not yet re-run on a device.
 - Keep model connection switches and composer send reservation in one synchronization boundary; after a lost switch response, reconcile the connection before accepting another send.
 - Pass menu-scan context as photo attachment metadata instead of text framing, and restore a failed spoken menu request into the shared editable input draft after a busy rejection or expired photo without overwriting existing drafts.
 - Keep bundled white Feed glyphs visible on light cards, including the Feed Lab illustration and header sparkle.

@@ -518,6 +518,7 @@ public final class MainReplyHostTest {
     }
 
 
+    private static JSONObject byId(JSONArray rows,String id) {for(int i=0;i<rows.length();i++)if(rows.getJSONObject(i).optString("id").equals(id))return rows.getJSONObject(i);return null;}
     private static String panelBegin() {return line(new JSONObject().put("n",1).put("type","begin").put("catalogVersion",contract.getString("catalogVersion")).put("mode","panel").put("title","Kyoto").toString());}
     private static String module(int n,String id,String preset,String data,String span,String actions) {
         return line("{\"n\":"+n+",\"type\":\"preset\",\"id\":\""+id+"\",\"preset\":\""+preset+"\",\"data\":"+data+(span==null?"":",\"span\":\""+span+"\"")+(actions==null?"":",\"actions\":"+actions)+"}");
@@ -540,6 +541,10 @@ public final class MainReplyHostTest {
         check(nodes.getJSONObject("module-todo").getJSONObject("props").getString("span").equals("half"),"A compact preset may take half a row");
         check(nodes.getJSONObject("module-days").getJSONObject("props").getString("span").equals("full"),"Presets not designed for half width span the page");
         check(nodes.getJSONObject("module-days").getJSONArray("children").getString(0).equals("action-edit")&&nodes.getJSONObject("module-flight").getJSONArray("children").getString(0).equals("action-detail"),"Each module draws its own buttons");
+        JSONObject ticks=byId(panel.snapshot().getJSONObject("card").getJSONObject("request").getJSONArray("blocks"),"todo-choice");
+        check(ticks!=null&&ticks.getJSONObject("config").getBoolean("multi")&&ticks.getJSONArray("items").getJSONObject(0).getJSONObject("value").getBoolean("value")
+            &&!ticks.getJSONArray("items").getJSONObject(1).getJSONObject("value").getBoolean("value"),"A checklist is a multiple choice whose items carry their done marks");
+        check(nodes.getJSONObject("module-todo").getJSONObject("props").getJSONObject("selection").getString("$bindState").equals("/ui/collections/todo-choice/selectedItemIds"),"Checklist ticks bind the card's selection");
         check(nodes.getJSONObject("action-edit").getJSONObject("on").getJSONObject("press").getJSONObject("params").getJSONArray("select").getString(0).equals("/ui/collections/days-choice/selectedItemIds"),"A module's buttons send its own selection");
         File fixture=new File("system/agent-app/src/model/panelReplyFixture.json");
         if("1".equals(System.getenv("TAKU_WRITE_PRESET_FIXTURE")))Files.writeString(fixture.toPath(),panel.snapshot().toString(2)+"\n");
@@ -548,7 +553,7 @@ public final class MainReplyHostTest {
 
         MainReplyStream crowded=stream();
         StringBuilder wire=new StringBuilder("@taku.reply/1\n"+panelBegin());
-        for(int i=0;i<7;i++)wire.append(module(i+2,"m"+i,"checklist",todo,null,null));
+        for(int i=0;i<7;i++)wire.append(module(i+2,"m"+i,"music","{\"title\":\"Kyoto\",\"artist\":\"Phoebe Bridgers\",\"state\":\"paused\"}",null,null));
         crowded.push(wire.toString());
         check(phase(crowded).equals("failed"),"A Panel holds at most six modules");
         MainReplyStream blocks=stream();

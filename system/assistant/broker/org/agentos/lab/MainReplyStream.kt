@@ -328,9 +328,12 @@ internal class MainReplyStream(
         if (choices != null && entries != null && entries.length() > 0) {
             val choiceId = "$blockId-choice"
             val choice = emptyBlock(choiceId, "choices")
+            // A ticked preset (a checklist) is a multiple choice whose selection is the ticked set.
+            if (choices.has("checked")) choice.getJSONObject("config").put("multi", true)
             for (i in 0 until entries.length()) {
                 val entry = entries.getJSONObject(i)
                 val item = emptyItem(identity(entry.getString("id"))).put("label", entry.getString(choices.getString("label")).take(80))
+                if (choices.has("checked")) item.put("value", JSONObject().put("type", "boolean").put("value", entry.optBoolean(choices.getString("checked"))))
                 choice.getJSONArray("items").put(item)
                 readiness(JSONObject(), item, "blocks/$choiceId/items/${item.getString("id")}/", ITEM_FIELDS, readiness, true)
             }
@@ -590,6 +593,21 @@ internal class MainReplyStream(
         return allowed
     }
 
+    /** A preset's multiple choice (a checklist) starts with the entries its data marks done; any other choice starts empty. */
+    private fun checked(rows: JSONArray, choiceId: String): JSONArray {
+        val ticked = JSONArray()
+        val block = find(rows, choiceId) ?: return ticked
+        if (!block.getJSONObject("config").optBoolean("multi") || !choiceId.endsWith("-choice")) return ticked
+        val owner = find(rows, choiceId.removeSuffix("-choice"))
+        if (owner?.getString("kind") != "preset") return ticked
+        val items = block.getJSONArray("items")
+        for (i in 0 until items.length()) items.getJSONObject(i).let { item ->
+            val value = item.optJSONObject("value")
+            if (value?.optString("type") == "boolean" && value.opt("value") == true) ticked.put(item.getString("id"))
+        }
+        return ticked
+    }
+
     private fun state(data: JSONObject): JSONObject {
         val projected = copy(data)
         val blocks = JSONObject()
@@ -603,7 +621,7 @@ internal class MainReplyStream(
             val id = block.getString("id")
             blocks.put(id, block)
             if (block.getString("kind") == "input") uiFields.put(id, JSONObject().put("draft", block.getJSONObject("value").get("value")))
-            if (block.getString("kind") == "choices") collections.put(id, JSONObject().put("selectedItemIds", JSONArray()))
+            if (block.getString("kind") == "choices") collections.put(id, JSONObject().put("selectedItemIds", checked(rows, id)))
             val group = block.getJSONObject("config").optString("group")
             if (group.isNotEmpty()) views.put(group, JSONObject().put("expanded", false))
         }

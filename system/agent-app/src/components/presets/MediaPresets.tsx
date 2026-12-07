@@ -11,7 +11,7 @@ import {accent, radii, surface} from '../../feed/feedTokens';
 import {CardThemeContext, usePalette} from '../../feed/cardTheme';
 import {FeedHeader, FeedProgress} from '../../feed/feedVisual';
 import {defaultChoice, type CameraGuideData, type MediaDigestData, type MessageDigestData, type MusicData, type PhotoStyleData, type PresetName, type VehicleStatusData, type VideoTranslationData} from '../../model/presets';
-import {ActionRow, Chip, Dots, Label, PresetFrame, PresetImage, PresetShell, mediaSource} from './parts';
+import {ActionRow, Chip, Dots, Label, PresetFrame, PresetImage, PresetShell, mediaSource, useHalf} from './parts';
 
 type Props<D> = {text?: string; data: D; children?: ReactNode};
 type Choosable<D> = Props<D> & {selection?: string[] | null; binding?: string};
@@ -112,23 +112,32 @@ export function VideoTranslationPreset({text, data, children}: Props<VideoTransl
 }
 
 export function MusicPreset({text, data, children}: Props<MusicData>) {
-  const colors = usePalette();
+  const colors = usePalette(), half = useHalf();
+  // The play state is shown, not a control: playback changes go through the card's actions.
+  const state = <View accessible accessibilityLabel={data.state} style={[styles.play, {backgroundColor: colors.ink}]}>
+    <Svg width={14} height={14} viewBox="0 0 14 14">
+      <Path d={data.state === 'playing' ? 'M3.5 2h2.5v10H3.5zM8 2h2.5v10H8z' : 'M4 2l8 5-8 5z'} fill={colors.onInk}/>
+    </Svg>
+  </View>;
   return <PresetShell text={text}><PresetFrame>
     {data.app ? <FeedHeader title={data.app}/> : null}
-    <View style={styles.track}>
+    {half ? <View style={styles.rows}>
+      <View style={styles.between}>
+        <PresetImage src={data.artwork} label={data.title} width={56} height={56} radius={radii.lg} fallback={data.title}/>
+        {state}
+      </View>
+      <View>
+        <Label text={data.title} variant="body-md-medium" lines={2}/>
+        <Label text={data.artist} variant="body-sm" tone="secondary" lines={1}/>
+      </View>
+    </View> : <View style={styles.track}>
       <PresetImage src={data.artwork} label={data.title} width={88} height={88} radius={radii.xl} fallback={data.title}/>
       <View style={styles.flex}>
         <Label text={data.title} variant="body-lg-medium" lines={1}/>
         <Label text={data.artist} tone="secondary" lines={1}/>
-        <View style={styles.inline}>
-          <View accessible accessibilityLabel={data.state} style={[styles.play, {backgroundColor: colors.ink}]}>
-            <Svg width={14} height={14} viewBox="0 0 14 14">
-              <Path d={data.state === 'playing' ? 'M3.5 2h2.5v10H3.5zM8 2h2.5v10H8z' : 'M4 2l8 5-8 5z'} fill={colors.onInk}/>
-            </Svg>
-          </View>
-        </View>
+        <View style={styles.inline}>{state}</View>
       </View>
-    </View>
+    </View>}
     {data.progress !== undefined ? <View style={styles.rows}>
       <FeedProgress value={data.progress} tone="foreground"/>
       <View style={styles.between}>

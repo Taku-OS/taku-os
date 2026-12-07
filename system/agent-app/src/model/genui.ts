@@ -1,7 +1,7 @@
 /** V2 presentation data and stable state projections shared by every generated layout. */
 import type {Experimental_CompositionCandidate, Spec, UIElement} from '@json-render/core';
 import type {CardAssembly} from './genuiAssembly.ts';
-import {IMAGE_PATTERN, PRESETS, choiceBlockId, isPresetName, type PresetDefinition, type PresetName} from './presets.ts';
+import {IMAGE_PATTERN, PRESETS, checkedChoices, choiceBlockId, isPresetName, type PresetDefinition, type PresetName} from './presets.ts';
 
 type Json = Record<string, unknown>;
 const record = (v: unknown): Json => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Json : {};
@@ -188,7 +188,10 @@ export function cardState(r: UiRequest, previousUi: Json = {}, hydrationEdits?: 
     }
     if (b.kind === 'choices') {
       const old = record(record(previousUi.collections)[b.id]);
-      const selected = list(old.selectedItemIds).filter((i): i is string => id(i));
+      // A checklist starts ticked as its data says; afterwards the user's ticks are kept.
+      const owner = Array.isArray(old.selectedItemIds) ? undefined : r.blocks.find(other => other.kind === 'preset' && choiceBlockId(other.id) === b.id);
+      const seeded = owner?.config.preset ? checkedChoices(owner.config.preset, owner.data) : null;
+      const selected = (seeded ?? list(old.selectedItemIds)).filter((i): i is string => id(i));
       const selectedItemIds = [...new Set(selected)].slice(0, b.config.multi ? undefined : 1);
       collections[b.id] = JSON.stringify(selectedItemIds) === JSON.stringify(old.selectedItemIds) ? old : {selectedItemIds};
     }
