@@ -670,6 +670,51 @@ Failure JSON has `ok:false`, a `code`, and a `message`. `INVALID_ARGUMENT` cover
 
 `UI_INSPECT_PROTECTED` means Android confirmed window protection. `UI_INSPECT_BUSY`, `UI_INSPECT_TIMEOUT`, and `UI_INSPECT_UNAVAILABLE` indicate a busy reader, a timed-out read, or a window Android could not verify. Use `observe_background` when it is available under the existing screenshot rules. The verified platform target is the Android 17 development image with the root Broker.
 
+### Shortcuts and Action Recorder
+
+Record, edit, test, run, and repair deterministic single-app Shortcuts through `content://org.agentos.assistant.open-access` (`$D`). Trusted on-device Agents, ADB shell, system, root, and the preinstalled Action Recorder app (`org.taku.actionrecorder`) share the same Broker store, validation, and execution engine. Ordinary third-party apps receive `PERMISSION_DENIED`. The owner user must be current and unlocked (`USER_LOCKED`, `USER_UNAVAILABLE`).
+
+```sh
+taku_call "$D" workspaces/apps '{}'
+taku_call "$D" shortcuts/list '{}'
+taku_call "$D" shortcuts/get '{"shortcutId":"SHORTCUT_UUID"}'
+taku_call "$D" shortcuts/save '{"definition":{"schema":"taku.shortcut/1","title":"Check setting","appId":"APP_ID","inputs":{},"steps":[{"id":"open","op":"launch"},{"id":"ready","op":"waitFor","selector":{"resourceId":"TARGET_CONTAINER_ID"},"timeoutMs":10000},{"id":"value","op":"read","selector":{"resourceId":"TARGET_VALUE_ID","ancestor":{"resourceId":"TARGET_CONTAINER_ID"}},"field":"text","output":"value","timeoutMs":5000}]}}'
+taku_call "$D" shortcuts/run '{"shortcutId":"SHORTCUT_UUID","revision":1,"requestId":"REQUEST_UUID","inputs":{}}'
+taku_call "$D" shortcuts/runStatus '{"runId":"RUN_UUID","includeOutputs":true}'
+taku_call "$D" shortcuts/runPreview '{"runId":"RUN_UUID"}'
+taku_call "$D" shortcuts/cancel '{"runId":"RUN_UUID"}'
+taku_call "$D" shortcuts/runs '{"shortcutId":"SHORTCUT_UUID"}'
+taku_call "$D" shortcuts/delete '{"shortcutId":"SHORTCUT_UUID","ifRevision":1}'
+```
+
+Recording and repair commands:
+
+```sh
+taku_call "$D" recordings/start '{"appId":"APP_ID"}'
+taku_call "$D" recordings/start '{"mode":"live"}'
+taku_call "$D" recordings/status '{"recordingId":"RECORDING_UUID"}'
+taku_call "$D" recordings/pause '{"recordingId":"RECORDING_UUID","paused":true}'
+taku_call "$D" recordings/preview '{"recordingId":"RECORDING_UUID"}'
+taku_call "$D" recordings/inspect '{"recordingId":"RECORDING_UUID"}'
+taku_call "$D" recordings/step '{"recordingId":"RECORDING_UUID","draftRevision":1,"requestId":"REQUEST_UUID","step":{"op":"read","id":"read_value","targetToken":"TOKEN_UUID","field":"text","output":"value","timeoutMs":5000}}'
+taku_call "$D" recordings/explore '{"recordingId":"RECORDING_UUID","input":{"type":"tap","x":100,"y":200}}'
+taku_call "$D" recordings/end '{"recordingId":"RECORDING_UUID"}'
+taku_call "$D" recordings/drafts '{}'
+taku_call "$D" recordings/createDraft '{"shortcutId":"SHORTCUT_UUID","revision":1}'
+taku_call "$D" recordings/get '{"draftId":"DRAFT_UUID"}'
+taku_call "$D" recordings/update '{"draftId":"DRAFT_UUID","ifRevision":1,"definition":{...}}'
+taku_call "$D" shortcuts/test '{"draftId":"DRAFT_UUID","draftRevision":2,"requestId":"REQUEST_UUID","inputs":{}}'
+taku_call "$D" recordings/discard '{"draftId":"DRAFT_UUID","ifRevision":2}'
+```
+
+Portable schema `taku.shortcut/1`: bind `appId` to an actually installed launcher component from `workspaces/apps` (`apps[].appIds[]`); up to 32 steps, 16 declared string `inputs` (run values up to 1,024 Unicode code points), 16 unique `outputs`, and 32 KiB UTF-8 JSON. Titles and optional step labels are 1–80 Unicode code points; identifiers match `[a-z][a-z0-9_]{0,31}`; step `timeoutMs` is 100–10000 ms. Duplicate JSON keys and unknown fields fail `INVALID_ARGUMENT`. Step 0 must be `launch`; subsequent steps are `waitFor`, `read` (`field`: `text` | `contentDescription` | `checked`), `click`, `scroll` (`direction`: `forward` | `backward`), or `setText` (referencing a declared `input`). `effect` is derived as `read` when only `launch`/`waitFor`/`read` are present, or `appInput` otherwise. `appInput` runs and tests require `confirmAppInput:true` (`APP_INPUT_CONFIRMATION_REQUIRED`).
+
+Runtime and retention: standalone runs allocate a BScreen directly through the workspace ledger without a chat thread or running model runtime, run under a 45-second deadline, and release their lease on every terminal path (`cleanupState`: `pending`, `released`, `failed`, or `parentOwned` for turn-attached runs). Reuse the same lowercase UUID `requestId` only for identical requests within the 7-day receipt window (`REQUEST_ID_CONFLICT` on mismatch). Receipts retain metadata for 7 days without plaintext inputs or outputs; captured outputs live in memory for 5 minutes (`outputState`: `available`, `expired`, `none`) and clear on device lock, user change, package revocation, or model revocation. Recording sessions allow one active capture at a time (`RECORDING_BUSY`), expire selection tokens after 15 seconds or on re-inspect/window change (`TARGET_STALE`), and auto-release after 10 minutes of inactivity while keeping accepted draft steps. `recordings/step` supports `addStopIf` and `replaceTarget` with zero app input; `setText` uses `sampleInput` once in live preview and omits it from the saved draft.
+
+Model tools in new conversations: `taku_phone.list_shortcuts {}` lists only published Shortcuts with `modelAllowed:true` (default `false`); `taku_phone.run_shortcut {"shortcutId","revision","requestId","inputs"}` runs on the active turn's already-authorized BScreen with the target app held and on top. Read-only conversations permit only `read` Shortcuts; `ask` mode uses the phone-tool approval card for `appInput` Shortcuts. Turning off `modelAllowed` or deleting the Shortcut invalidates pending approvals, cancels active model runs, and clears cached model results.
+
+Errors: `INVALID_ARGUMENT`, `PERMISSION_DENIED`, `USER_LOCKED`, `USER_UNAVAILABLE`, `SHORTCUT_NOT_FOUND`, `RUN_NOT_FOUND`, `DRAFT_NOT_FOUND`, `RECORDING_NOT_FOUND`, `REVISION_CHANGED`, `REQUEST_ID_CONFLICT`, `RECORDING_ACTIVE`, `RECORDING_BUSY`, `APP_NOT_ALLOWED`, `BACKGROUND_WORK_DISABLED`, `APP_IN_USE`, `SCREEN_LIMIT_REACHED`, `APP_NOT_OPENED_ON_SCREEN`, `OPEN_LANDED_ON_MAIN`, `SCREEN_CHANGED`, `SCREEN_AGENT_PAUSED`, `TURN_NOT_ACTIVE`, `SCREEN_INPUT_BUSY`, `TARGET_NOT_FOUND`, `TARGET_AMBIGUOUS`, `TARGET_STALE`, `SNAPSHOT_INCOMPLETE`, `VALUE_UNAVAILABLE`, `SIGN_IN_REQUIRED`, `UNEXPECTED_PAGE`, `UI_INSPECT_PROTECTED`, `UI_INSPECT_UNAVAILABLE`, `UI_INSPECT_BUSY`, `UI_INSPECT_TIMEOUT`, `ACTION_NOT_SUPPORTED`, `ACTION_REJECTED`, `ACTION_OUTCOME_UNKNOWN`, `RUN_TIMEOUT`, `BROKER_RESTARTED`, `APP_INPUT_CONFIRMATION_REQUIRED`, `MODEL_ACCESS_DISABLED`. Android limitations: `FLAG_SECURE` windows, password/accessibility-sensitive subtrees, and pixel-only custom surfaces cannot produce semantic steps or outputs; browser DOM automation stays on Taku Surf.
+
 ### Preview, open, and control an exact lease
 
 ```sh

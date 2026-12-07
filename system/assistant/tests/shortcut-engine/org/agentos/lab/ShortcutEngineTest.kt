@@ -1,0 +1,1488 @@
+package org.agentos.lab
+
+import java.io.File
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Comprehensive host-JVM verification suite for Shortcut Engine, Action Recorder broker contract,
+ * deterministic selector matcher, transactional store, crash recovery, model-tool parity, and
+ * DedicatedScreens standalone ledger isolation.
+ */
+object ShortcutEngineTest {
+    private var passed = 0
+
+    @JvmStatic
+    fun main(args: Array<String>) {
+        testStrictJsonAndSchemaValidation()
+        testSelectorMatchingAndDerivation()
+        testPointerHitTesting()
+        testStoreTransactionsIdempotencyAndZeroLeakage()
+        testWalletStandaloneReadUpdateAndLayoutInvariance()
+        testClickWaitReadAndAppInputConfirmation()
+        testCancelBeforeDispatchAndUncertainOutcome()
+        testBrokerRestartRecoveryZeroReplay()
+        testProtectedWindowAndSignInGuard()
+        testRecordingLifecycleTokensExploreAndRepair()
+        testModelToolsAndAccessRevocation()
+        testDedicatedScreensStandaloneLedgerIsolation()
+        testHeadingSelectorAndLiveSkippedReporting()
+        println("ALL $passed SHORTCUT ENGINE TESTS PASSED")
+    }
+
+    private fun check(condition: Boolean, message: String) {
+        if (!condition) throw AssertionError("FAIL: $message")
+    }
+
+    private fun expectCode(expectedCode: String, block: () -> Unit) {
+        try {
+            block()
+            throw AssertionError("Expected $expectedCode but succeeded")
+        } catch (ex: IOException) {
+            val code = ShortcutEngine.normalizeErrorCode(ex)
+            check(code == expectedCode, "Expected error $expectedCode but got $code (${ex.message})")
+        }
+    }
+
+    private fun runTest(name: String, body: () -> Unit) {
+        body()
+        passed++
+        println("  [PASS] $name")
+    }
+
+    // ---- Helper builders ----
+
+    private fun walletDefinition(
+        title: String = "Check balance",
+        appId: String = "org.taku.walletfixture/.MainActivity",
+    ): JSONObject = JSONObject()
+        .put("schema", "taku.shortcut/1")
+        .put("title", title)
+        .put("appId", appId)
+        .put("inputs", JSONObject())
+        .put(
+            "steps",
+            JSONArray()
+                .put(JSONObject().put("id", "open").put("op", "launch"))
+                .put(
+                    JSONObject()
+                        .put("id", "overview")
+                        .put("op", "waitFor")
+                        .put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/account_overview"))
+                        .put(
+                            "stopIf",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/sign_in"))
+                                    .put("code", "SIGN_IN_REQUIRED"),
+                            ),
+                        )
+                        .put("timeoutMs", 2000),
+                )
+                .put(
+                    JSONObject()
+                        .put("id", "balance")
+                        .put("op", "read")
+                        .put(
+                            "selector",
+                            JSONObject()
+                                .put("resourceId", "org.taku.walletfixture:id/available_balance")
+                                .put("ancestor", JSONObject().put("resourceId", "org.taku.walletfixture:id/account_overview")),
+                        )
+                        .put("field", "text")
+                        .put("output", "balance")
+                        .put("timeoutMs", 2000),
+                ),
+        )
+
+    private fun walletSnapshot(
+        balance: String = "$126.40",
+        signInRequired: Boolean = false,
+        shifted: Boolean = false,
+        duplicateBalance: Boolean = false,
+        truncated: Boolean = false,
+        windowId: Int = 42,
+        capturedAtMs: Long = 1796313600000L,
+    ): ShortcutMatcher.Snapshot {
+        val nodes = ArrayList<ShortcutMatcher.UiNode>()
+        nodes.add(
+            ShortcutMatcher.UiNode(
+                id = 1,
+                parentId = null,
+                className = "android.widget.LinearLayout",
+                resourceId = "org.taku.walletfixture:id/account_overview",
+                text = null,
+                contentDescription = null,
+                bounds = ShortcutMatcher.Bounds(0, 0, 720, 1280),
+                enabled = true,
+                clickable = false,
+                editable = false,
+                focused = false,
+                scrollable = false,
+                selected = false,
+                checkable = false,
+                checked = null,
+            ),
+        )
+        if (signInRequired) {
+            nodes.add(
+                ShortcutMatcher.UiNode(
+                    id = 2,
+                    parentId = 1,
+                    className = "android.widget.TextView",
+                    resourceId = "org.taku.walletfixture:id/sign_in",
+                    text = "Sign in to continue",
+                    contentDescription = null,
+                    bounds = ShortcutMatcher.Bounds(40, 200, 680, 280),
+                    enabled = true,
+                    clickable = false,
+                    editable = false,
+                    focused = false,
+                    scrollable = false,
+                    selected = false,
+                    checkable = false,
+                    checked = null,
+                ),
+            )
+        } else {
+            val containerParent = if (shifted) {
+                nodes.add(
+                    ShortcutMatcher.UiNode(
+                        id = 10,
+                        parentId = 1,
+                        className = "android.widget.FrameLayout",
+                        resourceId = "org.taku.walletfixture:id/bottom_card",
+                        text = null,
+                        contentDescription = null,
+                        bounds = ShortcutMatcher.Bounds(20, 900, 700, 1200),
+                        enabled = true,
+                        clickable = false,
+                        editable = false,
+                        focused = false,
+                        scrollable = false,
+                        selected = false,
+                        checkable = false,
+                        checked = null,
+                    ),
+                )
+                10
+            } else 1
+
+            nodes.add(
+                ShortcutMatcher.UiNode(
+                    id = 2,
+                    parentId = containerParent,
+                    className = "android.widget.TextView",
+                    resourceId = "org.taku.walletfixture:id/available_balance",
+                    text = balance,
+                    contentDescription = null,
+                    bounds = if (shifted) ShortcutMatcher.Bounds(300, 980, 660, 1100) else ShortcutMatcher.Bounds(48, 120, 420, 220),
+                    enabled = true,
+                    clickable = false,
+                    editable = false,
+                    focused = false,
+                    scrollable = false,
+                    selected = false,
+                    checkable = false,
+                    checked = null,
+                ),
+            )
+            if (duplicateBalance) {
+                nodes.add(
+                    ShortcutMatcher.UiNode(
+                        id = 3,
+                        parentId = 1,
+                        className = "android.widget.TextView",
+                        resourceId = "org.taku.walletfixture:id/available_balance",
+                        text = "$999.00",
+                        contentDescription = null,
+                        bounds = ShortcutMatcher.Bounds(48, 240, 420, 320),
+                        enabled = true,
+                        clickable = false,
+                        editable = false,
+                        focused = false,
+                        scrollable = false,
+                        selected = false,
+                        checkable = false,
+                        checked = null,
+                    ),
+                )
+            }
+            nodes.add(
+                ShortcutMatcher.UiNode(
+                    id = 4,
+                    parentId = 1,
+                    className = "android.widget.Button",
+                    resourceId = "org.taku.walletfixture:id/refresh_balance",
+                    text = "Refresh balance",
+                    contentDescription = "Refresh account balance",
+                    bounds = ShortcutMatcher.Bounds(48, 360, 420, 460),
+                    enabled = true,
+                    clickable = true,
+                    editable = false,
+                    focused = false,
+                    scrollable = false,
+                    selected = false,
+                    checkable = false,
+                    checked = null,
+                ),
+            )
+            nodes.add(
+                ShortcutMatcher.UiNode(
+                    id = 5,
+                    parentId = 1,
+                    className = "android.widget.EditText",
+                    resourceId = "org.taku.walletfixture:id/memo_input",
+                    text = null, // editable values excluded from snapshots
+                    contentDescription = null,
+                    bounds = ShortcutMatcher.Bounds(48, 500, 672, 600),
+                    enabled = true,
+                    clickable = true,
+                    editable = true,
+                    focused = false,
+                    scrollable = false,
+                    selected = false,
+                    checkable = false,
+                    checked = null,
+                ),
+            )
+            nodes.add(
+                ShortcutMatcher.UiNode(
+                    id = 6,
+                    parentId = 1,
+                    className = "android.widget.ScrollView",
+                    resourceId = "org.taku.walletfixture:id/account_scroll",
+                    text = null,
+                    contentDescription = null,
+                    bounds = ShortcutMatcher.Bounds(0, 0, 720, 1280),
+                    enabled = true,
+                    clickable = false,
+                    editable = false,
+                    focused = false,
+                    scrollable = true,
+                    selected = false,
+                    checkable = false,
+                    checked = null,
+                ),
+            )
+        }
+        return ShortcutMatcher.Snapshot(windowId, "org.taku.walletfixture", capturedAtMs, nodes, truncated)
+    }
+
+    private fun snapshotToInspectJson(snap: ShortcutMatcher.Snapshot): JSONObject {
+        val arr = JSONArray()
+        for (n in snap.nodes) arr.put(n.toInspectJson())
+        return JSONObject()
+            .put("schema", "taku.ui-inspect/1")
+            .put("screen", JSONObject().put("displayId", 9))
+            .put("window", JSONObject().put("id", snap.windowId).put("packageName", snap.packageName))
+            .put("capturedAtMs", snap.capturedAtMs)
+            .put("nodes", arr)
+            .put("truncated", snap.truncated)
+    }
+
+    private class FakeEnv(
+        val nowMs: AtomicLong = AtomicLong(1_796_313_600_000L),
+        val nowNs: AtomicLong = AtomicLong(10_000_000_000L),
+        var ownerUnlocked: Boolean = true,
+        var launchError: String? = null,
+        var snapshotProvider: (AndroidUiAccess.Target) -> ShortcutMatcher.Snapshot = { walletSnapshot() },
+        var snapshotError: String? = null,
+        var actHandler: ((AndroidUiAccess.Target, ShortcutDefinition.Step, String?, (Int, Int) -> Boolean) -> AndroidUiAccess.ActResult)? = null,
+    ) : ShortcutEngine.Environment {
+        val releasedLeases = ArrayList<String>()
+        val reconciledHosts = ArrayList<String>()
+        val revokedShortcuts = ArrayList<String>()
+        val exploreGestures = ArrayList<JSONObject>()
+        val actionCount = AtomicInteger(0)
+        var lastSetTextValue: String? = null
+        var releaseShouldFail = false
+        override var pollIntervalMs: Long = 5L
+        override var recordingIdleMs: Long = 600_000L
+        override var selectionTokenTtlMs: Long = 15_000L
+        override var runDeadlineMs: Long = 45_000L
+        override val clockMs: () -> Long = { nowMs.get() }
+        override val nanoTime: () -> Long = { nowNs.get() }
+
+        override fun requireOwnerUnlocked(deadlineNanos: Long) {
+            if (!ownerUnlocked) throw IOException("USER_LOCKED")
+        }
+
+        override fun requireLaunchableApp(packageName: String, normalizedComponent: String): ShortcutEngine.AppMetadata =
+            ShortcutEngine.AppMetadata(label = "Wallet Fixture", launchComponent = normalizedComponent)
+
+        override fun launchStandalone(
+            subjectId: String,
+            subjectKind: DedicatedScreens.SubjectKind,
+            packageName: String,
+            normalizedComponent: String,
+            label: String,
+        ): DedicatedScreens.StandaloneLease {
+            launchError?.let { throw IOException(it) }
+            return DedicatedScreens.StandaloneLease(
+                subjectId,
+                subjectKind,
+                "task-0123456789abcdef0123",
+                UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(),
+                9,
+                0,
+                1L,
+                1L,
+                "taku-mirror-task-0123456789abcdef0123",
+            )
+        }
+
+        override fun releaseStandalone(
+            subjectId: String,
+            screenKey: String,
+            generation: String,
+            allocationId: String,
+        ): Boolean {
+            releasedLeases.add("$subjectId:$screenKey:$allocationId")
+            return !releaseShouldFail
+        }
+
+        override fun checkStandaloneLease(
+            lease: DedicatedScreens.StandaloneLease,
+            expectedPackage: String,
+            deadlineNanos: Long,
+        ) {
+            if (!ownerUnlocked) throw IOException("USER_LOCKED")
+        }
+
+        override fun <T> withStandaloneInput(
+            lease: DedicatedScreens.StandaloneLease,
+            expectedPackage: String,
+            deadlineNanos: Long,
+            block: () -> T,
+        ): T = block()
+
+        override fun sendExploreInput(
+            lease: DedicatedScreens.StandaloneLease,
+            expectedPackage: String,
+            input: JSONObject,
+            deadlineNanos: Long,
+        ) {
+            exploreGestures.add(input)
+        }
+
+        override fun <T> withTurnShortcut(
+            threadId: String,
+            turnId: String,
+            expectedPackage: String,
+            appInput: Boolean,
+            deadlineNanos: Long,
+            block: (DedicatedScreens.InspectionLease, () -> Unit) -> T,
+        ): T {
+            val lease = DedicatedScreens.InspectionLease(
+                threadId,
+                turnId,
+                "task-aaaaaaaaaaaaaaaaaaaa",
+                UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(),
+                12,
+                0,
+                3L,
+                1L,
+            )
+            return block(lease) {}
+        }
+
+        override fun reconcileAbandonedHost(screenKey: String, generation: String): Boolean {
+            reconciledHosts.add("$screenKey:$generation")
+            return true
+        }
+
+        override fun onModelAccessRevoked(shortcutId: String) {
+            revokedShortcuts.add(shortcutId)
+        }
+
+        override val uiBackend: AndroidUiAccess.Backend = object : AndroidUiAccess.Backend {
+            override fun snapshot(
+                target: AndroidUiAccess.Target,
+                deadlineNanos: Long,
+                includeActions: Boolean,
+            ): AndroidUiAccess.SnapshotResult {
+                snapshotError?.let { throw IOException(it) }
+                val snap = snapshotProvider(target)
+                return AndroidUiAccess.SnapshotResult(snapshotToInspectJson(snap), snap)
+            }
+
+            override fun act(
+                target: AndroidUiAccess.Target,
+                step: ShortcutDefinition.Step,
+                inputValue: String?,
+                deadlineNanos: Long,
+                beforeCommit: (Int, Int) -> Boolean,
+            ): AndroidUiAccess.ActResult {
+                actHandler?.let { return it(target, step, inputValue, beforeCommit) }
+                snapshotError?.let { return AndroidUiAccess.ActResult.Failed(it) }
+                val snap = snapshotProvider(target)
+                return when (val eval = ShortcutMatcher.evaluateStep(snap, step)) {
+                    is ShortcutMatcher.StepEvaluation.Pending -> AndroidUiAccess.ActResult.Pending(eval.timeoutCode)
+                    is ShortcutMatcher.StepEvaluation.Failed -> AndroidUiAccess.ActResult.Failed(eval.code)
+                    is ShortcutMatcher.StepEvaluation.Matched -> {
+                        if (!beforeCommit(snap.windowId, eval.node.id)) {
+                            return AndroidUiAccess.ActResult.Failed("SCREEN_CHANGED")
+                        }
+                        actionCount.incrementAndGet()
+                        if (step is ShortcutDefinition.Step.SetText) lastSetTextValue = inputValue
+                        AndroidUiAccess.ActResult.Acknowledged(snap.windowId, eval.node.id)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun awaitTerminal(engine: ShortcutEngine, runId: String, includeOutputs: Boolean = true): JSONObject {
+        val deadline = System.currentTimeMillis() + 5000
+        while (System.currentTimeMillis() < deadline) {
+            val st = engine.dispatch("shortcuts/runStatus", JSONObject().put("runId", runId).put("includeOutputs", includeOutputs))
+            if (st.getString("status") in ShortcutStore.TERMINAL_STATUSES) return st
+            Thread.sleep(10)
+        }
+        throw AssertionError("Run $runId did not finish in time")
+    }
+
+    // ---- Suite 1: Strict JSON & Schema Validation ----
+
+    private fun testStrictJsonAndSchemaValidation() = runTest("Strict JSON & taku.shortcut/1 schema validation") {
+        // Duplicate JSON keys rejected at root and nested levels
+        expectCode("INVALID_ARGUMENT") { ShortcutJson.parseObjectStrict("""{"a":1,"a":2}""") }
+        expectCode("INVALID_ARGUMENT") { ShortcutJson.parseObjectStrict("""{"outer":{"x":1,"x":2}}""") }
+        expectCode("INVALID_ARGUMENT") { ShortcutJson.parseObjectStrict("""{"a":1} trailing""") }
+
+        // Valid wallet definition parses & derives effect = read
+        val valid = ShortcutDefinition.parseAndValidate(walletDefinition().toString())
+        check(valid.effect == ShortcutDefinition.Effect.READ, "Wallet read shortcut must derive effect=read")
+        check(valid.outputNames == listOf("balance"), "Output name should be balance")
+
+        // Unknown schema version rejected
+        expectCode("INVALID_ARGUMENT") {
+            ShortcutDefinition.fromJson(walletDefinition().put("schema", "taku.shortcut/2"))
+        }
+        // Unknown root field rejected
+        expectCode("INVALID_ARGUMENT") {
+            ShortcutDefinition.fromJson(walletDefinition().put("extraGrant", true))
+        }
+        // Launch not first / duplicated rejected
+        expectCode("INVALID_ARGUMENT") {
+            val bad = walletDefinition()
+            bad.getJSONArray("steps").put(JSONObject().put("id", "launch2").put("op", "launch"))
+            ShortcutDefinition.fromJson(bad)
+        }
+        // Timeout bounds (100..10000)
+        expectCode("INVALID_ARGUMENT") {
+            val bad = walletDefinition()
+            bad.getJSONArray("steps").getJSONObject(1).put("timeoutMs", 99)
+            ShortcutDefinition.fromJson(bad)
+        }
+        expectCode("INVALID_ARGUMENT") {
+            val bad = walletDefinition()
+            bad.getJSONArray("steps").getJSONObject(1).put("timeoutMs", 10001)
+            ShortcutDefinition.fromJson(bad)
+        }
+        // Undeclared input reference in setText rejected
+        expectCode("INVALID_ARGUMENT") {
+            val bad = walletDefinition()
+            bad.getJSONArray("steps").put(
+                JSONObject()
+                    .put("id", "type_memo")
+                    .put("op", "setText")
+                    .put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/memo_input"))
+                    .put("input", "undeclared")
+                    .put("timeoutMs", 1000),
+            )
+            ShortcutDefinition.fromJson(bad)
+        }
+        // Unicode code points (emoji = 1 code point, 2 UTF-16 chars)
+        val emoji80 = "\uD83D\uDE80".repeat(80)
+        val emoji81 = "\uD83D\uDE80".repeat(81)
+        ShortcutDefinition.fromJson(walletDefinition(title = emoji80))
+        expectCode("INVALID_ARGUMENT") { ShortcutDefinition.fromJson(walletDefinition(title = emoji81)) }
+
+        // Effect becomes appInput when click/scroll/setText present
+        val withClick = walletDefinition()
+        withClick.getJSONArray("steps").put(
+            JSONObject()
+                .put("id", "tap_refresh")
+                .put("op", "click")
+                .put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/refresh_balance"))
+                .put("timeoutMs", 1000),
+        )
+        check(ShortcutDefinition.fromJson(withClick).effect == ShortcutDefinition.Effect.APP_INPUT, "Click must derive appInput")
+
+        // > 32 KiB definition rejected
+        val huge = walletDefinition(title = "x").put("padding", "a".repeat(33 * 1024))
+        expectCode("INVALID_ARGUMENT") { ShortcutDefinition.parseAndValidate(huge.toString()) }
+    }
+
+    // ---- Suite 2: Selector Matching & Derivation ----
+
+    private fun testSelectorMatchingAndDerivation() = runTest("Deterministic selector matching, guards, and derivation") {
+        val def = ShortcutDefinition.fromJson(walletDefinition())
+        val readStep = def.steps[2]
+        val waitStep = def.steps[1]
+
+        // Truncated snapshot always fails SNAPSHOT_INCOMPLETE
+        val truncEval = ShortcutMatcher.evaluateStep(walletSnapshot(truncated = true), waitStep)
+        check(truncEval == ShortcutMatcher.StepEvaluation.Failed("SNAPSHOT_INCOMPLETE"), "Truncated must fail SNAPSHOT_INCOMPLETE")
+
+        // stopIf fires BEFORE evaluating target
+        val guardEval = ShortcutMatcher.evaluateStep(walletSnapshot(signInRequired = true), waitStep)
+        check(guardEval == ShortcutMatcher.StepEvaluation.Failed("SIGN_IN_REQUIRED"), "Sign-in guard must fire")
+
+        // Multiple matches -> TARGET_AMBIGUOUS
+        val ambigEval = ShortcutMatcher.evaluateStep(walletSnapshot(duplicateBalance = true), readStep)
+        check(ambigEval == ShortcutMatcher.StepEvaluation.Failed("TARGET_AMBIGUOUS"), "Duplicate match must fail TARGET_AMBIGUOUS")
+
+        // Unique match -> returns exact value
+        val okEval = ShortcutMatcher.evaluateStep(walletSnapshot(balance = "$126.40"), readStep)
+        check(okEval is ShortcutMatcher.StepEvaluation.Matched && okEval.readValue == "$126.40", "Exact balance read")
+
+        // Derivation for `read` NEVER proposes captured output `text` as selector!
+        val snap = walletSnapshot(balance = "$126.40")
+        val balanceNode = snap.nodeById(2)!!
+        val derivedRead = ShortcutMatcher.deriveSelector(snap, balanceNode, ShortcutDefinition.ReadField.TEXT)
+        check(derivedRead is ShortcutMatcher.DerivedSelector.Unique, "Balance should derive unique selector")
+        val sel = (derivedRead as ShortcutMatcher.DerivedSelector.Unique).selector
+        check(sel.resourceId == "org.taku.walletfixture:id/available_balance" && sel.text == null, "Read selector must prefer resourceId and never include captured text")
+
+        // Repeated resourceId without unique ancestor -> returns Ambiguous with candidates
+        val dupSnap = walletSnapshot(duplicateBalance = true)
+        val dupDerived = ShortcutMatcher.deriveSelector(dupSnap, dupSnap.nodeById(2)!!, ShortcutDefinition.ReadField.TEXT)
+        check(dupDerived is ShortcutMatcher.DerivedSelector.Ambiguous, "Ambiguous repeated output control must not guess")
+    }
+
+    // ---- Suite 3: Pointer Hit-Testing ----
+
+    private fun testPointerHitTesting() = runTest("Pointer hit-testing for click and scroll controls") {
+        val snap = walletSnapshot()
+        val clickHit = ShortcutMatcher.hitTestClick(snap, 100, 400)
+        check(clickHit is ShortcutMatcher.HitTestResult.Single && clickHit.node.id == 4, "Tap on Refresh button selects node 4")
+
+        val scrollHit = ShortcutMatcher.hitTestScroll(snap, 100, 400, ShortcutDefinition.ScrollDirection.FORWARD)
+        check(scrollHit is ShortcutMatcher.HitTestResult.Single && scrollHit.node.id == 6, "Scroll selects ScrollView container 6")
+    }
+
+    // ---- Suite 4: Store Transactions, Idempotency & Zero Leakage ----
+
+    private fun testStoreTransactionsIdempotencyAndZeroLeakage() = runTest("Store transactions, idempotency across edits, zero plaintext leakage") {
+        val dir = Files.createTempDirectory("shortcut-store-test").toFile()
+        val env = FakeEnv()
+        val store = ShortcutStore(dir) { env.nowMs.get() }
+        val engine = ShortcutEngine(store, env)
+        try {
+            // Save shortcut with declared string input + setText + read
+            val def = walletDefinition()
+            def.getJSONObject("inputs").put("memo", JSONObject().put("type", "string").put("label", "Memo"))
+            def.getJSONArray("steps").put(
+                JSONObject()
+                    .put("id", "type_memo")
+                    .put("op", "setText")
+                    .put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/memo_input"))
+                    .put("input", "memo")
+                    .put("timeoutMs", 1000),
+            )
+            val saved = engine.dispatch("shortcuts/save", JSONObject().put("definition", def))
+            val shortcutId = saved.getString("shortcutId")
+            check(saved.getInt("revision") == 1 && !saved.getBoolean("modelAllowed"), "Defaults: rev 1, modelAllowed=false")
+
+            // Run with secret-like memo and confirmAppInput=true
+            val reqId = UUID.randomUUID().toString()
+            val run1 = engine.dispatch(
+                "shortcuts/run",
+                JSONObject()
+                    .put("shortcutId", shortcutId)
+                    .put("revision", 1)
+                    .put("requestId", reqId)
+                    .put("inputs", JSONObject().put("memo", "SUPER_PRIVATE_MEMO_999"))
+                    .put("confirmAppInput", true),
+            )
+            val runId = run1.getString("runId")
+            val terminal = awaitTerminal(engine, runId, includeOutputs = true)
+            check(terminal.getString("status") == "succeeded", "Run should succeed")
+            check(terminal.getJSONObject("outputs").getJSONObject("balance").getString("value") == "$126.40", "Balance available")
+
+            // Update shortcut to rev 2 (preserves modelAllowed=false when omitted)
+            val saved2 = engine.dispatch(
+                "shortcuts/save",
+                JSONObject()
+                    .put("definition", def.put("title", "Check balance v2"))
+                    .put("shortcutId", shortcutId)
+                    .put("ifRevision", 1),
+            )
+            check(saved2.getInt("revision") == 2 && !saved2.getBoolean("modelAllowed"), "Rev incremented & modelAllowed preserved")
+
+            // Retry EXACT original requestId AFTER shortcut moved to rev 2 -> idempotent replay (checked before revision!)
+            val replay = engine.dispatch(
+                "shortcuts/run",
+                JSONObject()
+                    .put("shortcutId", shortcutId)
+                    .put("revision", 1)
+                    .put("requestId", reqId)
+                    .put("inputs", JSONObject().put("memo", "SUPER_PRIVATE_MEMO_999"))
+                    .put("confirmAppInput", true),
+            )
+            check(replay.getString("runId") == runId, "Idempotent retry across edits must return original runId")
+
+            // Same requestId with different inputs -> REQUEST_ID_CONFLICT
+            expectCode("REQUEST_ID_CONFLICT") {
+                engine.dispatch(
+                    "shortcuts/run",
+                    JSONObject()
+                        .put("shortcutId", shortcutId)
+                        .put("revision", 1)
+                        .put("requestId", reqId)
+                        .put("inputs", JSONObject().put("memo", "DIFFERENT_MEMO"))
+                        .put("confirmAppInput", true),
+                )
+            }
+
+            // Inspect EVERY durable file on disk: neither plaintext input nor output balance may appear!
+            for (file in dir.listFiles() ?: emptyArray()) {
+                if (!file.name.endsWith(".json")) continue
+                val raw = String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)
+                check(!raw.contains("SUPER_PRIVATE_MEMO_999"), "Plaintext input leaked into ${file.name}")
+                check(!raw.contains("$126.40"), "Output value leaked into ${file.name}")
+            }
+
+            // Advance clock past 5 minutes -> outputState becomes expired, outputs absent
+            env.nowMs.addAndGet(ShortcutStore.OUTPUT_TTL_MS + 1000)
+            val expired = engine.dispatch("shortcuts/runStatus", JSONObject().put("runId", runId).put("includeOutputs", true))
+            check(expired.getString("outputState") == "expired" && !expired.has("outputs"), "Output must expire after 5 min")
+        } finally {
+            engine.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---- Suite 5: Wallet Standalone Read, Update, & Layout Invariance ----
+
+    private fun testWalletStandaloneReadUpdateAndLayoutInvariance() = runTest("Wallet read, balance update, and density/layout placement invariance") {
+        val dir = Files.createTempDirectory("shortcut-wallet-test").toFile()
+        var currentBalance = "$126.40"
+        var shifted = false
+        val env = FakeEnv(snapshotProvider = { walletSnapshot(balance = currentBalance, shifted = shifted) })
+        val engine = ShortcutEngine(ShortcutStore(dir) { env.nowMs.get() }, env)
+        try {
+            val saved = engine.dispatch("shortcuts/save", JSONObject().put("definition", walletDefinition()))
+            val id = saved.getString("shortcutId")
+
+            // Run 1: initial balance
+            val r1 = engine.dispatch(
+                "shortcuts/run",
+                JSONObject().put("shortcutId", id).put("revision", 1).put("requestId", UUID.randomUUID().toString()).put("inputs", JSONObject()),
+            )
+            val s1 = awaitTerminal(engine, r1.getString("runId"))
+            check(s1.getJSONObject("outputs").getJSONObject("balance").getString("value") == "$126.40", "Run 1 balance")
+            check(s1.getString("cleanupState") == "released", "Lease must be released")
+
+            // Run 2: updated balance + completely shifted layout & container
+            currentBalance = "$482.95"
+            shifted = true
+            val r2 = engine.dispatch(
+                "shortcuts/run",
+                JSONObject().put("shortcutId", id).put("revision", 1).put("requestId", UUID.randomUUID().toString()).put("inputs", JSONObject()),
+            )
+            val s2 = awaitTerminal(engine, r2.getString("runId"))
+            check(s2.getJSONObject("outputs").getJSONObject("balance").getString("value") == "$482.95", "Run 2 reads new balance despite layout shift")
+            check(env.releasedLeases.size == 2, "Both standalone runs released their leases")
+        } finally {
+            engine.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---- Suite 6: Click + WaitFor + Read & Confirmation Gate ----
+
+    private fun testClickWaitReadAndAppInputConfirmation() = runTest("Click + waitFor + read action count and confirmAppInput gate") {
+        val dir = Files.createTempDirectory("shortcut-click-test").toFile()
+        val env = FakeEnv()
+        var balance = "$126.40"
+        env.snapshotProvider = { walletSnapshot(balance = balance) }
+        env.actHandler = { _, step, _, beforeCommit ->
+            val snap = walletSnapshot(balance = balance)
+            val eval = ShortcutMatcher.evaluateStep(snap, step) as ShortcutMatcher.StepEvaluation.Matched
+            check(beforeCommit(snap.windowId, eval.node.id), "beforeCommit must approve")
+            env.actionCount.incrementAndGet()
+            balance = "$127.40"
+            AndroidUiAccess.ActResult.Acknowledged(snap.windowId, eval.node.id)
+        }
+        val engine = ShortcutEngine(ShortcutStore(dir) { env.nowMs.get() }, env)
+        try {
+            val def = walletDefinition()
+            val steps = JSONArray()
+                .put(JSONObject().put("id", "open").put("op", "launch"))
+                .put(
+                    JSONObject()
+                        .put("id", "refresh")
+                        .put("op", "click")
+                        .put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/refresh_balance"))
+                        .put("timeoutMs", 2000),
+                )
+                .put(
+                    JSONObject()
+                        .put("id", "wait_updated")
+                        .put("op", "waitFor")
+                        .put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/available_balance").put("text", "$127.40"))
+                        .put("timeoutMs", 2000),
+                )
+                .put(
+                    JSONObject()
+                        .put("id", "read_balance")
+                        .put("op", "read")
+                        .put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/available_balance"))
+                        .put("field", "text")
+                        .put("output", "balance")
+                        .put("timeoutMs", 2000),
+                )
+            def.put("steps", steps)
+            val saved = engine.dispatch("shortcuts/save", JSONObject().put("definition", def))
+            val id = saved.getString("shortcutId")
+
+            // Missing confirmAppInput -> APP_INPUT_CONFIRMATION_REQUIRED
+            expectCode("APP_INPUT_CONFIRMATION_REQUIRED") {
+                engine.dispatch(
+                    "shortcuts/run",
+                    JSONObject().put("shortcutId", id).put("revision", 1).put("requestId", UUID.randomUUID().toString()).put("inputs", JSONObject()),
+                )
+            }
+            check(env.actionCount.get() == 0, "No action when unconfirmed")
+
+            // Confirmed run executes click exactly once
+            val reqId = UUID.randomUUID().toString()
+            val run = engine.dispatch(
+                "shortcuts/run",
+                JSONObject()
+                    .put("shortcutId", id)
+                    .put("revision", 1)
+                    .put("requestId", reqId)
+                    .put("inputs", JSONObject())
+                    .put("confirmAppInput", true),
+            )
+            val st = awaitTerminal(engine, run.getString("runId"))
+            check(st.getString("status") == "succeeded", "Click+waitFor+read should succeed")
+            check(st.getString("interactionStatus") == "acknowledged", "Interaction must be acknowledged")
+            check(st.getJSONObject("outputs").getJSONObject("balance").getString("value") == "$127.40", "Updated balance read")
+            check(env.actionCount.get() == 1, "Click dispatched exactly once")
+
+            // Duplicate requestId never repeats the click
+            val dup = engine.dispatch(
+                "shortcuts/run",
+                JSONObject()
+                    .put("shortcutId", id)
+                    .put("revision", 1)
+                    .put("requestId", reqId)
+                    .put("inputs", JSONObject())
+                    .put("confirmAppInput", true),
+            )
+            check(dup.getString("runId") == run.getString("runId") && env.actionCount.get() == 1, "Duplicate requestId must not repeat click")
+        } finally {
+            engine.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---- Suite 7: Cancel Before Dispatch & Uncertain Outcome ----
+
+    private fun testCancelBeforeDispatchAndUncertainOutcome() = runTest("Cancel before dispatch (0 actions) and uncertain outcome (no retry)") {
+        val dir = Files.createTempDirectory("shortcut-cancel-test").toFile()
+        val arrived = CountDownLatch(1)
+        val allowContinue = CountDownLatch(1)
+        val env = FakeEnv()
+        env.actHandler = { _, _, _, beforeCommit ->
+            arrived.countDown()
+            allowContinue.await(2, TimeUnit.SECONDS)
+            if (!beforeCommit(42, 4)) {
+                AndroidUiAccess.ActResult.Failed("SCREEN_CHANGED")
+            } else {
+                env.actionCount.incrementAndGet()
+                AndroidUiAccess.ActResult.Acknowledged(42, 4)
+            }
+        }
+        val engine = ShortcutEngine(ShortcutStore(dir) { env.nowMs.get() }, env)
+        try {
+            val def = walletDefinition().put(
+                "steps",
+                JSONArray()
+                    .put(JSONObject().put("id", "open").put("op", "launch"))
+                    .put(
+                        JSONObject()
+                            .put("id", "tap_refresh")
+                            .put("op", "click")
+                            .put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/refresh_balance"))
+                            .put("timeoutMs", 3000),
+                    ),
+            )
+            val saved = engine.dispatch("shortcuts/save", JSONObject().put("definition", def))
+            val id = saved.getString("shortcutId")
+
+            val run = engine.dispatch(
+                "shortcuts/run",
+                JSONObject()
+                    .put("shortcutId", id)
+                    .put("revision", 1)
+                    .put("requestId", UUID.randomUUID().toString())
+                    .put("inputs", JSONObject())
+                    .put("confirmAppInput", true),
+            )
+            check(arrived.await(2, TimeUnit.SECONDS), "Action worker reached pre-commit")
+            engine.dispatch("shortcuts/cancel", JSONObject().put("runId", run.getString("runId")))
+            allowContinue.countDown()
+            val st = awaitTerminal(engine, run.getString("runId"))
+            check(st.getString("status") == "cancelled", "Must end cancelled")
+            check(st.getString("interactionStatus") == "none", "Interaction status must remain none")
+            check(env.actionCount.get() == 0, "Zero app actions dispatched when cancelled before commit")
+
+            // Now test lost acknowledgement -> ACTION_OUTCOME_UNKNOWN, zero retry
+            val attempts = AtomicInteger(0)
+            env.actHandler = { _, _, _, beforeCommit ->
+                attempts.incrementAndGet()
+                check(beforeCommit(42, 4), "beforeCommit persists dispatch marker")
+                AndroidUiAccess.ActResult.OutcomeUnknown()
+            }
+            val run2 = engine.dispatch(
+                "shortcuts/run",
+                JSONObject()
+                    .put("shortcutId", id)
+                    .put("revision", 1)
+                    .put("requestId", UUID.randomUUID().toString())
+                    .put("inputs", JSONObject())
+                    .put("confirmAppInput", true),
+            )
+            val st2 = awaitTerminal(engine, run2.getString("runId"))
+            check(st2.getString("status") == "failed" && st2.getString("errorCode") == "ACTION_OUTCOME_UNKNOWN", "Uncertain outcome fails with ACTION_OUTCOME_UNKNOWN")
+            check(st2.getString("interactionStatus") == "unknown" && st2.getString("failedStepId") == "tap_refresh", "Receipt identifies uncertain step")
+            check(attempts.get() == 1, "Must NEVER retry after uncertain dispatch")
+        } finally {
+            engine.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---- Suite 8: Broker Restart Recovery ----
+
+    private fun testBrokerRestartRecoveryZeroReplay() = runTest("Broker restart recovery marks BROKER_RESTARTED, unknown dispatch, cleans abandoned host") {
+        val dir = Files.createTempDirectory("shortcut-restart-test").toFile()
+        val env1 = FakeEnv()
+        val store1 = ShortcutStore(dir) { env1.nowMs.get() }
+        val def = ShortcutDefinition.fromJson(walletDefinition())
+        val runId = UUID.randomUUID().toString()
+        // Simulate Broker crashing mid-dispatch after persisting pendingDispatchStepId!
+        store1.createReceipt(
+            ShortcutStore.RunReceipt(
+                runId = runId,
+                requestId = UUID.randomUUID().toString(),
+                callerScope = "owner",
+                requestDigest = "digest",
+                kind = "saved",
+                shortcutId = UUID.randomUUID().toString(),
+                revision = 1,
+                draftId = null,
+                draftRevision = null,
+                title = def.title,
+                appId = def.appId,
+                packageName = def.packageName,
+                effect = "appInput",
+                status = ShortcutStore.STATUS_RUNNING,
+                createdAtMs = env1.nowMs.get(),
+                startedAtMs = env1.nowMs.get(),
+                finishedAtMs = null,
+                lastCompletedStepId = "open",
+                failedStepId = null,
+                errorCode = null,
+                interactionStatus = ShortcutStore.INTERACTION_NONE,
+                pendingDispatchStepId = "tap_refresh",
+                cleanupState = ShortcutStore.CLEANUP_PENDING,
+                leaseScreenKey = "task-deadbeefdeadbeef1234",
+                leaseGeneration = "11111111-1111-4111-8111-111111111111",
+                leaseAllocationId = "22222222-2222-4222-8222-222222222222",
+                hasOutputs = false,
+                pinnedDefinition = def,
+            ),
+        )
+
+        // Restart Broker with fresh store reading same directory
+        val env2 = FakeEnv()
+        val engine2 = ShortcutEngine(ShortcutStore(dir) { env2.nowMs.get() }, env2)
+        try {
+            engine2.recoverOnStartup()
+            val recovered = engine2.dispatch("shortcuts/runStatus", JSONObject().put("runId", runId))
+            check(recovered.getString("status") == "failed", "Recovered run must be failed")
+            check(recovered.getString("errorCode") == "BROKER_RESTARTED", "Error must be BROKER_RESTARTED")
+            check(recovered.getString("interactionStatus") == "unknown", "Outstanding dispatch becomes unknown")
+            check(recovered.getString("failedStepId") == "tap_refresh", "Failed step matches pending dispatch")
+            check(recovered.getString("cleanupState") == "released", "Abandoned host reconciled")
+            check(env2.reconciledHosts.size == 1 && env2.actionCount.get() == 0, "Zero replacement actions sent on restart")
+        } finally {
+            engine2.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---- Suite 9: Protected Window & Sign-in Guard ----
+
+    private fun testProtectedWindowAndSignInGuard() = runTest("FLAG_SECURE protection and SIGN_IN_REQUIRED guard") {
+        val dir = Files.createTempDirectory("shortcut-guard-test").toFile()
+        val env = FakeEnv()
+        val engine = ShortcutEngine(ShortcutStore(dir) { env.nowMs.get() }, env)
+        try {
+            val saved = engine.dispatch("shortcuts/save", JSONObject().put("definition", walletDefinition()))
+            val id = saved.getString("shortcutId")
+
+            // Protected window -> UI_INSPECT_PROTECTED, zero outputs
+            env.snapshotError = "UI_INSPECT_PROTECTED"
+            val rProt = engine.dispatch(
+                "shortcuts/run",
+                JSONObject().put("shortcutId", id).put("revision", 1).put("requestId", UUID.randomUUID().toString()).put("inputs", JSONObject()),
+            )
+            val stProt = awaitTerminal(engine, rProt.getString("runId"))
+            check(stProt.getString("status") == "failed" && stProt.getString("errorCode") == "UI_INSPECT_PROTECTED", "Protected window blocked")
+            check(!stProt.has("outputs") && stProt.getString("outputState") == "none", "Zero app data on protected window")
+
+            // Sign-in required guard -> SIGN_IN_REQUIRED
+            env.snapshotError = null
+            env.snapshotProvider = { walletSnapshot(signInRequired = true) }
+            val rSign = engine.dispatch(
+                "shortcuts/run",
+                JSONObject().put("shortcutId", id).put("revision", 1).put("requestId", UUID.randomUUID().toString()).put("inputs", JSONObject()),
+            )
+            val stSign = awaitTerminal(engine, rSign.getString("runId"))
+            check(stSign.getString("status") == "failed" && stSign.getString("errorCode") == "SIGN_IN_REQUIRED", "Sign-in guard fires")
+            check(stSign.getString("failedStepId") == "overview", "Failing step is overview")
+        } finally {
+            engine.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---- Suite 10: Recording Lifecycle, Tokens, Explore, & Repair ----
+
+    private fun testRecordingLifecycleTokensExploreAndRepair() = runTest("Recording lifecycle, 15s token TTL, Explore, setText sample omission, and repair") {
+        val dir = Files.createTempDirectory("shortcut-record-test").toFile()
+        val env = FakeEnv()
+        val engine = ShortcutEngine(ShortcutStore(dir) { env.nowMs.get() }, env)
+        try {
+            val start = engine.dispatch("recordings/start", JSONObject().put("appId", "org.taku.walletfixture/.MainActivity"))
+            val recId = start.getString("recordingId")
+            val draftId = start.getString("draftId")
+            var draftRev = start.getInt("draftRevision")
+
+            // Second concurrent recording rejected with RECORDING_BUSY
+            expectCode("RECORDING_BUSY") {
+                engine.dispatch("recordings/start", JSONObject().put("appId", "org.taku.walletfixture/.MainActivity"))
+            }
+
+            // Cannot discard active draft
+            expectCode("RECORDING_ACTIVE") {
+                engine.dispatch("recordings/discard", JSONObject().put("draftId", draftId).put("ifRevision", draftRev))
+            }
+
+            // Declare input on draft before recording setText
+            val draft0 = engine.dispatch("recordings/get", JSONObject().put("draftId", draftId)).getJSONObject("definition")
+            draft0.getJSONObject("inputs").put("memo", JSONObject().put("type", "string").put("label", "Memo"))
+            val upd = engine.dispatch(
+                "recordings/update",
+                JSONObject().put("draftId", draftId).put("ifRevision", draftRev).put("definition", draft0),
+            )
+            draftRev = upd.getInt("draftRevision")
+
+            // Changing launcher component during active recording is rejected
+            expectCode("INVALID_ARGUMENT") {
+                val changedApp = JSONObject(draft0.toString()).put("appId", "com.other.app/.MainActivity")
+                engine.dispatch("recordings/update", JSONObject().put("draftId", draftId).put("ifRevision", draftRev).put("definition", changedApp))
+            }
+
+            // Inspect -> grab token for balance node (nodeId 2) & memo input (nodeId 5)
+            val insp1 = engine.dispatch("recordings/inspect", JSONObject().put("recordingId", recId))
+            val tokens1 = insp1.getJSONArray("tokens")
+            fun tokenFor(nodeId: Int, arr: JSONArray): String {
+                for (i in 0 until arr.length()) {
+                    val t = arr.getJSONObject(i)
+                    if (t.getInt("nodeId") == nodeId) return t.getString("token")
+                }
+                throw AssertionError("No token for node $nodeId")
+            }
+            val balanceTok1 = tokenFor(2, tokens1)
+
+            // Expire token (> 15s) -> TARGET_STALE
+            env.nowMs.addAndGet(16_000L)
+            expectCode("TARGET_STALE") {
+                engine.dispatch(
+                    "recordings/step",
+                    JSONObject()
+                        .put("recordingId", recId)
+                        .put("draftRevision", draftRev)
+                        .put("requestId", UUID.randomUUID().toString())
+                        .put("step", JSONObject().put("op", "read").put("id", "read_bal").put("targetToken", balanceTok1).put("field", "text").put("output", "balance")),
+                )
+            }
+
+            // Re-inspect -> record read step + check idempotency
+            val insp2 = engine.dispatch("recordings/inspect", JSONObject().put("recordingId", recId))
+            val tokens2 = insp2.getJSONArray("tokens")
+            val balanceTok2 = tokenFor(2, tokens2)
+            val memoTok2 = tokenFor(5, tokens2)
+            val stepReqId = UUID.randomUUID().toString()
+            val step1 = engine.dispatch(
+                "recordings/step",
+                JSONObject()
+                    .put("recordingId", recId)
+                    .put("draftRevision", draftRev)
+                    .put("requestId", stepReqId)
+                    .put("step", JSONObject().put("op", "read").put("id", "read_bal").put("targetToken", balanceTok2).put("field", "text").put("output", "balance")),
+            )
+            draftRev = step1.getInt("draftRevision")
+
+            // Exact repeat returns original result
+            val step1Replay = engine.dispatch(
+                "recordings/step",
+                JSONObject()
+                    .put("recordingId", recId)
+                    .put("draftRevision", draftRev - 1)
+                    .put("requestId", stepReqId)
+                    .put("step", JSONObject().put("op", "read").put("id", "read_bal").put("targetToken", balanceTok2).put("field", "text").put("output", "balance")),
+            )
+            check(step1Replay.getInt("draftRevision") == draftRev, "recordings/step replay must be idempotent")
+
+            // Record setText with sampleInput: executed once live, sampleInput omitted from draft!
+            val step2 = engine.dispatch(
+                "recordings/step",
+                JSONObject()
+                    .put("recordingId", recId)
+                    .put("draftRevision", draftRev)
+                    .put("requestId", UUID.randomUUID().toString())
+                    .put(
+                        "step",
+                        JSONObject()
+                            .put("op", "setText")
+                            .put("id", "enter_memo")
+                            .put("targetToken", memoTok2)
+                            .put("input", "memo")
+                            .put("sampleInput", "EPHEMERAL_SAMPLE_SECRET"),
+                    ),
+            )
+            draftRev = step2.getInt("draftRevision")
+            check(env.lastSetTextValue == "EPHEMERAL_SAMPLE_SECRET", "Live preview received sampleInput")
+            check(!step2.getJSONObject("definition").toString().contains("EPHEMERAL_SAMPLE_SECRET"), "sampleInput must never be persisted in draft")
+
+            // Explore gesture: adds zero steps and invalidates tokens!
+            val stepCountBeforeExplore = step2.getJSONObject("definition").getJSONArray("steps").length()
+            engine.dispatch("recordings/explore", JSONObject().put("recordingId", recId).put("input", JSONObject().put("type", "tap").put("x", 100).put("y", 100)))
+            check(env.exploreGestures.size == 1, "Explore gesture dispatched")
+            val afterExplore = engine.dispatch("recordings/get", JSONObject().put("draftId", draftId))
+            check(afterExplore.getJSONObject("definition").getJSONArray("steps").length() == stepCountBeforeExplore, "Explore adds zero steps")
+
+            // addStopIf and replaceTarget send zero app input!
+            val actionsBeforeGuards = env.actionCount.get()
+            val insp3 = engine.dispatch("recordings/inspect", JSONObject().put("recordingId", recId))
+            val overviewTok = tokenFor(1, insp3.getJSONArray("tokens"))
+            val addGuard = engine.dispatch(
+                "recordings/step",
+                JSONObject()
+                    .put("recordingId", recId)
+                    .put("draftRevision", draftRev)
+                    .put("requestId", UUID.randomUUID().toString())
+                    .put("step", JSONObject().put("op", "addStopIf").put("id", "read_bal").put("targetToken", overviewTok).put("code", "UNEXPECTED_PAGE")),
+            )
+            draftRev = addGuard.getInt("draftRevision")
+            val replaceRes = engine.dispatch(
+                "recordings/step",
+                JSONObject()
+                    .put("recordingId", recId)
+                    .put("draftRevision", draftRev)
+                    .put("requestId", UUID.randomUUID().toString())
+                    .put("step", JSONObject().put("op", "replaceTarget").put("id", "read_bal").put("targetToken", tokenFor(2, insp3.getJSONArray("tokens")))),
+            )
+            draftRev = replaceRes.getInt("draftRevision")
+            check(env.actionCount.get() == actionsBeforeGuards, "addStopIf and replaceTarget must send zero app input")
+
+            // End recording (idempotent) -> save -> createDraft for repair -> publish rev 2
+            val end1 = engine.dispatch("recordings/end", JSONObject().put("recordingId", recId))
+            val end2 = engine.dispatch("recordings/end", JSONObject().put("recordingId", recId))
+            check(end1.getString("cleanupState") == "released" && end1.toString() == end2.toString(), "recordings/end must be idempotent")
+
+            val saved = engine.dispatch("shortcuts/save", JSONObject().put("draftId", draftId).put("draftRevision", draftRev))
+            val shortcutId = saved.getString("shortcutId")
+            val repairDraft = engine.dispatch("recordings/createDraft", JSONObject().put("shortcutId", shortcutId).put("revision", 1))
+            val savedRev2 = engine.dispatch(
+                "shortcuts/save",
+                JSONObject()
+                    .put("draftId", repairDraft.getString("draftId"))
+                    .put("draftRevision", repairDraft.getInt("draftRevision"))
+                    .put("shortcutId", shortcutId)
+                    .put("ifRevision", 1),
+            )
+            check(savedRev2.getInt("revision") == 2, "Repair publishes revision 2")
+        } finally {
+            engine.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---- Suite 11: Model Tools & Revocation ----
+
+    private fun testModelToolsAndAccessRevocation() = runTest("Model tools (list_shortcuts, run_shortcut) and revocation") {
+        val dir = Files.createTempDirectory("shortcut-model-test").toFile()
+        val env = FakeEnv()
+        val engine = ShortcutEngine(ShortcutStore(dir) { env.nowMs.get() }, env)
+        try {
+            val saved = engine.dispatch("shortcuts/save", JSONObject().put("definition", walletDefinition()))
+            val id = saved.getString("shortcutId")
+            check(engine.listModelShortcuts().getJSONArray("shortcuts").length() == 0, "Disabled by default in model list")
+
+            val threadId = UUID.randomUUID().toString()
+            expectCode("MODEL_ACCESS_DISABLED") {
+                engine.prepareModelRun(
+                    threadId,
+                    "turn-1",
+                    JSONObject()
+                        .put("shortcutId", id)
+                        .put("revision", 1)
+                        .put("requestId", UUID.randomUUID().toString())
+                        .put("inputs", JSONObject()),
+                )
+            }
+
+            // Enable modelAllowed -> visible in list_shortcuts & runnable on turn lease (parentOwned)
+            engine.dispatch(
+                "shortcuts/save",
+                JSONObject().put("definition", walletDefinition()).put("shortcutId", id).put("ifRevision", 1).put("modelAllowed", true),
+            )
+            check(engine.listModelShortcuts().getJSONArray("shortcuts").length() == 1, "Enabled shortcut appears in list_shortcuts")
+
+            val prep = engine.prepareModelRun(
+                threadId,
+                "turn-1",
+                JSONObject()
+                    .put("shortcutId", id)
+                    .put("revision", 2)
+                    .put("requestId", UUID.randomUUID().toString())
+                    .put("inputs", JSONObject()),
+            )
+            val result = engine.executeModelRun(prep) {}
+            check(result.getString("status") == "succeeded", "Model run succeeds")
+            check(result.getString("cleanupState") == "parentOwned", "Turn-attached run reports cleanupState=parentOwned")
+            check(result.getJSONObject("outputs").getJSONObject("balance").getString("value") == "$126.40", "Model run returns output")
+
+            // Turning modelAllowed off revokes pending approvals & clears cached model outputs
+            engine.dispatch(
+                "shortcuts/save",
+                JSONObject().put("definition", walletDefinition()).put("shortcutId", id).put("ifRevision", 2).put("modelAllowed", false),
+            )
+            check(id in env.revokedShortcuts, "onModelAccessRevoked callback fired")
+            check(engine.store.outputState(result.getString("runId")) == ShortcutStore.OUTPUT_EXPIRED, "Cached model output evicted")
+        } finally {
+            engine.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---- Suite 12: DedicatedScreens Standalone Subjects & Ledger Isolation ----
+
+    private fun testDedicatedScreensStandaloneLedgerIsolation() = runTest("DedicatedScreens standalone subjects survive codexGone & reject general inspection") {
+        val nextDisplay = AtomicInteger(10)
+        val liveDisplays = LinkedHashMap<String, Pair<String, Int>>()
+        val tasksByDisplay = LinkedHashMap<Int, MutableList<PhoneTasks.Task>>()
+        val host = object : PhoneExecutionScreens.Host {
+            override fun start(key: String): JSONObject {
+                val gen = UUID.randomUUID().toString()
+                val disp = nextDisplay.incrementAndGet()
+                liveDisplays[key] = gen to disp
+                return JSONObject().put("screenKey", key).put("generation", gen).put("displayId", disp)
+            }
+
+            override fun status(key: String): JSONObject {
+                val entry = liveDisplays[key] ?: throw IOException("GONE")
+                return JSONObject().put("screenKey", key).put("generation", entry.first).put("displayId", entry.second)
+            }
+
+            override fun stop(key: String, generation: String) {
+                liveDisplays.remove(key)
+            }
+        }
+        val tasks = object : PhoneTasks {
+            override fun list(): List<PhoneTasks.Task> = tasksByDisplay.values.flatten()
+            override fun appActivities(): List<PhoneTasks.AppActivity> =
+                tasksByDisplay.values.flatten().map { PhoneTasks.AppActivity(it.displayId(), it.packageName(), ".MainActivity") }
+            override fun remove(taskId: Int) {
+                for (list in tasksByDisplay.values) list.removeIf { it.id() == taskId }
+            }
+        }
+        val clock = object : DedicatedScreens.Clock {
+            override fun now(): Long = System.currentTimeMillis()
+            override fun after(ms: Long, run: Runnable) {}
+        }
+        // Codex throws if called: proves standalone Shortcut & Recording subjects NEVER require Codex!
+        val noCodex = PhoneSubAgents.Rpc { method, _ ->
+            throw AssertionError("Standalone subject must never call Codex ($method)")
+        }
+
+        val screens = DedicatedScreens(host, tasks, clock, noCodex, { "en" }, {})
+        val policyFile = Files.createTempFile("ws-policy", ".json").toFile()
+        try {
+            // Configure policy temporarily via WorkspacePolicy (if using default path in host test, catch safely)
+            val recSubject = UUID.randomUUID().toString()
+            val lease = screens.launchStandalone(
+                recSubject,
+                DedicatedScreens.SubjectKind.RECORDING,
+                "org.taku.walletfixture",
+                "Wallet Fixture",
+            ) { handle ->
+                tasksByDisplay.computeIfAbsent(handle.displayId) { ArrayList() }
+                    .add(PhoneTasks.Task(101, "org.taku.walletfixture", handle.displayId))
+                JSONObject().put("ok", true)
+            }
+            check(lease.subjectKind() == DedicatedScreens.SubjectKind.RECORDING, "Recording subjectKind recorded")
+            check(lease.displayId() > 0, "Allocated dedicated display")
+
+            // General inspectionLease CANNOT inspect a RECORDING-owned screen!
+            expectCode("SCREEN_AGENT_PAUSED") {
+                screens.inspectionLease(
+                    recSubject,
+                    "",
+                    lease.screenKey(),
+                    lease.generation(),
+                    lease.allocationId(),
+                    System.nanoTime() + TimeUnit.SECONDS.toNanos(5),
+                )
+            }
+
+            // App exclusivity: second standalone launch of same package fails with APP_IN_USE!
+            expectCode("APP_IN_USE") {
+                screens.launchStandalone(
+                    UUID.randomUUID().toString(),
+                    DedicatedScreens.SubjectKind.SHORTCUT_RUN,
+                    "org.taku.walletfixture",
+                    "Wallet Fixture",
+                ) { JSONObject() }
+            }
+
+            // Standalone recording SURVIVES codexGone() (model runtime stopped)!
+            screens.codexGone().join(3000)
+            screens.checkStandaloneLease(
+                lease,
+                "org.taku.walletfixture",
+                emptySet(),
+                System.nanoTime() + TimeUnit.SECONDS.toNanos(5),
+            )
+
+            // Normal release cleans up and frees app exclusivity!
+            check(
+                screens.releaseStandalone(recSubject, lease.screenKey(), lease.generation(), lease.allocationId()),
+                "Standalone release must succeed",
+            )
+            check(tasks.list().isEmpty(), "Tasks cleaned up on release")
+        } finally {
+            policyFile.delete()
+        }
+    }
+
+    private fun testHeadingSelectorAndLiveSkippedReporting() = runTest("Heading selector disambiguation & live skipped-tap status") {
+        // 1. Surf page with identical document title (<title>) and <h1> heading + sibling TextView.
+        val webViewNode = ShortcutMatcher.UiNode(
+            id = 1,
+            parentId = null,
+            className = "android.webkit.WebView",
+            resourceId = null,
+            text = "Surf Fixture Alpha",
+            contentDescription = null,
+            bounds = ShortcutMatcher.Bounds(0, 200, 1080, 2200),
+            enabled = true,
+            clickable = false,
+            editable = false,
+            focused = true,
+            scrollable = false,
+            selected = false,
+            checkable = false,
+            checked = null,
+            heading = false,
+        )
+        val headingNode = ShortcutMatcher.UiNode(
+            id = 2,
+            parentId = 1,
+            className = "android.widget.TextView",
+            resourceId = null,
+            text = "Surf Fixture Alpha",
+            contentDescription = null,
+            bounds = ShortcutMatcher.Bounds(20, 280, 1060, 380),
+            enabled = true,
+            clickable = false,
+            editable = false,
+            focused = false,
+            scrollable = false,
+            selected = false,
+            checkable = false,
+            checked = null,
+            heading = true,
+        )
+        val counterNode = ShortcutMatcher.UiNode(
+            id = 3,
+            parentId = 1,
+            className = "android.widget.TextView",
+            resourceId = null,
+            text = "Counter: 0",
+            contentDescription = null,
+            bounds = ShortcutMatcher.Bounds(20, 420, 300, 480),
+            enabled = true,
+            clickable = false,
+            editable = false,
+            focused = false,
+            scrollable = false,
+            selected = false,
+            checkable = false,
+            checked = null,
+            heading = false,
+        )
+        val snap = ShortcutMatcher.Snapshot(
+            windowId = 77,
+            packageName = "org.taku.surf",
+            capturedAtMs = 1_000L,
+            nodes = listOf(webViewNode, headingNode, counterNode),
+            truncated = false,
+        )
+
+        // Deriving a read(text) selector for <h1> MUST succeed uniquely using heading=true without storing "Surf Fixture Alpha"!
+        val derivedHeading = ShortcutMatcher.deriveSelector(snap, headingNode, ShortcutDefinition.ReadField.TEXT)
+        check(derivedHeading is ShortcutMatcher.DerivedSelector.Unique, "Heading read selector should resolve uniquely, got $derivedHeading")
+        val hSel = (derivedHeading as ShortcutMatcher.DerivedSelector.Unique).selector
+        check(hSel.predicate.heading == true, "Heading selector should carry heading=true")
+        check(hSel.predicate.text == null, "Heading read selector must never store captured sample text")
+        check(!derivedHeading.storesTextOrDescription, "Heading read selector must not store text or description")
+
+        // Round-trip through ShortcutDefinition portable JSON and evaluate against Beta page (different text!).
+        val defJson = JSONObject()
+            .put("schema", ShortcutDefinition.SCHEMA)
+            .put("title", "Read Surf heading")
+            .put("appId", "org.taku.surf/.SurfActivity")
+            .put("inputs", JSONObject())
+            .put(
+                "steps",
+                JSONArray()
+                    .put(JSONObject().put("id", "open").put("op", "launch"))
+                    .put(
+                        JSONObject()
+                            .put("id", "read_heading")
+                            .put("op", "read")
+                            .put("label", "Read page heading")
+                            .put("selector", hSel.toJson())
+                            .put("field", "text")
+                            .put("output", "page_heading")
+                            .put("timeoutMs", 5000),
+                    ),
+            )
+        val parsedDef = ShortcutDefinition.fromJson(defJson)
+        val betaSnap = snap.copy(
+            nodes = listOf(
+                webViewNode.copy(text = "Surf Fixture Beta"),
+                headingNode.copy(text = "Surf Fixture Beta"),
+                counterNode,
+            ),
+        )
+        val eval = ShortcutMatcher.evaluateStep(betaSnap, parsedDef.steps[1])
+        check(eval is ShortcutMatcher.StepEvaluation.Matched && eval.readValue == "Surf Fixture Beta", "Heading selector reads Beta heading")
+
+        // 2. Live recording skipped-tap reporting surfaces skippedCount & lastSkippedReason in recordings/status.
+        val tempDir = Files.createTempDirectory("shortcut-live-skip").toFile()
+        try {
+            var liveCallback: ((JSONObject) -> Unit)? = null
+            val store = ShortcutStore(tempDir)
+            val backend = object : AndroidUiAccess.Backend {
+                override fun snapshot(target: AndroidUiAccess.Target, deadlineNanos: Long, includeActions: Boolean) =
+                    throw IOException("UNUSED")
+
+                override fun act(
+                    target: AndroidUiAccess.Target,
+                    step: ShortcutDefinition.Step,
+                    inputValue: String?,
+                    deadlineNanos: Long,
+                    beforeCommit: (windowId: Int, nodeId: Int) -> Boolean,
+                ) = AndroidUiAccess.ActResult.Failed("UNUSED")
+
+                override fun startLiveWatch(onEvent: (JSONObject) -> Unit): AndroidUiAccess.LiveWatcher {
+                    liveCallback = onEvent
+                    return object : AndroidUiAccess.LiveWatcher {
+                        override fun inspect(expectedPackage: String, deadlineNanos: Long) = throw IOException("UNUSED")
+                        override fun close() {}
+                    }
+                }
+            }
+            val env = object : ShortcutEngine.Environment {
+                override fun requireOwnerUnlocked(deadlineNanos: Long) {}
+                override fun requireLaunchableApp(packageName: String, normalizedComponent: String) =
+                    ShortcutEngine.AppMetadata("Wallet Fixture", "$packageName/.MainActivity")
+                override fun resolveLaunchablePackage(packageName: String) =
+                    ShortcutEngine.AppMetadata("Wallet Fixture", "$packageName/.MainActivity")
+                override fun launchStandalone(
+                    subjectId: String,
+                    subjectKind: DedicatedScreens.SubjectKind,
+                    packageName: String,
+                    normalizedComponent: String,
+                    label: String,
+                ): DedicatedScreens.StandaloneLease = throw IOException("UNUSED")
+                override fun releaseStandalone(subjectId: String, screenKey: String, generation: String, allocationId: String) = true
+                override fun checkStandaloneLease(lease: DedicatedScreens.StandaloneLease, expectedPackage: String, deadlineNanos: Long) {}
+                override fun <T> withStandaloneInput(
+                    lease: DedicatedScreens.StandaloneLease,
+                    expectedPackage: String,
+                    deadlineNanos: Long,
+                    block: () -> T,
+                ): T = block()
+                override fun sendExploreInput(
+                    lease: DedicatedScreens.StandaloneLease,
+                    expectedPackage: String,
+                    input: JSONObject,
+                    deadlineNanos: Long,
+                ) {}
+                override fun <T> withTurnShortcut(
+                    threadId: String,
+                    turnId: String,
+                    expectedPackage: String,
+                    appInput: Boolean,
+                    deadlineNanos: Long,
+                    block: (lease: DedicatedScreens.InspectionLease, recheck: () -> Unit) -> T,
+                ): T = throw IOException("UNUSED")
+                override fun reconcileAbandonedHost(screenKey: String, generation: String) = true
+                override val uiBackend: AndroidUiAccess.Backend = backend
+            }
+            val engine = ShortcutEngine(store, env)
+            try {
+                val started = engine.dispatch(
+                    "recordings/start",
+                    JSONObject().put("mode", "live").put("appId", "org.taku.walletfixture/.MainActivity"),
+                )
+                val recId = started.getString("recordingId")
+                val cb = checkNotNull(liveCallback)
+                cb(
+                    JSONObject()
+                        .put("kind", "event")
+                        .put("type", "skipped")
+                        .put("packageName", "org.taku.walletfixture")
+                        .put("reason", "Control changed before Android could identify it")
+                        .put("ts", System.currentTimeMillis()),
+                )
+                val status = engine.dispatch("recordings/status", JSONObject().put("recordingId", recId))
+                check(status.getInt("skippedCount") == 1, "skippedCount must increment on skipped event")
+                check(
+                    status.getString("lastSkippedReason") == "Control changed before Android could identify it",
+                    "lastSkippedReason must be reported",
+                )
+                engine.dispatch("recordings/end", JSONObject().put("recordingId", recId))
+            } finally {
+                engine.shutdown()
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="account_overview" />
+    <item type="id" name="available_balance" />
+    <item type="id" name="refresh_balance" />
+    <item type="id" name="action_count" />
+    <item type="id" name="memo_input" />
+    <item type="id" name="password_pin" />
+    <item type="id" name="sign_in" />
+    <item type="id" name="account_scroll" />
+</resources>

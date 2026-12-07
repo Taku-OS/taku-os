@@ -14,7 +14,7 @@ import java.util.concurrent.Executors
 /** Interactive answers and authorization URLs never enter task files. */
 internal object NativeClient {
     private const val SOCKET_NAME = "taku-agent-native"
-    class Failure(val code: String, message: String) : IOException(message)
+    class Failure(val code: String, message: String, val candidates: org.json.JSONArray? = null) : IOException(message)
 
     @JvmField val io: ExecutorService = Executors.newCachedThreadPool()
     @JvmField val main = Handler(Looper.getMainLooper())
@@ -51,7 +51,7 @@ internal object NativeClient {
             if (answer.optString("code") == "STEER_NOT_SUBMITTED") throw AgentGatewaySubmissions.SteerNotSubmitted()
             val message = answer.optString("message", "Native service returned no result")
             val code = answer.optString("code")
-            if (code.isNotEmpty()) throw Failure(code, message)
+            if (code.isNotEmpty()) throw Failure(code, message, answer.optJSONArray("candidates"))
             throw IOException(message)
         }
         answer.getJSONObject("result")
