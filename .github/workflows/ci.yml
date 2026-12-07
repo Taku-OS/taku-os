@@ -19,6 +19,13 @@ jobs:
       - run: python3 tests/display-power-patch.test.py
       - run: python3 tests/sepolicy-contract.test.py
       - run: python3 system/display/tests/test_phone_display.py
+      - name: Non-root mksh with no writable shell temporary directory (BUG-0076)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y mksh bubblewrap
+          for mode in unset unwritable missing; do
+            python3 system/display/tests/test_phone_display.py --shell /bin/mksh --tmpdir-mode "$mode"
+          done
       - run: python3 system/display/tests/test_display_migration.py
       - run: bash -n scripts/build-android.sh && sh -n core/device-probe.sh core/taku-device.sh
       - run: python3 tests/cloud-builder-control.test.py

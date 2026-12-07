@@ -1,4 +1,5 @@
 """Exercise the real wrapper with fake Android executables; never contacts a device."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -6,7 +7,12 @@ import subprocess
 import tempfile
 import time
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--shell', default='/bin/sh')
+parser.add_argument('--tmpdir-mode', choices=('inherit', 'unset', 'unwritable', 'missing'), default='inherit')
+options = parser.parse_args()
 SOURCE = Path(__file__).resolve().parents[1] / 'phone-display'
+assert '<<' not in SOURCE.read_text(), 'phone-display must never depend on shell heredoc temporary files'
 with tempfile.TemporaryDirectory(prefix='taku-display-test-') as directory:
     root = Path(directory)
     binary = root / 'bin'
@@ -35,12 +41,14 @@ elif name == 'setprop':
 elif name == 'setsid':
     os.execvp(args[0], args)
 elif name == 'app_process':
+    assert os.umask(0o007) == 0o007, 'display command lost its restrictive umask'
     if args[1] == 'org.agentos.lab.VirtualDisplayHost':
         try: os.fstat(9)
         except OSError: pass
         else: sys.exit('host inherited lifecycle lock')
         (state / args[2]).write_text(str(uuid.uuid4()))
     else:
+        assert int(os.environ['DISPLAY_TEST_CALLER_PID']) in (os.getpid(), os.getppid()), 'dispatch lost caller PID'
         command = args[2]
         key = args[3] if len(args) > 3 else 'default'
         if command == 'list':
@@ -52,6 +60,9 @@ elif name == 'app_process':
             actual = (state / key).read_text() if (state / key).exists() else None
             print(json.dumps({'state': 'gone' if actual is None else 'current' if actual == args[4] else 'replaced'}))
         elif command == 'stop':
+            os.fstat(9)  # The lifecycle lock must survive into DisplayControl.
+            if os.environ.get('DISPLAY_TEST_REMOVAL_STOP'):
+                assert os.getpid() == int(os.environ['DISPLAY_TEST_CALLER_PID']), 'removal-stop lost caller PID'
             if len(args) > 4 and (state / key).read_text() != args[4]: sys.exit(1)
             (state / key).unlink()
             if os.environ.get('DISPLAY_TEST_BLOCK_STOP') == key:
@@ -72,14 +83,34 @@ elif name == 'app_process':
     wrapper = root / 'phone-display'
     wrapper.write_text(SOURCE.read_text().replace('/system/bin/app_process', str(binary / 'app_process'))
                        .replace('/system_ext/bin/taku-display-lock', str(launcher))
-                       .replace('/system/bin/sh', '/bin/sh')
+                       .replace('/system/bin/sh', options.shell)
                        .replace('/data/local/agentos/virtual-display', str(root / 'display')))
     environment = dict(os.environ, PATH=str(binary) + ':' + os.environ['PATH'],
                        DISPLAY_TEST_STATE=str(state), DISPLAY_TEST_LOG=str(log))
+    prefix = []
+    if options.tmpdir_mode != 'inherit':
+        assert os.geteuid() != 0, 'temporary-file regression must run as a non-root user'
+        # Keep only this fixture writable. In particular mksh cannot silently
+        # fall back to the host /tmp when TMPDIR is absent or unusable.
+        prefix = ['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--bind', str(root), str(root), '--']
+        environment.pop('TMPDIR', None)
+        if options.tmpdir_mode == 'unwritable':
+            readonly = root / 'readonly'
+            readonly.mkdir(mode=0o555)
+            environment['TMPDIR'] = str(readonly)
+        elif options.tmpdir_mode == 'missing':
+            environment['TMPDIR'] = str(root / 'nonexistent' / 'tmp')
+        # Positive control for the harness: the old implementation really
+        # would fail here, even on hosts whose mksh falls back to /tmp.
+        probe = subprocess.run(prefix + [options.shell, '-c', 'cat <<EOF\nprobe\nEOF\n'],
+                               env=environment, text=True, capture_output=True, timeout=5)
+        assert probe.returncode != 0 and 'temporary file' in probe.stderr, (probe.stdout, probe.stderr)
+    wrapper_command = prefix + [options.shell, '-c', 'export DISPLAY_TEST_CALLER_PID=$$; exec "$@"',
+                        'phone-display-test', options.shell, str(wrapper)]
     count = 0
     def run(*args, code=0):
         global count
-        result = subprocess.run(['/bin/sh', str(wrapper), *args], env=environment,
+        result = subprocess.run(wrapper_command + list(args), env=environment,
                                 text=True, capture_output=True, timeout=15)
         assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
         count += 1
@@ -123,6 +154,10 @@ elif name == 'app_process':
     assert len(calls()) == before + 1, 'list modified host state'
     run('capture', 'maps', '6c7f2455-6e82-4342-a4df-64d3f6f03e5a')
     assert calls()[-1][-3:] == ['capture', 'maps', '6c7f2455-6e82-4342-a4df-64d3f6f03e5a']
+    # sh -c must receive caller data as argv, never as executable source.
+    generation_data = '$(touch ' + str(root / 'injected') + '); "quoted"'
+    run('capture', 'maps', generation_data)
+    assert calls()[-1][-1] == generation_data and not (root / 'injected').exists()
     before = len(calls())
     run('stop', 'maps', (state / 'maps').read_text())
     assert {p.name for p in state.iterdir()} == {'default', 'xiaohongshu', 'meituan'}
@@ -136,13 +171,15 @@ elif name == 'app_process':
         run('start', key)
         old_generation = (state / key).read_text()
         stop_environment = dict(environment, DISPLAY_TEST_BLOCK_STOP=key, DISPLAY_TEST_EVENTS=str(events))
-        stopping = subprocess.Popen(['/bin/sh', str(wrapper), 'removal-stop' if key == 'maps' else 'stop', key, old_generation],
+        if key == 'maps':
+            stop_environment['DISPLAY_TEST_REMOVAL_STOP'] = '1'
+        stopping = subprocess.Popen(wrapper_command + ['removal-stop' if key == 'maps' else 'stop', key, old_generation],
                                     env=stop_environment, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         deadline = time.monotonic() + 10
         while not (events / ('stopped-' + key)).exists():
             assert time.monotonic() < deadline and stopping.poll() is None, 'stop did not reach race barrier'
             time.sleep(0.01)
-        starting = subprocess.Popen(['/bin/sh', str(wrapper), 'start', key], env=environment,
+        starting = subprocess.Popen(wrapper_command + ['start', key], env=environment,
                                     text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         time.sleep(0.3)
         assert starting.poll() is None and not (state / key).exists(), 'start bypassed lifecycle lock'
@@ -160,4 +197,4 @@ elif name == 'app_process':
         assert (state / key).read_text() == new_generation, 'stale stop killed the replacement host'
         assert not any(call[0] == 'setprop' for call in calls()[before:]), 'stale stop reached init'
         count += 2
-    print(f'phone-display wrapper: {count} invocations passed (no device)')
+    print(f'phone-display wrapper: {count} invocations passed (shell={options.shell}, TMPDIR={options.tmpdir_mode}, uid={os.geteuid()}, no device)')
