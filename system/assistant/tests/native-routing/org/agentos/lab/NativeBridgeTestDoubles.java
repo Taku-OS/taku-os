@@ -51,6 +51,13 @@ final class PhoneSurf {
     static void turnEnded(String thread, String turn) {}
 }
 
+final class WorkspaceInspection {
+    record ToolResult(JSONObject reply) {}
+    static long deadlineNanos() { return System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5); }
+    static ToolResult prepareTool(JSONObject call, long deadline) { throw new AssertionError("Inspection requires Android"); }
+    static JSONObject toolFailure(String code) throws Exception { return PhoneNativeTools.failure(code); }
+}
+
 final class PhoneGestures {
     static volatile String badCancellation="";
     static final java.util.List<String> cancellations=new java.util.concurrent.CopyOnWriteArrayList<>();

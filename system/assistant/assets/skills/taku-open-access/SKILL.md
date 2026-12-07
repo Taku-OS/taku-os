@@ -594,7 +594,7 @@ The command accepts only `appId`. It uses the same operation as **Open With BScr
 
 `INVALID_ARGUMENT`, `INVALID_APP_ID`, and `INVALID_APP_PACKAGE` reject invalid input. `APP_NOT_INSTALLED`, `APP_DISABLED`, `APP_SUSPENDED`, and `APP_NOT_LAUNCHABLE` report unavailable targets. `BACKGROUND_WORK_DISABLED`, `APP_NOT_ALLOWED`, `APP_IN_USE`, and `SCREEN_LIMIT_REACHED` report policy or capacity refusals. `APP_LAUNCH_FAILED`, `APP_NOT_OPENED_ON_SCREEN`, `OPEN_LANDED_ON_MAIN`, and `ANDROID_USER_CHANGED` report placement failures. `WORKSPACE_RUNTIME_UNAVAILABLE`, `WORKSPACE_RUNTIME_BUSY`, `WORKSPACE_EXECUTION_BUSY`, `WORKSPACE_EXECUTION_RESERVED`, `WORKSPACE_LAUNCH_INTERRUPTED`, and `WORKSPACE_LAUNCH_FAILED` report runtime failures. `WORKSPACE_LAUNCH_CLEANUP_FAILED` means launch cleanup could not be confirmed.
 
-Each workspace row includes `allocationId`. It changes when the broker assigns the same display again, even to the same thread. `packageName` identifies the top app. `taskPackages` lists the distinct app packages with Android tasks on that display. Taku Home uses this list to mark app icons. An app requested by the Agent appears only after Android opens a task for it.
+Each workspace row includes `allocationId`. It changes when the broker assigns the same display again, even to the same thread. `taskPackages` lists distinct packages of the current base activities in Android tasks on that display, including apps behind the foreground app. A task whose base activity is the Android permission prompt is omitted. `packageName` is the first package in `taskPackages`, or an empty string when the list is empty. Taku Home uses `taskPackages` to mark app icons. The right-side count is the number of workspaces shown on Home.
 
 Policy is saved before cleanup. Read `revocations` by generation: pending, released (blocked Apps cleaned up, other allowed Apps/turn/screen can remain), retained (user controls), failed (may be partial), superseded (target changed). Inspect `released,heldApps,screenRetained`. Revoked queued requests fail `APP_NOT_ALLOWED`. The next phone tool call in an affected turn returns a permission-change notice; reevaluate before further operations.
 
@@ -652,6 +652,23 @@ taku_call "$D" workspaces/release '{"threadId":"THREAD_ID","screenKey":"SCREEN_K
 Refresh the lease tuple and pass its `allocationId` when acting on a previously selected workspace. `INVALID_SCREEN_ALLOCATION` rejects malformed IDs. `SCREEN_LEASE_CHANGED` rejects a replacement allocation. Release always confirms that the screen host stopped before it removes the workspace. If the host does not stop (for example `HOST_STOP_TIMEOUT`), the call fails and the workspace stays listed as `paused` with that `lastError`; call `workspaces/release` again to retry. Use `controlRevision` to reject changes in control since the read. A stale revision returns `SCREEN_CONTROL_CHANGED`. The live viewer uses it when **Stop** releases a user-controlled screen.
 
 Force-close stops the main turn or ends the sub-agent's access to the screen and prevents further sub-agent turns. It can interrupt the caller, so use an independent `workspaces/list` readback. `returnToThread:true` opens the original conversation after release. `opened:false,returnError` report a navigation failure after release. Errors also include `SCREEN_NOT_BOUND`, `SCREEN_OWNER_MISMATCH`, `WORKSPACE_CONTROL_BUSY`, `WORKSPACE_EXECUTION_STOP_UNCONFIRMED`, and `WORKSPACE_PROCESS_STOP_UNCONFIRMED`.
+
+### Read the current app's controls
+
+```sh
+taku_call "$D" workspaces/list '{}'
+taku_call "$D" workspaces/inspectUi '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION","allocationId":"ALLOCATION_ID"}'
+```
+
+Copy all four identifiers from the same `workspaces/list` row. Use an unlocked owner's device and a trusted caller. ADB shell, system, and root can use this command. The workspace must be live and under Agent control. The command also works on a ready workspace between turns.
+
+In a newly started conversation, the model can call `taku_phone.inspect_ui` with `{}` to inspect the active turn's workspace. Existing conversations keep the tool definitions saved when they started. Use `workspaces/inspectUi` for their current allocations. Agent can call the tool when it needs control labels, bounds, or state, and continue using `observe_background`, `tap`, `swipe`, and `type_text` as usual.
+
+`Bundle.result` contains inline JSON. A success has `ok:true` and a `result` with `schema:"taku.ui-inspect/1"`, `screen`, `window`, `capturedAtMs`, `nodes`, and `truncated`. Bounds are pixels on the target display. Node IDs and parent references apply to that snapshot only. Android supplies the fields. Editable text and descriptions are omitted, and password and accessibility-sensitive subtrees are excluded. Game and custom-drawn pages may expose no usable nodes. Use a screenshot if `nodes` is empty, or if the needed part of the tree was truncated. A scroll or navigation may require a fresh snapshot.
+
+Failure JSON has `ok:false`, a `code`, and a `message`. `INVALID_ARGUMENT` covers missing, malformed, or additional arguments. `PERMISSION_DENIED`, `USER_LOCKED`, and `USER_UNAVAILABLE` cover the caller and owner. `APPS_NOT_REQUESTED`, `APP_NOT_ALLOWED`, and `UNHELD_APP_ON_TOP` follow workspace app access. `SCREEN_CHANGED` means the lease or window changed. Refresh `workspaces/list` before retrying a device call. `SCREEN_AGENT_PAUSED` means Agent control has stopped. A late model request can return `TURN_NOT_ACTIVE`.
+
+`UI_INSPECT_PROTECTED` means Android confirmed window protection. `UI_INSPECT_BUSY`, `UI_INSPECT_TIMEOUT`, and `UI_INSPECT_UNAVAILABLE` indicate a busy reader, a timed-out read, or a window Android could not verify. Use `observe_background` when it is available under the existing screenshot rules. The verified platform target is the Android 17 development image with the root Broker.
 
 ### Preview, open, and control an exact lease
 
