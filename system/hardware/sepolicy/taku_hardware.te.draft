@@ -1,0 +1,36 @@
+# DRAFT, not built. Copy into image/sepolicy/ only after the topology decision and a secilc build.
+#
+# Recommended path (P0b/P1) needs NO new allow rule:
+#   - camera hub co-hosted in org.agentos.audio, peripheral bus in a platform-signed
+#     org.agentos.hardware; both run as platform_app_all.
+#   - taku_agent_worker already has binder_call(taku_agent_worker, platform_app_all), which
+#     includes `fd use`, and already reads pipe ends returned by platform apps (the Live
+#     screen snapshot and the assistant open-access providers use the same path).
+#   - Camera, USB host and Bluetooth stay inside system_server/cameraserver and are reached by
+#     the platform app through the public APIs; the worker never sees a device node.
+#
+# Part 1 (recommended now): neverallow guards that pin that boundary at compile time.
+neverallow taku_agent_worker { cameraserver_service usb_service bluetooth_manager_service }:service_manager find;
+neverallow taku_agent_worker { usb_device camera_device }:chr_file *;
+neverallow taku_agent_worker { usb_device camera_device }:dir *;
+
+# Part 2 (only if a dedicated domain is chosen later): an isolated broker domain.
+# seapp_contexts:
+#   user=system seinfo=platform isPrivApp=true name=org.agentos.hardware domain=taku_hardware type=system_app_data_file levelFrom=user
+type taku_hardware, domain, coredomain;
+app_domain(taku_hardware)
+allow taku_hardware app_api_service:service_manager find;
+allow taku_hardware system_api_service:service_manager find;
+binder_call(taku_agent_worker, taku_hardware)
+binder_call(taku_hardware, taku_agent_worker)
+binder_call({ platform_app_all taku_system_app }, taku_hardware)
+binder_call(taku_hardware, { platform_app_all taku_system_app })
+# Frames and serial bytes leave on pipes created by the broker.
+allow taku_agent_worker taku_hardware:fifo_file { read write getattr };
+
+# The existing guarantees must cover the new domain as well.
+neverallow taku_hardware taku_secret_file:{ dir file lnk_file sock_file fifo_file } *;
+neverallow taku_hardware taku_system_app:unix_stream_socket connectto;
+# No filesystem socket for the data plane: the worker gets pipe ends over Binder only.
+neverallow taku_agent_worker taku_hardware:unix_stream_socket connectto;
+neverallow taku_hardware { usb_device camera_device }:chr_file *;
