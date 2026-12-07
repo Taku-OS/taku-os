@@ -2,6 +2,9 @@
 """Static contract checks for enforcing Taku SELinux policies (Android 17 / API 37)."""
 import pathlib
 import re
+import os
+import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -74,6 +77,44 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertRegex(runtime_rc, r'service taku_netguard\b[\s\S]*?\bgroup root system shell\b')
         self.assertRegex(runtime_rc, r'service taku_broker\b[\s\S]*?\bgroup system shell inet input graphics\b')
         self.assertRegex(runtime_rc, r'service taku_display\b[\s\S]*?\bgroup system shell inet input graphics\b')
+
+    def test_runtime_temporary_directory_is_configured_and_writable_by_services(self):
+        runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
+        services = dict(re.findall(r'^service (\w+)[^\n]*\n((?:[ \t]+[^\n]*\n|\n)*)', runtime_rc, re.M))
+        for service in ('taku_broker', 'taku_display', 'taku_resolver'):
+            self.assertIn('setenv TMPDIR /data/local/agentos/tmp', services[service])
+            self.assertIn('user system', services[service])
+            policy = self.read_te(service + '.te')
+            self.assertRegex(policy, rf'allow {service} taku_data_file:dir (?:create|rw)_dir_perms;')
+            self.assertRegex(policy, rf'allow {service} taku_data_file:(?:file|\{{ file lnk_file sock_file \}}) create_file_perms;')
+        self.assertIn('mkdir /data/local/agentos/tmp 0700 system system', runtime_rc)
+        contexts = (SEPOLICY_DIR / 'file_contexts').read_text(encoding='utf-8')
+        self.assertRegex(contexts, re.escape('/data/local/agentos(/.*)?') + r'\s+u:object_r:taku_data_file:s0')
+
+        # Exercise all three exec paths, including the early broker/resolver
+        # returns, with an incorrect inherited TMPDIR and no init environment.
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            app_process = root / 'app_process'
+            app_process.write_text('#!/bin/sh\nprintf "%s\\n" "$TMPDIR" "$2"\n', encoding='utf-8')
+            app_process.chmod(0o755)
+            am = root / 'am'
+            am.write_text('#!/bin/sh\necho RUNNING_UNLOCKED\n', encoding='utf-8')
+            am.chmod(0o755)
+            launcher = root / 'start'
+            launcher.write_text((ROOT / 'image/runtime/start').read_text(encoding='utf-8')
+                                .replace('/system/bin/app_process', str(app_process))
+                                .replace('/system/bin/am', str(am))
+                                .replace('/data/local/agentos', str(root)), encoding='utf-8')
+            for role, java_class in (('broker', 'TaskBroker'), ('display', 'VirtualDisplayHost'), ('resolver', 'ResolverBridge')):
+                for inherited in (None, '/nonexistent-ro-dir'):
+                    env = dict(os.environ)
+                    env.pop('TMPDIR', None)
+                    if inherited is not None:
+                        env['TMPDIR'] = inherited
+                    result = subprocess.run(['/bin/sh', str(launcher), role], env=env,
+                                            text=True, capture_output=True, timeout=5, check=True)
+                    self.assertEqual(result.stdout.splitlines(), [str(root / 'tmp'), 'org.agentos.lab.' + java_class])
 
     def test_generic_system_app_and_untrusted_app_have_no_broker_or_data_access(self):
         """C2 (P1-5b) & C3 (P1-6): scope system_app to taku_system_app and block untrusted_app_all."""
