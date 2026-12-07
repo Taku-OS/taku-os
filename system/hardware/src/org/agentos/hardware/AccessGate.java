@@ -32,6 +32,20 @@ public final class AccessGate {
         this.signatures = signatures;
     }
 
+    /** Passes when the caller holds any of [scopes]; status and the emergency stop accept either hardware scope. */
+    public void requireAny(int uid, String... scopes) throws HardwareError {
+        HardwareError last = null;
+        for (String scope : scopes) {
+            try {
+                require(uid, scope);
+                return;
+            } catch (HardwareError denied) {
+                last = denied;
+            }
+        }
+        if (last != null) throw last;
+    }
+
     public void require(int uid, String scope) throws HardwareError {
         if (!SCOPES.contains(scope)) throw new HardwareError(HardwareError.INVALID_ARGUMENT, "unknown scope " + scope);
         if (uid == 0 || uid == 1000 || uid == 2000) return;

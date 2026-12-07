@@ -185,6 +185,21 @@ public final class Leases {
         estopReason = null;
     }
 
+    public synchronized String emergencyStopReason() {
+        return estopReason;
+    }
+
+    public synchronized List<Lease> snapshot() {
+        return new ArrayList<>(leases.values());
+    }
+
+    /** Milliseconds until the lease expires without a heartbeat; negative once overdue, -1 if unknown. */
+    public synchronized long expiresInMs(String id) {
+        Lease lease = leases.get(id);
+        if (lease == null) return -1;
+        return (lease.lastBeat + lease.ttlNanos - clock.nanos()) / 1_000_000L;
+    }
+
     public synchronized boolean emergencyStopped() {
         return estopReason != null;
     }

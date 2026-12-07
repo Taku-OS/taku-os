@@ -1,20 +1,10 @@
-# DRAFT, not built. Copy into image/sepolicy/ only after the topology decision and a secilc build.
+# DRAFT, not built: an optional dedicated domain for org.agentos.hardware, if it should later be
+# isolated from other platform apps. Today the broker runs as platform_app_all and needs no new rule:
+# taku_agent_worker reaches it through binder_call(taku_agent_worker, platform_app_all) (which includes
+# `fd use`) and reads the pipe ends it returns, the same path as the Live screen snapshot. The guards
+# that keep the worker away from camera, USB and Bluetooth are live in image/sepolicy/taku_agent_worker.te
+# and are compiled against an API 37 policy by system/hardware/sepolicy/check-neverallow.py.
 #
-# Recommended path (P0b/P1) needs NO new allow rule:
-#   - camera hub co-hosted in org.agentos.audio, peripheral bus in a platform-signed
-#     org.agentos.hardware; both run as platform_app_all.
-#   - taku_agent_worker already has binder_call(taku_agent_worker, platform_app_all), which
-#     includes `fd use`, and already reads pipe ends returned by platform apps (the Live
-#     screen snapshot and the assistant open-access providers use the same path).
-#   - Camera, USB host and Bluetooth stay inside system_server/cameraserver and are reached by
-#     the platform app through the public APIs; the worker never sees a device node.
-#
-# Part 1 (recommended now): neverallow guards that pin that boundary at compile time.
-neverallow taku_agent_worker { cameraserver_service usb_service bluetooth_manager_service }:service_manager find;
-neverallow taku_agent_worker { usb_device camera_device }:chr_file *;
-neverallow taku_agent_worker { usb_device camera_device }:dir *;
-
-# Part 2 (only if a dedicated domain is chosen later): an isolated broker domain.
 # seapp_contexts:
 #   user=system seinfo=platform isPrivApp=true name=org.agentos.hardware domain=taku_hardware type=system_app_data_file levelFrom=user
 type taku_hardware, domain, coredomain;

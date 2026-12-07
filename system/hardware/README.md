@@ -1,12 +1,26 @@
-# Hardware broker (P0a spike)
+# Taku hardware broker (`org.agentos.hardware`)
 
-Host-only prototype of the hardware broker described in `docs/hardware-direct-access-design.md`:
-camera hub fan-out, frame records, CDC-ACM serial, leases with watchdog safe stop, emergency stop,
-and the third-party access gate. Nothing here is built into the ROM yet.
+The one owner of the camera (and, from P1, USB serial and Bluetooth devices). A persistent,
+platform-signed system app behind `content://org.agentos.hardware.open-access`. Design and status:
+`docs/hardware-direct-access-design.md`. Agent guide: the `taku-hardware` built-in skill.
 
-- `src/` broker logic in plain Java, Android types replaced by small interfaces
-- `tests/HardwareSpikeTest.java` host checks
-- `contract/open-access.schema.json` draft provider contract
-- `sepolicy/taku_hardware.te.draft` SELinux draft (not built), checked by `tests/hardware-sepolicy-draft.test.py`
+| Path | What |
+|---|---|
+| `src/` | Platform-independent logic: camera hub, leases, watchdog, E-Stop, frame records, access gate, CDC-ACM serial model |
+| `android/` | The app: provider, Camera2 backend, frame fan-out, island notification, confirm screen |
+| `client/` | `HardwareCameraClient` for system components that consume frames (Live Talk's encoder) |
+| `contract/open-access.schema.json` | Provider contract |
+| `sepolicy/check-neverallow.py` | Compiles the worker's hardware guards with `secilc` against a device policy |
+| `sepolicy/taku_hardware.te.draft` | Optional dedicated SELinux domain (not built) |
+| `tests/HardwareSpikeTest.java` | Host checks for `src/` |
+| `tests/android/`, `tests/emulator_acceptance.py` | Probe APKs and the isolated-emulator acceptance run |
 
-Run: `system/hardware/test.sh` (JDK 17+ on `PATH` or `JAVA_HOME`).
+```sh
+system/hardware/test.sh                     # host checks + static SELinux checks (JDK 17+)
+system/hardware/build.sh                    # out/TakuHardware.apk with the development platform key
+system/hardware/tests/android/build.sh      # probe APKs (trusted and third-party)
+python3 system/hardware/tests/emulator_acceptance.py --adb "$ADB" --serial emulator-5600
+```
+
+The acceptance run needs the app installed as a privileged system app with its privapp permissions,
+`CAMERA` granted, both probe APKs installed, and `adb unroot` so calls run as UID 2000.

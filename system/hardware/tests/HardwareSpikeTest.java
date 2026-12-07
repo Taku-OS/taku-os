@@ -16,6 +16,8 @@ public final class HardwareSpikeTest {
         cameraHubSharesOneDevice();
         snapshotsNeverReconfigureTheLiveSession();
         cameraLossReachesEveryConsumer();
+        deadConsumerLeavesAgentStreamRunning();
+        wedgedReconfigureReopensOnce();
         frameRingDropsOldest();
         frameRecordsRoundTrip();
         ch343IsCdcAcmAndVendorChipsAreNot();
@@ -34,9 +36,14 @@ public final class HardwareSpikeTest {
 
     static final class FakeCamera implements CameraHub.Backend {
         int opens, closes, configures, repeats;
+        int failConfigures;
         final List<String> log = new ArrayList<>();
         @Override public void open() { opens++; log.add("open"); }
-        @Override public void configure(List<String> outputs) { configures++; log.add("configure" + outputs); }
+        @Override public void configure(List<String> outputs) throws HardwareError {
+            configures++;
+            log.add("configure" + outputs);
+            if (failConfigures > 0) { failConfigures--; throw new HardwareError(HardwareError.CAMERA_UNAVAILABLE, "configure timed out"); }
+        }
         @Override public void repeat(List<String> targets) { repeats++; log.add("repeat" + targets); }
         @Override public void close() { closes++; log.add("close"); }
     }
@@ -44,12 +51,12 @@ public final class HardwareSpikeTest {
     static void cameraHubSharesOneDevice() throws Exception {
         FakeCamera camera = new FakeCamera();
         CameraHub hub = new CameraHub(camera, reason -> {});
-        hub.attachEncoder();
+        hub.attach("live");
         hub.subscribe("L1");
         check(camera.opens == 1, "Live and an agent stream share one open");
         check(camera.closes == 0, "adding an agent stream never closes the Live camera");
-        check(hub.targets().equals(List.of(CameraHub.ENCODER, CameraHub.READER)), "both targets repeat");
-        hub.detachEncoder();
+        check(hub.targets().equals(List.of("live", CameraHub.READER)), "both targets repeat");
+        hub.detach("live");
         check(camera.closes == 0 && hub.isOpen(), "ending Live keeps the agent stream open");
         check(hub.outputs().equals(List.of(CameraHub.READER)), "encoder surface removed");
         hub.unsubscribe("L1");
@@ -59,7 +66,7 @@ public final class HardwareSpikeTest {
     static void snapshotsNeverReconfigureTheLiveSession() throws Exception {
         FakeCamera camera = new FakeCamera();
         CameraHub hub = new CameraHub(camera, reason -> {});
-        hub.attachEncoder();
+        hub.attach("live");
         int configures = camera.configures;
         for (int i = 0; i < 10; i++) {
             hub.subscribe("snap" + i);
@@ -73,12 +80,44 @@ public final class HardwareSpikeTest {
         FakeCamera camera = new FakeCamera();
         List<String> lost = new ArrayList<>();
         CameraHub hub = new CameraHub(camera, lost::add);
-        hub.attachEncoder();
+        hub.attach("live");
         hub.subscribe("L1");
         hub.disconnected("CAMERA_UNAVAILABLE");
         check(lost.equals(List.of("CAMERA_UNAVAILABLE")) && !hub.isOpen(), "a lost camera is reported once to everyone");
         hub.subscribe("L2");
         check(camera.opens == 2, "a new consumer reopens after loss");
+    }
+
+    static void deadConsumerLeavesAgentStreamRunning() throws Exception {
+        FakeCamera camera = new FakeCamera();
+        List<String> lost = new ArrayList<>();
+        CameraHub hub = new CameraHub(camera, lost::add);
+        hub.attach("live");
+        hub.subscribe("L1");
+        int repeats = camera.repeats;
+        hub.detach("live");
+        check(camera.opens == 1 && camera.closes == 0, "a crashed Live process never closes the camera");
+        check(hub.outputs().equals(List.of(CameraHub.READER)) && hub.targets().equals(List.of(CameraHub.READER)), "orphaned output dropped, reader keeps repeating");
+        check(camera.repeats == repeats + 1 && lost.isEmpty(), "agent stream sees one request change, no loss");
+        hub.detach("live");
+        check(camera.configures == 2, "a second death notice is a no-op");
+        expect(HardwareError.INVALID_ARGUMENT, () -> hub.attach(CameraHub.READER));
+    }
+
+    static void wedgedReconfigureReopensOnce() throws Exception {
+        FakeCamera camera = new FakeCamera();
+        List<String> lost = new ArrayList<>();
+        CameraHub hub = new CameraHub(camera, lost::add);
+        hub.attach("live");
+        hub.subscribe("L1");
+        camera.failConfigures = 1;
+        hub.detach("live");
+        check(hub.recoveries() == 1 && camera.closes == 1 && camera.opens == 2, "a wedged reconfigure reopens the device once");
+        check(hub.isOpen() && hub.targets().equals(List.of(CameraHub.READER)) && lost.isEmpty(), "the agent stream comes back on the fresh session");
+        hub.attach("live");
+        camera.failConfigures = 2;
+        expect(HardwareError.CAMERA_UNAVAILABLE, () -> hub.detach("live"));
+        check(hub.recoveries() == 2, "a second failure is reported, not retried forever");
     }
 
     // ---- Frames ----
