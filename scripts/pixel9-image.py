@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Snapshot source inputs and run the isolated, pinned Pixel 9 builder."""
 import argparse,datetime,fcntl,hashlib,json,os,pathlib,shutil,subprocess,sys,runpy
-import time
+import tempfile,time
 import urllib.error,urllib.request
 from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE
 def run(*args,**kw):return subprocess.run(args,check=True,**kw)
@@ -95,15 +95,20 @@ def memory_rom_assets(root):
     assets=json.loads((root/'system/memory/vector-dependencies.json').read_text())['assets']
     hashes={item['path']:item['sha256'] for item in assets}
     base='system/memory/downloads/'
-    model=base+'bge-small-zh-v1.5/onnx/model_quantized.onnx'
-    tokenizer=base+'bge-small-zh-v1.5/tokenizer.json'
+    model=base+'bekko-embedding-v1-a8m/onnx/model.onnx'
+    tokenizer=base+'bekko-embedding-v1-a8m/tokenizer.json'
     path=root/tokenizer
     if not path.is_file() or path.is_symlink() or digest(path)!=hashes[tokenizer]:
         raise SystemExit('Memory tokenizer missing or differs from dependency lock: '+tokenizer)
-    vocab=json.loads(path.read_text(encoding='utf-8'))['model']['vocab']
-    vocab_bytes=''.join(k+'\n' for k,_ in sorted(vocab.items(),key=lambda x:x[1])).encode('utf-8')
-    return [*assets, {'path':base+'assets/bge/model.onnx','sha256':hashes[model]},
-            {'path':base+'assets/bge/vocab.txt','sha256':hashlib.sha256(vocab_bytes).hexdigest()}]
+    # Use the same converter as prepare-memory-vectors.py and memory/build.sh;
+    # never trust the staged tokenizer.bin to define its own expected hash.
+    convert=runpy.run_path(str(root/'system/memory/tools/tokenizer_bin.py'))['convert']
+    with tempfile.TemporaryDirectory(prefix='taku-memory-tokenizer-') as temporary:
+        expected=pathlib.Path(temporary)/'tokenizer.bin'
+        convert(path,expected)
+        tokenizer_hash=digest(expected)
+    return [*assets, {'path':base+'assets/embed/model.onnx','sha256':hashes[model]},
+            {'path':base+'assets/embed/tokenizer.bin','sha256':tokenizer_hash}]
 
 def snapshot():
     subprocess.run(['node',str(ROOT/'system/agent-app/scripts/export-reply-contract.ts')],check=True,stdout=subprocess.DEVNULL)
@@ -141,7 +146,8 @@ def snapshot():
     asset_lock['assets'] += audio['assets']
     for item in asset_lock['assets']:
         p=ROOT/item['path']
-        if not p.is_file() or digest(p)!=item['sha256']:raise SystemExit('Runtime asset missing/hash mismatch: '+item['path'])
+        if p.is_symlink() or not p.is_file() or digest(p)!=item['sha256']:
+            raise SystemExit('Runtime asset missing/hash mismatch or symlink: '+item['path'])
     codex_prebuilts = (
         [
             'adapters/codex-runtime/downloads/codex-aarch64-unknown-linux-musl',
