@@ -152,8 +152,8 @@ class TakuStewardModule : Module() {
 
     /** Sessions that need attention on the Activity island ([StewardIsland]). */
     Function("syncIsland") { json: String ->
-      val app = context.applicationContext
-      StewardIsland.dispatch { StewardIsland.sync(app, json) }
+      val current = bridge
+      StewardIsland.dispatch { current.syncIsland(json) }
     }
 
     Function("openMyProjects") {

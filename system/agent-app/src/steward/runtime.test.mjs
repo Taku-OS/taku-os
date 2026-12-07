@@ -2,7 +2,7 @@ import test from 'node:test';
 import {fixtureClient} from './test/bridgeAuth.mjs';
 import assert from 'node:assert/strict';
 import {BridgeError} from './client.ts';
-import {islandSessions} from './island.ts';
+import {islandReady, islandSessions, islandSnapshot} from './island.ts';
 import {StewardRuntime, parseStoredComputers} from './runtime.ts';
 
 /** A fake bridge per base URL: routes answer JSON, `down` hosts refuse to connect. */
@@ -191,6 +191,30 @@ test('changing the native pairing generation drops an old stream and cached appr
   assert.equal(streams[0].closed, true);
   assert.deepEqual(steward.state.grants, {});
   assert.equal(steward.computer('mbp').version, 'fixture-v2');
+});
+
+test('losing the Relay account keeps the LAN rows and sync time in the island snapshot', async t => {
+  const relay = {computerId: 'relay', name: 'Relay desktop', version: 'relay-v1', relay: true, lastUrl: 'https://relay.example.com'};
+  const now = Date.UTC(2026, 10, 30, 9, 42);
+  const {steward, replace, resolved} = runtime({stored: [mbp, relay], now: () => now, routes: {
+    [mbp.lastUrl]: {'GET /api/sessions': sessions([{id: 'lan-task', status: 'needs_you', attentionKind: 'question'}])},
+    [relay.lastUrl]: {'GET /api/sessions': sessions([{id: 'relay-task', status: 'needs_you', attentionKind: 'question'}])},
+  }});
+  t.after(() => steward.stop());
+  await steward.start();
+  await Promise.all([steward.refresh('mbp'), steward.refresh('relay')]);
+  assert.equal(islandReady(steward.state), true);
+  const before = JSON.parse(islandSnapshot(steward.state, now));
+  assert.equal(before.sessions.length, 2);
+
+  replace([mbp]);
+  await steward.syncPairings();
+  assert.equal(islandReady(steward.state), true);
+  assert.deepEqual(JSON.parse(islandSnapshot(steward.state, now)), {
+    synced: {mbp: before.synced.mbp},
+    sessions: before.sessions.filter(row => row.computerId === 'mbp'),
+  });
+  assert.deepEqual(resolved, [['relay/relay-task', true]]);
 });
 
 test('unpair clears cards, drafts, grants and queued work only for that pairing', async t => {

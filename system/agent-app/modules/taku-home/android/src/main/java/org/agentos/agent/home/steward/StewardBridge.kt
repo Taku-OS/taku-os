@@ -203,10 +203,21 @@ internal class StewardBridge private constructor(private val context: Context) {
 
   private fun changed() { listeners.forEach { it() } }
   fun pairHandoffChanged() = changed()
+
+  private fun relayBindings(account: RelaySessionStore.Account?): List<StewardComputers.Binding> =
+    if (account == null) emptyList() else StewardComputers.relay(context).filter { it.scope == account.scope }
+
+  /** Check pairings when the worker consumes the snapshot, which can lag behind account changes. */
+  fun syncIsland(json: String) {
+    val pairedIds = StewardComputers.local(context).mapTo(mutableSetOf()) { it.id }
+    relayBindings(relay.publishedAccount()).mapTo(pairedIds) { it.computer.id }
+    StewardIsland.sync(context, json, pairedIds)
+  }
+
   private fun invalidate(account: RelaySessionStore.Account?) {
     if (account != null) {
-      val localIds = StewardComputers.local(context).map { it.id }
-      val ids = StewardComputers.relay(context).filter { it.scope == account.scope }.map { it.computer.id }.toSet()
+      val localIds = StewardComputers.local(context).mapTo(mutableSetOf()) { it.id }
+      val ids = relayBindings(account).mapTo(mutableSetOf()) { it.computer.id }
       for (id in ids) disconnect(id)
       machines = null
       synchronized(media) { media.values.removeAll { it.id in ids } }
@@ -215,7 +226,7 @@ internal class StewardBridge private constructor(private val context: Context) {
       RelayPreviewProvider.clear(context)
       StewardIsland.dispatch {
         StewardNotifications.cancelRemoved(context, ids, ids + localIds)
-        StewardIsland.sync(context, "[]")
+        StewardIsland.removeComputers(context, ids - localIds)
       }
     }
     changed()
@@ -269,7 +280,7 @@ internal class StewardBridge private constructor(private val context: Context) {
   fun list(): JSONArray {
     runCatching { StewardComputers.migrateLegacy(context) }
     val account = runCatching(relay::account).getOrNull()
-    val bindings = if (account == null) emptyList() else StewardComputers.relay(context).filter { it.scope == account.scope }
+    val bindings = relayBindings(account)
     StewardComputers.publishRelay(context, account)
     val localById = StewardComputers.local(context).associateBy { it.id }
     val ids = (localById.keys + bindings.map { it.computer.id }).distinct()

@@ -115,6 +115,11 @@ object StewardIslandPlan {
       rows = rows - key
       return true
     }
+
+    fun removeComputers(computerIds: Set<String>) {
+      rows = rows.filterValues { it.computerId !in computerIds }
+      resolved.values.removeAll { it.computerId in computerIds }
+    }
   }
 
   /**

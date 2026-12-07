@@ -154,6 +154,9 @@ internal class RelaySessionStore(
 
   fun requireAccount(): Account = account() ?: fail("ERR_NOT_SIGNED_IN")
 
+  /** Read the last verified account only while Android still publishes its generation. */
+  fun publishedAccount(): Account? = current?.takeIf { it.generation == publishedGeneration(context) }
+
   private fun ensure(account: Account, machineId: String? = null) {
     synchronized(lock) {
       if (current != account || publishedGeneration(context) != account.generation) fail("ERR_SESSION_REPLACED")
