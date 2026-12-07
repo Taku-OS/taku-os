@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.os.Messenger;
 import android.view.Surface;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -45,6 +46,22 @@ public final class HardwareCameraClient {
 
     public HardwareCameraClient(Context context) {
         this.context = context.getApplicationContext();
+    }
+
+    /** `camera/info` `consumerSizes` as {width, height} pairs. Blocks on the provider call; not on the main thread. */
+    public int[][] consumerSizes() throws Refused {
+        JSONArray sizes = call("camera/info", "{}", null).optJSONArray("consumerSizes");
+        int count = sizes == null ? 0 : sizes.length();
+        int[][] out = new int[count][];
+        for (int i = 0; i < count; i++) {
+            String[] parts = sizes.optString(i).split("x");
+            try {
+                out[i] = new int[] {Integer.parseInt(parts[0]), Integer.parseInt(parts[1])};
+            } catch (RuntimeException malformed) {
+                throw new Refused("CAMERA_UNAVAILABLE", "malformed consumer size " + sizes.optString(i));
+            }
+        }
+        return out;
     }
 
     /** Attaches [surface] as a camera output. Blocks on the provider call; do not call on the main thread. */

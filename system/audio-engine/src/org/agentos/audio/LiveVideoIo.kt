@@ -1,18 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.audio
 
-import android.Manifest
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.hardware.camera2.CameraCaptureSession
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraDevice
-import android.hardware.camera2.CameraManager
-import android.hardware.camera2.params.OutputConfiguration
-import android.hardware.camera2.params.SessionConfiguration
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
@@ -29,7 +21,7 @@ import android.util.Log
 import android.view.Display
 import android.view.Surface
 import android.view.WindowManager
-import java.util.concurrent.Executor
+import org.agentos.hardware.client.HardwareCameraClient
 
 /** The audio host changes its foreground-service types as camera or projection capture starts and stops. */
 internal interface LiveVideoHost {
@@ -63,7 +55,6 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
 
     private val thread = HandlerThread("audio-live-video").apply { start() }
     private val handler = Handler(thread.looper)
-    private val executor = Executor { handler.post(it) }
     private val displayManager by lazy { context.getSystemService(DisplayManager::class.java) }
     private val powerManager by lazy { context.getSystemService(PowerManager::class.java) }
     private val keyguardManager by lazy { context.getSystemService(android.app.KeyguardManager::class.java) }
@@ -71,8 +62,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
     private var input: Surface? = null
     private var display: VirtualDisplay? = null
     private var projection: MediaProjection? = null
-    private var camera: CameraDevice? = null
-    private var session: CameraCaptureSession? = null
+    private var hardwareCamera: HardwareCameraClient? = null
     private var config: ByteArray? = null
     private var mime = MediaFormat.MIMETYPE_VIDEO_AVC
     private var generation = 0L
@@ -100,7 +90,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
             this.source = source
             try {
                 mime = if(codecName == "vp8") MediaFormat.MIMETYPE_VIDEO_VP8 else MediaFormat.MIMETYPE_VIDEO_AVC
-                if(source == "screen") startScreen(current) else startCamera(current, bridged = false)
+                if(source == "screen") startScreen(current) else startCamera(current)
             } catch(error: Exception) {
                 fail(current, (error as? AudioFailure)?.code ?: "CAPTURE_FAILED", error)
             }
@@ -241,68 +231,30 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         }
     }
 
-    private fun startCamera(current: Long, bridged: Boolean) {
-        val hasPerm = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        if(!hasPerm) {
-            if(bridged) throw AudioFailure("PERMISSION_DENIED", "Allow Taku Audio to use the camera")
-            requestCameraBridge(current, needPermission = true)
-            return
-        }
-        try {
-            declare(camera = true, projection = false)
-        } catch(error: AudioFailure) {
-            if(error.code == "PERMISSION_DENIED" && !bridged) {
-                requestCameraBridge(current, needPermission = false)
-                return
-            }
-            throw error
-        }
-        val manager = context.getSystemService(CameraManager::class.java)
-        val id = manager.cameraIdList.firstOrNull {
-            manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-        } ?: manager.cameraIdList.firstOrNull() ?: throw AudioFailure("CAPTURE_FAILED", "No camera is available")
-        val sizes = manager.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            ?.getOutputSizes(android.graphics.SurfaceTexture::class.java).orEmpty()
-        val size = sizes.filter { maxOf(it.width, it.height) <= MAX_LONG_SIDE }.maxByOrNull { it.width * it.height }
-            ?: sizes.minByOrNull { it.width * it.height } ?: throw AudioFailure("CAPTURE_FAILED", "No camera size is available")
+    /**
+     * Borrows the camera from the hardware broker (`org.agentos.hardware`) instead of opening it: the
+     * encoder surface is attached as one more output of the broker's shared session, so agent snapshots
+     * and streams keep running while Live shows the camera. The broker drops the surface on emergency
+     * stop, lock, camera loss or this process dying, and [HardwareCameraClient.Listener.lost] says why.
+     */
+    private fun startCamera(current: Long) {
+        // No camera foreground type: the broker holds the camera. This still fails once Live Talk has ended.
+        declare(camera = false, projection = false)
+        val client = HardwareCameraClient(context)
+        val size = LiveCameraPolicy.consumerSize(refused { client.consumerSizes() }.map { it[0] to it[1] }, MAX_LONG_SIDE)
+            ?: throw AudioFailure("CAPTURE_FAILED", "No camera size is available")
         // The encoder surface must match a size the camera supports exactly.
-        val surface = encoder(current, size.width, size.height)
-        manager.openCamera(id, executor, object : CameraDevice.StateCallback() {
-            override fun onOpened(device: CameraDevice) {
-                if(current != generation) { device.close(); return }
-                camera = device
-                val output = OutputConfiguration(surface)
-                device.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(output), executor,
-                    object : CameraCaptureSession.StateCallback() {
-                        override fun onConfigured(configured: CameraCaptureSession) {
-                            if(current != generation) { configured.close(); return }
-                            session = configured
-                            val request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply { addTarget(surface) }.build()
-                            runCatching { configured.setRepeatingRequest(request, null, handler) }
-                                .onSuccess {
-                                    Log.i("AudioLive", "video camera=$id size=${size.width}x${size.height}")
-                                    listener.started("camera")
-                                }
-                                .onFailure { fail(current, "CAPTURE_FAILED", it as? Exception) }
-                        }
-                        override fun onConfigureFailed(failed: CameraCaptureSession) { fail(current, "CAPTURE_FAILED") }
-                    }))
-            }
-            override fun onDisconnected(device: CameraDevice) { device.close(); fail(current, "CAMERA_UNAVAILABLE") }
-            override fun onError(device: CameraDevice, error: Int) { device.close(); fail(current, "CAMERA_UNAVAILABLE") }
-        })
+        val surface = encoder(current, size.first, size.second)
+        hardwareCamera = client
+        refused {
+            client.attach(surface) { reason -> handler.post { fail(current, reason) } }
+        }
+        Log.i("AudioLive", "video camera=hardware size=${size.first}x${size.second}")
+        listener.started("camera")
     }
 
-    private fun requestCameraBridge(current: Long, needPermission: Boolean) {
-        LiveCameraBridge.request(context, needPermission) { ok ->
-            handler.post {
-                if(current != generation) return@post
-                if(!ok) { fail(current, "PERMISSION_DENIED"); return@post }
-                try { startCamera(current, bridged = true) }
-                catch(error: Exception) { fail(current, (error as? AudioFailure)?.code ?: "CAPTURE_FAILED", error) }
-            }
-        }
-    }
+    private inline fun <T> refused(call: () -> T): T = try { call() }
+        catch(refused: HardwareCameraClient.Refused) { throw AudioFailure(refused.code, refused.message ?: refused.code) }
 
     /** A surface-input hardware encoder whose output is delivered on the video thread. */
     private fun encoder(current: Long, width: Int, height: Int): Surface {
@@ -421,8 +373,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         secureRecheckTask?.let(handler::removeCallbacks); secureRecheckTask = null
         secureMasked = false; smallFrameStreak = 0; blackProbeStreak = 0
         screenWidth = 0; screenHeight = 0; screenRotation = -1
-        runCatching { session?.close() }; session = null
-        runCatching { camera?.close() }; camera = null
+        hardwareCamera?.let { runCatching { it.detach() } }; hardwareCamera = null
         runCatching { display?.release() }; display = null
         runCatching { projection?.stop() }; projection = null
         runCatching { codec?.stop() }; runCatching { codec?.release() }; codec = null
@@ -648,73 +599,3 @@ class LiveProjectionActivity : Activity() {
     }
 }
 
-/**
- * Hands runtime CAMERA permission and TOP-state FGS promotion from [LiveCameraBridgeActivity] back
- * to [LiveVideoIo] when camera capture starts without permission or from another app's foreground.
- */
-internal object LiveCameraBridge {
-    private var pending: ((Boolean) -> Unit)? = null
-
-    @Synchronized fun request(context: Context, needPermission: Boolean, result: (Boolean) -> Unit) {
-        pending?.invoke(false)
-        pending = result
-        val intent = Intent(context, LiveCameraBridgeActivity::class.java)
-            .putExtra("needPermission", needPermission)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-        runCatching { context.startActivity(intent) }.onFailure { deliver(false) }
-    }
-
-    @Synchronized fun deliver(granted: Boolean) {
-        val result = pending ?: return
-        pending = null
-        result(granted)
-    }
-}
-
-/**
- * Brief transparent Activity in `org.agentos.audio` that enters TOP state to request `CAMERA`
- * permission if needed and promote [AudioEngineService] with `FOREGROUND_SERVICE_TYPE_CAMERA`.
- */
-class LiveCameraBridgeActivity : Activity() {
-    private var settled = false
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        if(checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            promoteAndFinish(true)
-        } else if(savedInstanceState == null) {
-            requestPermissions(arrayOf(Manifest.permission.CAMERA), 2)
-        }
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        val granted = requestCode == 2 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
-        promoteAndFinish(granted)
-    }
-
-    private fun promoteAndFinish(granted: Boolean) {
-        if(settled) return
-        settled = true
-        if(granted) {
-            runCatching {
-                startForegroundService(Intent().setComponent(ComponentName(this, AudioEngineService::class.java))
-                    .setAction(AudioClient.ACTION_PROMOTE_LIVE).putExtra("camera", true))
-            }
-            // Keep this Activity in TOP state briefly so onStartCommand runs startForeground with WIU allowed.
-            android.os.Handler(mainLooper).postDelayed({
-                LiveCameraBridge.deliver(true)
-                finish()
-                overridePendingTransition(0, 0)
-            }, 150)
-            return
-        }
-        LiveCameraBridge.deliver(false)
-        finish()
-        overridePendingTransition(0, 0)
-    }
-
-    override fun onDestroy() {
-        if(isFinishing && !settled) { settled = true; LiveCameraBridge.deliver(false) }
-        super.onDestroy()
-    }
-}

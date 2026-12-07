@@ -59,7 +59,7 @@ flowchart LR
 - Lock screen: polled each watchdog tick; locking revokes camera leases and drops every camera consumer (`DEVICE_LOCKED`, Live included); new camera leases and consumers fail with `DEVICE_LOCKED` until unlock.
 - Emergency stop: revokes every lease (actuator safe stops first) and every consumer, then releases every camera output that nothing owns when that release runs, so a stream opened after the user cleared the stop keeps its camera. A request that a stop, lock or loss revoked records why and is refused even if the stop is cleared before it finishes. Latched until the user confirms Clear (`ConfirmActivity`, or the Clear action on the latched notification; both need an unlocked phone).
 - Visibility: while the camera is open, a camera foreground service posts an ongoing notification with a `taku.island.v2` capsule whose Stop button is the emergency stop.
-- `client/HardwareCameraClient`: what Live Talk's video code will call (`attach(surface, listener)`, `detach()`). Not wired into `LiveVideoIo` yet, to stay clear of the Live branch; that change lands after it merges.
+- `client/HardwareCameraClient`: how Live Talk's video code gets the camera (`consumerSizes()`, `attach(surface, listener)`, `detach()`). `LiveVideoIo` no longer opens the camera: it sizes its encoder from `consumerSizes`, attaches the encoder surface, ends the capture with the broker's reason when the consumer is dropped, and detaches before releasing the encoder. The engine build compiles this client into `TakuAudioEngine.apk`, and the audio ROM lock covers its source.
 
 ### Background camera access
 
@@ -121,6 +121,6 @@ Not covered yet: a Taku ROM build (the stock image runs the app as `priv_app_36`
 
 | Phase | Scope | Done when |
 |---|---|---|
-| P0b follow-up | ROM build with `TakuHardware`; run the acceptance script on a Taku emulator image and on a Pixel 9; wire `HardwareCameraClient` into `LiveVideoIo` after the Live branch merges and remove its direct `openCamera`. | Same 10 scenarios on the Taku image with a worker-domain reader; Live video and an agent stream run together on a Pixel 9. |
+| P0b follow-up | ROM build with `TakuHardware`; run the acceptance script on a Taku emulator image and on a Pixel 9; Live Talk already uses `HardwareCameraClient` instead of its own `openCamera`. | Same 10 scenarios on the Taku image with a worker-domain reader; Live video and an agent stream run together on a Pixel 9. |
 | P1 | Peripheral bus in the same app: `usb/list`, CDC-ACM (CH343), CH340, CP210x, FTDI; `serial/open` with `safeStopHex`, `confirm/request`; BLE GATT and RFCOMM; `connectedDevice` foreground service; E-Stop ends the controlling turn's processes; port the arm control tool. | Pixel 9 with the CH343 arm: 2 Mbaud sustained, torque-off on a killed controller, a visual-servo loop at ≥10 Hz with the cloud model only planning; Bluetooth audio routing unaffected. |
 | P2 | Sensor streams on the camera timestamp base, mDNS discovery, optional dedicated SELinux domain. | Emulator acceptance for sensors and mDNS; GUI and provider read and write the same grants. |
