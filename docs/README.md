@@ -71,3 +71,4 @@ These are the engineering docs for this repository. For user-facing installation
 - [Archived notes & pre-launch records](archive/README.md): dated milestone investigations and pre-launch checklists
 - [OS versioning research](research/os-versioning-2026-10-25.md): historical research notes on ROM versioning strategy
 - [Review & acceptance logs](reviews/HISTORICAL-LANGUAGE.md): historical verification records
+- [Native GUI preset acceptance, 2026-12-07](reviews/gui-presets-2026-12-07/README.md): 32 presets in both themes, Panel previews, device interaction evidence, and remaining runtime/design gaps
