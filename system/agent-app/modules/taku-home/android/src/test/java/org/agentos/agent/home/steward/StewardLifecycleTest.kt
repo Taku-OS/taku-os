@@ -5,6 +5,7 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.database.ContentObserver
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
@@ -35,17 +36,89 @@ class StewardLifecycleTest {
     assertFalse(flow.first())
     StewardComputers.importLegacy(context, """[{"computerId":"one","token":"test","pairedUrl":"http://one.local","urls":[]}]""")
     assertTrue(flow.first())
-    StewardComputers.removeLocal(context, "one")
+    StewardComputers.removeComputer(context, "one", null)
     assertFalse(flow.first())
   }
 
-  @Test fun disconnectingOnThisPhoneDropsOnlyThatComputersRelayBinding() {
-    for (id in listOf("desk", "server")) {
-      val paired = StewardComputers.Computer(JSONObject().put("computerId", id), "fixture-$id", emptyList())
-      StewardComputers.saveRelay(context, StewardComputers.Binding(paired, "account", "machine-$id"))
+  @Test fun accountChangeRetiresAStagedCodeIncludingOneOpenedBeforeSignIn() {
+    val handoff = RelayPairHandoff(context)
+    handoff.stage("ABCD-1234")
+    val uri = RelaySessionStore.ACCOUNT_SETTING
+    Settings.Global.putString(context.contentResolver, uri, """{"relayGeneration":"first"}""")
+    assertNotNull(handoff.pending())
+    Settings.Global.putString(context.contentResolver, uri, """{"relayGeneration":"second"}""")
+    assertNull(handoff.pending())
+    handoff.stage("EFGH-5678")
+    assertEquals("EFGH-5678", handoff.pending()?.getString("code"))
+    Settings.Global.putString(context.contentResolver, uri, null)
+    assertNull(handoff.pending())
+  }
+
+  @Test fun pairingWaitsForAnOpenWindowAndPreservesLegacyBridgeConfirmation() {
+    var confirms = 0
+    fun confirm(active: Boolean?, pin: String?, accepted: Boolean): String =
+      StewardBridge.confirmOpenPairing(JSONObject().put("pairingActive", active), pin) { code ->
+        confirms++
+        if (!accepted) throw StewardBridge.BridgeException("UNAUTHORIZED", 401)
+        code
+      }
+    fun failure(block: () -> Unit) = assertThrows(StewardBridge.BridgeException::class.java) { block() }.code
+    assertEquals("STEWARD_PAIR_REQUIRED", failure { confirm(false, null, false) })
+    assertEquals("PAIRING_INACTIVE", failure { confirm(false, "123456", false) })
+    assertEquals(0, confirms)
+    assertEquals("UNAUTHORIZED", failure { confirm(true, "123456", false) })
+    assertEquals("PAIRING_INACTIVE", failure { confirm(null, "123456", false) })
+    assertEquals("123456", confirm(null, "123456", true))
+    assertEquals("123456", confirm(true, "123456", true))
+    assertEquals(4, confirms)
+  }
+
+  @Test fun aCancelledBindCannotSaveEvenWhenTheBridgeAlreadyConfirmed() {
+    val attempt = RelayBindAttempt()
+    attempt.check()
+    attempt.cancel()
+    var saved = false
+    assertThrows(StewardBridge.BridgeException::class.java) { attempt.commit { saved = true } }
+    assertFalse(saved)
+  }
+
+  @Config(instrumentedPackages = ["org.agentos.agent.home.steward", "org.agentos.agent.home.assistant"])
+  @Test fun localDisconnectRemovesOnlyTheVisibleBindingItsIslandAndItsPreviewRoutes() {
+    val gateway = Robolectric.setupContentProvider(RelayAccountGateway::class.java, AgentGateway.AUTHORITY)
+    gateway.status = """{"signedIn":true,"scope":"one","generation":"g1","environment":"production"}"""
+    Settings.Global.putString(context.contentResolver, RelaySessionStore.ACCOUNT_SETTING, """{"relayGeneration":"g1"}""")
+    Robolectric.setupContentProvider(IslandAvailabilityProvider::class.java, "com.android.systemui.island")
+    fun bind(id: String, scope: String, machine: String) {
+      val computer = StewardComputers.Computer(JSONObject().put("computerId", id), "fixture-$id", emptyList())
+      StewardComputers.saveRelay(context, StewardComputers.Binding(computer, scope, machine))
     }
-    StewardComputers.removeRelayComputer(context, "desk")
-    assertEquals(listOf("server" to "machine-server"), StewardComputers.relay(context).map { it.computer.id to it.machineId })
+    bind("desk", "one", "desk-a"); bind("desk", "one", "desk-b")
+    bind("desk", "two", "other-account-desk"); bind("server", "one", "server")
+    val bridge = StewardBridge.get(context)
+    val version = bridge.approvalVersion("desk")!!
+    val previews = mutableListOf<String?>()
+    context.contentResolver.registerContentObserver(RelayPreviewProvider.uri, true, object : ContentObserver(null) {
+      override fun onChange(selfChange: Boolean, uri: Uri?) { previews.add(uri?.lastPathSegment) }
+    })
+    val worker = shadowOf(StewardIsland.handler.looper)
+    val manager = context.getSystemService(NotificationManager::class.java)
+    fun island() = JSONObject(manager.activeNotifications.single { it.tag == StewardIsland.TAG }
+      .notification.extras.getString("taku.island.v2")!!)
+    val snapshot = """{"synced":{"desk":1,"server":1},"sessions":[
+      {"computerId":"desk","sessionId":"d","status":"needs_you","attention":"question","title":"Desk","requestId":"d","updatedAt":1},
+      {"computerId":"server","sessionId":"s","status":"needs_you","attention":"question","title":"Server","requestId":"s","updatedAt":2}
+    ]}"""
+    StewardIsland.dispatch { bridge.syncIsland(snapshot) }
+    worker.idle()
+    assertEquals("2 needs", island().getJSONObject("compact").getJSONObject("b").getString("text"))
+    assertThrows(StewardBridge.BridgeException::class.java) { bridge.remove("desk", "stale-version") }
+    assertEquals(4, StewardComputers.relay(context).size)
+    bridge.remove("desk", version)
+    worker.idle()
+    assertEquals(listOf("other-account-desk", "server"), StewardComputers.relay(context).map { it.machineId })
+    assertEquals(listOf("desk-a", "desk-b"), previews)
+    assertEquals("Server", island().getJSONObject("expanded").getString("title"))
+    assertEquals("Reply", island().getJSONObject("compact").getJSONObject("b").getString("text"))
   }
 
   @Test fun sessionLaunchReusesTheTopActivityAndKeepsTheTarget() {

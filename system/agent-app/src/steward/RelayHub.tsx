@@ -20,25 +20,26 @@ import {FadeIn} from './Motion';
 import {relayPair, requestNotifications, watchPairings} from './native.ts';
 import {panelFeedbackBottom} from './presentation.ts';
 import {
-  approvePrompt, arrivalCandidate, bindRetry, CODE_LIFETIME_MS, computerRows, DEVICE_LOGIN_COMMAND, deviceCodeInput, deviceCodeReady,
+  approvePrompt, nextArrival, bindRetry, CODE_LIFETIME_MS, computerRows, DEVICE_LOGIN_COMMAND, deviceCodeInput, deviceCodeReady,
   hubScreen, machineName, newPairingCode, quotaLine, RESTART_COMMAND, rowAction, rowStatus, setupPrompt, setupPromptParts, setupStep,
-  spacedCode, ARRIVAL_POLL_MS, type ComputerRow, type RelayInspection, type RelayMachine,
+  spacedCode, setupAttempt, pollSerially, ARRIVAL_POLL_MS, type ComputerRow, type RelayInspection, type RelayMachine,
 } from './relayFlow.ts';
 import {Toast, useNow} from './SessionCards';
 import {steward, useProjectsOverview} from './store.ts';
 import {IconButton, PillButton, ink, type, ui} from './ui';
-import type {RelayAccount} from './useRelayAccount.ts';
+import {useForegroundSignal, type RelayAccount} from './useRelayAccount.ts';
 
 /** D: this phone's approval on a computer that is set up but hasn't paired this phone. */
 interface Approval {machineId: string; name: string; code: string; issuedAt: number; mode: 'copy' | 'enter'; copied: boolean; pin: string; error: string}
 
 export function RelayHub({relay, adding, closable, pairMachine, bottomInset, keyboardVisible, onClose, onAdd, onShowComputers, onManage, onOpen, onBound}: {
   relay: RelayAccount; adding: boolean; closable: boolean; pairMachine: string | null; bottomInset: number; keyboardVisible: boolean;
-  onClose: () => void; onAdd: () => void; onShowComputers: () => void; onManage: () => void;
+  onClose: () => void; onAdd: () => void; onShowComputers: (message?: string) => void; onManage: () => void;
   onOpen: (computerId: string) => void; onBound: (computerId: string, fresh: boolean) => void;
 }) {
   const overview = useProjectsOverview();
   const {refresh, fail} = relay;
+  const foreground = useForegroundSignal();
   const onBoundLatest = useRef(onBound);
   useLayoutEffect(() => { onBoundLatest.current = onBound; });
   const now = useNow();
@@ -49,12 +50,11 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
 
   // ---- B: setup with the phone's code ----
   const [code, setCode] = useState(() => ({value: newPairingCode(), issuedAt: Date.now()}));
-  const [copied, setCopied] = useState(false);
+  const [attempt, setAttempt] = useState<ReturnType<typeof setupAttempt> | null>(null);
+  const copied = attempt !== null;
   const [excerptOpen, setExcerptOpen] = useState(false);
   const [arriving, setArriving] = useState<{id: string; name: string} | null>(null);
-  const [refused, setRefused] = useState<ReadonlySet<string>>(() => new Set());
   const [setupError, setSetupError] = useState('');
-  const known = useRef<ReadonlySet<string>>(new Set());
 
   // ---- E: a computer without a browser ----
   const [deviceOpen, setDeviceOpen] = useState(false);
@@ -71,6 +71,7 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
   const [restart, setRestart] = useState<string | null>(null);
   const [listError, setListError] = useState('');
   const [approval, setApproval] = useState<Approval | null>(null);
+  const manualApproval = useForegroundSignal(approval?.mode === 'enter' ? approval.machineId : undefined);
   const request = useRef(false);
   const reveal = (field: React.ComponentRef<typeof TextInput> | null) => revealField(scroll, field);
   const deviceField = useRef<React.ComponentRef<typeof TextInput>>(null);
@@ -80,16 +81,18 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
 
   /** One Relay request at a time from this page; a failure shows where it was asked. */
   const perform = useCallback(async (label: string, action: () => Promise<void>, onError: (text: string) => void) => {
-    if (request.current) return;
+    if (request.current || !foreground || foreground.aborted) return;
     request.current = true;
     setBusy(label);
     try { await action(); }
-    catch (failure) { onError(fail(failure)); }
+    catch (failure) { if (!foreground.aborted) onError(fail(failure)); }
     finally { request.current = false; setBusy(''); }
-  }, [fail]);
+  }, [fail, foreground]);
 
-  const bound = useCallback(async (computerId: string, fresh: boolean) => {
+  const bound = useCallback(async (computerId: string, fresh: boolean, signal: AbortSignal) => {
+    if (signal.aborted) return;
     await steward.syncPairings();
+    if (signal.aborted) return;
     // Lock-screen cards need the notification permission; ask once a computer can send them.
     void requestNotifications();
     onBoundLatest.current(computerId, fresh);
@@ -100,7 +103,7 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
     const timer = setInterval(() => {
       if (Date.now() - code.issuedAt < CODE_LIFETIME_MS) return;
       setCode({value: newPairingCode(), issuedAt: Date.now()});
-      setCopied(false);
+      setAttempt(null); setArriving(null); setSetupError('');
     }, 15_000);
     return () => clearInterval(timer);
   }, [code.issuedAt]);
@@ -116,66 +119,55 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
   }, [approvalIssued]);
 
   // B: after the prompt is copied, look for the computer on the account and bind it with the same code.
-  const binding = useRef(false);
-  useEffect(() => {
-    if (!copied || relay.signedIn !== true) return;
-    let stopped = false;
-    const tick = async () => {
-      if (stopped || binding.current || AppState.currentState !== 'active') return;
-      const machines = await refresh();
-      if (stopped || !machines) return;
-      const candidate = arrivalCandidate(machines, known.current, refused);
-      if (!candidate) return;
-      const arrived = !known.current.has(candidate.id);
-      if (arrived) setArriving({id: candidate.id, name: machineName(candidate)});
-      binding.current = true;
+  const showComputers = useRef(onShowComputers);
+  useLayoutEffect(() => { showComputers.current = onShowComputers; });
+  useLayoutEffect(() => {
+    if (!attempt || !foreground || relay.signedIn !== true || screen !== 'setup') return;
+    return pollSerially(foreground, ARRIVAL_POLL_MS, async signal => {
+      const candidate = await nextArrival(refresh, attempt, signal, code.issuedAt);
+      if (signal.aborted) return;
+      if (candidate === 'choose') {
+        setAttempt(null); setArriving(null);
+        showComputers.current('Several computers came online. Choose your computer.');
+        return;
+      }
+      if (!candidate) { setArriving(null); return; }
+      setArriving({id: candidate.id, name: machineName(candidate)});
       try {
-        const computer = await relayPair.bind(candidate.id, code.value);
-        if (!stopped) await bound(computer.computerId, true);
-        else void steward.syncPairings();
+        const computer = await relayPair.bind(candidate.id, code.value, signal);
+        await bound(computer.computerId, true, signal);
       } catch (failure) {
-        if (stopped) return;
+        if (signal.aborted) return;
         const next = bindRetry(failure);
         if (next === 'retry') return;
-        setRefused(current => new Set([...current, candidate.id]));
+        attempt.refused.add(candidate.id);
         setArriving(null);
-        if (arrived) setSetupError(next === 'rejected' ? `${machineName(candidate)} didn’t accept this phone’s code. Copy the setup prompt again.` : fail(failure));
-      } finally { binding.current = false; }
-    };
-    void tick();
-    const timer = setInterval(() => { void tick(); }, ARRIVAL_POLL_MS);
-    return () => { stopped = true; clearInterval(timer); };
-  }, [copied, code.value, refused, refresh, fail, bound, relay.signedIn]);
+        setSetupError(next === 'rejected' ? `${machineName(candidate)} didn’t accept this phone’s code. Copy the setup prompt again.` : fail(failure));
+      }
+    });
+  }, [attempt, foreground, relay.signedIn, screen, refresh, code, bound, fail]);
 
-  // D: once the approval prompt is copied, try the phone's code until the computer's bridge takes it.
-  const approvalNow = useRef(approval);
-  useLayoutEffect(() => { approvalNow.current = approval; });
-  const approving = approval?.copied ? `${approval.machineId}\n${approval.code}` : '';
-  useEffect(() => {
-    const current = approvalNow.current;
-    if (!approving || !current) return;
-    let stopped = false;
-    const {machineId, code: value, name} = current;
-    const tick = async () => {
-      if (stopped || binding.current || AppState.currentState !== 'active') return;
-      binding.current = true;
+  // D: the computer can take several polls to open its approval window after the prompt is copied.
+  const approvalId = approval?.copied ? approval.machineId : null;
+  const approvalCode = approval?.code;
+  useLayoutEffect(() => {
+    if (!approvalId || !approvalCode || !foreground || screen !== 'computers') return;
+    return pollSerially(foreground, ARRIVAL_POLL_MS, async signal => {
+      if (Date.now() - approvalIssued >= CODE_LIFETIME_MS) return;
       try {
-        const computer = await relayPair.bind(machineId, value);
-        if (stopped) { void steward.syncPairings(); return; }
-        setApproval(null);
-        await bound(computer.computerId, true);
+        const computer = await relayPair.bind(approvalId, approvalCode, signal);
+        await bound(computer.computerId, true, signal);
       } catch (failure) {
-        if (stopped) return;
+        if (signal.aborted) return;
         const next = bindRetry(failure);
         if (next === 'retry') return;
-        setApproval(current => current?.machineId !== machineId ? current : next === 'rejected'
-          ? {...current, mode: 'enter', copied: false, pin: '', error: `${name} is waiting for a different code. Enter the code it shows.`}
-          : {...current, copied: false, error: fail(failure)});
-      } finally { binding.current = false; }
-    };
-    const timer = setInterval(() => { void tick(); }, ARRIVAL_POLL_MS);
-    return () => { stopped = true; clearInterval(timer); };
-  }, [approving, fail, bound]);
+        const error = next === 'rejected' ? null : fail(failure);
+        setApproval(current => current?.machineId !== approvalId ? current : error === null
+          ? {...current, mode: 'enter', copied: false, pin: '', error: `${current.name} is waiting for a different code. Enter the code it shows.`}
+          : {...current, copied: false, error});
+      }
+    });
+  }, [approvalId, approvalCode, approvalIssued, foreground, screen, bound, fail]);
 
   const startApproval = useCallback((machine: RelayMachine) => {
     setApproval({machineId: machine.id, name: machineName(machine), code: newPairingCode(), issuedAt: Date.now(), mode: 'copy', copied: false, pin: '', error: ''});
@@ -199,14 +191,15 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
     setInspection(await relayPair.inspect(input));
   }, text => setDeviceNote({text, error: true})), [perform]);
   useEffect(() => {
-    if (!pending || pending.id === reviewed.current || relay.signedIn !== true || relay.retryUntil || busy) return;
-    reviewed.current = pending.id;
+    if (!foreground || foreground.aborted || !pending || pending.id === reviewed.current || relay.signedIn !== true || relay.retryUntil || busy) return;
     queueMicrotask(() => {
+      if (foreground.aborted || reviewed.current === pending.id) return;
+      reviewed.current = pending.id;
       setDeviceOpen(true);
       setDeviceCode(deviceCodeInput(pending.code));
       void inspect(pending.code);
     });
-  }, [pending, relay.signedIn, relay.retryUntil, busy, inspect]);
+  }, [pending, relay.signedIn, relay.retryUntil, busy, inspect, foreground]);
 
   const decide = (approve: boolean) => {
     const current = inspection;
@@ -219,7 +212,7 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
       setDeviceNote({text: approve ? `${name} is on your Taku account.` : `Declined ${name}.`, error: false});
       const machines = await refresh();
       // Without the setup prompt its bridge has no code from this phone yet: approve it from the list.
-      if (approve && !copied && machines?.length) {
+      if (foreground && !foreground.aborted && approve && !copied && machines?.length) {
         say(`${name} is on your Taku account`);
         onShowComputers();
       }
@@ -227,21 +220,26 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
   };
 
   const copySetup = async () => {
-    if (!(await Clipboard.setStringAsync(setupPrompt(code.value)))) return;
-    if (!copied) known.current = new Set((relay.machines ?? []).map(machine => machine.id));
-    setSetupError('');
-    setCopied(true);
+    if (!foreground || foreground.aborted) return;
+    // Finish reading the baseline before the prompt can reach a new computer.
+    const machines = attempt ? relay.machines : await refresh();
+    if (foreground.aborted) return;
+    if (!machines) { setSetupError('Couldn’t check your computers. Try copying again.'); return; }
+    if (!(await Clipboard.setStringAsync(setupPrompt(code.value))) || foreground.aborted) return;
+    setSetupError(''); setArriving(null);
+    setAttempt(setupAttempt(machines, attempt));
   };
 
   const connect = (row: ComputerRow) => {
     const machine = row.machine;
-    if (!machine) return;
+    if (!machine || !foreground) return;
     setListError('');
     void perform(`connect:${machine.id}`, async () => {
       try {
-        const computer = await relayPair.bind(machine.id);
-        await bound(computer.computerId, false);
+        const computer = await relayPair.bind(machine.id, undefined, foreground);
+        await bound(computer.computerId, false, foreground);
       } catch (failure) {
+        if (foreground.aborted) return;
         if (bindRetry(failure) !== 'needsCode') throw failure;
         startApproval(machine);
       }
@@ -250,13 +248,13 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
 
   const confirmPin = () => {
     const current = approval;
-    if (!current || current.pin.length !== 6) return;
+    if (!current || !manualApproval || current.mode !== 'enter' || current.pin.length !== 6) return;
     void perform('approve', async () => {
       try {
-        const computer = await relayPair.bind(current.machineId, current.pin);
-        setApproval(null);
-        await bound(computer.computerId, true);
+        const computer = await relayPair.bind(current.machineId, current.pin, manualApproval);
+        await bound(computer.computerId, true, manualApproval);
       } catch (failure) {
+        if (manualApproval.aborted) return;
         const next = bindRetry(failure);
         const text = next === 'rejected' ? `That code didn’t match. Check the code on ${current.name}.`
           : next === 'retry' ? `Pairing isn’t open on ${current.name}. Ask its agent to start pairing again.` : fail(failure);
@@ -328,7 +326,7 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
                 const current = approval;
                 if (!current) return;
                 void Clipboard.setStringAsync(approvePrompt(current.code)).then(done => {
-                  if (done) setApproval(value => value ? {...value, copied: true, error: ''} : value);
+                  if (done && foreground && !foreground.aborted) setApproval(value => value?.machineId === current.machineId && value?.code === current.code ? {...value, copied: true, error: ''} : value);
                 });
               }}
               onConfirm={confirmPin} onCancel={() => setApproval(null)}/>)}

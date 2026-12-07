@@ -108,13 +108,15 @@ object StewardComputers {
     })
   }
 
-  @Synchronized internal fun removeLocal(context: Context, id: String) {
-    write(context, LOCAL, read(context, LOCAL).filter { it.optString("computerId") != id })
-  }
-
-  /** Drops this phone's Steward pairing with [id] in every account; the Relay machine stays on its account. */
-  @Synchronized internal fun removeRelayComputer(context: Context, id: String) {
-    write(context, RELAY, read(context, RELAY).filter { it.optString("computerId") != id })
+  /** Commit both local stores together and return only the Preview routes this removal retired. */
+  @Synchronized internal fun removeComputer(context: Context, id: String, scope: String?): List<String> {
+    val local = read(context, LOCAL).filter { it.optString("computerId") != id }
+    val (removed, kept) = read(context, RELAY).partition {
+      scope != null && it.optString("scope") == scope && it.optString("computerId") == id
+    }
+    if (!prefs(context).edit().putString(LOCAL, JSONArray(local).toString())
+        .putString(RELAY, JSONArray(kept).toString()).commit()) throw StewardBridge.BridgeException("STORAGE_ERROR")
+    return removed.map { it.getString("machineId") }
   }
 
   private fun write(context: Context, key: String, values: Collection<JSONObject>) {
@@ -167,7 +169,7 @@ internal class StewardBridge private constructor(private val context: Context) {
   private data class Machines(val account: RelaySessionStore.Account, val rows: List<JSONObject>, val until: Long)
   private val selections = java.util.concurrent.ConcurrentHashMap<String, Selected>()
   private val activeStreams = java.util.concurrent.ConcurrentHashMap<String, Stream>()
-  private val listeners = CopyOnWriteArraySet<() -> Unit>()
+  private val listeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
   private val media = LinkedHashMap<String, Media>()
   private val pendingPair = LinkedHashMap<String, PairInspection>()
   private data class Media(val id: String, val path: String, val version: String, val until: Long)
@@ -201,12 +203,12 @@ internal class StewardBridge private constructor(private val context: Context) {
     activeStreams.values.forEach { it.call.cancel() }
   }
 
-  fun listen(listener: () -> Unit): AutoCloseable {
+  fun listen(listener: (Boolean) -> Unit): AutoCloseable {
     listeners.add(listener)
     return AutoCloseable { listeners.remove(listener) }
   }
 
-  private fun changed() { listeners.forEach { it() } }
+  private fun changed(accountChanged: Boolean = false) { listeners.forEach { it(accountChanged) } }
   fun pairHandoffChanged() = changed()
 
   private fun relayBindings(account: RelaySessionStore.Account?): List<StewardComputers.Binding> =
@@ -234,7 +236,7 @@ internal class StewardBridge private constructor(private val context: Context) {
         StewardIsland.removeComputers(context, ids - localIds)
       }
     }
-    changed()
+    changed(accountChanged = true)
   }
 
   fun discover(base: String, timeout: Long): JSONObject {
@@ -379,14 +381,19 @@ internal class StewardBridge private constructor(private val context: Context) {
   }
 
   /** Disconnect on this phone: the LAN pairing or Relay binding goes; unlinking from the account is [unlinkMachine]. */
-  fun remove(id: String) {
-    val old = StewardComputers.local(context).map { it.id }.toSet() + StewardComputers.relay(context).map { it.computer.id }
-    StewardComputers.removeLocal(context, id)
-    StewardComputers.removeRelayComputer(context, id)
+  fun remove(id: String, expected: String) {
+    val account = linkedAccount(id)
+    val old = StewardComputers.local(context).map { it.id }.toSet() + relayBindings(account).map { it.computer.id }
+    if (version(id, account) != expected) fail("ERR_SESSION_REPLACED")
+    val removed = StewardComputers.removeComputer(context, id, account?.scope)
     StewardComputers.publishRelay(context, relay.publishedAccount())
     disconnect(id)
     synchronized(media) { media.values.removeAll { it.id == id } }
-    StewardIsland.dispatch { StewardNotifications.cancelRemoved(context, setOf(id), old) }
+    for (machineId in removed) RelayPreviewProvider.clear(context, machineId)
+    StewardIsland.dispatch {
+      StewardNotifications.cancelRemoved(context, setOf(id), old)
+      StewardIsland.removeComputers(context, setOf(id))
+    }
     changed()
   }
 
@@ -481,11 +488,13 @@ internal class StewardBridge private constructor(private val context: Context) {
     return JSONObject().put("approved", approve).put("status", reply.optString("status"))
   }
 
-  fun bindRelay(machineId: String, code: String?, device: String): JSONObject {
+  fun bindRelay(machineId: String, code: String?, device: String, attempt: RelayBindAttempt): JSONObject {
+    attempt.check()
     val account = relay.requireAccount()
     val route = relay.route(account, machine(account, machineId), "steward")
     val unpaired = RelayBridgeTransport(relay, route, null)
-    val id = JSONObject(unpaired.request("GET", "/api/info", null, 4000, false)).optString("computerId")
+    val info = JSONObject(unpaired.request("GET", "/api/info", null, 4000, false))
+    val id = info.optString("computerId")
     if (!StewardSessionActivity.Ids.valid(id, id)) fail("WRONG_ENVIRONMENT")
     val local = StewardComputers.local(context).firstOrNull { it.id == id }
       ?: StewardComputers.relay(context).firstOrNull { it.scope == account.scope && it.computer.id == id }?.computer
@@ -493,13 +502,17 @@ internal class StewardBridge private constructor(private val context: Context) {
       try { verify(RelayBridgeTransport(relay, route, it.token), it); true }
       catch (e: BridgeException) { if (e.code != "WRONG_ENVIRONMENT") throw e; false }
     }
-    val computer = verified ?: pair(unpaired, id, code ?: fail("STEWARD_PAIR_REQUIRED"), device).also {
-      verify(RelayBridgeTransport(relay, route, it.token), it)
-    }
+    val computer = verified ?: confirmOpenPairing(info, code) { pin ->
+      attempt.check()
+      pair(unpaired, id, pin, device)
+    }.also { verify(RelayBridgeTransport(relay, route, it.token), it) }
     if (relay.account() != account) fail("ERR_SESSION_REPLACED")
-    StewardComputers.saveRelay(context, StewardComputers.Binding(computer, account.scope, machineId))
-    selections.remove(computer.id)
-    StewardComputers.publishRelay(context, account)
+    attempt.commit {
+      if (relay.publishedAccount() != account) fail("ERR_SESSION_REPLACED")
+      StewardComputers.saveRelay(context, StewardComputers.Binding(computer, account.scope, machineId))
+      selections.remove(computer.id)
+      StewardComputers.publishRelay(context, account)
+    }
     changed()
     return metadata(computer, account)
   }
@@ -539,6 +552,20 @@ internal class StewardBridge private constructor(private val context: Context) {
   }
 
   companion object {
+    internal fun <T> confirmOpenPairing(info: JSONObject, code: String?, confirm: (String) -> T): T {
+      val pin = code ?: fail("STEWARD_PAIR_REQUIRED")
+      val active = info.opt("pairingActive") as? Boolean
+      if (active == false) fail("PAIRING_INACTIVE")
+      try { return confirm(pin) }
+      catch (e: BridgeException) {
+        // A bridge without the flag can accept a valid code. Its generic 401 cannot establish a mismatch.
+        if (active == null && e.source == "steward" && e.status == 401 && e.code in setOf("UNAUTHORIZED", "HTTP_401")) {
+          fail("PAIRING_INACTIVE")
+        }
+        throw e
+      }
+    }
+
     private val methods = setOf("GET", "POST", "PATCH", "DELETE")
     private const val idPattern = "(?:[a-zA-Z0-9._:@-]|%3[Aa]|%40){1,160}"
     private val businessPath = Regex("/api/(?:projects|sessions(?:/$idPattern(?:/(?:message|approve|answer|stop|approval-grants))?)?)")
@@ -549,4 +576,12 @@ internal class StewardBridge private constructor(private val context: Context) {
     }
     private fun fail(code: String): Nothing = throw BridgeException(code)
   }
+}
+
+/** The screen owns this attempt. Cancellation and the local binding commit have a single order. */
+internal class RelayBindAttempt {
+  private var cancelled = false
+  @Synchronized fun cancel() { cancelled = true }
+  @Synchronized fun check() { if (cancelled) throw StewardBridge.BridgeException("BIND_CANCELLED") }
+  @Synchronized fun commit(save: () -> Unit) { check(); save() }
 }

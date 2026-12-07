@@ -5,8 +5,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
 import {BridgeError} from './client.ts';
+import {RelayAccountState} from './relayAccountState.ts';
 import {
-  accountLabel, approvePrompt, arrivalCandidate, bindRetry, computerRows, deferred, deviceCodeInput, deviceCodeReady, hubScreen,
+  accountLabel, approvePrompt, nextArrival, setupAttempt, pollSerially, bindRetry, computerRows, deferred, deferDisconnect, deviceCodeInput, deviceCodeReady, hubScreen,
   isRejectedPairingCode, machineName, manageActions, newPairingCode, osLabel, quotaLine, rowAction, rowStatus, setupPrompt,
   setupPromptParts, setupStep, spacedCode, DISCONNECT_UNDO_MS, RESTART_COMMAND,
 } from './relayFlow.ts';
@@ -31,8 +32,7 @@ test('the account picks the screen: C signed out, B with no computer or when add
   // The hub reads status and machines, and keeps showing setup while a copied prompt is pending.
   const hub = code('RelayHub.tsx');
   assert.match(hub, /hubScreen\(\{signedIn: relay\.signedIn, machines: relay\.machines, adding: adding \|\| copied\}\)/);
-  const account = code('useRelayAccount.ts');
-  assert.match(account, /const status = await relayPair\.status\(\);[\s\S]*?relayPair\.machines\(\)/);
+  assert.match(code('useRelayAccount.ts'), /status: relayPair.status, machines: relayPair.machines/);
   // My projects lands on the hub when nothing is connected on this phone.
   assert.match(code('MyProjectsPanel.tsx'), /unpaired && view\.kind === 'list' \? \{kind: 'computers', adding: false, pairMachine: null, closeTo: null\}/);
 });
@@ -61,20 +61,35 @@ test('B: the setup prompt carries the phone code, the browser sign-in, the devic
   assert.doesNotMatch(prompt, /Melo/);
 });
 
-test('B: after copying, the phone binds the computer that shows up with the same code, then opens its folders', () => {
+test('B: after copying, the phone binds the computer that shows up with the same code, then opens its folders', async () => {
   const known = new Set(['old']);
   const machines = [machine('old'), machine('bound', {computerId: 'c1'}), machine('off', {online: false}),
     machine('gone', {status: 'revoked'}), machine('new')];
-  assert.equal(arrivalCandidate(machines, known, new Set()).id, 'new');
-  assert.equal(arrivalCandidate(machines, known, new Set(['new'])).id, 'old');
-  assert.equal(arrivalCandidate(machines, known, new Set(['new', 'old'])), null);
-  assert.equal(arrivalCandidate([machine('s', {status: 'suspended'})], new Set(), new Set()), null);
+  const first = setupAttempt([machine('old')], null);
+  const foreground = new AbortController();
+  const read = (rows, attempt = first) => nextArrival(async () => rows, attempt, foreground.signal, Date.now());
+  assert.deepEqual(first.known, known);
+  assert.equal((await read(machines)).id, 'new');
+  assert.equal(await read([machine('old'), machine('s', {status: 'suspended'})]), null);
+  assert.equal(await read([...machines, machine('second')]), 'choose');
+  first.refused.add('new');
+  assert.equal(await read(machines), null);
+  const recopied = setupAttempt(machines, first);
+  assert.deepEqual([...recopied.known], ['old']);
+  assert.equal((await read(machines, recopied)).id, 'new');
+  const delayed = Promise.withResolvers();
+  const afterClose = nextArrival(() => delayed.promise, recopied, foreground.signal, Date.now());
+  foreground.abort();
+  delayed.resolve(machines);
+  assert.equal(await afterClose, null);
   // Not ready yet (bridge not exposed or not pairing): keep polling. Refused: stop for that computer.
   for (const code of ['PAIRING_INACTIVE', 'TARGET_NOT_FOUND', 'MACHINE_OFFLINE', 'UNREACHABLE', 'TIMEOUT', 'HTTP_502']) {
     assert.equal(bindRetry(new BridgeError('x', code)), 'retry', code);
   }
   assert.equal(bindRetry(new BridgeError('x', 'INVALID_CODE')), 'rejected');
   assert.equal(bindRetry(new BridgeError('x', 'HTTP_401', 401)), 'rejected');
+  assert.equal(bindRetry(new BridgeError('x', 'ERR_UNAUTHORIZED', 401, 'gate')), 'failed');
+  assert.equal(bindRetry(new BridgeError('x', 'PAIRING_INACTIVE', 401)), 'retry');
   assert.equal(bindRetry(new BridgeError('x', 'STEWARD_PAIR_REQUIRED')), 'needsCode');
   assert.equal(bindRetry(new BridgeError('x', 'MACHINE_REVOKED')), 'failed');
   assert.equal(bindRetry(new Error('boom')), 'failed');
@@ -84,16 +99,62 @@ test('B: after copying, the phone binds the computer that shows up with the same
     setupStep({copied: true, arriving: 'm', bound: false}), setupStep({copied: true, arriving: 'm', bound: true}),
   ], [0, 1, 2, 3]);
   const hub = code('RelayHub.tsx');
-  assert.match(hub, /const candidate = arrivalCandidate\(machines, known\.current, refused\);/);
-  assert.match(hub, /const computer = await relayPair\.bind\(candidate\.id, code\.value\);\s*if \(!stopped\) await bound\(computer\.computerId, true\);/);
-  assert.match(hub, /setInterval\(\(\) => \{ void tick\(\); \}, ARRIVAL_POLL_MS\)/);
-  // The baseline is the account as it was when the prompt was copied.
-  assert.match(hub, /if \(!copied\) known\.current = new Set\(\(relay\.machines \?\? \[\]\)\.map\(machine => machine\.id\)\);/);
+  assert.match(hub, /if \(candidate === 'choose'\) \{[\s\S]*?showComputers.current\([\s\S]*?return;/);
+  assert.match(hub, /if \(next === 'retry'\) return;\s*attempt.refused.add/);
   // A fresh pairing goes straight to the real Shared folders flow.
   const panel = code('MyProjectsPanel.tsx');
   assert.match(panel, /if \(fresh\) setView\(\{kind: 'folders', computerId, closeTo: LIST\}\);/);
   assert.match(panel, /<SharedFolders key=\{effective\.computerId\} computerId=\{effective\.computerId\}/);
   assert.match(code('SharedFolders.tsx'), /steward\.setProjectShared\(computerId, project\.id, shared\)/);
+});
+
+test('slow reads share the account request and a new generation clears old rows, quota and chip before reading', async () => {
+  let machines = async () => ({machines: [machine('old')], quota});
+  let reads = 0;
+  const state = new RelayAccountState({status: async () => ({signedIn: true}),
+    machines: () => { reads++; return machines(); }, email: async () => 'older@example.com'});
+  await state.refresh();
+  assert.equal(state.get().account.label, 'ol•••@example.com');
+  const slow = Promise.withResolvers();
+  machines = () => slow.promise;
+  const old = state.refresh();
+  assert.equal(state.refresh(), old);
+  await Promise.resolve();
+  assert.equal(reads, 2);
+  state.reset();
+  const cleared = state.get();
+  assert.deepEqual([cleared.machines, cleared.quota, cleared.account, cleared.signedIn], [null, null, null, null]);
+  machines = async () => { throw new Error('offline'); };
+  await state.refresh();
+  slow.resolve({machines: [machine('stale')], quota});
+  assert.equal(await old, null);
+  assert.equal(state.get().machines, null);
+  assert.equal(state.get().quota, null);
+  assert.equal(state.get().account, null);
+  assert.ok(state.get().error);
+});
+
+test('polls wait until the last tick settles and both backgrounding and closing retire slow work', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  for (const cancel of ['background', 'close']) {
+    const foreground = new AbortController();
+    let pending = Promise.withResolvers(), starts = 0, completions = 0;
+    const stop = pollSerially(foreground.signal, 3000, async signal => {
+      starts++; await pending.promise;
+      if (!signal.aborted) completions++;
+    });
+    t.mock.timers.tick(9000);
+    assert.equal(starts, 1);
+    pending.resolve(); await Promise.resolve(); await Promise.resolve();
+    pending = Promise.withResolvers();
+    t.mock.timers.tick(3000);
+    assert.equal(starts, 2);
+    if (cancel === 'background') foreground.abort();
+    else stop();
+    pending.resolve(); await Promise.resolve(); await Promise.resolve();
+    t.mock.timers.tick(9000);
+    assert.deepEqual([starts, completions], [2, 1]);
+  }
 });
 
 test('A: one tray of computers, the action at the end of each row', () => {
@@ -136,8 +197,7 @@ test('the account chip shows the signed-in account, masked, or just Taku account
   const kit = code('ComputerKit.tsx');
   assert.match(kit, /\{account \? <View style=\{kit\.avatar\}>[\s\S]*?: <ProjectsMark size=\{22\}\/>\}/);
   assert.match(kit, />Taku account<\/Text>/);
-  assert.match(code('useRelayAccount.ts'), /callAgent<\{email\?: string \| null\}>\('takuAccountRead'\)\.catch\(\(\) => null\)/);
-  assert.match(code('useRelayAccount.ts'), /setAccount\(accountLabel\(state\?\.email\)\)/);
+  assert.match(code('useRelayAccount.ts'), /'takuAccountRead'/);
   for (const file of readdirSync(new URL('./', import.meta.url)).filter(name => /\.tsx?$/.test(name))) {
     assert.doesNotMatch(code(file), /\bMelo\b/, file);
   }
@@ -150,11 +210,11 @@ test('D: STEWARD_PAIR_REQUIRED opens the approval inside that computer\'s tile, 
   assert.match(hub, /approval \? \{text: 'Waiting for approval', tone: 'wait' as const\}/);
   // Copy → the phone tries its own code every 3 s until the computer's bridge takes it.
   assert.match(hub, /Clipboard\.setStringAsync\(approvePrompt\(current\.code\)\)/);
-  assert.match(hub, /const computer = await relayPair\.bind\(machineId, value\);/);
+  assert.match(hub, /const computer = await relayPair\.bind\(approvalId, approvalCode, signal\);/);
   assert.match(hub, /Waiting for \$\{name\} to approve…/);
   // Or the code the computer shows.
   assert.match(hub, /\{label: 'Enter a code instead', onPress: \(\) => onChange\(\{mode: 'enter'/);
-  assert.match(hub, /const computer = await relayPair\.bind\(current\.machineId, current\.pin\);/);
+  assert.match(hub, /const computer = await relayPair\.bind\(current\.machineId, current\.pin, manualApproval\);/);
   assert.match(hub, /<PillButton label="Confirm" minWidth=\{104\}/);
   // Manage computers hands a computer that needs approval to the list.
   assert.match(code('ManageComputers.tsx'), /if \(bindRetry\(failure\) !== 'needsCode'\) throw failure;\s*onApprove\(machine\.id\);/);
@@ -208,7 +268,8 @@ test('F: disconnect waits 5 s for Undo; unlink asks first in a dialog about ever
   assert.deepEqual([bound, unbound].map(row => rowStatus(row, NOW, 'manage').text), ['Connected on this phone', 'Online · not on this phone']);
 
   const manage = code('ManageComputers.tsx');
-  assert.match(manage, /const pending = deferred\(\(\) => \{[\s\S]*?steward\.removeComputer\(computerId\)[\s\S]*?\}, DISCONNECT_UNDO_MS\);/);
+  assert.match(manage, /\(\) => steward.removeComputer\(computerId, version\)/);
+  assert.match(manage, /onDisconnectError\('Couldn’t disconnect the computer. Try again.'\)/);
   assert.match(manage, /<UndoBar message=\{undo\}/);
   assert.match(manage, /for \(const pending of disconnects\.current\.values\(\)\) pending\.flush\(\);/);
   assert.match(manage, /const result = await relayPair\.unlink\(machine\.id\);/);
@@ -223,9 +284,30 @@ test('F: disconnect waits 5 s for Undo; unlink asks first in a dialog about ever
   assert.match(manage, /if \(action === 'folders' && row\.computerId\) onFolders\(row\.computerId\);/);
   // Native disconnect drops the Relay binding too, and nothing on the account.
   const bridge = readFileSync(new URL('../../modules/taku-home/android/src/main/java/org/agentos/agent/home/steward/StewardBridge.kt', import.meta.url), 'utf8');
-  const remove = bridge.slice(bridge.indexOf('  fun remove(id: String)'), bridge.indexOf('  fun approvalVersion('));
-  assert.match(remove, /StewardComputers\.removeRelayComputer\(context, id\)/);
+  const remove = bridge.slice(bridge.indexOf('  fun remove(id: String,'), bridge.indexOf('  fun approvalVersion('));
+  assert.match(remove, /StewardComputers\.removeComputer\(context, id, account\?\.scope\)/);
   assert.doesNotMatch(remove, /relay\.control|machines\/revoke|relay\.revoke/);
+});
+
+test('inactive, background and close flush one native disconnect; a failure reaches the user and restores the row', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  for (const state of ['inactive', 'background', 'close', 'undo']) {
+    let change, calls = 0, errors = 0, restored = 0, unsubscribed = 0;
+    const pending = deferDisconnect(async () => { calls++; throw new Error('storage failed'); },
+      () => { errors++; }, () => { restored++; },
+      listener => { change = listener; return {remove() { unsubscribed++; }}; });
+    change('active');
+    t.mock.timers.tick(DISCONNECT_UNDO_MS - 1);
+    assert.equal(calls, 0);
+    if (state === 'undo') pending.cancel();
+    else if (state === 'close') pending.flush();
+    else change(state);
+    assert.equal(calls, state === 'undo' ? 0 : 1);
+    pending.flush();
+    t.mock.timers.tick(DISCONNECT_UNDO_MS);
+    await Promise.resolve(); await Promise.resolve();
+    assert.deepEqual([calls, errors, restored, unsubscribed], state === 'undo' ? [0, 0, 0, 1] : [1, 1, 1, 1]);
+  }
 });
 
 test('the four-way choice and every LAN pairing entry are gone', () => {

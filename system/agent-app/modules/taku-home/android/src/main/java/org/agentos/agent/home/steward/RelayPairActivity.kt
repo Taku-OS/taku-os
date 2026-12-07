@@ -41,6 +41,7 @@ internal class RelayPairHandoff(private val context: Context) {
 
   fun stage(code: String) {
     prefs.edit().putString("code", code).putString("id", UUID.randomUUID().toString())
+      .putString("generation", RelaySessionStore.publishedGeneration(context))
       .putLong("created", SystemClock.elapsedRealtime()).commit()
   }
 
@@ -48,10 +49,15 @@ internal class RelayPairHandoff(private val context: Context) {
     val time = SystemClock.elapsedRealtime() - prefs.getLong("created", -1)
     val code = prefs.getString("code", null)
     val id = prefs.getString("id", null)
-    if (time !in 0..180_000L || code == null || id == null) {
+    val generation = prefs.getString("generation", null)
+    val current = RelaySessionStore.publishedGeneration(context)
+    val retired = generation != null && generation != current
+    if (retired || time !in 0..180_000L || code == null || id == null) {
       if (id != null) clear(id)
       return null
     }
+    // A link opened while signed out belongs to the account that first reviews it.
+    if (generation == null && current != null) prefs.edit().putString("generation", current).apply()
     return Bundle().apply { putString("id", id); putString("code", code) }
   }
 

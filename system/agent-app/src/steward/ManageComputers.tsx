@@ -5,27 +5,29 @@
  * from the account for every device and stops Taku Relay there, so it asks first.
  */
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Animated, Modal, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {Animated, AppState, Modal, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {AccountChip, ActionRow, ComputerLine, Hairline, Opening, PageHead, SectionHead, Tile, Tray} from './ComputerKit';
 import {Chevron, FadeIn, useReducedMotion} from './Motion';
 import {relayPair} from './native.ts';
 import {panelFeedbackBottom} from './presentation.ts';
 import {
-  bindRetry, computerRows, deferred, DISCONNECT_UNDO_MS, manageActions, quotaLine, rowStatus, type ComputerRow, type ManageAction,
+  bindRetry, computerRows, deferDisconnect, DISCONNECT_UNDO_MS, manageActions, quotaLine, rowStatus, type ComputerRow, type ManageAction,
 } from './relayFlow.ts';
 import {NameDialog, SPRING, Toast, UndoBar, useNow, type UndoMessage} from './SessionCards';
 import {steward, useProjectsOverview} from './store.ts';
 import {IconButton, PillButton, ink, type, ui} from './ui';
-import type {RelayAccount} from './useRelayAccount.ts';
+import {useForegroundSignal, type RelayAccount} from './useRelayAccount.ts';
 
-export function ManageComputers({relay, bottomInset, onClose, onFolders, onApprove}: {
+export function ManageComputers({relay, bottomInset, onClose, onFolders, onApprove, onDisconnectError}: {
   relay: RelayAccount; bottomInset: number; onClose: () => void;
   onFolders: (computerId: string) => void;
+  onDisconnectError: (text: string) => void;
   /** A computer whose bridge hasn't paired this phone: approve it on the computer list. */
   onApprove: (machineId: string) => void;
 }) {
   const overview = useProjectsOverview();
   const now = useNow();
+  const foreground = useForegroundSignal();
   const {refresh, fail} = relay;
   const [busy, setBusy] = useState('');
   const [toast, setToast] = useState<{id: number; value: string} | null>(null);
@@ -34,7 +36,7 @@ export function ManageComputers({relay, bottomInset, onClose, onFolders, onAppro
   // Disconnect: the pairing goes after the Undo bar, or at once when the page closes.
   const [undo, setUndo] = useState<UndoMessage | null>(null);
   const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set());
-  const disconnects = useRef(new Map<string, ReturnType<typeof deferred>>());
+  const disconnects = useRef(new Map<string, ReturnType<typeof deferDisconnect>>());
   useEffect(() => () => { for (const pending of disconnects.current.values()) pending.flush(); }, []);
 
   const paired = overview.computers.filter(computer => !leaving.has(computer.computerId));
@@ -53,24 +55,32 @@ export function ManageComputers({relay, bottomInset, onClose, onFolders, onAppro
     if (busy) return;
     setBusy(label);
     try { await action(); }
-    catch (failure) { onError(fail(failure)); }
+    catch (failure) { if (foreground && !foreground.aborted) onError(fail(failure)); }
     finally { setBusy(''); }
-  }, [busy, fail]);
+  }, [busy, fail, foreground]);
 
   const disconnect = (row: ComputerRow) => {
     const computerId = row.computerId;
-    if (!computerId) return;
-    const pending = deferred(() => {
-      disconnects.current.delete(computerId);
-      void steward.removeComputer(computerId).finally(() => setLeaving(current => without(current, computerId)));
-    }, DISCONNECT_UNDO_MS);
-    disconnects.current.set(computerId, pending);
-    setLeaving(current => new Set([...current, computerId]));
-    setUndo(disconnectedUndo(row.name, () => {
+    const version = overview.computers.find(c => c.computerId === computerId)?.version;
+    if (!computerId || !version || disconnects.current.has(computerId)) return;
+    const pending = deferDisconnect(
+      () => steward.removeComputer(computerId, version),
+      () => onDisconnectError('Couldn’t disconnect the computer. Try again.'),
+      () => {
+        disconnects.current.delete(computerId);
+        setLeaving(current => without(current, computerId));
+        setUndo(current => current?.undo === undoDisconnect ? null : current);
+      },
+      change => AppState.addEventListener('change', change),
+    );
+    const undoDisconnect = () => {
       if (!pending.cancel()) return;
       disconnects.current.delete(computerId);
       setLeaving(current => without(current, computerId));
-    }));
+    };
+    disconnects.current.set(computerId, pending);
+    setLeaving(current => new Set([...current, computerId]));
+    setUndo(disconnectedUndo(row.name, undoDisconnect));
   };
 
   const connect = (row: ComputerRow) => {
@@ -78,20 +88,22 @@ export function ManageComputers({relay, bottomInset, onClose, onFolders, onAppro
     // Still inside its Undo window: Connect takes the disconnect back.
     const waiting = machine?.computerId ? disconnects.current.get(machine.computerId) : undefined;
     if (waiting && machine?.computerId) {
-      waiting.cancel();
+      if (!waiting.cancel()) return;
       disconnects.current.delete(machine.computerId);
       setLeaving(current => without(current, machine.computerId!));
       setUndo(null);
       return;
     }
-    if (!machine) return;
+    if (!machine || !foreground) return;
     void perform(`connect:${machine.id}`, async () => {
       try {
-        await relayPair.bind(machine.id);
+        await relayPair.bind(machine.id, undefined, foreground);
         await steward.syncPairings();
+        if (foreground.aborted) return;
         say(`${row.name} is connected`);
         void refresh();
       } catch (failure) {
+        if (foreground.aborted) return;
         if (bindRetry(failure) !== 'needsCode') throw failure;
         onApprove(machine.id);
       }

@@ -15,10 +15,10 @@ import type {RelayInspection, RelayMachine, RelayQuota} from './relayFlow.ts';
 type Sub = {remove(): void};
 type NativeStreamEvent = {key: string; kind: 'open' | 'chunk' | 'close'; chunk?: string; status?: number};
 type NativeSteward = {
-  addListener(event: 'stewardChanged', listener: () => void): Sub;
+  addListener(event: 'stewardChanged', listener: (event: {accountChanged: boolean}) => void): Sub;
   addListener(event: 'stewardStream', listener: (event: NativeStreamEvent) => void): Sub;
   pairedComputers(): Promise<string>;
-  removeComputer(id: string): Promise<string>;
+  removeComputer(id: string, version: string): Promise<string>;
   bridgeRequest(id: string, version: string, method: string, path: string, body: string | null, timeout: number): Promise<string>;
   mediaUri(id: string, version: string, path: string): string | null;
   openBridgeStream(key: string, id: string, version: string, cursor: string | null): boolean;
@@ -29,7 +29,9 @@ type NativeSteward = {
   relayMachines(): Promise<string>;
   inspectRelayCode(code: string): Promise<string>;
   decideRelayCode(inspection: string, approve: boolean): Promise<string>;
-  bindRelayMachine(id: string, code: string | null, device: string): Promise<string>;
+  beginRelayBind(): string;
+  cancelRelayBind(handle: string): void;
+  bindRelayMachine(id: string, code: string | null, device: string, handle: string): Promise<string>;
   renameRelayMachine(id: string, name: string): Promise<string>;
   unlinkRelayMachine(id: string): Promise<string>;
   openRelayPreview(id: string): Promise<string>;
@@ -64,9 +66,9 @@ async function reply<T>(wire: Promise<string>): Promise<T> {
   return value.result as T;
 }
 
-export function watchPairings(update: () => void): Sub | undefined { return native?.addListener('stewardChanged', update); }
+export function watchPairings(update: (event: {accountChanged: boolean}) => void): Sub | undefined { return native?.addListener('stewardChanged', update); }
 export const pairedComputers = () => native ? reply<unknown>(native.pairedComputers()) : Promise.resolve([]);
-export const removePairing = (id: string) => reply(required().removeComputer(id));
+export const removePairing = (id: string, version: string) => reply(required().removeComputer(id, version));
 
 let streamSequence = 0;
 
@@ -108,7 +110,15 @@ export const relayPair = {
   machines: () => reply<{machines: RelayMachine[]; quota: RelayQuota}>(required().relayMachines()),
   inspect: (code: string) => reply<RelayInspection>(required().inspectRelayCode(code)),
   decide: (inspection: string, approve: boolean) => reply(required().decideRelayCode(inspection, approve)),
-  bind: async (id: string, code?: string) => parseInfo(await reply(required().bindRelayMachine(id, code ?? null, deviceName()))),
+  bind: async (id: string, code: string | undefined, signal: AbortSignal) => {
+    if (signal.aborted) throw new BridgeError('Pairing stopped', 'BIND_CANCELLED');
+    const bridge = required();
+    const handle = bridge.beginRelayBind();
+    const cancel = () => bridge.cancelRelayBind(handle);
+    signal.addEventListener('abort', cancel);
+    try { return parseInfo(await reply(bridge.bindRelayMachine(id, code ?? null, deviceName(), handle))); }
+    finally { signal.removeEventListener('abort', cancel); cancel(); }
+  },
   rename: (id: string, name: string) => reply(required().renameRelayMachine(id, name)),
   unlink: (id: string) => reply<{revoked: boolean; kicked: boolean}>(required().unlinkRelayMachine(id)),
   preview: (id: string) => reply(required().openRelayPreview(id)),

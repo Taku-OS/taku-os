@@ -207,8 +207,13 @@ test('losing the Relay account keeps the LAN rows and sync time in the island sn
   const before = JSON.parse(islandSnapshot(steward.state, now));
   assert.equal(before.sessions.length, 2);
 
-  replace([mbp]);
-  await steward.syncPairings();
+  const pending = Promise.withResolvers();
+  replace(pending.promise);
+  const refresh = steward.syncPairings(true);
+  assert.deepEqual(steward.state.computers.map(c => c.computerId), ['mbp']);
+  assert.equal(steward.state.live.relay, undefined);
+  replace([mbp]); pending.resolve([mbp]);
+  await refresh;
   assert.equal(islandReady(steward.state), true);
   assert.deepEqual(JSON.parse(islandSnapshot(steward.state, now)), {
     synced: {mbp: before.synced.mbp},

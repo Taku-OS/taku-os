@@ -59,7 +59,7 @@ export interface StewardState {
 
 export interface StewardDeps {
   readComputers(): Promise<unknown>;
-  removeComputer(computerId: string): Promise<unknown>;
+  removeComputer(computerId: string, version: string): Promise<unknown>;
   /** The phone-side session marks; absent in callers that keep none. */
   readMarks?(): Promise<string | null>;
   writeMarks?(json: string): Promise<void>;
@@ -211,8 +211,9 @@ export class StewardRuntime {
         });
       }
       const marks = this.deps.readMarks ? this.deps.readMarks().then(parseStoredMarks, () => ({})) : Promise.resolve({});
+      const read = this.pairingRead;
       this.loading = Promise.all([this.deps.readComputers(), marks]).then(([raw, stored]) => {
-        const computers = parseStoredComputers(raw);
+        const computers = read === this.pairingRead ? parseStoredComputers(raw) : this.state.computers;
         // A mark set before the read finished wins over the stored one.
         this.store.setState({loaded: true, computers, marks: {...stored, ...this.state.marks},
           live: Object.fromEntries(computers.map(c => [c.computerId, this.state.live[c.computerId] ?? emptyLive()]))});
@@ -257,8 +258,11 @@ export class StewardRuntime {
 
   // ---- Pairing ---------------------------------------------------------------------------
 
-  async syncPairings(): Promise<void> {
+  async syncPairings(accountChanged = false): Promise<void> {
     const read = ++this.pairingRead;
+    if (accountChanged) {
+      for (const computer of this.state.computers) if (computer.relay) this.clearComputer(computer.computerId);
+    }
     const raw = await this.deps.readComputers().catch(() => null);
     if (raw === null || read !== this.pairingRead) return;
     const computers = parseStoredComputers(raw);
@@ -273,8 +277,9 @@ export class StewardRuntime {
       .map(computer => this.refresh(computer.computerId).catch(() => {})));
   }
 
-  async removeComputer(computerId: string): Promise<void> {
-    await this.deps.removeComputer(computerId);
+  async removeComputer(computerId: string, version = this.computer(computerId)?.version): Promise<void> {
+    if (!version) throw new BridgeError('This environment is no longer paired', 'NOT_PAIRED');
+    await this.deps.removeComputer(computerId, version);
     await this.syncPairings();
   }
 

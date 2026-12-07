@@ -45,6 +45,7 @@ class RelayPreviewProvider : ContentProvider() {
     val p = synchronized(pending) { pending.remove(arg) } ?: return null
     val context = context ?: return null
     if (p.until <= SystemClock.elapsedRealtime() || StewardBridge.get(context).relay.account() != p.route.account) return null
+    if (StewardComputers.relay(context).none { it.scope == p.route.account.scope && it.machineId == p.route.machineId }) return null
     return Bundle().apply {
       putString("url", p.url)
       putString("origin", p.route.origin.toString())
@@ -73,7 +74,7 @@ class RelayPreviewProvider : ContentProvider() {
         pending[key] = Pending(route, url.toString(), ticket.expiresAt)
       }
       context.startActivity(Intent(context, RelayPreviewActivity::class.java)
-        .putExtra("handle", key).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        .putExtra("handle", key).putExtra("machineId", machineId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     internal fun clear(context: Context, machineId: String? = null) {
@@ -110,6 +111,7 @@ class RelayPreviewActivity : Activity() {
     if (Build.VERSION.SDK_INT < 28 || savedInstanceState != null) { finish(); return }
     val handle = intent.getStringExtra("handle") ?: run { finish(); return }
     intent.removeExtra("handle")
+    machineId = intent.getStringExtra("machineId")
     if (!suffixReady) {
       WebView.setDataDirectorySuffix("steward-relay-preview")
       suffixReady = true
@@ -127,7 +129,9 @@ class RelayPreviewActivity : Activity() {
       runOnUiThread {
         if (isFinishing || isDestroyed) return@runOnUiThread
         if (lease == null) { finish(); return@runOnUiThread }
-        machineId = lease.getString("machineId")
+        val redeemedMachine = lease.getString("machineId") ?: run { finish(); return@runOnUiThread }
+        if (machineId != null && machineId != redeemedMachine) { finish(); return@runOnUiThread }
+        machineId = redeemedMachine
         accountGeneration = lease.getString("accountGeneration")
         if (accountGeneration == null || RelaySessionStore.publishedGeneration(this@RelayPreviewActivity) != accountGeneration) { finish(); return@runOnUiThread }
         val attach = lease.getString("url") ?: run { finish(); return@runOnUiThread }

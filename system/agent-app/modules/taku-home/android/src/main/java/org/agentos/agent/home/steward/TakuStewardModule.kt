@@ -36,6 +36,9 @@ class TakuStewardModule : Module() {
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
   private val decoder = Executors.newSingleThreadExecutor { Thread(it, "steward-image") }
   private val requests = AtomicInteger()
+  private val binds = ConcurrentHashMap<String, RelayBindAttempt>()
+  @Volatile private var background = false
+  private fun cancelBinds() { binds.values.forEach(RelayBindAttempt::cancel) }
   private val streamWorkers = Executors.newFixedThreadPool(12) { Thread(it, "steward-events") }
   private val streams = ConcurrentHashMap<String, StewardCall>()
   private var changeListener: AutoCloseable? = null
@@ -48,7 +51,9 @@ class TakuStewardModule : Module() {
 
     Events("stewardChanged", "stewardStream")
     OnStartObserving("stewardChanged") {
-      changeListener = bridge.listen { sendEvent("stewardChanged", emptyMap<String, Any>()) }
+      changeListener = bridge.listen { accountChanged ->
+        sendEvent("stewardChanged", mapOf("accountChanged" to accountChanged))
+      }
     }
     OnStopObserving("stewardChanged") {
       changeListener?.close()
@@ -65,7 +70,7 @@ class TakuStewardModule : Module() {
       reply { bridge.pairDirect(base, expected, code, device) }
     }
 
-    AsyncFunction("removeComputer") { id: String -> reply { bridge.remove(id); JSONObject() } }
+    AsyncFunction("removeComputer") { id: String, version: String -> reply { bridge.remove(id, version); JSONObject() } }
 
     AsyncFunction("bridgeRequest") { id: String, version: String, method: String, path: String, body: String?, timeout: Int ->
       reply { JSONObject(bridge.request(id, version, method, path, body, timeout.toLong())) }
@@ -109,9 +114,22 @@ class TakuStewardModule : Module() {
     AsyncFunction("relayMachines") { reply { bridge.relayMachines() } }
     AsyncFunction("inspectRelayCode") { code: String -> reply { bridge.inspect(code) } }
     AsyncFunction("decideRelayCode") { inspection: String, approve: Boolean -> reply { bridge.decide(inspection, approve) } }
-    AsyncFunction("bindRelayMachine") { id: String, code: String?, device: String ->
-      reply { bridge.bindRelay(id, code, device) }
+    Function("beginRelayBind") {
+      val handle = java.util.UUID.randomUUID().toString()
+      val attempt = RelayBindAttempt()
+      binds[handle] = attempt
+      if (background) attempt.cancel()
+      handle
     }
+    Function("cancelRelayBind") { handle: String -> binds.remove(handle)?.cancel(); Unit }
+    AsyncFunction("bindRelayMachine") { id: String, code: String?, device: String, handle: String ->
+      reply {
+        val attempt = binds[handle] ?: throw StewardBridge.BridgeException("BIND_CANCELLED")
+        try { bridge.bindRelay(id, code, device, attempt) } finally { binds.remove(handle, attempt) }
+      }
+    }
+    OnActivityEntersBackground { background = true; cancelBinds() }
+    OnActivityEntersForeground { background = false }
     AsyncFunction("renameRelayMachine") { id: String, name: String -> reply { bridge.renameMachine(id, name) } }
     AsyncFunction("unlinkRelayMachine") { id: String -> reply { bridge.unlinkMachine(id) } }
     AsyncFunction("openRelayPreview") { id: String ->
@@ -234,6 +252,8 @@ class TakuStewardModule : Module() {
     }
 
     OnDestroy {
+      cancelBinds()
+      binds.clear()
       changeListener?.close()
       streams.values.forEach(StewardCall::cancel)
       streams.clear()

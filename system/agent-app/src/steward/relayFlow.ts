@@ -181,18 +181,46 @@ export function accountLabel(email: string | null | undefined): {initial: string
 
 // ---- Binding on its own -------------------------------------------------------------------
 
-/**
- * The computer the phone tries its setup code on: one that is online on the account and not yet
- * paired with this phone, newest arrivals first. One that refused the code is not tried again.
- */
-export function arrivalCandidate(machines: readonly RelayMachine[], known: ReadonlySet<string>, refused: ReadonlySet<string>): RelayMachine | null {
-  const ready = visibleMachines(machines).filter(machine => machine.status === 'active' && machine.online && !machine.computerId && !refused.has(machine.id));
-  return ready.find(machine => !known.has(machine.id)) ?? ready[0] ?? null;
+/** Only a unique, newly arrived computer is eligible for automatic pairing. */
+export async function nextArrival(refresh: () => Promise<RelayMachine[] | null>, attempt: ReturnType<typeof setupAttempt>,
+  signal: AbortSignal, issuedAt: number): Promise<RelayMachine | 'choose' | null> {
+  const machines = await refresh();
+  if (signal.aborted || !machines || Date.now() - issuedAt >= CODE_LIFETIME_MS) return null;
+  const ready = machines.filter(m => !attempt.known.has(m.id) && m.status === 'active' && m.online && !m.computerId);
+  if (ready.length > 1) return 'choose';
+  const candidate = ready[0];
+  return candidate && !attempt.refused.has(candidate.id) ? candidate : null;
+}
+
+/** Recopy keeps the original baseline and lets a previously refused arrival try the code again. */
+export function setupAttempt(machines: readonly RelayMachine[], previous: {known: ReadonlySet<string>} | null) {
+  return {known: previous?.known ?? new Set(machines.map(machine => machine.id)), refused: new Set<string>()};
+}
+
+/** Delay starts after the read/bind completes. Cancellation also retires an in-flight native bind. */
+export function pollSerially(parent: AbortSignal, delay: number, tick: (signal: AbortSignal) => Promise<void>) {
+  const run = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const stop = () => {
+    run.abort();
+    clearTimeout(timer);
+    parent.removeEventListener('abort', stop);
+  };
+  const next = async () => {
+    if (run.signal.aborted) return;
+    try { await tick(run.signal); }
+    finally { if (!run.signal.aborted) timer = setTimeout(() => { void next(); }, delay); }
+  };
+  if (!parent.aborted) {
+    parent.addEventListener('abort', stop);
+    void next();
+  }
+  return stop;
 }
 
 /** Bridge pairing errors that mean the code was tried and refused. */
 export function isRejectedPairingCode(error: unknown): boolean {
-  return error instanceof BridgeError && (
+  return error instanceof BridgeError && error.source === 'steward' && (
     error.status === 401 || ['INVALID_CODE', 'CODE_MISMATCH', 'PAIRING_EXPIRED', 'UNAUTHORIZED'].includes(error.code)
   );
 }
@@ -205,8 +233,8 @@ const NOT_READY = new Set(['PAIRING_INACTIVE', 'PAIRING_CLOSED', 'TARGET_NOT_FOU
 export function bindRetry(error: unknown): 'retry' | 'needsCode' | 'rejected' | 'failed' {
   if (!(error instanceof BridgeError)) return 'failed';
   if (error.code === 'STEWARD_PAIR_REQUIRED') return 'needsCode';
-  if (isRejectedPairingCode(error)) return 'rejected';
-  return NOT_READY.has(error.code) ? 'retry' : 'failed';
+  if (NOT_READY.has(error.code)) return 'retry';
+  return isRejectedPairingCode(error) ? 'rejected' : 'failed';
 }
 
 /** The three setup steps: copied, the computer signed in and showed up, this phone connected. */
@@ -223,5 +251,25 @@ export function deferred(commit: () => void, ms: number, timers: {set: typeof se
   return {
     cancel(): boolean { if (!pending) return false; pending = false; timers.clear(timer); return true; },
     flush(): void { if (!pending) return; pending = false; timers.clear(timer); commit(); },
+  };
+}
+
+/** Subscribe for the lifetime of this undo window so background and page-close commit exactly once. */
+export function deferDisconnect(commit: () => Promise<void>, failed: () => void, settled: () => void,
+  onState: (change: (state: string) => void) => {remove(): void}) {
+  const pending = deferred(() => {
+    subscription.remove();
+    void commit().catch(failed).finally(settled);
+  }, DISCONNECT_UNDO_MS);
+  const subscription = onState(state => {
+    if (state === 'background' || state === 'inactive') pending.flush();
+  });
+  return {
+    flush: pending.flush,
+    cancel() {
+      if (!pending.cancel()) return false;
+      subscription.remove();
+      return true;
+    },
   };
 }

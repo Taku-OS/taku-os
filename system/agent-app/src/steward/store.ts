@@ -47,7 +47,7 @@ steward.store.subscribe((state, previous) => {
 /** Starts the runtime once per process; any My projects surface may call it. */
 export function startSteward(): void {
   void steward.start();
-  pairingWatch ??= watchPairings(() => { void steward.syncPairings(); });
+  pairingWatch ??= watchPairings(({accountChanged}) => { void steward.syncPairings(accountChanged); });
   // Back in front: probe and replace a dead stream at once (it resumes from its last event id);
   // leaving: write the unsent drafts before the process may go.
   foregroundWatch ??= AppState.addEventListener('change', status => {

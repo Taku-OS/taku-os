@@ -24,7 +24,7 @@ import {
   type MenuItemSpec, type RowHandlers, type SwipeState, type UndoMessage, type Zone, type ZoneScrollHandle,
 } from './SessionCards';
 import {steward, useProjectsOverview} from './store.ts';
-import {useRelayAccount} from './useRelayAccount.ts';
+import {useForegroundSignal, useRelayAccount} from './useRelayAccount.ts';
 import {Dot, IconButton, Notice, ink, type, ui} from './ui';
 
 type ProjectsOverview = ReturnType<typeof useProjectsOverview>;
@@ -53,10 +53,19 @@ function subscribeToKeyboard(change: () => void) {
 }
 
 export default function MyProjectsPanel(props: {topInset?: number; bottomInset?: number}) {
-  return <SafeAreaProvider><MyProjectsPanelContent {...props}/></SafeAreaProvider>;
+  const [pending, setPending] = useState<{id: number; value: string} | null>(null);
+  const [toast, setToast] = useState<{id: number; value: string} | null>(null);
+  const foreground = useForegroundSignal();
+  if (foreground && !foreground.aborted && pending) {
+    setToast(pending); setPending(null);
+  }
+  return <SafeAreaProvider>
+    <MyProjectsPanelContent {...props} onNotice={value => setPending({id: Date.now(), value})}/>
+    {toast ? <Toast text={toast} bottom={panelFeedbackBottom(props.bottomInset ?? 150, false).toast}/> : null}
+  </SafeAreaProvider>;
 }
 
-function MyProjectsPanelContent({bottomInset = 150}: {topInset?: number; bottomInset?: number}) {
+function MyProjectsPanelContent({bottomInset = 150, onNotice}: {topInset?: number; bottomInset?: number; onNotice: (text: string) => void}) {
   const state = useProjectsOverview();
   const [view, setView] = useState<PanelView>(LIST);
   const [filter, setFilter] = useState<string>('all');
@@ -68,7 +77,15 @@ function MyProjectsPanelContent({bottomInset = 150}: {topInset?: number; bottomI
   // With nothing connected on this phone, My projects opens on the Taku Relay hub.
   const unpaired = state.loaded && !state.computers.length;
   const effective: PanelView = unpaired && view.kind === 'list' ? {kind: 'computers', adding: false, pairMachine: null, closeTo: null} : view;
+  // Keep first-time setup mounted while the newly saved pairing is syncing.
+  if (effective !== view) setView(effective);
   const relay = useRelayAccount(effective.kind === 'computers' || effective.kind === 'manage');
+  const [revision, setRevision] = useState(relay.revision);
+  if (revision !== relay.revision) {
+    setRevision(relay.revision);
+    if (effective.kind === 'computers') setView({kind: 'computers', adding: !!relayPair.pending(), pairMachine: null, closeTo: LIST});
+    setFilter('all'); setNotice(null);
+  }
   const keyboardVisible = useSyncExternalStore(subscribeToKeyboard, () => Keyboard.isVisible());
   // A taku-relay:// link (opened or scanned) waits natively; the hub reviews it.
   useEffect(() => {
@@ -93,11 +110,14 @@ function MyProjectsPanelContent({bottomInset = 150}: {topInset?: number; bottomI
   if (effective.kind === 'computers') {
     const {closeTo} = effective;
     return <View style={styles.page}>
-      <RelayHub relay={relay} adding={effective.adding} pairMachine={effective.pairMachine}
+      <RelayHub key={`${relay.revision}:${effective.adding}:${effective.pairMachine ?? ''}`} relay={relay} adding={effective.adding} pairMachine={effective.pairMachine}
         closable={!!closeTo && !(unpaired && closeTo.kind === 'list')} bottomInset={bottomInset} keyboardVisible={keyboardVisible}
         onClose={() => go(closeTo)}
         onAdd={() => setView({kind: 'computers', adding: true, pairMachine: null, closeTo: effective})}
-        onShowComputers={() => setView(closeTo?.kind === 'computers' ? closeTo : {...effective, adding: false})}
+        onShowComputers={message => {
+          if (message) onNotice(message);
+          setView(closeTo?.kind === 'computers' ? closeTo : {...effective, adding: false});
+        }}
         onManage={() => setView({kind: 'manage', closeTo: effective})}
         onOpen={computerId => { setFilter(computerId); go(LIST); }}
         onBound={(computerId, fresh) => {
@@ -109,7 +129,7 @@ function MyProjectsPanelContent({bottomInset = 150}: {topInset?: number; bottomI
   }
   if (effective.kind === 'manage') {
     return <View style={styles.page}>
-      <ManageComputers relay={relay} bottomInset={bottomInset} onClose={() => setView(effective.closeTo)}
+      <ManageComputers key={relay.revision} relay={relay} onDisconnectError={onNotice} bottomInset={bottomInset} onClose={() => setView(effective.closeTo)}
         onFolders={computerId => setView({kind: 'folders', computerId, closeTo: effective})}
         onApprove={machineId => setView({kind: 'computers', adding: false, pairMachine: machineId, closeTo: effective})}/>
     </View>;
