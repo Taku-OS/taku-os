@@ -249,3 +249,12 @@ paths = ['''^tests/image\-derived\-snapshot\.test\.py$''']
 regexes = [
     '''^taku\-branding\-v1$''',
 ]
+
+[[rules.allowlists]]
+description = "Reviewed digest, public identifier, synthetic fixture, or function-call false positive"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^system/agent\-app/src/model/(preset|panel)ReplyFixture\.json$''']
+regexes = [
+    '''^reply\-84aabd204ca0fcf1eff94484a118767c$''',
+]
