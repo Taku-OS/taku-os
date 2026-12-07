@@ -37,6 +37,7 @@ These are the engineering docs for this repository. For user-facing installation
 - [Proactive event bus](proactive-event-bus.md): conversation bindings, cadences, waits, cron, proposals, and first-party sources
 - [Proactivity trigger design](proactivity-trigger-design.md): screen hint triggers and observer model
 - [Notebook reference interface](notebook-reference.md): exact-source recall, image grants, video samples, and Figma motion skill
+- [Foreground Mobile Use](main-screen-mobile-use.md): candidate main-screen controller, protection boundaries and acceptance gates
 - [Background workspaces](background-workspaces.en.md) ([中文](background-workspaces.md)): multi-display background execution and assistant workspace management
 - [Dedicated screens status](dedicated-screens-status.md) & [UI fields](dedicated-screens-ui-fields.md): dedicated display surface state and schema
 

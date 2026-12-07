@@ -1,0 +1,27 @@
+{
+  "schema": "taku.foreground-patch/1",
+  "upstreamCommit": "7f6de40b6429462d47ba9ba351b99943269c8067",
+  "patchSha256": "5b439b02612459d74f7be91870dc0637429379ff0f01d33518d94c5a01d649eb",
+  "files": [
+    {
+      "path": "services/core/java/com/android/server/wm/WindowManagerShellCommand.java",
+      "beforeSha256": "8603278777d0f012c13eb025f4057ecb5943f2c95fb4c3d7dfcde74cbb91c085",
+      "afterSha256": "b8ad45836cc816a2fd4a8723bb7bdf56560b3c2d67f62389206f3c4fb8aff587"
+    },
+    {
+      "path": "services/core/java/com/android/server/wm/DisplayContent.java",
+      "beforeSha256": "37ea101f8cb1c9070df7db8a5e8a855cb999682b8aeca1e6c145dfe040a366a5",
+      "afterSha256": "6e25caab06c637ec73cba493d71a2e61609fa4b1f03fe554c8427272f9ed7ac5"
+    },
+    {
+      "path": "services/core/java/com/android/server/input/InputManagerService.java",
+      "beforeSha256": "df0e4cc78508383cd60fd2cd534ba450a0df2071b211ee21115fa71f35470dc1",
+      "afterSha256": "b55f235c929460ea44df25dd1b05d3293a548d517526f2f1f565c35693057415"
+    },
+    {
+      "path": "services/core/java/com/android/server/wm/TakuForeground.java",
+      "beforeSha256": null,
+      "afterSha256": "62c71b15636d208e8d857245d7a1d823f0d124230c446d7c6e27245c07fafd76"
+    }
+  ]
+}
