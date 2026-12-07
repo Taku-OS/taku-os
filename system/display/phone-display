@@ -5,6 +5,12 @@ usage() {
  echo 'Usage: phone-display start|id|status [screenKey] | capture|stop [screenKey [generation]] | removal-read screenKey | removal-status|removal-stop screenKey generation | list' >&2
  exit 2
 }
+locked=0
+if [ "${1:-}" = --locked ]; then
+ locked=1
+ shift
+fi
+
 [ "$#" -ge 1 ] || usage
 action=$1
 shift
@@ -29,18 +35,15 @@ D=/data/local/agentos/virtual-display
 if [ "$screen_key" != default ]; then D="$D/screens/$screen_key"; fi
 
 # Hand the lifecycle commands to the lock launcher. Its exec preserves the
-# caller PID and fd 9 through stop and default init cleanup.
+# caller PID and fd 9 through stop and default init cleanup. Re-execing this
+# script avoids mksh heredocs, which require a writable TMPDIR on Android.
 case "$action" in
  start|stop|removal-stop)
-  exec /system_ext/bin/taku-display-lock "$screen_key" /system/bin/sh -s -- "$D" "$screen_key" "$action" "$@";;
- *)
-  exec /system/bin/sh -s -- "$D" "$screen_key" "$action" "$@";;
-esac <<'DISPLAY_DISPATCH'
-set -eu
-D=$1
-screen_key=$2
-action=$3
-shift 3
+  if [ "$locked" -eq 0 ]; then
+   exec /system_ext/bin/taku-display-lock "$screen_key" /system/bin/sh -- "$0" --locked "$action" "$@"
+  fi;;
+esac
+
 umask 0007
 
 control() {
@@ -77,4 +80,3 @@ case "$action" in
   if [ "$screen_key" = default ] && [ -n "$(getprop init.svc.taku_display)" ]; then setprop ctl.stop taku_display; fi;;
  *) control "$action" "$@";;
 esac
-DISPLAY_DISPATCH

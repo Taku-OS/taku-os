@@ -175,6 +175,34 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertIn('MagpieWorkerRelay.BASE_URL', model_conn)
         self.assertIn('"TAKU_MAGPIE_WORKER_TOKEN"', model_conn)
 
+    def test_runtime_tmpdir_and_no_mksh_heredocs_in_device_sh_binaries(self):
+        """BUG-0076: non-root runtime services have writable TMPDIR and device sh_binary scripts avoid mksh heredocs."""
+        runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
+        restore_idx = runtime_rc.index('restorecon_recursive /data/local/agentos')
+        self.assertIn('mkdir /data/local/agentos/tmp 0700 system system', runtime_rc[:restore_idx])
+        self.assertRegex(
+            runtime_rc,
+            r'service taku_broker\b[\s\S]*?setenv TMPDIR /data/local/agentos/tmp\b[\s\S]*?service taku_display\b',
+        )
+        self.assertRegex(
+            runtime_rc,
+            r'service taku_display\b[\s\S]*?setenv TMPDIR /data/local/agentos/tmp\b[\s\S]*?service taku_resolver\b',
+        )
+
+        bp_text = (ROOT / 'Android.bp').read_text(encoding='utf-8')
+        sh_srcs = re.findall(r'sh_binary\s*\{[^}]*?\bsrc:\s*"([^"]+)"', bp_text, re.DOTALL)
+        self.assertIn('system/display/phone-display', sh_srcs)
+        for rel in sh_srcs:
+            script = ROOT / rel
+            self.assertTrue(script.is_file(), f'missing sh_binary source: {rel}')
+            for lineno, line in enumerate(script.read_text(encoding='utf-8').splitlines(), 1):
+                code = line.split('#', 1)[0]
+                self.assertNotIn(
+                    '<<',
+                    code,
+                    f'{rel}:{lineno} uses heredoc/here-string, which fails in Android mksh when TMPDIR is unwritable',
+                )
+
 
 if __name__ == '__main__':
     unittest.main()
