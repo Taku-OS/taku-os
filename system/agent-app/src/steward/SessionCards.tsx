@@ -15,7 +15,7 @@ import * as Haptics from 'expo-haptics';
 import {providerName, type PendingApproval, type PendingQuestion} from './contract.ts';
 import {Icon, ProviderTile, type IconName} from './icons';
 import {openSessionPage} from './native.ts';
-import {FadeIn} from './Motion';
+import {FadeIn, useReducedMotion} from './Motion';
 import {MOTION, playMotion} from './motionPlan.ts';
 import {DeclineSheet} from './SessionSheets';
 import {
@@ -486,28 +486,35 @@ export const ZoneCard = React.forwardRef<ZoneScrollHandle, {
 
 // ---- Undo bar, toast, long-press menu, rename -------------------------------------------------
 
-/** The 3 s Undo bar under the cards, with its shrinking line. */
-export function UndoBar({message, onUndo, onHide, bottom}: {message: {id: number; title: string; undo: () => void} | null; onUndo: () => void; onHide: () => void; bottom: number}) {
+/** What an Undo bar says and how long it waits: a settled session waits 3 s, a disconnected computer 5 s. */
+export interface UndoMessage {id: number; text: string; detail?: string; icon?: IconName; duration: number; undo: () => void}
+
+export const settledUndo = (title: string, undo: () => void): UndoMessage =>
+  ({id: Date.now(), text: 'Settled', detail: title, icon: 'archive', duration: 3000, undo});
+
+/** The Undo bar under the cards, with a line that drains over the message's own wait. */
+export function UndoBar({message, onUndo, onHide, bottom}: {message: UndoMessage | null; onUndo: () => void; onHide: () => void; bottom: number}) {
   const [show] = useState(() => new Animated.Value(0));
   const [line] = useState(() => new Animated.Value(1));
+  const reduced = useReducedMotion();
   const hide = useRef(onHide);
   useEffect(() => { hide.current = onHide; });
   useEffect(() => {
     if (!message) return;
     show.setValue(0); line.setValue(1);
-    Animated.timing(show, {toValue: 1, duration: 320, easing: SPRING, useNativeDriver: true}).start();
-    Animated.timing(line, {toValue: 0, duration: 3000, easing: Easing.linear, useNativeDriver: true}).start();
+    Animated.timing(show, {toValue: 1, duration: reduced ? 0 : 320, easing: SPRING, useNativeDriver: true}).start();
+    Animated.timing(line, {toValue: 0, duration: message.duration, easing: Easing.linear, useNativeDriver: true}).start();
     const timer = setTimeout(() => {
-      Animated.timing(show, {toValue: 0, duration: 200, useNativeDriver: true}).start(() => hide.current());
-    }, 3000);
+      Animated.timing(show, {toValue: 0, duration: reduced ? 0 : 200, useNativeDriver: true}).start(() => hide.current());
+    }, message.duration);
     return () => clearTimeout(timer);
-  }, [message, show, line]);
+  }, [message, show, line, reduced]);
   if (!message) return null;
   return <Animated.View accessibilityLiveRegion="polite" style={[cards.undo, {bottom, opacity: show,
     transform: [{translateY: show.interpolate({inputRange: [0, 1], outputRange: [18, 0]})}]}]}>
-    <Icon name="archive" size={18} color="rgba(255,255,255,0.7)"/>
+    {message.icon ? <Icon name={message.icon} size={18} color="rgba(255,255,255,0.7)"/> : null}
     <Text numberOfLines={1} style={[type(14, 'regular', '#FFFFFF', 1.3), {flex: 1}]}>
-      Settled<Text style={{color: 'rgba(255,255,255,0.66)'}}>{` · ${message.title}`}</Text>
+      {message.text}{message.detail ? <Text style={{color: 'rgba(255,255,255,0.66)'}}>{` · ${message.detail}`}</Text> : null}
     </Text>
     <Pressable accessibilityRole="button" accessibilityLabel="Undo" onPress={onUndo} style={({pressed}) => [cards.undoButton, pressed && {opacity: 0.7}]}>
       <Text style={type(14, 'semibold', '#FFFFFF', 1.2)}>Undo</Text>
@@ -582,43 +589,57 @@ export function RowMenu({target, items, now, frameHeight, onPick, onClose}: {
 export function RenameDialog({target, onClose, onSaved}: {
   target: ScopedSession | null; onClose: () => void; onSaved?: (title: string) => void;
 }) {
-  const [value, setValue] = useState('');
-  const [editing, setEditing] = useState<ScopedSession | null>(null);
-  // A new target starts from its current name.
-  if (target !== editing) {
-    setEditing(target);
-    if (target) setValue(target.session.title);
-  }
-  const [show] = useState(() => new Animated.Value(0));
-  useEffect(() => {
-    if (!target) return;
-    show.setValue(0);
-    Animated.timing(show, {toValue: 1, duration: 260, easing: SPRING, useNativeDriver: true}).start();
-  }, [target, show]);
-  const save = () => {
-    if (!target) return;
-    const title = cleanTitle(value);
-    if (title && title !== target.session.title) {
+  return <NameDialog visible={!!target} title="Rename session" initial={target?.session.title ?? ''} label="Session name"
+    subtitle={target ? [target.session.project, `${providerName(target.session.provider)} on ${target.computerName}`].filter(Boolean).join(' · ') : ''}
+    onClose={onClose} onSave={title => {
+      if (!target) return;
       steward.rename(target.computerId, target.session.id, title);
       onSaved?.(title);
-    }
-    onClose();
+    }}/>;
+}
+
+/**
+ * One field in a dialog over a light scrim: Save hands over the cleaned name when it changed.
+ * [busy] keeps the dialog open while the caller's save is in flight; [error] says why it didn't.
+ */
+export function NameDialog({visible, title, subtitle, initial, label, maxLength, busy, error, onSave, onClose}: {
+  visible: boolean; title: string; subtitle?: string; initial: string; label: string; maxLength?: number; busy?: boolean; error?: string;
+  onSave: (name: string) => void; onClose: () => void;
+}) {
+  const [value, setValue] = useState('');
+  const [opened, setOpened] = useState(false);
+  // Each opening starts from the current name.
+  if (visible !== opened) {
+    setOpened(visible);
+    if (visible) setValue(initial);
+  }
+  const [show] = useState(() => new Animated.Value(0));
+  const reduced = useReducedMotion();
+  useEffect(() => {
+    if (!visible) return;
+    show.setValue(0);
+    Animated.timing(show, {toValue: 1, duration: reduced ? 0 : 260, easing: SPRING, useNativeDriver: true}).start();
+  }, [visible, show, reduced]);
+  const save = () => {
+    const name = cleanTitle(value);
+    if (!name || busy) return;
+    if (name === initial) { onClose(); return; }
+    onSave(name);
   };
-  return <Modal visible={!!target} transparent animationType="none" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
+  return <Modal visible={visible} transparent animationType="none" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
     <Animated.View style={[StyleSheet.absoluteFill, {backgroundColor: 'rgba(28,38,52,0.3)', opacity: show}]}>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Cancel"/>
     </Animated.View>
-    {target ? <Animated.View accessibilityViewIsModal style={[cards.dialog, {opacity: show,
+    {visible ? <Animated.View accessibilityViewIsModal style={[cards.dialog, {opacity: show,
       transform: [{translateY: show.interpolate({inputRange: [0, 1], outputRange: [10, 0]})}, {scale: show.interpolate({inputRange: [0, 1], outputRange: [0.97, 1]})}]}]}>
-      <Text accessibilityRole="header" style={type(21, 'display', ink.primary, 1.2)}>Rename session</Text>
-      <Text numberOfLines={1} style={[type(13, 'regular', ink.secondary, 1.35), {marginTop: 4}]}>
-        {[target.session.project, `${providerName(target.session.provider)} on ${target.computerName}`].filter(Boolean).join(' · ')}
-      </Text>
+      <Text accessibilityRole="header" style={type(21, 'display', ink.primary, 1.2)}>{title}</Text>
+      {subtitle ? <Text numberOfLines={1} style={[type(13, 'regular', ink.secondary, 1.35), {marginTop: 4}]}>{subtitle}</Text> : null}
       <TextInput value={value} onChangeText={setValue} autoFocus selectTextOnFocus multiline blurOnSubmit returnKeyType="done" onSubmitEditing={save}
-        accessibilityLabel="Session name" style={[type(16, 'regular', ink.primary, 1.4), cards.field]}/>
+        editable={!busy} maxLength={maxLength} accessibilityLabel={label} style={[type(16, 'regular', ink.primary, 1.4), cards.field]}/>
+      {error ? <Text accessibilityLiveRegion="polite" style={[type(13, 'regular', ink.del, 1.35), {marginTop: 8}]}>{error}</Text> : null}
       <View style={[ui.row, {gap: 8, marginTop: 14}]}>
         <PillButton label="Cancel" variant="secondary" onPress={onClose} style={{flex: 1}}/>
-        <PillButton label="Save" onPress={save} disabled={!cleanTitle(value)} style={{flex: 1}}/>
+        <PillButton label="Save" onPress={save} busy={busy} disabled={!cleanTitle(value)} style={{flex: 1}}/>
       </View>
     </Animated.View> : null}
   </Modal>;
@@ -675,5 +696,6 @@ const cards = StyleSheet.create({
   menuDivider: {height: 1, marginVertical: 4, marginHorizontal: 10, backgroundColor: 'rgba(0,0,0,0.06)'},
   dialog: {position: 'absolute', left: 22, right: 22, top: '24%', paddingTop: 20, paddingHorizontal: 18, paddingBottom: 16, borderRadius: 28,
     backgroundColor: '#FFFFFF', shadowColor: '#14202D', shadowOpacity: 0.35, shadowRadius: 30, shadowOffset: {width: 0, height: 18}, elevation: 18},
-  field: {marginTop: 14, minHeight: 48, maxHeight: 120, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 16, backgroundColor: '#F1F3F6'},
+  // Fields inside a card take the 8 dp inner radius, concentric with the card's corners.
+  field: {marginTop: 14, minHeight: 48, maxHeight: 120, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 8, backgroundColor: '#F1F3F6'},
 });

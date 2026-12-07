@@ -39,9 +39,10 @@ export type IconName =
   | 'more' | 'moreVertical' | 'close' | 'arrowUpRight' | 'arrowLeft' | 'arrowUp' | 'chevronRight' | 'chevronDown'
   | 'plus' | 'folder' | 'branch' | 'layers' | 'shield' | 'question' | 'file' | 'checkCircle' | 'check' | 'copy'
   | 'qr' | 'laptop' | 'lock' | 'sparkles' | 'stop' | 'refresh' | 'link' | 'alert'
-  | 'chevronUp' | 'pencil' | 'archive' | 'restore' | 'unread' | 'reply' | 'diff' | 'compose' | 'terminal' | 'search' | 'clock' | 'send' | 'bolt';
+  | 'chevronUp' | 'pencil' | 'archive' | 'restore' | 'unread' | 'reply' | 'diff' | 'compose' | 'terminal' | 'search' | 'clock' | 'send' | 'bolt'
+  | 'unlink' | 'spark';
 
-const STROKES: Record<Exclude<IconName, 'more' | 'moreVertical' | 'stop'>, string[]> = {
+const STROKES: Record<Exclude<IconName, 'more' | 'moreVertical' | 'stop' | 'spark'>, string[]> = {
   close: ['M6 6l12 12', 'M18 6L6 18'],
   arrowUpRight: ['M7 17L17 7', 'M8 7h9v9'],
   arrowLeft: ['M19 12H5', 'M11 6l-6 6 6 6'],
@@ -64,6 +65,7 @@ const STROKES: Record<Exclude<IconName, 'more' | 'moreVertical' | 'stop'>, strin
   sparkles: ['M10 4l1.6 4.4L16 10l-4.4 1.6L10 16l-1.6-4.4L4 10l4.4-1.6z', 'M18 14l.8 2.2L21 17l-2.2.8L18 20l-.8-2.2L15 17l2.2-.8z'],
   refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 5v6h-6'],
   link: ['M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1', 'M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1'],
+  unlink: ['M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1', 'M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1', 'M4 4l16 16'],
   alert: ['M12 3.5l9.5 16.5h-19z', 'M12 10v4.5', 'M12 17.3v.01'],
   chevronUp: ['M6 14.5l6-6 6 6'],
   pencil: ['M4.5 19.5h3.8L19 8.8a2 2 0 0 0 0-2.8l-1-1a2 2 0 0 0-2.8 0L4.5 15.7z', 'M13.8 6.4l3.8 3.8'],
@@ -89,6 +91,8 @@ export function Icon({name, size = 20, color = '#1B1B1B', strokeWidth = 1.8}: {n
       {dots.map(([cx, cy]) => <Circle key={`${cx}-${cy}`} cx={cx} cy={cy} r={name === 'more' ? 2 : 1.8} fill="none" stroke={color} strokeWidth={strokeWidth}/>)}
     </Svg>;
   }
+  // The Taku spark, filled: the mark on Sign in with Taku.
+  if (name === 'spark') return <Svg width={size} height={size} viewBox="-4 -4 24 24"><Path fill={color} d={SPARK}/></Svg>;
   if (name === 'stop') return <Svg width={size} height={size} viewBox="0 0 24 24"><Rect x={7} y={7} width={10} height={10} rx={2} fill={color}/></Svg>;
   return <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
     {STROKES[name].map(d => <Path key={d} d={d} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round"/>)}

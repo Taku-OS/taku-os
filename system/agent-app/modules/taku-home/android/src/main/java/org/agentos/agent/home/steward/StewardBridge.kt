@@ -112,6 +112,11 @@ object StewardComputers {
     write(context, LOCAL, read(context, LOCAL).filter { it.optString("computerId") != id })
   }
 
+  /** Drops this phone's Steward pairing with [id] in every account; the Relay machine stays on its account. */
+  @Synchronized internal fun removeRelayComputer(context: Context, id: String) {
+    write(context, RELAY, read(context, RELAY).filter { it.optString("computerId") != id })
+  }
+
   private fun write(context: Context, key: String, values: Collection<JSONObject>) {
     if (!prefs(context).edit().putString(key, JSONArray(values).toString()).commit()) {
       throw StewardBridge.BridgeException("STORAGE_ERROR")
@@ -373,10 +378,14 @@ internal class StewardBridge private constructor(private val context: Context) {
     activeStreams.remove(id)?.call?.cancel()
   }
 
+  /** Disconnect on this phone: the LAN pairing or Relay binding goes; unlinking from the account is [unlinkMachine]. */
   fun remove(id: String) {
-    val old = StewardComputers.local(context).map { it.id }.toSet()
+    val old = StewardComputers.local(context).map { it.id }.toSet() + StewardComputers.relay(context).map { it.computer.id }
     StewardComputers.removeLocal(context, id)
+    StewardComputers.removeRelayComputer(context, id)
+    StewardComputers.publishRelay(context, relay.publishedAccount())
     disconnect(id)
+    synchronized(media) { media.values.removeAll { it.id == id } }
     StewardIsland.dispatch { StewardNotifications.cancelRemoved(context, setOf(id), old) }
     changed()
   }

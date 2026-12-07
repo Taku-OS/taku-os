@@ -11,7 +11,6 @@ export type SessionStatus = 'needs_you' | 'running' | 'review' | 'idle' | 'faile
 export type AttentionKind = 'approval' | 'question' | null;
 export type NotificationKind = 'approval_requested' | 'question_asked' | 'review_ready' | 'run_failed';
 
-export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:47928';
 export const NOTIFICATION_KINDS: readonly NotificationKind[] = ['approval_requested', 'question_asked', 'review_ready', 'run_failed'];
 
 export interface AgentInfo {provider: Provider; name: string; signedIn: boolean; projects: number | null; detail: string}
@@ -473,36 +472,4 @@ export function defaultPrimary(kind: NotificationKind): {id: string; label: stri
 export function safeWebUrl(v: unknown): string {
   const value = text(v).trim();
   return /^https:\/\/\S+$/.test(value) ? value : '';
-}
-
-/** A base URL the user typed: scheme optional, trailing slash and path dropped, default port kept. */
-export function normalizeBaseUrl(input: string): string {
-  const trimmed = input.trim();
-  if (!trimmed) return '';
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-  const match = /^(https?):\/\/([^/?#\s]+)/i.exec(withScheme);
-  if (!match) return '';
-  const host = match[2];
-  return `${match[1].toLowerCase()}://${/:\d+$/.test(host) ? host : `${host}:47928`}`;
-}
-
-/** A pairing QR: `taku-bridge://pair?url=…&code=…`, a bridge URL with `?code=`, or `{url, code}` JSON. */
-export function parsePairingQr(raw: string): {baseUrl: string; code: string} | null {
-  const value = raw.trim();
-  let url = '', code = '';
-  if (value.startsWith('{')) {
-    try {
-      const json = record(JSON.parse(value));
-      url = firstText(json.url, json.baseUrl); code = text(json.code);
-    } catch { return null; }
-  } else {
-    const query = value.includes('?') ? value.slice(value.indexOf('?') + 1) : '';
-    const params = new URLSearchParams(query);
-    if (/^taku-bridge:/i.test(value)) url = params.get('url') ?? '';
-    else if (/^https?:\/\//i.test(value)) url = value.split('?')[0];
-    code = params.get('code') ?? '';
-  }
-  const baseUrl = normalizeBaseUrl(url);
-  const digits = code.replace(/\D/g, '');
-  return baseUrl && digits.length === 6 ? {baseUrl, code: digits} : null;
 }

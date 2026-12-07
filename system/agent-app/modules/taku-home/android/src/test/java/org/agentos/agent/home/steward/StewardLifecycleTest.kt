@@ -39,6 +39,15 @@ class StewardLifecycleTest {
     assertFalse(flow.first())
   }
 
+  @Test fun disconnectingOnThisPhoneDropsOnlyThatComputersRelayBinding() {
+    for (id in listOf("desk", "server")) {
+      val paired = StewardComputers.Computer(JSONObject().put("computerId", id), "fixture-$id", emptyList())
+      StewardComputers.saveRelay(context, StewardComputers.Binding(paired, "account", "machine-$id"))
+    }
+    StewardComputers.removeRelayComputer(context, "desk")
+    assertEquals(listOf("server" to "machine-server"), StewardComputers.relay(context).map { it.computer.id to it.machineId })
+  }
+
   @Test fun sessionLaunchReusesTheTopActivityAndKeepsTheTarget() {
     for (inActivity in listOf(true, false)) {
       val intent = StewardSessionActivity.intent(context, "one", "task", true, inActivity)

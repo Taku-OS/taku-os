@@ -27,19 +27,25 @@ export function Dot({status, color, size = 7}: {status?: SessionStatus; color?: 
   return <View style={{width: size, height: size, borderRadius: size / 2, backgroundColor: color ?? (status ? statusColor(status) : ink.tertiary)}}/>;
 }
 
-export function PillButton({label, onPress, variant = 'primary', size = 'md', busy, disabled, icon, trailing, style, accessibilityLabel}: {
-  label: string; onPress?: () => void; variant?: 'primary' | 'secondary' | 'outline' | 'ghost'; size?: 'sm' | 'md' | 'lg';
-  busy?: boolean; disabled?: boolean; icon?: IconName; trailing?: IconName; style?: StyleProp<ViewStyle>; accessibilityLabel?: string;
+/**
+ * [minWidth] keeps a pill the same width while its label changes (Connect → spinner → Open), so
+ * the row around it never jumps.
+ */
+export function PillButton({label, onPress, variant = 'primary', size = 'md', busy, disabled, icon, trailing, minWidth, style, accessibilityLabel}: {
+  label: string; onPress?: () => void; variant?: 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger'; size?: 'sm' | 'md' | 'lg';
+  busy?: boolean; disabled?: boolean; icon?: IconName; trailing?: IconName; minWidth?: number; style?: StyleProp<ViewStyle>; accessibilityLabel?: string;
 }) {
-  const primary = variant === 'primary';
-  const color = primary ? '#FFFFFF' : ink.primary;
+  const filled = variant === 'primary' || variant === 'danger';
+  const color = filled ? '#FFFFFF' : ink.primary;
   const height = size === 'lg' ? 48 : size === 'sm' ? 36 : 44;
-  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} disabled={disabled || busy} onPress={onPress}
-    style={({pressed}) => [ui.pill, {minHeight: height, paddingHorizontal: size === 'sm' ? 14 : 18},
-      variant === 'primary' && ui.primary, variant === 'secondary' && ui.secondary, variant === 'outline' && ui.outline,
-      (pressed || disabled) && {opacity: disabled ? 0.45 : 0.82}, style]}>
+  const inset = size === 'sm' ? 14 : 18;
+  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{busy: !!busy, disabled: !!(disabled || busy)}}
+    disabled={disabled || busy} onPress={onPress}
+    style={({pressed}) => [ui.pill, {minHeight: height, minWidth, paddingHorizontal: inset}, icon && !busy && {paddingLeft: inset - 2},
+      variant === 'primary' && ui.primary, variant === 'secondary' && ui.secondary, variant === 'outline' && ui.outline, variant === 'danger' && ui.danger,
+      pressed && !disabled && {opacity: 0.86, transform: [{scale: 0.97}]}, disabled && !busy && {opacity: 0.45}, style]}>
     {busy ? <ActivityIndicator size="small" color={color}/> : <>
-      {icon ? <Icon name={icon} size={18} color={color}/> : null}
+      {icon ? <Icon name={icon} size={size === 'sm' ? 16 : 18} color={color} strokeWidth={size === 'sm' ? 2 : 1.8}/> : null}
       <Text numberOfLines={1} style={type(size === 'sm' ? 14 : 15.5, 'medium', color, 1.2)}>{label}</Text>
       {trailing ? <Icon name={trailing} size={17} color={color} strokeWidth={2}/> : null}
     </>}
@@ -86,6 +92,7 @@ export const ui = StyleSheet.create({
   primary: {backgroundColor: '#1B1B1B'},
   secondary: {backgroundColor: ink.soft},
   outline: {backgroundColor: 'rgba(255,255,255,0.9)', borderWidth: 1, borderColor: 'rgba(0,0,0,0.1)'},
+  danger: {backgroundColor: ink.del},
   switch: {width: 40, height: 24, borderRadius: 12, backgroundColor: '#1B1B1B'},
   switchOff: {backgroundColor: 'rgba(0,0,0,0.18)'},
   knob: {position: 'absolute', top: 3, width: 18, height: 18, borderRadius: 9, backgroundColor: '#FFFFFF'},

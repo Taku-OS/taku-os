@@ -193,6 +193,9 @@ navigation projection or `feed/list`, and cannot be unpinned or removed.
   The same confirmation screen handles scanned and typed codes. Approval links the computer to
   the Taku account. The app verifies an existing Steward pairing with a challenge, or asks for
   the computer's separate six-digit Steward code. The native store deduplicates by `computerId`.
+  My projects pairs over Relay only: its setup prompt opens the bridge's pairing with a code from the
+  phone, which binds the computer once it appears on the account. Disconnect (`removeComputer`)
+  drops only this phone's LAN record or Relay binding; Unlink revokes the machine on the account.
   `bridgeRequest`, `openBridgeStream` and private media handles are shared by LAN and Relay.
   The stream resumes with `Last-Event-ID`. A failed write is checked on the original session
   before a user retries it. Relay signs Gate requests with ES256 DPoP and sends the bridge

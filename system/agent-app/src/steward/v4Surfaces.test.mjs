@@ -46,7 +46,7 @@ test('rows: one accordion open at a time, left swipe to Settle with Undo, long-p
   assert.match(panel, /const next = openNeeds === key \? null : key;/);
   // A session leaving Needs you keeps the card it had open while it folds away.
   assert.match(panel, /open=\{\(leaving \? openKey : openNeeds\) === key\}/);
-  assert.match(panel, /setUndo\(\{id: Date\.now\(\), title: scoped\.session\.title, undo: back\}\)/);
+  assert.match(panel, /setUndo\(settledUndo\(scoped\.session\.title, back\)\)/);
   for (const label of ['Rename', 'Mark as unread', 'Mark as read', 'Settle', 'Restore']) assert.match(panel, new RegExp(`label: '${label}'`));
   const cards = code('SessionCards.tsx');
   assert.match(cards, /delayLongPress=\{480\}/);
@@ -136,13 +136,9 @@ test('the UI speaks for itself: no explanatory sub-lines; Fast carries a bolt', 
     const source = code(file);
     for (const line of gone) assert.ok(!source.includes(line), `${file}: ${line}`);
   }
-  const onboarding = code('Onboarding.tsx');
-  // Pairing choices are one line each: icon, title, chevron.
-  assert.match(onboarding, /function AltRow\(\{icon, title, onPress\}: \{icon: 'qr' \| 'link'; title: string; onPress: \(\) => void\}\)/);
-  assert.doesNotMatch(onboarding, /<AltRow [^>]*detail=/);
+  const folders = code('SharedFolders.tsx');
   // Check rows only show a second line when it carries state (agent sign-in, project path).
-  assert.match(onboarding, /\{detail \? <Text style=\{type\(12\.5, 'regular', ink\.tertiary, 1\.35\)\}>\{detail\}<\/Text> : null\}/);
-  assert.match(onboarding, /<CheckRow title="Taku bridge installed"\/>/);
-  assert.doesNotMatch(onboarding, /Icon name="lock"/, 'no privacy footnote');
-  assert.match(code('MyProjectsPanel.tsx'), /Alert\.alert\(`Remove \$\{name\}\?`, undefined,/);
+  assert.match(folders, /\{detail \? <Text style=\{type\(12\.5, 'regular', ink\.tertiary, 1\.35\)\}>\{detail\}<\/Text> : null\}/);
+  assert.match(folders, /<CheckRow title="Taku bridge installed"\/>/);
+  assert.doesNotMatch(folders, /Icon name="lock"/, 'no privacy footnote');
 });

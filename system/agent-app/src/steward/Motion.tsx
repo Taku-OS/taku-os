@@ -2,13 +2,38 @@
  * Height motion for the Panel without LayoutAnimation (which snaps instead of animating inside
  * Android's nested scroll views): [AutoHeight] tweens its own height to whatever its content lays
  * out to, folds away when it leaves and grows in when it appears, while the content itself only
- * fades on the native driver. Rows keep their gestures: nothing here takes a touch.
+ * fades on the native driver. Rows keep their gestures: nothing here takes a touch. With the
+ * system's Remove animations on, everything lands at once.
  */
-import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
-import {Animated, Easing, type LayoutChangeEvent, type StyleProp, type ViewStyle} from 'react-native';
+import React, {useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {AccessibilityInfo, Animated, Easing, type LayoutChangeEvent, type StyleProp, type ViewStyle} from 'react-native';
+import {Icon} from './icons';
 import {departures, liveDepartures, playMotion, withLeaving, MOTION, type Leaving, type Shown} from './motionPlan.ts';
 
 const CURVE = Easing.bezier(0.2, 0.8, 0.2, 1);
+
+let reduceMotion = false;
+let watchingMotion = false;
+const motionListeners = new Set<() => void>();
+function setReduceMotion(value: boolean) {
+  if (value === reduceMotion) return;
+  reduceMotion = value;
+  motionListeners.forEach(listener => listener());
+}
+function subscribeReduceMotion(listener: () => void) {
+  if (!watchingMotion) {
+    watchingMotion = true;
+    void AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion).catch(() => {});
+    AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
+  }
+  motionListeners.add(listener);
+  return () => { motionListeners.delete(listener); };
+}
+
+/** The system's Remove animations setting, shared by every surface that moves. */
+export function useReducedMotion(): boolean {
+  return useSyncExternalStore(subscribeReduceMotion, () => reduceMotion);
+}
 
 /**
  * [appear]: grows from nothing when mounted (read once). [leaving]: folds to nothing, then
@@ -26,20 +51,22 @@ export function AutoHeight({children, appear = false, leaving = false, onLeft, a
   const [fixed, setFixed] = useState(appear);
   const [clip, setClip] = useState(appear);
   const [lastKey, setLastKey] = useState(changeKey);
+  const reduced = useReducedMotion();
   if (changeKey !== lastKey) {
     setLastKey(changeKey);
     if (fixed) setClip(true);
   }
   const natural = useRef(-1);
   const running = useRef<(() => void) | null>(null);
-  const live = useRef({leaving, onLeft, animateChanges});
-  useLayoutEffect(() => { live.current = {leaving, onLeft, animateChanges}; });
+  const live = useRef({leaving, onLeft, animateChanges, reduced});
+  useLayoutEffect(() => { live.current = {leaving, onLeft, animateChanges, reduced}; });
   useEffect(() => () => {
     running.current?.();
     fade.stopAnimation();
   }, [fade]);
 
-  const tween = useCallback((to: number, duration: number, done: () => void, opacity = 1) => {
+  const tween = useCallback((to: number, planned: number, done: () => void, opacity = 1) => {
+    const duration = live.current.reduced ? 0 : planned;
     playMotion(running, Animated.timing(height, {toValue: to, duration, easing: CURVE, useNativeDriver: false}), duration, () => {
       height.setValue(to);
       fade.setValue(opacity);
@@ -60,7 +87,7 @@ export function AutoHeight({children, appear = false, leaving = false, onLeft, a
     if (live.current.leaving) return;
     if (before < 0) {
       if (appears) {
-        Animated.timing(fade, {toValue: 1, duration: MOTION.enter, easing: CURVE, useNativeDriver: true}).start();
+        Animated.timing(fade, {toValue: 1, duration: reduced ? 0 : MOTION.enter, easing: CURVE, useNativeDriver: true}).start();
         tween(next, MOTION.enter, settle);
       } else {
         height.setValue(next);
@@ -100,12 +127,12 @@ export function AutoHeight({children, appear = false, leaving = false, onLeft, a
       if (!running.current) height.setValue(natural.current);
       setFixed(true);
       setClip(true);
-      Animated.timing(fade, {toValue: 0, duration: MOTION.fade, useNativeDriver: true}).start();
+      Animated.timing(fade, {toValue: 0, duration: live.current.reduced ? 0 : MOTION.fade, useNativeDriver: true}).start();
       tween(0, MOTION.leave, () => live.current.onLeft?.(), 0);
     } else if (natural.current > 0) {
       setFixed(true);
       setClip(true);
-      Animated.timing(fade, {toValue: 1, duration: MOTION.enter, useNativeDriver: true}).start();
+      Animated.timing(fade, {toValue: 1, duration: live.current.reduced ? 0 : MOTION.enter, useNativeDriver: true}).start();
       tween(natural.current, MOTION.enter, settle);
     } else {
       fade.setValue(1);
@@ -163,8 +190,21 @@ export function useLeavingList<T>(items: T[], keyOf: (item: T) => string): [Show
 /** Content that fades in on the native driver when it mounts (an accordion's opened card). */
 export function FadeIn({children, duration = MOTION.enter, style}: {children: React.ReactNode; duration?: number; style?: StyleProp<ViewStyle>}) {
   const [show] = useState(() => new Animated.Value(0));
+  const reduced = useReducedMotion();
   useEffect(() => {
-    Animated.timing(show, {toValue: 1, duration, easing: CURVE, useNativeDriver: true}).start();
-  }, [show, duration]);
+    Animated.timing(show, {toValue: 1, duration: reduced ? 0 : duration, easing: CURVE, useNativeDriver: true}).start();
+  }, [show, duration, reduced]);
   return <Animated.View style={[style, {opacity: show}]}>{children}</Animated.View>;
+}
+
+/** A drawer's chevron: points down shut, turns half a turn open, on the drawer's own curve. */
+export function Chevron({open, color, size = 16}: {open: boolean; color: string; size?: number}) {
+  const [turn] = useState(() => new Animated.Value(open ? 1 : 0));
+  const reduced = useReducedMotion();
+  useEffect(() => {
+    Animated.timing(turn, {toValue: open ? 1 : 0, duration: reduced ? 0 : 300, easing: CURVE, useNativeDriver: true}).start();
+  }, [open, turn, reduced]);
+  return <Animated.View style={{transform: [{rotate: turn.interpolate({inputRange: [0, 1], outputRange: ['0deg', '180deg']})}]}}>
+    <Icon name="chevronDown" size={size} color={color} strokeWidth={2}/>
+  </Animated.View>;
 }

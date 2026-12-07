@@ -2,7 +2,7 @@
 import {BridgeError} from './client.ts';
 
 export const relayErrorText: Record<string, string> = {
-  ERR_NOT_SIGNED_IN: 'Sign in to Taku Credits to continue.',
+  ERR_NOT_SIGNED_IN: 'Sign in with Taku to continue.',
   ERR_RELAY_SIGN_IN: 'Your Taku session needs a new sign-in.',
   ERR_SESSION_REPLACED: 'The Taku account changed. Review the pairing code again.',
   ERR_INVALID_REQUEST: 'Check the pairing code or the details you entered.',

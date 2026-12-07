@@ -10,6 +10,7 @@ import {parseInfo, record} from './contract.ts';
 import {receiveSse} from './sse.ts';
 import type {ComputerRecord} from './runtime.ts';
 import type {NotificationTrigger} from './contract.ts';
+import type {RelayInspection, RelayMachine, RelayQuota} from './relayFlow.ts';
 
 type Sub = {remove(): void};
 type NativeStreamEvent = {key: string; kind: 'open' | 'chunk' | 'close'; chunk?: string; status?: number};
@@ -17,8 +18,6 @@ type NativeSteward = {
   addListener(event: 'stewardChanged', listener: () => void): Sub;
   addListener(event: 'stewardStream', listener: (event: NativeStreamEvent) => void): Sub;
   pairedComputers(): Promise<string>;
-  discoverComputer(base: string, timeout: number): Promise<string>;
-  pairComputer(base: string, expected: string, code: string, device: string): Promise<string>;
   removeComputer(id: string): Promise<string>;
   bridgeRequest(id: string, version: string, method: string, path: string, body: string | null, timeout: number): Promise<string>;
   mediaUri(id: string, version: string, path: string): string | null;
@@ -68,9 +67,6 @@ async function reply<T>(wire: Promise<string>): Promise<T> {
 export function watchPairings(update: () => void): Sub | undefined { return native?.addListener('stewardChanged', update); }
 export const pairedComputers = () => native ? reply<unknown>(native.pairedComputers()) : Promise.resolve([]);
 export const removePairing = (id: string) => reply(required().removeComputer(id));
-export const discoverComputer = async (url: string, timeout: number) => parseInfo(await reply(required().discoverComputer(url, timeout)));
-export const pairComputer = async (url: string, expected: string, code: string) =>
-  parseInfo(await reply(required().pairComputer(url, expected, code, deviceName())));
 
 let streamSequence = 0;
 
@@ -104,15 +100,6 @@ export function nativeClient(computer: ComputerRecord): BridgeClient {
   });
 }
 
-export interface RelayQuota {used: number; limit: number; effectivePlan: string; overLimit: boolean; upgradeRequired: boolean}
-export interface RelayInspection {
-  inspection: string; displayName: string; hostname: string; os: string; arch: string;
-  keyThumbprint: string; quota: RelayQuota;
-}
-export interface RelayMachine {
-  id: string; displayName: string; hostname: string; status: string; online: boolean; preview: boolean; computerId?: string;
-}
-
 export const relayPair = {
   pending: () => native?.pendingRelayPair() ?? null,
   clear: (id: string) => native?.clearRelayPair(id),
@@ -125,7 +112,8 @@ export const relayPair = {
   rename: (id: string, name: string) => reply(required().renameRelayMachine(id, name)),
   unlink: (id: string) => reply<{revoked: boolean; kicked: boolean}>(required().unlinkRelayMachine(id)),
   preview: (id: string) => reply(required().openRelayPreview(id)),
-  login: () => required().openRelayAccount(),
+  /** Opens the Taku account sign-in (Google or email) in Taku Agent. */
+  signIn: () => required().openRelayAccount(),
 };
 
 /** The lock-screen card's fields, mapped once so the native side stays a renderer. */
