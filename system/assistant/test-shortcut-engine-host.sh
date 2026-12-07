@@ -18,6 +18,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
   system/assistant/broker/org/agentos/lab/SessionRemovals.java \
   system/assistant/broker/org/agentos/lab/CleanupWork.java \
   system/assistant/broker/org/agentos/lab/BoundedCommand.java \
+  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
   system/assistant/broker/org/agentos/lab/WorkspacePolicy.java \
   system/assistant/broker/org/agentos/lab/PhoneTasks.java \
   system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
