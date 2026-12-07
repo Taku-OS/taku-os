@@ -43,21 +43,35 @@ public final class AppPermissionPolicy {
      * may ask the user.
      */
     public static final String SCOPE_TAKU_AGENT_INVOKE = "taku.agent.invoke";
+    /**
+     * Hardware broker scopes (`content://org.agentos.hardware.open-access`): see through the camera,
+     * control connected devices, read motion and location sensors. Physical access: only the user grants
+     * them, per app and bound to its signing certificate like `taku.root`; Auto never grants them and
+     * YOLO does not open them.
+     */
+    public static final String SCOPE_HARDWARE_CAMERA_READ = "hardware.camera.read";
+    public static final String SCOPE_HARDWARE_PERIPHERAL_IO = "hardware.peripheral.io";
+    public static final String SCOPE_HARDWARE_SENSOR_READ = "hardware.sensor.read";
+    static final Set<String> HARDWARE_SCOPES = Set.of(
+            SCOPE_HARDWARE_CAMERA_READ, SCOPE_HARDWARE_PERIPHERAL_IO, SCOPE_HARDWARE_SENSOR_READ);
 
     static final Set<String> MODES = Set.of(MODE_DENY, MODE_MANUAL, MODE_AUTO, MODE_YOLO);
     static final List<String> SCOPES = List.of(
-            SCOPE_MEMORY_READ, SCOPE_MEMORY_WRITE, SCOPE_TAKU_CONTROL, SCOPE_TAKU_ROOT, SCOPE_TAKU_AGENT_INVOKE);
+            SCOPE_MEMORY_READ, SCOPE_MEMORY_WRITE, SCOPE_TAKU_CONTROL, SCOPE_TAKU_ROOT, SCOPE_TAKU_AGENT_INVOKE,
+            SCOPE_HARDWARE_CAMERA_READ, SCOPE_HARDWARE_PERIPHERAL_IO, SCOPE_HARDWARE_SENSOR_READ);
     static final Set<String> SCOPE_SET = Set.copyOf(SCOPES);
     /**
      * Scopes later than the original four. A stored grant may leave them out: that is no decision of the
      * user's yet (not allowed, `check` says `manual:unset`), unlike an explicit false (`manual:deny`).
      */
-    static final Set<String> LATER_SCOPES = Set.of(SCOPE_TAKU_AGENT_INVOKE);
+    static final Set<String> LATER_SCOPES = Set.of(SCOPE_TAKU_AGENT_INVOKE,
+            SCOPE_HARDWARE_CAMERA_READ, SCOPE_HARDWARE_PERIPHERAL_IO, SCOPE_HARDWARE_SENSOR_READ);
     /**
      * Auto mode never grants these by itself. An agent invocation sends the notification to the
      * user's model and spends their model quota, so only the user grants it (or YOLO opens it).
      */
-    static final Set<String> MANUAL_ONLY_SCOPES = Set.of(SCOPE_MEMORY_WRITE, SCOPE_TAKU_ROOT, SCOPE_TAKU_AGENT_INVOKE);
+    static final Set<String> MANUAL_ONLY_SCOPES = Set.of(SCOPE_MEMORY_WRITE, SCOPE_TAKU_ROOT, SCOPE_TAKU_AGENT_INVOKE,
+            SCOPE_HARDWARE_CAMERA_READ, SCOPE_HARDWARE_PERIPHERAL_IO, SCOPE_HARDWARE_SENSOR_READ);
     /**
      * Block (deny) mode still honours the user's own per-app grant of these scopes (a manual grant),
      * and nothing else: the lock-screen consent alert's Allow grants one app's AI actions without
@@ -119,7 +133,10 @@ public final class AppPermissionPolicy {
                     .put(SCOPE_MEMORY_WRITE, false)
                     .put(SCOPE_TAKU_CONTROL, false)
                     .put(SCOPE_TAKU_ROOT, false)
-                    .put(SCOPE_TAKU_AGENT_INVOKE, false);
+                    .put(SCOPE_TAKU_AGENT_INVOKE, false)
+                    .put(SCOPE_HARDWARE_CAMERA_READ, false)
+                    .put(SCOPE_HARDWARE_PERIPHERAL_IO, false)
+                    .put(SCOPE_HARDWARE_SENSOR_READ, false);
         }
 
         static JSONObject defaults() throws Exception {
@@ -284,14 +301,20 @@ public final class AppPermissionPolicy {
                                 .put(SCOPE_MEMORY_WRITE, true)
                                 .put(SCOPE_TAKU_CONTROL, true)
                                 .put(SCOPE_TAKU_ROOT, allowRootInYolo)
-                                .put(SCOPE_TAKU_AGENT_INVOKE, true);
+                                .put(SCOPE_TAKU_AGENT_INVOKE, true)
+                                .put(SCOPE_HARDWARE_CAMERA_READ, false)
+                                .put(SCOPE_HARDWARE_PERIPHERAL_IO, false)
+                                .put(SCOPE_HARDWARE_SENSOR_READ, false);
                     }
                     return new JSONObject()
                             .put(SCOPE_MEMORY_READ, manual.optBoolean(SCOPE_MEMORY_READ, false))
                             .put(SCOPE_MEMORY_WRITE, manual.optBoolean(SCOPE_MEMORY_WRITE, false))
                             .put(SCOPE_TAKU_CONTROL, manual.optBoolean(SCOPE_TAKU_CONTROL, false))
                             .put(SCOPE_TAKU_ROOT, allowRootInYolo || manual.optBoolean(SCOPE_TAKU_ROOT, false))
-                            .put(SCOPE_TAKU_AGENT_INVOKE, manual.optBoolean(SCOPE_TAKU_AGENT_INVOKE, false));
+                            .put(SCOPE_TAKU_AGENT_INVOKE, manual.optBoolean(SCOPE_TAKU_AGENT_INVOKE, false))
+                            .put(SCOPE_HARDWARE_CAMERA_READ, manual.optBoolean(SCOPE_HARDWARE_CAMERA_READ, false))
+                            .put(SCOPE_HARDWARE_PERIPHERAL_IO, manual.optBoolean(SCOPE_HARDWARE_PERIPHERAL_IO, false))
+                            .put(SCOPE_HARDWARE_SENSOR_READ, manual.optBoolean(SCOPE_HARDWARE_SENSOR_READ, false));
                 }
                 default:
                     return emptyScopes();
@@ -449,7 +472,9 @@ public final class AppPermissionPolicy {
                 String mode = state.getString("mode");
                 if (!ui) {
                     if (MODE_MANUAL.equals(mode)) throw new IOException("MANUAL_MODE_LOCKED");
-                    if (SCOPE_TAKU_ROOT.equals(scope) && allowed) throw new IOException("PERMISSION_DENIED");
+                    if ((SCOPE_TAKU_ROOT.equals(scope) || HARDWARE_SCOPES.contains(scope)) && allowed) {
+                        throw new IOException("PERMISSION_DENIED");
+                    }
                     // Block mode's only per-app exception is the user's own decision.
                     if (MODE_DENY.equals(mode) && BLOCK_EXCEPTION_SCOPES.contains(scope) && allowed) {
                         throw new IOException("DENY_MODE_LOCKED");
@@ -529,7 +554,7 @@ public final class AppPermissionPolicy {
                     }
                     // Root (God Mode and other hosts asking through the provider) follows the same
                     // rule as the broker socket: a manual grant recorded for this exact certificate.
-                    if (SCOPE_TAKU_ROOT.equals(scope) && !isRootGrantBoundToApp(grant, app)) {
+                    if (isCertificateBoundScope(scope) && !isRootGrantBoundToApp(grant, app)) {
                         grant = null;
                     }
                     if (MODE_AUTO.equals(mode) && grant == null && !MANUAL_ONLY_SCOPES.contains(scope)) {
@@ -602,7 +627,7 @@ public final class AppPermissionPolicy {
                     boolean allowRootInYolo = state.getBoolean("allowRootInYolo");
                     JSONObject rawGrant = state.getJSONObject("grants").optJSONObject(pkg);
                     JSONObject grant = isGrantValidForApp(rawGrant, app) ? rawGrant : null;
-                    if (SCOPE_TAKU_ROOT.equals(scope) && !isRootGrantBoundToApp(grant, app)) {
+                    if (isCertificateBoundScope(scope) && !isRootGrantBoundToApp(grant, app)) {
                         grant = null;
                     }
                     if (MODE_AUTO.equals(mode) && grant == null && !MANUAL_ONLY_SCOPES.contains(scope)) {
@@ -626,6 +651,11 @@ public final class AppPermissionPolicy {
          * current certificate. Unlike {@link #isGrantValidForApp}, an empty certificate on either
          * side (multiple or rotated signers) never matches.
          */
+        /** Scopes whose manual grant counts only for the certificate recorded with it. */
+        static boolean isCertificateBoundScope(String scope) {
+            return SCOPE_TAKU_ROOT.equals(scope) || HARDWARE_SCOPES.contains(scope);
+        }
+
         static boolean isRootGrantBoundToApp(JSONObject grant, JSONObject app) {
             if (grant == null || !"manual".equals(grant.optString("source"))) return false;
             String cert = app.optString("certSha256", "");

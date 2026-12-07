@@ -1,0 +1,242 @@
+{
+ "status": "emulator acceptance passed (10/10 scenarios) after review rounds 1 and 2; not a ROM or physical-device result",
+ "completedAt": "2026-12-07T19:05:00+08:00",
+ "supersedes": "2026-12-07-hardware-broker-emulator.json for the current build (that file stays as the first-round record)",
+ "device": {
+  "kind": "isolated AVD taku-hw-p0b",
+  "image": "google/sdk_gphone64_x86_64/emu64xa:17/CE2A.260420.051.A3/16571990:userdebug/dev-keys",
+  "api": 37,
+  "camera": "back=emulated (virtual scene renderer, software GPU)",
+  "host": "x86_64 Linux, shared (load average 5-6 on 6 cores); System UI showed ANR dialogs once, the script waits them out"
+ },
+ "install": {
+  "how": "writable system priv-app + privapp-permissions, CAMERA granted with pm grant",
+  "apkSha256": "35aeebd745b9554073cce3855d229857a761f12998a48cbebda662bed5c06e6f",
+  "signing": "AOSP development platform key; on the stock image the app runs as priv_app_36"
+ },
+ "reviewFindings": {
+  "M02": "lock scenario attaches a Surface consumer: dropped on lock, told DEVICE_LOCKED, camera closed",
+  "M03": "consumer_stall uses the documented defaults (ttlMs 2000): the agent reader survived the frozen consumer for the full 45 s",
+  "M05": "watchdog scenario: an unopened stream stays openable within its 10 s open window and lapses after it",
+  "M07": "stalled_reader: 5 readers holding the pipe without reading were revoked; broker threads and FDs unchanged (37/110 before and after)",
+  "M01/M04/M06": "host-only (BrokerLifecycleTest); timing these races on a device is not deterministic",
+  "M08/M09/m10 (round 2)": "host-only (BrokerLifecycleTest); the round-2 build passes the same 10 emulator scenarios"
+ },
+ "commands": [
+  "system/hardware/build.sh",
+  "system/hardware/tests/android/build.sh",
+  "python3 system/hardware/tests/emulator_acceptance.py --serial emulator-5600 (as UID 2000; uses su 0 only to count broker threads and FDs)"
+ ],
+ "results": {
+  "status": {
+   "pass": true,
+   "status": {
+    "ok": true,
+    "estop": null,
+    "locked": false,
+    "leases": [],
+    "camera": {
+     "open": false,
+     "consumers": 0,
+     "readers": 0,
+     "lastLoss": ""
+    },
+    "lastStop": null
+   },
+   "info": {
+    "ok": true,
+    "consumerSizes": [
+     "320x240",
+     "352x288",
+     "640x480",
+     "1280x720",
+     "1280x960"
+    ],
+    "maxReaderLongSide": 1280,
+    "sensorOrientation": 90,
+    "timestampSource": "not-open"
+   }
+  },
+  "snapshot": {
+   "pass": true,
+   "callSeconds": 3.5,
+   "frame": {
+    "seq": 5,
+    "ts": 59623607998,
+    "w": 1280,
+    "h": 960,
+    "format": 256,
+    "bytes": 103833
+   },
+   "secondReadRefused": true,
+   "idleAfter": true
+  },
+  "stream": {
+   "pass": true,
+   "stream": {
+    "frames": 143,
+    "spanS": 14.8,
+    "fps": 9.56,
+    "maxGapMs": 258,
+    "size": "1280x960"
+   },
+   "readerCloseEndsLeaseAndCamera": true
+  },
+  "watchdog": {
+   "pass": true,
+   "aliveWithinOpenWindow": true,
+   "expiredLog": [
+    "12-07 18:50:33.994  1553  2694 I TakuHardware: lease expired L3"
+   ],
+   "idleAfter": true
+  },
+  "consumer_death": {
+   "pass": true,
+   "attach": "{\"ok\":true,\"consumerId\":\"C1\"}",
+   "consumerDiedLog": [
+    "12-07 18:50:50.739  1553  3569 I TakuHardware: consumer C1 died; dropping its output"
+   ],
+   "stream": {
+    "frames": 144,
+    "spanS": 29.6,
+    "fps": 4.83,
+    "maxGapMs": 337,
+    "size": "1280x960"
+   },
+   "framesAfterKill": 120,
+   "idleAfter": true
+  },
+  "consumer_stall": {
+   "pass": true,
+   "brokerLog": [
+    "CameraService::connect call (PID 1553 \"org.agentos.hardware\", camera ID 10) and Camera API version 2",
+    "Start camera streaming for org.agentos.hardware (PID 1553, UID 10234)",
+    "no reader frame for 2501 ms with 1 consumer(s); dropping them",
+    "Stop camera streaming for org.agentos.hardware (PID 1553, UID 10234)",
+    "CameraService::connect call (PID 1553 \"org.agentos.hardware\", camera ID 10) and Camera API version 2",
+    "Start camera streaming for org.agentos.hardware (PID 1553, UID 10234)",
+    "stream L5 ended: reader closed",
+    "Stop camera streaming for org.agentos.hardware (PID 1553, UID 10234)"
+   ],
+   "attach": "{\"ok\":true,\"consumerId\":\"C2\"}",
+   "probeFrozenLog": [
+    "12-07 18:51:29.300   647   743 D ActivityManager: freezing 3624 org.agentos.hardware.probe"
+   ],
+   "dropLog": [
+    "12-07 18:51:31.916  1553  2694 W TakuHardware: no reader frame for 2501 ms with 1 consumer(s); dropping them"
+   ],
+   "consumerToldLog": [],
+   "stream": {
+    "frames": 398,
+    "spanS": 44.6,
+    "fps": 8.9,
+    "maxGapMs": 2932,
+    "size": "1280x960"
+   },
+   "idleAfter": true
+  },
+  "estop": {
+   "pass": true,
+   "attach": "{\"ok\":true,\"consumerId\":\"C3\"}",
+   "opened": [
+    "L6",
+    "L7",
+    "L8"
+   ],
+   "estop": {
+    "ok": true,
+    "revoked": [
+     "L6",
+     "L7",
+     "L8"
+    ],
+    "failed": [],
+    "elapsedMs": 0.206898
+   },
+   "lastStop": {
+    "reason": "acceptance",
+    "revoked": [
+     "L6",
+     "L7",
+     "L8"
+    ],
+    "failed": [],
+    "elapsedMs": 0.206898,
+    "cameraClosedMs": 413.572305,
+    "cameraOpen": false
+   },
+   "consumerToldLog": [
+    "12-07 18:52:17.136  3798  3798 I TakuHardwareProbe: event lost reason=ESTOP"
+   ],
+   "snapshotDuringEstop": "ESTOP_ACTIVE",
+   "clearRequest": {
+    "ok": true,
+    "confirmed": false,
+    "pending": true,
+    "message": "waiting for the user to confirm on screen"
+   },
+   "userTappedClear": true,
+   "estopAfterClear": null,
+   "idleAfter": true
+  },
+  "lock": {
+   "pass": true,
+   "lockedStatus": {
+    "locked": true,
+    "leases": [],
+    "camera": {
+     "open": false,
+     "consumers": 0,
+     "readers": 0,
+     "lastLoss": "",
+     "width": 1280,
+     "height": 960
+    }
+   },
+   "consumerToldLog": [
+    "12-07 18:52:41.200  4058  4058 I TakuHardwareProbe: event lost reason=DEVICE_LOCKED"
+   ],
+   "newLeaseWhileLocked": "DEVICE_LOCKED",
+   "unlockedAfter": true,
+   "idleAfter": true
+  },
+  "stalled_reader": {
+   "pass": true,
+   "revoked": [
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "before": {
+    "pid": "1553",
+    "threads": 37,
+    "fds": 107
+   },
+   "after": {
+    "pid": "1553",
+    "threads": 37,
+    "fds": 107
+   },
+   "idleAfter": true
+  },
+  "third_party": {
+   "pass": true,
+   "thirdParty": [
+    "call status -> {\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"PERMISSION_DENIED: uid 10236 lacks hardware.peripheral.io\"}",
+    "call camera/snapshot -> {\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"PERMISSION_DENIED: uid 10236 lacks hardware.camera.read\"}",
+    "call camera/stream/open -> {\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"PERMISSION_DENIED: uid 10236 lacks hardware.camera.read\"}",
+    "call camera/consumer/attach -> {\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"PERMISSION_DENIED: consumers must be system components\"}"
+   ],
+   "sameCertificateProbe": [
+    "call status -> {\"ok\":true,\"estop\":null,\"locked\":false,\"leases\":[],\"camera\":{\"ope"
+   ]
+  }
+ },
+ "notCovered": [
+  "Taku ROM build and platform_app_36 / taku_agent_worker SELinux domains",
+  "Allowed path through a live App Permission Center (absent on the stock image)",
+  "Island capsule rendering in Taku SystemUI; Pixel 9 frame rates; Live Talk itself"
+ ]
+}
