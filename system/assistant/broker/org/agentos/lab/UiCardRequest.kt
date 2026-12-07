@@ -36,7 +36,8 @@ class UiCardRequest {
                 .put("language", string(0, 80)).put("targetLanguage", string(0, 80)).put("recordAudio", type("boolean"))
                 .put("imageFilter", enumeration("warm", "mono")).put("filterStrength", type("number").put("minimum", 0).put("maximum", 1))
                 .put("analysisPrompt", string(0, 1000))
-                .put("preset", string(1, 40).put("pattern", "^[a-z_]{1,40}$")).put("fallbackFrom", string(0, 40)), JSONArray())
+                .put("preset", string(1, 40).put("pattern", "^[a-z_]{1,40}$")).put("fallbackFrom", string(0, 40))
+                .put("actions", array(id(), 0, 3)).put("span", enumeration("full", "half")), JSONArray())
             // data is a preset block's own data; its shape is checked against the preset's schema in the reply contract.
             val block = `object`(JSONObject().put("id", id())
                 .put("kind", type("string").put("enum", JSONArray(KINDS.stream().sorted().toArray())))

@@ -21,7 +21,9 @@ export interface UiValue {type: 'text' | 'number' | 'money' | 'boolean' | 'insta
 export interface UiItem {id: string; label: string; value: UiValue; detail: string; url: string; image: string; icon: string}
 export interface UiConfig {layout?: 'list' | 'horizontal' | 'table' | 'grid'; emphasis?: 'hero' | 'inline'; size?: 'full_size' | 'medium_size' | 'small_size'; group?: string; icon?: string; editor?: 'text' | 'number' | 'range' | 'toggle' | 'time'; min?: number; max?: number; step?: number; multi?: boolean; mediaType?: 'image' | 'audio' | 'video' | 'camera'; captureSource?: 'microphone' | 'playback'; language?: string; targetLanguage?: string; recordAudio?: boolean; imageFilter?: 'warm' | 'mono'; filterStrength?: number; analysisPrompt?: string;
   /** A preset block's preset; fallbackFrom names the preset whose data was invalid, drawn as `list` instead. */
-  preset?: PresetName; fallbackFrom?: string}
+  preset?: PresetName; fallbackFrom?: string;
+  /** A Panel module's own action IDs, drawn as its buttons. */
+  actions?: string[]; span?: 'full' | 'half'}
 /** data is a preset block's own data (kind preset only), checked by its component's schema. */
 export interface UiBlock {id: string; kind: UiKind; title: string; text: string; value: UiValue; image: string; url: string; items: UiItem[]; config: UiConfig; data?: Json}
 export interface UiAction {id: string; label: string; reply: string; style: 'primary' | 'secondary'; actionRef?: string}
@@ -79,8 +81,10 @@ export function validUiValue(raw: unknown): raw is UiValue {
 function validConfig(raw: unknown): raw is UiConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const c = record(raw);
-  if (Object.keys(c).some(k => !['layout', 'emphasis', 'size', 'group', 'icon', 'editor', 'min', 'max', 'step', 'multi', 'mediaType', 'captureSource', 'language', 'targetLanguage', 'recordAudio', 'imageFilter', 'filterStrength', 'analysisPrompt', 'preset', 'fallbackFrom'].includes(k))) return false;
+  if (Object.keys(c).some(k => !['layout', 'emphasis', 'size', 'group', 'icon', 'editor', 'min', 'max', 'step', 'multi', 'mediaType', 'captureSource', 'language', 'targetLanguage', 'recordAudio', 'imageFilter', 'filterStrength', 'analysisPrompt', 'preset', 'fallbackFrom', 'actions', 'span'].includes(k))) return false;
   if (c.preset !== undefined && !isPresetName(c.preset) || c.fallbackFrom !== undefined && !bounded(c.fallbackFrom, 40)) return false;
+  if (c.actions !== undefined && (!Array.isArray(c.actions) || c.actions.length > 3 || !c.actions.every(id))) return false;
+  if (c.span !== undefined && c.span !== 'full' && c.span !== 'half') return false;
   for (const [key, options] of Object.entries({layout: ['list', 'horizontal', 'table', 'grid'], emphasis: ['hero', 'inline'], size: ['full_size', 'medium_size', 'small_size'], editor: ['text', 'number', 'range', 'toggle', 'time'], mediaType: ['image', 'audio', 'video', 'camera'], captureSource: ['microphone', 'playback'], imageFilter: ['warm', 'mono']}))
     if (c[key] !== undefined && !options.includes(String(c[key]))) return false;
   if (c.group !== undefined && !id(c.group) || c.icon !== undefined && !bounded(c.icon, 40)) return false;
@@ -151,7 +155,7 @@ export function isStateCardItem(item: Json): boolean {
 /** Values, labels, ordering and collection cardinality never request another layout. */
 export function uiSignature(r: UiRequest): string {
   return JSON.stringify({version: 2, mode: r.mode, layout: r.layout ?? 'compose', blocks: r.blocks.map(b => ({id: b.id, kind: b.kind, type: b.value.type,
-    config: Object.fromEntries(Object.entries(b.config).filter(([k]) => ['layout', 'emphasis', 'size', 'group', 'editor', 'multi', 'mediaType', 'captureSource', 'preset'].includes(k)).sort(([a], [z]) => a.localeCompare(z)))})).sort((a, b) => a.id.localeCompare(b.id)),
+    config: Object.fromEntries(Object.entries(b.config).filter(([k]) => ['layout', 'emphasis', 'size', 'group', 'editor', 'multi', 'mediaType', 'captureSource', 'preset', 'span'].includes(k)).sort(([a], [z]) => a.localeCompare(z)))})).sort((a, b) => a.id.localeCompare(b.id)),
   actions: r.actions.map(a => a.id).sort()});
 }
 export const choicePath = (blockId: string) => `/ui/collections/${blockId}/selectedItemIds`;
@@ -235,28 +239,33 @@ const leaf = (e: UIElement): UIElement => ({...e, children: e.children ?? []});
  * A preset reply's fixed layout, identical to what the broker builds from a `preset` record: a
  * Card without its own surface, the preset component, and one button per action as its children.
  */
-export function presetSpec(r: UiRequest, b: UiBlock): Spec {
-  const name = b.config.preset ?? 'list', preset: PresetDefinition = PRESETS[name], p = blockPath(b.id);
-  const choice = preset.choices && r.blocks.find(other => other.id === choiceBlockId(b.id) && other.kind === 'choices');
-  const select = choice ? [choicePath(choice.id)] : [];
-  const elements: Record<string, UIElement> = {
-    root: {type: 'Card', props: {surface: 'none'}, children: ['preset']},
-    preset: {type: preset.component, props: {text: bind(`${p}/text`), data: bind(`${p}/data`),
+export function presetSpec(r: UiRequest, blocks: UiBlock[]): Spec {
+  // A card holds one preset; a Panel lays out each preset block as a module with its own buttons.
+  const panel = r.mode === 'panel', modules = panel ? blocks : blocks.slice(0, 1);
+  const elements: Record<string, UIElement> = {root: {type: 'Card', props: panel ? {surface: 'none', layout: 'grid'} : {surface: 'none'}, children: []}};
+  for (const b of modules) {
+    const name = b.config.preset ?? 'list', preset: PresetDefinition = PRESETS[name], p = blockPath(b.id), key = panel ? `module-${b.id}` : 'preset';
+    const choice = preset.choices && r.blocks.find(other => other.id === choiceBlockId(b.id) && other.kind === 'choices');
+    const select = choice ? [choicePath(choice.id)] : [];
+    const actions = panel ? r.actions.filter(a => b.config.actions?.includes(a.id)) : r.actions;
+    elements.root.children!.push(key);
+    elements[key] = {type: preset.component, props: {text: bind(`${p}/text`), data: bind(`${p}/data`),
+      ...(panel ? {span: b.config.span === 'half' && preset.half ? 'half' : 'full'} : {}),
       ...(choice ? {options: bind(`${blockPath(choice.id)}/items`), selection: {$bindState: choicePath(choice.id)}} : {})},
-    children: r.actions.map(a => `action-${a.id}`)},
-  };
-  for (const a of r.actions) {
-    const button = actionElement(r, a);
-    elements[`action-${a.id}`] = leaf({...button, props: {...button.props, ...(a.style === 'primary' ? {icon: 'sparkle'} : {})},
-      on: {press: {action: 'reply', params: {actionId: a.id, text: bind(`/data/actionsById/${a.id}/reply`), select}}}});
+    children: actions.map(a => `action-${a.id}`)};
+    for (const a of actions) {
+      const button = actionElement(r, a);
+      elements[`action-${a.id}`] = leaf({...button, props: {...button.props, ...(a.style === 'primary' ? {icon: 'sparkle'} : {})},
+        on: {press: {action: 'reply', params: {actionId: a.id, text: bind(`/data/actionsById/${a.id}/reply`), select}}}});
+    }
   }
   return {root: 'root', elements};
 }
 
 /** A meaningful immediate render, with one outer surface for every combination of roles. */
 export function templateSpec(r: UiRequest): Spec {
-  const preset = r.blocks.find(b => b.kind === 'preset');
-  if (preset) return presetSpec(r, preset);
+  const presets = r.blocks.filter(b => b.kind === 'preset');
+  if (presets.length) return presetSpec(r, presets);
   const groups = contentGroups(r), owners = new Map(groups.flatMap(g => g.members.map(b => [b.id, g.primary.id] as const)));
   const children: string[] = [], elements: Record<string, UIElement> = {
     root: {type: 'Card', props: {title: bind('/data/title'), subtitle: bind('/data/summary')}, children},

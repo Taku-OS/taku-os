@@ -189,7 +189,27 @@ export const mediaDigestData = z.strictObject({
   app: text(24), icon: image.optional(), summary: text(120), images: z.array(image).max(3), authors: z.array(text(24)).max(3).optional(),
 });
 
+export const itineraryData = z.strictObject({
+  title: text(40), dateRange: text(40).optional(), cover: image.optional(),
+  days: z.array(z.strictObject({id, label: text(12), date: text(16).optional(),
+    stops: z.array(z.strictObject({time: text(12), title: text(48), note: text(80).optional(), image: image.optional(), warning: text(60).optional()})).max(8)})).max(7),
+  selected: id.optional(),
+  bookings: z.array(z.strictObject({kind: text(16), title: text(48), status: text(16).optional()})).max(4).optional(),
+  notice: text(120).optional(),
+});
+export const deviceData = z.strictObject({
+  name: text(32), subtitle: text(40).optional(), image: image.optional(),
+  status: z.array(z.strictObject({label: text(16), tone: z.enum(['green', 'brand', 'info']).optional()})).max(4).optional(),
+  tiles: z.array(z.strictObject({id, name: text(24), state: text(16), icon: deviceIcon.optional()})).max(6).optional(),
+});
+export const appGroupData = z.strictObject({
+  title: text(40).optional(), apps: z.array(z.strictObject({name: text(16), icon: image.optional()})).max(8),
+});
+
 export type FlightData = z.infer<typeof flightData>;
+export type ItineraryData = z.infer<typeof itineraryData>;
+export type DeviceData = z.infer<typeof deviceData>;
+export type AppGroupData = z.infer<typeof appGroupData>;
 export type ParcelData = z.infer<typeof parcelData>;
 export type RecurringPlanData = z.infer<typeof recurringPlanData>;
 export type BillSplitData = z.infer<typeof billSplitData>;
@@ -223,13 +243,15 @@ export type ListData = z.infer<typeof listData>;
  * choices names the data array whose entries the user picks from (a hotel, a cup size): the broker
  * mirrors it as a `<id>-choice` choices block, so selection and dispatch use the existing path.
  */
-export interface PresetDefinition {component: string; data: z.ZodType; choices: {array: 'items' | 'options' | 'vehicles' | 'styles' | 'framings'; label: 'title' | 'label' | 'name' | 'flightNo' | 'number' | 'author'} | null; description: string}
+export interface PresetDefinition {component: string; data: z.ZodType; choices: {array: 'items' | 'options' | 'vehicles' | 'styles' | 'framings' | 'days'; label: 'title' | 'label' | 'name' | 'flightNo' | 'number' | 'author'} | null; description: string;
+  /** Small enough to share a Panel row with another half-width module. */
+  half?: boolean}
 export const PRESETS = {
   flight: {component: 'FlightPreset', data: flightData, choices: null,
     description: 'One flight: airline, flight number, status, both ends (airport code, time, date, city), duration, price and cabin. Use for a booked, found or tracked flight.'},
   hotel_list: {component: 'HotelListPreset', data: hotelListData, choices: {array: 'items', label: 'title'},
     description: 'Hotels or stays to choose from, one per page: photo, address, name, tags, rating and nightly price. recommended is the one to show first.'},
-  weather: {component: 'WeatherPreset', data: weatherData, choices: null,
+  weather: {half: true, component: 'WeatherPreset', data: weatherData, choices: null,
     description: 'Weather for one place: current temperature and condition, high/low, up to 7 forecast days and the source update time.'},
   order_item: {component: 'OrderItemPreset', data: orderItemData, choices: {array: 'options', label: 'label'},
     description: 'One product to order or reorder (coffee, a meal, an item): brand and store, product photo, tags, choosable options such as size, price lines and total.'},
@@ -271,16 +293,22 @@ export const PRESETS = {
     description: 'A scheduled briefing or digest: its schedule, sources, the latest items with source and time, and earlier editions.'},
   task_followup: {component: 'TaskFollowupPreset', data: taskFollowupData, choices: null,
     description: 'Work to follow up across apps (Slack, Linear): groups such as mine, overdue and waiting, each task\'s source, assignee and due time, and a missing-connection notice.'},
-  music: {component: 'MusicPreset', data: musicData, choices: null,
+  music: {half: true, component: 'MusicPreset', data: musicData, choices: null,
     description: 'What is playing: artwork, title, artist, state and progress. Show only playback the player actually reported.'},
   message_digest: {component: 'MessageDigestPreset', data: messageDigestData, choices: {array: 'items', label: 'author'},
     description: 'Messages that need attention from one app (Slack, email), one per page: author, channel, time, text and a relevance tag.'},
-  checklist: {component: 'ChecklistPreset', data: checklistData, choices: null,
+  checklist: {half: true, component: 'ChecklistPreset', data: checklistData, choices: null,
     description: 'A to-do list with done marks and progress.'},
-  vehicle_status: {component: 'VehicleStatusPreset', data: vehicleStatusData, choices: null,
+  vehicle_status: {half: true, component: 'VehicleStatusPreset', data: vehicleStatusData, choices: null,
     description: 'A vehicle or device battery: charge level as a gauge, range and status.'},
   media_digest: {component: 'MediaDigestPreset', data: mediaDigestData, choices: null,
     description: 'New posts or photos from one app (Instagram) as a fanned stack with a one-line summary.'},
+  itinerary: {component: 'ItineraryPreset', data: itineraryData, choices: {array: 'days', label: 'label'},
+    description: 'A trip itinerary (Figma Panel Kyoto): a cover and date range, day tabs, each day\'s stops on a timeline with time, photo, note and warnings, and booking states.'},
+  device: {component: 'DevicePreset', data: deviceData, choices: null,
+    description: 'One device page (Figma Panel My Device): a large name over its photo, status pills such as Live or battery, and control tiles.'},
+  app_group: {component: 'AppGroupPreset', data: appGroupData, choices: null,
+    description: 'A row of related apps for a Panel (Figma Panel Kyoto: Hotel, Travel, Eat, Cash), each an icon and a name.'},
   list: {component: 'ListPreset', data: listData, choices: {array: 'items', label: 'title'},
     description: 'Any other set of results: one row per item with title, subtitle, detail, a deciding value (price, time, score) and an optional image. Use when no other preset fits.'},
 } as const satisfies Record<string, PresetDefinition>;
@@ -292,8 +320,10 @@ export const isPresetName = (value: unknown): value is PresetName => typeof valu
 const tagged = z.strictObject({type: z.enum(['text', 'number', 'money', 'boolean', 'instant', 'duration']), value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
   unit: z.string().optional(), currency: z.string().optional(), scale: z.number().optional(), timeZone: z.string().optional()});
 const choiceItem = z.strictObject({id: z.string(), label: z.string(), value: tagged, detail: z.string(), url: z.string(), image: z.string(), icon: z.string()});
-const plain = <T extends z.ZodType>(data: T) => z.strictObject({text: z.string().optional(), data});
-const choosable = <T extends z.ZodType>(data: T) => z.strictObject({text: z.string().optional(), data, options: z.array(choiceItem).optional(), selection: z.array(z.string()).nullish()});
+/** span places a module in a Panel grid: half shares a row with the next half module. */
+const span = z.enum(['full', 'half']).optional();
+const plain = <T extends z.ZodType>(data: T) => z.strictObject({text: z.string().optional(), data, span});
+const choosable = <T extends z.ZodType>(data: T) => z.strictObject({text: z.string().optional(), data, span, options: z.array(choiceItem).optional(), selection: z.array(z.string()).nullish()});
 const entry = <P extends z.ZodType>(name: PresetName, props: P) => ({props, slots: ['default'] as string[], description: `Preset ${name}: ${PRESETS[name].description} Children are its action buttons.`});
 export const presetComponents = {
   FlightPreset: entry('flight', plain(flightData)),
@@ -324,6 +354,9 @@ export const presetComponents = {
   ChecklistPreset: entry('checklist', plain(checklistData)),
   VehicleStatusPreset: entry('vehicle_status', plain(vehicleStatusData)),
   MediaDigestPreset: entry('media_digest', plain(mediaDigestData)),
+  ItineraryPreset: entry('itinerary', choosable(itineraryData)),
+  DevicePreset: entry('device', plain(deviceData)),
+  AppGroupPreset: entry('app_group', plain(appGroupData)),
   ListPreset: entry('list', choosable(listData)),
 };
 
@@ -335,6 +368,6 @@ export function defaultChoice(name: PresetName, data: unknown): string | null {
   if (!preset.choices || !data || typeof data !== 'object') return null;
   const record = data as Record<string, unknown>, entries = record[preset.choices.array];
   const ids = Array.isArray(entries) ? entries.map(entry => (entry as {id?: unknown}).id).filter((value): value is string => typeof value === 'string') : [];
-  const preferred = record[name === 'order_item' || name === 'photo_style' || name === 'camera_guide' ? 'selected' : 'recommended'];
+  const preferred = record[name === 'order_item' || name === 'photo_style' || name === 'camera_guide' || name === 'itinerary' ? 'selected' : 'recommended'];
   return typeof preferred === 'string' && ids.includes(preferred) ? preferred : ids[0] ?? null;
 }

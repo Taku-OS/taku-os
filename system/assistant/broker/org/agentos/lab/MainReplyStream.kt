@@ -160,8 +160,13 @@ internal class MainReplyStream(
                     card(record, next, readiness)
                 }
                 "preset" -> {
-                    require(begun && keys(nodes).isEmpty() && next.getJSONArray("blocks").length() == 0 && next.getJSONArray("actions").length() == 0)
-                    nextRoot = preset(record, next, readiness, nodes, ancestry)
+                    require(begun)
+                    // A card holds one preset; a Panel holds up to six modules and nothing composed.
+                    val panel = next.getString("mode") == "panel"
+                    val modules = (0 until next.getJSONArray("blocks").length()).count { next.getJSONArray("blocks").getJSONObject(it).getString("kind") == "preset" }
+                    if (panel) require(modules == keys(nodes).count { it.startsWith("module-") } && modules < 6 && keys(nodes).all { it == "root" || it.startsWith("module-") || it.startsWith("action-") })
+                    else require(keys(nodes).isEmpty() && next.getJSONArray("blocks").length() == 0 && next.getJSONArray("actions").length() == 0)
+                    nextRoot = preset(record, next, readiness, nodes, ancestry, panel)
                 }
                 "card" -> {
                     require(begun)
@@ -288,8 +293,8 @@ internal class MainReplyStream(
      * mirroring what the user picks from, the declared actions, and the fixed layout the app draws
      * (agent-app presetSpec). Data that does not fit its preset is drawn as the generic list.
      */
-    private fun preset(record: JSONObject, next: JSONObject, readiness: JSONObject, nodes: JSONObject, ancestry: LinkedHashMap<String, String?>): String {
-        exact(record, setOf("n", "type", "id", "preset", "text", "data", "actions"))
+    private fun preset(record: JSONObject, next: JSONObject, readiness: JSONObject, nodes: JSONObject, ancestry: LinkedHashMap<String, String?>, panel: Boolean): String {
+        exact(record, if (panel) setOf("n", "type", "id", "preset", "text", "data", "actions", "span") else setOf("n", "type", "id", "preset", "text", "data", "actions"))
         val blockId = identity(record.getString("id"))
         require(blockId.length <= 57)
         val text = if (record.has("text")) record.getString("text") else ""
@@ -304,11 +309,17 @@ internal class MainReplyStream(
         }
         val config = JSONObject().put("preset", name)
         if (name != requested) config.put("fallbackFrom", requested.take(40))
+        val definition = presets.getJSONObject(name)
+        // Half width only for presets designed to share a row; anything else spans the Panel.
+        val span = if (panel && record.optString("span") == "half" && definition.optBoolean("half")) "half" else "full"
+        if (panel) require(!record.has("span") || record.get("span") == "full" || record.get("span") == "half")
         val block = emptyBlock(blockId, "preset").put("text", text).put("config", config).put("data", data)
         val blocks = next.getJSONArray("blocks")
+        val mirrored = definition.optJSONObject("choices")?.let { data.optJSONArray(it.getString("array"))?.length() ?: 0 } ?: 0
+        if (blocks.length() + 1 + (if (mirrored > 0) 1 else 0) > 8) throw LimitExceeded()
+        require(find(blocks, blockId) == null && find(blocks, "$blockId-choice") == null)
         blocks.put(block)
         readiness(JSONObject(), block, "blocks/$blockId/", BLOCK_FIELDS, readiness, true)
-        val definition = presets.getJSONObject(name)
         val component = definition.getString("component")
         val props = JSONObject().put("text", bind("/data/blocksById/$blockId/text")).put("data", bind("/data/blocksById/$blockId/data"))
         val select = JSONArray()
@@ -329,10 +340,12 @@ internal class MainReplyStream(
             props.put("options", bind("/data/blocksById/$choiceId/items")).put("selection", JSONObject().put("\$bindState", "/ui/collections/$choiceId/selectedItemIds"))
             select.put("/ui/collections/$choiceId/selectedItemIds")
         }
+        val element = if (panel) "module-$blockId" else "preset"
         val supplied = record.optJSONArray("actions") ?: JSONArray()
         require(record.opt("actions") == null || record.opt("actions") is JSONArray)
         if (supplied.length() > 3) throw LimitExceeded()
         val buttons = JSONArray()
+        val actionIds = JSONArray()
         for (i in 0 until supplied.length()) {
             val action = supplied.getJSONObject(i)
             exact(action, setOf("id", "label", "reply", "style"))
@@ -344,14 +357,26 @@ internal class MainReplyStream(
             if (action.getString("style") == "primary") buttonProps.put("icon", "sparkle")
             val press = JSONObject().put("action", "reply").put("params", JSONObject().put("actionId", actionId).put("text", bind("$p/reply")).put("select", JSONArray(select.toString())))
             nodes.put("action-$actionId", JSONObject().put("type", "Button").put("props", buttonProps).put("children", JSONArray()).put("on", JSONObject().put("press", press)))
-            ancestry["action-$actionId"] = "preset"
+            ancestry["action-$actionId"] = element
             buttons.put("action-$actionId")
+            actionIds.put(actionId)
         }
         if (supplied.length() > 0) readiness.put("actions", "ready")
-        nodes.put("root", JSONObject().put("type", "Card").put("props", JSONObject().put("surface", "none")).put("children", JSONArray().put("preset")))
-        nodes.put("preset", JSONObject().put("type", component).put("props", props).put("children", buttons))
-        ancestry["root"] = null
-        ancestry["preset"] = "root"
+        if (panel) {
+            // Each module keeps its own buttons (agent-app presetSpec reads config.actions).
+            config.put("actions", actionIds).put("span", span)
+            props.put("span", span)
+            if (!nodes.has("root")) {
+                nodes.put("root", JSONObject().put("type", "Card").put("props", JSONObject().put("surface", "none").put("layout", "grid")).put("children", JSONArray()))
+                ancestry["root"] = null
+            }
+            nodes.getJSONObject("root").getJSONArray("children").put(element)
+        } else {
+            nodes.put("root", JSONObject().put("type", "Card").put("props", JSONObject().put("surface", "none")).put("children", JSONArray().put(element)))
+            ancestry["root"] = null
+        }
+        nodes.put(element, JSONObject().put("type", component).put("props", props).put("children", buttons))
+        ancestry[element] = "root"
         readiness.put("body", "ready")
         return "root"
     }
@@ -672,7 +697,7 @@ internal class MainReplyStream(
         const val MAX_SNAPSHOT = 128000
         private val BLOCK_FIELDS = arrayOf("title", "text", "value", "image", "url", "items", "config")
         private val ITEM_FIELDS = arrayOf("label", "detail", "value", "image", "url", "icon")
-        private val STRUCTURAL = setOf("layout", "emphasis", "size", "group", "editor", "multi", "mediaType", "captureSource", "preset")
+        private val STRUCTURAL = setOf("layout", "emphasis", "size", "group", "editor", "multi", "mediaType", "captureSource", "preset", "span")
         private val LEAD = listOf("title", "name", "airline", "brand", "home", "city", "app", "heading", "label", "day", "time")
         private val QUIET = setOf("id", "icon", "image", "airlineIcon", "brandIcon", "sourceIcons", "recommended", "selected")
         private fun bind(path: String) = JSONObject().put("\$state", path)

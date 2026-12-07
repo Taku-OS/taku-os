@@ -1,10 +1,12 @@
 /** The preset components as json-render renderers, shared by the chat/Panel and Feed registries. */
 import React, {type ReactNode} from 'react';
-import type {FlightData, FlightListData, FoodOrderData, HotelListData, ListData, OrderItemData, PlaceListData, PollData, PriceWatchData, ProductListData, RecommendationData, RideData, SmartHomeData, TrainListData, WeatherData, ParcelData, RecurringPlanData, BillSplitData, VideoTranslationData, MeetingNotesData, BriefingData, TaskFollowupData, MusicData, ChecklistData, VehicleStatusData, MediaDigestData, PhotoStyleData, CameraGuideData, MessageDigestData} from '../../model/presets';
+import {StyleSheet, View} from 'react-native';
+import type {FlightData, FlightListData, FoodOrderData, HotelListData, ListData, OrderItemData, ItineraryData, DeviceData, AppGroupData, PlaceListData, PollData, PriceWatchData, ProductListData, RecommendationData, RideData, SmartHomeData, TrainListData, WeatherData, ParcelData, RecurringPlanData, BillSplitData, VideoTranslationData, MeetingNotesData, BriefingData, TaskFollowupData, MusicData, ChecklistData, VehicleStatusData, MediaDigestData, PhotoStyleData, CameraGuideData, MessageDigestData} from '../../model/presets';
 import {FlightListPreset, PlaceListPreset, ProductListPreset, RidePreset, TrainListPreset} from './ChoicePresets';
 import {FoodOrderPreset, PollPreset, PriceWatchPreset, RecommendationPreset} from './DecisionPresets';
 import {BillSplitPreset, BriefingPreset, ChecklistPreset, MeetingNotesPreset, ParcelPreset, RecurringPlanPreset, TaskFollowupPreset} from './InfoPresets';
 import {CameraGuidePreset, MediaDigestPreset, MessageDigestPreset, MusicPreset, PhotoStylePreset, VehicleStatusPreset, VideoTranslationPreset} from './MediaPresets';
+import {AppGroupPreset, DevicePreset, ItineraryPreset} from './PanelPresets';
 import {FlightPreset} from './FlightPreset';
 import {HotelListPreset} from './HotelListPreset';
 import {ListPreset} from './ListPreset';
@@ -12,11 +14,12 @@ import {OrderItemPreset} from './OrderItemPreset';
 import {SmartHomePreset} from './SmartHomePreset';
 import {WeatherPreset} from './WeatherPreset';
 
-type Context<P> = {props: P; children?: ReactNode; bindings?: Record<string, string>};
+type Span = {span?: 'full' | 'half'};
+type Context<P> = {props: P & Span; children?: ReactNode; bindings?: Record<string, string>};
 type Plain<D> = Context<{text?: string; data: D}>;
 type Choosable<D> = Context<{text?: string; data: D; selection?: string[] | null}>;
 
-export const presetRenderers = {
+const renderers = {
   FlightPreset: ({props, children}: Plain<FlightData>) => <FlightPreset text={props.text} data={props.data}>{children}</FlightPreset>,
   HotelListPreset: ({props, children, bindings}: Choosable<HotelListData>) =>
     <HotelListPreset text={props.text} data={props.data} selection={props.selection} binding={bindings?.selection}>{children}</HotelListPreset>,
@@ -57,6 +60,23 @@ export const presetRenderers = {
     <CameraGuidePreset text={props.text} data={props.data} selection={props.selection} binding={bindings?.selection}>{children}</CameraGuidePreset>,
   MessageDigestPreset: ({props, children, bindings}: Choosable<MessageDigestData>) =>
     <MessageDigestPreset text={props.text} data={props.data} selection={props.selection} binding={bindings?.selection}>{children}</MessageDigestPreset>,
+  ItineraryPreset: ({props, children, bindings}: Choosable<ItineraryData>) =>
+    <ItineraryPreset text={props.text} data={props.data} selection={props.selection} binding={bindings?.selection}>{children}</ItineraryPreset>,
+  DevicePreset: ({props, children}: Plain<DeviceData>) => <DevicePreset text={props.text} data={props.data}>{children}</DevicePreset>,
+  AppGroupPreset: ({props, children}: Plain<AppGroupData>) => <AppGroupPreset text={props.text} data={props.data}>{children}</AppGroupPreset>,
   ListPreset: ({props, children, bindings}: Choosable<ListData>) =>
     <ListPreset text={props.text} data={props.data} selection={props.selection} binding={bindings?.selection}>{children}</ListPreset>,
 };
+
+/** In a Panel grid a module takes the full row, or half of it beside the next half module. */
+function Module({span, children}: Span & {children: ReactNode}) {
+  return span ? <View style={span === 'half' ? styles.half : styles.full}>{children}</View> : <>{children}</>;
+}
+
+export const presetRenderers = Object.fromEntries(Object.entries(renderers).map(([name, render]) => [name,
+  (context: Context<unknown>) => <Module span={context.props.span}>{(render as (c: Context<unknown>) => ReactNode)(context)}</Module>])) as unknown as typeof renderers;
+
+const styles = StyleSheet.create({
+  full: {width: '100%'},
+  half: {flexGrow: 1, flexBasis: '40%', minWidth: 0},
+});

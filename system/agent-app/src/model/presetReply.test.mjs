@@ -95,3 +95,23 @@ test('every gallery sample is valid preset data and an admitted card', async () 
     assert.equal(rejectReason(templateSpec(r), r), '', sample.name);
   }
 });
+
+test('a Panel reply with several modules is admitted and laid out as the broker does', () => {
+  const panel = JSON.parse(readFileSync(new URL('./panelReplyFixture.json', import.meta.url), 'utf8'));
+  assert.ok(parseMainReply(panel, panel.provenance.threadId, panel.provenance.turnId));
+  assert.deepEqual(templateSpec(panel.card.request), panel.card.view.spec);
+  const modules = panel.card.request.blocks.filter(block => block.kind === 'preset');
+  assert.deepEqual(modules.map(block => block.config.span), ['full', 'half', 'half', 'full', 'full']);
+  assert.deepEqual(modules.find(block => block.id === 'flight').config.actions, ['detail']);
+});
+
+test('a Feed card may be one preset with its dispatch buttons', async () => {
+  const {validateFeedSpec} = await import('../feed/feedCatalog.ts');
+  const spec = {root: 'card', elements: {
+    card: {type: 'OrderItemPreset', props: {data: {brand: 'Starbucks', item: {name: 'Iced Latte', image: 'asset:feed/starbucks/iced-latte.webp'},
+      options: [{id: 'tall', label: 'Tall'}, {id: 'grande', label: 'Grande'}], total: '$5.5'}, selection: {$bindState: '/ui/size'}}, children: ['order']},
+    order: {type: 'Button', props: {label: 'Order now', variant: 'primary'}, children: [], on: {press: {action: 'dispatch', params: {actionId: 'orderNow', select: ['/ui/size']}}}}}};
+  assert.deepEqual(validateFeedSpec(spec, {ui: {size: ['tall']}}, new Set(['orderNow'])), []);
+  spec.elements.card.props.data.item.image = 'http://example.com/latte.jpg';
+  assert.ok(validateFeedSpec(spec, {}, new Set(['orderNow'])).length > 0);
+});

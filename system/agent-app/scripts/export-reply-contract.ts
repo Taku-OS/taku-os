@@ -76,7 +76,7 @@ const actions = Object.fromEntries(['setState', 'openURL', 'reply'].map(name => 
 /** Each preset's component and, for a choosable one, the data array mirrored as its choices block. */
 const presets = Object.fromEntries(PRESET_NAMES.map(name => {
   const preset: PresetDefinition = PRESETS[name];
-  return [name, {component: preset.component, choices: preset.choices}];
+  return [name, {component: preset.component, choices: preset.choices, half: !!preset.half}];
 }));
 const base = {
   schema: 'taku.reply-contract/1', protocol: 'taku.reply/1', catalogVersion: CATALOG_VERSION,
@@ -107,12 +107,12 @@ function compact(rule: Rule): string {
     default: return '?';
   }
 }
-const presetComponentNames = new Set(PRESET_NAMES.map(name => PRESETS[name].component));
+const presetComponentNames = new Set<string>(PRESET_NAMES.map(name => PRESETS[name].component));
 const composable = Object.fromEntries(Object.entries(components).filter(([name]) => !presetComponentNames.has(name)));
 const presetFields = PRESET_NAMES.map(name => {
   const props = (components[PRESETS[name].component] as {props: Rule}).props;
   const data = object(props.properties) && object(props.properties.data) ? props.properties.data : {};
-  return `- ${name}: ${PRESETS[name].description}\n  data ${compact(data)}`;
+  return `- ${name}${(PRESETS[name] as PresetDefinition).half ? ' (half)' : ''}: ${PRESETS[name].description}\n  data ${compact(data)}`;
 });
 const prompt = [
   'PRIMARY CONVERSATION REPLY: Your answer itself is one progressive card, using the supplied typed data and components. Do not call another model or a formatting/layout tool for this reply. Tools for actual user work, observations, confirmations and continuing Matters retain their existing authority. Never claim an external operation succeeded without its actual evidence.',
@@ -121,6 +121,7 @@ const prompt = [
   'Emit a short useful content block and its components early, then add the rest. Do not wait to write the whole answer. Each complete valid record can appear immediately. Keep the same semantic IDs and component IDs. Later facts update bound data, never an existing component tree. All factual text, values, images, URLs and action labels occur once in semantic data; component content props bind them.',
   'PRESETS FIRST: for a common result (a flight, hotels, weather, an item to order, smart-home devices, or any list of results) answer with one preset instead of composing elements. Taku draws a preset as a designed card; you supply only its name and data. Use the element records below only when no preset fits, and plain prose without a card when the answer is conversational.',
   'preset: {n,type:"preset",id,preset,text?,data,actions?}. A preset reply is exactly begin, optional card, one preset record, done: at most one preset per reply, and no block, item, action or element records in it. id is a semantic block ID of at most 57 characters. text is the one short sentence shown before the card, e.g. "Done. Flight is booked." data follows that preset\'s fields below exactly; omit unknown optional fields, never invent facts. actions: up to 3 {id,label,reply,style} follow-up buttons, as action records below; reply is the message a tap sends, and for hotels, lists and options the item on screen or chosen is sent with it. Data that does not fit its schema is drawn as the generic list preset instead.',
+  'PANEL MODULES: when mode is "panel" the reply may hold up to six preset records, one per module of the Panel page, in the order shown (e.g. an app_group row, an itinerary, a flight). Each may add span:"full"|"half"; half is drawn only for presets marked half below and pairs with the next half module, anything else spans the page. Together the modules use at most 8 blocks; a module the user picks from (hotels, days, options) uses two. Keep each module\'s id when the Panel is continued so it keeps its place and the user\'s choices. A card-mode reply still holds at most one preset.',
   'Preset images (airlineIcon, brandIcon, providerIcon, sourceIcon(s), icon, image, avatar, map, camera.image) come only from real sources: taku-media://attachment/<id> for an image the user sent (the <id> of its composer-attachments/<id> file); taku_phone crop_card_image for a picture shown whole on your background screen; taku_phone fetch_card_image for a public hotel, place, landmark or product, given the https page your facts came from; or an https image URL from that source. Otherwise omit the field: the card has a designed placeholder. Never invent or guess an image URL, and never fetch images for private content or people.',
   `PRESETS (name: use, then its data fields; ? optional, ≤N the limit, id a lowercase a-z0-9- ID, image an image reference as below):\n${presetFields.join('\n')}`,
   'Preset reply example:',

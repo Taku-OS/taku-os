@@ -21,7 +21,7 @@ const box = {gap: space.optional(), padding: space.optional(), paddingX: space.o
 const control = {disabled: z.boolean().optional(), busy: z.boolean().optional(), selected: z.boolean().optional()};
 const textInput = {value: z.string().nullish(), label: z.string().optional(), placeholder: z.string().optional(), disabled: z.boolean().optional()};
 const components = {
-  Card: {props: z.strictObject({title: z.string().optional(), subtitle: z.string().optional(), surface: z.enum(['card', 'none']).optional()}), slots: ['default'], description: 'Single canonical Feed card surface. surface none only hosts a preset, which draws its own.'},
+  Card: {props: z.strictObject({title: z.string().optional(), subtitle: z.string().optional(), surface: z.enum(['card', 'none']).optional(), layout: z.enum(['stack', 'grid']).optional()}), slots: ['default'], description: 'Single canonical Feed card surface. surface none only hosts presets, which draw their own; layout grid lays Panel modules out by their span.'},
   Column: {props: z.strictObject(box), slots: ['default'], description: 'Vertical structural stack with Feed spacing.'},
   Row: {props: z.strictObject(box), slots: ['default'], description: 'Horizontal structural stack; wrap long controls.'},
   Spacer: {props: z.strictObject({size: space.optional(), flex}), slots: [], description: 'Fixed or flexible empty space.'},

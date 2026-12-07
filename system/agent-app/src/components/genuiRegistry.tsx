@@ -38,7 +38,7 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
     const chatReply = useContext(ChatReplySurface), tone = useReplyTone();
     const titleWaiting = useRegionSkeleton('title', props.title), subtitleWaiting = useRegionSkeleton('subtitle', props.subtitle);
     // A preset draws its own surface (and its lead-in bubble); the card only stacks it.
-    if (props.surface === 'none') return <View style={styles.cardBody}>{children}</View>;
+    if (props.surface === 'none') return <View style={props.layout === 'grid' ? styles.grid : styles.cardBody}>{children}</View>;
     if (chatReply) return <AssistantBubble>
       {props.title ? <FeedText text={props.title} variant="body-lg-medium" tone={tone} links/> : titleWaiting ? <FeedPlaceholder kind="text"/> : null}
       {props.subtitle ? <FeedText text={props.subtitle} variant="body-lg" tone={tone} links/> : subtitleWaiting ? <FeedPlaceholder kind="text"/> : null}
@@ -112,6 +112,6 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
 }});
 export const registry = {...drawingRegistry, AssemblyRegion};
 const styles = StyleSheet.create({
-  cardBody: {gap: spacing[12]}, itemBody: {flex: 1, minWidth: 0}, trailing: {flexDirection: 'row', alignItems: 'center', gap: spacing[4]},
+  cardBody: {gap: spacing[12]}, grid: {flexDirection: 'row', flexWrap: 'wrap', gap: spacing[12], alignItems: 'flex-start'}, itemBody: {flex: 1, minWidth: 0}, trailing: {flexDirection: 'row', alignItems: 'center', gap: spacing[4]},
   avatar: {alignItems: 'center', justifyContent: 'center'}, modalOverlay: {flex: 1, justifyContent: 'flex-end'}, modalContent: {maxHeight: '80%'},
 });

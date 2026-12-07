@@ -517,6 +517,53 @@ public final class MainReplyHostTest {
         check(phase(media).equals("completed"),"A media block with an image and no link completes (TAKU-555 13)");
     }
 
+
+    private static String panelBegin() {return line(new JSONObject().put("n",1).put("type","begin").put("catalogVersion",contract.getString("catalogVersion")).put("mode","panel").put("title","Kyoto").toString());}
+    private static String module(int n,String id,String preset,String data,String span,String actions) {
+        return line("{\"n\":"+n+",\"type\":\"preset\",\"id\":\""+id+"\",\"preset\":\""+preset+"\",\"data\":"+data+(span==null?"":",\"span\":\""+span+"\"")+(actions==null?"":",\"actions\":"+actions)+"}");
+    }
+
+    private static void panelModules() throws Exception {
+        String apps="{\"apps\":[{\"name\":\"Hotel\"},{\"name\":\"Travel\"},{\"name\":\"Eat\"},{\"name\":\"Cash\"}]}";
+        String todo="{\"title\":\"Before you go\",\"items\":[{\"id\":\"jr\",\"text\":\"Buy the JR pass\",\"done\":true},{\"id\":\"yen\",\"text\":\"Exchange yen\",\"done\":false}]}";
+        String days="{\"title\":\"Kyoto\",\"dateRange\":\"Nov 2 to 6\",\"days\":[{\"id\":\"d1\",\"label\":\"D1\",\"stops\":[{\"time\":\"09:00\",\"title\":\"Kiyomizu-dera\"}]},{\"id\":\"d2\",\"label\":\"D2\",\"stops\":[{\"time\":\"13:00\",\"title\":\"Gion\"}]}]}";
+        MainReplyStream panel=stream();
+        panel.push("@taku.reply/1\n"+panelBegin()+module(2,"apps","app_group",apps,null,null)+module(3,"todo","checklist",todo,"half",null)
+            +module(4,"music","music","{\"title\":\"Kyoto\",\"artist\":\"Phoebe Bridgers\",\"state\":\"paused\"}","half",null)
+            +module(5,"days","itinerary",days,"half","[{\"id\":\"edit\",\"label\":\"Edit plan\",\"reply\":\"Edit this day.\",\"style\":\"secondary\"}]")
+            +module(6,"flight","flight",FLIGHT,null,DETAIL)+done(7));
+        panel.finish("completed");
+        check(phase(panel).equals("completed"),"A Panel reply holds several preset modules");
+        JSONObject nodes=elements(panel);
+        JSONArray order=nodes.getJSONObject("root").getJSONArray("children");
+        check(nodes.getJSONObject("root").getJSONObject("props").getString("layout").equals("grid")&&order.length()==5&&order.getString(0).equals("module-apps")&&order.getString(4).equals("module-flight"),"Modules keep their order in a grid");
+        check(nodes.getJSONObject("module-todo").getJSONObject("props").getString("span").equals("half"),"A compact preset may take half a row");
+        check(nodes.getJSONObject("module-days").getJSONObject("props").getString("span").equals("full"),"Presets not designed for half width span the page");
+        check(nodes.getJSONObject("module-days").getJSONArray("children").getString(0).equals("action-edit")&&nodes.getJSONObject("module-flight").getJSONArray("children").getString(0).equals("action-detail"),"Each module draws its own buttons");
+        check(nodes.getJSONObject("action-edit").getJSONObject("on").getJSONObject("press").getJSONObject("params").getJSONArray("select").getString(0).equals("/ui/collections/days-choice/selectedItemIds"),"A module's buttons send its own selection");
+        File fixture=new File("system/agent-app/src/model/panelReplyFixture.json");
+        if("1".equals(System.getenv("TAKU_WRITE_PRESET_FIXTURE")))Files.writeString(fixture.toPath(),panel.snapshot().toString(2)+"\n");
+        JSONObject expected=json(Files.readString(fixture.toPath()));
+        check(expected.getJSONObject("card").similar(panel.snapshot().getJSONObject("card")),"The broker's Panel modules match the app's fixture");
+
+        MainReplyStream crowded=stream();
+        StringBuilder wire=new StringBuilder("@taku.reply/1\n"+panelBegin());
+        for(int i=0;i<7;i++)wire.append(module(i+2,"m"+i,"checklist",todo,null,null));
+        crowded.push(wire.toString());
+        check(phase(crowded).equals("failed"),"A Panel holds at most six modules");
+        MainReplyStream blocks=stream();
+        StringBuilder many=new StringBuilder("@taku.reply/1\n"+panelBegin());
+        for(int i=0;i<5;i++)many.append(module(i+2,"d"+i,"itinerary",days,null,null));
+        blocks.push(many.toString());
+        check(code(blocks).equals("REPLY_LIMIT_EXCEEDED"),"Modules share the eight-block bound");
+        MainReplyStream card=stream();
+        card.push("@taku.reply/1\n"+begin()+presetRecord(2,"a","flight",FLIGHT,null)+presetRecord(3,"b","flight",FLIGHT,null));
+        check(code(card).equals("INVALID_REPLY_RECORD"),"A card still holds one preset");
+        MainReplyStream spanned=stream();
+        spanned.push("@taku.reply/1\n"+begin()+module(2,"a","checklist",todo,"half",null));
+        check(code(spanned).equals("INVALID_REPLY_RECORD"),"Only Panel modules take a span");
+    }
+
     private static void groupMembership() {
         check(phase(groupedView(true,false,true)).equals("completed"),"Grouped duration details render inside their metric owner");
         check(phase(groupedView(false,false,true)).equals("failed"),"A grouped duration cannot escape the primary metric's expandable descendants");
@@ -528,7 +575,7 @@ public final class MainReplyHostTest {
         contract=json(Files.readString(new File(args[0]).toPath()));
         JSONObject hashed=new JSONObject(contract.toString());hashed.remove("contractHash");hashed.remove("prompt");
         check(MainReplyStream.manifestHash(hashed).equals(contract.getString("contractHash")),"Native canonical encoding matches the real exporter manifest hash");
-        incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();presets();
+        incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();presets();panelModules();
         System.out.println("MainReplyHostTest: "+assertions+" assertions passed");
     }
 }

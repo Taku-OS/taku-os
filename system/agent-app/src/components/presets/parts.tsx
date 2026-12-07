@@ -24,7 +24,10 @@ export function Label({text, variant = 'body-md', tone = 'primary', lines, align
 
 /** The card's own surface: dark glass in the dark chat, the light glass card elsewhere (Figma 300:926). */
 export function PresetFrame({children, style}: {children: ReactNode; style?: StyleProp<ViewStyle>}) {
-  return <View style={[styles.frame, {backgroundColor: usePalette().card}, style]}>{children}</View>;
+  const colors = usePalette();
+  // The Feed's native shell already draws the glass card and its padding around a card body.
+  if (useCardSurface() === 'feed') return <View style={[styles.frame, styles.inShell, style]}>{children}</View>;
+  return <View style={[styles.frame, {backgroundColor: colors.card}, style]}>{children}</View>;
 }
 
 /** The reply's sentence before its card: a chat bubble in the chat only (Figma 300:862). */
@@ -84,6 +87,7 @@ export function ActionRow({children}: {children?: ReactNode}) {
 const styles = StyleSheet.create({
   shell: {gap: 8},
   frame: {borderRadius: radii['3xl'], padding: 12, gap: 12, overflow: 'hidden'},
+  inShell: {padding: 0, borderRadius: 0, backgroundColor: 'transparent'},
   placeholder: {alignItems: 'center', justifyContent: 'center', overflow: 'hidden'},
   chip: {flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 4, paddingVertical: 2, borderRadius: radii.base},
   dots: {flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, alignSelf: 'center'},

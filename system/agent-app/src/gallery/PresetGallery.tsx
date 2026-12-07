@@ -3,14 +3,14 @@
  * the shared preset layout, the chat registry) in one theme, for design review against Figma.
  */
 import React, {useMemo} from 'react';
-import {ScrollView, StyleSheet, Text, View} from 'react-native';
+import {ImageBackground, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {JSONUIProvider, Renderer, createStateStore} from '@json-render/react-native';
 import {registry} from '../components/genuiRegistry';
 import {CardLanguage} from '../components/genuiWidgets';
 import {CardSurfaceContext, CardThemeContext, type CardTheme} from '../feed/cardTheme';
-import {setFeedAssetBase} from '../feed/assets';
+import {imageUri, setFeedAssetBase} from '../feed/assets';
 import {cardState, templateSpec, type UiRequest} from '../model/genui';
-import {SAMPLES, sampleRequest} from './presetSamples';
+import {SAMPLES, samplePanel, sampleRequest} from './presetSamples';
 import {FEED_ASSETS} from './FeedGallery';
 
 function Sample({request}: {request: UiRequest}) {
@@ -43,3 +43,17 @@ const styles = StyleSheet.create({
   sample: {gap: 8},
   label: {fontSize: 12, fontFamily: 'monospace'},
 });
+
+/** `?panel=1`: a Kyoto-style Panel page of modules, light, over the home wallpaper as the desktop shows it. */
+export function PanelShot({assetBase}: {assetBase: string}) {
+  setFeedAssetBase(new URL(FEED_ASSETS, assetBase).href);
+  const request = useMemo(() => samplePanel([{name: 'app_group'}, {name: 'checklist', span: 'half'}, {name: 'vehicle_status', span: 'half'},
+    {name: 'itinerary'}, {name: 'flight'}]), []);
+  return <ImageBackground source={{uri: imageUri('asset:feed/home/wallpaper.jpg') ?? ''}} style={styles.page}>
+    <ScrollView contentContainerStyle={styles.content}>
+      <CardThemeContext.Provider value="light"><CardSurfaceContext.Provider value="panel"><CardLanguage.Provider value="en">
+        <Sample request={request}/>
+      </CardLanguage.Provider></CardSurfaceContext.Provider></CardThemeContext.Provider>
+    </ScrollView>
+  </ImageBackground>;
+}

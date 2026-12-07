@@ -119,6 +119,18 @@ export const SAMPLES: {name: PresetName; text: string; data: Record<string, unkn
     name: 'Model Y', level: 0.31, levelText: '31%', range: '102 km range', status: 'Parked · Locked'}},
   {name: 'media_digest', text: 'New posts from people you follow.', actions: [], data: {
     app: 'Instagram', summary: '3 new posts from friends since this morning', images: ['asset:feed/presets/sample-hotel.jpg', 'asset:feed/home/wallpaper.jpg', 'asset:feed/presets/flight-sky.jpg']}},
+  {name: 'itinerary', text: 'Your Kyoto plan is ready.', actions: [action('edit', 'Edit this day', 'secondary')], data: {
+    title: 'Kyoto', dateRange: 'Nov 2 to 6', cover: 'asset:feed/presets/sample-hotel.jpg', selected: 'd2', days: [
+      {id: 'd1', label: 'D1', date: 'Nov 2', stops: [{time: '15:00', title: 'Check in at Cozy Cabin', note: 'Near Kyoto Station'}]},
+      {id: 'd2', label: 'D2', date: 'Nov 3', stops: [{time: '09:00', title: 'Kiyomizu-dera', note: 'Temple visit, autumn leaves', image: 'asset:feed/presets/sample-hotel.jpg'},
+        {time: '13:00', title: 'Gion', note: 'Walk Hanamikoji Street'}, {time: '18:00', title: 'Pontocho', note: 'Dinner by the river', warning: 'Reservation not confirmed'}]},
+      {id: 'd3', label: 'D3', date: 'Nov 4', stops: [{time: '08:30', title: 'Fushimi Inari', note: 'Go early to avoid crowds'}]}],
+    bookings: [{kind: 'Hotel', title: 'Cozy Cabin · Nov 2', status: 'Confirmed'}, {kind: 'Dinner', title: 'Pontocho · Nov 3', status: 'Pending'}]}},
+  {name: 'device', text: 'Your robot dog is online.', actions: [action('settings', 'Settings', 'secondary'), action('walk', 'Start walk', 'primary')], data: {
+    name: 'Robot Dog', subtitle: 'Living room', status: [{label: 'Live', tone: 'green'}, {label: '64%'}, {label: 'Locked'}],
+    tiles: [{id: 'lamp', name: 'Smart Lamp', state: 'On', icon: 'lamp'}, {id: 'tv', name: 'Smart TV', state: 'Off', icon: 'tv'}]}},
+  {name: 'app_group', text: 'Apps for this trip.', actions: [], data: {
+    title: 'Kyoto · Nov 2 to 6', apps: [{name: 'Hotel'}, {name: 'Travel'}, {name: 'Eat'}, {name: 'Cash'}]}},
   {name: 'list', text: 'Three ways home tonight.', actions: [action('choose', 'Book this ride', 'primary')], data: {
     app: 'Rides', heading: 'Home · 12 min', items: [
       {id: 'comfort', title: 'Comfort', subtitle: 'Roomier car · 4 min away', value: '$32–40', valueNote: 'Estimate'},
@@ -136,3 +148,14 @@ export function sampleRequest({name, text, data, actions}: typeof SAMPLES[number
   return {version: 2, key: `gallery-${id}`, mode: 'card', title: '', summary: '', blocks, actions};
 }
 
+/** A Panel page of several modules (Figma Panel Kyoto 1:5124), each a sample with its span. */
+export function samplePanel(modules: {name: PresetName; span?: 'full' | 'half'}[]): UiRequest {
+  const blocks: UiBlock[] = [], actions: UiAction[] = [];
+  for (const {name, span} of modules) {
+    const sample = SAMPLES.find(item => item.name === name)!, single = sampleRequest(sample);
+    const moduleActions = single.actions.map(a => ({...a, id: `${single.blocks[0].id}-${a.id}`}));
+    blocks.push({...single.blocks[0], text: '', config: {...single.blocks[0].config, span: span ?? 'full', actions: moduleActions.map(a => a.id)}}, ...single.blocks.slice(1));
+    actions.push(...moduleActions);
+  }
+  return {version: 2, key: 'gallery-panel', mode: 'panel', title: 'Kyoto', summary: '', blocks, actions};
+}

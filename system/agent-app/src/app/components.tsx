@@ -3,7 +3,7 @@ import {ActivityIndicator, Platform, StyleSheet, Text, View} from 'react-native'
 import {Redirect} from 'expo-router';
 import ComponentGallery from '../gallery/ComponentGallery';
 import {FeedShot} from '../gallery/FeedGallery';
-import {PresetShot} from '../gallery/PresetGallery';
+import {PanelShot, PresetShot} from '../gallery/PresetGallery';
 import {AppPermissionsScreen} from '../components/AppPermissionsScreen';
 import {isPermissionMode} from '../model/appPermissions';
 import {createFixturePermissionsRepository, FIXTURE_NOW} from '../model/appPermissionsFixture';
@@ -25,6 +25,7 @@ export default function ComponentsPage() {
   const feedShot = params.get('feed');
   if (feedShot) return <FeedShot assetBase={assetBase} cardId={feedShot}/>;
   // `?presets=dark|light` (`&only=<preset>`): every preset card in one theme.
+  if (params.get('panel') !== null) return <PanelShot assetBase={assetBase}/>;
   const presets = params.get('presets');
   if (presets !== null) return <PresetShot assetBase={assetBase} theme={presets === 'light' ? 'light' : 'dark'} only={params.get('only')}/>;
   const permissions = params.get('permissions');

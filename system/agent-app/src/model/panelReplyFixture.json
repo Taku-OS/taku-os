@@ -1,0 +1,414 @@
+{
+  "schema": "taku.main-reply/1",
+  "lifecycle": {"phase": "completed"},
+  "readableText": "Kyoto\nHotel\nTravel\nEat\nCash\nBefore you go\nBuy the JR pass\nExchange yen\nKyoto · Phoebe Bridgers · paused\nKyoto · Nov 2 to 6\nD1\nKiyomizu-dera · 09:00\nD2\nGion · 13:00\nAir Canada · Premium Economy · 13h 48m · AC 801 · $580 · Flight booked\nHalifax · 23:00 · YHZ · Nov 2\nOsaka · 09:12 · KIX · Nov 3\nEdit plan\nView detail",
+  "provenance": {
+    "threadId": "10000000-0000-0000-0000-000000000001",
+    "turnId": "20000000-0000-0000-0000-000000000001",
+    "contractHash": "df3a8106c00bd376ec1c98a243f42079602dd68773f3b664f38aef6cc20ffb79",
+    "kind": "primary-assistant-reply",
+    "anchorOrdinal": 0,
+    "anchorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sourceItemIds": []
+  },
+  "id": "reply-84aabd204ca0fcf1eff94484a118767c",
+  "key": "reply-84aabd204ca0fcf1eff94484a118767c",
+  "card": {
+    "request": {
+      "mode": "panel",
+      "summary": "",
+      "blocks": [
+        {
+          "image": "",
+          "data": {"apps": [
+            {"name": "Hotel"},
+            {"name": "Travel"},
+            {"name": "Eat"},
+            {"name": "Cash"}
+          ]},
+          "kind": "preset",
+          "id": "apps",
+          "text": "",
+          "title": "",
+          "value": {
+            "type": "text",
+            "value": null
+          },
+          "items": [],
+          "config": {
+            "preset": "app_group",
+            "actions": [],
+            "span": "full"
+          },
+          "url": ""
+        },
+        {
+          "image": "",
+          "data": {
+            "title": "Before you go",
+            "items": [
+              {
+                "id": "jr",
+                "text": "Buy the JR pass",
+                "done": true
+              },
+              {
+                "id": "yen",
+                "text": "Exchange yen",
+                "done": false
+              }
+            ]
+          },
+          "kind": "preset",
+          "id": "todo",
+          "text": "",
+          "title": "",
+          "value": {
+            "type": "text",
+            "value": null
+          },
+          "items": [],
+          "config": {
+            "preset": "checklist",
+            "actions": [],
+            "span": "half"
+          },
+          "url": ""
+        },
+        {
+          "image": "",
+          "data": {
+            "artist": "Phoebe Bridgers",
+            "state": "paused",
+            "title": "Kyoto"
+          },
+          "kind": "preset",
+          "id": "music",
+          "text": "",
+          "title": "",
+          "value": {
+            "type": "text",
+            "value": null
+          },
+          "items": [],
+          "config": {
+            "preset": "music",
+            "actions": [],
+            "span": "half"
+          },
+          "url": ""
+        },
+        {
+          "image": "",
+          "data": {
+            "dateRange": "Nov 2 to 6",
+            "days": [
+              {
+                "id": "d1",
+                "label": "D1",
+                "stops": [{
+                  "time": "09:00",
+                  "title": "Kiyomizu-dera"
+                }]
+              },
+              {
+                "id": "d2",
+                "label": "D2",
+                "stops": [{
+                  "time": "13:00",
+                  "title": "Gion"
+                }]
+              }
+            ],
+            "title": "Kyoto"
+          },
+          "kind": "preset",
+          "id": "days",
+          "text": "",
+          "title": "",
+          "value": {
+            "type": "text",
+            "value": null
+          },
+          "items": [],
+          "config": {
+            "preset": "itinerary",
+            "actions": ["edit"],
+            "span": "full"
+          },
+          "url": ""
+        },
+        {
+          "image": "",
+          "kind": "choices",
+          "id": "days-choice",
+          "text": "",
+          "title": "",
+          "value": {
+            "type": "text",
+            "value": null
+          },
+          "items": [
+            {
+              "image": "",
+              "icon": "",
+              "id": "d1",
+              "label": "D1",
+              "detail": "",
+              "value": {
+                "type": "text",
+                "value": null
+              },
+              "url": ""
+            },
+            {
+              "image": "",
+              "icon": "",
+              "id": "d2",
+              "label": "D2",
+              "detail": "",
+              "value": {
+                "type": "text",
+                "value": null
+              },
+              "url": ""
+            }
+          ],
+          "config": {},
+          "url": ""
+        },
+        {
+          "image": "",
+          "data": {
+            "duration": "13h 48m",
+            "flightNo": "AC 801",
+            "price": "$580",
+            "cabin": "Premium Economy",
+            "from": {
+              "date": "Nov 2",
+              "code": "YHZ",
+              "city": "Halifax",
+              "time": "23:00"
+            },
+            "to": {
+              "date": "Nov 3",
+              "code": "KIX",
+              "city": "Osaka",
+              "time": "09:12"
+            },
+            "airline": "Air Canada",
+            "status": "Flight booked"
+          },
+          "kind": "preset",
+          "id": "flight",
+          "text": "",
+          "title": "",
+          "value": {
+            "type": "text",
+            "value": null
+          },
+          "items": [],
+          "config": {
+            "preset": "flight",
+            "actions": ["detail"],
+            "span": "full"
+          },
+          "url": ""
+        }
+      ],
+      "title": "Kyoto",
+      "version": 2,
+      "actions": [
+        {
+          "style": "secondary",
+          "id": "edit",
+          "label": "Edit plan",
+          "reply": "Edit this day."
+        },
+        {
+          "style": "secondary",
+          "id": "detail",
+          "label": "View detail",
+          "reply": "Show the details of this flight booking."
+        }
+      ],
+      "key": "reply-84aabd204ca0fcf1eff94484a118767c"
+    },
+    "view": {
+      "catalogVersion": "taku-chat-feed-1",
+      "signature": "{\"version\":2,\"mode\":\"panel\",\"layout\":\"compose\",\"blocks\":[{\"id\":\"apps\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"app_group\",\"span\":\"full\"}},{\"id\":\"days\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"itinerary\",\"span\":\"full\"}},{\"id\":\"days-choice\",\"kind\":\"choices\",\"type\":\"text\",\"config\":{}},{\"id\":\"flight\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"flight\",\"span\":\"full\"}},{\"id\":\"music\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"music\",\"span\":\"half\"}},{\"id\":\"todo\",\"kind\":\"preset\",\"type\":\"text\",\"config\":{\"preset\":\"checklist\",\"span\":\"half\"}}],\"actions\":[\"detail\",\"edit\"]}",
+      "metrics": {
+        "level": "primary",
+        "ms": 0,
+        "llmUsage": null,
+        "jevSteps": 0,
+        "inputTokens": null,
+        "fallback": ""
+      },
+      "spec": {
+        "root": "root",
+        "elements": {
+          "action-detail": {
+            "children": [],
+            "type": "Button",
+            "props": {
+              "variant": {"$state": "/data/actionsById/detail/style"},
+              "disabled": {"$state": "/data/actionsById/detail/disabled"},
+              "label": {"$state": "/data/actionsById/detail/label"}
+            },
+            "on": {"press": {
+              "action": "reply",
+              "params": {
+                "select": [],
+                "actionId": "detail",
+                "text": {"$state": "/data/actionsById/detail/reply"}
+              }
+            }}
+          },
+          "root": {
+            "children": [
+              "module-apps",
+              "module-todo",
+              "module-music",
+              "module-days",
+              "module-flight"
+            ],
+            "type": "Card",
+            "props": {
+              "layout": "grid",
+              "surface": "none"
+            }
+          },
+          "module-flight": {
+            "children": ["action-detail"],
+            "type": "FlightPreset",
+            "props": {
+              "data": {"$state": "/data/blocksById/flight/data"},
+              "text": {"$state": "/data/blocksById/flight/text"},
+              "span": "full"
+            }
+          },
+          "module-days": {
+            "children": ["action-edit"],
+            "type": "ItineraryPreset",
+            "props": {
+              "data": {"$state": "/data/blocksById/days/data"},
+              "selection": {"$bindState": "/ui/collections/days-choice/selectedItemIds"},
+              "options": {"$state": "/data/blocksById/days-choice/items"},
+              "text": {"$state": "/data/blocksById/days/text"},
+              "span": "full"
+            }
+          },
+          "module-apps": {
+            "children": [],
+            "type": "AppGroupPreset",
+            "props": {
+              "data": {"$state": "/data/blocksById/apps/data"},
+              "text": {"$state": "/data/blocksById/apps/text"},
+              "span": "full"
+            }
+          },
+          "module-music": {
+            "children": [],
+            "type": "MusicPreset",
+            "props": {
+              "data": {"$state": "/data/blocksById/music/data"},
+              "text": {"$state": "/data/blocksById/music/text"},
+              "span": "half"
+            }
+          },
+          "module-todo": {
+            "children": [],
+            "type": "ChecklistPreset",
+            "props": {
+              "data": {"$state": "/data/blocksById/todo/data"},
+              "text": {"$state": "/data/blocksById/todo/text"},
+              "span": "half"
+            }
+          },
+          "action-edit": {
+            "children": [],
+            "type": "Button",
+            "props": {
+              "variant": {"$state": "/data/actionsById/edit/style"},
+              "disabled": {"$state": "/data/actionsById/edit/disabled"},
+              "label": {"$state": "/data/actionsById/edit/label"}
+            },
+            "on": {"press": {
+              "action": "reply",
+              "params": {
+                "select": ["/ui/collections/days-choice/selectedItemIds"],
+                "actionId": "edit",
+                "text": {"$state": "/data/actionsById/edit/reply"}
+              }
+            }}
+          }
+        }
+      }
+    },
+    "assembly": {
+      "fields": {
+        "blocks/days/items": "absent",
+        "blocks/todo/config": "ready",
+        "blocks/days-choice/items": "ready",
+        "blocks/days/text": "absent",
+        "blocks/days-choice/title": "absent",
+        "blocks/days/config": "ready",
+        "blocks/days-choice/items/d2/image": "absent",
+        "blocks/days-choice/items/d2/icon": "absent",
+        "blocks/apps/text": "absent",
+        "blocks/todo/image": "absent",
+        "blocks/days-choice/text": "absent",
+        "blocks/days-choice/items/d2/label": "ready",
+        "body": "ready",
+        "blocks/todo/text": "absent",
+        "blocks/days/title": "absent",
+        "blocks/days-choice/items/d1/value": "absent",
+        "blocks/todo/items": "absent",
+        "blocks/days-choice/items/d2/value": "absent",
+        "blocks/flight/config": "ready",
+        "blocks/days-choice/value": "absent",
+        "blocks/days-choice/items/d1/icon": "absent",
+        "blocks/apps/value": "absent",
+        "blocks/apps/title": "absent",
+        "blocks/flight/value": "absent",
+        "blocks/days-choice/config": "absent",
+        "blocks/todo/value": "absent",
+        "blocks/flight/text": "absent",
+        "actions": "ready",
+        "blocks/days/value": "absent",
+        "blocks/days-choice/items/d2/detail": "absent",
+        "blocks/music/items": "absent",
+        "blocks/music/value": "absent",
+        "blocks/flight/image": "absent",
+        "blocks/music/title": "absent",
+        "title": "ready",
+        "blocks/apps/image": "absent",
+        "blocks/days-choice/url": "absent",
+        "blocks/days-choice/items/d1/image": "absent",
+        "blocks/flight/title": "absent",
+        "blocks/music/url": "absent",
+        "blocks/apps/config": "ready",
+        "blocks/days-choice/items/d2/url": "absent",
+        "blocks/music/config": "ready",
+        "summary": "absent",
+        "blocks/apps/items": "absent",
+        "blocks/days-choice/items/d1/label": "ready",
+        "blocks/music/image": "absent",
+        "blocks/days/image": "absent",
+        "blocks/days-choice/image": "absent",
+        "blocks/todo/url": "absent",
+        "blocks/music/text": "absent",
+        "blocks/days-choice/items/d1/url": "absent",
+        "blocks/flight/url": "absent",
+        "blocks/flight/items": "absent",
+        "blocks/days/url": "absent",
+        "blocks/todo/title": "absent",
+        "blocks/apps/url": "absent",
+        "blocks/days-choice/items/d1/detail": "absent"
+      },
+      "version": 1
+    }
+  },
+  "revision": 8
+}
