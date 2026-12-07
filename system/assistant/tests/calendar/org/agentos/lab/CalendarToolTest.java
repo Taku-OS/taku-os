@@ -9,9 +9,9 @@ public final class CalendarToolTest {
         if(found==null)throw new AssertionError("calendar tool missing");
         JSONObject schema=found.getJSONObject("inputSchema");
         if(schema.getJSONArray("required").length()!=1||!schema.getJSONArray("required").getString(0).equals("action")||schema.getBoolean("additionalProperties"))throw new AssertionError("calendar schema");checks++;
-        if(schema.getJSONObject("properties").getJSONObject("action").getJSONArray("enum").length()!=8)throw new AssertionError("actions missing");checks++;
-        for(String action:new String[]{"calendars","instances","get","conflicts","find_free_slots","create","update","delete","RSVP","unknown"}) {
-            boolean expected=java.util.Set.of("calendars","instances","get","conflicts","find_free_slots").contains(action);
+        if(schema.getJSONObject("properties").getJSONObject("action").getJSONArray("enum").length()!=10)throw new AssertionError("actions missing");checks++;
+        for(String action:new String[]{"calendars","instances","get","conflicts","find_free_slots","oauth_status","create","update","delete","respond","RSVP","unknown"}) {
+            boolean expected=java.util.Set.of("calendars","instances","get","conflicts","find_free_slots","oauth_status").contains(action);
             if(CalendarBridge.observation(new JSONObject().put("action",action))!=expected)throw new AssertionError(action);checks++;
         }
         if(CalendarBridge.observation(null)||CalendarBridge.observation(new JSONObject()))throw new AssertionError("missing action fail closed");checks++;

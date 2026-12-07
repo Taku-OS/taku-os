@@ -80,5 +80,21 @@ final class CalendarLogic {
         if (end - cursor >= duration) result.add(new Slot(cursor,end));
         return result;
     }
+    private static final Pattern EMAIL = Pattern.compile("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,63}$");
+    static String email(String value) {
+        if (value == null || value.length() > 320 || value.indexOf('\0') >= 0)
+            throw new IllegalArgumentException("CALENDAR_EMAIL_INVALID");
+        String clean = value.trim().toLowerCase(Locale.ROOT);
+        if (!EMAIL.matcher(clean).matches() || clean.contains(".."))
+            throw new IllegalArgumentException("CALENDAR_EMAIL_INVALID");
+        return clean;
+    }
+    static String rsvpResponse(String value) {
+        if (value == null) throw new IllegalArgumentException("CALENDAR_RSVP_INVALID");
+        String clean = value.trim().toLowerCase(Locale.ROOT);
+        if (!clean.equals("accepted") && !clean.equals("declined") && !clean.equals("tentative"))
+            throw new IllegalArgumentException("CALENDAR_RSVP_INVALID");
+        return clean;
+    }
     private CalendarLogic() {}
 }

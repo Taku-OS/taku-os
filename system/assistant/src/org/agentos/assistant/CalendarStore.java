@@ -26,18 +26,28 @@ final class CalendarStore {
             case "get" -> event(context,id(in,"eventId"),true);
             case "conflicts", "find_free_slots" -> intervals(context,method,in);
             case "create", "update", "delete" -> mutate(context,method,in);
+            case "respond" -> respond(context,in);
+            case "oauth_status" -> CalendarOAuthStore.status(context);
+            case "oauth_configure" -> CalendarOAuthStore.configure(context,in);
+            case "oauth_start" -> CalendarOAuthStore.start(context,in);
+            case "oauth_complete" -> CalendarOAuthStore.complete(context,in);
+            case "oauth_clear" -> CalendarOAuthStore.clear(context);
             default -> throw new IllegalArgumentException("CALENDAR_ACTION_UNSUPPORTED");
         };
     }
     private static void allowed(String method, JSONObject in) {
         Set<String> keys = switch(method) {
-            case "calendars" -> Set.of();
+            case "calendars", "oauth_status", "oauth_clear" -> Set.of();
             case "get", "delete" -> Set.of("eventId");
             case "instances" -> Set.of("windowStart","windowEnd","calendarIds","offset","limit");
             case "conflicts" -> Set.of("windowStart","windowEnd","calendarIds","excludeEventId","includeAllDay");
-            case "find_free_slots" -> Set.of("windowStart","windowEnd","calendarIds","durationMinutes","includeAllDay");
-            case "create" -> Set.of("calendarId","title","start","end","timezone","allDay","location","description");
+            case "find_free_slots" -> Set.of("windowStart","windowEnd","calendarIds","durationMinutes","includeAllDay","emails");
+            case "create" -> Set.of("calendarId","title","start","end","timezone","allDay","location","description","attendees");
             case "update" -> Set.of("eventId","title","start","end","timezone","allDay","location","description");
+            case "respond" -> Set.of("eventId","response");
+            case "oauth_configure" -> Set.of("clientId","clientSecret","accountEmail");
+            case "oauth_start" -> Set.of("redirectUri");
+            case "oauth_complete" -> Set.of("state","code","accountEmail");
             default -> throw new IllegalArgumentException("CALENDAR_ACTION_UNSUPPORTED");
         };
         for (Iterator<String> it=in.keys();it.hasNext();) if(!keys.contains(it.next())) throw new IllegalArgumentException("CALENDAR_PARAMETER_UNSUPPORTED");
@@ -170,8 +180,105 @@ final class CalendarStore {
             return new JSONObject().put("conflicts",result).put("conflictCount",result.length());
         }
         long duration=number(in,"durationMinutes");if(duration>527040||duration<1)throw new IllegalArgumentException("CALENDAR_DURATION_INVALID");
-        for(var s:CalendarLogic.free(busy,start,end,(int)duration,allDay))result.put(new JSONObject().put("start",s.start()).put("end",s.end()).put("startIso",iso(s.start())).put("endIso",iso(s.end())));
-        return new JSONObject().put("freeSlots",result).put("scope","on_device_calendars_only");
+        List<CalendarLogic.Busy> combined = new ArrayList<>(busy);
+        String scope = "on_device_calendars_only";
+        JSONArray queriedEmails = new JSONArray();
+        JSONObject emailErrors = new JSONObject();
+        if (in.has("emails")) {
+            List<String> emails = emails(in, "emails");
+            if (!emails.isEmpty()) {
+                String token = CalendarOAuthStore.validAccessToken(context);
+                CalendarGoogleApi.FreeBusyResult fb = CalendarGoogleApi.queryFreeBusy(
+                        token, start, end, emails, url -> (java.net.HttpURLConnection) url.openConnection());
+                combined.addAll(fb.busy());
+                for (String email : emails) queriedEmails.put(email);
+                for (var entry : fb.errors().entrySet()) emailErrors.put(entry.getKey(), entry.getValue());
+                scope = "on_device_and_google_freebusy";
+            }
+        }
+        for(var s:CalendarLogic.free(combined,start,end,(int)duration,allDay))result.put(new JSONObject().put("start",s.start()).put("end",s.end()).put("startIso",iso(s.start())).put("endIso",iso(s.end())));
+        JSONObject out = new JSONObject().put("freeSlots",result).put("scope",scope);
+        if (queriedEmails.length() > 0) {
+            out.put("queriedEmails", queriedEmails).put("emailErrors", emailErrors).put("incomplete", emailErrors.length() > 0);
+        }
+        return out;
+    }
+    private static List<String> emails(JSONObject in, String key) throws Exception {
+        JSONArray raw = in.optJSONArray(key);
+        if (raw == null || raw.length() > 20) throw new IllegalArgumentException("CALENDAR_EMAILS_INVALID");
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < raw.length(); i++) {
+            Object item = raw.get(i);
+            if (!(item instanceof String)) throw new IllegalArgumentException("CALENDAR_EMAIL_INVALID");
+            String clean = CalendarLogic.email((String) item);
+            if (!out.contains(clean)) out.add(clean);
+        }
+        return out;
+    }
+    private static JSONObject respond(Context context, JSONObject in) throws Exception {
+        long eventId = id(in, "eventId");
+        String response = CalendarLogic.rsvpResponse(in.optString("response", null));
+        int statusCode = switch (response) {
+            case "accepted" -> Attendees.ATTENDEE_STATUS_ACCEPTED;
+            case "declined" -> Attendees.ATTENDEE_STATUS_DECLINED;
+            default -> Attendees.ATTENDEE_STATUS_TENTATIVE;
+        };
+        JSONObject before = event(context, eventId, true);
+        if (before.getBoolean("recurring")) throw new IllegalArgumentException("CALENDAR_RECURRING_EDIT_REQUIRES_SERIES_POLICY");
+        JSONObject calendar = choose(context, before.getLong("calendarId"));
+        String owner = calendar.optString("ownerAccount", "").isBlank()
+                ? calendar.optString("accountName", "") : calendar.getString("ownerAccount");
+        String ownerEmail = CalendarLogic.email(owner);
+        ContentResolver resolver = context.getContentResolver();
+        long attendeeRowId = -1;
+        String syncId = "";
+        try (Cursor c = resolver.query(ContentUris.withAppendedId(Events.CONTENT_URI, eventId), new String[]{Events._SYNC_ID}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) syncId = c.getString(0);
+        }
+        try (Cursor c = Attendees.query(resolver, eventId, new String[]{Attendees._ID, Attendees.ATTENDEE_EMAIL, Attendees.ATTENDEE_RELATIONSHIP})) {
+            if (c == null) throw new IllegalStateException("CALENDAR_ATTENDEES_UNAVAILABLE");
+            while (c.moveToNext()) {
+                String email = text(c, 1, 320).trim().toLowerCase(Locale.ROOT);
+                if (email.equals(ownerEmail)) {
+                    attendeeRowId = c.getLong(0);
+                    break;
+                }
+            }
+        }
+        String organizer = before.optString("organizer", "").trim().toLowerCase(Locale.ROOT);
+        if (attendeeRowId < 0 && organizer.equals(ownerEmail)) throw new IllegalArgumentException("CALENDAR_RSVP_NOT_INVITED");
+        if (attendeeRowId < 0) {
+            ContentValues insert = new ContentValues();
+            insert.put(Attendees.EVENT_ID, eventId);
+            insert.put(Attendees.ATTENDEE_EMAIL, ownerEmail);
+            insert.put(Attendees.ATTENDEE_RELATIONSHIP, Attendees.RELATIONSHIP_ATTENDEE);
+            insert.put(Attendees.ATTENDEE_TYPE, Attendees.TYPE_REQUIRED);
+            insert.put(Attendees.ATTENDEE_STATUS, statusCode);
+            if (resolver.insert(Attendees.CONTENT_URI, insert) == null) throw new IllegalStateException("CALENDAR_RSVP_REJECTED");
+        } else {
+            ContentValues upd = new ContentValues();
+            upd.put(Attendees.EVENT_ID, eventId);
+            upd.put(Attendees.ATTENDEE_EMAIL, ownerEmail);
+            upd.put(Attendees.ATTENDEE_STATUS, statusCode);
+            if (resolver.update(ContentUris.withAppendedId(Attendees.CONTENT_URI, attendeeRowId), upd, null, null) != 1)
+                throw new IllegalStateException("CALENDAR_RSVP_REJECTED");
+        }
+        boolean syncRequested = sync(calendar);
+        boolean cloudVerified = false;
+        String authEmail = CalendarOAuthStore.authorizedEmail(context);
+        if (!syncId.isEmpty() && !authEmail.isEmpty() && authEmail.equalsIgnoreCase(ownerEmail)) {
+            try {
+                String token = CalendarOAuthStore.validAccessToken(context);
+                CalendarGoogleApi.CloudRsvpResult cloud = CalendarGoogleApi.patchRsvp(
+                        token, ownerEmail, syncId, ownerEmail, response,
+                        url -> (java.net.HttpURLConnection) url.openConnection());
+                cloudVerified = cloud.updated();
+            } catch (Exception ignored) { /* Local sync adapter still propagates RSVP; cloudVerified stays false. */ }
+        }
+        JSONObject after = event(context, eventId, true);
+        if (after.getInt("selfAttendeeStatus") != statusCode) throw new IllegalStateException("CALENDAR_READBACK_FAILED");
+        return new JSONObject().put("event", after).put("response", response).put("verified", true)
+                .put("syncRequested", syncRequested).put("cloudVerified", cloudVerified);
     }
     private static JSONObject mutate(Context context,String method,JSONObject in) throws Exception {
         if(method.equals("update")&&in.length()==1)throw new IllegalArgumentException("CALENDAR_UPDATE_EMPTY");
@@ -200,9 +307,19 @@ final class CalendarStore {
         ContentValues values=new ContentValues();
         values.put(Events.TITLE,title);values.put(Events.DTSTART,start);values.put(Events.DTEND,end);values.put(Events.EVENT_TIMEZONE,zone);
         values.put(Events.EVENT_END_TIMEZONE,zone);values.put(Events.ALL_DAY,allDay?1:0);values.put(Events.EVENT_LOCATION,location);values.put(Events.DESCRIPTION,description);
+        List<String> invited = (before == null && in.has("attendees")) ? emails(in, "attendees") : List.of();
         if(before==null) {
             values.put(Events.CALENDAR_ID,calendar.getLong("id"));
             target=resolver.insert(Events.CONTENT_URI,values);if(target==null)throw new IllegalStateException("CALENDAR_CREATE_REJECTED");eventId=ContentUris.parseId(target);
+            for (String guest : invited) {
+                ContentValues att = new ContentValues();
+                att.put(Attendees.EVENT_ID, eventId);
+                att.put(Attendees.ATTENDEE_EMAIL, guest);
+                att.put(Attendees.ATTENDEE_RELATIONSHIP, Attendees.RELATIONSHIP_ATTENDEE);
+                att.put(Attendees.ATTENDEE_TYPE, Attendees.TYPE_REQUIRED);
+                att.put(Attendees.ATTENDEE_STATUS, Attendees.ATTENDEE_STATUS_INVITED);
+                if (resolver.insert(Attendees.CONTENT_URI, att) == null) throw new IllegalStateException("CALENDAR_ATTENDEE_INSERT_REJECTED");
+            }
         } else if(resolver.update(Events.CONTENT_URI,values,Events._ID+"=? AND "+Events.DELETED+"=0",new String[]{Long.toString(eventId)})!=1)throw new IllegalStateException("CALENDAR_UPDATE_REJECTED");
         JSONObject after=event(context,eventId,true);
         for(String key:new String[]{"title","start","end","timezone","allDay","location","description"}) {

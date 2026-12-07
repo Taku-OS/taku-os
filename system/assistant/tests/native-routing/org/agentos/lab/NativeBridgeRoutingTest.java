@@ -351,14 +351,14 @@ public final class NativeBridgeRoutingTest {
     private static void calendarPhonePermissions(CodexAppServer server) throws Exception {
         String thread="calendar-thread",turn="calendar-turn";start(thread,turn);
         NativeBridge.setPhonePermission(thread,"readOnly");int id=9700,before=PhoneNativeTools.executions.get();
-        for(String action:new String[]{"calendars","instances","get","conflicts","find_free_slots","create","update","delete","unknown"}) {
+        for(String action:new String[]{"calendars","instances","get","conflicts","find_free_slots","oauth_status","create","update","delete","respond","unknown"}) {
             int request=id++;boolean read=CalendarBridge.observation(new JSONObject().put("action",action));
             NativeBridge.request(server,call(request,thread,turn,"taku_phone.calendar",new JSONObject().put("action",action)));
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success")==read,"Calendar gate: "+action);
         }
-        awaitCleanup();check(PhoneNativeTools.executions.get()==before+5,"Only calendar reads reach execution");
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+6,"Only calendar reads reach execution");
         NativeBridge.setPhonePermission(thread,"ask");
-        for(String action:new String[]{"create","update","delete"}) {
+        for(String action:new String[]{"create","update","delete","respond"}) {
             int request=id++;
             NativeBridge.request(server,call(request,thread,turn,"taku_phone__calendar",new JSONObject().put("action",action)));
             check(!server.replies.containsKey(request)&&NativeBridge.state(thread).getJSONArray("requests").length()==1,"Calendar write asks: "+action);

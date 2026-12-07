@@ -161,6 +161,21 @@ server API readback. No OAuth credential was requested or fabricated for this ta
    polling rather than a content observer; nonempty attendee data was unavailable in the sampled
    device records. These are visible limitations, not claimed passing device scenarios.
 
+## Phase 2B Closure: RSVP + Google Calendar API v3 OAuth & External FreeBusy (2026-12-07)
+
+- **Implementation added on `feat/calendar-p0-closure`**:
+  - `CalendarGoogleApi.java`: pure-Java Google OAuth 2.0 PKCE (`buildAuthUrl`, `exchangeCode`, `refreshAccessToken`), Google Calendar API v3 `freeBusy.query` (merges external busy spans with `CalendarLogic.free` and reports per-email errors such as `notFound` via `emailErrors`/`incomplete`), and cloud RSVP `patchRsvp` (preserves all other attendees and verifies returned `responseStatus`).
+  - `CalendarOAuthStore.java`: hardware-backed AES-256-GCM Keystore session storage (`calendar_oauth/session.enc`, mirroring `TakuAccountStore`), never exposing client secrets or tokens; admin OAuth setup methods (`oauth_configure`/`oauth_start`/`oauth_complete`/`oauth_clear`) restricted to UID 0/1000/2000 in `CalendarProvider`.
+  - `CalendarStore.java` & `CalendarBridge.java`: added `respond` (local `CalendarContract.Attendees` update via item URI without modifying read-only `SELF_ATTENDEE_STATUS` + account sync + optional cloud `patchRsvp` verification), optional `attendees` on `create`, optional external `emails` on `find_free_slots`, and read-only `oauth_status`. `respond` is classified as a write action (blocked in `readOnly`, approval-gated in `ask`).
+  - `AndroidManifest.xml` aligned sequentially back to `versionCode="82"` (`20261207-assistant`) for `main` after device verification.
+- **Host tests**: `CalendarGoogleApiTest` (30 checks), `CalendarInputTest` (13 checks), `CalendarToolTest` (16 checks), `NativeBridgeRoutingTest` (179 checks), plus all 7 assistant host suites passing.
+- **Live verification**:
+  - **Pixel 9**: verified two-account Google invitation creation + automatic Google sync + remote guest calendar arrival (`ORG_CREATE_SYNCED=true`, `GUEST_INVITE_RECEIVED=true`), caught and fixed Android `CalendarProvider2` read-only `SELF_ATTENDEE_STATUS` restriction; test events deleted.
+  - **Live Google Calendar API v3 (production `CalendarGoogleApi` + `CalendarLogic`)**:
+    - OAuth PKCE code exchange (`EXCHANGE_OK=true`, 3599s TTL) and token refresh (`REFRESH_OK=true`) passed.
+    - `freeBusy.query` returned the synthetic `[Taku-Test]` busy span (`busyCount=1`, `hitTestBusy=true`), computed exact 2 free slots (`freeSlots=2`), and preserved `unsharedError=notFound` for an unshared external address.
+    - Cloud `patchRsvp` verified `needsAction -> accepted -> tentative` with server readback (`CLOUD_RSVP_OK=true`), and deleted the synthetic test event (`TEST_EVENT_DELETED=true`). No tokens, secrets, or account emails stored in repository.
+
 ## Final artifact identity
 
 - `system/assistant/out/AgentOSAssistant.apk` SHA-256: `8b7c4c1d9a246314a22b26ec7725f6da8a3fba9f5960fe0f62d091ab4d7ef947`.

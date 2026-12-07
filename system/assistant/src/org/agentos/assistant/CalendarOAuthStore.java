@@ -1,0 +1,177 @@
+package org.agentos.assistant;
+
+import android.content.Context;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.security.KeyStore;
+import javax.crypto.*;
+import javax.crypto.spec.GCMParameterSpec;
+import org.json.JSONObject;
+
+/** Hardware-backed AES-256-GCM store for Google Calendar API OAuth credentials and tokens. */
+final class CalendarOAuthStore {
+    private static final String ALIAS = "taku-calendar-oauth-v1";
+    private static final String FILE_NAME = "session.enc";
+    private static final int IV_BYTES = 12;
+    private static final int TAG_BITS = 128;
+    private static final long PENDING_TTL_MS = 10 * 60_000L;
+    private static final long REFRESH_SKEW_MS = 60_000L;
+
+    private static final class Pending {
+        final String state, verifier, redirectUri;
+        final long createdAtMs;
+        Pending(String state, String verifier, String redirectUri, long createdAtMs) {
+            this.state = state; this.verifier = verifier; this.redirectUri = redirectUri; this.createdAtMs = createdAtMs;
+        }
+    }
+
+    private static Pending pending;
+
+    static synchronized JSONObject status(Context context) throws Exception {
+        JSONObject stored = load(context);
+        boolean configured = stored != null && !stored.optString("clientId", "").isEmpty() && !stored.optString("clientSecret", "").isEmpty();
+        boolean authorized = configured && !stored.optString("refreshToken", "").isEmpty();
+        JSONObject out = new JSONObject().put("configured", configured).put("authorized", authorized);
+        if (stored != null && !stored.optString("accountEmail", "").isEmpty())
+            out.put("accountEmail", stored.getString("accountEmail"));
+        if (authorized && stored.optLong("expiresAtMs", 0L) > 0L)
+            out.put("expiresAtMs", stored.getLong("expiresAtMs"));
+        return out;
+    }
+
+    static synchronized JSONObject configure(Context context, JSONObject in) throws Exception {
+        String clientId = CalendarGoogleApi.validClientId(in.optString("clientId", ""));
+        String clientSecret = CalendarGoogleApi.validClientSecret(in.optString("clientSecret", ""));
+        String accountEmail = in.has("accountEmail") && !in.optString("accountEmail", "").isBlank()
+                ? CalendarLogic.email(in.getString("accountEmail")) : "";
+        JSONObject stored = load(context);
+        JSONObject next = new JSONObject().put("clientId", clientId).put("clientSecret", clientSecret);
+        if (!accountEmail.isEmpty()) next.put("accountEmail", accountEmail);
+        if (stored != null && clientId.equals(stored.optString("clientId", "")) && !stored.optString("refreshToken", "").isEmpty()) {
+            next.put("refreshToken", stored.getString("refreshToken"));
+            if (!stored.optString("accessToken", "").isEmpty()) next.put("accessToken", stored.getString("accessToken"));
+            if (stored.optLong("expiresAtMs", 0L) > 0L) next.put("expiresAtMs", stored.getLong("expiresAtMs"));
+            if (accountEmail.isEmpty() && !stored.optString("accountEmail", "").isEmpty())
+                next.put("accountEmail", stored.getString("accountEmail"));
+        }
+        save(context, next);
+        pending = null;
+        return status(context);
+    }
+
+    static synchronized JSONObject start(Context context, JSONObject in) throws Exception {
+        JSONObject stored = load(context);
+        if (stored == null || stored.optString("clientId", "").isEmpty())
+            throw new IllegalArgumentException("CALENDAR_OAUTH_NOT_CONFIGURED");
+        String redirect = in.has("redirectUri") ? CalendarGoogleApi.validRedirectUri(in.getString("redirectUri"))
+                : "http://127.0.0.1:8765/callback";
+        String state = CalendarGoogleApi.randomUrlSafe(24);
+        String verifier = CalendarGoogleApi.randomUrlSafe(48);
+        String authUrl = CalendarGoogleApi.buildAuthUrl(stored.getString("clientId"), redirect, state, verifier);
+        pending = new Pending(state, verifier, redirect, System.currentTimeMillis());
+        return new JSONObject().put("authUrl", authUrl).put("state", state).put("redirectUri", redirect);
+    }
+
+    static synchronized JSONObject complete(Context context, JSONObject in) throws Exception {
+        JSONObject stored = load(context);
+        if (stored == null || stored.optString("clientId", "").isEmpty() || stored.optString("clientSecret", "").isEmpty())
+            throw new IllegalArgumentException("CALENDAR_OAUTH_NOT_CONFIGURED");
+        long now = System.currentTimeMillis();
+        if (pending == null || now - pending.createdAtMs > PENDING_TTL_MS) {
+            pending = null;
+            throw new IllegalArgumentException("CALENDAR_OAUTH_STATE_EXPIRED");
+        }
+        String state = in.optString("state", "").trim();
+        if (!pending.state.equals(state)) throw new IllegalArgumentException("CALENDAR_OAUTH_STATE_INVALID");
+        String code = in.optString("code", "").trim();
+        CalendarGoogleApi.TokenSet tokens = CalendarGoogleApi.exchangeCode(
+                stored.getString("clientId"), stored.getString("clientSecret"),
+                code, pending.verifier, pending.redirectUri, now,
+                url -> (HttpURLConnection) url.openConnection());
+        pending = null;
+        stored.put("accessToken", tokens.accessToken()).put("refreshToken", tokens.refreshToken()).put("expiresAtMs", tokens.expiresAtMs());
+        if (in.has("accountEmail") && !in.optString("accountEmail", "").isBlank())
+            stored.put("accountEmail", CalendarLogic.email(in.getString("accountEmail")));
+        save(context, stored);
+        return status(context);
+    }
+
+    static synchronized JSONObject clear(Context context) throws Exception {
+        pending = null;
+        File file = sessionFile(context);
+        if (file.exists() && !file.delete()) throw new IOException("CALENDAR_OAUTH_CLEAR_FAILED");
+        return new JSONObject().put("configured", false).put("authorized", false);
+    }
+
+    static synchronized String validAccessToken(Context context) throws Exception {
+        JSONObject stored = load(context);
+        if (stored == null || stored.optString("refreshToken", "").isEmpty())
+            throw new CalendarGoogleApi.ApiError("CALENDAR_OAUTH_REQUIRED");
+        long now = System.currentTimeMillis();
+        String access = stored.optString("accessToken", "");
+        long expires = stored.optLong("expiresAtMs", 0L);
+        if (!access.isEmpty() && expires - now > REFRESH_SKEW_MS) return access;
+        CalendarGoogleApi.TokenSet refreshed = CalendarGoogleApi.refreshAccessToken(
+                stored.getString("clientId"), stored.getString("clientSecret"),
+                stored.getString("refreshToken"), now, url -> (HttpURLConnection) url.openConnection());
+        stored.put("accessToken", refreshed.accessToken()).put("refreshToken", refreshed.refreshToken()).put("expiresAtMs", refreshed.expiresAtMs());
+        save(context, stored);
+        return refreshed.accessToken();
+    }
+
+    static synchronized String authorizedEmail(Context context) throws Exception {
+        JSONObject stored = load(context);
+        return stored == null ? "" : stored.optString("accountEmail", "");
+    }
+
+    private static File sessionFile(Context context) {
+        return new File(new File(context.getFilesDir(), "calendar_oauth"), FILE_NAME);
+    }
+
+    private static SecretKey key() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias(ALIAS)) return (SecretKey) ks.getKey(ALIAS, null);
+        KeyGenerator gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        gen.init(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256).build());
+        return gen.generateKey();
+    }
+
+    private static void save(Context context, JSONObject data) throws Exception {
+        File file = sessionFile(context);
+        File dir = file.getParentFile();
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("CALENDAR_OAUTH_STORAGE_UNAVAILABLE");
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, key());
+        byte[] iv = cipher.getIV();
+        byte[] encrypted = cipher.doFinal(data.toString().getBytes(StandardCharsets.UTF_8));
+        File tmp = new File(dir, FILE_NAME + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(iv); out.write(encrypted); out.getFD().sync();
+        }
+        try { Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+        catch (AtomicMoveNotSupportedException fallback) { Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING); }
+    }
+
+    private static JSONObject load(Context context) throws Exception {
+        File file = sessionFile(context);
+        if (!file.isFile()) return null;
+        byte[] raw = Files.readAllBytes(file.toPath());
+        if (raw.length <= IV_BYTES + 16 || raw.length > 64 * 1024) return null;
+        byte[] iv = new byte[IV_BYTES];
+        System.arraycopy(raw, 0, iv, 0, IV_BYTES);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(TAG_BITS, iv));
+        byte[] plain = cipher.doFinal(raw, IV_BYTES, raw.length - IV_BYTES);
+        return new JSONObject(new String(plain, StandardCharsets.UTF_8));
+    }
+
+    private CalendarOAuthStore() {}
+}

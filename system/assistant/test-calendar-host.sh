@@ -12,7 +12,12 @@ mkdir -p "$task_out/classes"
 
 task_json="$PWD/out/ime-replies-host/json-20240303.jar"
 if [ ! -f "$task_json" ]; then bash system/assistant/test-confirmation-host.sh; fi
+"$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_json" -d "$task_out/classes" \
+ system/assistant/src/org/agentos/assistant/CalendarGoogleApi.java \
+ system/assistant/tests/calendar/org/agentos/assistant/CalendarGoogleApiTest.java
+"$JDK/bin/java" -cp "$task_out/classes:$task_json" org.agentos.assistant.CalendarGoogleApiTest | tee -a "$task_out/result.txt"
 "$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_json:$ANDROID_JAR" -d "$task_out/classes" \
+ system/assistant/src/org/agentos/assistant/CalendarOAuthStore.java \
  system/assistant/src/org/agentos/assistant/CalendarStore.java \
  system/assistant/tests/calendar/org/agentos/assistant/CalendarInputTest.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.assistant.CalendarInputTest | tee -a "$task_out/result.txt"

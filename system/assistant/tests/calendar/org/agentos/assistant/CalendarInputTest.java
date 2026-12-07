@@ -17,7 +17,10 @@ public final class CalendarInputTest {
         rejected(()->CalendarStore.number(new JSONObject(),"missing"));
         rejected(()->CalendarStore.call(null,"rsvp",new JSONObject()));
         rejected(()->CalendarStore.call(null,"delete",new JSONObject().put("eventId",1).put("title","wrong")));
-        rejected(()->CalendarStore.call(null,"create",new JSONObject().put("attendees",new JSONArray())));
+        rejected(()->CalendarStore.call(null,"create",new JSONObject().put("rrule","FREQ=DAILY")));
+        rejected(()->CalendarStore.call(null,"respond",new JSONObject().put("eventId",1).put("response","maybe")));
+        rejected(()->CalendarStore.call(null,"respond",new JSONObject().put("eventId",0).put("response","accepted")));
+        rejected(()->CalendarStore.call(null,"find_free_slots",new JSONObject().put("emails",new JSONArray().put("not-an-email"))));
         System.out.println("CalendarInputTest: "+checks+" checks passed (production input validation; no Android calls)");
     }
 }
