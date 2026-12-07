@@ -110,6 +110,10 @@ final class HardwareBroker {
         final String id;
         final FrameFanout.Subscriber subscriber;
         volatile boolean revoked;
+        /** Why a stop, lock or loss revoked this request; null when it ended on its own (normal cleanup). */
+        volatile String revokedBy;
+        /** Set before the request's own cleanup, so that cleanup is not mistaken for a revocation. */
+        volatile boolean finishing;
         StreamWriter writer;
 
         Reader(String id, FrameFanout.Subscriber subscriber) {
@@ -161,7 +165,18 @@ final class HardwareBroker {
             Consumer consumer = consumers.get(id);
             return consumer == null ? null : consumer.surface;
         }, fanout, reason -> new Thread(() -> cameraLost(reason), "hardware-camera-lost").start());
-        hub = new CameraHub(camera, reason -> new Thread(() -> cameraLost(reason), "hardware-camera-lost").start());
+        hub = new CameraHub(camera, new CameraHub.Listener() {
+            @Override public void lost(String reason) {
+                new Thread(() -> cameraLost(reason), "hardware-camera-lost").start();
+            }
+
+            @Override public void pruned(String consumerId) {
+                // Its surface became invalid while its process lives on (e.g. a codec swap): release it
+                // and its slot, and tell it, instead of leaving it registered without frames.
+                Consumer consumer = consumers.get(consumerId);
+                if (consumer != null) dropConsumer(consumer, "CONSUMER_DIED");
+            }
+        });
         camera.onBufferLost(this::consumerBufferLost);
         gate = new AccessGate(this::permissionCenterAllows, this::trustedUid);
         watchdog.scheduleWithFixedDelay(this::tick, WATCHDOG_MS, WATCHDOG_MS, TimeUnit.MILLISECONDS);
@@ -330,6 +345,11 @@ final class HardwareBroker {
     /** The lease's safe stop: frames stop now, waiters wake, the writer is cancelled, the camera is released later. */
     private void revokeReader(Reader reader) {
         if (reader == null) return;
+        if (!reader.finishing && reader.revokedBy == null) {
+            // Captured now: the stop or lock may be cleared again before the request looks.
+            reader.revokedBy = leases.emergencyStopped() ? HardwareError.ESTOP_ACTIVE
+                    : locked ? HardwareError.DEVICE_LOCKED : HardwareError.CAMERA_UNAVAILABLE;
+        }
         reader.revoked = true;
         readers.remove(reader.id, reader);
         fanout.remove(reader.id);
@@ -359,8 +379,15 @@ final class HardwareBroker {
             // Revoked while the camera was starting; its release may have run before the subscribe did.
             try { hub.unsubscribe(reader.id); } catch (HardwareError ignored) {}
             indicator();
-            throw revokedError();
+            throw revokedError(reader);
         }
+    }
+
+    private HardwareError revokedError(Reader reader) {
+        String code = reader.revokedBy;
+        if (code == null) return revokedError();
+        return new HardwareError(code, HardwareError.ESTOP_ACTIVE.equals(code) ? "stopped while the camera request was in progress"
+                : HardwareError.DEVICE_LOCKED.equals(code) ? "the phone was locked" : "the camera request was cancelled");
     }
 
     private HardwareError revokedError() {
@@ -387,11 +414,13 @@ final class HardwareBroker {
                 }
             }
         } finally {
+            reader.finishing = true;
             leases.close(reader.id);
             revokeReader(reader);
         }
         synchronized (state) {
-            // Revoked by a stop or lock while waiting: nothing taken afterwards is handed out.
+            // Revoked by a stop, lock or loss while waiting (even if cleared again since): nothing is handed out.
+            if (reader.revokedBy != null) throw revokedError(reader);
             if (leases.emergencyStopped() || locked) throw revokedError();
             if (frame == null) throw new HardwareError(HardwareError.CAMERA_UNAVAILABLE, "no frame within " + SNAPSHOT_WAIT_MS + " ms");
             String token = HexFormat.of().formatHex(bytes(12));
@@ -414,7 +443,7 @@ final class HardwareBroker {
         startReader(reader);
         synchronized (state) {
             // The time to open the pipe starts now that the camera delivers, not when the request arrived.
-            if (reader.revoked || !leases.activate(reader.id, STREAM_OPEN_WINDOW_MS)) throw revokedError();
+            if (reader.revoked || !leases.activate(reader.id, STREAM_OPEN_WINDOW_MS)) throw revokedError(reader);
         }
         return ok().put("leaseId", reader.id).put("uri", "content://org.agentos.hardware.open-access/camera/stream/" + reader.id)
                 .put("ttlMs", ttl).put("fps", fps).put("format", format);
@@ -549,6 +578,15 @@ final class HardwareBroker {
         if (removed) releaseConsumer(consumer, reason);
     }
 
+    /** Every reader and consumer currently registered. */
+    private java.util.Set<String> owners() {
+        synchronized (state) {
+            java.util.Set<String> owned = new java.util.HashSet<>(readers.keySet());
+            owned.addAll(consumers.keySet());
+            return owned;
+        }
+    }
+
     /** Call with {@link #state} held. */
     private List<Consumer> removeAllConsumers() {
         List<Consumer> all = new ArrayList<>(consumers.values());
@@ -579,8 +617,8 @@ final class HardwareBroker {
     // ---- emergency stop ----
 
     /**
-     * Revokes every lease (actuator safe stops first) and every consumer under the admission lock, then
-     * shuts the hub down off the safety thread, which also releases anything no registration owns.
+     * Revokes every lease (actuator safe stops first) and every consumer under the admission lock, then,
+     * off the safety thread, releases every camera output that no registration owns at that moment.
      * `elapsedMs` covers revocation; `cameraClosedMs` is filled in when Camera2 has closed.
      */
     JSONObject emergencyStop(String reason) throws Exception {
@@ -597,7 +635,9 @@ final class HardwareBroker {
                 .put("failed", new JSONArray(report.failed)).put("elapsedMs", elapsed / 1e6);
         lastStop = stop;
         cameraOps.execute(() -> {
-            hub.shutdown();
+            // Release what nothing owns when this runs, not everything: the user may have cleared the
+            // stop and an agent opened a new stream while slower camera work was still queued ahead.
+            hub.retainOnly(owners());
             try { stop.put("cameraClosedMs", (SystemClock.elapsedRealtimeNanos() - start) / 1e6).put("cameraOpen", hub.isOpen()); }
             catch (Exception ignored) {}
             Log.w(TAG, "emergency stop: " + stop);

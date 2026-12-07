@@ -42,9 +42,13 @@ public final class CameraHub {
         }
     }
 
-    /** Told when the camera is lost for everyone (another client with higher priority, sensor privacy, error). */
+    /** Told about changes the hub decided itself; never about changes its caller asked for. */
     public interface Listener {
+        /** A change failed beyond repair: the device closed and every registration was dropped. */
         void lost(String reason);
+
+        /** A consumer's output was no longer available and was pruned; its owner should be told. */
+        default void pruned(String consumerId) {}
     }
 
     private final Backend backend;
@@ -57,6 +61,8 @@ public final class CameraHub {
     private int recoveries;
     /** Set when a failed recovery dropped every output; reported once the hub lock is released. */
     private String pendingLoss;
+    /** Consumers pruned during a change; reported once the hub lock is released. */
+    private final List<String> pendingPruned = new ArrayList<>();
     private List<String> configured = List.of();
     private List<String> repeating = List.of();
     private final Set<String> consumers = new LinkedHashSet<>();
@@ -156,14 +162,21 @@ public final class CameraHub {
 
     private void reportLoss() {
         String reason;
+        List<String> pruned;
         synchronized (this) {
             reason = pendingLoss;
             pendingLoss = null;
+            pruned = new ArrayList<>(pendingPruned);
+            pendingPruned.clear();
         }
+        for (String id : pruned) listener.pruned(id);
         if (reason != null) listener.lost(reason);
     }
 
-    /** CameraDevice.StateCallback.onDisconnected/onError: every consumer loses the camera at once. */
+    /**
+     * The camera is gone (reported by Camera2 to the caller): forget every output and registration. The
+     * caller owns telling consumers and readers, so this does not call the listener.
+     */
     public void disconnected(String reason) {
         synchronized (this) {
             backend.close();
@@ -174,7 +187,6 @@ public final class CameraHub {
             readers.clear();
             publish();
         }
-        listener.lost(reason);
     }
 
     public boolean isOpen() {
@@ -267,8 +279,33 @@ public final class CameraHub {
         publish();
     }
 
+    /**
+     * Drops every registration not in [owned] and brings the device in line (closing it when nothing is
+     * left). Used after an emergency stop with the owners that exist when it runs, so a request admitted
+     * after the stop was cleared keeps its camera.
+     */
+    public void retainOnly(java.util.Set<String> owned) {
+        try {
+            synchronized (this) {
+                consumers.removeIf(id -> !owned.contains(id));
+                readers.removeIf(id -> !owned.contains(id));
+                try {
+                    apply();
+                } catch (HardwareError error) {
+                    rollback();
+                }
+            }
+        } finally {
+            reportLoss();
+        }
+    }
+
     private void reconcile() throws HardwareError {
-        consumers.removeIf(id -> !backend.available(id));
+        consumers.removeIf(id -> {
+            if (backend.available(id)) return false;
+            pendingPruned.add(id);
+            return true;
+        });
         if (consumers.isEmpty() && readers.isEmpty()) {
             if (open) closeDevice();
             return;

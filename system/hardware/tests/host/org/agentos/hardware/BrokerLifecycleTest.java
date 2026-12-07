@@ -87,6 +87,11 @@ public final class BrokerLifecycleTest {
         run("secondOpenOfOneStreamIsRefused", BrokerLifecycleTest::secondOpenOfOneStreamIsRefused);
         run("staleConsumerIsPrunedNotFatal", BrokerLifecycleTest::staleConsumerIsPrunedNotFatal);
         run("unopenedStreamExpiresAfterItsWindow", BrokerLifecycleTest::unopenedStreamExpiresAfterItsWindow);
+        run("m08CameraLossEndsOnceAndCameraWorksAgain", BrokerLifecycleTest::m08CameraLossEndsOnceAndCameraWorksAgain);
+        run("m08HubLossEndsOnce", BrokerLifecycleTest::m08HubLossEndsOnce);
+        run("m09StopClearThenNewStreamSurvivesQueuedRelease", BrokerLifecycleTest::m09StopClearThenNewStreamSurvivesQueuedRelease);
+        run("m01StopAndClearDuringSettleStillRefused", BrokerLifecycleTest::m01StopAndClearDuringSettleStillRefused);
+        run("m10PrunedConsumerIsToldAndFreesItsSlot", BrokerLifecycleTest::m10PrunedConsumerIsToldAndFreesItsSlot);
         System.out.println("broker lifecycle: " + passed + " checks passed");
         System.exit(0);
     }
@@ -496,6 +501,105 @@ public final class BrokerLifecycleTest {
         check(!broker.leases.owns(id, 2000), "a stream nobody opens expires after its window");
         settle(broker);
         check(!broker.hub.isOpen(), "and releases the camera");
+        done(broker);
+    }
+
+    static long lostThreadsAlive() {
+        return Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().equals("hardware-camera-lost") && t.isAlive()).count();
+    }
+
+    static void m08CameraLossEndsOnceAndCameraWorksAgain() throws Exception {
+        HardwareBroker broker = broker();
+        String before = broker.streamOpen(2000, new JSONObject()).getString("leaseId");
+        Method lost = HardwareBroker.class.getDeclaredMethod("cameraLost", String.class);
+        lost.setAccessible(true);
+        lost.invoke(broker, "CAMERA_UNAVAILABLE");
+        Thread.sleep(300);
+        check(lostThreadsAlive() == 0, "M08: one loss does not keep spawning loss handlers");
+        check(!broker.leases.owns(before, 2000), "M08: the loss ended the stream that existed");
+        String after = broker.streamOpen(2000, new JSONObject()).getString("leaseId");
+        broker.openStream(2000, after);
+        Thread.sleep(300);
+        check(broker.leases.owns(after, 2000) && broker.hub.isOpen(), "M08: a stream opened after the loss stays");
+        broker.fanout.get(after).ring.offer(frame(10));
+        eventually(() -> lastSink.delivered.size() == 46, "M08: and gets frames");
+        done(broker);
+    }
+
+    static void m08HubLossEndsOnce() throws Exception {
+        HardwareBroker broker = broker();
+        broker.streamOpen(2000, new JSONObject().put("ttlMs", 10000));
+        broker.camera.failConfigures = 20;
+        refuses(HardwareError.CAMERA_UNAVAILABLE, () -> broker.attachConsumer(2000, surface(new Binder(), null)), "attach fails for good");
+        broker.camera.failConfigures = 0;
+        Thread.sleep(300);
+        check(lostThreadsAlive() == 0, "M08: a loss found by the hub is handled once");
+        String after = broker.streamOpen(2000, new JSONObject()).getString("leaseId");
+        Thread.sleep(200);
+        check(broker.leases.owns(after, 2000) && broker.hub.isOpen(), "M08: the camera works again afterwards");
+        done(broker);
+    }
+
+    static void m09StopClearThenNewStreamSurvivesQueuedRelease() throws Exception {
+        HardwareBroker broker = broker();
+        broker.attachConsumer(2000, surface(new Binder(), null));
+        java.util.concurrent.CountDownLatch slow = new java.util.concurrent.CountDownLatch(1);
+        executor(broker, "cameraOps").submit(() -> { try { slow.await(); } catch (InterruptedException ignored) {} });
+        broker.emergencyStop("user");
+        broker.clearConfirmedByUser();
+        String id = broker.streamOpen(2000, new JSONObject()).getString("leaseId");
+        broker.openStream(2000, id);
+        slow.countDown();
+        settle(broker);
+        check(broker.hub.isOpen() && broker.hub.readers() == 1 && broker.hub.consumerCount() == 0,
+                "M09: the stop's queued release keeps the stream opened after Clear and drops only the old consumer");
+        broker.fanout.get(id).ring.offer(frame(10));
+        eventually(() -> lastSink.delivered.size() == 46, "M09: the new stream gets frames");
+        done(broker);
+    }
+
+    static void m01StopAndClearDuringSettleStillRefused() throws Exception {
+        HardwareBroker broker = broker();
+        broker.camera.afterRepeat = () -> {
+            FrameFanout.Subscriber sub = broker.fanout.get("L1");
+            if (sub != null) sub.ring.offer(new FrameRing.Frame(1, SystemClock.elapsedRealtimeNanos(), 2, 2, FrameRing.FORMAT_JPEG, new byte[] {1}));
+        };
+        Field stateField = HardwareBroker.class.getDeclaredField("state");
+        stateField.setAccessible(true);
+        Object state = stateField.get(broker);
+        // Stop and Clear as one step under the broker's lock: when the snapshot reaches its final check,
+        // the global state is clear again, so only the request's own record can refuse it.
+        Thread stopper = new Thread(() -> {
+            try {
+                Thread.sleep(150);
+                synchronized (state) {
+                    broker.emergencyStop("user");
+                    Thread.sleep(100);
+                    broker.clearConfirmedByUser();
+                }
+            } catch (Exception ignored) {
+            }
+        });
+        stopper.start();
+        refuses(HardwareError.ESTOP_ACTIVE, () -> broker.snapshot(2000, new JSONObject()),
+                "M01: a snapshot stopped while settling is refused even after Clear");
+        stopper.join();
+        done(broker);
+    }
+
+    static void m10PrunedConsumerIsToldAndFreesItsSlot() throws Exception {
+        HardwareBroker broker = broker();
+        Messenger events = new Messenger();
+        Bundle first = surface(new Binder(), events);
+        broker.attachConsumer(2000, first);
+        broker.attachConsumer(2000, surface(new Binder(), null));
+        first.getParcelable("surface", android.view.Surface.class).valid = false;
+        broker.streamOpen(2000, new JSONObject());
+        eventually(() -> events.reasons.contains("CONSUMER_DIED"), "m10: a consumer whose surface became invalid is told");
+        settle(broker);
+        check(broker.hub.consumerCount() == 1, "m10: its output is gone");
+        JSONObject again = broker.attachConsumer(2000, surface(new Binder(), null));
+        check(again.getBoolean("ok"), "m10: its consumer slot is free again");
         done(broker);
     }
 

@@ -85,7 +85,8 @@ public final class HardwareSpikeTest {
         hub.attach("live");
         hub.subscribe("L1");
         hub.disconnected("CAMERA_UNAVAILABLE");
-        check(lost.equals(List.of("CAMERA_UNAVAILABLE")) && !hub.isOpen(), "a lost camera is reported once to everyone");
+        check(!hub.isOpen() && hub.readers() == 0 && hub.consumerCount() == 0, "a lost camera forgets every output");
+        check(lost.isEmpty(), "the caller reported the loss, so the hub does not echo it back");
         hub.subscribe("L2");
         check(camera.opens == 2, "a new consumer reopens after loss");
     }

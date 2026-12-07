@@ -10,7 +10,7 @@ class Camera2Backend implements CameraHub.Backend {
     volatile Runnable beforeOpen = () -> {}, afterRepeat = () -> {};
     private final Surfaces surfaces;
     Camera2Backend(android.content.Context c, Surfaces s, FrameFanout f, Lost l) { surfaces = s; }
-    @Override public boolean available(String id) { return surfaces.surface(id) != null; }
+    @Override public boolean available(String id) { android.view.Surface s = surfaces.surface(id); return s != null && s.isValid(); }
     void onBufferLost(BufferLost l) {}
     public void open() { beforeOpen.run(); opened++; open = true; }
     public void close() { if (open) closed++; open = false; }
