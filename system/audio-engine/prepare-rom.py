@@ -60,6 +60,8 @@ def source_names(root):
                                    'prepare-rom.py', 'verify-rom.py')]
     names += [VOICES_BLUEPRINT]
     names += ['scripts/android-env.sh', 'scripts/kotlin-env.sh', 'scripts/aosp-test-keys.py', 'system/ai/rom_formats.py']
+    # Live Talk's camera client, compiled into the engine APK.
+    names += [str(p.relative_to(root)) for p in (root / 'system/hardware/client').rglob('*.java')]
     return sorted(names)
 
 

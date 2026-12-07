@@ -96,7 +96,7 @@ class TakuCoreTest(unittest.TestCase):
         required_packages = {
             'TakuSurfaces', 'TakuArrival', 'TakuNotebook', 'TakuSurf', 'TakuSurfBrowserOverlay',
             'TakuMemory', 'TakuInputMethod', 'TakuAssistant', 'TakuAgent', 'TakuClock',
-            'TakuWeather', 'TakuAudioEngine', 'taku-netguard', 'taku-data-owner', 'taku-codex-runtime',
+            'TakuWeather', 'TakuAudioEngine', 'TakuHardware', 'taku-netguard', 'taku-data-owner', 'taku-codex-runtime',
             'taku-code-mode-host', 'taku-magpie-gate', 'taku-magpie-runtime',
         }
         forbidden_hardened_debug = {

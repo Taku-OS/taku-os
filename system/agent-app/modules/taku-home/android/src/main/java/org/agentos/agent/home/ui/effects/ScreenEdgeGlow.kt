@@ -30,7 +30,7 @@ internal class ScreenEdgeGlow {
 
   /** Geometry is physical pixels; the handoff's CSS px become Android dp. */
   fun update(width: Float, height: Float, radius: Float, density: Float, time: Float, level: Float,
-             still: Boolean = false, windowAlpha: Float = 1f) {
+             still: Boolean = false, windowAlpha: Float = 1f, intensity: Float = 1f) {
     val w = width / density; val h = height / density
     val r = (radius / density).coerceIn(0f, minOf(w, h) / 2f)
     val next = listOf(w, h, r)
@@ -45,6 +45,7 @@ internal class ScreenEdgeGlow {
     shader.setFloatUniform("uWindowAlpha", windowAlpha)
     shader.setFloatUniform("uTime", time)
     shader.setFloatUniform("uLevel", level)
+    shader.setFloatUniform("uIntensity", LiveEdgeGlowSpec.INTENSITY * intensity)
     shader.setFloatUniform("uFlow", if (still) 0f else 1f)
   }
 

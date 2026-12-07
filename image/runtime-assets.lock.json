@@ -25,10 +25,10 @@
         "adapters/codex-runtime/retire-panel-tools.patch": "4a6b9379df31c6feff2f95aa7d72b23061b44e0e485ffd4be2c2624baaa14699",
         "adapters/codex-runtime/source-build-container-experiment.sh": "4b3c2190c9f2098afc613d03ba89cd47aea34fe8c86dcc017eb627d95630f9f3"
       },
-      "url": "https://github.com/Taku-OS/taku-os/releases/download/panel-runtime-20261117-7732c3e/codex-0.161.0-panel-arm64.tar.gz",
+      "url": "https://github.com/Taku-OS/taku-os/releases/download/codex-runtime-0.161.0-repair-20261207/codex-0.161.0-panel-arm64.tar.gz",
       "githubRelease": {
         "repo": "Taku-OS/taku-os",
-        "tag": "panel-runtime-20261117-7732c3e",
+        "tag": "codex-runtime-0.161.0-repair-20261207",
         "asset": "codex-0.161.0-panel-arm64.tar.gz"
       }
     },

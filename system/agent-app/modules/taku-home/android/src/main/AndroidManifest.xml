@@ -101,6 +101,33 @@
         <category android:name="android.intent.category.DEFAULT" />
       </intent-filter>
     </activity>
+    <!-- My projects: one session on its own light window (not MainActivity, not the Expo Router
+         stack), so one Back returns to the My projects page or to wherever the card was opened. -->
+    <activity android:name="org.agentos.agent.home.steward.StewardSessionActivity"
+              android:launchMode="singleTop"
+      android:exported="false" android:taskAffinity="org.agentos.agent.steward"
+      android:screenOrientation="portrait" android:windowSoftInputMode="adjustResize"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|navigation"
+      android:theme="@style/Theme.TakuStewardSession" />
+    <activity android:name="org.agentos.agent.home.steward.RelayPairActivity"
+      android:exported="true" android:noHistory="true" android:excludeFromRecents="true"
+      android:theme="@android:style/Theme.NoDisplay">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="taku-relay" android:host="pair" />
+      </intent-filter>
+    </activity>
+    <activity android:name="org.agentos.agent.home.steward.RelayPreviewActivity"
+      android:exported="false" android:process=":steward_preview" android:excludeFromRecents="true"
+      android:taskAffinity="org.agentos.agent.relay.preview" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    <provider android:name="org.agentos.agent.home.steward.RelayPreviewProvider"
+      android:authorities="org.agentos.agent.relay-preview" android:exported="false" />
+    <provider android:name="org.agentos.agent.home.steward.StewardMediaProvider"
+      android:authorities="org.agentos.agent.steward-media" android:exported="false" />
+    <!-- My projects: Approve once on a lock-screen card (explicit PendingIntent, after unlock). -->
+    <receiver android:name="org.agentos.agent.home.steward.StewardActionReceiver" android:exported="false" />
     <receiver android:name="org.agentos.agent.home.HomeRoleReceiver" android:exported="false">
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED" />

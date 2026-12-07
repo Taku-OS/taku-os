@@ -99,7 +99,7 @@ even on the test-key ROM; `adb shell am ...` is not an ordinary-app negative tes
    must continue. Repeated denied starts must not extend idle foreground lifetime.
 3. From foreground TakuAgent, start Live and switch off → screen → camera → off.
    Verify mic/camera work and inspect WIU denial / FGS errors on Android 16. Cover
-   the existing camera permission bridge and the MediaProjection consent path on
+   the MediaProjection consent path on
    a build without CAPTURE_VIDEO_OUTPUT. The permission does not bypass WIU rules.
 4. Exercise native assistant binding, Home dictation/reading and the existing
    `node sdk/cli/taku.mjs call audio.capabilities --transport adb --serial SERIAL`

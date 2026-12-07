@@ -72,7 +72,7 @@ class EntryPointSecurityTest(unittest.TestCase):
         self.assertLess(fgs.index('if (!RecordingCapture.isCurrent(token)'), fgs.index('RecordingCapture.run('))
 
     def test_capture_bridges_are_not_an_unprotected_promotion_entry(self):
-        for name in ('.LiveCameraBridgeActivity', '.LiveProjectionActivity'):
+        for name in ('.LiveProjectionActivity',):
             with self.subTest(name=name):
                 self.assertEqual(self.component('activity', name).get(ANDROID + 'exported'), 'false')
 

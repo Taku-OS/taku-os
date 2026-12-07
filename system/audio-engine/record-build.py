@@ -23,6 +23,7 @@ def sources():
              and p.name != 'rom-files.mk' and '__pycache__' not in p.parts]
     paths += [HERE / n for n in ('AndroidManifest.xml', 'build.sh', 'record-build.py')]
     paths += [ROOT / 'scripts' / n for n in ('android-env.sh', 'kotlin-env.sh', 'aosp-test-keys.py')]
+    paths += sorted((ROOT / 'system/hardware/client').rglob('*.java'))
     return {str(p.relative_to(ROOT)): sha(p) for p in sorted(paths)}
 
 

@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 python3 system/audio-engine/tests/EntryPointSecurityTest.py
+python3 system/audio-engine/tests/LiveCameraHardwareTest.py
 source scripts/android-env.sh
 source scripts/kotlin-env.sh
 mkdir -p system/audio-engine/out/tests
@@ -47,6 +48,10 @@ PY
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveAudioRoute.kt system/audio-engine/tests/LiveAudioRouteTest.kt \
   -classpath "$ANDROID_JAR" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-route.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/live-route.jar org.agentos.audio.LiveAudioRouteTestKt
+# Live Talk's camera stream size among the sizes the hardware broker offers its consumers.
+"$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveCameraPolicy.kt system/audio-engine/tests/LiveCameraPolicyTest.kt \
+  -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-camera.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/live-camera.jar org.agentos.audio.LiveCameraPolicyTestKt
 # The real LiveAudioIo route handling against a scriptable AudioManager: callback order, refused
 # selections, late apply, and release after the opening device was unplugged.
 "$KOTLINC" system/audio-engine/tests/live-audio-io/fakes/*.kt system/audio-engine/tests/live-audio-io/LiveAudioIoRouteTest.kt \

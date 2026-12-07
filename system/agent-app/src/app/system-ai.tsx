@@ -775,6 +775,13 @@ export default function SystemAiScreen() {
               />
               <Row
                 palette={palette}
+                title={language === "zh" ? "主畫面控制" : "Foreground control"}
+                sub={language === "zh" ? "敏感 App 與七天操作紀錄" : "Sensitive apps and seven-day activity"}
+                icon="shield"
+                onPress={() => router.push("/foreground-control")}
+              />
+              <Row
+                palette={palette}
                 title={proactiveText("title")}
                 sub={proactivitySummary}
                 icon="proactive"

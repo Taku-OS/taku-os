@@ -28,14 +28,9 @@ if [ "$action" = removal-stop ] && [ "$screen_key" = default ]; then usage; fi
 D=/data/local/agentos/virtual-display
 if [ "$screen_key" != default ]; then D="$D/screens/$screen_key"; fi
 
-# Hand the lifecycle commands to the lock launcher. Its exec preserves the
-# caller PID and fd 9 through stop and default init cleanup.
-case "$action" in
- start|stop|removal-stop)
-  exec /system_ext/bin/taku-display-lock "$screen_key" /system/bin/sh -s -- "$D" "$screen_key" "$action" "$@";;
- *)
-  exec /system/bin/sh -s -- "$D" "$screen_key" "$action" "$@";;
-esac <<'DISPLAY_DISPATCH'
+# Pass fixed code via argv: Android mksh needs a writable temporary directory
+# for heredocs, which is not guaranteed for callers of this wrapper.
+dispatch='
 set -eu
 D=$1
 screen_key=$2
@@ -50,7 +45,7 @@ control() {
 case "$action" in
  removal-read|removal-status|removal-stop)
   # The timed caller must own the actual CLI process, rather than kill only a
-  # shell waiting for it. Preserve the stop's lifecycle lock until this PID exits.
+  # shell waiting for it. Preserve the lifecycle lock until this PID exits.
   case "$action" in removal-read) verb=status;; removal-stop) verb=stop;; *) verb=removal-status;; esac
   if [ "$action" = removal-stop ]; then
    CLASSPATH=/system_ext/framework/agentos-virtual-display.jar exec /system/bin/app_process /system/bin org.agentos.lab.DisplayControl "$verb" "$@" 9>&9
@@ -58,12 +53,12 @@ case "$action" in
   CLASSPATH=/system_ext/framework/agentos-virtual-display.jar exec /system/bin/app_process /system/bin org.agentos.lab.DisplayControl "$verb" "$@";;
  start)
   if control status "$screen_key" 2>/dev/null; then exit 0; fi
-  # Host owns cleanup under its per-slot file lock. Never clear another owner's requests.
+  # Host owns cleanup under its per-slot file lock. Never clear requests of another owner.
   if [ "$screen_key" = default ] && [ -n "$(getprop init.svc.taku_display)" ]; then
    setprop ctl.start taku_display
   else
-   # Long-lived hosts must not inherit the wrapper's lifecycle lock descriptor.
-   setsid /system/bin/sh -c 'CLASSPATH=/system_ext/framework/agentos-virtual-display.jar exec /system/bin/app_process /system/bin org.agentos.lab.VirtualDisplayHost "$1"' phone-display "$screen_key" 9>&- </dev/null >"$D/host.log" 2>&1 &
+   # Long-lived hosts must not inherit the lifecycle lock descriptor.
+   setsid /system/bin/sh -c "CLASSPATH=/system_ext/framework/agentos-virtual-display.jar exec /system/bin/app_process /system/bin org.agentos.lab.VirtualDisplayHost \"\$1\"" phone-display "$screen_key" 9>&- </dev/null >"$D/host.log" 2>&1 &
   fi
   for n in 1 2 3 4 5; do
    if control status "$screen_key" 2>/dev/null; then exit 0; fi
@@ -77,4 +72,13 @@ case "$action" in
   if [ "$screen_key" = default ] && [ -n "$(getprop init.svc.taku_display)" ]; then setprop ctl.stop taku_display; fi;;
  *) control "$action" "$@";;
 esac
-DISPLAY_DISPATCH
+'
+# Hand the lifecycle commands to the lock launcher. Its exec preserves the
+# caller PID and fd 9 through stop and default init cleanup. Caller arguments
+# stay positional parameters; they are never interpolated into the script.
+case "$action" in
+ start|stop|removal-stop)
+  exec /system_ext/bin/taku-display-lock "$screen_key" /system/bin/sh -c "$dispatch" phone-display "$D" "$screen_key" "$action" "$@";;
+ *)
+  exec /system/bin/sh -c "$dispatch" phone-display "$D" "$screen_key" "$action" "$@";;
+esac

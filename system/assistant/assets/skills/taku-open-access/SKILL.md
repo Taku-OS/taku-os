@@ -80,6 +80,78 @@ On supported ROMs the read-only product property and both role holders are `org.
 
 Open Home with `am start --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME`. Use `taku_call "$A" system/open` for system AI input and `assistant/get` to confirm. `UNAVAILABLE` or `TIMEOUT` can indicate a failed handoff. `am start -a android.intent.action.VOICE_ASSIST -n org.agentos.agent/.home.HomeActivity` can activate the microphone. Cancel with `assistant/voice-cancel`.
 
+### Foreground main-screen control (candidate framework required)
+
+These operations use display 0. Native `open_foreground_app` and `foreground_*`
+are separate from `open_app`, `tap`, `swipe`, `type_text` and `observe_background`,
+which keep their independent-screen leases. Use foreground control only when the
+user explicitly asks to operate the screen they are viewing. Ordinary third-party
+apps are refused even with `taku.root`; v1 allows the Agent, shell/root and
+platform-signed `org.agentos.*` components.
+
+```sh
+F=content://org.agentos.assistant.open-access
+taku_call "$F" foreground/status '{"recents":true}'
+taku_call "$F" foreground/observe '{}'
+# Copy the observed frameId. Each action requires a fresh, unchanged frame.
+taku_call "$F" foreground/start '{"frameId":"FRAME_ID","explicit":true}'
+taku_call "$F" foreground/act '{"frameId":"FRAME_ID","action":"open","packageName":"com.android.deskclock"}'
+taku_call "$F" foreground/stop '{}'
+taku_call "$F" foreground/audit '{"limit":100}'
+```
+
+Observe returns a PNG of the foreground **App window**, its full-display pixel
+`origin`, dimensions, UI tree, screenshot hash, and a 30-second `frameId`. Password
+and accessibility-sensitive nodes retain structure but omit text and descriptions.
+Do not infer coordinates outside that window. Animated glow and Take Over are
+separate system windows, excluded from App screenshots and the tree. An animation
+or caret change can cause `FRAME_CHANGED`; observe again, never reuse a stale ID.
+Locked/off/secure screens and excluded sensitive apps return a refusal before
+accessibility is read. Older images return `FOREGROUND_FRAMEWORK_REQUIRED`.
+
+`foreground/act` accepts `home`, `back`, `recents`, `switch` (with a main-display
+`taskId` from status), `open` (`packageName`), `tap` (`x,y`), `swipe`
+(`x,y,toX,toY,durationMs`, 50–2000 ms), and `type` (`nodeId,text`, a focused,
+non-sensitive editor, at most 500 characters). Each tap/swipe/type must include
+`effect`: `navigate`/`edit` for ordinary navigation, scrolling or field editing;
+`payment`/`send`/`delete` for consequential actions, including image-only buttons
+and swipe-to-delete. Consequential actions also need `confirmationDetails` (up to
+500 characters: actual recipient/target, amount/message/items and material terms)
+and a real `confirm_action` receipt. Never declare a consequential step as ordinary
+to skip confirmation. Known pay/send/delete control labels independently escalate
+the action; missing details return `CONFIRMATION_DETAILS_REQUIRED`. Ordinary
+actions run directly in full mode; Ask mode also confirms ordinary actions and
+navigation. Label checks cannot recognize every App's business semantics: the
+Agent must declare the actual effect from the observed page and user request.
+
+Use the active native Agent `threadId` and `turnId` on each content call when
+acting for a conversation. A confirmation-required response includes a complete
+`confirm_action` card and `foregroundActionId`. Pass that card unchanged to native
+`confirm_action`; wait for its real user response. Control pauses while it is
+shown. After confirmation, observe and explicitly start again, then submit the
+identical action with the returned `confirmationId`. The receipt is single-use,
+expires after five minutes, and is bound to the same owner, action, App window,
+pixels, tree and physical-key epoch. Changed details require another confirmation.
+Standalone shell ordinary interactions work without a conversation; consequential
+actions need an active Agent conversation for the confirmation card. Neither a JSON Boolean
+nor a fabricated receipt grants permission. Read-only conversations cannot start
+or act.
+
+Physical keys, lock, Stop, Take Over, turn cancellation, permission changes and
+foreground-window changes revoke ownership. An ordinary touch is not a takeover
+request. Navigation that changes the foreground window also ends ownership;
+observe/start on the destination. The Agent never injects unrestricted input or
+input targeted at Taku's UI UID. An App/task already on a background display is
+not moved onto the foreground by these commands.
+
+System AI **Foreground control** uses the same status/audit operations. `status`
+returns `settings.deniedPackages`, `defaultDeniedPackages` and `revision`. To edit
+the exclusions, send the complete new `deniedPackages` array and the observed
+`revision` to `foreground/status`; a concurrent change returns `SETTINGS_CHANGED`.
+Removing an exclusion does not disable lock/secure-window protection. Audit
+retains seven days of action metadata and screenshot hashes only, with no stored
+screenshots, UI text or typed text. The first version supports Android user 0.
+
 ### Automatic Camera Menu Scan
 
 ```sh
@@ -1648,6 +1720,37 @@ first unlock following reboot.
 ### Native assistant card dismissal
 
 Use `cmd statusbar island collapse` for the same presentation dismissal as the accessible Dismiss action or upward swipe. Read back `presentation.card` (null) and `presentation.reason`. Collapse leaves tasks and voice running; use `assistant/voice-cancel` to stop input separately. New explicit interaction increments `assistant/get.expansionRequest`; passive updates honor dismissal. See the installed Taku Island skill for its provider and Quickstep recents.
+
+## Taku Relay
+
+The owner’s Relay account and computer bindings are shared with My projects.
+Use `content call --uri content://org.agentos.assistant.open-access --method <method> --arg '<json>'`.
+Use an empty object for methods without arguments. A pairing approval binds a computer
+to the account. Access to shared projects still requires the computer’s existing Steward pairing.
+
+| Method | Arguments | Scope | Result |
+| --- | --- | --- | --- |
+| `taku_relay/status` | None | `taku.control` | `signedIn`, `environment` |
+| `taku_relay/regions` | None | `taku.control` | Available Relay regions |
+| `taku_relay/quota` | None | `taku.control` | `used`, `limit`, `effectivePlan`, `overLimit`, `upgradeRequired` |
+| `taku_relay/machines` | None | `taku.control` | Machines, targets, status, online state and quota |
+| `taku_relay/pairing/inspect` | `code`, format `XXXX-XXXX` | `taku.root` | Computer name, fingerprint and quota to review |
+| `taku_relay/pairing/approve` | `code`, optional `displayName`, `relayRegion` | `taku.root` | The bound machine |
+| `taku_relay/pairing/deny` | `code` | `taku.root` | `status: "denied"` |
+| `taku_relay/machines/update` | `machineId`, at least one of `displayName`, `relayRegion` | `taku.root` | The updated machine |
+| `taku_relay/machines/revoke` | `machineId` | `taku.root` | `revoked` and independently `kicked` |
+| `taku_relay/client-keys` | None | `taku.control` | Public key IDs, fingerprints and status |
+| `taku_relay/client-keys/revoke` | `clientKeyId` | `taku.root` | `revoked` |
+
+Machine and client key IDs are UUIDs. Review the name, fingerprint and quota with the user
+before approving. Errors include `ERR_NOT_SIGNED_IN`, `ERR_RELAY_SIGN_IN`, `ERR_SESSION_REPLACED`,
+`ERR_INVALID_REQUEST`, `PAIRING_NOT_FOUND`, `MACHINE_LIMIT_REACHED`, `MACHINE_NOT_FOUND`,
+`MACHINE_OFFLINE`, `MACHINE_REVOKED`, `MACHINE_SUSPENDED` and `RATE_LIMITED`. Worker errors
+can include `details.retryAfter` in seconds or the quota fields on a limit rejection.
+A binding is removed when `revoked` is true. A false `kicked` means the edge has yet to confirm
+disconnection. After an ambiguous write failure, read the current state before retrying.
+The Assistant retains the Taku account credential. Key registration and session bootstrap are
+available only through the signature-checked native gateway.
 
 ## Onboarding accounts and Jev
 

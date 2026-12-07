@@ -42,7 +42,8 @@ class ReviewRegressionProbe : Instrumentation() {
       settle()
       check(!android.security.NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted("example.com"))
       check(!android.security.NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted("192.168.1.20"))
-      passed += "installed Agent manifest denies public and LAN cleartext traffic"
+      check(android.security.NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted("bridge.local"))
+      passed += "release permits bridge.local and denies public hosts and LAN IPs"
       val host = HomeWidgetHost.get(targetContext)
       val layout = HomeLayoutRepository.get(targetContext)
       val baseline = layout.layout.value.pages

@@ -1,0 +1,204 @@
+{
+ "status": "emulator acceptance passed (9/9 scenarios); not a ROM or physical-device result",
+ "completedAt": "2026-12-07T17:16:00+08:00",
+ "device": {
+  "kind": "isolated AVD taku-hw-p0b",
+  "image": "google/sdk_gphone64_x86_64/emu64xa:17/CE2A.260420.051.A3/16571990:userdebug/dev-keys",
+  "api": 37,
+  "camera": "back=emulated (virtual scene renderer, software GPU)",
+  "host": "x86_64 Linux, shared and heavily loaded (load average 6-12 on 6 cores)"
+ },
+ "install": {
+  "how": "writable system: /system/priv-app/TakuHardware/TakuHardware.apk + privapp-permissions, CAMERA granted with pm grant (default-permissions applies on first boot only)",
+  "apkSha256": "d4166aa19ebab4ef70e903f2c4696ab5757dc17aa563ec81666034c423b1d6e2",
+  "signing": "AOSP development platform key; the stock image is release-signed, so the app runs as priv_app_36, not platform_app_36",
+  "persistent": true
+ },
+ "commands": [
+  "system/hardware/build.sh",
+  "system/hardware/tests/android/build.sh",
+  "python3 system/hardware/tests/emulator_acceptance.py --serial emulator-5600 (as UID 2000)"
+ ],
+ "results": {
+  "status": {
+   "pass": true,
+   "status": {
+    "ok": true,
+    "estop": null,
+    "locked": false,
+    "leases": [],
+    "camera": {
+     "open": false,
+     "consumers": 0,
+     "readers": 0,
+     "lastLoss": ""
+    },
+    "lastStop": null
+   },
+   "info": {
+    "ok": true,
+    "consumerSizes": [
+     "320x240",
+     "352x288",
+     "640x480",
+     "1280x720",
+     "1280x960"
+    ],
+    "maxReaderLongSide": 1280,
+    "sensorOrientation": 90,
+    "timestampSource": "not-open"
+   }
+  },
+  "snapshot": {
+   "pass": true,
+   "callSeconds": 7.3,
+   "frame": {
+    "seq": 1,
+    "ts": 75821571192,
+    "w": 1280,
+    "h": 960,
+    "format": 256,
+    "bytes": 103543
+   },
+   "secondReadRefused": true,
+   "idleAfter": true
+  },
+  "stream": {
+   "pass": true,
+   "stream": {
+    "frames": 59,
+    "spanS": 14.6,
+    "fps": 3.96,
+    "maxGapMs": 798,
+    "size": "1280x960"
+   },
+   "readerCloseEndsLeaseAndCamera": true
+  },
+  "watchdog": {
+   "pass": true,
+   "expiredLog": [
+    "12-07 17:14:30.158  1441  2150 I TakuHardware: lease expired L3"
+   ],
+   "idleAfter": true
+  },
+  "consumer_death": {
+   "pass": true,
+   "attach": "{\"ok\":true,\"consumerId\":\"C1\"}",
+   "consumerDiedLog": [
+    "12-07 17:14:46.779  1441  2923 I TakuHardware: consumer C1 died; dropping its output"
+   ],
+   "stream": {
+    "frames": 142,
+    "spanS": 29.7,
+    "fps": 4.75,
+    "maxGapMs": 416,
+    "size": "1280x960"
+   },
+   "framesAfterKill": 119,
+   "idleAfter": true
+  },
+  "consumer_stall": {
+   "pass": true,
+   "brokerLog": [
+    "CameraService::connect call (PID 1441 \"org.agentos.hardware\", camera ID 10) and Camera API version 2",
+    "Start camera streaming for org.agentos.hardware (PID 1441, UID 10234)",
+    "stream L5 first frame after 1 ms",
+    "no reader frame for 2525 ms with 1 consumer(s); dropping them",
+    "Stop camera streaming for org.agentos.hardware (PID 1441, UID 10234)",
+    "CameraService::connect call (PID 1441 \"org.agentos.hardware\", camera ID 10) and Camera API version 2",
+    "Start camera streaming for org.agentos.hardware (PID 1441, UID 10234)",
+    "stream L5 reader closed",
+    "Stop camera streaming for org.agentos.hardware (PID 1441, UID 10234)"
+   ],
+   "attach": "{\"ok\":true,\"consumerId\":\"C2\"}",
+   "probeFrozenLog": [
+    "12-07 17:15:24.682   652   744 D ActivityManager: freezing 3798 org.agentos.hardware.probe"
+   ],
+   "dropLog": [
+    "12-07 17:15:27.347  1441  2150 W TakuHardware: no reader frame for 2525 ms with 1 consumer(s); dropping them"
+   ],
+   "consumerToldLog": [],
+   "stream": {
+    "frames": 203,
+    "spanS": 44.9,
+    "fps": 4.5,
+    "maxGapMs": 3907,
+    "size": "1280x960"
+   },
+   "idleAfter": true
+  },
+  "estop": {
+   "pass": true,
+   "attach": "{\"ok\":true,\"consumerId\":\"C3\"}",
+   "opened": [
+    "L6",
+    "L7",
+    "L8"
+   ],
+   "estop": {
+    "ok": true,
+    "revoked": [
+     "L6",
+     "L7",
+     "L8"
+    ],
+    "failed": [],
+    "elapsedMs": 0.451056
+   },
+   "lastStop": {
+    "reason": "acceptance",
+    "revoked": [
+     "L6",
+     "L7",
+     "L8"
+    ],
+    "failed": [],
+    "elapsedMs": 0.451056,
+    "cameraClosedMs": 45.11152,
+    "cameraOpen": false
+   },
+   "consumerToldLog": [
+    "12-07 17:16:12.680  3962  3962 I TakuHardwareProbe: event lost reason=ESTOP"
+   ],
+   "snapshotDuringEstop": "ESTOP_ACTIVE",
+   "clearRequest": {
+    "ok": true,
+    "confirmed": false,
+    "pending": true,
+    "message": "waiting for the user to confirm on screen"
+   },
+   "userTappedClear": true,
+   "estopAfterClear": null,
+   "idleAfter": true
+  },
+  "lock": {
+   "pass": true,
+   "lockedStatus": {
+    "locked": true,
+    "leases": []
+   },
+   "newLeaseWhileLocked": "DEVICE_LOCKED",
+   "unlockedAfter": true,
+   "idleAfter": true
+  },
+  "third_party": {
+   "pass": true,
+   "thirdParty": [
+    "call status -> {\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"PERMISSION_DENIED: uid 10236 lacks hardware.peripheral.io\"}",
+    "call camera/snapshot -> {\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"PERMISSION_DENIED: uid 10236 lacks hardware.camera.read\"}",
+    "call camera/stream/open -> {\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"PERMISSION_DENIED: uid 10236 lacks hardware.camera.read\"}",
+    "call camera/consumer/attach -> {\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"PERMISSION_DENIED: consumers must be system components\"}"
+   ],
+   "sameCertificateProbe": [
+    "call status -> {\"ok\":true,\"estop\":null,\"locked\":false,\"leases\":[],\"camera\":{\"ope"
+   ]
+  }
+ },
+ "notCovered": [
+  "Taku ROM build and platform_app_36 SELinux domain (stock image runs the app as priv_app_36); taku_agent_worker exists only on the ROM, so agent-worker reads were run as the shell user",
+  "App Permission Center provider is absent on the stock image: third-party denial was the fail-closed path; grant-allowed path is covered by host tests",
+  "Island capsule rendering (needs Taku SystemUI); the notification and its Stop/Clear actions are posted",
+  "Frame rates: 1280x960 JPEG reached 9.6 fps in a quieter run and 4-5 fps under host load; no Pixel 9 measurement yet",
+  "Live Talk itself (the probe app stands in for its encoder surface)"
+ ]
+}
