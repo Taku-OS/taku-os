@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Taku Hardware</string>
+    <string name="channel">Hardware in use</string>
+    <string name="in_use_title">Camera in use by Taku</string>
+    <string name="in_use_body">%1$d agent stream(s), %2$d app consumer(s)</string>
+    <string name="stop">Stop</string>
+    <string name="estop_title">Emergency stop is on</string>
+    <string name="estop_body">Hardware access is blocked until you clear it.</string>
+    <string name="clear">Clear</string>
+    <string name="clear_title">Clear emergency stop?</string>
+    <string name="clear_body">Agents will be able to use the camera and connected devices again.</string>
+    <string name="cancel">Cancel</string>
+</resources>

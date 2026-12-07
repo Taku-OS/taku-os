@@ -1,0 +1,25 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.agentos.hardware" android:versionCode="1" android:versionName="0.1.0">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.MANAGE_USB" />
+    <queries>
+        <provider android:authorities="org.agentos.assistant.permissions" />
+    </queries>
+    <application android:label="@string/app_name" android:icon="@drawable/ic_hardware"
+        android:persistent="true" android:allowBackup="false"
+        android:theme="@android:style/Theme.DeviceDefault">
+        <!-- Device-local open access per AGENTS.md. Agents and ADB pass directly; other apps are
+             decided by the App Permission Center (default deny). See system/hardware/README.md. -->
+        <provider android:name=".HardwareProvider" android:authorities="org.agentos.hardware.open-access"
+            android:exported="true" />
+        <service android:name=".HardwareService" android:foregroundServiceType="camera" android:exported="false" />
+        <receiver android:name=".EmergencyStopReceiver" android:exported="false" />
+        <activity android:name=".ConfirmActivity" android:exported="false" android:excludeFromRecents="true"
+            android:taskAffinity="org.agentos.hardware.confirm" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    </application>
+</manifest>
