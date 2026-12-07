@@ -78,6 +78,7 @@ test('only the four interrupting event kinds become notification triggers', () =
   assert.equal(parseTrigger({...base, kind: 'approval_requested', approvalId: 'a1', desktopOnly: true}).primaryAction.id, 'open_session');
   assert.equal(parseTrigger({...base, kind: 'review_ready'}).primaryAction.label, 'Review diff');
   assert.equal(parseTrigger({...base, kind: 'question_asked'}).secondaryAction.label, 'Open session');
+  assert.equal(parseTrigger({...base, kind: 'question_asked', questionId: 'q1'}).requestId, 'q1');
   assert.equal(parseTrigger({...base, kind: 'run_failed', primaryAction: {id: 'open_session', label: 'See what happened'}}).primaryAction.label, 'See what happened');
   for (const kind of ['session_running', 'running_summary', '', undefined]) assert.equal(parseTrigger({...base, kind}), null);
   assert.equal(parseTrigger({...base, kind: 'approval_requested', eventId: ''}), null);

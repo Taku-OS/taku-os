@@ -26,10 +26,13 @@ object StewardIslandPlan {
   data class Session(
     val computerId: String, val sessionId: String, val title: String, val attention: Attention,
     val summary: String, val updatedAt: Long, val requestId: String = "", val approvalId: String = "",
-    val provider: String = "",
+    val provider: String = "", val eventId: String = "",
   ) {
     val key: String get() = "$computerId/$sessionId"
+    val identifiedRequest: String get() = requestId.ifBlank { approvalId }
   }
+
+  data class RequestKey(val session: String, val id: String)
 
   data class Pending(val session: Session, val failed: Boolean = false) {
     val at: Long get() = session.updatedAt
@@ -37,6 +40,9 @@ object StewardIslandPlan {
 
   data class Item(val session: Session, val pending: Pending?) {
     val key: String get() = session.key
+    val requestKey: RequestKey
+      get() = RequestKey(key, session.identifiedRequest.ifBlank { pending?.session?.identifiedRequest.orEmpty() }
+        .ifBlank { session.eventId.ifBlank { pending?.session?.eventId.orEmpty() } })
     val question: Boolean get() = session.attention == Attention.QUESTION
     val approvalId: String get() = pending?.session?.approvalId ?: session.approvalId
     val provider: String get() = normalizeProvider(session.provider).ifBlank { normalizeProvider(pending?.session?.provider.orEmpty()) }
@@ -73,7 +79,7 @@ object StewardIslandPlan {
       }
       Session(value.optString("computerId"), value.optString("sessionId"), value.optString("title"),
         attention, value.optString("summary"), value.optLong("updatedAt"), value.optString("requestId"),
-        value.optString("approvalId"), normalizeProvider(value.optString("provider")))
+        value.optString("approvalId"), normalizeProvider(value.optString("provider")), value.optString("eventId"))
         .takeIf { it.computerId.isNotBlank() && it.sessionId.isNotBlank() }
     }
   }
@@ -104,7 +110,7 @@ object StewardIslandPlan {
 
     fun resolve(key: String, requestId: String = ""): Boolean {
       val row = rows[key] ?: return false
-      resolved[key] = row.copy(requestId = requestId.ifBlank { row.requestId })
+      resolved[key] = row.copy(requestId = row.identifiedRequest.ifBlank { requestId })
       rows = rows - key
       return true
     }
@@ -131,7 +137,8 @@ object StewardIslandPlan {
   }
 
   private fun differentRequest(first: Session, second: Session): Boolean =
-    first.requestId.isNotEmpty() && second.requestId.isNotEmpty() && first.requestId != second.requestId
+    first.identifiedRequest.isNotBlank() && second.identifiedRequest.isNotBlank() &&
+      first.identifiedRequest != second.identifiedRequest
 
   private fun compactText(items: List<Item>): String = when (items.size) {
     1 -> if (items[0].question) "Reply" else "Approve"
@@ -211,46 +218,42 @@ object StewardIslandPlan {
   }
 
   /**
-   * When the island asks SystemUI to open its card (`alert: true`): only when a request that was
-   * not waiting before appears, the phone is in use, and the last alert is at least [COOLDOWN_MS]
-   * old (SystemUI keeps the same cooldown). The flag then stays true for [HOLD_MS], so a quick
-   * content update cannot replace the rising edge before SystemUI reads it, and drops back to
-   * false afterwards so a later request can rise again.
+   * Ask SystemUI to open the card when a new request appears while the phone is in use. SystemUI
+   * owns the presentation cooldown. Hold the flag so quick content updates cannot erase it
+   * before SystemUI reads it.
    */
   class AlertGate {
-    private var seen: Set<String> = emptySet()
-    private val alerted = HashMap<String, Long>()
-    private var lastAlertAt: Long? = null
+    private var waiting = emptyMap<String, RequestKey>()
+    private val seen = LinkedHashSet<RequestKey>()
+    private var holdUntil = 0L
 
-    /** Records the requests now waiting; answers whether this update starts an alert. */
-    fun update(pendingKeys: Set<String>, usable: Boolean, now: Long): Boolean {
-      val fresh = pendingKeys - seen
-      seen = pendingKeys
-      alerted.keys.retainAll(pendingKeys)
-      val last = lastAlertAt
-      if (fresh.isEmpty() || !usable || (last != null && now - last < COOLDOWN_MS)) return false
-      lastAlertAt = now
-      for (key in fresh) alerted[key] = now
-      return true
+    fun update(requests: List<RequestKey>, usable: Boolean, now: Long) {
+      var fresh = false
+      val next = HashMap<String, RequestKey>()
+      for (request in requests) {
+        val previous = waiting[request.session]
+        val identified = request.id.isNotBlank()
+        // A list row can arrive without details, or briefly lose them during a refresh.
+        next[request.session] = if (identified) request else previous ?: request
+        val firstSight = !identified || seen.add(request)
+        if (firstSight && (previous == null || (identified && previous.id.isNotBlank() && previous != request))) {
+          fresh = true
+        }
+      }
+      waiting = next
+      while (seen.size > SEEN_LIMIT) seen.remove(seen.first())
+      if (requests.isEmpty()) holdUntil = 0L
+      if (fresh && usable) holdUntil = now + HOLD_MS
     }
 
     /** The `alert` value to send now. */
-    fun alerting(now: Long): Boolean = lastAlertAt?.let { now - it < HOLD_MS } ?: false
+    fun alerting(now: Long): Boolean = now < holdUntil
 
     /** Milliseconds until [alerting] turns false, or null when it already is. */
-    fun holdLeft(now: Long): Long? = lastAlertAt?.let { HOLD_MS - (now - it) }?.takeIf { it > 0 }
-
-    /** Whether the island card already interrupted for [key] (its own heads-up is then redundant). */
-    fun claimed(key: String, now: Long): Boolean = alerted[key]?.let { now - it < COOLDOWN_MS } == true
-
-    /** No requests remain: a later request is new again; the cooldown itself survives (as in SystemUI). */
-    fun reset() {
-      seen = emptySet()
-      alerted.clear()
-    }
+    fun holdLeft(now: Long): Long? = (holdUntil - now).takeIf { it > 0 }
 
     companion object {
-      const val COOLDOWN_MS = 30_000L
+      private const val SEEN_LIMIT = 256
       /** Longer than SystemUI's 5-second alert window. */
       const val HOLD_MS = 6_000L
     }

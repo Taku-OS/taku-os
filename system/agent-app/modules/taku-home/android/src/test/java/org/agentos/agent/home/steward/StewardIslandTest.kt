@@ -216,47 +216,43 @@ class StewardIslandTest {
     assertNull(merge(mapOf("mbp" to now), listOf(waiting("a", Attention.QUESTION))).single().pending)
   }
 
-  @Test fun theAlertRisesOnceForANewRequestAndRespectsTheCooldown() {
+  @Test fun anotherRequestInTheSameSessionAlertsWithinThirtySeconds() {
     val gate = AlertGate()
-    // No requests: no alert.
-    assertFalse(gate.update(emptySet(), usable = true, now = now))
-    assertFalse(gate.alerting(now))
-    // A new request: false → true once, held past SystemUI's 5-second window, then false again.
-    assertTrue(gate.update(setOf("mbp/a"), usable = true, now = now))
-    assertTrue(gate.alerting(now + 1000))
+    val first = Item(waiting("a").copy(requestId = "request-1", approvalId = "approval-1"), null)
+    val second = Item(waiting("a").copy(approvalId = "approval-2"), null)
+    gate.update(listOf(first.requestKey), usable = true, now = now)
     assertTrue(gate.alerting(now + 5_500))
     assertFalse(gate.alerting(now + AlertGate.HOLD_MS))
     assertEquals(AlertGate.HOLD_MS - 1000, gate.holdLeft(now + 1000))
-    assertNull(gate.holdLeft(now + AlertGate.HOLD_MS))
-    assertTrue(gate.claimed("mbp/a", now + 1000))
-    // The same request on later updates never rises again.
-    assertFalse(gate.update(setOf("mbp/a"), usable = true, now = now + 10_000))
-    assertFalse(gate.update(setOf("mbp/a"), usable = true, now = now + 60_000))
-    // Another request inside the 30-second cooldown stays quiet (its own card keeps its heads-up).
-    val gate2 = AlertGate()
-    assertTrue(gate2.update(setOf("a"), usable = true, now = now))
-    assertFalse(gate2.update(setOf("a", "b"), usable = true, now = now + 20_000))
-    assertFalse(gate2.claimed("b", now + 20_000))
-    assertFalse(gate2.alerting(now + 20_000))
-    // After the cooldown a new one rises again.
-    assertTrue(gate2.update(setOf("a", "b", "c"), usable = true, now = now + 31_000))
-    assertTrue(gate2.claimed("c", now + 31_000))
-    assertFalse(gate2.claimed("b", now + 31_000))
+    gate.update(listOf(first.requestKey), usable = true, now = now + 10_000)
+    assertFalse(gate.alerting(now + 10_000))
+    gate.update(listOf(second.requestKey), usable = true, now = now + 12_000)
+    assertTrue(gate.alerting(now + 12_000))
+    gate.update(listOf(second.copy(session = second.session.copy(requestId = "approval-2")).requestKey),
+      usable = true, now = now + 20_000)
+    assertNull(gate.holdLeft(now + 20_000))
+    gate.update(listOf(first.requestKey), usable = true, now = now + 25_000)
+    assertFalse(gate.alerting(now + 25_000))
   }
 
-  @Test fun aLockedPhoneNeverAlertsAndAnswersBringTheRequestBack() {
+  @Test fun requestKeyUsesThePendingEventBeforeFallingBackToTheSession() {
+    val row = waiting("a", Attention.QUESTION)
+    val event = Pending(row.copy(eventId = "event-1"))
+    assertEquals("", Item(row, null).requestKey.id)
+    assertEquals("event-1", Item(row, event).requestKey.id)
+    assertEquals("question-1", Item(row.copy(requestId = "question-1"), event).requestKey.id)
+  }
+
+  @Test fun aLockedPhoneDoesNotAlertWhenTheSameRequestLaterGainsAnId() {
     val gate = AlertGate()
-    assertFalse(gate.update(setOf("a"), usable = false, now = now))
-    assertFalse(gate.claimed("a", now))
-    // Unlocking later shows the island quietly: the request is no longer new.
-    assertFalse(gate.update(setOf("a"), usable = true, now = now + 5000))
-    // Answered, then the same session asks again: that is a new request.
-    assertFalse(gate.update(emptySet(), usable = true, now = now + 10_000))
-    assertTrue(gate.update(setOf("a"), usable = true, now = now + 20_000))
-    // Everything idle, then a request inside the cooldown: SystemUI keeps the cooldown across a cancel, so do we.
-    gate.reset()
-    assertFalse(gate.update(setOf("b"), usable = true, now = now + 30_000))
-    assertTrue(gate.update(setOf("b", "c"), usable = true, now = now + 51_000))
+    val unknown = Item(waiting("a"), null).requestKey
+    gate.update(listOf(unknown), usable = false, now = now)
+    assertFalse(gate.alerting(now))
+    gate.update(listOf(unknown.copy(id = "request-1")), usable = true, now = now + 5000)
+    assertFalse(gate.alerting(now + 5000))
+    gate.update(listOf(unknown), usable = true, now = now + 10_000)
+    gate.update(listOf(unknown.copy(id = "request-2")), usable = true, now = now + 11_000)
+    assertTrue(gate.alerting(now + 11_000))
   }
 
   @Test fun thePayloadIsStableSoUnchangedUpdatesAreNotReposted() {

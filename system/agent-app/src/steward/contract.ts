@@ -62,6 +62,7 @@ export interface BridgeProject {id: string; name: string; path: string; provider
 export interface PairResult {token: string; computer: BridgeInfo; projects: BridgeProject[]}
 export interface NotificationTrigger {
   approvalId: string; eventId: string; kind: NotificationKind; sessionId: string; provider: Provider; computerName: string;
+  requestId?: string;
   project: string; branch: string; title: string; body: string; sessionTitle?: string;
   primaryAction: {id: string; label: string}; secondaryAction: {id: string; label: string};
 }
@@ -460,6 +461,7 @@ export function parseTrigger(v: unknown): NotificationTrigger | null {
   };
   return {
     approvalId: text(value.approvalId), eventId, kind, sessionId, provider: providerOf(value.provider), computerName: text(value.computerName),
+    requestId: firstText(value.requestId, kind === 'question_asked' ? value.questionId : value.approvalId) || undefined,
     project: text(value.project), branch: text(value.branch), title: text(value.title), body: text(value.body), sessionTitle: text(value.sessionTitle) || undefined,
     primaryAction: kind === 'approval_requested' && (!text(value.approvalId) || value.desktopOnly === true)
       ? {id: 'open_session', label: 'Open session'} : action(value.primaryAction, defaultPrimary(kind)),

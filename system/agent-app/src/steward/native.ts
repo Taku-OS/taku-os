@@ -40,7 +40,7 @@ export function mirrorComputers(computers: NativeComputer[]): void {
 /** The lock-screen card's fields, mapped once so the native side stays a renderer. */
 export function notificationPayload(trigger: NotificationTrigger, computerId: string) {
   return {
-    approvalId: trigger.approvalId, eventId: trigger.eventId, kind: trigger.kind, computerId, computerName: trigger.computerName,
+    requestId: trigger.requestId, approvalId: trigger.approvalId, eventId: trigger.eventId, kind: trigger.kind, computerId, computerName: trigger.computerName,
     sessionId: trigger.sessionId, provider: trigger.provider, title: trigger.project || trigger.title || 'My projects',
     sessionTitle: trigger.sessionTitle || trigger.title || 'Session',
     body: trigger.body || trigger.title, primary: trigger.primaryAction, secondary: trigger.secondaryAction,

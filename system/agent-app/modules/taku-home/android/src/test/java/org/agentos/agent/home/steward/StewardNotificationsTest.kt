@@ -1,17 +1,46 @@
 package org.agentos.agent.home.steward
 
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.ContextWrapper
+import android.content.res.Resources
+import android.database.MatrixCursor
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.net.Uri
+import org.agentos.agent.home.ScreenState
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], manifest = Config.NONE)
 class StewardNotificationsTest {
+  // The JVM suite has no application drawables.
+  private val context get() = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
+    @Suppress("DEPRECATION")
+    private val resources = object : Resources(baseContext.assets, baseContext.resources.displayMetrics, baseContext.resources.configuration) {
+      override fun getDrawable(id: Int, theme: Theme?): Drawable = ColorDrawable()
+    }
+    override fun getResources(): Resources = resources
+  }
+
   private fun payload(kind: String) = JSONObject()
     .put("eventId", "evt-1").put("kind", kind).put("computerId", "mbp").put("computerName", "MacBook Pro")
     .put("sessionId", "s-1").put("provider", "claude").put("title", "billing-service")
@@ -21,6 +50,36 @@ class StewardNotificationsTest {
     for (kind in listOf("approval_requested", "question_asked", "review_ready", "run_failed")) assertNotNull(StewardNotifications.Event.parse(payload(kind)))
     assertNull(StewardNotifications.Event.parse(payload("session_running")))
     assertNull(StewardNotifications.Event.parse(payload("approval_requested").put("eventId", "")))
+  }
+
+  @Test fun aCardCanAlertEvenWhenTheUnlockedIslandAlsoRequestsAnAlert() {
+    val app = context
+    assertTrue(ScreenState.usable(app))
+    Robolectric.setupContentProvider(IslandAvailabilityProvider::class.java, "com.android.systemui.island")
+    val manager = app.getSystemService(NotificationManager::class.java)
+    val event = StewardNotifications.Event.parse(payload("approval_requested").put("approvalId", "approval-1"))!!
+    assertTrue(StewardNotifications.post(app, event))
+    val island = manager.activeNotifications.single { it.tag == StewardIsland.TAG }.notification
+    assertTrue(JSONObject(island.extras.getString("taku.island.v2")!!).getBoolean("alert"))
+    val card = manager.activeNotifications.single { it.tag == StewardNotifications.tag(event.computerId, event.sessionId) }.notification
+    assertEquals("steward-needs-you", card.channelId)
+    assertEquals(NotificationManager.IMPORTANCE_HIGH, manager.getNotificationChannel(card.channelId).importance)
+    assertNull(card.group)
+    assertEquals(Notification.GROUP_ALERT_ALL, card.groupAlertBehavior)
+    assertEquals(0, card.flags and Notification.FLAG_ONLY_ALERT_ONCE)
+  }
+
+  @Test fun aFailedPostCanBeRetriedAndOnlyASuccessfulPostIsRemembered() {
+    val app = context
+    val manager = app.getSystemService(NotificationManager::class.java)
+    val event = StewardNotifications.Event.parse(payload("review_ready"))!!
+    shadowOf(manager).setNotificationsEnabled(false)
+    assertFalse(StewardNotifications.post(app, event))
+    assertTrue(manager.activeNotifications.isEmpty())
+    shadowOf(manager).setNotificationsEnabled(true)
+    assertTrue(StewardNotifications.post(app, event))
+    assertFalse(StewardNotifications.post(app, event))
+    assertEquals(event.eventId, manager.activeNotifications.single().notification.extras.getString(StewardNotifications.EXTRA_EVENT))
   }
 
   @Test fun secondaryOpensTheSessionAndPrimaryFollowsTheKind() {
@@ -37,7 +96,7 @@ class StewardNotificationsTest {
   }
 
   @Test fun approvalIdsSurviveNotificationSerialization() {
-    val event = StewardNotifications.Event.parse(payload("approval_requested").put("approvalId", "original")
+    val event = StewardNotifications.Event.parse(payload("approval_requested").put("approvalId", "original").put("requestId", "request-original")
       .put("sessionTitle", "Add the refunds migration"))!!
     assertEquals("original", event.approvalId)
     assertEquals("Add the refunds migration", event.sessionTitle)
@@ -151,4 +210,16 @@ class StewardNotificationsTest {
     assertTrue(!StewardSessionActivity.Ids.valid("mbp", ""))
     assertTrue(!StewardSessionActivity.Ids.valid(null, "sess_42"))
   }
+}
+
+internal class IslandAvailabilityProvider : ContentProvider() {
+  override fun onCreate() = true
+  override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?,
+    sortOrder: String?) = MatrixCursor(arrayOf("result")).apply {
+    addRow(arrayOf("""{"enabled":true,"customAllowed":true}"""))
+  }
+  override fun getType(uri: Uri): String? = null
+  override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+  override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+  override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
 }

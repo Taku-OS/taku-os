@@ -23,11 +23,8 @@ import org.json.JSONObject
  * [StewardIslandPlan]; this object only keeps state and talks to Android.
  *
  * - The JavaScript runtime mirrors the sessions that need attention ([sync]).
- * - A lock-screen card for an approval or question ([StewardNotifications.post]) hands its
- *   request over ([claim]): the island then offers Approve once too, and when the island card
- *   already opened for that request (`alert`, phone in use) the card is posted silently, so the
- *   user sees the island card instead of a second black heads-up. Locked, the island never
- *   alerts and the card keeps Android's normal interruption.
+ * - An approval or question event ([StewardNotifications.post]) also supplies its request to the
+ *   island ([showRequest]), so the island can offer Approve once before the list catches up.
  * - The island notification itself is secret on the lock screen and silent: the lock screen keeps
  *   only the actionable cards (SystemUI's TakuNotificationCardView).
  */
@@ -54,7 +51,7 @@ object StewardIsland {
   private var canPublish = false
 
   internal fun dispatch(work: () -> Unit) = handler.post {
-    try { work() } catch (error: RuntimeException) { Log.w(LOG, "notification update failed", error) }
+    try { work() } catch (error: Exception) { Log.w(LOG, "notification update failed", error) }
   }
   private var holdRender: Runnable? = null
 
@@ -67,29 +64,25 @@ object StewardIsland {
     render(context.applicationContext)
   }
 
-  /**
-   * Adds the request behind a newly posted approval / question card and answers whether the island
-   * card already opened for it, in which case the caller posts the card without its own heads-up.
-   */
-  fun claim(context: Context, event: StewardNotifications.Event, summary: String): Boolean {
-    if (!event.needsYou) return false
+  /** Add the request behind an approval or question event. */
+  fun showRequest(context: Context, event: StewardNotifications.Event, summary: String) {
     val now = System.currentTimeMillis()
     val key = "${event.computerId}/${event.sessionId}"
     val attention = if (event.kind == "question_asked") StewardIslandPlan.Attention.QUESTION else StewardIslandPlan.Attention.APPROVAL
     val session = StewardIslandPlan.Session(event.computerId, event.sessionId, event.sessionTitle, attention, summary, now,
-      event.approvalId, event.approvalId.takeIf { event.canApprove } ?: "",
-      StewardIslandPlan.normalizeProvider(event.provider))
+      event.requestId.ifBlank { event.approvalId }, event.approvalId.takeIf { event.canApprove } ?: "",
+      StewardIslandPlan.normalizeProvider(event.provider), eventId = event.eventId)
     pending[key] = Pending(StewardIslandPlan.Pending(session), event)
-    val shown = render(context.applicationContext)
-    return shown && gate.claimed(key, now)
+    render(context.applicationContext)
   }
 
   /** The request was answered (from the card, the island or the session page): forget it. */
   fun resolve(context: Context, computerId: String, sessionId: String, requestId: String = "") {
     val key = "$computerId/$sessionId"
-    val current = pending[key]?.detail?.session?.requestId?.takeIf { it.isNotBlank() }
-      ?: sessions.waiting.firstOrNull { it.key == key }?.requestId.orEmpty()
-    if (requestId.isNotBlank() && current.isNotBlank() && current != requestId) return
+    val current = pending[key]?.detail?.session?.takeIf { it.identifiedRequest.isNotBlank() }
+      ?: sessions.waiting.firstOrNull { it.key == key }
+    if (requestId.isNotBlank() && current != null && current.identifiedRequest.isNotBlank() &&
+      requestId != current.identifiedRequest && requestId != current.approvalId) return
     val removed = pending.remove(key) != null
     if (sessions.resolve(key, requestId) || removed) render(context.applicationContext)
   }
@@ -108,37 +101,35 @@ object StewardIsland {
     render(context.applicationContext)
   }
 
-  /** Posts, updates or cancels the island; answers whether it is posted now. */
-  private fun render(context: Context): Boolean {
+  /** Posts, updates or cancels the island. */
+  private fun render(context: Context) {
     val now = System.currentTimeMillis()
     val items = StewardIslandPlan.merge(sessions.waiting, synced, pending.mapValues { it.value.detail }, now)
     pending.keys.retainAll(items.filter { it.pending != null }.map { it.key }.toSet())
+    gate.update(items.map { it.requestKey }, ScreenState.usable(context), now)
     if (items.isEmpty()) {
       // The 12-hour cap ends with the last request.
-      gate.reset()
       prefs(context).edit().remove(STARTED).apply()
       cancel(context)
-      return false
+      return
     }
     val started = prefs(context).getLong(STARTED, 0L).takeIf { it in 1..now } ?: now.also {
       prefs(context).edit().putLong(STARTED, it).apply()
     }
-    gate.update(items.map { it.key }.toSet(), ScreenState.usable(context), now)
     val left = StewardIslandPlan.timeoutS(started, now)
     val island = if (left == 0) null else StewardIslandPlan.plan(items, gate.alerting(now), postedTimeoutS ?: left)
     if (island == null) {
       // Past the 12-hour cap: stay off the island until the requests are resolved.
       cancel(context)
-      return false
+      return
     }
     scheduleHoldEnd(context, now)
-    val fingerprint = "${island.lead.key}:${island.lead.approvalId}:${island.payload}"
+    val fingerprint = "${island.lead.requestKey}:${island.lead.approvalId}:${island.payload}"
     if (!available(context)) {
       cancel(context)
-      return false
+      return
     }
-    if (fingerprint == posted) return true
-    return post(context, island, fingerprint, left)
+    if (fingerprint != posted) post(context, island, fingerprint, left)
   }
 
   /** Re-renders when the `alert` hold ends, so the flag drops to false without another update. */
@@ -149,18 +140,18 @@ object StewardIsland {
     holdRender = Runnable { holdRender = null; render(app) }.also { handler.postDelayed(it, left + 50) }
   }
 
-  private fun post(context: Context, island: StewardIslandPlan.Island, fingerprint: String, leftS: Int): Boolean {
-    val manager = context.getSystemService(NotificationManager::class.java) ?: return false
-    if (!manager.areNotificationsEnabled()) return false
+  private fun post(context: Context, island: StewardIslandPlan.Island, fingerprint: String, leftS: Int) {
+    val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    if (!manager.areNotificationsEnabled()) return
     ensureChannel(manager)
     val intents = island.buttons.associate { it.key to intent(context, island.lead, it.target) }
     val actions = Bundle()
     val androidActions = island.buttons.map { button ->
-      val target = intents[button.key] ?: return false
+      val target = intents[button.key] ?: return
       action(button.label, target).also { actions.putParcelable(button.key, it) }
     }
     // The plan's tap target is always one of its buttons.
-    val tap = intents[island.tap.key] ?: return false
+    val tap = intents[island.tap.key] ?: return
     val iconRes = when (island.pic) {
       StewardIslandPlan.PIC_CODEX -> R.drawable.steward_codex
       StewardIslandPlan.PIC_CLAUDE -> R.drawable.steward_claude
@@ -187,15 +178,13 @@ object StewardIsland {
       .setTimeoutAfter(leftS * 1000L)
       .addExtras(extras)
     androidActions.forEach(builder::addAction)
-    return try {
+    try {
       manager.notify(TAG, ID, builder.build())
       posted = fingerprint
       postedTimeoutS = island.payload.getInt("timeoutS")
       cleared = true
-      true
     } catch (e: RuntimeException) {
       Log.w(LOG, "island notification unavailable", e)
-      false
     }
   }
 

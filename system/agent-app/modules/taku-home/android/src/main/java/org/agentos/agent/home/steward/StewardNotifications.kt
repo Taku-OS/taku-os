@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -52,7 +53,7 @@ object StewardNotifications {
   data class Event(
     val eventId: String, val kind: String, val computerId: String, val computerName: String, val sessionId: String,
     val provider: String, val title: String, val body: String, val primary: Action, val secondary: Action, val approvalId: String,
-    val sessionTitle: String,
+    val sessionTitle: String, val requestId: String = "",
   ) {
     val canApprove: Boolean get() = kind == "approval_requested" && primary.id == "approve_once" && approvalId.isNotBlank()
     val needsYou: Boolean get() = kind == "approval_requested" || kind == "question_asked"
@@ -75,6 +76,7 @@ object StewardNotifications {
           json.optString("title").ifBlank { "My projects" }, json.optString("body"),
           action("primary", defaultPrimary(kind)), action("secondary", Action("open_session", "Open session")),
           json.opt(EXTRA_APPROVAL) as? String ?: "", json.optString("sessionTitle").ifBlank { "Session" },
+          requestId = json.opt("requestId") as? String ?: "",
         )
       }
 
@@ -91,8 +93,13 @@ object StewardNotifications {
 
   /** Posts [event] once; a replayed event id is ignored. Returns whether a card was posted. */
   fun post(context: Context, event: Event): Boolean {
-    if (!remember(context, event.eventId)) return false
-    return show(context, event, failed = false)
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val seen = try { JSONArray(prefs.getString(SEEN, "[]")) } catch (_: Exception) { JSONArray() }
+    if ((0 until seen.length()).any { seen.optString(it) == event.eventId }) return false
+    val posted = show(context, event, failed = false)
+    if (posted) remember(prefs, seen, event.eventId)
+    if (event.needsYou) StewardIsland.showRequest(context, event, requestLine(event.body))
+    return posted
   }
 
   /** Replaces the card after Approve once could not reach the computer, keeping Open session. */
@@ -127,9 +134,6 @@ object StewardNotifications {
   private fun show(context: Context, event: Event, failed: Boolean): Boolean {
     val manager = context.getSystemService(NotificationManager::class.java) ?: return false
     val body = summary(event)
-    // A new approval or question also reaches the Activity island; when its card already opened
-    // for it (phone in use), this card arrives without a second, black heads-up.
-    val islandAlerted = event.needsYou && !failed && StewardIsland.claim(context, event, requestLine(event.body))
     ensureChannels(context, manager)
     val channel = if (event.needsYou) CHANNEL_NEEDS_YOU else CHANNEL_UPDATES
     if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
@@ -146,14 +150,10 @@ object StewardNotifications {
       .setWhen(System.currentTimeMillis())
       .setContentIntent(if (event.kind == "review_ready") sessionIntent(context, event, openDiff = true, code + 1) else open)
       .setAutoCancel(true)
-      .setOnlyAlertOnce(true)
+      .setOnlyAlertOnce(failed)
       .setCategory(if (event.needsYou) Notification.CATEGORY_REMINDER else Notification.CATEGORY_STATUS)
       .setVisibility(Notification.VISIBILITY_PRIVATE)
       .setPublicVersion(publicVersion(context, event, channel))
-    // The island card already took this interruption: no heads-up, sound or vibration of its own
-    // (Notification.Builder has no setSilent; a lone child of a summary-alerting group never alerts).
-    // The card itself stays in the shade and on the lock screen unchanged.
-    if (islandAlerted) builder.setGroup("steward-quiet:${event.tag()}").setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
     builder.addAction(action(event.secondary.label, open))
     val primary = when (event.primary.id) {
       "approve_once" -> if (event.canApprove && !failed) approveIntent(context, event, code + 2) else null
@@ -222,7 +222,7 @@ object StewardNotifications {
   fun toJson(event: Event): JSONObject = JSONObject()
     .put(EXTRA_APPROVAL, event.approvalId).put("eventId", event.eventId).put("kind", event.kind).put("computerId", event.computerId).put("computerName", event.computerName)
     .put("sessionId", event.sessionId).put("provider", event.provider).put("title", event.title).put("body", event.body)
-    .put("sessionTitle", event.sessionTitle)
+    .put("sessionTitle", event.sessionTitle).put("requestId", event.requestId)
     .put("primary", JSONObject().put("id", event.primary.id).put("label", event.primary.label))
     .put("secondary", JSONObject().put("id", event.secondary.id).put("label", event.secondary.label))
 
@@ -265,17 +265,13 @@ object StewardNotifications {
     return if (lead != null && lead.range.last + 1 < single.length) single.substring(lead.range.last + 1) else single
   }
 
-  /** Records [eventId] and answers whether it was new; the list is bounded and survives restarts. */
-  private fun remember(context: Context, eventId: String): Boolean {
-    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    val seen = try { JSONArray(prefs.getString(SEEN, "[]")) } catch (_: Exception) { JSONArray() }
-    for (i in 0 until seen.length()) if (seen.optString(i) == eventId) return false
+  /** Keeps a bounded list of successfully posted events across restarts. */
+  private fun remember(prefs: SharedPreferences, seen: JSONArray, eventId: String) {
     val next = JSONArray()
     val start = (seen.length() - SEEN_LIMIT + 1).coerceAtLeast(0)
     for (i in start until seen.length()) next.put(seen.optString(i))
     next.put(eventId)
     prefs.edit().putString(SEEN, next.toString()).apply()
-    return true
   }
 
   /** The official mark on a white rounded tile, as the card's 32 dp picture. */
