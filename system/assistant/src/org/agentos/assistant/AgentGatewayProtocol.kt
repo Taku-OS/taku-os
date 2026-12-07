@@ -63,7 +63,7 @@ internal class AgentGatewayProtocol private constructor() {
             "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "readAccount", "openAssistantConnection",
             "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
-            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
+            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events", "foreground",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
@@ -306,7 +306,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
                 "decide" -> java.util.Set.of("state", "questions")
                 "generateUi" -> java.util.Set.of("requestId", "instructions", "prompt", "catalogVersion")
-                "panels", "cardView", "events" -> java.util.Set.of("operation", "args")
+                "panels", "cardView", "events", "foreground" -> java.util.Set.of("operation", "args")
                 "setSystemAi" -> java.util.Set.of("enabled")
                 "bindSystemAi" -> java.util.Set.of("scene", "group")
                 "bindSystemAiModel" -> java.util.Set.of("scene", "model")
@@ -362,6 +362,10 @@ internal class AgentGatewayProtocol private constructor() {
             }
             if (action == "panels" || action == "cardView") {
                 text(input, "operation", 32)
+                input.getJSONObject("args")
+            }
+            if (action == "foreground") {
+                if (text(input, "operation", 16) !in setOf("status", "audit", "stop")) throw IOException("UNSUPPORTED_OPERATION")
                 input.getJSONObject("args")
             }
             if (action == "events") {

@@ -80,6 +80,78 @@ On supported ROMs the read-only product property and both role holders are `org.
 
 Open Home with `am start --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME`. Use `taku_call "$A" system/open` for system AI input and `assistant/get` to confirm. `UNAVAILABLE` or `TIMEOUT` can indicate a failed handoff. `am start -a android.intent.action.VOICE_ASSIST -n org.agentos.agent/.home.HomeActivity` can activate the microphone. Cancel with `assistant/voice-cancel`.
 
+### Foreground main-screen control (candidate framework required)
+
+These operations use display 0. Native `open_foreground_app` and `foreground_*`
+are separate from `open_app`, `tap`, `swipe`, `type_text` and `observe_background`,
+which keep their independent-screen leases. Use foreground control only when the
+user explicitly asks to operate the screen they are viewing. Ordinary third-party
+apps are refused even with `taku.root`; v1 allows the Agent, shell/root and
+platform-signed `org.agentos.*` components.
+
+```sh
+F=content://org.agentos.assistant.open-access
+taku_call "$F" foreground/status '{"recents":true}'
+taku_call "$F" foreground/observe '{}'
+# Copy the observed frameId. Each action requires a fresh, unchanged frame.
+taku_call "$F" foreground/start '{"frameId":"FRAME_ID","explicit":true}'
+taku_call "$F" foreground/act '{"frameId":"FRAME_ID","action":"open","packageName":"com.android.deskclock"}'
+taku_call "$F" foreground/stop '{}'
+taku_call "$F" foreground/audit '{"limit":100}'
+```
+
+Observe returns a PNG of the foreground **App window**, its full-display pixel
+`origin`, dimensions, UI tree, screenshot hash, and a 30-second `frameId`. Password
+and accessibility-sensitive nodes retain structure but omit text and descriptions.
+Do not infer coordinates outside that window. Animated glow and Take Over are
+separate system windows, excluded from App screenshots and the tree. An animation
+or caret change can cause `FRAME_CHANGED`; observe again, never reuse a stale ID.
+Locked/off/secure screens and excluded sensitive apps return a refusal before
+accessibility is read. Older images return `FOREGROUND_FRAMEWORK_REQUIRED`.
+
+`foreground/act` accepts `home`, `back`, `recents`, `switch` (with a main-display
+`taskId` from status), `open` (`packageName`), `tap` (`x,y`), `swipe`
+(`x,y,toX,toY,durationMs`, 50–2000 ms), and `type` (`nodeId,text`, a focused,
+non-sensitive editor, at most 500 characters). Each tap/swipe/type must include
+`effect`: `navigate`/`edit` for ordinary navigation, scrolling or field editing;
+`payment`/`send`/`delete` for consequential actions, including image-only buttons
+and swipe-to-delete. Consequential actions also need `confirmationDetails` (up to
+500 characters: actual recipient/target, amount/message/items and material terms)
+and a real `confirm_action` receipt. Never declare a consequential step as ordinary
+to skip confirmation. Known pay/send/delete control labels independently escalate
+the action; missing details return `CONFIRMATION_DETAILS_REQUIRED`. Ordinary
+actions run directly in full mode; Ask mode also confirms ordinary actions and
+navigation. Label checks cannot recognize every App's business semantics: the
+Agent must declare the actual effect from the observed page and user request.
+
+Use the active native Agent `threadId` and `turnId` on each content call when
+acting for a conversation. A confirmation-required response includes a complete
+`confirm_action` card and `foregroundActionId`. Pass that card unchanged to native
+`confirm_action`; wait for its real user response. Control pauses while it is
+shown. After confirmation, observe and explicitly start again, then submit the
+identical action with the returned `confirmationId`. The receipt is single-use,
+expires after five minutes, and is bound to the same owner, action, App window,
+pixels, tree and physical-key epoch. Changed details require another confirmation.
+Standalone shell ordinary interactions work without a conversation; consequential
+actions need an active Agent conversation for the confirmation card. Neither a JSON Boolean
+nor a fabricated receipt grants permission. Read-only conversations cannot start
+or act.
+
+Physical keys, lock, Stop, Take Over, turn cancellation, permission changes and
+foreground-window changes revoke ownership. An ordinary touch is not a takeover
+request. Navigation that changes the foreground window also ends ownership;
+observe/start on the destination. The Agent never injects unrestricted input or
+input targeted at Taku's UI UID. An App/task already on a background display is
+not moved onto the foreground by these commands.
+
+System AI **Foreground control** uses the same status/audit operations. `status`
+returns `settings.deniedPackages`, `defaultDeniedPackages` and `revision`. To edit
+the exclusions, send the complete new `deniedPackages` array and the observed
+`revision` to `foreground/status`; a concurrent change returns `SETTINGS_CHANGED`.
+Removing an exclusion does not disable lock/secure-window protection. Audit
+retains seven days of action metadata and screenshot hashes only, with no stored
+screenshots, UI text or typed text. The first version supports Android user 0.
+
 ### Automatic Camera Menu Scan
 
 ```sh

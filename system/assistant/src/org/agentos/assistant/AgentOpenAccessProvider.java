@@ -70,6 +70,11 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error("SOURCE_UNAVAILABLE").toString());
             return out;
         }
+        boolean foreground = method.startsWith("foreground/");
+        if (foreground && !ForegroundAccess.allowed(ctx, caller)) {
+            out.putString("result", error("PERMISSION_DENIED").toString());
+            return out;
+        }
         boolean diningPoll = method.startsWith("dining/poll/");
         boolean diningCallback = method.equals("dining/poll/send-native-v1");
         if (diningCallback && caller != 0 && caller != android.os.Process.SYSTEM_UID) {
@@ -81,7 +86,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 out.putString("result", error("WORKSPACE_PERMISSION_DENIED").toString());
                 return out;
             }
-        } else {
+        } else if (!foreground) {
             String denied = AgentOpenAccessPolicy.denial(method,
                     scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
             if (denied != null) {
@@ -157,7 +162,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             }
             if (diningCallback) return transport(out, DiningPollAccess.brokerCallback(context, input), caller);
             JSONObject result;
-            if (diningPoll) result = DiningPollAccess.execute(context, method, input);
+            if (foreground) result = NativeClient.exchange(new JSONObject().put("op","foreground")
+                    .put("callerUid",caller).put("action",method.substring(11)).put("params",input));
+            else if (diningPoll) result = DiningPollAccess.execute(context, method, input);
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
             else if (method.startsWith("events/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");

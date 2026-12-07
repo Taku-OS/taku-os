@@ -27,6 +27,9 @@ class HomeAssistantProvider : ContentProvider() {
     val out = Bundle()
     val callerUid = Binder.getCallingUid()
     val appCtx = context
+    if (method == "foreground/overlay" && callerUid != 0 && callerUid != 1000) {
+      return Bundle().apply { putString("result", "{\"ok\":false,\"code\":\"PERMISSION_DENIED\"}") }
+    }
     // The scope is chosen and checked before any parsing for execution or clearing identity.
     val parsed = try { if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg) } catch (_: Exception) { null }
     val scope = HomeAssistantAccess.requiredScope(method, parsed)
@@ -54,7 +57,9 @@ class HomeAssistantProvider : ContentProvider() {
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       // live-text waits for Taku Audio to accept the text, so the caller never sees a false success.
       val awaitsEngine = method == "assistant/live-text"
-      val result = if (writesDraft || awaitsEngine || (method == "assistant/get" && !onUiThread)) {
+      val result = if (method == "foreground/overlay") onMain {
+        org.agentos.agent.home.ui.assistant.ForegroundControlOverlay.get(ctx).update(p)
+      } else if (writesDraft || awaitsEngine || (method == "assistant/get" && !onUiThread)) {
         if (onUiThread) throw AssistantException("BUSY", "Draft and live-text commands must be called off the UI thread")
         runBlocking {
           withContext(Dispatchers.Main.immediate) {

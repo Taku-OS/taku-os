@@ -27,77 +27,14 @@ public final class PhoneBrowserAddress {
 
     static ToolbarAddress read(int display, String origin, boolean allowSchemeElided) throws Exception {
         if (display <= 0) throw new IOException("URL_REQUIRES_BACKGROUND_SCREEN");
-        ProcessBuilder builder = new ProcessBuilder("/system/bin/app_process", "/system/bin",
-                PhoneBrowserAddress.class.getName(), Integer.toString(display), origin,
-                allowSchemeElided ? "allowSchemeElided" : "strict");
-        builder.environment().put("CLASSPATH", System.getProperty("java.class.path"));
-        builder.redirectError(new File("/dev/null"));
-        Process helper = builder.start();
-        try {
-            if (!helper.waitFor(10, TimeUnit.SECONDS)) throw new IOException("BROWSER_ADDRESS_TIMEOUT");
-            String result;
-            try (InputStream output = helper.getInputStream()) {
-                result = new String(output.readNBytes(16800), StandardCharsets.UTF_8).stripTrailing();
-            }
-            if (helper.exitValue() == 0 && result.startsWith(SUCCESS))
-                return new ToolbarAddress(readHttpsAddress(result.substring(SUCCESS.length()), expectedOrigin(origin)), false);
-            if (allowSchemeElided && helper.exitValue() == 0 && result.startsWith(CANDIDATE))
-                return new ToolbarAddress(readHttpsAddress(result.substring(CANDIDATE.length()), expectedOrigin(origin)), true);
-            if (result.startsWith(FAILURE) && result.substring(FAILURE.length()).matches("[A-Z_]+"))
-                throw new IOException(result.substring(FAILURE.length()));
-            throw new IOException("BROWSER_ADDRESS_UNAVAILABLE");
-        } finally {
-            if (helper.isAlive()) {
-                helper.destroyForcibly();
-                boolean interrupted = Thread.interrupted();
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-                try {
-                    while (helper.isAlive() && System.nanoTime() < deadline) {
-                        try { helper.waitFor(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS); }
-                        catch (InterruptedException cancelled) { interrupted = true; }
-                    }
-                } finally {
-                    if (interrupted) Thread.currentThread().interrupt();
-                }
-                if (helper.isAlive()) throw new IOException("BROWSER_ADDRESS_HELPER_EXIT_UNVERIFIED");
-            }
-        }
-    }
-
-    public static void main(String[] args) {
-        int exit = 1;
-        try {
-            if (args.length != 2 && (args.length != 3 || !List.of("strict", "allowSchemeElided").contains(args[2])))
-                throw new IOException("INVALID_EXPECTED_ORIGIN");
-            int display = Integer.parseInt(args[0]);
-            if (display <= 0) throw new IOException("URL_REQUIRES_BACKGROUND_SCREEN");
-            URI origin = expectedOrigin(args[1]);
-            if (android.os.Process.myUid() == 0) Os.setuid(2000);
-            Looper.prepareMainLooper();
-            ToolbarAddress address = observeToolbar(display, origin, args.length == 3 && args[2].equals("allowSchemeElided"));
-            System.out.println((address.schemeElided() ? CANDIDATE : SUCCESS) + address.value());
-            exit = 0;
-        } catch (Exception error) {
-            String code = error.getMessage();
-            System.out.println(FAILURE + (code != null && code.matches("[A-Z_]+") ? code : "BROWSER_ADDRESS_UNAVAILABLE"));
-        }
-        System.exit(exit);
+        PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();
+        try { return observeToolbar(display, expectedOrigin(origin), allowSchemeElided); }
+        finally { PhoneTextInput.AUTOMATION_LOCK.unlock(); }
     }
 
     private static ToolbarAddress observeToolbar(int display, URI origin, boolean allowSchemeElided) throws Exception {
-        HandlerThread callbacks = new HandlerThread("phone-browser-address");
-        callbacks.start();
-        UiAutomation automation = null;
-        try {
-            Class<?> binder = Class.forName("android.app.IUiAutomationConnection");
-            Object connection = Class.forName("android.app.UiAutomationConnection").getConstructor().newInstance();
-            var constructor = UiAutomation.class.getDeclaredConstructor(Looper.class, binder);
-            constructor.setAccessible(true);
-            automation = constructor.newInstance(callbacks.getLooper(), connection);
-            UiAutomation.class.getMethod("connect", int.class).invoke(automation, 1);
-            AccessibilityServiceInfo service = automation.getServiceInfo();
-            service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
-            automation.setServiceInfo(service);
+        UiAutomation automation = BrokerUiAutomation.get();
+        {
             // Fresh accessibility clients may need a frame to publish their windows.
             try { automation.waitForIdle(100, 1500); }
             catch (java.util.concurrent.TimeoutException ignored) { }
@@ -119,10 +56,6 @@ public final class PhoneBrowserAddress {
             } finally {
                 for (AccessibilityWindowInfo window : windows) window.recycle();
             }
-        } finally {
-            if (automation != null) try { UiAutomation.class.getMethod("disconnect").invoke(automation); }
-            catch (Exception ignored) { }
-            callbacks.quitSafely();
         }
     }
 
