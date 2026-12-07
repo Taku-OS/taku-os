@@ -61,7 +61,7 @@ receipt must be followed by visible state verification. Do not use browser-only
 | Favorites and Likes / 收藏、点赞 | Inspect the Profile Favorites and Liked tabs separately. Record private/login/empty states exactly; a bookmark count on a video is not the user's saved list. |
 | Search history / 搜索记录 | Open the search field and distinguish recent searches from suggested/trending queries. Do not clear history. |
 | Search / 搜索 | Focus the visible search field, `type_text` the requested query and verify it. Tap the visible Search control, or `press_key({"key":"ENTER"})` only if it submits search. Observe loaded results and open the matching public item. |
-| Comments / 评论 | Open the comments sheet, read visible public comments and inspect/focus the composer without typing or submitting during an audit. A login-gated composer does not imply that public comments are inaccessible. |
+| Comments / 评论 | Open the comments sheet and read visible public comments on the background screen. Do not type or submit during an audit. When the user requests posting a comment, get `confirm_action` with the exact video and complete comment text first; keep the comments drawer visible without focusing the `FLAG_SECURE` composer, call `taku_phone.stage_draft({"packageName":"com.zhiliaoapp.musically","text":...,"targetUrl":...,"label":...})`, then call `hand_over_screen` last and end the turn so the user focuses the composer on the main screen, inserts via Taku's input method (`InputConnection`), and taps Send. Alternatively, if the user is signed into `tiktok.com` in background Chrome, use the web comment composer after confirmation. A login-gated or secure composer does not imply that public comments are unreadable. |
 | Share / 分享 | Open the video's share sheet and choose the observed Copy Link action. Never choose a real contact during verification. Verify the copied source belongs to that same item; opening the sheet alone is only partial success. |
 | LIVE / 直播间 | Use a visible LIVE entry or stream card, verify the room and distinguish host video, viewer comments, product anchors and gift UI. Do not send gifts, follow, join a paid room or claim a stream exists from a static thumbnail. |
 | TikTok Shop 商品 | Inspect the visible Shop tab, product anchor or search result. Verify seller, variant, price/currency and availability on the actual product page. Absence of a Shop entry is availability unknown, not proof of a specific region restriction. |
@@ -113,8 +113,9 @@ contract; do not invent a `notebook_save` phone tool or insert private database 
 3. The existing `NotebookNativeSourceLookup` matches a screenshot to a native
    public post before Share → Copy Link. `NotebookShareClipboard` admits only a
    fresh clip from the correct app, resolves supported short links and restores
-   its borrowed clipboard. `NotebookPublicPost` validates the canonical TikTok
-   author/video ID against public page metadata. These are internal services,
+   its borrowed clipboard. `NotebookPublicPost` resolves public TikTok metadata
+   via the official public `oEmbed` endpoint first (strictly verifying video ID
+   and author handle) with HTML rehydration fallback. These are internal services,
    not callable phone tool names. A blocked clipboard, ambiguous match, gated
    page or unavailable public metadata remains unresolved. Do not scrape tokens,
    read private app storage or disable clipboard safeguards to make it pass.

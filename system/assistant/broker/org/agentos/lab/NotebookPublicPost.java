@@ -30,6 +30,7 @@ final class NotebookPublicPost {
             + "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
     private static final String INSTAGRAM = "https://www.instagram.com";
     private static final String YOUTUBE = "https://www.youtube.com";
+    private static final String TIKTOK = "https://www.tiktok.com";
     private static final String FACEBOOK = "https://www.facebook.com";
     private static final String REDNOTE = "https://www.rednote.com";
     private static final String ATTRIBUTES = "((?:[^>\"']++|\"[^\"]*+\"|'[^']*+')*+)";
@@ -78,6 +79,13 @@ final class NotebookPublicPost {
 
     private static Published tiktok(String canonical) throws Exception {
         String[] path = URI.create(canonical).getPath().split("/");
+        try {
+            Response oembed = request(TIKTOK + "/oembed?url=" + encode(canonical), true, false);
+            Published fromOembed = parseTiktokOembed(canonical, json(oembed.body()));
+            if (fromOembed != null) return fromOembed;
+        } catch (IOException | org.json.JSONException ignored) {
+            // Fall through to HTML rehydration when oEmbed is unavailable.
+        }
         String page = request(canonical, false, true).body();
         JSONObject detail = child(script(page, attrs -> "api-data".equals(attrs.get("id")), ""), "videoDetail");
         if (detail == null) {
@@ -89,6 +97,46 @@ final class NotebookPublicPost {
         String handle = value(author, "uniqueId");
         if (!path[3].equals(value(item, "id")) || !path[1].equalsIgnoreCase("@" + handle)) return null;
         return published(canonical, List.of(handle, value(author, "nickname")), value(item, "desc"));
+    }
+
+    static Published parseTiktokOembed(String canonical, JSONObject embed) {
+        if (canonical == null || embed == null || !"video".equals(value(embed, "type"))) return null;
+        URI canonicalUri;
+        try {
+            canonicalUri = URI.create(canonical);
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+        String[] path = canonicalUri.getPath().split("/");
+        if (path.length < 4 || !path[1].startsWith("@") || path[3].isEmpty()) return null;
+        String expectedHandle = path[1].substring(1);
+        String expectedId = path[3];
+        String productId = value(embed, "embed_product_id");
+        boolean idMatched = expectedId.equals(productId);
+        if (!idMatched) {
+            String html = value(embed, "html");
+            idMatched = html.contains("data-video-id=\"" + expectedId + "\"")
+                    || html.contains("/player/v1/" + expectedId + "\"")
+                    || html.contains("/player/v1/" + expectedId + "?")
+                    || html.contains("/player/v1/" + expectedId + "/");
+        }
+        if (!idMatched) return null;
+        String uniqueId = value(embed, "author_unique_id");
+        String authorUrl = value(embed, "author_url");
+        if (uniqueId.isEmpty() && authorUrl.isEmpty()) return null;
+        if (!uniqueId.isEmpty() && !expectedHandle.equalsIgnoreCase(uniqueId)) return null;
+        if (!authorUrl.isEmpty()) {
+            try {
+                String profilePath = URI.create(authorUrl).getPath();
+                if (profilePath == null) return null;
+                while (profilePath.endsWith("/")) profilePath = profilePath.substring(0, profilePath.length() - 1);
+                if (!profilePath.equalsIgnoreCase("/@" + expectedHandle)) return null;
+            } catch (IllegalArgumentException invalid) {
+                return null;
+            }
+        }
+        String handle = uniqueId.isEmpty() ? expectedHandle : uniqueId;
+        return published(canonical, List.of(handle, value(embed, "author_name")), value(embed, "title"));
     }
 
     private static Published rednote(String canonical, String discoveredUrl) throws Exception {

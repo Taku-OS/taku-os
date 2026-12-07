@@ -38,6 +38,9 @@ final class ImeReplies {
  static JSONObject control(JSONObject p,int peer)throws Exception{
   String action=p.getString("action");if(action.equals("models"))return new JSONObject().put("models",models());
   if(action.equals("settings"))return SystemAi.config().put("sceneGroup",MagpieSettings.binding("ime","image"));
+  if(action.equals("draft_peek"))return ImeDraftStore.shared().peek(p.optString("foreground"),System.currentTimeMillis());
+  if(action.equals("draft_consume"))return ImeDraftStore.shared().consume(p.optString("id"),p.optString("foreground"),System.currentTimeMillis());
+  if(action.equals("draft_clear"))return ImeDraftStore.shared().clear(p.optString("foreground"));
   synchronized(jobs){
    prune();long time=now();
    if(action.equals("diagnostics")){

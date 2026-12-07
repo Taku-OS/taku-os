@@ -71,7 +71,17 @@ Reviewed `NotebookNativeSourceLookup.java`, `NotebookPublicPost.java`, `Notebook
 
 Added built-in `taku-tiktok` skill and registered it in `AgentSkills.BUILTINS`. It documents conditional routes, real background observation and black/secure-frame boundaries, HUD attribution, history/account/region uncertainty, confirmation and handoff, source verification and Notebook routing, explicit TikTok video-decoder limitation, proposal-only proactive events, and existing Try-On integrations. It never hardcodes this device's display ID or claims blocked stages work.
 
-Host tests load the actual skill asset and cover fresh native-turn installation/discovery, official-byte receipt/update, retained local edits and correct context hash, and isolation from the specialized open-access updater. No small general-purpose production defect was established by these device observations; no TikTok-specific core workaround was added.
+Second local iteration on `feat/tiktok-p0-closure` added two universal main-framework capabilities (still respecting `FLAG_SECURE` and CAPTCHA boundaries, with no single-app hack):
+
+1. **Universal IME draft handoff (`ImeDraftStore` + `taku_phone.stage_draft` + `ImeReplyProvider` / `ImeReplies`)**:
+   - Adds bounded (max 16 entries, 10-minute TTL), package-scoped unsent draft staging (`stage`, `peek`, `consume`, `clear`) that rejects `SensitiveAppPolicy` packages and `org.agentos.inputmethod`, validates HTTPS `targetUrl` and text control characters, and never auto-sends.
+   - Exposes `taku_phone.stage_draft` (blocked in `readOnly`, approval-gated in `ask`, guarded by `WorkspacePolicy.requireAppAllowed`) and extends signature-verified `ImeReplyProvider` (`draft_peek`, `draft_consume`, `draft_clear`, requiring Taku IME as `DEFAULT_INPUT_METHOD` for peek/consume).
+   - Pairs with `hand_over_screen` for apps whose composer uses `FLAG_SECURE` (such as TikTok comments): the Agent stages the user-confirmed draft and hands over control; the user focuses the composer on display 0, inserts via Taku IME's `InputConnection`, and taps Send. End-to-end physical insertion awaits the IME toolbar client (`system/inputmethod`) and ROM/OTA deployment.
+2. **Official TikTok public `oEmbed` support in `NotebookPublicPost`**:
+   - Tries `https://www.tiktok.com/oembed?url=<canonical>` first via `parseTiktokOembed` (strictly requiring `type=="video"`, exact video ID match via `embed_product_id` or `html` `data-video-id` / bounded `/player/v1/<id>`, and verified author handle match via `author_unique_id` / `author_url`), falling back cleanly to HTML rehydration when oEmbed is unavailable.
+   - `NotebookVideoReader` / `NotebookVideoSource` remains X-only (`VIDEO_SOURCE_UNSUPPORTED` for TikTok).
+
+Host tests load the actual skill asset and cover fresh native-turn installation/discovery, official-byte receipt/update, retained local edits and correct context hash, isolation from the specialized open-access updater, `ImeDraftStore` invariants (35 checks), `stage_draft` routing/approval (NativeBridgeRoutingTest 151 checks), and `parseTiktokOembed` validation (`NotebookSourceReviewTest`).
 
 ## Build and tests
 
@@ -81,13 +91,14 @@ All final commands below passed with exit 0. Warnings were existing Kotlin/Java 
 |---|---|
 | `bash system/assistant/build-audio-client.sh` | PASS, required audio client built |
 | `PATH=/Users/ldx/.nvm/versions/node/v22.21.1/bin:$PATH bash system/assistant/build.sh` | PASS, APK and broker built; Android API check: 0 missing references |
+| `bash system/assistant/test-ime-replies-host.sh` | PASS: ImeReplyJson 23, ImeReplyError 12, ImeReplyReuse 37, ImeDraftStore 35 = 107 checks |
 | `bash system/assistant/test-native-turn-skills-host.sh` | PASS, 152 checks; real native/context/skill implementation with device/RPC fixtures |
 | `bash system/assistant/test-builtin-skill-host.sh` | PASS, 73 checks |
-| `bash system/assistant/test-native-routing-host.sh` | PASS: routing 148, family routing 54, socket 17, ownership 241, observed actions 36 = 496 numbered checks; DiningBroker suite also passed |
+| `bash system/assistant/test-native-routing-host.sh` | PASS: routing 151, family routing 54, socket 17, ownership 241, observed actions 36 = 499 numbered checks; DiningBroker suite also passed |
 | `bash system/assistant/test-agent-view-routing-host.sh` | PASS: routing 96 checks/8 cases; projection 12 cases; thread order 5 checks/3 cases |
 | `bash system/assistant/test-confirmation-host.sh` | PASS: PhoneConfirmation 83, UiCardRequest 40, BackgroundQuestion 50 = 173 checks/assertions; prerequisite fixture build |
 | `bash system/notebook/test-host.sh` | PASS: Recall, VideoSource, VideoProjection and BridgeUser suites (no aggregate assertion count printed) |
-| `bash system/assistant/test-system-ai-host.sh` | PASS: ImeReplyJson 23, ImeReplyError 12, ImeReplyReuse 37, SystemAi 28, UiSseStream 138; settings/Magpie/Agy/AppPermission/InvokeScope/ActionPolicy/Notebook source review/AI-error suites also passed |
+| `bash system/assistant/test-system-ai-host.sh` | PASS: ImeReplyJson 23, ImeReplyError 12, ImeReplyReuse 37, ImeDraftStore 35, SystemAi 28, UiSseStream 138; settings/Magpie/Agy/AppPermission/InvokeScope/ActionPolicy/NotebookSourceReview (incl. TikTok oEmbed)/AI-error suites also passed |
 | `python3 /Users/ldx/.codex/skills/.system/skill-creator/scripts/quick_validate.py system/assistant/assets/skills/taku-tiktok` | PASS, Skill is valid |
 | `git diff --check` | PASS |
 
