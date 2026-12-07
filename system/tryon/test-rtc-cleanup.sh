@@ -10,15 +10,19 @@ DEPS="${TAKU_TRYON_NATIVE_DEPS:-$REPO/out/tryon-native-deps}"
 python3 "$MODULE/app/prepare-native-deps.py" --output "$DEPS" >/dev/null
 CP="$(cat "$DEPS/classpath.txt")"
 JSON_JAR="${TAKU_TEST_JSON_JAR:-$REPO/out/tryon/test-deps/json-20240303.jar}"
-python3 - "$JSON_JAR" <<'PY'
-import hashlib,pathlib,sys,urllib.request
-path=pathlib.Path(sys.argv[1]);digest='3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
+python3 - "$JSON_JAR" "$MODULE/app/prepare-native-deps.py" <<'PYDEPS'
+import pathlib,runpy,sys
+path=pathlib.Path(sys.argv[1])
+deps=runpy.run_path(sys.argv[2])
+artifact={'file':path.name,'bytes':78332,
+          'url':'https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar',
+          'sha256':'3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'}
 if not path.exists():
-    data=urllib.request.urlopen('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar',timeout=30).read()
-    assert hashlib.sha256(data).hexdigest()==digest
-    path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
-assert hashlib.sha256(path.read_bytes()).hexdigest()==digest
-PY
+    path.parent.mkdir(parents=True,exist_ok=True)
+    deps['fetch_verified'](path,artifact)
+if not deps['verify'](path,artifact):
+    raise ValueError('cached test dependency differs from pin: '+path.name)
+PYDEPS
 OUT="$REPO/out/tryon/rtc-cleanup-tests"
 mkdir -p "$OUT"
 SRC="$MODULE/app/src/org/taku/tryon/realtime"
