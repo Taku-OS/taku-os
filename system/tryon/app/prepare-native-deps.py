@@ -24,9 +24,11 @@ def verify(path, artifact):
 
 def fetch_verified(path, artifact):
     """Retry transient transfers; never admit bytes that differ from the lock."""
-    for attempt in range(4):
+    # Maven Central rate-limits shared CI addresses for tens of seconds, so back off 2..32s.
+    attempts = 6
+    for attempt in range(attempts):
         temporary = None
-        delay = 2 ** attempt
+        delay = 2 ** (attempt + 1)
         try:
             request = urllib.request.Request(artifact['url'], headers={'User-Agent': 'Taku-build-dependency-fetch/1'})
             with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + '.', suffix='.download', delete=False) as output:
@@ -45,13 +47,13 @@ def fetch_verified(path, artifact):
             return
         except urllib.error.HTTPError as error:
             error.close()
-            if error.code not in (408, 429, 500, 502, 503, 504) or attempt == 3:
+            if error.code not in (408, 429, 500, 502, 503, 504) or attempt == attempts - 1:
                 raise
             retry_after = error.headers.get('Retry-After', '') if error.headers else ''
             if retry_after.isdecimal():
-                delay = min(max(delay, int(retry_after)), 30)
+                delay = min(max(delay, int(retry_after)), 60)
         except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if attempt == 3:
+            if attempt == attempts - 1:
                 raise
         finally:
             if temporary is not None:

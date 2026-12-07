@@ -43,7 +43,7 @@ class NativeDependenciesTest(unittest.TestCase):
                 deps.fetch_verified(self.target, self.artifact)
                 self.assertEqual(self.target.read_bytes(), self.data)
                 self.assertEqual(request.call_count, 2)
-                sleep.assert_called_once_with(1)
+                sleep.assert_called_once_with(2)
                 self.assertEqual(list(self.root.iterdir()), [self.target])
 
     def test_partial_transfer_is_discarded_before_retry(self):
@@ -56,8 +56,8 @@ class NativeDependenciesTest(unittest.TestCase):
         with patch.object(deps.urllib.request, 'urlopen', side_effect=error(429, {'Retry-After': '3600'})) as request, patch.object(deps.time, 'sleep') as sleep:
             with self.assertRaises(urllib.error.HTTPError):
                 deps.fetch_verified(self.target, self.artifact)
-        self.assertEqual(request.call_count, 4)
-        self.assertEqual([call.args[0] for call in sleep.call_args_list], [30, 30, 30])
+        self.assertEqual(request.call_count, 6)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [60] * 5)
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_permanent_failure_is_not_retried(self):
