@@ -83,17 +83,17 @@
     {
       "path": "system/agent-app/out/TakuAgent.apk",
       "bytes": 66200331,
-      "sha256": "1e844d1cfffa3b05d297b03ddd407ba329586e97e19139c4b9dd50c25836a3f6",
+      "sha256": "aed116a0b4f862131107d27c4611c8bd8cd68e27b18e86d3903a60f66cb52231",
       "package": "org.agentos.agent",
-      "versionCode": 38,
-      "versionName": "0.5.26",
+      "versionCode": 39,
+      "versionName": "0.5.27",
       "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
       "homeActivity": "org.agentos.agent.home.HomeActivity",
-      "sourceCommit": "7ae537b9e5e6095d4a0a8500fd03c82780f9f0a4",
+      "sourceCommit": "eb9ead020628cfa6ea3a90ac7cca991849fb94f6",
       "sourceInputs": {
         "system/agent-app/.gitignore": "dcabecbba3d00a4b785b977b894fdfb2ac1f59b6a6efa1750646473694de228b",
         "system/agent-app/.npmrc": "d1c42404143c006922404cbb43573a3e217b2fe9700d9cfb72cd6d8689e4ad26",
-        "system/agent-app/app.json": "6117a4a0d9542608b4d9e9fde82b7c28b4ce49583849aadd96554505c39c20b8",
+        "system/agent-app/app.json": "9944725d2ea49296de7443c9b6391aad0123a4173a3ad0d2d710eb87db92d068",
         "system/agent-app/eslint.config.js": "391bb1853efe6c398a1fe974c415f15a08bf1dd1c2e035b752f222dcfddb5e63",
         "system/agent-app/index.ts": "ad670449bb75ac5682ced50be97963aaa4bfcef99e0036ca7c3e8af098ba3d3f",
         "system/agent-app/metro.config.js": "52d8cdc543a4f606a479c1b684f0060c45d8adb8ed69ea58cfd10e03207b67c3",
@@ -809,11 +809,11 @@
         "system/island/src/org/agentos/island/DotMatrixLoader.java": "e31ff795618eb0e51ae3a94ed4fbd100db1e8114d5a001f7a66cafa57e564169",
         "system/island/src/org/agentos/island/IslandContentProtocol.java": "ae06229ea52b65c0b155ae4e3140d5eb7457e321499356d3ca67e8e8bc32f0b7"
       },
-      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.26-code38-7ae537b9/TakuAgent-0.5.26-code38-arm64.apk",
+      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.27-code39-eb9ead02/TakuAgent-0.5.27-code39-arm64.apk",
       "githubRelease": {
         "repo": "Taku-OS/taku-os",
-        "tag": "agent-ui-0.5.26-code38-7ae537b9",
-        "asset": "TakuAgent-0.5.26-code38-arm64.apk"
+        "tag": "agent-ui-0.5.27-code39-eb9ead02",
+        "asset": "TakuAgent-0.5.27-code39-arm64.apk"
       }
     }
   ],
