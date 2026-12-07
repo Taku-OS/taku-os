@@ -10,10 +10,12 @@ const text = (max: number) => z.string().max(max);
 const id = z.string().regex(/^[a-z0-9-]{1,64}$/);
 /**
  * Images a card may show: an HTTPS URL from the data's actual source, a user's sent image
- * (`taku-media://attachment/<id>`, its composer-attachments file ID) or a bundled asset.
+ * (`taku-media://attachment/<id>`, its composer-attachments file ID), a picture the agent cropped
+ * from its screen or fetched from an entity's page (`taku-media://crop|cache/<sha256>`, broker
+ * CardMedia) or a bundled asset.
  * The model never invents one.
  */
-export const IMAGE_PATTERN = /^(https:\/\/\S{1,490}|taku-media:\/\/attachment\/[A-Za-z0-9-]{1,64}|asset:feed\/[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*)$/;
+export const IMAGE_PATTERN = /^(https:\/\/\S{1,490}|taku-media:\/\/attachment\/[A-Za-z0-9-]{1,64}|taku-media:\/\/(?:crop|cache)\/[a-f0-9]{64}|asset:feed\/[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*)$/;
 const image = z.string().max(500).regex(IMAGE_PATTERN);
 const weatherIcon = z.enum(['sun', 'partly-cloudy', 'cloud', 'rain', 'snow', 'storm', 'fog']);
 const deviceIcon = z.enum(['lamp', 'thermostat', 'door', 'tv', 'speaker', 'other']);
@@ -59,7 +61,76 @@ export const listData = z.strictObject({
   recommended: id.optional(),
 });
 
+const link = z.string().max(500).regex(/^https:\/\/\S{1,490}$/);
+const line = z.strictObject({label: text(32), amount: text(16)});
+const stop = z.strictObject({label: text(40), address: text(80).optional()});
+export const rideData = z.strictObject({
+  provider: text(40), providerIcon: image.optional(), status: text(24).optional(), origin: stop, destination: stop, map: image.optional(),
+  vehicles: z.array(z.strictObject({id, name: text(24), image: image.optional(), eta: text(16).optional(), seats: text(8).optional(),
+    price: text(16), note: text(40).optional(), badge: text(12).optional()})).max(6),
+  recommended: id.optional(),
+});
+export const flightListData = z.strictObject({
+  route: text(40).optional(), date: text(24).optional(), source: text(40).optional(), sourceIcon: image.optional(),
+  items: z.array(z.strictObject({id, flightNo: text(12), airline: text(40), airlineIcon: image.optional(), from: text(4), to: text(4),
+    depart: text(8), arrive: text(8), arriveDay: text(8).optional(), duration: text(16).optional(), stops: text(24).optional(),
+    price: text(16), note: text(40).optional()})).max(10),
+  recommended: id.optional(),
+});
+const leg = z.strictObject({number: text(12), from: text(24), to: text(24), depart: text(8), arrive: text(8)});
+export const trainListData = z.strictObject({
+  date: text(24).optional(), from: text(24).optional(), to: text(24).optional(), source: text(40).optional(),
+  items: z.array(z.strictObject({id, number: text(12), from: text(24), to: text(24), depart: text(8), arrive: text(8), arriveDay: text(8).optional(),
+    duration: text(16).optional(), seat: text(24).optional(), price: text(16).optional(), availability: text(24).optional(),
+    legs: z.array(leg).max(3).optional(), note: text(60).optional()})).max(10),
+  recommended: id.optional(),
+});
+export const productListData = z.strictObject({
+  source: text(40).optional(), sourceIcon: image.optional(), query: text(60).optional(),
+  items: z.array(z.strictObject({id, title: text(80), image: image.optional(), shop: text(40).optional(), price: text(16),
+    priceNote: text(24).optional(), sold: text(24).optional(), delivery: text(40).optional(), note: text(60).optional()})).max(10),
+  recommended: id.optional(),
+});
+export const placeListData = z.strictObject({
+  source: text(40).optional(), sourceIcon: image.optional(), query: text(60).optional(),
+  items: z.array(z.strictObject({id, title: text(60), image: image.optional(), rating: text(8).optional(), reviews: text(16).optional(),
+    price: text(16).optional(), category: text(24).optional(), area: text(32).optional(), distance: text(16).optional(), note: text(60).optional()})).max(10),
+  recommended: id.optional(),
+});
+export const foodOrderData = z.strictObject({
+  store: z.strictObject({name: text(40), image: image.optional(), eta: text(24).optional(), rating: text(32).optional()}),
+  status: text(24).optional(), constraints: z.array(text(20)).max(6).optional(),
+  items: z.array(z.strictObject({id, title: text(40), image: image.optional(), note: text(40).optional(), price: text(16)})).max(6),
+  recommended: id.optional(), lines: z.array(line).max(6).optional(), total: text(16).optional(), withinBudget: z.boolean().optional(), address: text(60).optional(),
+});
+export const priceWatchData = z.strictObject({
+  product: z.strictObject({title: text(60), image: image.optional(), link: link.optional()}), checked: text(16).optional(),
+  offers: z.array(z.strictObject({id, merchant: text(32), icon: image.optional(), kind: text(24).optional(), price: text(16).optional(),
+    note: text(40).optional(), lowest: z.boolean().optional(), pending: z.boolean().optional()})).max(8),
+  alert: z.strictObject({threshold: text(16), enabled: z.boolean(), note: text(80).optional()}).optional(),
+});
+export const recommendationData = z.strictObject({
+  label: text(24).optional(), headline: text(60), tags: z.array(text(16)).max(6).optional(),
+  pick: z.strictObject({title: text(48), image: image.optional(), reason: text(120).optional()}),
+  alternatives: z.array(z.strictObject({id, title: text(48), image: image.optional()})).max(3).optional(),
+});
+export const pollData = z.strictObject({
+  title: text(48), status: text(24).optional(), deadline: text(32).optional(), meta: text(60).optional(),
+  members: z.array(z.strictObject({name: text(24), avatar: image.optional(), availability: text(16).optional(), pref: text(20).optional()})).max(8).optional(),
+  options: z.array(z.strictObject({id, title: text(48), image: image.optional(), meta: text(60).optional(), time: text(24).optional()})).max(6),
+  confirmed: text(60).optional(), recommended: id.optional(),
+});
+
 export type FlightData = z.infer<typeof flightData>;
+export type RideData = z.infer<typeof rideData>;
+export type FlightListData = z.infer<typeof flightListData>;
+export type TrainListData = z.infer<typeof trainListData>;
+export type ProductListData = z.infer<typeof productListData>;
+export type PlaceListData = z.infer<typeof placeListData>;
+export type FoodOrderData = z.infer<typeof foodOrderData>;
+export type PriceWatchData = z.infer<typeof priceWatchData>;
+export type RecommendationData = z.infer<typeof recommendationData>;
+export type PollData = z.infer<typeof pollData>;
 export type HotelListData = z.infer<typeof hotelListData>;
 export type WeatherData = z.infer<typeof weatherData>;
 export type OrderItemData = z.infer<typeof orderItemData>;
@@ -70,7 +141,7 @@ export type ListData = z.infer<typeof listData>;
  * choices names the data array whose entries the user picks from (a hotel, a cup size): the broker
  * mirrors it as a `<id>-choice` choices block, so selection and dispatch use the existing path.
  */
-export interface PresetDefinition {component: string; data: z.ZodType; choices: {array: 'items' | 'options'; label: 'title' | 'label'} | null; description: string}
+export interface PresetDefinition {component: string; data: z.ZodType; choices: {array: 'items' | 'options' | 'vehicles'; label: 'title' | 'label' | 'name' | 'flightNo' | 'number'} | null; description: string}
 export const PRESETS = {
   flight: {component: 'FlightPreset', data: flightData, choices: null,
     description: 'One flight: airline, flight number, status, both ends (airport code, time, date, city), duration, price and cabin. Use for a booked, found or tracked flight.'},
@@ -82,6 +153,24 @@ export const PRESETS = {
     description: 'One product to order or reorder (coffee, a meal, an item): brand and store, product photo, tags, choosable options such as size, price lines and total.'},
   smart_home: {component: 'SmartHomePreset', data: smartHomeData, choices: null,
     description: 'Smart-home devices and their current states as tiles (lamp, thermostat, door, TV, speaker), with an optional live camera image.'},
+  ride: {component: 'RidePreset', data: rideData, choices: {array: 'vehicles', label: 'name'},
+    description: 'A ride (taxi, ride-hailing): provider, pickup and drop-off, an optional route map image, and vehicle classes with ETA and price to choose from.'},
+  flight_list: {component: 'FlightListPreset', data: flightListData, choices: {array: 'items', label: 'flightNo'},
+    description: 'Flights to choose from for one route and date: airline, flight number, departure and arrival times and airports, duration, stops and price.'},
+  train_list: {component: 'TrainListPreset', data: trainListData, choices: {array: 'items', label: 'number'},
+    description: 'Trains to choose from (e.g. 12306): train number, stations, times, duration, seat class, price and availability; transfers list their legs.'},
+  product_list: {component: 'ProductListPreset', data: productListData, choices: {array: 'items', label: 'title'},
+    description: 'Products to choose from in a shop or marketplace (e.g. Taobao): photo, title, shop, price, sales and delivery.'},
+  place_list: {component: 'PlaceListPreset', data: placeListData, choices: {array: 'items', label: 'title'},
+    description: 'Restaurants or places to choose from (e.g. Dianping): photo, name, rating and reviews, price per person, category, area and distance.'},
+  food_order: {component: 'FoodOrderPreset', data: foodOrderData, choices: {array: 'items', label: 'title'},
+    description: 'A food delivery order from one store: store photo, ETA and rating, the user\'s constraints, dishes to choose from, price lines, total, budget fit and address.'},
+  price_watch: {component: 'PriceWatchPreset', data: priceWatchData, choices: null,
+    description: 'One product compared across stores: product photo, how many prices are verified, each store\'s price and notes (lowest marked, pending ones), and a price alert.'},
+  recommendation: {component: 'RecommendationPreset', data: recommendationData, choices: null,
+    description: 'One recommendation (a dish, a place, an item) with a photo, the reason, the preferences it fits and up to three alternatives.'},
+  poll: {component: 'PollPreset', data: pollData, choices: {array: 'options', label: 'title'},
+    description: 'A group decision: the draft status and deadline, members with availability and preferences, and options to choose from with time and details.'},
   list: {component: 'ListPreset', data: listData, choices: {array: 'items', label: 'title'},
     description: 'Any other set of results: one row per item with title, subtitle, detail, a deciding value (price, time, score) and an optional image. Use when no other preset fits.'},
 } as const satisfies Record<string, PresetDefinition>;
@@ -102,6 +191,15 @@ export const presetComponents = {
   WeatherPreset: entry('weather', plain(weatherData)),
   OrderItemPreset: entry('order_item', choosable(orderItemData)),
   SmartHomePreset: entry('smart_home', plain(smartHomeData)),
+  RidePreset: entry('ride', choosable(rideData)),
+  FlightListPreset: entry('flight_list', choosable(flightListData)),
+  TrainListPreset: entry('train_list', choosable(trainListData)),
+  ProductListPreset: entry('product_list', choosable(productListData)),
+  PlaceListPreset: entry('place_list', choosable(placeListData)),
+  FoodOrderPreset: entry('food_order', choosable(foodOrderData)),
+  PriceWatchPreset: entry('price_watch', plain(priceWatchData)),
+  RecommendationPreset: entry('recommendation', plain(recommendationData)),
+  PollPreset: entry('poll', choosable(pollData)),
   ListPreset: entry('list', choosable(listData)),
 };
 

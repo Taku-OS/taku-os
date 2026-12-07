@@ -47,5 +47,9 @@ export const onComposerAttachment = (listener: (threadId: string) => void): {rem
 export const sentImageUri = (fileId: string, thumb: boolean): string =>
   `content://org.agentos.assistant.agent-gateway/sent/${encodeURIComponent(fileId)}${thumb ? '?size=thumb' : ''}`;
 
+/** A card image the agent cropped from its screen or fetched for a public entity (broker CardMedia). */
+export const cardMediaUri = (kind: 'crop' | 'cache', hash: string): string =>
+  `content://org.agentos.assistant.agent-gateway/media/${kind}/${hash}`;
+
 export const attachmentPreviewUri = (threadId: string, attachmentId: string): string =>
   `content://org.agentos.assistant.agent-gateway/attachment/${encodeURIComponent(attachmentId)}?threadId=${encodeURIComponent(threadId)}`;

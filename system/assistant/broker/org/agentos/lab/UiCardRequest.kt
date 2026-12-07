@@ -265,8 +265,8 @@ class UiCardRequest {
         @Throws(Exception::class)
         private fun linkSchema(): JSONObject = string(0, 500).put("pattern", "^(|https?://\\S+)$")
 
-        /** Card images: a source's HTTPS URL, a user's sent image (taku-media://attachment/<id>) or a bundled asset. */
-        const val IMAGE_PATTERN = "^(|https://\\S+|taku-media://attachment/[A-Za-z0-9-]{1,64}|asset:feed/[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*)$"
+        /** Card images: a source's HTTPS URL, a user's sent image (taku-media://attachment/<id>), a CardMedia crop or cached cover, or a bundled asset. */
+        const val IMAGE_PATTERN = "^(|https://\\S+|taku-media://attachment/[A-Za-z0-9-]{1,64}|taku-media://(?:crop|cache)/[a-f0-9]{64}|asset:feed/[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*)$"
 
         @Throws(Exception::class)
         private fun imageSchema(): JSONObject = string(0, 500).put("pattern", IMAGE_PATTERN)

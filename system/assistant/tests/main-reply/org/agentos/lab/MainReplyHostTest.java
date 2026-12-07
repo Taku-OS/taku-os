@@ -481,6 +481,12 @@ public final class MainReplyHostTest {
         JSONObject expected=json(Files.readString(fixture.toPath()));
         check(expected.getJSONObject("card").similar(hotel.snapshot().getJSONObject("card"))&&expected.getString("readableText").equals(hotel.snapshot().getString("readableText")),"The broker's preset card matches the app's fixture");
 
+        MainReplyStream ride=presetReply("ride","{\"provider\":\"Uber\",\"origin\":{\"label\":\"Here\"},\"destination\":{\"label\":\"Home\"},\"vehicles\":[{\"id\":\"comfort\",\"name\":\"Comfort\",\"price\":\"$32\",\"image\":\"taku-media://crop/"+"c".repeat(64)+"\"},{\"id\":\"x\",\"name\":\"UberX\",\"price\":\"$26\"}]}","[{\"id\":\"request\",\"label\":\"Request\",\"reply\":\"Request this ride.\",\"style\":\"primary\"}]");
+        check(phase(ride).equals("completed")&&request(ride).getJSONArray("blocks").getJSONObject(1).getJSONArray("items").getJSONObject(1).getString("label").equals("UberX"),"Vehicle classes are the ride's choices, with a cropped photo");
+        MainReplyStream trains=presetReply("train_list","{\"items\":[{\"id\":\"g1\",\"number\":\"G1\",\"from\":\"Beijing South\",\"to\":\"Shanghai Hongqiao\",\"depart\":\"07:00\",\"arrive\":\"11:29\"}]}",null);
+        check(request(trains).getJSONArray("blocks").getJSONObject(1).getJSONArray("items").getJSONObject(0).getString("label").equals("G1"),"Trains are chosen by their number");
+        MainReplyStream forged=presetReply("ride","{\"provider\":\"Uber\",\"origin\":{\"label\":\"Here\"},\"destination\":{\"label\":\"Home\"},\"vehicles\":[{\"id\":\"x\",\"name\":\"UberX\",\"price\":\"$26\",\"image\":\"taku-media://map/"+"c".repeat(64)+"\"}]}",null);
+        check(firstBlock(forged).getJSONObject("config").getString("preset").equals("list"),"Unknown media handles do not pass a preset");
         MainReplyStream invalid=presetReply("flight","{\"airline\":\"Air Canada\",\"from\":{\"code\":\"YHZ\",\"time\":\"23:00\"}}",DETAIL);
         block=firstBlock(invalid);
         check(phase(invalid).equals("completed")&&block.getJSONObject("config").getString("preset").equals("list")&&block.getJSONObject("config").getString("fallbackFrom").equals("flight"),"Data that does not fit is drawn as the generic list, never a failed reply");

@@ -1,0 +1,89 @@
+/** Sample preset replies for the gallery and tests: content from the Figma frames and TAKU-555. */
+import type {UiAction, UiBlock, UiRequest} from '../model/genui.ts';
+import {PRESETS, choiceBlockId, type PresetDefinition, type PresetName} from '../model/presets.ts';
+
+const empty = {type: 'text', value: null} as const;
+const block = (id: string, patch: Partial<UiBlock>): UiBlock => ({id, kind: 'preset', title: '', text: '', value: empty, image: '', url: '', items: [], config: {}, ...patch});
+const action = (id: string, label: string, style: UiAction['style']): UiAction => ({id, label, reply: label, style, actionRef: `sample-${id}`});
+
+/** Sample content from the Figma frames (Conversation 300:862, Feed 1:1901, Panel 1:5821) and TAKU-555. */
+export const SAMPLES: {name: PresetName; text: string; data: Record<string, unknown>; actions: UiAction[]}[] = [
+  {name: 'flight', text: 'Done. Flight is booked.', actions: [action('detail', 'View detail', 'secondary')], data: {
+    airline: 'Air Canada', flightNo: 'EK 801', status: 'Flight booked', duration: '13h 48m', price: '$580', cabin: 'Premium Economic',
+    from: {code: 'YHZ', time: '23:00', date: 'Nov 2', city: 'Halifax'}, to: {code: 'KIX', time: '09:12', date: 'Nov 3', city: 'Kyoto'}}},
+  {name: 'hotel_list', text: 'Here are the hotels I found for you.', actions: [action('read', 'Mark as read', 'secondary'), action('book', 'Book', 'primary')], data: {
+    label: 'Hotels', items: [
+      {id: 'cozy', title: 'Cozy Cabin', image: 'asset:feed/presets/sample-hotel.jpg', address: '1234 Rd, Kyoto, Japan', rating: '4.9', tags: ['2 Bedrooms', 'No Pets', 'Smoking free', 'Wifi'], price: '$280', unit: 'night'},
+      {id: 'machiya', title: 'Gion Machiya', address: 'Higashiyama, Kyoto', rating: '4.7', tags: ['1 Bedroom', 'Garden'], price: '$240', unit: 'night'},
+      {id: 'station', title: 'Station Hotel', address: 'Shimogyo, Kyoto', rating: '4.5', tags: ['Breakfast'], price: '$190', unit: 'night'},
+    ]}},
+  {name: 'weather', text: 'Here is the weather in San Francisco.', actions: [], data: {
+    city: 'San Francisco', temp: '18°', condition: 'Partly cloudy', icon: 'partly-cloudy', high: '20°', low: '13°', updatedAt: 'Updated 09:30',
+    forecast: [{day: 'Tue', icon: 'sun', high: '21°', low: '13°'}, {day: 'Wed', icon: 'partly-cloudy', high: '19°', low: '12°'}, {day: 'Thu', icon: 'cloud', high: '17°', low: '12°'},
+      {day: 'Fri', icon: 'rain', high: '16°', low: '11°'}, {day: 'Sat', icon: 'sun', high: '20°', low: '12°'}]}},
+  {name: 'order_item', text: 'Your usual is ready to order.', actions: [action('customize', 'Customize', 'secondary'), action('order', 'Order now', 'primary')], data: {
+    brand: 'Starbucks', brandIcon: 'asset:feed/starbucks/logo.svg', store: 'Spring Garden Rd 5244',
+    item: {name: 'Iced Latte', image: 'asset:feed/starbucks/iced-latte.webp', tags: ['2% Milk', '2 Shots', 'Espresso']},
+    options: [{id: 'tall', label: 'Tall'}, {id: 'grande', label: 'Grande'}, {id: 'venti', label: 'Venti'}], total: '$5.5'}},
+  {name: 'smart_home', text: 'Your home is all set.', actions: [action('lights', 'Turn off lights', 'primary')], data: {
+    home: 'My Home', status: '5 Devices connected', camera: {image: 'asset:feed/home/wallpaper.jpg', live: true}, devices: [
+      {id: 'lamp', name: 'Smart Lamp', icon: 'lamp', state: 'On', on: true}, {id: 'temp', name: 'Temperature', icon: 'thermostat', state: '18°', level: {value: 18, min: 10, max: 30}},
+      {id: 'door', name: 'Smart Door', icon: 'door', state: 'Locked', on: true}, {id: 'tv', name: 'Smart TV', icon: 'tv', state: 'Off', on: false},
+      {id: 'speaker', name: 'Marshall Speaker', icon: 'speaker', state: 'On', on: true}]}},
+  {name: 'ride', text: 'A Comfort car can pick you up in 4 minutes.', actions: [action('edit', 'Change address', 'secondary'), action('request', 'Request ride', 'primary')], data: {
+    provider: 'Uber', status: 'Waiting for you', origin: {label: 'Current location', address: 'Century Ave, Pudong, Shanghai'}, destination: {label: 'Home', address: 'Lujiazui, Pudong, Shanghai'},
+    vehicles: [{id: 'comfort', name: 'Comfort', image: 'asset:feed/uber/car-uberx.webp', eta: '4 min', seats: '4 seats', price: '¥32–40', badge: 'Faster'},
+      {id: 'x', name: 'UberX', image: 'asset:feed/uber/car-uberx.webp', eta: '6 min', seats: '4 seats', price: '¥26–31'}], recommended: 'comfort'}},
+  {name: 'flight_list', text: 'Three nonstop flights on May 20.', actions: [action('book', 'Book this flight', 'primary')], data: {
+    route: 'SFO → JFK', date: 'Tue, May 20', items: [
+      {id: 'ua', flightNo: 'UA 1916', airline: 'United', from: 'SFO', to: 'JFK', depart: '09:40', arrive: '18:05', duration: '5h 25m', stops: 'Nonstop', price: '$289'},
+      {id: 'b6', flightNo: 'B6 416', airline: 'JetBlue', from: 'SFO', to: 'JFK', depart: '13:15', arrive: '21:52', duration: '5h 37m', stops: 'Nonstop', price: '$254', note: 'Lowest'},
+      {id: 'dl', flightNo: 'DL 707', airline: 'Delta', from: 'SFO', to: 'JFK', depart: '22:30', arrive: '06:58', arriveDay: '+1', duration: '5h 28m', stops: 'Nonstop', price: '$231'}]}},
+  {name: 'train_list', text: 'Two good trains to Shanghai tomorrow.', actions: [action('buy', 'Buy ticket', 'primary')], data: {
+    source: '12306', from: 'Beijing South', to: 'Shanghai Hongqiao', date: 'Oct 12', items: [
+      {id: 'g1', number: 'G1', from: 'Beijing South', to: 'Shanghai Hongqiao', depart: '07:00', arrive: '11:29', duration: '4h 29m', seat: '2nd class', price: '¥662', availability: '21 left'},
+      {id: 'g7', number: 'G7', from: 'Beijing South', to: 'Shanghai Hongqiao', depart: '09:00', arrive: '13:37', duration: '4h 37m', seat: '2nd class', price: '¥626', availability: 'Few left'}]}},
+  {name: 'product_list', text: 'The coat you saved, from three shops.', actions: [action('open', 'Open in Taobao', 'primary')], data: {
+    source: 'Taobao', query: 'Belted wool coat', items: [
+      {id: 'a', title: 'Belted wool-blend trench coat, camel', shop: 'Official store', price: '¥899', sold: '2k+ sold', delivery: 'Free delivery · arrives Thu'},
+      {id: 'b', title: 'Camel belted coat, double-breasted', shop: 'Overseas direct', price: '¥846', priceNote: '+¥40 shipping', sold: '600+ sold'}]}},
+  {name: 'place_list', text: 'Dinner spots near SoMa for four.', actions: [action('reserve', 'Reserve', 'primary')], data: {
+    source: 'Dianping', query: 'Dinner · SoMa', items: [
+      {id: 'kazu', title: 'Kazu Modern Japanese', rating: '4.6', reviews: '892 reviews', price: '$48/person', category: 'Japanese', area: 'SoMa', distance: '0.6 km'},
+      {id: 'oak', title: 'Oak & Ember', rating: '4.8', reviews: '1.2k reviews', price: '$52/person', category: 'American', area: 'SoMa', distance: '0.9 km', note: 'Vegetarian options'}]}},
+  {name: 'food_order', text: 'Lunch under ¥30, not spicy, to the office.', actions: [action('switch', 'Try another', 'secondary'), action('order', 'Place order', 'primary')], data: {
+    store: {name: 'Garden Chicken Rice', eta: '30 min', rating: '4.8 · 800+ monthly'}, status: 'Confirm', constraints: ['≤ ¥30', 'Not spicy', 'To office'],
+    items: [{id: 'hainan', title: 'Hainan chicken rice', note: 'Classic pick', price: '¥24'}, {id: 'pepper', title: 'Black pepper beef rice', note: 'Popular', price: '¥26'}],
+    lines: [{label: 'Hainan chicken rice', amount: '¥24'}, {label: 'Delivery', amount: '¥4'}], total: '¥28', withinBudget: true, address: 'Office (address to confirm)'}},
+  {name: 'price_watch', text: 'Three of four prices are verified.', actions: [action('keep', 'Keep tracking', 'primary'), action('pause', 'Pause', 'secondary')], data: {
+    product: {title: 'The coat you saved last week'}, checked: '3/4',
+    offers: [{id: 'a', merchant: 'Store A', kind: 'Official store', price: '$149', note: 'Tax and shipping included', lowest: true},
+      {id: 'b', merchant: 'Store B', kind: 'Overseas direct', price: '$159', note: '+$12 shipping'},
+      {id: 'c', merchant: 'Store C', kind: 'Official store', price: '$155'}, {id: 'd', merchant: 'Store D', kind: 'Individual seller', pending: true, note: 'Checking…'}],
+    alert: {threshold: 'Alert below $145', enabled: true, note: 'When any verified landed price drops below $145'}}},
+  {name: 'recommendation', text: 'Something light but warm and crispy.', actions: [action('more', 'Another idea', 'secondary'), action('eat', 'Have this', 'primary')], data: {
+    label: "Today's pick", headline: 'Light, but hot and crispy', tags: ['No soup', 'Less oil', 'Hot', 'Crispy'],
+    pick: {title: 'Roast chicken with greens', reason: 'Roasted with little oil and served with fresh vegetables.'},
+    alternatives: [{id: 'salmon', title: 'Salmon salad'}, {id: 'chicken', title: 'Crispy chicken plate'}]}},
+  {name: 'poll', text: 'The poll is ready to share.', actions: [action('source', 'See the chat', 'secondary'), action('share', 'Share poll', 'primary')], data: {
+    title: 'Saturday dinner for four', status: 'Draft', deadline: 'Fri 18:00', meta: 'SoMa · $50 per person',
+    members: [{name: 'Me', availability: 'Going', pref: 'No beef'}, {name: 'Maya', availability: 'Going', pref: 'Spicy'}, {name: 'Leo', availability: 'No reply', pref: 'Vegetarian'}, {name: 'Jun', availability: 'Going'}],
+    options: [{id: 'oak', title: 'Oak & Ember', meta: 'American · 4.8 (1.2k)', time: 'Sat 19:00'}, {id: 'kazu', title: 'Kazu Modern Japanese', meta: 'Japanese · 4.6 (892)', time: 'Sat 20:00'}],
+    confirmed: '2 of 4 confirmed from the group chat', recommended: 'oak'}},
+  {name: 'list', text: 'Three ways home tonight.', actions: [action('choose', 'Book this ride', 'primary')], data: {
+    app: 'Rides', heading: 'Home · 12 min', items: [
+      {id: 'comfort', title: 'Comfort', subtitle: 'Roomier car · 4 min away', value: '$32–40', valueNote: 'Estimate'},
+      {id: 'shared', title: 'Shared', subtitle: 'Up to 2 stops · 7 min away', value: '$18', valueNote: 'Estimate'},
+      {id: 'black', title: 'Black', subtitle: 'Premium · 9 min away', detail: 'Leather seats, bottled water', value: '$61'}],
+    recommended: 'comfort'}},
+];
+
+export function sampleRequest({name, text, data, actions}: typeof SAMPLES[number]): UiRequest {
+  const id = name.replace(/_/g, '-'), choices = (PRESETS[name] as PresetDefinition).choices;
+  const entries = choices ? (data[choices.array] as {id: string}[] | undefined) ?? [] : [];
+  const blocks = [block(id, {text, data, config: {preset: name}})];
+  if (choices && entries.length) blocks.push(block(choiceBlockId(id), {kind: 'choices', items: entries.map(entry => ({
+    id: entry.id, label: String((entry as Record<string, unknown>)[choices.label]), value: empty, detail: '', url: '', image: '', icon: ''}))}));
+  return {version: 2, key: `gallery-${id}`, mode: 'card', title: '', summary: '', blocks, actions};
+}
+

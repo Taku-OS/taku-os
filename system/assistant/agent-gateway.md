@@ -6,6 +6,8 @@ Call `ContentResolver.call(Uri.parse("content://org.agentos.assistant.agent-gate
 
 Images already sent in a conversation are read back with `ContentResolver.openInputStream(content://org.agentos.assistant.agent-gateway/sent/<fileId>)` (the image as JPEG, at most 2048 px) or `…/sent/<fileId>?size=thumb` (512 px). `fileId` is the stored file's UUID, the last segment of the `localImage` path in that user message; the chat projects it as the attachment `image:<fileId>`. Sent images are kept 90 days; afterwards, or for any other ID, the read fails (`RESOURCE_UNAVAILABLE`) and the chat shows the image as no longer available.
 
+Card images the agent cropped or fetched are read back the same way: `content://org.agentos.assistant.agent-gateway/media/crop/<sha256>` and `…/media/cache/<sha256>` return the stored JPEG for the card handles `taku-media://crop/<sha256>` and `taku-media://cache/<sha256>`. Other kinds or names fail with `RESOURCE_UNAVAILABLE`, as does a cached cover pruned after its 30 days.
+
 Responses over 256 KiB return `{ok:true,resultUri:"content://org.agentos.assistant.agent-gateway/result/<uuid>"}` instead. Immediately read this URI with `ContentResolver.openInputStream` and parse the **complete original envelope**. The single-use buffer expires in 30 seconds; at most 8 buffers / 16 MiB remain in memory. No transcript truncation, file export, URI grants, or second conversation store is used. A response over 8 MiB fails explicitly. Do not retry a mutating action automatically if its IPC outcome is unknown.
 
 | Action | Parameters | Result |

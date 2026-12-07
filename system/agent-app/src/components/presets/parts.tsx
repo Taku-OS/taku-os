@@ -1,11 +1,11 @@
 /** Pieces shared by the preset cards: surface, lead-in, images, chips, dots and the action row. */
-import React, {Children, type ReactNode} from 'react';
+import React, {Children, useState, type ReactNode} from 'react';
 import {StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle} from 'react-native';
 import {containsCjk, radii, textStyle, type TextVariant, type Tone} from '../../feed/feedTokens';
 import {toneColor, useCardSurface, useCardTheme, usePalette} from '../../feed/cardTheme';
 import {FeedImage, FeedText} from '../../feed/feedVisual';
 import {AssistantBubble} from '../../chat/ChatSurfaces';
-import {sentImageUri} from '../../native/composerPicker';
+import {cardMediaUri, sentImageUri} from '../../native/composerPicker';
 
 /** Themed text with a style override, for the few Figma styles outside the named variants. */
 export function Label({text, variant = 'body-md', tone = 'primary', lines, align, style}: {
@@ -31,11 +31,13 @@ export function PresetShell({text, children}: {text?: string; children: ReactNod
   return <View style={styles.shell}><LeadIn text={text}/>{children}</View>;
 }
 
-/** Image references a preset may hold; a user's sent image is read back from the assistant. */
+/** Image references a preset may hold; sent images, crops and fetched covers are read back from the assistant. */
 export function mediaSource(ref: string | undefined): string | undefined {
   if (!ref) return undefined;
   const sent = /^taku-media:\/\/attachment\/([A-Za-z0-9-]{1,64})$/.exec(ref);
-  return sent ? sentImageUri(sent[1], false) : ref;
+  if (sent) return sentImageUri(sent[1], false);
+  const stored = /^taku-media:\/\/(crop|cache)\/([a-f0-9]{64})$/.exec(ref);
+  return stored ? cardMediaUri(stored[1] as 'crop' | 'cache', stored[2]) : ref;
 }
 
 export function PresetImage({src, label, width = '100%', height, aspectRatio, radius = radii.xl, fit = 'cover', fallback}: {
@@ -44,7 +46,9 @@ export function PresetImage({src, label, width = '100%', height, aspectRatio, ra
   fallback?: string;
 }) {
   const colors = usePalette(), uri = mediaSource(src);
-  if (uri) return <FeedImage src={uri} label={label} width={width} height={height} aspectRatio={aspectRatio} radius={radius} fit={fit}/>;
+  // An image that no longer loads (an expired cover, a removed file) shows the placeholder instead.
+  const [failed, setFailed] = useState<string | null>(null);
+  if (uri && failed !== uri) return <FeedImage src={uri} label={label} width={width} height={height} aspectRatio={aspectRatio} radius={radius} fit={fit} onError={() => setFailed(uri)}/>;
   return <View accessibilityLabel={label} style={[styles.placeholder, {width, height, aspectRatio, borderRadius: radius, backgroundColor: colors.inset}]}>
     {fallback ? <Label text={fallback.slice(0, 1).toUpperCase()} variant="heading-xl" tone="tertiary"/> : null}
   </View>;
