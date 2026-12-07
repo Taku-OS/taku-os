@@ -1,9 +1,9 @@
 # Hardware direct access: camera hub, peripheral bus and safety envelope
 
-- Status: **P0b implemented in source, host-tested and accepted on an isolated API 37 emulator (9/9 scenarios). Not yet built into a ROM or run on a Pixel 9.** USB serial, Bluetooth and sensors are P1/P2.
+- Status: **P0b implemented in source, host-tested and accepted on an isolated API 37 emulator (10/10 scenarios after the first review round). Not yet built into a ROM or run on a Pixel 9.** USB serial, Bluetooth and sensors are P1/P2.
 - Date: 2026-12-07
 - Baseline: `main@f04b3452`; Live camera code read from `feat/live-mode-moss-live` (Live Talk is not on `main` yet and is not changed here).
-- Code: `system/hardware/` (app, client library, host spike, contract, emulator acceptance). Evidence: `evidence/builds/2026-12-07-hardware-broker-emulator.json`.
+- Code: `system/hardware/` (app, client library, host spike, contract, emulator acceptance). Evidence: `evidence/builds/2026-12-07-hardware-broker-emulator-r2.json` (current), `…-emulator.json` (first round).
 
 ## Summary
 
@@ -50,12 +50,14 @@ flowchart LR
 `system/hardware/AndroidManifest.xml`, `Android.bp` (`TakuHardware`, privileged, platform certificate, `system_ext`), added to `image/taku-core.mk`.
 
 - `HardwareProvider`: `content://org.agentos.hardware.open-access`. Methods: `status`, `camera/info`, `camera/snapshot`, `camera/stream/open`, `camera/consumer/attach`, `camera/consumer/detach`, `lease/heartbeat`, `lease/close`, `estop`, `estop/clear`. Contract: `system/hardware/contract/open-access.schema.json`.
-- `CameraHub` + `Camera2Backend`: one `CameraDevice`. Consumer surfaces and the frame reader (`ImageReader`, YUV, long side ≤ 1280) share one session. Snapshots and streams only change the repeating request; consumer changes reconfigure the session. If a reconfiguration wedges, the hub closes the device and reopens it once with the remaining outputs.
-- `FrameFanout` + `FrameRing`: per-lease rate (1–30 fps) and drop-oldest queue; JPEG or planar I420, each encoded once per frame.
-- `Leases`: TTL and heartbeat; for streams, every delivered frame is a heartbeat, and a closed reader ends the lease. The watchdog runs every 50 ms and never waits on Camera2 (camera teardown runs on its own executor).
+- `CameraHub` + `Camera2Backend`: one `CameraDevice`. Consumer surfaces and the frame reader (`ImageReader`, YUV, long side ≤ 1280) share one session. Snapshots and streams only change the repeating request; consumer changes reconfigure the session. Consumers whose registration is already gone are pruned before configuring. If a reconfiguration wedges, the hub reopens the device once; if the change still fails it retries with only the outputs that remain registered, and if that fails too it closes the device, drops every registration and reports a camera loss. It never leaves an open device that nothing owns. A late `onOpened` for an open that already timed out is closed.
+- `FrameFanout` + `FrameRing`: per-lease rate (1–30 fps) and drop-oldest queue; JPEG or planar I420, each encoded once per frame. Closing a ring wakes its waiters at once.
+- Lifecycle: admission (emergency stop, lock) and registration of every lease and consumer happen together under one state lock, which the emergency stop and lock transitions also take. Camera2 work runs outside that lock; afterwards the registration is checked again and undone if it was revoked meanwhile. Camera leases are pending while the camera starts (an emergency stop or lock revokes them, the TTL does not run), so a slow start never hands out a dead URI.
+- Readers and leases: revoking a snapshot or stream lease stops its frames, wakes a waiting snapshot (which then fails instead of publishing), cancels its writer and releases the camera off the safety thread. A stream URI can be opened within `max(ttlMs, 10 s)` of being handed out; after that its liveness follows the reader's pipe: an idle reader waiting for frames stays alive (so a frozen Live consumer cannot expire the agent's stream), a reader that holds the pipe without draining it expires after `ttlMs`, and a closed reader ends the lease at once.
+- `StreamWriter` + `PipeSink`: the write end of each pipe is non-blocking; every write waits at most 100 ms for space, so a stalled reader never pins a broker thread and cancellation takes effect within one slice. The watchdog runs every 50 ms and never waits on Camera2.
 - Consumer protection: Binder death → drop output (`CONSUMER_DIED`). A consumer that stops taking buffers stalls the shared request for everyone; the broker drops it after three `onCaptureBufferLost` reports for its surface, or when agent readers get no frame for 2.5 s (5 s right after subscribing) while consumers are attached (`CONSUMER_STALLED`).
-- Lock screen: polled each watchdog tick; locking revokes camera leases, new camera leases and consumers fail with `DEVICE_LOCKED`.
-- Emergency stop: revokes every lease (actuator safe stops first), drops every consumer, then releases the camera. Latched until the user confirms Clear (`ConfirmActivity`, or the Clear action on the latched notification).
+- Lock screen: polled each watchdog tick; locking revokes camera leases and drops every camera consumer (`DEVICE_LOCKED`, Live included); new camera leases and consumers fail with `DEVICE_LOCKED` until unlock.
+- Emergency stop: revokes every lease (actuator safe stops first) and every consumer, then shuts the hub down, releasing anything still open. Latched until the user confirms Clear (`ConfirmActivity`, or the Clear action on the latched notification; both need an unlocked phone).
 - Visibility: while the camera is open, a camera foreground service posts an ongoing notification with a `taku.island.v2` capsule whose Stop button is the emergency stop.
 - `client/HardwareCameraClient`: what Live Talk's video code will call (`attach(surface, listener)`, `detach()`). Not wired into `LiveVideoIo` yet, to stay clear of the Live branch; that change lands after it merges.
 
@@ -89,26 +91,29 @@ The App permissions screen (agent-app) lists the three switches with plain label
 
 | Check | Result |
 |---|---|
-| `system/hardware/test.sh` | 62 host checks (hub fan-out, consumer death, wedged-reconfigure recovery, records, CDC-ACM, leases, watchdog, E-Stop, lock, access gate) + 10 static SELinux checks pass |
+| `system/hardware/test.sh` | 73 core checks; 60 broker lifecycle checks (the production `HardwareBroker` against scripted Android stand-ins, `tests/host/`), including one case per review finding and a 30 s per-case timeout; 10 static SELinux checks |
 | `system/hardware/sepolicy/check-neverallow.py` | baseline compiles; worker model + 7 guards compile; 7/7 violations rejected |
 | `system/assistant/test-system-ai-host.sh` | passes, including new hardware-scope policy tests |
 | `system/assistant/test-native-turn-skills-host.sh`, `test-builtin-skill-host.sh` | pass with the new built-in skill |
 | agent-app `appPermissions*.test.mjs` | 20/20 pass. Typecheck and lint not run (no `node_modules` on the build host). |
 | `tests/taku-core.test.py`, `tests/sepolicy-contract.test.py`, image tests reading `taku-core.mk` | pass |
-| Emulator, `system/hardware/tests/emulator_acceptance.py` | 9/9 scenarios (below) |
+| Emulator, `system/hardware/tests/emulator_acceptance.py` | 10/10 scenarios (below) |
 
 Emulator scenarios (stock API 37 `userdebug` image, the app installed as a privileged system app, all calls as UID 2000):
 
 | Scenario | Observed |
 |---|---|
-| Background snapshot | 1280×960 JPEG with nothing in the foreground; the URI reads once only |
-| Stream | 9.6 fps at 10 fps requested in a quiet run, 4–5 fps under host load; closing the reader ended the lease and closed the camera |
-| Watchdog | an unread 1 s lease expired and was removed |
-| Consumer death | probe (stand-in for Live) attached; after `force-stop` the death notice dropped its output; 119 agent frames arrived after the kill |
-| Consumer freeze | the system froze the probe; the broker dropped it after 2.5 s, the wedged session reopened, and the agent stream ran the full 45 s (worst gap 3.9 s) |
-| Emergency stop | 3 leases revoked in 0.45 ms; the camera was released 45 ms after the call; the consumer was told `ESTOP`; new leases got `ESTOP_ACTIVE`; `estop/clear` only showed the dialog; tapping Clear cleared it |
-| Lock | locking with a PIN revoked the stream and refused a new one with `DEVICE_LOCKED`; unlocking restored access |
+| Background snapshot | 1280×960 JPEG with nothing in the foreground (2.2 s cold); the URI reads once only |
+| Stream | 9.6 fps at 10 fps requested; closing the reader ended the lease and closed the camera |
+| Open window | an unopened stream stayed openable for its 10 s window and then lapsed |
+| Consumer death | probe (stand-in for Live) attached; after `force-stop` the death notice dropped its output; 118 agent frames arrived after the kill |
+| Consumer freeze, default `ttlMs` 2000 | the system froze the probe; the broker dropped it after 2.5 s and the same agent stream ran the full 45 s (401 frames, worst gap 3.4 s) |
+| Emergency stop | 3 leases revoked in 0.17 ms; camera released 214 ms after the call; the consumer was told `ESTOP`; new leases got `ESTOP_ACTIVE`; Clear only after a tap |
+| Lock | a stream and a Surface consumer: both dropped, the consumer told `DEVICE_LOCKED`, camera closed; new leases refused; unlocking restored access |
+| Stalled readers | 5 readers holding the pipe without reading: all revoked; broker threads and FDs the same before and after (37 / 110) |
 | Third-party app | `status`, `camera/snapshot`, `camera/stream/open`, `camera/consumer/attach` all `PERMISSION_DENIED`; a same-certificate probe passed |
+
+The emergency-stop and lock races inside a waiting snapshot or an in-flight attach (review M01, M04, M06) are covered by the host lifecycle tests; their timing cannot be forced on a device.
 
 Not covered yet: a Taku ROM build (the stock image runs the app as `priv_app_36`, and `taku_agent_worker` exists only on the ROM); the allowed path through a real App Permission Center (absent on the stock image, covered by host tests); island capsule rendering in Taku SystemUI; Pixel 9 frame rates; Live Talk itself.
 
@@ -116,6 +121,6 @@ Not covered yet: a Taku ROM build (the stock image runs the app as `priv_app_36`
 
 | Phase | Scope | Done when |
 |---|---|---|
-| P0b follow-up | ROM build with `TakuHardware`; run the acceptance script on a Taku emulator image and on a Pixel 9; wire `HardwareCameraClient` into `LiveVideoIo` after the Live branch merges and remove its direct `openCamera`. | Same 9 scenarios on the Taku image with a worker-domain reader; Live video and an agent stream run together on a Pixel 9. |
+| P0b follow-up | ROM build with `TakuHardware`; run the acceptance script on a Taku emulator image and on a Pixel 9; wire `HardwareCameraClient` into `LiveVideoIo` after the Live branch merges and remove its direct `openCamera`. | Same 10 scenarios on the Taku image with a worker-domain reader; Live video and an agent stream run together on a Pixel 9. |
 | P1 | Peripheral bus in the same app: `usb/list`, CDC-ACM (CH343), CH340, CP210x, FTDI; `serial/open` with `safeStopHex`, `confirm/request`; BLE GATT and RFCOMM; `connectedDevice` foreground service; E-Stop ends the controlling turn's processes; port the arm control tool. | Pixel 9 with the CH343 arm: 2 Mbaud sustained, torque-off on a killed controller, a visual-servo loop at ≥10 Hz with the cloud model only planning; Bluetooth audio routing unaffected. |
 | P2 | Sensor streams on the camera timestamp base, mDNS discovery, optional dedicated SELinux domain. | Emulator acceptance for sensors and mDNS; GUI and provider read and write the same grants. |

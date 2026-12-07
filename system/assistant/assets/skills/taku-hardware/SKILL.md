@@ -5,7 +5,7 @@ description: Use the phone's camera as a live sensor from the background (single
 
 # Taku hardware
 
-`content://org.agentos.hardware.open-access` owns the camera for the whole phone. Live Talk and agents share it: taking a snapshot or opening a stream never interrupts a Live video call, and no camera app is opened. Results come back as JSON in `Bundle.result` (`ok` true or false with `code` and `message`). Image bytes never travel in JSON; they come from a pipe you read with `content read`.
+`content://org.agentos.hardware.open-access` owns the camera for the whole phone, and no camera app is opened. System components such as Live Talk's video attach to the same camera as consumers (Live Talk is moving to this path), so an agent snapshot or stream does not interrupt them. Results come back as JSON in `Bundle.result` (`ok` true or false with `code` and `message`). Image bytes never travel in JSON; they come from a pipe you read with `content read`.
 
 ```sh
 H=content://org.agentos.hardware.open-access
@@ -42,7 +42,7 @@ content read --uri content://org.agentos.hardware.open-access/camera/stream/L3 |
 ```
 
 - `fps` 1–30, `queue` 1–8 frames, `format` `jpeg` or `yuv` (planar I420).
-- Open the URI within `ttlMs`. While you read, every delivered frame keeps the lease alive. If your reader stops, the lease ends and the camera is released. Without reading, keep it alive with `hw lease/heartbeat '{"leaseId":"L3"}'`.
+- Open the URI within 10 seconds (or `ttlMs`, if longer). While your reader is open and keeps up, the lease stays alive, also while no frames arrive. A reader that holds the pipe but stops reading loses the lease after `ttlMs`; closing the reader ends it at once and releases the camera. Without a reader, keep it alive with `hw lease/heartbeat '{"leaseId":"L3"}'`.
 - A slow reader never stalls the camera: the oldest queued frame is dropped.
 - End it with `hw lease/close '{"leaseId":"L3"}'` or by closing the reader.
 
@@ -74,14 +74,14 @@ hw estop/clear
 # {"ok":true,"confirmed":false,"pending":true,"message":"waiting for the user to confirm on screen"}
 ```
 
-The emergency stop revokes every lease, disconnects Live Talk's camera feed and releases the camera. It stays on until the user confirms Clear on screen; `estop/clear` only shows that confirmation. While it is on, every new lease fails with `ESTOP_ACTIVE`. The user can also stop everything with Stop on the island capsule that appears whenever the camera is in use. Call `estop` yourself as soon as the user asks you to stop or something looks unsafe.
+The emergency stop revokes every lease, disconnects Live Talk's camera feed and releases the camera. It stays on until the user confirms Clear on screen (the phone must be unlocked); `estop/clear` only shows that confirmation. While it is on, every new lease fails with `ESTOP_ACTIVE`. The user can also stop everything with Stop on the island capsule that appears whenever the camera is in use. Call `estop` yourself as soon as the user asks you to stop or something looks unsafe.
 
 ## Rules and errors
 
 | Code | Meaning |
 |---|---|
-| `DEVICE_LOCKED` | The phone is locked: no new camera lease. Locking also ends running camera leases. Ask the user to unlock. |
-| `ESTOP_ACTIVE` | An emergency stop is latched. Only the user clears it. |
+| `DEVICE_LOCKED` | The phone is locked: no new camera lease. Locking also ends running camera leases and a snapshot in progress. Ask the user to unlock. |
+| `ESTOP_ACTIVE` | An emergency stop is latched (also returned by a snapshot or stream that was starting when it happened). Only the user clears it. |
 | `PERMISSION_DENIED` | A third-party app without the user's `hardware.camera.read` / `hardware.peripheral.io` grant (App permissions). Agents and ADB always pass. |
 | `CAMERA_UNAVAILABLE` | No frame in time, the camera was taken by a higher-priority client, or the device failed. `status.camera.lastLoss` says which. |
 | `LEASE_NOT_FOUND` / `LEASE_EXPIRED` | Wrong owner, already closed, or missed its heartbeat. Open a new one. |
