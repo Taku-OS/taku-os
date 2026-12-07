@@ -47,6 +47,7 @@ These are the engineering docs for this repository. For user-facing installation
 - [Panel rebuild spec](panel-rebuild-spec.md): implemented Panel contract, cutover requirements, and acceptance evidence
 - [Generative UI composition state spec](generative-ui-composition-state-spec.md): compositional state machine for generated UI surfaces
 - [Audio engine spec](audio-engine-spec.md) & [progress](audio-engine-progress.md): on-device speech, TTS, and `audio.*` sessions
+- [Hardware direct access](hardware-direct-access-design.md): the hardware broker (camera hub, leases, emergency stop), its SELinux and permission scopes, and emulator evidence
 - [Dynamic Island architecture](dynamic-island-architecture.md), [developer guide](dynamic-island-developer.md) ([中文](dynamic-island-developer.zh-CN.md)), [v2 spec](dynamic-island-v2-spec.md), [handoff](dynamic-island-handoff.md), [chat handoff spec](dynamic-island-chat-handoff-spec.md), [lock screen spec](dynamic-island-lock-screen-spec.md), and [progress](dynamic-island-progress.md)
 - [Lock screen](lock-screen.md): lock screen integration and notification cards, with the [notifications developer guide](lock-screen-notifications-developer-guide.md) and [notification AI actions](notification-agent-actions.md)
 - [Taku account integration spec](taku-account-integration-spec.md) (中文): account sign-in and credential integration
