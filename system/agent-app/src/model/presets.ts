@@ -12,10 +12,11 @@ const id = z.string().regex(/^[a-z0-9-]{1,64}$/);
  * Images a card may show: an HTTPS URL from the data's actual source, a user's sent image
  * (`taku-media://attachment/<id>`, its composer-attachments file ID), a picture the agent cropped
  * from its screen or fetched from an entity's page (`taku-media://crop|cache/<sha256>`, broker
- * CardMedia) or a bundled asset.
+ * CardMedia), the icon of an app installed on the phone (`taku-media://app-icon/<packageName>`, used
+ * for brand and app logos) or a bundled asset.
  * The model never invents one.
  */
-export const IMAGE_PATTERN = /^(https:\/\/\S{1,490}|taku-media:\/\/attachment\/[A-Za-z0-9-]{1,64}|taku-media:\/\/(?:crop|cache)\/[a-f0-9]{64}|asset:feed\/[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*)$/;
+export const IMAGE_PATTERN = /^(https:\/\/\S{1,490}|taku-media:\/\/attachment\/[A-Za-z0-9-]{1,64}|taku-media:\/\/(?:crop|cache)\/[a-f0-9]{64}|taku-media:\/\/app-icon\/[A-Za-z][A-Za-z0-9_]{0,63}(?:\.[A-Za-z0-9_]{1,64}){1,8}|asset:feed\/[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*)$/;
 const image = z.string().max(500).regex(IMAGE_PATTERN);
 const weatherIcon = z.enum(['sun', 'partly-cloudy', 'cloud', 'rain', 'snow', 'storm', 'fog']);
 const deviceIcon = z.enum(['lamp', 'thermostat', 'door', 'tv', 'speaker', 'other']);

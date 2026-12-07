@@ -51,5 +51,9 @@ export const sentImageUri = (fileId: string, thumb: boolean): string =>
 export const cardMediaUri = (kind: 'crop' | 'cache', hash: string): string =>
   `content://org.agentos.assistant.agent-gateway/media/${kind}/${hash}`;
 
+/** The icon of an app installed on the phone, drawn by the system gateway (a card's brand or app logo). */
+export const appIconUri = (packageName: string): string =>
+  `content://org.agentos.assistant.agent-gateway/app-icon/${encodeURIComponent(packageName)}`;
+
 export const attachmentPreviewUri = (threadId: string, attachmentId: string): string =>
   `content://org.agentos.assistant.agent-gateway/attachment/${encodeURIComponent(attachmentId)}?threadId=${encodeURIComponent(threadId)}`;

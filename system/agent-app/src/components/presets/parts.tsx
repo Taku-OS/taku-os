@@ -6,7 +6,7 @@ import {toneColor, useCardSurface, useCardTheme, usePalette} from '../../feed/ca
 import {FeedImage, FeedText} from '../../feed/feedVisual';
 import {AssistantBubble} from '../../chat/ChatSurfaces';
 import {CardLanguage} from '../genuiWidgets';
-import {cardMediaUri, sentImageUri} from '../../native/composerPicker';
+import {appIconUri, cardMediaUri, sentImageUri} from '../../native/composerPicker';
 
 /** The few fixed words a preset draws itself; everything else is the reply's own data. */
 const WORDS = {
@@ -42,13 +42,15 @@ export function PresetShell({text, children}: {text?: string; children: ReactNod
   return <View style={styles.shell}><LeadIn text={text}/>{children}</View>;
 }
 
-/** Image references a preset may hold; sent images, crops and fetched covers are read back from the assistant. */
+/** Image references a preset may hold; sent images, crops, fetched covers and app icons are read back from the assistant. */
 export function mediaSource(ref: string | undefined): string | undefined {
   if (!ref) return undefined;
   const sent = /^taku-media:\/\/attachment\/([A-Za-z0-9-]{1,64})$/.exec(ref);
   if (sent) return sentImageUri(sent[1], false);
   const stored = /^taku-media:\/\/(crop|cache)\/([a-f0-9]{64})$/.exec(ref);
-  return stored ? cardMediaUri(stored[1] as 'crop' | 'cache', stored[2]) : ref;
+  if (stored) return cardMediaUri(stored[1] as 'crop' | 'cache', stored[2]);
+  const app = /^taku-media:\/\/app-icon\/([A-Za-z][A-Za-z0-9_.]{1,200})$/.exec(ref);
+  return app ? appIconUri(app[1]) : ref;
 }
 
 export function PresetImage({src, label, width = '100%', height, aspectRatio, radius = radii.xl, fit = 'cover', fallback}: {

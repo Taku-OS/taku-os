@@ -46,12 +46,12 @@ test('only a preset block names a preset and carries data', () => {
 });
 
 test('card images are a source URL, a sent image or a bundled asset', () => {
-  for (const image of ['https://example.com/a.jpg', 'taku-media://attachment/0f8fad5b-d9cb-469f-a165-70867728950e', `taku-media://crop/${'a'.repeat(64)}`, `taku-media://cache/${'b'.repeat(64)}`, 'asset:feed/presets/flight-sky.jpg']) {
+  for (const image of ['https://example.com/a.jpg', 'taku-media://attachment/0f8fad5b-d9cb-469f-a165-70867728950e', `taku-media://crop/${'a'.repeat(64)}`, `taku-media://cache/${'b'.repeat(64)}`, 'taku-media://app-icon/com.ubercab', 'asset:feed/presets/flight-sky.jpg']) {
     const r = clone(request);
     r.blocks[0].data.items[0].image = image;
     assert.ok(parseUiView({...fixture.card.view}, r), image);
   }
-  for (const image of ['http://example.com/a.jpg', 'file:///sdcard/a.jpg', 'asset:feed/../secret', 'taku-media://cache/x', `taku-media://map/${'c'.repeat(64)}`]) {
+  for (const image of ['http://example.com/a.jpg', 'file:///sdcard/a.jpg', 'asset:feed/../secret', 'taku-media://cache/x', `taku-media://map/${'c'.repeat(64)}`, 'taku-media://app-icon/../secret', 'taku-media://app-icon/ubercab']) {
     const r = clone(request);
     r.blocks[0].data.items[0].image = image;
     assert.equal(parseUiView({...fixture.card.view}, r), null, image);
