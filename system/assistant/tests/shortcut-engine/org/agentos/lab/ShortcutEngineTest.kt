@@ -26,6 +26,7 @@ object ShortcutEngineTest {
         testSelectorMatchingAndDerivation()
         testPointerHitTesting()
         testStoreTransactionsIdempotencyAndZeroLeakage()
+        testTerminalCleanupLifecycle()
         testWalletStandaloneReadUpdateAndLayoutInvariance()
         testClickWaitReadAndAppInputConfirmation()
         testCancelBeforeDispatchAndUncertainOutcome()
@@ -305,6 +306,7 @@ object ShortcutEngineTest {
         val actionCount = AtomicInteger(0)
         var lastSetTextValue: String? = null
         var releaseShouldFail = false
+        var beforeRelease: (() -> Unit)? = null
         override var pollIntervalMs: Long = 5L
         override var recordingIdleMs: Long = 600_000L
         override var selectionTokenTtlMs: Long = 15_000L
@@ -347,6 +349,7 @@ object ShortcutEngineTest {
             generation: String,
             allocationId: String,
         ): Boolean {
+            beforeRelease?.invoke()
             releasedLeases.add("$subjectId:$screenKey:$allocationId")
             return !releaseShouldFail
         }
@@ -443,11 +446,14 @@ object ShortcutEngineTest {
         }
     }
 
-    private fun awaitTerminal(engine: ShortcutEngine, runId: String, includeOutputs: Boolean = true): JSONObject {
-        val deadline = System.currentTimeMillis() + 5000
-        while (System.currentTimeMillis() < deadline) {
+    private fun awaitTerminal(engine: ShortcutEngine, runId: String, includeOutputs: Boolean = true, waitForCleanup: Boolean = true): JSONObject {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < deadline) {
             val st = engine.dispatch("shortcuts/runStatus", JSONObject().put("runId", runId).put("includeOutputs", includeOutputs))
-            if (st.getString("status") in ShortcutStore.TERMINAL_STATUSES) return st
+            // A terminal execution receipt is published before the finally block releases its lease.
+            // Cleanup failure is also settled: callers must still assert the expected outcome.
+            if (st.getString("status") in ShortcutStore.TERMINAL_STATUSES &&
+                (!waitForCleanup || st.getString("cleanupState") != ShortcutStore.CLEANUP_PENDING)) return st
             Thread.sleep(10)
         }
         throw AssertionError("Run $runId did not finish in time")
@@ -663,6 +669,42 @@ object ShortcutEngineTest {
         } finally {
             engine.shutdown()
             dir.deleteRecursively()
+        }
+    }
+
+    private fun testTerminalCleanupLifecycle() = runTest("Terminal receipts precede settled lease cleanup, including release failure") {
+        for (releaseFails in listOf(false, true)) {
+            val dir = Files.createTempDirectory("shortcut-cleanup-test").toFile()
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val env = FakeEnv().apply {
+                releaseShouldFail = releaseFails
+                beforeRelease = {
+                    entered.countDown()
+                    check(release.await(5, TimeUnit.SECONDS), "Test must unblock lease cleanup")
+                }
+            }
+            val engine = ShortcutEngine(ShortcutStore(dir) { env.nowMs.get() }, env)
+            try {
+                val saved = engine.dispatch("shortcuts/save", JSONObject().put("definition", walletDefinition()))
+                val run = engine.dispatch("shortcuts/run", JSONObject()
+                    .put("shortcutId", saved.getString("shortcutId")).put("revision", 1)
+                    .put("requestId", UUID.randomUUID().toString()).put("inputs", JSONObject()))
+                val runId = run.getString("runId")
+                check(entered.await(5, TimeUnit.SECONDS), "Standalone worker reached cleanup")
+                val pending = awaitTerminal(engine, runId, waitForCleanup = false)
+                check(pending.getString("status") == ShortcutStore.STATUS_SUCCEEDED, "Execution already succeeded")
+                check(pending.getString("cleanupState") == ShortcutStore.CLEANUP_PENDING, "Blocked release remains pending")
+                release.countDown()
+                val settled = awaitTerminal(engine, runId)
+                val expected = if (releaseFails) ShortcutStore.CLEANUP_FAILED else ShortcutStore.CLEANUP_RELEASED
+                check(settled.getString("cleanupState") == expected, "Settled cleanup preserves success or failure")
+                check(env.releasedLeases.size == 1, "Standalone release attempted exactly once")
+            } finally {
+                release.countDown()
+                engine.shutdown()
+                dir.deleteRecursively()
+            }
         }
     }
 
