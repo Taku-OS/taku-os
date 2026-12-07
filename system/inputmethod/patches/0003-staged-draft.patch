@@ -1,0 +1,244 @@
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesBar.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesBar.kt
+index a8693f6..6cc3a5f 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesBar.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesBar.kt
+@@ -70,21 +70,77 @@ class AiRepliesBar(
+         }, LayoutParams(-2, -1))
+         visibility = VISIBLE; onVisibilityChanged(true)
+     }
+-    private fun allowed(info: EditorInfo, flags: CapabilityFlags): Boolean =
+-        (info.inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT &&
++    private fun draftEligible(info: EditorInfo, flags: CapabilityFlags): Boolean =
++        !info.packageName.isNullOrBlank() &&
++            (info.inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT &&
+             (info.inputType and InputType.TYPE_MASK_VARIATION) !in listOf(InputType.TYPE_TEXT_VARIATION_URI, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS) &&
+-            prefs.getBoolean("enabled", false) && info.packageName in prefs.getStringSet("apps", emptySet()).orEmpty() &&
+             !flags.has(CapabilityFlag.Password) && !flags.has(CapabilityFlag.Sensitive) &&
+             info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0 && Build.VERSION.SDK_INT >= 31
++    private fun allowed(info: EditorInfo, flags: CapabilityFlags): Boolean =
++        draftEligible(info, flags) &&
++            prefs.getBoolean("enabled", false) && info.packageName in prefs.getStringSet("apps", emptySet()).orEmpty()
+     fun start(info: EditorInfo, flags: CapabilityFlags, restarting: Boolean) {
+         val field = "${info.packageName}:${info.fieldId}"
+         val current = service.currentInputConnection
+         if (restarting && activeField == field && current != null && activeConnection === current) return
+         dismiss(); activeField = field; activeConnection = current; activeInfo = info; activeFlags = flags
+-        if (allowed(info, flags) && current != null) request(false)
++        if (current != null && draftEligible(info, flags)) peekDraft(info, flags, current)
+     }
+     private fun current(session: Int, ic: InputConnection): Boolean = session == generation &&
+         service.currentInputConnection === ic && service.currentInputEditorInfo?.let { "${it.packageName}:${it.fieldId}" } == activeField
++    private fun peekDraft(info: EditorInfo, flags: CapabilityFlags, ic: InputConnection) {
++        val pkg = info.packageName ?: return
++        val session = generation
++        task = service.lifecycleScope.launch {
++            val draft = withContext(Dispatchers.IO) {
++                runCatching { StagedDraft.parse(call(context, StagedDraft.peekRequest(pkg)), pkg) }.getOrNull()
++            }
++            if (!current(session, ic)) return@launch
++            task = null
++            if (draft != null) renderDraft(draft, session, ic)
++            else if (allowed(info, flags)) request(false)
++        }
++    }
++    private fun renderDraft(draft: StagedDraft, session: Int, ic: InputConnection) {
++        content.removeAllViews()
++        content.addView(TextView(context).apply {
++            text = StagedDraft.chipText(draft); textSize = 15f; setSingleLine(); ellipsize = TextUtils.TruncateAt.END
++            gravity = Gravity.CENTER_VERTICAL; setTextColor(theme.accentKeyTextColor)
++            background = GradientDrawable().apply { setColor(theme.accentKeyBackgroundColor); cornerRadius = dp(8).toFloat() }
++            setPadding(dp(10), 0, dp(10), 0)
++            maxWidth = (resources.displayMetrics.widthPixels - dp(80)).coerceAtLeast(dp(180))
++            contentDescription = "插入草稿：${draft.text}"; tooltipText = "长按查看完整草稿"
++            setOnClickListener { insertDraft(draft, session, ic) }
++            setOnLongClickListener {
++                if (current(session, ic)) showPreview(
++                    draft.text, session, ic,
++                    title = StagedDraft.previewTitle(draft),
++                    confirmLabel = "插入草稿",
++                    confirmDescription = "插入待发送草稿",
++                    onConfirm = { insertDraft(draft, session, ic) }
++                )
++                true
++            }
++        }, LayoutParams(-2, dp(30)).apply {
++            gravity = Gravity.CENTER_VERTICAL; setMargins(dp(8), 0, dp(8), 0)
++        })
++        operation("清除", "清除待发送草稿") { clearDraft(draft.packageName) }
++        visibility = VISIBLE; onVisibilityChanged(true)
++    }
++    private fun insertDraft(draft: StagedDraft, session: Int, ic: InputConnection) {
++        if (!current(session, ic)) return
++        dismiss()
++        service.commitText(draft.text)
++        service.lifecycleScope.launch(Dispatchers.IO) {
++            runCatching { call(context, StagedDraft.consumeRequest(draft)) }
++        }
++    }
++    private fun clearDraft(packageName: String) {
++        dismiss()
++        service.lifecycleScope.launch(Dispatchers.IO) {
++            runCatching { call(context, StagedDraft.clearRequest(packageName)) }
++        }
++    }
+     private fun request(fresh: Boolean) {
+         val info = activeInfo ?: return
+         val flags = activeFlags ?: return
+@@ -153,7 +209,15 @@ class AiRepliesBar(
+     private fun insert(text: String, session: Int, ic: InputConnection) {
+         if (current(session, ic)) { dismiss(); service.commitText(text) }
+     }
+-    private fun showPreview(text: String, session: Int, ic: InputConnection) {
++    private fun showPreview(
++        text: String,
++        session: Int,
++        ic: InputConnection,
++        title: String = "完整回复",
++        confirmLabel: String = "填入这句",
++        confirmDescription: String = "填入完整回复",
++        onConfirm: () -> Unit = { insert(text, session, ic) }
++    ) {
+         preview?.dismiss()
+         val location = IntArray(2); getLocationOnScreen(location)
+         val width = (resources.displayMetrics.widthPixels - dp(32)).coerceAtMost(dp(480))
+@@ -162,10 +226,10 @@ class AiRepliesBar(
+             orientation = VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(12))
+             background = GradientDrawable().apply { setColor(theme.popupBackgroundColor); cornerRadius = dp(16).toFloat(); setStroke(dp(1), theme.dividerColor) }
+         }
+-        panel.addView(TextView(context).apply { this.text = "完整回复"; textSize = 13f; setTextColor(theme.candidateCommentColor); setPadding(0, 0, 0, dp(10)) })
++        panel.addView(TextView(context).apply { this.text = title; textSize = 13f; setTextColor(theme.candidateCommentColor); setPadding(0, 0, 0, dp(10)) })
+         val body = TextView(context).apply {
+             this.text = text; textSize = 18f; setTextColor(theme.popupTextColor); setLineSpacing(dp(3).toFloat(), 1f)
+-            contentDescription = "完整回复：$text"
++            contentDescription = "$title：$text"
+         }
+         body.measure(MeasureSpec.makeMeasureSpec(width - dp(32), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+         val available = (location[1] - top - dp(120)).coerceAtLeast(dp(48))
+@@ -177,8 +241,8 @@ class AiRepliesBar(
+             if (primary) background = GradientDrawable().apply { setColor(theme.accentKeyBackgroundColor); cornerRadius = dp(10).toFloat() }
+             setPadding(dp(14), 0, dp(14), 0); setOnClickListener { click() }
+         }
+-        buttons.addView(button("关闭", "关闭完整回复") { preview?.dismiss() }, LayoutParams(-2, dp(40)))
+-        buttons.addView(button("填入这句", "填入完整回复", true) { insert(text, session, ic) }, LayoutParams(-2, dp(40)))
++        buttons.addView(button("关闭", "关闭预览") { preview?.dismiss() }, LayoutParams(-2, dp(40)))
++        buttons.addView(button(confirmLabel, confirmDescription, true) { onConfirm() }, LayoutParams(-2, dp(40)))
+         panel.addView(buttons, LayoutParams(-1, -2))
+         panel.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+         val window = PopupWindow(panel, width, -2, false).apply {
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/ai/StagedDraft.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/ai/StagedDraft.kt
+new file mode 100644
+index 0000000..75bde9e
+--- /dev/null
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/ai/StagedDraft.kt
+@@ -0,0 +1,48 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++package org.fcitx.fcitx5.android.input.ai
++
++import org.json.JSONObject
++
++/** Package-scoped unsent draft staged by Taku Assistant for InputConnection insertion. */
++data class StagedDraft(
++    val id: String,
++    val packageName: String,
++    val text: String,
++    val targetUrl: String = "",
++    val label: String = ""
++) {
++    companion object {
++        fun peekRequest(packageName: String): JSONObject =
++            JSONObject().put("action", "draft_peek").put("foreground", packageName)
++
++        fun consumeRequest(draft: StagedDraft): JSONObject =
++            JSONObject().put("action", "draft_consume").put("id", draft.id).put("foreground", draft.packageName)
++
++        fun clearRequest(packageName: String): JSONObject =
++            JSONObject().put("action", "draft_clear").put("foreground", packageName)
++
++        fun parse(response: JSONObject?, expectedPackage: String): StagedDraft? {
++            if (response == null || !response.optBoolean("available", false)) return null
++            val id = response.optString("draftId", "").trim()
++            val pkg = response.optString("packageName", "").trim()
++            val text = response.optString("text", "")
++            if (id.isEmpty() || pkg != expectedPackage || text.isBlank()) return null
++            return StagedDraft(
++                id = id,
++                packageName = pkg,
++                text = text,
++                targetUrl = response.optString("targetUrl", "").trim(),
++                label = response.optString("label", "").trim()
++            )
++        }
++
++        fun chipText(draft: StagedDraft): String {
++            val singleLine = draft.text.replace(Regex("[\\r\\n\\t]+"), " ").trim()
++            return if (draft.label.isNotEmpty()) "插入草稿 · ${draft.label}：$singleLine"
++            else "插入草稿：$singleLine"
++        }
++
++        fun previewTitle(draft: StagedDraft): String =
++            if (draft.label.isNotEmpty()) "待发送草稿 · ${draft.label}" else "待发送草稿"
++    }
++}
+diff --git a/app/src/test/java/org/fcitx/fcitx5/android/input/ai/StagedDraftTest.kt b/app/src/test/java/org/fcitx/fcitx5/android/input/ai/StagedDraftTest.kt
+new file mode 100644
+index 0000000..bb81ca5
+--- /dev/null
++++ b/app/src/test/java/org/fcitx/fcitx5/android/input/ai/StagedDraftTest.kt
+@@ -0,0 +1,57 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++package org.fcitx.fcitx5.android.input.ai
++
++import org.json.JSONObject
++import org.junit.Assert.*
++import org.junit.Test
++
++class StagedDraftTest {
++    @Test fun parsesMatchingPackageDraft() {
++        val raw = JSONObject()
++            .put("available", true)
++            .put("draftId", "11111111-2222-3333-4444-555555555555")
++            .put("packageName", "com.zhiliaoapp.musically")
++            .put("text", "巴黎铁塔夜景太好看了\n赞！")
++            .put("targetUrl", "https://www.tiktok.com/@creator/video/7400000000000000001")
++            .put("label", "TikTok 评论")
++        val draft = StagedDraft.parse(raw, "com.zhiliaoapp.musically")
++        assertNotNull(draft)
++        assertEquals("11111111-2222-3333-4444-555555555555", draft!!.id)
++        assertEquals("巴黎铁塔夜景太好看了\n赞！", draft.text)
++        assertEquals("插入草稿 · TikTok 评论：巴黎铁塔夜景太好看了 赞！", StagedDraft.chipText(draft))
++        assertEquals("待发送草稿 · TikTok 评论", StagedDraft.previewTitle(draft))
++    }
++
++    @Test fun rejectsUnavailableMismatchedOrBlankDraft() {
++        val valid = JSONObject()
++            .put("available", true)
++            .put("draftId", "11111111-2222-3333-4444-555555555555")
++            .put("packageName", "com.zhiliaoapp.musically")
++            .put("text", "Hello")
++        assertNull(StagedDraft.parse(null, "com.zhiliaoapp.musically"))
++        assertNull(StagedDraft.parse(JSONObject().put("available", false), "com.zhiliaoapp.musically"))
++        assertNull(StagedDraft.parse(valid, "com.example.other"))
++        assertNull(StagedDraft.parse(JSONObject(valid.toString()).put("text", "   "), "com.zhiliaoapp.musically"))
++        assertNull(StagedDraft.parse(JSONObject(valid.toString()).put("draftId", ""), "com.zhiliaoapp.musically"))
++    }
++
++    @Test fun buildsExpectedProviderRequestsAndUnlabeledCopy() {
++        val draft = StagedDraft(
++            id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
++            packageName = "com.zhiliaoapp.musically",
++            text = "Nice video"
++        )
++        assertEquals("插入草稿：Nice video", StagedDraft.chipText(draft))
++        assertEquals("待发送草稿", StagedDraft.previewTitle(draft))
++        val peek = StagedDraft.peekRequest("com.zhiliaoapp.musically")
++        assertEquals("draft_peek", peek.getString("action"))
++        assertEquals("com.zhiliaoapp.musically", peek.getString("foreground"))
++        val consume = StagedDraft.consumeRequest(draft)
++        assertEquals("draft_consume", consume.getString("action"))
++        assertEquals(draft.id, consume.getString("id"))
++        assertEquals(draft.packageName, consume.getString("foreground"))
++        val clear = StagedDraft.clearRequest("com.zhiliaoapp.musically")
++        assertEquals("draft_clear", clear.getString("action"))
++        assertEquals("com.zhiliaoapp.musically", clear.getString("foreground"))
++    }
++}
