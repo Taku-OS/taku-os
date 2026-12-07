@@ -11,6 +11,7 @@ service taku_broker /system_ext/bin/taku-runtime-start broker
     user system
     group system shell inet input graphics
     seclabel u:r:taku_broker:s0
+    setenv TMPDIR /data/local/agentos/tmp
     disabled
     restart_period 10
 
@@ -19,6 +20,7 @@ service taku_display /system_ext/bin/taku-runtime-start display
     user system
     group system shell inet input graphics
     seclabel u:r:taku_display:s0
+    setenv TMPDIR /data/local/agentos/tmp
     disabled
     restart_period 10
 
