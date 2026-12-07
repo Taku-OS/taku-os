@@ -120,9 +120,14 @@ contract; do not invent a `notebook_save` phone tool or insert private database 
    page or unavailable public metadata remains unresolved. Do not scrape tokens,
    read private app storage or disable clipboard safeguards to make it pass.
 4. `notebook_read_video` currently decodes linked public X videos, not TikTok;
-   TikTok returns `VIDEO_SOURCE_UNSUPPORTED`. Use verified TikTok screen evidence
-   and its limits, and do not claim complete video/audio extraction or reuse an
-   unrelated X clip. `NotebookPublicPost` provides metadata, not decoded frames.
+   TikTok returns `VIDEO_SOURCE_UNSUPPORTED`. For full visual + audio questions
+   about a public TikTok URL (up to 55 minutes, without saving local files to
+   the user's gallery), call `taku_phone.understand_video({"url":...,"question":...,"mode":"auto"})`
+   (or `mode:"transcript"` for speech/subtitles only) when cloud video analysis
+   is configured. If `VIDEO_UNDERSTAND_NOT_CONFIGURED`, `VIDEO_NOT_FOUND_OR_PRIVATE`,
+   or `VIDEO_PROVIDER_TIMEOUT` occurs, fall back to verified TikTok screen
+   evidence and report the exact limit honestly. `NotebookPublicPost` provides
+   metadata, not decoded frames.
 5. Read `notebook_lists` and its user-authored inclusion rules. Reuse the matching
    list; call `notebook_create_list` only when requested. With IDs from actual
    readback, use `notebook_edit` to move the saved item or append attributed facts.

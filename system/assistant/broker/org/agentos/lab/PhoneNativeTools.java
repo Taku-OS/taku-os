@@ -28,6 +28,12 @@ final class PhoneNativeTools {
     .put("targetUrl",string(2048)).put("label",string(120)));
   stageDraft.getJSONObject("inputSchema").put("required",new JSONArray().put("packageName").put("text"));
   tools.put(stageDraft);
+  JSONObject understandVideo=tool("understand_video","Analyze a public social video URL (TikTok, YouTube, Instagram, X, Facebook) for visuals and/or spoken content via the configured cloud video understanding provider (Supadata for social links up to 55 minutes; Gemini API for long-form public YouTube links when configured). Never saves local videos to the user's gallery. Use mode=transcript for spoken captions only, or mode=extract/auto for visual + audio questions.",new JSONObject()
+    .put("url",string(VideoUnderstandClient.MAX_URL_LENGTH))
+    .put("question",string(VideoUnderstandClient.MAX_QUESTION_LENGTH))
+    .put("mode",new JSONObject().put("type","string").put("enum",new JSONArray().put("auto").put("extract").put("transcript"))));
+  understandVideo.getJSONObject("inputSchema").put("required",new JSONArray().put("url").put("question"));
+  tools.put(understandVideo);
   tools.put(tool("device_info","Read actual Android version, model and independent display id.",new JSONObject()));
   tools.put(tool("apps","Discover actual apps on this Android device and its current user before choosing apps for a task. Query a visible name (including Chinese) or package name; an empty query lists launcher apps. Results are paginated and refreshed from PackageManager. Installed/launchable/allowed do not prove login, background compatibility or business capabilities. This read-only discovery needs no execution screen.",new JSONObject()
     .put("query",new JSONObject().put("type","string").put("maxLength",200))
@@ -288,6 +294,10 @@ final class PhoneNativeTools {
    String pkg=args.getString("packageName");
    WorkspacePolicy.requireAppAllowed(pkg);
    return text(ImeDraftStore.shared().stage(pkg,args.getString("text"),args.optString("targetUrl",""),args.optString("label",""),System.currentTimeMillis()).toString());
+  }
+  if(name.equals("understand_video")){
+   return text(new VideoUnderstandClient().understand(
+     args.getString("url"),args.getString("question"),args.optString("mode","auto"),VideoUnderstandClient.loadConfig()).toString());
   }
   String thread = p.optString("threadId");
   if (name.equals("request_apps")) {

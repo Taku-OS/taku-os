@@ -81,6 +81,14 @@ Second local iteration on `feat/tiktok-p0-closure` added two universal main-fram
 2. **Official TikTok public `oEmbed` support in `NotebookPublicPost`**:
    - Tries `https://www.tiktok.com/oembed?url=<canonical>` first via `parseTiktokOembed` (strictly requiring `type=="video"`, exact video ID match via `embed_product_id` or `html` `data-video-id` / bounded `/player/v1/<id>`, and verified author handle match via `author_unique_id` / `author_url`), falling back cleanly to HTML rehydration when oEmbed is unavailable.
    - `NotebookVideoReader` / `NotebookVideoSource` remains X-only (`VIDEO_SOURCE_UNSUPPORTED` for TikTok).
+3. **Cloud video understanding (`VideoUnderstandClient` + `taku_phone.understand_video`)**:
+   - Adds universal `taku_phone.understand_video({url, question, mode})` (blocked in `readOnly`, approval-gated in `ask`, zero local gallery files).
+   - Routes public TikTok / Instagram / X / Facebook / YouTube links (up to 55 min) to Supadata (`/v1/extract` async visual+audio Q&A and `/v1/transcript` timestamped subtitles), and optionally routes multi-hour public YouTube links directly to Google Gemini API (`fileData.fileUri`) when `geminiApiKey` is configured in private `/data/local/agentos/video-understand.json`.
+   - **Live host verification against real public TikTok URLs (2026-12-07, zero secrets stored/logged)**:
+     - `extract` on `@scout2015/video/6718335390845095173`: PASS in `29.7s` — identified black-and-white Pomeranian on yacht/poolside, fish interaction, swimming jump, and background-music-only audio (`localFileSaved: false`).
+     - `transcript` on `@tiktok/video/7106594312292453675`: PASS in `6.4s` — returned timestamped English segment (`offset: 14260ms`, `"We'll see you next time."`).
+     - `extract` on `@tiktok/video/7106594312292453675`: PASS in `10.8s` — identified Minecraft frog pond build, on-screen `"10秒内能找到多少只青蛙"` challenge text, and ending answer (`15 frogs`).
+     - `@bellapoarch/video/6862153058223197445`: `transcript` returned HTTP 404 (`VIDEO_NOT_FOUND_OR_PRIVATE`, unavailable/restricted upstream) and `extract` timed out at 90s (`VIDEO_PROVIDER_TIMEOUT`), confirming unavailable/private links must fail cleanly and fall back to on-screen evidence.
 
 Host tests load the actual skill asset and cover fresh native-turn installation/discovery, official-byte receipt/update, retained local edits and correct context hash, isolation from the specialized open-access updater, `ImeDraftStore` invariants (35 checks), `stage_draft` routing/approval (NativeBridgeRoutingTest 151 checks), and `parseTiktokOembed` validation (`NotebookSourceReviewTest`).
 
