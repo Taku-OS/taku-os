@@ -132,7 +132,7 @@ The full image build currently targets Pixel 9. Its controller is `python3 scrip
 
 Prepare runtime assets with `python3 scripts/prepare-image-assets.py`, which reads [runtime-assets.lock.json](../image/runtime-assets.lock.json). Then run the controller through `start`, `status` and `logs`, `verify`, and `export`.
 
-Run `python3 scripts/doctor.py --rom --network` first. The Dockerfile, pinned runtime source-build script and pinned release assets are publicly accessible, though a complete ROM cold build from anonymous inputs has not yet passed; see [open-source readiness](archive/open-source-readiness.md). Existing release input hashes must not be edited to bless an unbuilt component.
+Run `python3 scripts/doctor.py --rom --network` first. The Dockerfile, pinned runtime source-build script and pinned release assets are served without credentials. The network probe downloads one byte of each locked asset and fails when the published size differs from the lock; `prepare-image-assets.py` then verifies every SHA-256. A complete ROM cold build from anonymous inputs has not yet passed; see [open-source readiness](archive/open-source-readiness.md) for the boundaries recorded before publication. Existing release input hashes must not be edited to bless an unbuilt component.
 
 ## Common problems
 
