@@ -62,7 +62,7 @@ internal class AgentGatewayProtocol private constructor() {
             "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel",
             "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "readAccount", "openAssistantConnection",
-            "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
+            "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
@@ -319,6 +319,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "resetAppPermission" -> java.util.Set.of("packageName")
                 "connectJev" -> java.util.Set.of("key")
                 // The password is the secret field's descriptor, never a JSON field.
+                "relayControl" -> setOf("operation", "args")
                 "takuAccountLogin" -> java.util.Set.of("email")
                 else -> java.util.Set.of()
             }

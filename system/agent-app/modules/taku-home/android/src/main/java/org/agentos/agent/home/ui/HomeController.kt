@@ -308,7 +308,7 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
    * Pager pages: the feed, all displayed home pages, then panels. While dragging, an empty
    * destination is inserted after the home pages and before panels.
    */
-  private val pagerOrder get() = HomePagerOrder(displayPages.size, panelSlots, drag.item != null && homeLayout.mode == HomeMode.PAGES)
+  private val pagerOrder get() = HomePagerOrder(displayPages.size, panelSlots, drag.item != null && homeLayout.mode == HomeMode.PAGES, BUILTIN_PAGES)
   val pageCount: Int get() = pagerOrder.pageCount
   /** The home page shown at pager [page], or null on the feed, the panel pages and the notice. */
   fun homePageAt(page: Int): Int? = pagerOrder.homeAt(page)
@@ -319,10 +319,13 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   /** The page of [panelId], or null when the directory does not hold it now. */
   fun panelPage(panelId: String): Int? = availablePanelIds.indexOf(panelId).takeIf { it >= 0 }?.let(pagerOrder::panelPage)
   val updateRequiredPage: Int? get() = if (panelsUpdateRequired) pagerOrder.panelPage(0) else null
+  /** Home's built-in My projects page, right after the home pages; never a directory Panel. */
+  val myProjectsPage: Int get() = pagerOrder.builtinPage(0)
   /** The page's stable key: a Panel page is its `panelId`, so a moved page keeps its identity. */
   fun pageKey(page: Int): String = when {
     page == PAGE_FEED -> "feed"
     else -> homePageAt(page)?.let { "home:$it" }
+      ?: pagerOrder.builtinAt(page)?.let { org.agentos.agent.home.steward.MyProjectsHome.PAGE_KEY }
       ?: panelAt(page)?.let { "panel:$it" }
       ?: if (page == updateRequiredPage) "panels:update" else "page:$page"
   }
@@ -644,5 +647,7 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
     const val ANIMATOR_TIMEOUT_MS = 500L
     const val TAG = "TakuHome"
     const val DUST_MS = 1100
+    /** My projects (see steward/MyProjectsHome). */
+    const val BUILTIN_PAGES = 1
   }
 }

@@ -1649,6 +1649,37 @@ first unlock following reboot.
 
 Use `cmd statusbar island collapse` for the same presentation dismissal as the accessible Dismiss action or upward swipe. Read back `presentation.card` (null) and `presentation.reason`. Collapse leaves tasks and voice running; use `assistant/voice-cancel` to stop input separately. New explicit interaction increments `assistant/get.expansionRequest`; passive updates honor dismissal. See the installed Taku Island skill for its provider and Quickstep recents.
 
+## Taku Relay
+
+The owner’s Relay account and computer bindings are shared with My projects.
+Use `content call --uri content://org.agentos.assistant.open-access --method <method> --arg '<json>'`.
+Use an empty object for methods without arguments. A pairing approval binds a computer
+to the account. Access to shared projects still requires the computer’s existing Steward pairing.
+
+| Method | Arguments | Scope | Result |
+| --- | --- | --- | --- |
+| `taku_relay/status` | None | `taku.control` | `signedIn`, `environment` |
+| `taku_relay/regions` | None | `taku.control` | Available Relay regions |
+| `taku_relay/quota` | None | `taku.control` | `used`, `limit`, `effectivePlan`, `overLimit`, `upgradeRequired` |
+| `taku_relay/machines` | None | `taku.control` | Machines, targets, status, online state and quota |
+| `taku_relay/pairing/inspect` | `code`, format `XXXX-XXXX` | `taku.root` | Computer name, fingerprint and quota to review |
+| `taku_relay/pairing/approve` | `code`, optional `displayName`, `relayRegion` | `taku.root` | The bound machine |
+| `taku_relay/pairing/deny` | `code` | `taku.root` | `status: "denied"` |
+| `taku_relay/machines/update` | `machineId`, at least one of `displayName`, `relayRegion` | `taku.root` | The updated machine |
+| `taku_relay/machines/revoke` | `machineId` | `taku.root` | `revoked` and independently `kicked` |
+| `taku_relay/client-keys` | None | `taku.control` | Public key IDs, fingerprints and status |
+| `taku_relay/client-keys/revoke` | `clientKeyId` | `taku.root` | `revoked` |
+
+Machine and client key IDs are UUIDs. Review the name, fingerprint and quota with the user
+before approving. Errors include `ERR_NOT_SIGNED_IN`, `ERR_RELAY_SIGN_IN`, `ERR_SESSION_REPLACED`,
+`ERR_INVALID_REQUEST`, `PAIRING_NOT_FOUND`, `MACHINE_LIMIT_REACHED`, `MACHINE_NOT_FOUND`,
+`MACHINE_OFFLINE`, `MACHINE_REVOKED`, `MACHINE_SUSPENDED` and `RATE_LIMITED`. Worker errors
+can include `details.retryAfter` in seconds or the quota fields on a limit rejection.
+A binding is removed when `revoked` is true. A false `kicked` means the edge has yet to confirm
+disconnection. After an ambiguous write failure, read the current state before retrying.
+The Assistant retains the Taku account credential. Key registration and session bootstrap are
+available only through the signature-checked native gateway.
+
 ## Onboarding accounts and Jev
 
 All `jev/*` and `account/login/*` operations require `taku.root` for ordinary

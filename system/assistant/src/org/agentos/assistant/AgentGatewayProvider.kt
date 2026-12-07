@@ -87,6 +87,7 @@ class AgentGatewayProvider : ContentProvider() {
     }
 
     override fun onCreate(): Boolean {
+        TakuRelayControl.install(context!!)
         submissions = AgentGatewaySubmissions.get(context!!.filesDir)
         matters = MatterRuntime.get(context!!)
         matterStreams = MatterStreams(matters)
@@ -132,7 +133,7 @@ class AgentGatewayProvider : ContentProvider() {
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
             method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events") ||
-            method in TakuAccountUi.ACTIONS) {
+            method == "relayControl" || method in TakuAccountUi.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
         if ("nativeMatter" == method || "nativeAudio" == method) {
@@ -162,6 +163,7 @@ class AgentGatewayProvider : ContentProvider() {
                 method == AgentGatewayProtocol.LIVE_SEND_MESSAGE -> liveSend(request, extras)
                 method.startsWith("accounts/") -> AssistantAccounts.command(context!!, method, request, extras, challenge = true)
                 method == "manageAssistant" -> AssistantManagement.execute(context!!, request, extras)
+                method == "relayControl" -> TakuRelayControl.gateway(context!!, request)
                 method in TakuAccountUi.ACTIONS -> TakuAccountUi.execute(context!!, method, request, extras)
                 method.startsWith("requests/") -> AssistantRequests.execute(method, request, extras, trusted = true)
                 else -> execute(method, request, callerUid)
