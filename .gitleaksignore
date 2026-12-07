@@ -31,3 +31,5 @@ b515282f7f0b0b2a85fa6d3d46cb0ba0ce9f6ef4:image/runtime-assets.lock.json:generic-
 # PR #138 review-fix commit: FalKeyStore passed the matting preferences file name and Keystore alias
 # inline (names, not secrets). The next commit restores the named constants.
 1f368f6bbb098f7bca1bd62a0a051118f58b63f1:system/tryon/app/src/org/taku/tryon/data/FalKeyStore.java:generic-api-key:17
+# Live Talk open fixture: `requestKey` is a synthetic RFC 4122 example UUID, not a credential.
+30c4d55790d01b01f77fa0f3e0d9331fc9b6a148:system/audio-engine/tests/AudioParametersLiveTest.kt:generic-api-key:57
