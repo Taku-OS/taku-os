@@ -4,33 +4,32 @@ import {AppState} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useStore} from 'zustand';
 import {useShallow} from 'zustand/react/shallow';
-import {BridgeClient} from './client.ts';
-import {openSse} from './sse.ts';
-import {bridgeAuth, cancelSessionNotification, mirrorComputers, postNotification, syncIsland} from './native.ts';
+import {
+  cancelSessionNotification, nativeClient, pairedComputers, postNotification,
+  removePairing, syncIsland, watchPairings,
+} from './native.ts';
 import {islandReady, islandSnapshot} from './island.ts';
 import {StewardRuntime, type StewardState} from './runtime.ts';
 
-const STORAGE_KEY = 'taku.steward/computers.v1';
 /** Names, unread marks and Settled state kept on this phone only. */
 const MARKS_KEY = 'taku.steward/marks.v1';
 /** Unsent composer text per `${computerId}/${sessionId}`, kept until it is sent. */
 const DRAFTS_KEY = 'taku.steward/drafts.v1';
 
 export const steward = new StewardRuntime({
-  readComputers: () => AsyncStorage.getItem(STORAGE_KEY),
-  writeComputers: json => AsyncStorage.setItem(STORAGE_KEY, json),
+  readComputers: pairedComputers,
+  removeComputer: removePairing,
   readMarks: () => AsyncStorage.getItem(MARKS_KEY),
   writeMarks: json => AsyncStorage.setItem(MARKS_KEY, json),
   readDrafts: () => AsyncStorage.getItem(DRAFTS_KEY),
   writeDrafts: json => AsyncStorage.setItem(DRAFTS_KEY, json),
-  makeClient: (baseUrl, token) => new BridgeClient(baseUrl, token, undefined, 8000, bridgeAuth),
-  openStream: openSse,
-  notify: (trigger, computerId) => { postNotification(trigger, computerId); },
+  makeClient: nativeClient,
+  notify: postNotification,
   cancelNotification: cancelSessionNotification,
-  mirror: mirrorComputers,
   now: () => Date.now(),
 });
 
+let pairingWatch: ReturnType<typeof watchPairings>;
 let foregroundWatch: {remove(): void} | null = null;
 
 // The Activity island follows the sessions that need attention; only a changed snapshot crosses the bridge.
@@ -48,6 +47,7 @@ steward.store.subscribe((state, previous) => {
 /** Starts the runtime once per process; any My projects surface may call it. */
 export function startSteward(): void {
   void steward.start();
+  pairingWatch ??= watchPairings(({accountChanged}) => { void steward.syncPairings(accountChanged); });
   // Back in front: probe and replace a dead stream at once (it resumes from its last event id);
   // leaving: write the unsent drafts before the process may go.
   foregroundWatch ??= AppState.addEventListener('change', status => {

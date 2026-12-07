@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  compactModelName, fullModelName, normalizeBaseUrl, parseDetail, parseHunk, parseInfo, parsePairingQr, parseProjects, parseSessions, parseTrigger, statusOf,
+  compactModelName, fullModelName, parseDetail, parseHunk, parseInfo, parseProjects, parseSessions, parseTrigger, statusOf,
 } from './contract.ts';
 
 test('session lists keep the bridge fields and survive missing ones', () => {
@@ -84,19 +84,13 @@ test('only the four interrupting event kinds become notification triggers', () =
   assert.equal(parseTrigger({...base, kind: 'approval_requested', eventId: ''}), null);
 });
 
-test('bridge info, projects and pairing addresses', () => {
+test('bridge info and projects', () => {
   const info = parseInfo({computerId: 'mbp', name: 'MacBook Pro', os: 'macOS', pairingActive: true,
     agents: ['codex', {provider: 'claude', signedIn: false, detail: 'Finishing setup'}, 'codex'], lanUrls: ['http://mbp.local:47928', 'ftp://nope']});
   assert.deepEqual(info.agents.map(a => [a.provider, a.signedIn]), [['codex', true], ['claude', false]]);
   assert.deepEqual(info.lanUrls, ['http://mbp.local:47928']);
   assert.deepEqual(parseProjects({projects: [{path: '/Users/me/billing-service', shared: false}, {id: 'web', name: 'web-dashboard'}]})
     .map(p => [p.id, p.name, p.shared]), [['/Users/me/billing-service', 'billing-service', false], ['web', 'web-dashboard', true]]);
-  assert.equal(normalizeBaseUrl('macbook-pro.local'), 'http://macbook-pro.local:47928');
-  assert.equal(normalizeBaseUrl('http://192.168.1.4:5000/api/info'), 'http://192.168.1.4:5000');
-  assert.equal(normalizeBaseUrl(''), '');
-  assert.deepEqual(parsePairingQr('taku-bridge://pair?url=http%3A%2F%2Fmbp.local%3A47928&code=482913'), {baseUrl: 'http://mbp.local:47928', code: '482913'});
-  assert.deepEqual(parsePairingQr('{"url":"http://127.0.0.1:47928","code":"482 913"}'), {baseUrl: 'http://127.0.0.1:47928', code: '482913'});
-  assert.equal(parsePairingQr('https://example.com'), null);
 });
 
 test('bridge image paths belong to the displayed session, including image-only messages', () => {

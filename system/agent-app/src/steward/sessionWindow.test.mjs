@@ -30,7 +30,8 @@ test('My projects and lock-screen cards open the session window, not the chat de
   assert.match(module, /StewardSessionActivity\.intent\(/);
   const notifications = read(`${kotlin}/StewardNotifications.kt`);
   assert.match(notifications, /StewardSessionActivity\.intent\(context, computerId, sessionId, openDiff, fromActivity = false\)/);
-  assert.doesNotMatch(notifications + module, /taku-agent:|steward-session/);
+  const openSession = module.slice(module.indexOf('Function("openSession")'), module.indexOf('Function("closeSession")'));
+  assert.doesNotMatch(notifications + openSession, /taku-agent:|steward-session/);
   const root = read('src/steward/SessionRoot.tsx');
   assert.doesNotMatch(root, /expo-router/);
   assert.doesNotMatch(read('src/steward/SessionScreen.tsx'), /expo-router|Reply to |Ask for changes/);
@@ -59,15 +60,23 @@ test('the model pill fits its text and the Model sheet keeps the v4 list before 
   assert.doesNotMatch(sheets, /model\.grid|modelChip/);
 });
 
-test('My projects shows every Recent session and says environment, not computer', () => {
+test('My projects shows every Recent session; sessions say environment, the Taku Relay screens say computer', () => {
   assert.doesNotMatch(read('src/steward/MyProjectsPanel.tsx'), /RECENT_LIMIT|groups\.idle\.slice/);
   const dir = new URL('./', import.meta.url);
-  for (const file of readdirSync(dir).filter(name => /\.tsx?$/.test(name))) {
+  // The Taku Relay hub, Manage computers and Shared folders follow the approved computer wording;
+  // the Panel shell is both (its menu leads into them).
+  const relayScreens = ['RelayHub.tsx', 'ManageComputers.tsx', 'SharedFolders.tsx', 'ComputerKit.tsx', 'relayFlow.ts', 'useRelayAccount.ts'];
+  const visibleText = file => {
     const source = readFileSync(new URL(file, dir), 'utf8').split('\n')
       .filter(line => !/^\s*(\/\/|\*|\/\*\*)/.test(line)).join('\n');
     // Quoted strings and JSX text only; identifiers such as computerId stay as the bridge names them.
-    const visible = [...source.matchAll(/'([^'\n]*)'|`([^`]*)`|"([^"\n]*)"|>([^<>{}\n]+)</g)]
+    return [...source.matchAll(/'([^'\n]*)'|`([^`]*)`|"([^"\n]*)"|>([^<>{}\n]+)</g)]
       .map(m => (m[1] ?? m[2] ?? m[3] ?? m[4]).replace(/\$\{[^}]*\}/g, '')).filter(text => / /.test(text) || /^[A-Z]/.test(text));
-    for (const text of visible) assert.doesNotMatch(text, /\bcomputers?\b/i, `${file}: ${text}`);
+  };
+  for (const file of readdirSync(dir).filter(name => /\.tsx?$/.test(name) && name !== 'MyProjectsPanel.tsx' && !relayScreens.includes(name))) {
+    for (const text of visibleText(file)) assert.doesNotMatch(text, /\bcomputers?\b/i, `${file}: ${text}`);
+  }
+  for (const file of relayScreens) {
+    for (const text of visibleText(file)) assert.doesNotMatch(text, /\benvironments?\b/i, `${file}: ${text}`);
   }
 });

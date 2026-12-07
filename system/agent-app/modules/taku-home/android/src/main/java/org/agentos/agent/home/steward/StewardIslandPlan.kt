@@ -26,7 +26,7 @@ object StewardIslandPlan {
   data class Session(
     val computerId: String, val sessionId: String, val title: String, val attention: Attention,
     val summary: String, val updatedAt: Long, val requestId: String = "", val approvalId: String = "",
-    val provider: String = "", val eventId: String = "",
+    val provider: String = "", val eventId: String = "", val pairingVersion: String = "",
   ) {
     val key: String get() = "$computerId/$sessionId"
     val identifiedRequest: String get() = requestId.ifBlank { approvalId }
@@ -79,7 +79,8 @@ object StewardIslandPlan {
       }
       Session(value.optString("computerId"), value.optString("sessionId"), value.optString("title"),
         attention, value.optString("summary"), value.optLong("updatedAt"), value.optString("requestId"),
-        value.optString("approvalId"), normalizeProvider(value.optString("provider")), value.optString("eventId"))
+        value.optString("approvalId"), normalizeProvider(value.optString("provider")),
+        eventId = value.optString("eventId"), pairingVersion = value.optString("pairingVersion"))
         .takeIf { it.computerId.isNotBlank() && it.sessionId.isNotBlank() }
     }
   }
@@ -113,6 +114,11 @@ object StewardIslandPlan {
       resolved[key] = row.copy(requestId = row.identifiedRequest.ifBlank { requestId })
       rows = rows - key
       return true
+    }
+
+    fun removeComputers(computerIds: Set<String>) {
+      rows = rows.filterValues { it.computerId !in computerIds }
+      resolved.values.removeAll { it.computerId in computerIds }
     }
   }
 

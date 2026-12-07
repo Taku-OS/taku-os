@@ -1,9 +1,9 @@
 import test from 'node:test';
-import {fixtureAuth} from './test/bridgeAuth.mjs';
+import {fixtureClient} from './test/bridgeAuth.mjs';
 import assert from 'node:assert/strict';
-import {BridgeClient, BridgeError} from './client.ts';
-import {islandSessions} from './island.ts';
-import {StewardRuntime, candidateUrls, parseStoredComputers} from './runtime.ts';
+import {BridgeError} from './client.ts';
+import {islandReady, islandSessions, islandSnapshot} from './island.ts';
+import {StewardRuntime, parseStoredComputers} from './runtime.ts';
 
 /** A fake bridge per base URL: routes answer JSON, `down` hosts refuse to connect. */
 function bridges(routes) {
@@ -24,38 +24,36 @@ function bridges(routes) {
 
 function runtime({stored = [], routes = {}, now = () => Date.UTC(2026, 10, 30, 9, 42)} = {}) {
   const net = bridges(routes);
-  const notified = [], cancelled = [], resolved = [], mirrored = [], streams = [];
-  let saved = JSON.stringify(stored);
+  const notified = [], cancelled = [], resolved = [], streams = [];
+  let saved = stored;
+  const openStream = (url, handlers) => { const s = {url, handlers, closed: false, close() { s.closed = true; }}; streams.push(s); return s; };
   const steward = new StewardRuntime({
     readComputers: async () => saved,
-    writeComputers: async json => { saved = json; },
-    makeClient: (baseUrl, token) => new BridgeClient(baseUrl, token, net.fetchImpl, 500, fixtureAuth),
-    openStream: (url, headers, handlers) => { const s = {url, headers, handlers, closed: false, close() { s.closed = true; }}; streams.push(s); return s; },
+    removeComputer: async id => { saved = saved.filter(c => c.computerId !== id); },
+    makeClient: computer => fixtureClient(saved.find(c => c.computerId === computer.computerId).lastUrl, net.fetchImpl, openStream),
     notify: (trigger, computerId) => notified.push({trigger, computerId}),
     cancelNotification: (computerId, sessionId, request) => {
       const key = `${computerId}/${sessionId}`;
       cancelled.push(key);
       if (request) resolved.push([key, request]);
     },
-    mirror: computers => mirrored.push(computers),
     now,
   });
-  return {steward, net, notified, cancelled, resolved, mirrored, streams, saved: () => JSON.parse(saved)};
+  return {steward, net, notified, cancelled, resolved, streams, replace: next => { saved = next; }};
 }
 
-const mbp = {computerId: 'mbp', name: 'MacBook Pro', token: 'secret', urls: ['http://mbp.local:47928'], lastUrl: 'http://mbp.local:47928'};
+const mbp = {computerId: 'mbp', name: 'MacBook Pro', version: 'fixture-v1', lastUrl: 'http://mbp.local:47928'};
 const sessions = list => ({computer: {computerId: 'mbp', name: 'MacBook Pro'}, sessions: list});
 
-test('starting loads paired computers, mirrors them natively and opens one stream each', async t => {
-  const {steward, mirrored, streams} = runtime({stored: [mbp], routes: {'http://mbp.local:47928': {'GET /api/sessions': sessions([{id: 's1', status: 'running'}])}}});
+test('starting reads native pairings and opens one stream each', async t => {
+  const {steward, streams} = runtime({stored: [mbp], routes: {'http://mbp.local:47928': {'GET /api/sessions': sessions([{id: 's1', status: 'running'}])}}});
   t.after(() => steward.stop());
   await steward.start();
   await steward.refresh('mbp');
   assert.equal(steward.state.loaded, true);
-  assert.deepEqual(mirrored.at(-1), [{computerId: 'mbp', name: 'MacBook Pro', token: 'secret', pairedUrl: mbp.lastUrl, urls: [mbp.lastUrl]}]);
+  assert.equal(steward.computer('mbp').version, 'fixture-v1');
   assert.equal(streams.length, 1);
   assert.equal(streams[0].url, 'http://mbp.local:47928/api/events');
-  assert.equal(streams[0].headers.Authorization, 'Taku1 fixture GET /api/events');
   assert.equal(steward.state.live.mbp.online, true);
   assert.deepEqual(steward.scopedSessions().map(s => [s.computerName, s.session.id]), [['MacBook Pro', 's1']]);
 });
@@ -126,27 +124,6 @@ test('an approval already waiting at startup gets its exact command and action w
   assert.deepEqual(resolved, [['mbp/s1', 'approval-1']]);
 });
 
-test('LAN pairing never sends credentials to loopback or discovered addresses', async t => {
-  const loopback = 'http://127.0.0.1:47928';
-  const {steward, net, mirrored} = runtime({stored: [{...mbp, lastUrl: loopback, urls: [mbp.lastUrl, loopback]}],
-    routes: {[mbp.lastUrl]: {down: true}, [loopback]: {'GET /api/info': {computerId: 'mbp'}}}});
-  t.after(() => steward.stop());
-  await steward.start();
-  await assert.rejects(steward.refresh('mbp'));
-  assert.deepEqual(mirrored.at(-1)[0].urls, [mbp.lastUrl]);
-  assert.ok(net.calls.every(call => call.url.startsWith(mbp.lastUrl) && !call.headers.Authorization));
-});
-
-test('a loopback peer with the right public id and no proof receives no credentials', async t => {
-  const url = 'http://127.0.0.1:47928';
-  const {steward, net} = runtime({stored: [{...mbp, pairedUrl: url}], routes: {[url]: {'GET /api/info': {computerId: 'mbp'}}}});
-  t.after(() => steward.stop());
-  await steward.start();
-  await assert.rejects(steward.refresh('mbp'), {code: 'WRONG_ENVIRONMENT'});
-  assert.ok(net.calls.length);
-  assert.ok(net.calls.every(call => call.url.startsWith(url + '/api/info?') && !call.headers.Authorization));
-});
-
 test('a computer that answers nothing is offline with its last list, never replaced', async t => {
   const routes = {'http://mbp.local:47928': {'GET /api/sessions': sessions([{id: 's1', status: 'running'}])}};
   const {steward} = runtime({stored: [mbp], routes});
@@ -173,24 +150,18 @@ test('approve submits only the displayed approval, posts allow_once and clears t
   assert.ok(!net.calls.some(call => call.url.endsWith('/sessions/s1')));
   const approve = net.calls.find(c => c.url.endsWith('/approve'));
   assert.deepEqual(approve.body, {approvalId: 'ap-7', decision: 'allow_once'});
-  assert.equal(approve.headers.Authorization, 'Taku1 fixture POST /api/sessions/s1/approve');
   assert.ok(cancelled.includes('mbp/s1'));
   await steward.send('mbp', 's1', {text: 'Use exponential backoff', images: [{mime: 'image/jpeg', data: 'AAA'}], model: 'gpt-6.2-sol', reasoningEffort: 'high', speed: 'fast'});
   assert.deepEqual(net.calls.find(c => c.url.endsWith('/message')).body,
     {text: 'Use exponential backoff', images: [{mime: 'image/jpeg', data: 'AAA'}], model: 'gpt-6.2-sol', reasoningEffort: 'high', speed: 'fast'});
 });
 
-test('pairing saves the computer with its addresses and the bridge error codes survive', async t => {
-  const {steward, saved} = runtime({routes: {'http://127.0.0.1:47928': {'GET /api/sessions': sessions([])}}});
-  t.after(() => steward.stop());
-  await steward.start();
-  await steward.addComputer('http://127.0.0.1:47928', {token: 'tok', computer: {computerId: 'mbp', name: 'MacBook Pro', os: 'macOS', agents: [],
-    version: '1', pairingActive: false, lanUrls: ['http://mbp.local:47928'], location: 'Office'}, projects: []});
-  assert.equal(saved()[0].pairedUrl, 'http://127.0.0.1:47928');
-  assert.deepEqual(candidateUrls(saved()[0]), ['http://127.0.0.1:47928']);
-  assert.deepEqual(parseStoredComputers('{"bad":1}'), []);
-  const client = new BridgeClient('http://x', 't', async () => ({ok: false, status: 409, text: async () => '{"error":{"code":"INVALID_CODE","message":"Wrong code"}}'}));
-  await assert.rejects(client.pair('000000', 'Pixel'), error => error.code === 'INVALID_CODE' && error.message === 'Wrong code' && error.status === 409);
+test('native pairing projections deduplicate computers without retaining credentials', () => {
+  const result = parseStoredComputers([{...mbp, token: 'legacy'}, {...mbp, relay: true, version: 'v2'}]);
+  assert.equal(result.length, 1);
+  assert.equal(result[0].relay, true);
+  assert.equal(result[0].version, 'v2');
+  assert.ok(!Object.hasOwn(result[0], 'token'));
 });
 
 test('stale approval refreshes and never submits the replacement', async t => {
@@ -206,23 +177,53 @@ test('stale approval refreshes and never submits the replacement', async t => {
   assert.deepEqual(net.calls.filter(call => call.method === 'POST').map(call => call.body.approvalId), ['A']);
   const [{detail}] = Object.values(steward.state.details);
   assert.equal(detail.pendingApproval.id, 'B');
-  assert.deepEqual(detail.messages[0].images[0], {uri: mbp.lastUrl + image, headers: {Authorization: 'Taku1 fixture GET ' + image}});
+  assert.deepEqual(detail.messages[0].images[0], {uri: 'content://fixture' + image});
 });
 
-test('USB pairing saves only an mDNS alias that proved it owns the pairing secret', async t => {
-  const usb = 'http://127.0.0.1:47928';
-  const wrong = 'http://wrong.local:47928';
-  const {steward, net, saved} = runtime({routes: {[usb]: {'GET /api/sessions': sessions([])},
-    [wrong]: {'GET /api/info': {computerId: 'mbp'}}, [mbp.lastUrl]: {'GET /api/sessions': sessions([])}}});
+test('changing the native pairing generation drops an old stream and cached approval', async t => {
+  const {steward, replace, streams} = runtime({stored: [mbp], routes: {[mbp.lastUrl]: {'GET /api/sessions': sessions([])}}});
   t.after(() => steward.stop());
   await steward.start();
-  await steward.addComputer(usb, {token: 'test-secret', computer: {computerId: 'mbp', agents: [], lanUrls: [wrong, mbp.lastUrl]}});
-  assert.deepEqual(candidateUrls(saved()[0]), [mbp.lastUrl, usb]);
-  assert.ok(net.calls.filter(c => c.url.startsWith(wrong)).every(c => !c.headers.Authorization));
+  await steward.refresh('mbp');
+  steward.store.setState({grants: {'mbp/s': {all: true, classes: [], labels: []}}});
+  replace([{...mbp, version: 'fixture-v2'}]);
+  await steward.syncPairings();
+  assert.equal(streams[0].closed, true);
+  assert.deepEqual(steward.state.grants, {});
+  assert.equal(steward.computer('mbp').version, 'fixture-v2');
+});
+
+test('losing the Relay account keeps the LAN rows and sync time in the island snapshot', async t => {
+  const relay = {computerId: 'relay', name: 'Relay desktop', version: 'relay-v1', relay: true, lastUrl: 'https://relay.example.com'};
+  const now = Date.UTC(2026, 10, 30, 9, 42);
+  const {steward, replace, resolved} = runtime({stored: [mbp, relay], now: () => now, routes: {
+    [mbp.lastUrl]: {'GET /api/sessions': sessions([{id: 'lan-task', status: 'needs_you', attentionKind: 'question'}])},
+    [relay.lastUrl]: {'GET /api/sessions': sessions([{id: 'relay-task', status: 'needs_you', attentionKind: 'question'}])},
+  }});
+  t.after(() => steward.stop());
+  await steward.start();
+  await Promise.all([steward.refresh('mbp'), steward.refresh('relay')]);
+  assert.equal(islandReady(steward.state), true);
+  const before = JSON.parse(islandSnapshot(steward.state, now));
+  assert.equal(before.sessions.length, 2);
+
+  const pending = Promise.withResolvers();
+  replace(pending.promise);
+  const refresh = steward.syncPairings(true);
+  assert.deepEqual(steward.state.computers.map(c => c.computerId), ['mbp']);
+  assert.equal(steward.state.live.relay, undefined);
+  replace([mbp]); pending.resolve([mbp]);
+  await refresh;
+  assert.equal(islandReady(steward.state), true);
+  assert.deepEqual(JSON.parse(islandSnapshot(steward.state, now)), {
+    synced: {mbp: before.synced.mbp},
+    sessions: before.sessions.filter(row => row.computerId === 'mbp'),
+  });
+  assert.deepEqual(resolved, [['relay/relay-task', true]]);
 });
 
 test('unpair clears cards, drafts, grants and queued work only for that pairing', async t => {
-  const {steward, resolved, mirrored} = runtime({stored: [mbp], routes: {[mbp.lastUrl]: {'GET /api/sessions': sessions([{id: 's', status: 'idle'}])}}});
+  const {steward, resolved} = runtime({stored: [mbp], routes: {[mbp.lastUrl]: {'GET /api/sessions': sessions([{id: 's', status: 'idle'}])}}});
   t.after(() => steward.stop());
   await steward.start();
   await steward.refresh('mbp');
@@ -231,7 +232,7 @@ test('unpair clears cards, drafts, grants and queued work only for that pairing'
   for (const slice of slices) steward.store.setState({[slice]: {'mbp/s': {}, 'other/s': {}}});
   await steward.removeComputer('mbp');
   assert.deepEqual(resolved, [['mbp/s', true]]);
-  assert.deepEqual(mirrored.at(-1), []);
+  assert.deepEqual(steward.state.computers, []);
   assert.equal(steward.draft('mbp', 's'), '');
   for (const slice of slices) assert.deepEqual(Object.keys(steward.state[slice]), ['other/s']);
 });

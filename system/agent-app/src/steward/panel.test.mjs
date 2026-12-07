@@ -1,9 +1,8 @@
 // My projects v4: Needs you + Recent + Settled, the phone-side marks (name, unread, settled) and
 // how a settled session comes back on its own.
 import test from 'node:test';
-import {fixtureAuth} from './test/bridgeAuth.mjs';
+import {fixtureClient} from './test/bridgeAuth.mjs';
 import assert from 'node:assert/strict';
-import {BridgeClient} from './client.ts';
 import {StewardRuntime, parseStoredMarks} from './runtime.ts';
 import {
   PANEL_HEIGHTS, TILE, approvalMeta, clampTrayOffset, cleanTitle, needDot, needKind, needLine, panelZones, settledLabel, shouldResurface, showBottomFade,
@@ -209,6 +208,7 @@ const mbp = {computerId: 'mbp', name: 'MacBook Pro', token: 'secret', urls: ['ht
 function runtime({list, marks = null, clock = {t: Date.UTC(2026, 11, 1, 9, 42)}}) {
   const calls = [];
   let savedMarks = marks;
+  let paired = [{...mbp, version: 'fixture-v1'}];
   const fetchImpl = async (url, init) => {
     calls.push({url, method: init.method});
     const path = url.slice('http://mbp.local:47928'.length).split('?')[0];
@@ -219,13 +219,12 @@ function runtime({list, marks = null, clock = {t: Date.UTC(2026, 11, 1, 9, 42)}}
     return {ok: true, status: 200, text: async () => JSON.stringify(body)};
   };
   const steward = new StewardRuntime({
-    readComputers: async () => JSON.stringify([mbp]),
-    writeComputers: async () => {},
+    readComputers: async () => paired,
+    removeComputer: async id => { paired = paired.filter(computer => computer.computerId !== id); },
     readMarks: async () => savedMarks,
     writeMarks: async json => { savedMarks = json; },
-    makeClient: (baseUrl, token) => new BridgeClient(baseUrl, token, fetchImpl, 500, fixtureAuth),
-    openStream: () => ({close() {}}),
-    notify: () => {}, cancelNotification: () => {}, mirror: () => {},
+    makeClient: () => fixtureClient('http://mbp.local:47928', fetchImpl),
+    notify: () => {}, cancelNotification: () => {},
     now: () => clock.t,
   });
   return {steward, calls, clock, marks: () => JSON.parse(savedMarks ?? '{}')};

@@ -19,7 +19,7 @@ import {pickImage, type PickedImage} from './native.ts';
 import {
   ago, approvalMeta, cleanTitle, clock, deliveryNote, elapsed, liveSteps, modelPillLabel, sessionKey, statusColor, statusLabel, DELIVERY_NOTE_MS,
 } from './presentation.ts';
-import {actionError, SPRING, UndoBar, useNow} from './SessionCards';
+import {actionError, settledUndo, SPRING, UndoBar, useNow, type UndoMessage} from './SessionCards';
 import {allowSessionLabel, DeclineSheet, DiffSheet, ModelSheet, InWindowSheets} from './SessionSheets';
 import {StewardMarkdown} from './StewardMarkdown';
 import {steward, useSteward} from './store.ts';
@@ -76,7 +76,7 @@ function Session({computerId, sessionId, openDiff, goBack}: {computerId: string;
   const [modelOpen, setModelOpen] = useState(false);
   const [menu, setMenu] = useState<'more' | 'title' | 'rename' | null>(null);
   const [headBottom, setHeadBottom] = useState(58);
-  const [undo, setUndo] = useState<{id: number; title: string; undo: () => void} | null>(null);
+  const [undo, setUndo] = useState<UndoMessage | null>(null);
   // The composer keeps its text per session on this phone until it is sent.
   const [draft, setDraftText] = useState(() => steward.draft(computerId, sessionId));
   const setDraft = (value: string) => { setDraftText(value); steward.saveDraft(computerId, sessionId, value); };
@@ -138,7 +138,7 @@ function Session({computerId, sessionId, openDiff, goBack}: {computerId: string;
   const settle = () => {
     if (settled) { steward.restore(computerId, sessionId); return; }
     const back = steward.settle(computerId, sessionId);
-    setUndo({id: Date.now(), title, undo: back});
+    setUndo(settledUndo(title, back));
   };
   const send = async () => {
     const text = draft.trim();

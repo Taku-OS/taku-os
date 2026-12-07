@@ -58,9 +58,19 @@ object StewardIsland {
   private class Pending(val detail: StewardIslandPlan.Pending, val event: StewardNotifications.Event)
 
   /** The JS snapshot (src/steward/island.ts `islandSnapshot`). */
-  fun sync(context: Context, json: String) {
-    pending.keys.removeAll(sessions.sync(StewardIslandPlan.parseSessions(json)))
-    synced = StewardIslandPlan.parseSynced(json)
+  fun sync(context: Context, json: String, pairedIds: Set<String>) {
+    val incoming = StewardIslandPlan.parseSessions(json).filter { it.computerId in pairedIds }
+    pending.keys.removeAll(sessions.sync(incoming))
+    synced = StewardIslandPlan.parseSynced(json).filterKeys { it in pairedIds }
+    render(context.applicationContext)
+  }
+
+  /** Retire only the computers that lost their pairing. */
+  fun removeComputers(context: Context, computerIds: Set<String>) {
+    if (computerIds.isEmpty()) return
+    sessions.removeComputers(computerIds)
+    pending.values.removeAll { it.detail.session.computerId in computerIds }
+    synced = synced?.minus(computerIds)
     render(context.applicationContext)
   }
 
@@ -215,7 +225,7 @@ object StewardIsland {
     computerId = session.computerId, computerName = "", sessionId = session.sessionId, provider = session.provider,
     title = session.title, body = session.summary, primary = StewardNotifications.Event.defaultPrimary("approval_requested"),
     secondary = StewardNotifications.Action("open_session", "Open session"), approvalId = session.approvalId,
-    sessionTitle = session.title,
+    sessionTitle = session.title, pairingVersion = session.pairingVersion,
   )
 
   /** Every button asks for unlock first, as on the lock-screen card. */

@@ -4,7 +4,7 @@ import {cleanTitle, sessionKey} from './presentation.ts';
 
 export interface IslandSession {
   computerId: string; sessionId: string; provider: Provider; title: string; summary: string; requestId: string; approvalId: string;
-  status: 'needs_you'; attention: 'approval' | 'question'; updatedAt: number;
+  pairingVersion: string; status: 'needs_you'; attention: 'approval' | 'question'; updatedAt: number;
 }
 
 /** A computer that stopped answering keeps its sessions on the island this long, then they leave. */
@@ -38,7 +38,7 @@ export function islandSessions(state: IslandState, now: number): IslandSession[]
       if (attention === 'approval' && grantCovers(grant, approval ?? null)) continue;
       const request = attention === 'question' ? current?.pendingQuestion?.text : approval?.command || approval?.title || approval?.detail;
       rows.push({
-        computerId: computer.computerId, sessionId: session.id, provider: session.provider,
+        computerId: computer.computerId, sessionId: session.id, provider: session.provider, pairingVersion: computer.version,
         title: cleanTitle(state.marks[key]?.customTitle || session.title) || 'Session',
         summary: request?.trim() || session.reason.trim(),
         requestId: (attention === 'question' ? current?.pendingQuestion?.id : approval?.id) || '',

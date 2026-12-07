@@ -27,6 +27,11 @@ object MyProjectsHome {
     if (dp > 0f && dp < 4000f && height.value != dp) height.value = dp
   }
 
+  internal fun stageRelayCode(context: Context, code: String) {
+    RelayPairHandoff(context).stage(code)
+    StewardBridge.get(context).pairHandoffChanged()
+  }
+
   fun openIntent(context: Context): Intent =
     Intent(context, org.agentos.agent.home.HomeActivity::class.java)
       .setAction(ACTION_OPEN)

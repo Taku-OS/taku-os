@@ -167,7 +167,7 @@ navigation projection or `feed/list`, and cannot be unpinned or removed.
 * **Native module `TakuSteward`** (`steward/`): `notify(json)` posts one standard notification per
   bridge `notification_trigger` of kind `approval_requested`, `question_asked`, `review_ready` or
   `run_failed` (deduplicated by `eventId`; tag `steward:<computerId>:<sessionId>`), `cancelSession`,
-  `setComputers` (mirror for the Approve once receiver), `openMyProjects`, `openSession`
+  `pairedComputers` (public pairing metadata), `openMyProjects`, `openSession`
   (starts `StewardSessionActivity` with extras `computerId`, `sessionId`, `openDiff`),
   `closeSession`, `pickImage`, `notificationsAllowed`, `requestNotifications`, `deviceName`.
 * **Session window.** `StewardSessionActivity` mounts the RN root **`TakuStewardSession`** (props
@@ -189,6 +189,24 @@ navigation projection or `feed/list`, and cannot be unpinned or removed.
   signs the method, path and body of each request, including events, images and notification actions.
   The paired secret is never used as an HTTP bearer on these paths. Local pairing and content
   still need a trusted transport. A bridge without proof support must be updated.
+* **Relay.** `taku-relay://pair?code=XXXX-XXXX` opens My projects with a short-lived pairing code.
+  The same confirmation screen handles scanned and typed codes. Approval links the computer to
+  the Taku account. The app verifies an existing Steward pairing with a challenge, or asks for
+  the computer's separate six-digit Steward code. The native store deduplicates by `computerId`.
+  My projects pairs over Relay only: its setup prompt opens the bridge's pairing with a code from the
+  phone, which binds the computer once it appears on the account. Disconnect (`removeComputer`)
+  drops only this phone's LAN record or Relay binding; Unlink revokes the machine on the account.
+  `bridgeRequest`, `openBridgeStream` and private media handles are shared by LAN and Relay.
+  The stream resumes with `Last-Event-ID`. A failed write is checked on the original session
+  before a user retries it. Relay signs Gate requests with ES256 DPoP and sends the bridge
+  signature in `Steward-Authorization`. Session and pairing secrets stay in native code.
+* **Preview.** The `preview` target uses a private WebView process and data directory. The
+  activity consumes a one-use native handle for the same-origin attach URL. It requires a
+  preview CSP that restricts resources and connections to the same origin, with explicit
+  `object-src 'none'`, `base-uri 'none'`, and a restricted `form-action`. The preview serves
+  production or staging HTTPS targets only, with file and content URL access blocked.
+  Account changes and unlink close affected previews. Exiting clears the preview WebView state.
+  The target's deployed CSP and same-origin WebSocket behavior require live verification.
 
 ## Agent access
 

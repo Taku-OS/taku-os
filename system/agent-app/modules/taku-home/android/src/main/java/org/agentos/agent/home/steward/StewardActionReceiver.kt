@@ -14,16 +14,17 @@ class StewardActionReceiver : BroadcastReceiver() {
     val sessionId = intent.getStringExtra(StewardNotifications.EXTRA_SESSION) ?: return
     val approvalId = intent.getStringExtra(StewardNotifications.EXTRA_APPROVAL)?.takeIf { it.isNotBlank() } ?: return
     val event = intent.getStringExtra("event")?.let { runCatching { StewardNotifications.Event.parse(JSONObject(it)) }.getOrNull() } ?: return
+    val version = intent.getStringExtra("pairingVersion") ?: return
+    if (!StewardSessionActivity.Ids.valid(computerId, sessionId)) return
     val app = context.applicationContext
     val pending = goAsync()
     Thread({
       val failed = try {
-        val computer = StewardComputers.find(app, computerId) ?: throw StewardBridge.BridgeException("NOT_PAIRED", "computer is not paired")
-        StewardBridge.approveOnce(computer, sessionId, approvalId)
+        StewardBridge.get(app).approveOnce(computerId, version, sessionId, approvalId)
         false
       } catch (e: StewardBridge.BridgeException) {
         Log.w(TAG, "approve once failed: ${e.code}")
-        e.code !in setOf("HTTP_409", "NOT_PAIRED")
+        e.code !in setOf("HTTP_409", "NOT_PAIRED", "ERR_SESSION_REPLACED")
       } catch (e: Exception) {
         Log.w(TAG, "approve once failed: ${e.javaClass.simpleName}")
         true

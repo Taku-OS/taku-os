@@ -103,8 +103,10 @@ class StewardSessionActivity : AppCompatActivity(), DefaultHardwareBackBtnHandle
     companion object {
       private val pattern = Regex("^[A-Za-z0-9._:@-]{1,160}$")
 
-      fun valid(computerId: String?, sessionId: String?) =
-        computerId != null && sessionId != null && pattern.matches(computerId) && pattern.matches(sessionId)
+      private fun validSegment(value: String?) =
+        value != null && value != "." && value != ".." && pattern.matches(value)
+
+      fun valid(computerId: String?, sessionId: String?) = validSegment(computerId) && validSegment(sessionId)
 
       fun from(intent: Intent?): Ids? {
         val computerId = intent?.getStringExtra(EXTRA_COMPUTER)
