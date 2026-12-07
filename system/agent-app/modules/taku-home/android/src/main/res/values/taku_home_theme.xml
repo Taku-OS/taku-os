@@ -17,5 +17,18 @@
     <item name="android:backgroundDimEnabled">false</item>
     <item name="android:windowDisablePreview">true</item>
   </style>
+  <!-- My projects session (Option A): light blue-grey from the very first frame, dark status icons. -->
+  <style name="Theme.TakuStewardSession" parent="Theme.AppCompat.Light.NoActionBar">
+    <item name="android:windowBackground">@color/taku_steward_canvas</item>
+    <item name="android:colorBackground">@color/taku_steward_canvas</item>
+    <item name="android:windowNoTitle">true</item>
+    <item name="android:windowIsTranslucent">false</item>
+    <item name="android:statusBarColor">@android:color/transparent</item>
+    <item name="android:navigationBarColor">@android:color/transparent</item>
+    <item name="android:windowLightStatusBar">true</item>
+    <item name="android:windowLightNavigationBar">true</item>
+    <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+  </style>
   <color name="taku_home_canvas">#FFE3E3E3</color>
+  <color name="taku_steward_canvas">#FFC6D3E8</color>
 </resources>

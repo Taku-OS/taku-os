@@ -54,6 +54,7 @@ dependencies {
 
 dependencies {
   testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.robolectric:robolectric:4.16.1'
   // Real org.json for JVM tests (android.jar only has stubs).
   testImplementation 'org.json:json:20250517'
 }
