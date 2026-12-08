@@ -2,6 +2,12 @@ name: source-check
 on: [push, pull_request]
 permissions:
   contents: read
+# A newer commit on the same branch or pull request makes the older run's result moot, so it
+# is cancelled. Push and pull_request runs keep separate groups; main is never cancelled, so
+# every commit on main keeps a complete result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   core:
     runs-on: ubuntu-latest
