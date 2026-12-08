@@ -84,35 +84,57 @@ case "${1:-}" in
   # external /system/bin/printf). Lens switching needs a logical multi-camera; two
   # separate devices (typically one rear, one front) only allow switching between faces.
   camera_stats() {
-   normal=''; total=''; logical=0
+   normal=''; total=''; logical=0; ok=0; cr=$(printf '\r'); tab=$(printf '\t')
    while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%"$cr"}
+    if [ "$line" = '__TAKU_CAM_OK__' ]; then ok=1; continue; fi
+    ok=0
     case "$line" in
      *LOGICAL_MULTI_CAMERA*) logical=$((logical + 1));;
     esac
     if [ -z "$normal" ] || [ -z "$total" ]; then
      trimmed=$line
-     while [ "${trimmed# }" != "$trimmed" ]; do trimmed=${trimmed# }; done
+     while :; do
+      case "$trimmed" in
+       ' '*|"$tab"*) trimmed=${trimmed#?};;
+       *) break;;
+      esac
+     done
      case "$trimmed" in
       'Number of normal camera devices:'*)
        if [ -z "$normal" ]; then
         rest=${trimmed#'Number of normal camera devices:'}
-        while [ "${rest# }" != "$rest" ]; do rest=${rest# }; done
-        val=${rest%%[!0-9]*}
-        [ -n "$val" ] && normal=$val
+        while :; do
+         case "$rest" in
+          ' '*|"$tab"*) rest=${rest#?};;
+          *) break;;
+         esac
+        done
+        tok=${rest%% *}; tok=${tok%%"$tab"*}
+        case "$tok" in ''|*[!0-9]*) ;; *) normal=$tok;; esac
        fi;;
       'Number of camera devices:'*)
        if [ -z "$total" ]; then
         rest=${trimmed#'Number of camera devices:'}
-        while [ "${rest# }" != "$rest" ]; do rest=${rest# }; done
-        val=${rest%%[!0-9]*}
-        [ -n "$val" ] && total=$val
+        while :; do
+         case "$rest" in
+          ' '*|"$tab"*) rest=${rest#?};;
+          *) break;;
+         esac
+        done
+        tok=${rest%% *}; tok=${tok%%"$tab"*}
+        case "$tok" in ''|*[!0-9]*) ;; *) total=$tok;; esac
        fi;;
      esac
     fi
    done
-   printf '%s %s\n' "${normal:-${total:--}}" "$logical"
+   if [ "$ok" = 1 ]; then
+    printf '%s %s\n' "${normal:-${total:--}}" "$logical"
+   else
+    printf '%s %s\n' - 0
+   fi
   }
-  cam_stats=$(dumpsys media.camera 2>/dev/null | grep -E 'Number of (normal )?camera devices:|LOGICAL_MULTI_CAMERA' | camera_stats)
+  cam_stats=$( (dumpsys media.camera 2>/dev/null && printf '\n__TAKU_CAM_OK__\n') | grep -E 'Number of (normal )?camera devices:|LOGICAL_MULTI_CAMERA|^__TAKU_CAM_OK__$' | camera_stats )
   count=${cam_stats% *}; logical=${cam_stats#* }
   [ "$count" = - ] && count=''
   if [ -z "$count" ]; then cap camera.multi unavailable CAMERA_SERVICE_UNREADABLE media.camera 'dumpsys media.camera returned no device count'
@@ -150,34 +172,42 @@ case "${1:-}" in
   if [ "$page" = 16384 ]; then cap pageSize16k available '' kernel "PAGESIZE=16384"
   elif [ "$pagemax" = 16384 ]; then cap pageSize16k degraded BOOTED_WITH_4K_PAGES kernel "PAGESIZE=${page:-unknown} ro.product.cpu.pagesize.max=16384"
   else cap pageSize16k unavailable KERNEL_PAGE_SIZE_4K kernel "PAGESIZE=${page:-unknown}"; fi
-  # Display cutout: the same top-cutout shapes the Island lays out (IslandCutoutLayout).
+  # Display cutout: ask SystemUI's IslandPresenter first (it inspects the visible cutoutPath
+  # circle, which takes precedence over DisplayCutout's padded exclusion box); fall back to
+  # a bounding-box geometry estimate when SystemUI does not answer.
   size=$(wm size 2>/dev/null | sed -n 's/^Override size: *//p'); [ -n "$size" ] || size=$(wm size 2>/dev/null | sed -n 's/^Physical size: *//p')
   width=${size%%x*}; height=${size##*x}
   rotation=$(dumpsys window displays 2>/dev/null | grep -m 1 -o 'mDisplayRotation=ROTATION_[0-9]*' | sed 's/.*_//' || true)
   cut=$(dumpsys display 2>/dev/null | grep -m 1 -o 'boundingRect={Bounds=\[[^]]*\]' || true)
   top=$(printf '%s\n' "$cut" | sed -n 's/.*Bounds=\[Rect([^)]*), Rect(\([-0-9]*\), \([-0-9]*\) - \([-0-9]*\), \([-0-9]*\)).*/\1 \2 \3 \4/p')
-  case "$width" in ''|*[!0-9]*) cap displayCutout degraded DISPLAY_UNREADABLE window-manager 'wm size unreadable';;
-   *)
-    set -- $top
-    # Landscape means wider than tall as currently shown (Configuration.ORIENTATION_LANDSCAPE in
-    # IslandPresenter): wm size is the natural size, so a quarter turn swaps it. This also covers
-    # devices whose natural orientation is landscape.
-    case "$height" in ''|*[!0-9]*) height=$width;; esac
-    case "$rotation" in 90|270) shown=$height; tall=$width;; *) shown=$width; tall=$height;; esac
-    if [ "$shown" -gt "$tall" ]; then kind=landscape
-    elif [ $# -lt 4 ] || [ "$3" -le "$1" ] || [ "$4" -le "$2" ]; then kind=none
-    else
-     mid=$(( ($1 + $3) / 2 )); w=$(( $3 - $1 )); h=$(( $4 - $2 ))
-     dens=$(wm density 2>/dev/null | sed -n 's/^Override density: *//p'); [ -n "$dens" ] || dens=$(wm density 2>/dev/null | sed -n 's/^Physical density: *//p')
-     hole=$(( 64 * ${dens:-160} / 160 ))
-     # dumpsys display reports the cutout in natural orientation (measured on the API 36
-     # emulator at rotation 90), so it is classified against the natural width.
-     if [ "$mid" -lt $(( width / 3 )) ] || [ "$mid" -gt $(( width * 2 / 3 )) ]; then kind=corner-hole
-     elif [ "$w" -le "$hole" ] && [ "$w" -le $(( h * 3 / 2 )) ]; then kind=center-hole
-     else kind=notch; fi
-    fi
-    cap displayCutout available '' display-manager "kind=$kind size=$size rotation=${rotation:-unknown} top=${top:-none}";;
-  esac
+  island_kind=$(content call --uri content://com.android.systemui.island --method state 2>/dev/null | sed -n '/"ok":true/s/.*"cutout":"\([a-z-]*\)".*/\1/p' | head -n 1)
+  case "$island_kind" in none|center-hole|corner-hole|notch|landscape) ;; *) island_kind='';; esac
+  if [ -n "$island_kind" ]; then
+   cap displayCutout available '' systemui-island "kind=$island_kind size=${size:-unknown} rotation=${rotation:-unknown} top=${top:-none}"
+  else
+   case "$width" in ''|*[!0-9]*) cap displayCutout degraded DISPLAY_UNREADABLE window-manager 'wm size unreadable';;
+    *)
+     set -- $top
+     # Landscape means wider than tall as currently shown (Configuration.ORIENTATION_LANDSCAPE in
+     # IslandPresenter): wm size is the natural size, so a quarter turn swaps it. This also covers
+     # devices whose natural orientation is landscape.
+     case "$height" in ''|*[!0-9]*) height=$width;; esac
+     case "$rotation" in 90|270) shown=$height; tall=$width;; *) shown=$width; tall=$height;; esac
+     if [ "$shown" -gt "$tall" ]; then kind=landscape
+     elif [ $# -lt 4 ] || [ "$3" -le "$1" ] || [ "$4" -le "$2" ]; then kind=none
+     else
+      mid=$(( ($1 + $3) / 2 )); w=$(( $3 - $1 )); h=$(( $4 - $2 ))
+      dens=$(wm density 2>/dev/null | sed -n 's/^Override density: *//p'); [ -n "$dens" ] || dens=$(wm density 2>/dev/null | sed -n 's/^Physical density: *//p')
+      hole=$(( 64 * ${dens:-160} / 160 ))
+      # dumpsys display reports the cutout in natural orientation (measured on the API 36
+      # emulator at rotation 90), so it is classified against the natural width.
+      if [ "$mid" -lt $(( width / 3 )) ] || [ "$mid" -gt $(( width * 2 / 3 )) ]; then kind=corner-hole
+      elif [ "$w" -le "$hole" ] && [ "$w" -le $(( h * 3 / 2 )) ]; then kind=center-hole
+      else kind=notch; fi
+     fi
+     cap displayCutout available '' display-manager-estimate "kind=$kind estimate=bounding-box size=$size rotation=${rotation:-unknown} top=${top:-none}";;
+   esac
+  fi
   printf ']}\n';;
  *) printf '{"code":"METHOD_NOT_FOUND","message":"Unknown device method","retryable":false}\n'; exit 2;;
 esac

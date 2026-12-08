@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "105ba205d1f6eb0d882ceab600fa9aac266224559e94b9613d2ff350450ac213",
+  "patchSha256": "fce79d709114eae1294b75df0252c9c6ffa7d0b1ebcb5cd71d3329fa002ca2aa",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -51,7 +51,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandCameraGeometry.kt",
       "beforeSha256": null,
-      "afterSha256": "75a5a348866fb4e4432627e7f4cbd22e9f727f7e619baf0fc6be6316780563c3",
+      "afterSha256": "0e6a112f3a1f5a11286fc39fb3b4bad7f649acba0ef47bd470fa16ef1cc40354",
       "source": "system/island/src/com/android/systemui/taku/island/IslandCameraGeometry.kt"
     },
     {
@@ -87,7 +87,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandCutoutLayout.java",
       "beforeSha256": null,
-      "afterSha256": "975f49438edff99db9a3dfabfc909af19240c33b02bde04bddbbb91e876cf37d",
+      "afterSha256": "a25ce00780725b87e9e401ceca8fa9e377c9a3493a98d56896bf0dab951819e7",
       "source": "system/island/src/com/android/systemui/taku/island/IslandCutoutLayout.java"
     },
     {
@@ -171,7 +171,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandPresenter.kt",
       "beforeSha256": null,
-      "afterSha256": "6092e44f46b8fb03d74ece4d45f5672c534811d98cb0d1d436358c0f17b60aa9",
+      "afterSha256": "c3e57da9014cd805003b3e8b41c82dd4f0c1e6ba79feb639e7e2c5161f527b5c",
       "source": "system/island/src/com/android/systemui/taku/island/IslandPresenter.kt"
     },
     {
@@ -225,7 +225,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandStatusView.kt",
       "beforeSha256": null,
-      "afterSha256": "f80fd5643de80ead3d741e29da95d3653b2a868ab60ba318a683a0750e9f4bef",
+      "afterSha256": "9c745a4bf95bccecbe3dd6e74ba90acba5c4db630df15ae4a088284359a0b49c",
       "source": "system/island/src/com/android/systemui/taku/island/IslandStatusView.kt"
     },
     {

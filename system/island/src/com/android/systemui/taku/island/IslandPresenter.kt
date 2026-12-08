@@ -3,7 +3,6 @@ package com.android.systemui.taku.island
 
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Rect
 import android.os.Handler
 import android.os.SystemClock
 import android.view.Display
@@ -49,8 +48,8 @@ class IslandPresenter @Inject constructor(
     private var capsule: IslandCapsuleView? = null
     private var items: List<IslandStore.Entry<IslandActivity>> = emptyList()
     private var selected: String? = null
-    /** Last cutout shape the capsule was laid out for; reported by [state] for device checks. */
-    private var cutoutKind: String = IslandCutoutLayout.NONE
+    /** Last cutout shape measured on the status bar; null until measured, reported by [state]. */
+    private var cutoutKind: String? = null
     private var arbiterPrimary: String? = null
     private var knownKeys: Set<String> = emptySet()
     private var card: IslandCardWindow? = null
@@ -359,7 +358,11 @@ class IslandPresenter @Inject constructor(
     private fun layoutCapsuleNow() {
         val view = bar ?: run { IslandPresentationOwnership.show(null); return }
         val pill = capsule ?: run { IslandPresentationOwnership.show(null); return }
-        if (context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE && card != null) {
+        val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (view.width > 0) {
+            cutoutKind = IslandCameraGeometry.classify(view, dp(64).toFloat(), landscape)
+        }
+        if (landscape && card != null) {
             closeCard("landscape")
         }
         // The status-bar capsule is hidden under the keyguard; there the lock screen's rules choose
@@ -380,8 +383,6 @@ class IslandPresenter @Inject constructor(
             restoreCentered()
             return
         }
-        val displayCutout = view.rootWindowInsets?.displayCutout
-        val cutout = displayCutout?.boundingRectTop ?: Rect()
         val contents = view.findViewById<View>(R.id.status_bar_contents)
         val contentLeft = view.paddingLeft + (contents?.paddingLeft ?: 0)
         val contentRight = view.width - view.paddingRight - (contents?.paddingRight ?: 0)
@@ -391,39 +392,42 @@ class IslandPresenter @Inject constructor(
         val icons = view.findViewById<View>(R.id.statusIcons)?.takeIf { it.visibility != View.GONE }?.width ?: 0
         // Figma 1:4742 anchors the island to the camera: the disc extends to its left and the pill
         // grows to its right. FrameLayout centering would include asymmetric status-bar padding,
-        // so position from the actual display cutout path. boundingRectTop is a layout exclusion:
-        // Pixel 8's 122 px box surrounds a 72.5 px hole and must never become the painted circle.
-        val location = IntArray(2)
-        view.getLocationOnScreen(location)
-        // Every cutout shape (none, center hole, corner hole, notch, landscape) is classified by
-        // IslandCutoutLayout in bar coordinates; only a center hole is wrapped by the capsule.
-        val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val camera = if (!landscape && !cutout.isEmpty)
-            IslandCameraGeometry.bounds(displayCutout?.cutoutPath, cutout, dp(64).toFloat()) else null
-        val kind = IslandCutoutLayout.kind(view.width, cutout.left - location[0], cutout.top - location[1],
-            cutout.right - location[0], cutout.bottom - location[1], camera != null, dp(64), landscape)
-        cutoutKind = kind
-        // Missing paths and notches use the design camera, never a radius inferred from padding.
-        val cameraRadius = if (kind == IslandCutoutLayout.CENTER_HOLE) camera?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f else 0f
-        val cameraY = if (kind == IslandCutoutLayout.CENTER_HOLE) camera?.let { it.centerY() - location[1] } ?: (view.height / 2f)
-            else view.height / 2f
-        // A notch is the camera: drawing a second, design camera beside it would only cost width
-        // the slot right of a wide notch does not have, so that capsule is cameraless.
-        pill.configure(view.height.coerceAtLeast(dp(16)), cameraRadius, kind == IslandCutoutLayout.NOTCH)
+        // so classify and position from the actual display cutout path via IslandCameraGeometry.locate
+        // (shared with the keyguard IslandStatusView).
+        val notchGap = dp(8)
+        val camera = IslandCameraGeometry.locate(view, dp(64).toFloat(), notchGap, landscape) { radius, cameraless ->
+            pill.configure(view.height.coerceAtLeast(dp(16)), radius, cameraless)
+            pill.cameraOffset()
+        }
+        cutoutKind = camera.kind
+        val cameraX = camera.x
+        val cameraRadius = camera.radius
+        val cameraY = camera.y
         val cameraLeft = pill.cameraOffset()
-        val cameraX = IslandCutoutLayout.cameraX(kind, view.width, cutout.left - location[0], cutout.right - location[0],
-            camera?.let { it.centerX() - location[0] } ?: Float.NaN, cameraLeft, dp(8))
         // Another live activity waits as a circle left of the disc, only where the bar has room;
         // the main capsule keeps its camera-anchored position either way.
         // Beside a notch the waiting disc would sit under the notch, so only the main capsule shows.
         val waitingLive = live?.takeIf { status != null && showsCapsule(it) }
-        val wantsSecondary = kind != IslandCutoutLayout.NOTCH &&
+        val wantsSecondary = camera.kind != IslandCutoutLayout.NOTCH &&
             if (status != null) waitingLive != null else items.count { showsCapsule(it.data) } > 1
-        val withSecondary = wantsSecondary && IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
-            cameraX, cameraLeft + pill.leadWidth(), clock, endWidth, icons, dp(12)) > 0
+        val secondaryLeft = cameraLeft + pill.leadWidth()
+        val secondaryBudget = IslandCutoutLayout.clampWidth(
+            camera.kind, cameraX - secondaryLeft,
+            IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
+                cameraX, secondaryLeft, clock, endWidth, icons, dp(12)),
+            camera.cutoutLeft, camera.cutoutRight, notchGap,
+        )
+        val secondaryMin = kotlin.math.ceil(
+            pill.leadWidth() + IslandCapsuleGeometry.minimumEnd(pill.unit, pill.cameraRadius, pill.cameraless)
+        ).toInt()
+        val withSecondary = wantsSecondary && secondaryBudget >= secondaryMin
         val leftWidth = cameraLeft + if (withSecondary) pill.leadWidth() else 0
-        val maximumWidth = IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
-            cameraX, leftWidth, clock, endWidth, icons, dp(12))
+        val maximumWidth = IslandCutoutLayout.clampWidth(
+            camera.kind, cameraX - leftWidth,
+            IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
+                cameraX, leftWidth, clock, endWidth, icons, dp(12)),
+            camera.cutoutLeft, camera.cutoutRight, notchGap,
+        )
         val width = pill.layoutWidth(activity, maximumWidth, withSecondary)
         if (width == 0) {
             IslandPresentationOwnership.show(null)
@@ -487,7 +491,7 @@ class IslandPresenter @Inject constructor(
     override fun state(): JSONObject {
         val visible = capsule?.takeIf { it.visibility == View.VISIBLE && bar?.alpha != 0f && card == null }
         return JSONObject().put("selected", selected ?: JSONObject.NULL)
-        .put("compactVisible", visible != null).put("reason", reason).put("cutout", cutoutKind)
+        .put("compactVisible", visible != null).put("reason", reason).put("cutout", cutoutKind ?: JSONObject.NULL)
         .put("foregroundPackage", foreground.foregroundPackage ?: JSONObject.NULL)
         .put("suppressedByForeground", JSONArray(items.filter { it.data.compactVisible && foreground.suppresses(it.data) }.map { it.key }))
         .put("secondaryKey", visible?.let { items.find { it.key == selected }?.data?.let { if (statusShown) it.key.takeIf { visible.secondary } else secondary(it)?.key } } ?: JSONObject.NULL)

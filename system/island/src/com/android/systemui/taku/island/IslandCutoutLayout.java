@@ -61,4 +61,20 @@ public final class IslandCutoutLayout {
     public static boolean overlaps(int start, int end, int left, int right) {
         return right > left && end > start && start < right && left < end;
     }
+
+    /**
+     * Bounds {@code maxWidth} so a capsule starting at {@code start} never overlaps a corner hole
+     * on either side of the bar. Center holes are wrapped intentionally; notches already start to
+     * the right of the notch via {@link #cameraX}.
+     */
+    public static int clampWidth(String kind, int start, int maxWidth, int cutLeft, int cutRight, int gap) {
+        if (maxWidth <= 0) return 0;
+        if (!CORNER_HOLE.equals(kind) || cutRight <= cutLeft) return maxWidth;
+        int pad = Math.max(0, gap);
+        if (cutLeft < start) {
+            return start < cutRight + pad ? 0 : maxWidth;
+        }
+        int limit = cutLeft - pad - start;
+        return Math.max(0, Math.min(maxWidth, limit));
+    }
 }

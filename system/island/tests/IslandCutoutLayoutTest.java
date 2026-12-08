@@ -27,7 +27,10 @@ public final class IslandCutoutLayoutTest {
         int anchor = (int) IslandCapsuleGeometry.anchorOffset(UNIT, r, cameraless);
         int x = IslandCutoutLayout.cameraX(kind, bar, cutLeft, cutRight, cameraCenter, anchor, NOTCH_GAP);
         int right = bar - LEFT, side = Math.max(CLOCK, END) + GAP;
-        int budget = IslandCapsuleGeometry.maximumWidth(LEFT, right, x, anchor, CLOCK, END, 0, GAP);
+        int budget = IslandCutoutLayout.clampWidth(
+                kind, x - anchor,
+                IslandCapsuleGeometry.maximumWidth(LEFT, right, x, anchor, CLOCK, END, 0, GAP),
+                cutLeft, cutRight, NOTCH_GAP);
         int base = (int) Math.ceil(IslandCapsuleGeometry.minimumEnd(UNIT, r, cameraless));
         check(budget >= base, name + ": capsule must be visible, budget " + budget + " < " + base);
         int start = x - anchor;
@@ -70,6 +73,20 @@ public final class IslandCutoutLayoutTest {
         check(cornerX == 540, "corner hole keeps the capsule centered");
         check(!IslandCutoutLayout.overlaps(cornerX - lead, cornerX - lead + 430, 40, 150),
                 "a centered 430 px capsule never covers a top-left hole");
+        // Top-right corner hole (mirrored fixture and an inward right hole): rightward growth is clamped.
+        String rightCorner = IslandCutoutLayout.kind(bar, 930, 0, 1040, 120, true, maxHole, false);
+        check(IslandCutoutLayout.CORNER_HOLE.equals(rightCorner), "right off-center hole is a corner hole");
+        int rightCornerX = IslandCutoutLayout.cameraX(rightCorner, bar, 930, 1040, 985f, lead, gap);
+        check(rightCornerX == 540, "right corner hole keeps the capsule centered");
+        int rightStart = rightCornerX - lead;
+        int clampedRight = IslandCutoutLayout.clampWidth(rightCorner, rightStart, 600, 930, 1040, gap);
+        check(rightStart + clampedRight <= 930 - gap, "clamped pill stops before top-right hole");
+        check(!IslandCutoutLayout.overlaps(rightStart, rightStart + clampedRight, 930, 1040),
+                "a long pill never grows into a top-right hole");
+        int tightRight = IslandCutoutLayout.clampWidth(rightCorner, rightStart, 600, 760, 880, gap);
+        check(tightRight == 760 - gap - rightStart, "inward right hole bounds capsule width tightly");
+        check(!IslandCutoutLayout.overlaps(rightStart, rightStart + tightRight, 760, 880),
+                "tight right hole stays clear");
 
         // Wide notch (emulator "tall" overlay): 360 px wide, edge connected, no round camera.
         String notch = IslandCutoutLayout.kind(bar, 360, 0, 720, 150, false, maxHole, false);
@@ -111,8 +128,30 @@ public final class IslandCutoutLayoutTest {
         placed("no cutout", none, bar, 0, 0, Float.NaN);
         placed("center hole", center, bar, 489, 591, 540.5f);
         placed("top-left hole", corner, bar, 40, 150, 95f);
+        placed("top-right hole", rightCorner, bar, 930, 1040, 985f);
         placed("wide notch", notch, bar, 360, 720, Float.NaN);
         placed("landscape", landscape, 2424, 0, 0, Float.NaN);
+        // Lock -> unlock parity on a notched device: both IslandStatusView (keyguard) and
+        // IslandPresenter (status bar) share IslandCameraGeometry.locate -> IslandCutoutLayout
+        // and place the cameraless capsule strictly to the right of the notch.
+        float rNotch = 12 * UNIT;
+        int notchAnchor = (int) IslandCapsuleGeometry.anchorOffset(UNIT, rNotch, true);
+        int notchBase = (int) Math.ceil(IslandCapsuleGeometry.minimumEnd(UNIT, rNotch, true));
+        int sharedX = IslandCutoutLayout.cameraX(notch, bar, 360, 720, Float.NaN, notchAnchor, NOTCH_GAP);
+        int keyguardStart = sharedX - notchAnchor;
+        int statusBarStart = sharedX - notchAnchor;
+        int keyguardBudget = IslandCutoutLayout.clampWidth(notch, keyguardStart, bar - keyguardStart, 360, 720, NOTCH_GAP);
+        int statusBarBudget = IslandCutoutLayout.clampWidth(
+                notch, statusBarStart,
+                IslandCapsuleGeometry.maximumWidth(LEFT, bar - LEFT, sharedX, notchAnchor, CLOCK, END, 0, GAP),
+                360, 720, NOTCH_GAP);
+        check(keyguardStart == statusBarStart && keyguardStart >= 720 + NOTCH_GAP,
+                "keyguard and status bar anchor identically right of notch");
+        check(keyguardBudget >= notchBase && statusBarBudget >= notchBase,
+                "cameraless capsule fits on both keyguard and status bar beside notch");
+        check(!IslandCutoutLayout.overlaps(keyguardStart, keyguardStart + notchBase, 360, 720)
+                && !IslandCutoutLayout.overlaps(statusBarStart, statusBarStart + statusBarBudget, 360, 720),
+                "neither keyguard nor status-bar bounds overlap the notch across lock -> unlock");
         // The emulator's tall and double notches are too wide for the design camera beside them;
         // only the cameraless capsule fits, so a notch must never fall back to it.
         for (int[] n : new int[][] {{414, 666}, {351, 729}, {360, 720}}) {

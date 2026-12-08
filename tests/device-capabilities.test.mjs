@@ -16,8 +16,9 @@ const STUBS = {
   getprop: 'case "$1" in gsm.sim.state) printf "%s\\n" "$FAKE_SIM";; init.svc.taku_broker) printf "%s\\n" "$FAKE_BROKER";;'
     + ' ro.product.cpu.pagesize.max) printf "%s\\n" "$FAKE_PAGEMAX";; *) echo;; esac',
   pm: 'case " $FAKE_FEATURES " in *" $2 "*) echo true;; *) echo false;; esac',
-  content: '[ -n "$FAKE_AUDIO" ] || exit 1; printf "Result: Bundle[{result=%s}]\\n" "$FAKE_AUDIO"',
-  dumpsys: 'case "$1" in media.camera) if [ -n "${FAKE_CAMERA_FILE:-}" ]; then cat "$FAKE_CAMERA_FILE"; else printf "%b\\n" "$FAKE_CAMERA"; fi;; display) printf "%s\\n" "$FAKE_DISPLAY";;'
+  content: 'case "$*" in *com.android.systemui.island*) [ -n "${FAKE_ISLAND:-}" ] || exit 1; printf "Result: Bundle[{json=%s}]\\n" "$FAKE_ISLAND";;'
+    + ' *) [ -n "$FAKE_AUDIO" ] || exit 1; printf "Result: Bundle[{result=%s}]\\n" "$FAKE_AUDIO";; esac',
+  dumpsys: 'case "$1" in media.camera) if [ -n "${FAKE_CAMERA_FILE:-}" ]; then cat "$FAKE_CAMERA_FILE"; else printf "%b" "$FAKE_CAMERA"; fi; exit "${FAKE_CAMERA_EXIT:-0}";; display) printf "%s\\n" "$FAKE_DISPLAY";;'
     + ' window) printf "  winConfig={ mDisplayRotation=ROTATION_%s }\\n" "$FAKE_ROTATION";; esac',
   wm: 'case "$1" in size) printf "Physical size: %s\\n" "$FAKE_SIZE";; density) printf "Physical density: %s\\n" "$FAKE_DENSITY";; esac',
   getconf: 'printf "%s\\n" "$FAKE_PAGE"',
@@ -135,6 +136,41 @@ test('large dumpsys media.camera output streams without overflowing argv', () =>
   // Zero normal camera devices must report NO_CAMERA rather than falling back to total count.
   const zeroNormal = byId(run({FAKE_CAMERA: 'Number of camera devices: 2\\nNumber of normal camera devices: 0'}))['camera.multi'];
   assert.deepEqual([zeroNormal.status, zeroNormal.reason], ['unavailable', 'NO_CAMERA']);
+  // Horizontal tabs and CRLF work; malformed numeric prefixes like 2junk are rejected;
+  // same-line logical marker is still counted.
+  const tabbed = byId(run({FAKE_CAMERA: '\\tNumber of normal camera devices:\\t2\\tLOGICAL_MULTI_CAMERA\\r\\n'}))['camera.multi'];
+  assert.deepEqual([tabbed.status, tabbed.reason], ['available', null]);
+  assert.equal(tabbed.detail, 'cameras=2 logicalMultiCameraEntries=1');
+  const junk = byId(run({FAKE_CAMERA: 'Number of normal camera devices: 2junk\\nLOGICAL_MULTI_CAMERA\\n'}))['camera.multi'];
+  assert.deepEqual([junk.status, junk.reason], ['unavailable', 'CAMERA_SERVICE_UNREADABLE']);
+  // Non-zero producer exit after printing partial valid-looking data fails closed.
+  const partialFail = byId(run({
+    FAKE_CAMERA: 'Number of normal camera devices: 4\\nLOGICAL_MULTI_CAMERA\\n',
+    FAKE_CAMERA_EXIT: '1',
+  }))['camera.multi'];
+  assert.deepEqual([partialFail.status, partialFail.reason], ['unavailable', 'CAMERA_SERVICE_UNREADABLE']);
+});
+
+test('displayCutout prefers SystemUI classification over padded bounding-box estimate', () => {
+  // Wide padded exclusion box (280 px > 64 dp = 168 px) looks like a notch from geometry alone,
+  // while SystemUI sees the circular cutoutPath inside it and reports center-hole.
+  const paddedBox = 'DisplayCutout{insets=Rect(0, 120 - 0, 0) boundingRect={Bounds=[Rect(0, 0 - 0, 0), Rect(400, 0 - 680, 120), Rect(0, 0 - 0, 0), Rect(0, 0 - 0, 0)]}}';
+  const estimate = byId(run({FAKE_DISPLAY: paddedBox})).displayCutout;
+  assert.equal(estimate.source, 'display-manager-estimate');
+  assert.match(estimate.detail, /^kind=notch estimate=bounding-box /);
+  const authoritative = byId(run({
+    FAKE_DISPLAY: paddedBox,
+    FAKE_ISLAND: '{"ok":true,"state":{"cutout":"center-hole"}}',
+  })).displayCutout;
+  assert.equal(authoritative.source, 'systemui-island');
+  assert.match(authoritative.detail, /^kind=center-hole /);
+  assert.doesNotMatch(authoritative.detail, /estimate=/);
+  // Unmeasured SystemUI startup (cutout: null) still falls back to geometry estimate.
+  const startup = byId(run({
+    FAKE_DISPLAY: paddedBox,
+    FAKE_ISLAND: '{"ok":true,"state":{"cutout":null}}',
+  })).displayCutout;
+  assert.equal(startup.source, 'display-manager-estimate');
 });
 
 test('the on-phone CLI wraps the same result', () => {
