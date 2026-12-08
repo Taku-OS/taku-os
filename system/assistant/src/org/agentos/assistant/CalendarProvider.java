@@ -5,39 +5,70 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
+import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
 
 /** Permission-checked device calendar API. All operations use the same CalendarContract records as the GUI. */
 public final class CalendarProvider extends ContentProvider {
+    private final CalendarJobs jobs = new CalendarJobs();
+
     @Override public boolean onCreate() { return true; }
     @Override public Bundle call(String method, String arg, Bundle extras) {
         JSONObject answer;
         try {
             int callingUid = Binder.getCallingUid();
-            AppPermissionProvider.enforceLocal(getContext(), callingUid, AppPermissionCatalog.SCOPE_TAKU_CONTROL);
-            if (("oauth_configure".equals(method) || "oauth_start".equals(method)
-                    || "oauth_complete".equals(method) || "oauth_clear".equals(method))
-                    && callingUid != 0 && callingUid != 1000 && callingUid != 2000) {
-                throw new SecurityException("CALENDAR_OAUTH_ADMIN_REQUIRED");
-            }
             if (arg != null && arg.length() > 32000) throw new IllegalArgumentException("CALENDAR_REQUEST_TOO_LARGE");
             JSONObject input = new JSONObject(arg == null ? "{}" : arg);
+            Context context = getContext();
+            authorize(context, callingUid, method, input);
             long identity = Binder.clearCallingIdentity();
             try {
-                answer = new JSONObject().put("ok",true).put("result",CalendarStore.call(getContext(),method,input));
-                if (method.equals("create") || method.equals("update") || method.equals("delete") || method.equals("respond"))
-                    getContext().sendBroadcast(new Intent(getContext(), CalendarEventSource.class).setAction(CalendarEventSource.SCAN));
-                if (answer.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 450000)
-                    throw new IllegalArgumentException("CALENDAR_RESULT_TOO_LARGE_NARROW_QUERY");
+                if ("job_status".equals(method)) {
+                    answer = jobs.status(callingUid, input);
+                } else {
+                    CalendarJobs.Kind kind = CalendarJobs.kind(method, input);
+                    answer = kind == null ? execute(context, method, input)
+                            : jobs.submit(callingUid, kind, () -> execute(context, method, input));
+                }
             }
             finally { Binder.restoreCallingIdentity(identity); }
         } catch (Exception e) {
-            String code = e instanceof SecurityException ? "CALENDAR_PERMISSION_DENIED" : e.getMessage();
-            boolean known = code != null && code.matches("[A-Z][A-Z0-9_]{2,80}");
-            if (!known) android.util.Log.w("TakuCalendar", "Calendar method failed: " + method + " (" + e.getClass().getSimpleName() + ")");
-            answer = EventSourceProvider.error(known ? code : "CALENDAR_PROVIDER_ERROR");
+            answer = failure(method, e);
         }
         Bundle out = new Bundle(); out.putString("result",answer.toString()); return out;
+    }
+
+    private static void authorize(Context context, int callingUid, String method, JSONObject input) {
+        // The native tool arrives through the root broker. App grants cover local reads only.
+        boolean localRead = switch (method) {
+            case "calendars", "instances", "get", "conflicts", "oauth_status" -> true;
+            case "find_free_slots" -> !input.has("emails");
+            default -> false;
+        };
+        if (!localRead && !AppPermissionCatalog.isSystemOrShellUid(callingUid)) {
+            throw new SecurityException("CALENDAR_PERMISSION_DENIED");
+        }
+        AppPermissionProvider.enforceLocal(context, callingUid, AppPermissionCatalog.SCOPE_TAKU_CONTROL);
+    }
+
+    private static JSONObject execute(Context context, String method, JSONObject input) {
+        try {
+            JSONObject answer = new JSONObject().put("ok", true).put("result", CalendarStore.call(context, method, input));
+            if (method.equals("create") || method.equals("update") || method.equals("delete") || method.equals("respond"))
+                context.sendBroadcast(new Intent(context, CalendarEventSource.class).setAction(CalendarEventSource.SCAN));
+            if (answer.toString().getBytes(StandardCharsets.UTF_8).length > 450000)
+                throw new IllegalArgumentException("CALENDAR_RESULT_TOO_LARGE_NARROW_QUERY");
+            return answer;
+        } catch (Exception e) {
+            return failure(method, e);
+        }
+    }
+
+    private static JSONObject failure(String method, Exception error) {
+        String code = error instanceof SecurityException ? "CALENDAR_PERMISSION_DENIED" : error.getMessage();
+        boolean known = code != null && code.matches("[A-Z][A-Z0-9_]{2,80}");
+        if (!known) android.util.Log.w("TakuCalendar", "Calendar method failed: " + method + " (" + error.getClass().getSimpleName() + ")");
+        return EventSourceProvider.error(known ? code : "CALENDAR_PROVIDER_ERROR");
     }
     @Override public Cursor query(Uri u,String[] p,String s,String[] a,String sort) { throw new UnsupportedOperationException("Use call"); }
     @Override public String getType(Uri u) { return "application/vnd.taku.calendar+json"; }

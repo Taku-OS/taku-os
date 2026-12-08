@@ -180,24 +180,29 @@ final class CalendarGoogleApi {
         String cal = (calendarId == null || calendarId.isBlank()) ? "primary" : calendarId.trim();
         String eventUrl = EVENTS_BASE + encodePath(cal) + "/events/" + encodePath(googleEventId.trim());
         JSONObject current = requestJson("GET", eventUrl, accessToken, null, connector);
+        if (current.optBoolean("attendeesOmitted", false)) throw new ApiError("CALENDAR_CLOUD_RSVP_ATTENDEES_INCOMPLETE");
         JSONArray existing = current.optJSONArray("attendees");
         if (existing == null || existing.length() == 0) throw new ApiError("CALENDAR_RSVP_NOT_INVITED");
         JSONArray updated = new JSONArray();
         boolean matched = false;
         for (int i = 0; i < existing.length(); i++) {
             JSONObject row = existing.optJSONObject(i);
-            if (row == null) continue;
-            JSONObject copy = new JSONObject(row.toString());
-            String rowEmail = copy.optString("email", "").trim().toLowerCase(Locale.ROOT);
-            if (copy.optBoolean("self", false) || rowEmail.equals(self)) {
-                copy.put("responseStatus", status);
+            if (row == null) throw new ApiError("CALENDAR_CLOUD_RSVP_ATTENDEES_INCOMPLETE");
+            String rowEmail = row.optString("email", "").trim();
+            if (row.optBoolean("self", false) || rowEmail.equalsIgnoreCase(self)) {
+                if (matched || row.optBoolean("organizer", false)) throw new ApiError("CALENDAR_RSVP_NOT_INVITED");
+                row.put("responseStatus", status);
                 matched = true;
             }
-            updated.put(copy);
+            updated.put(row);
         }
         if (!matched) throw new ApiError("CALENDAR_RSVP_NOT_INVITED");
+        // A concrete strong ETag is required for a conditional replacement of the attendee list.
+        if (!(current.opt("etag") instanceof String etag) || !etag.matches("\"[\\x21\\x23-\\x7e]*\""))
+            throw new ApiError("CALENDAR_CLOUD_RSVP_ETAG_REQUIRED");
         String patchUrl = eventUrl + "?sendUpdates=all";
-        JSONObject result = requestJson("PATCH", patchUrl, accessToken, new JSONObject().put("attendees", updated).toString(), connector);
+        JSONObject result = requestJson("PATCH", patchUrl, accessToken,
+                new JSONObject().put("attendees", updated).toString(), etag, connector);
         JSONArray returned = result.optJSONArray("attendees");
         if (returned != null) {
             for (int i = 0; i < returned.length(); i++) {
@@ -255,6 +260,11 @@ final class CalendarGoogleApi {
 
     private static JSONObject requestJson(String method, String endpoint, String accessToken,
                                           String jsonBody, Connection connector) throws Exception {
+        return requestJson(method, endpoint, accessToken, jsonBody, null, connector);
+    }
+
+    private static JSONObject requestJson(String method, String endpoint, String accessToken,
+                                          String jsonBody, String ifMatch, Connection connector) throws Exception {
         HttpURLConnection conn = connector.open(new URL(endpoint));
         try {
             conn.setInstanceFollowRedirects(false);
@@ -268,6 +278,7 @@ final class CalendarGoogleApi {
             }
             conn.setRequestProperty("Authorization", "Bearer " + accessToken.trim());
             conn.setRequestProperty("Accept", "application/json");
+            if (ifMatch != null) conn.setRequestProperty("If-Match", ifMatch);
             if (jsonBody != null) {
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
                 conn.setDoOutput(true);
@@ -275,6 +286,7 @@ final class CalendarGoogleApi {
                 try (OutputStream out = conn.getOutputStream()) { out.write(bytes); }
             }
             int code = conn.getResponseCode();
+            if (ifMatch != null && code == 412) throw new ApiError("CALENDAR_CLOUD_RSVP_CONFLICT");
             String body = readBounded(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
             if (code == 401) throw new ApiError("CALENDAR_OAUTH_UNAUTHORIZED");
             if (code == 403) throw new ApiError("CALENDAR_API_FORBIDDEN");

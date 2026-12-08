@@ -8,6 +8,8 @@ import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.KeyStore;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 import org.json.JSONObject;
@@ -30,6 +32,10 @@ final class CalendarOAuthStore {
     }
 
     private static Pending pending;
+    private static long sessionVersion;
+    private static Refresh refreshing;
+
+    private record Refresh(long version, CompletableFuture<String> token) {}
 
     static synchronized JSONObject status(Context context) throws Exception {
         JSONObject stored = load(context);
@@ -51,7 +57,8 @@ final class CalendarOAuthStore {
         JSONObject stored = load(context);
         JSONObject next = new JSONObject().put("clientId", clientId).put("clientSecret", clientSecret);
         if (!accountEmail.isEmpty()) next.put("accountEmail", accountEmail);
-        if (stored != null && clientId.equals(stored.optString("clientId", "")) && !stored.optString("refreshToken", "").isEmpty()) {
+        if (stored != null && clientId.equals(stored.optString("clientId", "")) && !stored.optString("refreshToken", "").isEmpty()
+                && (accountEmail.isEmpty() || accountEmail.equalsIgnoreCase(stored.optString("accountEmail", "")))) {
             next.put("refreshToken", stored.getString("refreshToken"));
             if (!stored.optString("accessToken", "").isEmpty()) next.put("accessToken", stored.getString("accessToken"));
             if (stored.optLong("expiresAtMs", 0L) > 0L) next.put("expiresAtMs", stored.getLong("expiresAtMs"));
@@ -60,6 +67,7 @@ final class CalendarOAuthStore {
         }
         save(context, next);
         pending = null;
+        sessionVersion++;
         return status(context);
     }
 
@@ -76,56 +84,104 @@ final class CalendarOAuthStore {
         return new JSONObject().put("authUrl", authUrl).put("state", state).put("redirectUri", redirect);
     }
 
-    static synchronized JSONObject complete(Context context, JSONObject in) throws Exception {
-        JSONObject stored = load(context);
-        if (stored == null || stored.optString("clientId", "").isEmpty() || stored.optString("clientSecret", "").isEmpty())
-            throw new IllegalArgumentException("CALENDAR_OAUTH_NOT_CONFIGURED");
+    static JSONObject complete(Context context, JSONObject in) throws Exception {
+        JSONObject stored;
+        Pending attempt;
+        long version;
         long now = System.currentTimeMillis();
-        if (pending == null || now - pending.createdAtMs > PENDING_TTL_MS) {
-            pending = null;
-            throw new IllegalArgumentException("CALENDAR_OAUTH_STATE_EXPIRED");
+        synchronized (CalendarOAuthStore.class) {
+            stored = load(context);
+            if (stored == null || stored.optString("clientId", "").isEmpty() || stored.optString("clientSecret", "").isEmpty())
+                throw new IllegalArgumentException("CALENDAR_OAUTH_NOT_CONFIGURED");
+            if (pending == null || now - pending.createdAtMs > PENDING_TTL_MS) {
+                pending = null;
+                throw new IllegalArgumentException("CALENDAR_OAUTH_STATE_EXPIRED");
+            }
+            if (!pending.state.equals(in.optString("state", "").trim()))
+                throw new IllegalArgumentException("CALENDAR_OAUTH_STATE_INVALID");
+            attempt = pending;
+            version = sessionVersion;
         }
-        String state = in.optString("state", "").trim();
-        if (!pending.state.equals(state)) throw new IllegalArgumentException("CALENDAR_OAUTH_STATE_INVALID");
+        if (in.has("accountEmail") && !in.optString("accountEmail", "").isBlank())
+            stored.put("accountEmail", CalendarLogic.email(in.getString("accountEmail")));
         String code = in.optString("code", "").trim();
         CalendarGoogleApi.TokenSet tokens = CalendarGoogleApi.exchangeCode(
                 stored.getString("clientId"), stored.getString("clientSecret"),
-                code, pending.verifier, pending.redirectUri, now,
+                code, attempt.verifier, attempt.redirectUri, now,
                 url -> (HttpURLConnection) url.openConnection());
-        pending = null;
-        stored.put("accessToken", tokens.accessToken()).put("refreshToken", tokens.refreshToken()).put("expiresAtMs", tokens.expiresAtMs());
-        if (in.has("accountEmail") && !in.optString("accountEmail", "").isBlank())
-            stored.put("accountEmail", CalendarLogic.email(in.getString("accountEmail")));
-        save(context, stored);
-        return status(context);
+        synchronized (CalendarOAuthStore.class) {
+            if (attempt != pending || version != sessionVersion)
+                throw new CalendarGoogleApi.ApiError("CALENDAR_OAUTH_SESSION_CHANGED");
+            stored.put("accessToken", tokens.accessToken()).put("refreshToken", tokens.refreshToken()).put("expiresAtMs", tokens.expiresAtMs());
+            save(context, stored);
+            pending = null;
+            sessionVersion++;
+            return status(context);
+        }
     }
 
     static synchronized JSONObject clear(Context context) throws Exception {
         pending = null;
         File file = sessionFile(context);
         if (file.exists() && !file.delete()) throw new IOException("CALENDAR_OAUTH_CLEAR_FAILED");
+        sessionVersion++;
         return new JSONObject().put("configured", false).put("authorized", false);
     }
 
-    static synchronized String validAccessToken(Context context) throws Exception {
-        JSONObject stored = load(context);
-        if (stored == null || stored.optString("refreshToken", "").isEmpty())
-            throw new CalendarGoogleApi.ApiError("CALENDAR_OAUTH_REQUIRED");
+    static String validAccessToken(Context context, String expectedEmail) throws Exception {
+        JSONObject stored;
+        Refresh refresh;
+        boolean startRefresh;
         long now = System.currentTimeMillis();
-        String access = stored.optString("accessToken", "");
-        long expires = stored.optLong("expiresAtMs", 0L);
-        if (!access.isEmpty() && expires - now > REFRESH_SKEW_MS) return access;
-        CalendarGoogleApi.TokenSet refreshed = CalendarGoogleApi.refreshAccessToken(
-                stored.getString("clientId"), stored.getString("clientSecret"),
-                stored.getString("refreshToken"), now, url -> (HttpURLConnection) url.openConnection());
-        stored.put("accessToken", refreshed.accessToken()).put("refreshToken", refreshed.refreshToken()).put("expiresAtMs", refreshed.expiresAtMs());
-        save(context, stored);
-        return refreshed.accessToken();
+        synchronized (CalendarOAuthStore.class) {
+            stored = load(context);
+            if (expectedEmail != null && (stored == null || !expectedEmail.equalsIgnoreCase(stored.optString("accountEmail", ""))))
+                return null;
+            if (stored == null || stored.optString("refreshToken", "").isEmpty())
+                throw new CalendarGoogleApi.ApiError("CALENDAR_OAUTH_REQUIRED");
+            String access = stored.optString("accessToken", "");
+            long expires = stored.optLong("expiresAtMs", 0L);
+            if (!access.isEmpty() && expires - now > REFRESH_SKEW_MS) return access;
+            startRefresh = refreshing == null || refreshing.version != sessionVersion;
+            if (startRefresh) refreshing = new Refresh(sessionVersion, new CompletableFuture<>());
+            refresh = refreshing;
+        }
+        if (startRefresh) refreshAccessToken(context, stored, now, refresh);
+        try {
+            String access = refresh.token.get();
+            synchronized (CalendarOAuthStore.class) {
+                if (refresh.version != sessionVersion)
+                    throw new CalendarGoogleApi.ApiError("CALENDAR_OAUTH_SESSION_CHANGED");
+            }
+            return access;
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof Exception cause) throw cause;
+            throw failure;
+        }
     }
 
-    static synchronized String authorizedEmail(Context context) throws Exception {
-        JSONObject stored = load(context);
-        return stored == null ? "" : stored.optString("accountEmail", "");
+    private static void refreshAccessToken(Context context, JSONObject stored, long now, Refresh refresh) {
+        try {
+            CalendarGoogleApi.TokenSet result = CalendarGoogleApi.refreshAccessToken(
+                    stored.getString("clientId"), stored.getString("clientSecret"),
+                    stored.getString("refreshToken"), now, url -> (HttpURLConnection) url.openConnection());
+            synchronized (CalendarOAuthStore.class) {
+                if (refresh.version != sessionVersion)
+                    throw new CalendarGoogleApi.ApiError("CALENDAR_OAUTH_SESSION_CHANGED");
+                stored.put("accessToken", result.accessToken()).put("refreshToken", result.refreshToken()).put("expiresAtMs", result.expiresAtMs());
+                save(context, stored);
+            }
+            refresh.token.complete(result.accessToken());
+        } catch (Exception failure) {
+            refresh.token.completeExceptionally(failure);
+        } catch (Error fatal) {
+            refresh.token.completeExceptionally(fatal);
+            throw fatal;
+        } finally {
+            synchronized (CalendarOAuthStore.class) {
+                if (refreshing == refresh) refreshing = null;
+            }
+        }
     }
 
     private static File sessionFile(Context context) {

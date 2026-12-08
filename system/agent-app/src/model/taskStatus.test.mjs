@@ -125,6 +125,13 @@ test('an approval is answerable in place with the page’s own responses', () =>
     {label: 'Allow once', response: {decision: 'accept'}}, {label: 'Don’t allow', response: {decision: 'decline'}}]});
 });
 
+test('an approval with disclosure details requires opening the task', () => {
+  const reason = 'Allow sending these email addresses to Google Calendar to check availability?';
+  const decision = taskDecision([{key: 'a-2', method: 'phone/action/requestApproval', params: {threadId: 'build',
+    reason, approvalDetails: ['person@example.org']}}], labels);
+  assert.deepEqual(decision, {key: 'a-2', prompt: reason, options: []});
+});
+
 test('a confirmation with details to review is opened, not answered from the card', () => {
   const decision = taskDecision([{key: 'c-1', method: 'phone/confirmAction', params: {threadId: 'build',
     arguments: {title: 'Pay ¥14,000?', summary: 'Reserved seat to Kyoto', fields: [{label: 'Amount', value: '¥14,000'}], confirmLabel: 'Pay'}}}], labels);

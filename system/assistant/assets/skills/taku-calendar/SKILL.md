@@ -37,9 +37,12 @@ upstream notification says to add them automatically. Read-only event wakes cann
   `excludeEventId` and the proposed times. Missing/deleted events and ambiguous selection fail.
 - `delete`: exact eventId; present the specific current event for confirmation first.
 - `respond`: exact eventId and `response` (`accepted`, `declined`, `tentative`). Always show the exact
-  meeting and chosen response via `confirm_action` first. Updates the owner's attendee response in
-  CalendarContract, requests immediate Google Calendar sync, and also patches Google Calendar API
-  when matching OAuth is authorized (`cloudVerified:true`). Recurring-series edits remain refused.
+  meeting and chosen response via `confirm_action` first. The device account must own the calendar
+  and already have an attendee invitation, otherwise `CALENDAR_RSVP_NOT_INVITED` is returned.
+  A verified local response requests Google Calendar sync and attempts a conditional cloud update
+  when matching OAuth is authorized. `cloudVerified:true` confirms that update. If Google reports
+  a concurrent modification, `cloudError:CALENDAR_CLOUD_RSVP_CONFLICT` accompanies the verified
+  local result. Refresh the exact event before retrying. Recurring-series edits remain refused.
 - A mutation returns verified local readback, conflict summary, and `syncRequested`. Refresh with `get`;
   `syncState.dirty=false` and `hasSyncId=true` indicate local sync-adapter acknowledgement.
   If a call fails after writing, inspect the exact ID/time before retrying to avoid duplicates.
@@ -49,6 +52,9 @@ upstream notification says to add them automatically. Read-only event wakes cann
 `find_free_slots {windowStart,windowEnd,durationMinutes,calendarIds,includeAllDay:false,emails?}` merges
 busy intervals across the specified on-device calendars, and when `emails` (up to 20 addresses) is passed,
 also queries Google Calendar API `freeBusy.query` using the authorized OAuth session (`oauth_status`).
+Omit `emails` for local-only availability. With `emails`, the broker asks the user to allow sending
+the listed addresses to Google for that request, including in full-access conversations. Read-only
+conversations cannot make the external request.
 Declined and availability=free events are excluded; all-day events are optional. Returned intervals are
 maximal gaps large enough for the duration; choose a proposed start inside a gap, then recheck conflicts
 before confirmation. If Google Calendar OAuth is not yet authorized, external `emails` returns
@@ -95,8 +101,19 @@ calendar details within the authorized conversation; never write schedules as a 
 The same operations are available with:
 `content call --uri content://org.agentos.assistant.calendar --method calendars --arg '{}'`.
 Other method names match the action names above; pass arguments without action as a JSON string.
-All calls use the central `taku.control` permission gate. Responses are `{ok:true,result}` or
+All calls use the central `taku.control` permission gate. Calendar writes, RSVP, FreeBusy with
+`emails`, and OAuth administration require the root broker or Android root, system or ADB shell.
+The native tool requests one-time approval for writes, RSVPs and external FreeBusy, and blocks them
+in read-only conversations. Responses are `{ok:true,result}` or
 `{ok:false,code}`. Key errors: CALENDAR_PERMISSION_DENIED, CALENDAR_EVENT_NOT_FOUND,
 CALENDAR_SELECTION_AMBIGUOUS, CALENDAR_WRITABLE_SYNCED_REQUIRED, CALENDAR_TIMEZONE_INVALID,
 CALENDAR_RANGE_INVALID, CALENDAR_TOO_MANY_INSTANCES_NARROW_WINDOW and
 CALENDAR_RECURRING_EDIT_REQUIRES_SERIES_POLICY. Never convert an error into a success claim.
+
+Direct `content call` requests for `respond`, `oauth_complete`, and `find_free_slots` with `emails`
+return `{ok:true,pending:true,jobId}` immediately. Poll using the same caller UID with
+`content call --uri content://org.agentos.assistant.calendar --method job_status --arg '{"jobId":"<id>"}'`.
+A finished job returns the usual success or error response. The phone tool polls on the caller's
+behalf. `CALENDAR_JOB_BUSY` means another job of that type is active and the new request did not
+start. If the phone tool returns `CALENDAR_JOB_TIMEOUT`, check the calendar state before retrying
+an RSVP because the background job may still finish.

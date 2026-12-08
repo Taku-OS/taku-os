@@ -18,7 +18,7 @@ public final class CalendarGoogleApiTest {
     private static final class StubConn extends HttpURLConnection {
         final int status; final String response;
         final ByteArrayOutputStream written = new ByteArrayOutputStream();
-        String methodOverride, authHeader;
+        String methodOverride, authHeader, ifMatch;
         StubConn(URL url, int status, String response) { super(url); this.status = status; this.response = response; }
         public int getResponseCode() { return status; }
         public InputStream getInputStream() { return new ByteArrayInputStream(response.getBytes(StandardCharsets.UTF_8)); }
@@ -28,6 +28,7 @@ public final class CalendarGoogleApiTest {
             super.setRequestProperty(k, v);
             if ("X-HTTP-Method-Override".equalsIgnoreCase(k)) methodOverride = v;
             if ("Authorization".equalsIgnoreCase(k)) authHeader = v;
+            if ("If-Match".equalsIgnoreCase(k)) ifMatch = v;
         }
         public void connect() {}
         public void disconnect() {}
@@ -96,9 +97,11 @@ public final class CalendarGoogleApiTest {
 
         // Cloud RSVP patch preserves other attendees
         List<StubConn> rsvpCalls = new ArrayList<>();
-        String getEventBody = new JSONObject().put("attendees", new JSONArray()
+        String etag = "\"event-version-1\"";
+        JSONObject getEvent = new JSONObject().put("etag", etag).put("attendees", new JSONArray()
                 .put(new JSONObject().put("email", "boss@example.com").put("organizer", true).put("responseStatus", "accepted"))
-                .put(new JSONObject().put("email", "me@example.com").put("self", true).put("responseStatus", "needsAction"))).toString();
+                .put(new JSONObject().put("email", "me@example.com").put("self", true).put("responseStatus", "needsAction")));
+        String getEventBody = getEvent.toString();
         String patchEventBody = new JSONObject().put("attendees", new JSONArray()
                 .put(new JSONObject().put("email", "boss@example.com").put("organizer", true).put("responseStatus", "accepted"))
                 .put(new JSONObject().put("email", "me@example.com").put("self", true).put("responseStatus", "accepted"))).toString();
@@ -110,12 +113,43 @@ public final class CalendarGoogleApiTest {
                 });
         check(rsvp.updated() && "accepted".equals(rsvp.responseStatus()), "cloud rsvp verified");
         check(rsvpCalls.size() == 2 && "PATCH".equals(rsvpCalls.get(1).methodOverride), "patch override used");
+        check(rsvpCalls.get(0).ifMatch == null && etag.equals(rsvpCalls.get(1).ifMatch), "patch uses exact GET ETag");
         JSONObject sentPatch = new JSONObject(rsvpCalls.get(1).written.toString(StandardCharsets.UTF_8));
         check(sentPatch.getJSONArray("attendees").length() == 2
                 && "boss@example.com".equals(sentPatch.getJSONArray("attendees").getJSONObject(0).getString("email"))
+                && "accepted".equals(sentPatch.getJSONArray("attendees").getJSONObject(0).getString("responseStatus"))
                 && "accepted".equals(sentPatch.getJSONArray("attendees").getJSONObject(1).getString("responseStatus")),
                 "other attendees preserved during RSVP");
 
+        rsvpCalls.clear();
+        rejects("CALENDAR_CLOUD_RSVP_CONFLICT", () -> CalendarGoogleApi.patchRsvp(
+                "atk-2", "me@example.com", "evt123", "me@example.com", "accepted", u -> {
+                    StubConn c = rsvpCalls.isEmpty() ? new StubConn(u, 200, getEventBody) : new StubConn(u, 412, "{}");
+                    rsvpCalls.add(c);
+                    return c;
+                }));
+        check(rsvpCalls.size() == 2 && etag.equals(rsvpCalls.get(1).ifMatch), "conflict never triggers an unconditional retry");
+
+        for (Object invalidTag : List.of(JSONObject.NULL, "*", "W/\"version\"", "unquoted", "\"one\", \"two\"")) {
+            getEvent.put("etag", invalidTag);
+            assertRsvpNotPatched(getEvent, "CALENDAR_CLOUD_RSVP_ETAG_REQUIRED");
+        }
+        getEvent.remove("etag");
+        assertRsvpNotPatched(getEvent, "CALENDAR_CLOUD_RSVP_ETAG_REQUIRED");
+        getEvent.put("etag", etag).put("attendeesOmitted", true);
+        assertRsvpNotPatched(getEvent, "CALENDAR_CLOUD_RSVP_ATTENDEES_INCOMPLETE");
+
         System.out.println("CalendarGoogleApiTest: " + checks + " checks passed");
+    }
+
+    private static void assertRsvpNotPatched(JSONObject event, String error) throws Exception {
+        List<StubConn> calls = new ArrayList<>();
+        rejects(error, () -> CalendarGoogleApi.patchRsvp(
+                "atk-2", "me@example.com", "evt123", "me@example.com", "accepted", url -> {
+                    StubConn conn = new StubConn(url, 200, event.toString());
+                    calls.add(conn);
+                    return conn;
+                }));
+        check(calls.size() == 1 && calls.get(0).methodOverride == null, "invalid event never triggers PATCH");
     }
 }

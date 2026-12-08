@@ -1,5 +1,8 @@
 package org.agentos.assistant;
 
+import android.database.Cursor;
+import android.provider.CalendarContract.Attendees;
+import java.lang.reflect.Proxy;
 import org.json.*;
 
 /** Real request-boundary validation; Android APIs are linked but never called. */
@@ -21,6 +24,46 @@ public final class CalendarInputTest {
         rejected(()->CalendarStore.call(null,"respond",new JSONObject().put("eventId",1).put("response","maybe")));
         rejected(()->CalendarStore.call(null,"respond",new JSONObject().put("eventId",0).put("response","accepted")));
         rejected(()->CalendarStore.call(null,"find_free_slots",new JSONObject().put("emails",new JSONArray().put("not-an-email"))));
+        localInvitation();
         System.out.println("CalendarInputTest: "+checks+" checks passed (production input validation; no Android calls)");
+    }
+
+    private static void localInvitation() throws Exception {
+        String owner = CalendarStore.localRsvpOwner("me@example.com", "Me@Example.com", "host@example.com");
+        if (!"Me@Example.com".equals(owner)) throw new AssertionError("preserve calendar owner address");
+        checks++;
+        notInvited(() -> CalendarStore.localRsvpOwner("me@example.com", "shared@example.com", "host@example.com"));
+        notInvited(() -> CalendarStore.localRsvpOwner("me@example.com", owner, "me@example.com"));
+        notInvited(() -> CalendarStore.localRsvpAttendee(attendeeRows(), owner));
+
+        Object[] guest = {1L, "guest@example.com", Attendees.RELATIONSHIP_ATTENDEE};
+        Object[] organizer = {2L, owner, Attendees.RELATIONSHIP_ORGANIZER};
+        Object[] invitee = {3L, owner, Attendees.RELATIONSHIP_ATTENDEE};
+        notInvited(() -> CalendarStore.localRsvpAttendee(attendeeRows(guest), owner));
+        notInvited(() -> CalendarStore.localRsvpAttendee(attendeeRows(guest, organizer), owner));
+        notInvited(() -> CalendarStore.localRsvpAttendee(attendeeRows(invitee, invitee), owner));
+        if (CalendarStore.localRsvpAttendee(attendeeRows(guest, invitee), owner) != 3L)
+            throw new AssertionError("respond to the owner's existing invitation");
+        checks++;
+    }
+
+    private static Cursor attendeeRows(Object[]... rows) {
+        int[] row = {-1};
+        return (Cursor) Proxy.newProxyInstance(Cursor.class.getClassLoader(), new Class<?>[]{Cursor.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "moveToNext" -> ++row[0] < rows.length;
+                    case "getLong", "getString", "getInt" -> rows[row[0]][(int) args[0]];
+                    default -> throw new AssertionError(method.getName());
+                });
+    }
+
+    private static void notInvited(Call call) throws Exception {
+        try {
+            call.run();
+            throw new AssertionError("RSVP accepted without an invitation");
+        } catch (IllegalArgumentException expected) {
+            if (!"CALENDAR_RSVP_NOT_INVITED".equals(expected.getMessage())) throw expected;
+            checks++;
+        }
     }
 }

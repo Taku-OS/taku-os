@@ -15,6 +15,13 @@ public final class CalendarToolTest {
             if(CalendarBridge.observation(new JSONObject().put("action",action))!=expected)throw new AssertionError(action);checks++;
         }
         if(CalendarBridge.observation(null)||CalendarBridge.observation(new JSONObject()))throw new AssertionError("missing action fail closed");checks++;
+        JSONObject freeBusy = new JSONObject().put("action", "find_free_slots");
+        for (Object emails : new Object[]{JSONObject.NULL, new JSONArray(), new JSONArray().put("person@example.org")}) {
+            freeBusy.put("emails", emails);
+            if (CalendarBridge.observation(freeBusy) || !CalendarBridge.requiresApproval(freeBusy))
+                throw new AssertionError("emails must enter the approval gate");
+            checks++;
+        }
         System.out.println("CalendarToolTest: "+checks+" checks passed (production definitions and classification)");
     }
 }

@@ -357,14 +357,55 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server,request);check(server.replies.get(request).getBoolean("success")==read,"Calendar gate: "+action);
         }
         awaitCleanup();check(PhoneNativeTools.executions.get()==before+6,"Only calendar reads reach execution");
-        NativeBridge.setPhonePermission(thread,"ask");
+        JSONObject cloud=new JSONObject().put("action","find_free_slots")
+                .put("emails",new JSONArray().put("Person@example.org"));
+        int blocked=id++;
+        NativeBridge.request(server,call(blocked,thread,turn,"taku_phone.calendar",cloud));
+        check(!server.replies.get(blocked).getBoolean("success") && NativeBridge.state(thread).getJSONArray("requests").length()==0,
+                "Read-only FreeBusy cannot submit email addresses or queue an approval");
+
+        NativeBridge.setPhonePermission(thread,"full");
         for(String action:new String[]{"create","update","delete","respond"}) {
             int request=id++;
-            NativeBridge.request(server,call(request,thread,turn,"taku_phone__calendar",new JSONObject().put("action",action)));
+            JSONObject arguments=new JSONObject().put("action",action);
+            if(action.equals("respond"))arguments.put("eventId",25).put("response","declined");
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone__calendar",arguments));
             check(!server.replies.containsKey(request)&&NativeBridge.state(thread).getJSONArray("requests").length()==1,"Calendar write asks: "+action);
+            if(action.equals("respond")) {
+                JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                check(pending.getString("reason").contains("#25") && pending.getJSONArray("approvalDetails").getString(0).equals("Response: declined"),
+                        "RSVP approval shows the exact event ID and response");
+            }
             NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));
             check(!server.replies.get(request).getBoolean("success"),"Declined calendar write never executes");
         }
+        for(String mode:new String[]{"ask","full"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.calendar",cloud));
+            JSONObject params=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+            check(!server.replies.containsKey(request) && params.getString("reason").contains("Google Calendar")
+                    && params.getJSONArray("approvalDetails").getString(0).equals("person@example.org"),
+                    "FreeBusy approval names the destination and disclosed addresses in " + mode);
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));
+            check(!server.replies.get(request).getBoolean("success") && PhoneNativeTools.executions.get()==before+6,
+                    "Declining FreeBusy keeps the addresses on-device");
+        }
+        int revoked=id++;
+        NativeBridge.request(server,call(revoked,thread,turn,"taku_phone.calendar",cloud));
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        check(!server.replies.get(revoked).getBoolean("success") && PhoneNativeTools.executions.get()==before+6,
+                "A permission change to read-only blocks pending FreeBusy");
+
+        NativeBridge.setPhonePermission(thread,"full");
+        int accepted=id++;
+        NativeBridge.request(server,call(accepted,thread,turn,"taku_phone.calendar",cloud));
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,accepted);
+        awaitCleanup();
+        check(server.replies.get(accepted).getBoolean("success") && PhoneNativeTools.executions.get()==before+7,
+                "Per-call approval dispatches FreeBusy once");
         complete(thread,turn);PhoneNativeTools.executions.set(before);
     }
 
