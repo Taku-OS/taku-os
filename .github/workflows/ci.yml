@@ -148,6 +148,12 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
+      # Pinned downloads (verified by SHA-256 on every run) come from the cache, so Maven
+      # Central's rate limit on shared runner addresses (HTTP 429) is not hit per run.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: out/ime-replies-host/json-20240303.jar
+          key: pinned-json-20240303-3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed
       - name: Pinned dependency download retry tests
         run: python3 tests/download-retry.test.py
       - name: Proactive event bus and first-party sources (host)
@@ -165,6 +171,12 @@ jobs:
         with:
           packages: platform-tools
       - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            out/development-signing/platform.pk8
+            out/development-signing/platform.x509.pem
+          key: pinned-aosp-test-keys-${{ hashFiles('scripts/aosp-test-keys.py') }}
       - run: bash system/plugins/build-android.sh
       - name: Verify packaged DEX and development APK
         run: |
@@ -190,6 +202,14 @@ jobs:
         with:
           packages: platform-tools
       - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            out/tryon-native-deps/downloads
+            out/tryon/test-deps/json-20240303.jar
+            out/development-signing/platform.pk8
+            out/development-signing/platform.x509.pem
+          key: pinned-tryon-${{ hashFiles('system/tryon/app/dependencies.lock.json', 'scripts/aosp-test-keys.py', 'system/tryon/test-rtc-cleanup.sh') }}
       - run: npm run check:tryon
       - run: python3 system/tryon/app/prepare-native-deps.py --download
       - run: npm run build:tryon
