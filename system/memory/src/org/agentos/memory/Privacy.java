@@ -85,6 +85,20 @@ final class Privacy {
  static String mask(String s,Pattern p){return s==null?"":p.matcher(s).replaceAll("(number omitted)");}
 
  /** A cleaned copy of a user card. cutoff: entries last seen before this day are dropped (null keeps all). */
+ /**
+  * Whether a card's person name is written as a name: up to four words, each with letters starting with a capital, or in a
+  * script without capitals (at most two such words: "김민수", "山田 太郎"). "mi madre con cáncer" or a Korean sentence is not.
+  */
+ static boolean nameLike(String name){
+  String[] words=name.trim().split("\\s+");if(words.length>4)return false;int caseless=0;
+  for(String w:words){
+   int first=w.codePoints().filter(Character::isLetter).findFirst().orElse(-1);
+   if(first<0||Character.isUpperCase(first)||Character.isTitleCase(first))continue;
+   if(Character.isLowerCase(first))return false;
+   caseless++;
+  }
+  return caseless<=2;
+ }
  static JSONObject cleanProfile(JSONObject p,java.time.LocalDate today,java.time.LocalDate cutoff)throws Exception{
   JSONArray me=new JSONArray(),people=new JSONArray(),srcMe=p.optJSONArray("me"),srcPeople=p.optJSONArray("people");
   for(int i=0;srcMe!=null&&i<srcMe.length();i++){JSONObject x=srcMe.getJSONObject(i);String item=x.optString("item");
@@ -92,8 +106,10 @@ final class Privacy {
    if(item.isEmpty()||selfSensitive(item)||instruction(item)||instruction(x.optString("applies"))||!Lang.covered(x.optString("applies"))||stale(x,today,cutoff))continue;
    me.put(new JSONObject(x.toString()).put("item",mask(item,CARD_NUMBER)));}
   for(int i=0;srcPeople!=null&&i<srcPeople.length();i++){JSONObject x=srcPeople.getJSONObject(i);
-   // The relation is text the card shows; the name is a label in whatever script the person writes it, not text the rules read.
-   if(x.optString("name").isEmpty()||instruction(x.optString("name"))||instruction(x.optString("relation"))||!Lang.covered(x.optString("relation"))||stale(x,today,cutoff))continue;
+   // The relation is text the card shows, read by the rules. A name written as a name is a label in whatever script the
+   // person writes it ("Nguyễn Văn Anh", "Владимир", "김민수"); anything else in the name field is read like the relation.
+   String name=x.optString("name");
+   if(name.isEmpty()||instruction(name)||(!nameLike(name)&&!Lang.covered(name))||instruction(x.optString("relation"))||!Lang.covered(x.optString("relation"))||stale(x,today,cutoff))continue;
    JSONObject y=new JSONObject(x.toString());
    y.put("notes",clean(x.optJSONArray("notes"),true));y.put("dates",clean(x.optJSONArray("dates"),true));
    people.put(y);}

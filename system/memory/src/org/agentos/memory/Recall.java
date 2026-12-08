@@ -40,15 +40,28 @@ final class Recall {
   if(embedder!=null||embedderUnlinkable)return embedder;
   embedder=load(()->{
    new File(c.getFilesDir(),"bge-small-zh-v1.5.onnx").delete();   // the model before 0.17
-   File model=copied(c,"embed/model.onnx","embed-model.onnx"),table=copied(c,"embed/tokenizer.bin","embed-tokenizer.bin");
-   return new Embedder(Bpe.open(table),model.getPath());
+   File model=copied(c,"embed/model.onnx","embed-model.onnx");
+   return new Embedder(table(c),model.getPath());
   });
   return embedder;
   }
  }
 
  /**
-  * An asset copied into app storage (ONNX Runtime and the mapped tokenizer table need a real file). It is copied again
+  * The tokenizer table, mapped straight from the APK, where it is stored uncompressed (aapt -0 bin), so it needs no copy in
+  * app storage; a copy left by an earlier version is deleted. The table's own header check catches a wrong mapping. When
+  * the asset cannot be mapped (a development build without it, or a compressed entry), the copy is used as before.
+  */
+ static Bpe table(Context c)throws IOException{
+  try(android.content.res.AssetFileDescriptor fd=c.getAssets().openFd("embed/tokenizer.bin")){
+   // The stream does not own the descriptor (fd closes it); the mapping outlives both.
+   Bpe b=new Bpe(new FileInputStream(fd.getFileDescriptor()).getChannel().map(java.nio.channels.FileChannel.MapMode.READ_ONLY,fd.getStartOffset(),fd.getLength()));
+   for(String old:new String[]{"embed-tokenizer.bin","embed-tokenizer.bin.stamp"})new File(c.getFilesDir(),old).delete();
+   return b;
+  }catch(IOException|RuntimeException unmapped){return Bpe.open(copied(c,"embed/tokenizer.bin","embed-tokenizer.bin"));}
+ }
+ /**
+  * An asset copied into app storage (ONNX Runtime needs the model as a real file). It is copied again
   * whenever the app was installed or updated since the last copy (the package's lastUpdateTime, kept beside the copy), so
   * an update that ships a same-size model or table replaces the stale one. Without the asset (a development build that
   * skips the model) the last copy is reused.
@@ -181,13 +194,12 @@ final class Recall {
   List<String> words=sentenceWords(query);if(words!=null)ts=words;
   StringBuilder where=new StringBuilder("first_seen<=? AND first_seen>=?");List<String> args=new ArrayList<>();args.add(""+until);args.add(""+from);
   for(String t:ts)keyword(where,args,t);
-  List<String> kw=keywordList(d,where,args,false,size),kt=null;
+  List<String> kw=keywordList(d,where,args,size),kt=null;
   if(taku){
    // Taku's replies are matched on the subject words only: "recommended" or "name" asks about Taku's answer and is
-   // rarely in it ("Try Pizzarium on Via della Meloria"). With no subject word left, only the vector list reads them.
-   StringBuilder tw=new StringBuilder("first_seen<=? AND first_seen>=?");List<String> ta=new ArrayList<>();ta.add(""+until);ta.add(""+from);int subject=0;
-   for(String t:ts)if(!askWord(t)){keyword(tw,ta,t);subject++;}
-   if(subject>0)kt=keywordList(d,tw,ta,true,size);
+   // rarely in it. With no subject word left, only the vector list reads them.
+   List<String> subject=new ArrayList<>();for(String t:ts)if(!askWord(t))subject.add(t);
+   if(!subject.isEmpty())kt=takuReplies(d,subject,from,until,size);
   }
   lists.add(kw);mark=lap(times,0,mark);
   // 3. graph nodes: keyword now, vectors once the query vector is there; a date-bounded search reads evidence only
@@ -214,10 +226,23 @@ final class Recall {
   lap(times,6,mark);if(times!=null)times[7]=System.nanoTime()-start;
   return out;
  }
- /** Evidence ids matching the filter, newest first: Taku's own replies only, or everything else. */
- static List<String> keywordList(SQLiteDatabase d,CharSequence where,List<String> args,boolean taku,int size){
+ /**
+  * Taku's replies holding every subject term, newest first: in the reply itself, or in the user's message of the same turn.
+  * A reply rarely repeats what it answers ("Try Pizzarium on Via della Meloria" to "Any good deli near the Vatican?"), so
+  * the question it answered finds it. A turn's rows share a page, "taku-chat:KEY:" plus the speaker.
+  */
+ static List<String> takuReplies(SQLiteDatabase d,List<String> terms,long from,long until,int size){
+  StringBuilder conds=new StringBuilder();List<String> ca=new ArrayList<>();
+  for(String t:terms){if(conds.length()>0)conds.append(" AND ");conds.append(cond(t,ca));}
+  List<String> args=new ArrayList<>();args.add(""+until);args.add(""+from);args.addAll(ca);args.add(MemoryStore.CHAT_SOURCE);args.addAll(ca);
   List<String> out=new ArrayList<>();
-  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE "+where+" AND speaker"+(taku?"=":"<>")+"'assistant' ORDER BY first_seen DESC,id DESC LIMIT "+size,args.toArray(new String[0]))){while(c.moveToNext())out.add("e:"+c.getString(0));}
+  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE speaker='assistant' AND first_seen<=? AND first_seen>=? AND (("+conds+") OR page IN (SELECT replace(page,':user',':assistant') FROM memories WHERE speaker='user' AND source=? AND "+conds+")) ORDER BY first_seen DESC,id DESC LIMIT "+size,args.toArray(new String[0]))){while(c.moveToNext())out.add("e:"+c.getString(0));}
+  return out;
+ }
+ /** Evidence ids matching the filter, newest first, leaving out Taku's replies (takuReplies reads those). */
+ static List<String> keywordList(SQLiteDatabase d,CharSequence where,List<String> args,int size){
+  List<String> out=new ArrayList<>();
+  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE "+where+" AND speaker<>'assistant' ORDER BY first_seen DESC,id DESC LIMIT "+size,args.toArray(new String[0]))){while(c.moveToNext())out.add("e:"+c.getString(0));}
   return out;
  }
  /**

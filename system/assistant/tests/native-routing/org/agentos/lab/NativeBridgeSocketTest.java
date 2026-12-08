@@ -28,6 +28,11 @@ public final class NativeBridgeSocketTest {
                 .put("params", new JSONObject().put("keyPath", "unrelated").put("value", true)
                         .put("mergeStrategy", "upsert"));
         check(!NativeBridge.isCallerAuthorized(2000, invalidSetting, unexpected), "unrelated config write");
+        JSONObject steer = new JSONObject().put("op", "rpc").put("method", "turn/steer").put("userWords", true);
+        check(NativeBridge.userWords(1000, steer), "the Taku app's steer marked as the user's words");
+        check(!NativeBridge.userWords(1000, new JSONObject().put("op", "rpc").put("method", "turn/steer")), "an unmarked steer");
+        for (int uid : new int[]{0, 2000, 10042})
+            check(!NativeBridge.userWords(uid, steer), "the user's-words mark ignored from UID " + uid);
 
         byte[] json = ("{}" + " ".repeat(1_999_998)).getBytes(StandardCharsets.UTF_8);
         check(NativeBridge.readAuthorizedRequest(new ByteArrayInputStream(json), 0, unexpected).isEmpty(), "exact byte limit");
@@ -50,6 +55,6 @@ public final class NativeBridgeSocketTest {
                 "unrecognized system service is refused without reading or a policy lookup");
         check(NativeBridge.readAuthorizedRequest(new ByteArrayInputStream(pluginBytes), 2000, unexpected) != null,
                 "shell plugin request needs no policy lookup");
-        System.out.println("NativeBridgeSocketTest passed (17 checks)");
+        System.out.println("NativeBridgeSocketTest passed (22 checks)");
     }
 }

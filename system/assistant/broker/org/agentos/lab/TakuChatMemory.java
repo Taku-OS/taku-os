@@ -22,8 +22,9 @@ import java.util.concurrent.*;
  * management interface) are never sent. Taku's reply is the readable text of the turn's final message, sent once the
  * turn completes, and only for a turn whose message was sent.
  *
- * Whether conversation memory is on is told by Taku Memory when it changes, and again by its maintenance job
- * ({@link #switched}); until then, a send that memory answers "off" says so.
+ * Whether conversation memory is on is told by Taku Memory when it changes, and again by its maintenance job every 15
+ * minutes ({@link #switched}); until then, a send that memory answers "off" says so. An "off" holds for half an hour unless
+ * it is repeated, so a memory that never tells (an older version) is asked again by one message, not one every minute.
  */
 final class TakuChatMemory {
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(r -> {
@@ -36,6 +37,8 @@ final class TakuChatMemory {
     static final long STALE_MS = 60_000;
     /** After memory could not be reached, turns are not sent for this long: each send starts a process. */
     static final long UNREACHABLE_MS = 60_000;
+    /** How long memory's "off" holds without being repeated (its maintenance job repeats it every 15 minutes). */
+    static final long OFF_TRUST_MS = 30 * 60_000;
     private static final int MAX_OPEN_TURNS = 64;
     static final int UNKNOWN = 0, ON = 1, OFF = 2;
 
@@ -57,7 +60,7 @@ final class TakuChatMemory {
     private static final Map<String, String> ownThreads = bounded(256);
     /** Conversation memory as Taku Memory last said: UNKNOWN until it tells or answers. */
     static volatile int state = UNKNOWN;
-    private static volatile long unreachableUntil;
+    private static volatile long unreachableUntil, offAt;
     /** The clock; tests move it. */
     static java.util.function.LongSupplier clock = System::currentTimeMillis;
 
@@ -74,12 +77,22 @@ final class TakuChatMemory {
 
     /** Taku Memory says conversation memory changed (MemoryBridge "chatsSwitch"): turns are sent, or not, from now on. */
     static void switched(boolean on) {
-        state = on ? ON : OFF;
-        if (on) unreachableUntil = 0;
+        if (!on) {
+            off();
+            return;
+        }
+        state = ON;
+        unreachableUntil = 0;
+    }
+
+    private static void off() {
+        offAt = clock.getAsLong();
+        state = OFF;
     }
 
     private static boolean idle() {
-        return state == OFF || clock.getAsLong() < unreachableUntil;
+        long now = clock.getAsLong();
+        return state == OFF && now - offAt < OFF_TRUST_MS || now < unreachableUntil;
     }
 
     /**
@@ -194,7 +207,8 @@ final class TakuChatMemory {
         int cut = text.length() > MAX_TEXT ? (Character.isHighSurrogate(text.charAt(MAX_TEXT - 1)) ? MAX_TEXT - 1 : MAX_TEXT) : text.length();
         try {
             JSONObject r = MemoryBridge.provider("chat", new JSONObject().put("thread", thread).put("turn", turn).put("speaker", speaker).put("text", text.substring(0, cut)));
-            state = "off".equals(r.optString("reason")) ? OFF : ON;
+            if ("off".equals(r.optString("reason"))) off();
+            else state = ON;
         } catch (Exception notKept) {
             unreachableUntil = clock.getAsLong() + UNREACHABLE_MS;
         }
