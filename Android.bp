@@ -215,6 +215,12 @@ sh_binary {
     system_ext_specific: true,
 }
 
+sh_binary {
+    name: "taku-display-host",
+    src: "system/display/taku-display-host",
+    system_ext_specific: true,
+}
+
 cc_binary {
     name: "taku-display-lock",
     srcs: ["system/display/display-lock.c"],

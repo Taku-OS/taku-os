@@ -1,0 +1,7 @@
+#!/system/bin/sh
+# Bionic strips TMPDIR on a domain transition. The system service owns this
+# directory (0700); an ADB shell host keeps its own temporary directory.
+runtime_tmp=/data/local/agentos/tmp
+if [ -w "$runtime_tmp" ]; then export TMPDIR="$runtime_tmp"; fi
+export CLASSPATH=/system_ext/framework/agentos-virtual-display.jar
+exec /system/bin/app_process /system/bin org.agentos.lab.VirtualDisplayHost "$@"

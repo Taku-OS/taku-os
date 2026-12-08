@@ -1,5 +1,13 @@
 type taku_display, domain, coredomain, mlstrustedsubject;
 domain_trans(init, taku_runtime_exec, taku_display)
+domain_auto_trans(taku_broker, taku_display_exec, taku_display)
+
+# phone-display opens /dev/null and the slot's host.log before exec.
+allow taku_display taku_broker:fd use;
+# DisplayControl.stop waits for /proc/<host pid> to disappear.
+allow taku_broker taku_display:dir getattr;
+# Init is already in the display domain. Direct CLI callers keep their own domain.
+allow { taku_display shell taku_agent_worker } taku_display_exec:file { rx_file_perms execute_no_trans };
 
 net_domain(taku_display)
 binder_use(taku_display)
