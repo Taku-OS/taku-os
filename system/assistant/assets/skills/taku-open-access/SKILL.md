@@ -287,9 +287,16 @@ Page capture requires `org.agentos.memory/.ObservationService` in `settings get 
 
 ### Native video delivery
 
-`taku_phone.save_video` and `content call --uri content://org.agentos.assistant.media-delivery --method save --arg '{"url":"HTTPS_MP4_URL","stableId":"app/job/output","maxBytes":268435456}'` use the same Android implementation. Root/system/shell and platform-signed components have direct access; ordinary apps need `taku.control` from App Permission Center. Native phone writes still require the conversation's ordinary write approval (read-only wakes cannot save).
+`taku_phone.save_video` and the Android provider use the same permission-checked downloader. Root, system, shell, and platform-signed components have direct access. Ordinary apps need `taku.control` from App Permission Center. Native phone writes still require the conversation's ordinary write approval.
 
-The provider accepts HTTPS MP4, a stable ID (1–200 characters), and an optional 16–268435456 byte limit. It verifies `ftyp`, retries transient network/truncation and HTTP 408/429/5xx up to three attempts, fails fast for other HTTP failures, and uses a hashed stable filename under `Movies/Taku/`. MediaStore pending writes become visible only after byte/header verification; interrupted writes and repeated calls reuse the same row. It scans and returns `{mediaUri,devicePath,bytes,reused,scanned,notificationPosted}`. `notificationPosted:false` means notifications are disabled. Errors include `MEDIA_HTTPS_URL_REQUIRED`, `MEDIA_SIZE_LIMIT_INVALID`, `MEDIA_TOO_LARGE`, `MEDIA_INVALID_MP4`, `MEDIA_HTTP_403`, `MEDIA_TRANSFER_FAILED`, `MEDIA_SCAN_FAILED`, `MEDIA_EXISTING_INVALID` and `PERMISSION_DENIED`. Preserve stableId on retry; refresh an expired signed URL through the original creative job. Never expose URLs in receipts.
+```sh
+content call --uri content://org.agentos.assistant.media-delivery --method submit --arg '{"url":"HTTPS_MP4_URL","stableId":"app/job/output","maxBytes":268435456}'
+content call --uri content://org.agentos.assistant.media-delivery --method status --arg JOB_ID
+```
+
+Submission returns a job ID. Poll status until it returns `state:"complete"` with a `receipt`, or an error. The tool performs this polling internally and returns `{mediaUri,devicePath,bytes,reused,scanned,notificationPosted}` when complete. `notificationPosted:false` means notifications are disabled.
+
+The provider accepts HTTPS MP4, a stable ID (1–200 characters), and an optional 16–268435456 byte limit. Each request and redirect connects only to validated public IP addresses. The downloader retries transient network and truncation failures and HTTP 408/429/5xx up to three attempts. It verifies the size and `ftyp` before publishing under `Movies/Taku/`. A repeat with the same stable ID reuses the published video after verification. Each caller can have one active job and up to 128 stored videos totaling 1 GiB. At most four callers can run simultaneously. Errors include `MEDIA_HOST_NOT_ALLOWED`, `MEDIA_HTTPS_URL_REQUIRED`, `MEDIA_SIZE_LIMIT_INVALID`, `MEDIA_TOO_LARGE`, `MEDIA_INVALID_MP4`, `MEDIA_HTTP_403`, `MEDIA_TRANSFER_FAILED`, `MEDIA_STORAGE_QUOTA`, `MEDIA_CALLER_BUSY`, `MEDIA_DELIVERY_BUSY`, `MEDIA_SCAN_FAILED`, `MEDIA_EXISTING_INVALID`, and `PERMISSION_DENIED`. Preserve `stableId` when retrying. Refresh expired signed URLs through the original creative job and keep URLs out of receipts.
 
 ### Proactive events
 

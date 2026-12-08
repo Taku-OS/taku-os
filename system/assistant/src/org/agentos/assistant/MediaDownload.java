@@ -3,15 +3,20 @@ package org.agentos.assistant;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /** Bounded HTTPS MP4 transfer. No Android dependencies; URLs and response bodies never appear in errors. */
 final class MediaDownload {
     static final long MAX_BYTES = 256L * 1024 * 1024;
-    interface Connection { HttpURLConnection open(URL url) throws IOException; }
+    interface Resolver { InetAddress[] resolve(String host) throws UnknownHostException; }
+    interface Connection { HttpURLConnection open(URL url, List<InetAddress> addresses) throws IOException; }
     interface Pause { void sleep(long millis) throws InterruptedException; }
+    interface Target {
+        OutputStream open() throws IOException;
+        void verify(long bytes) throws IOException;
+    }
     static final class Rejected extends IOException { Rejected(String code) { super(code); } }
     static URL url(String value) throws IOException {
         URI uri;
@@ -25,35 +30,44 @@ final class MediaDownload {
         catch (Exception invalid) { throw new Rejected("MEDIA_HTTPS_URL_REQUIRED"); }
     }
     private static boolean allowedHost(String rawHost) {
-        String host = rawHost.toLowerCase(java.util.Locale.ROOT);
-        while (host.endsWith(".")) host = host.substring(0, host.length() - 1);
-        if (host.isEmpty() || host.equals("localhost") || host.endsWith(".localhost")
-                || host.endsWith(".local") || host.endsWith(".internal")) return false;
-        if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
-        if (!isIpLiteral(host)) return true;
-        try {
-            InetAddress addr = InetAddress.getByName(host);
-            if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
-                    || addr.isSiteLocalAddress() || addr.isMulticastAddress()) return false;
-            byte[] b = addr.getAddress();
-            if (b.length == 4) {
-                int b0 = b[0] & 255, b1 = b[1] & 255;
-                if (b0 == 0 || (b0 == 100 && b1 >= 64 && b1 <= 127)) return false;
-            } else if (b.length == 16 && (b[0] & 0xfe) == 0xfc) {
-                return false;
-            }
-            return true;
-        } catch (Exception invalid) { return false; }
+        String host = normalizedHost(rawHost);
+        return !host.isEmpty() && !host.equals("localhost") && !host.endsWith(".localhost")
+                && !host.endsWith(".local") && !host.endsWith(".internal");
     }
-    private static boolean isIpLiteral(String host) {
-        if (host.indexOf(':') >= 0) return true;
-        boolean hasDigit = false;
-        for (int i = 0; i < host.length(); i++) {
-            char c = host.charAt(i);
-            if (c >= '0' && c <= '9') hasDigit = true;
-            else if (c != '.') return false;
+    static String normalizedHost(String host) {
+        host = host.toLowerCase(java.util.Locale.ROOT);
+        while (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+        if (host.startsWith("[") && host.endsWith("]")) return host.substring(1, host.length() - 1);
+        return host;
+    }
+    private static boolean publicAddress(InetAddress address) {
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
+                || address.isSiteLocalAddress() || address.isMulticastAddress()) return false;
+        byte[] bytes = address.getAddress();
+        int first = bytes[0] & 255, second = bytes[1] & 255, third = bytes[2] & 255;
+        if (bytes.length == 4) {
+            // Reject remaining special-use ranges alongside InetAddress's local-address checks.
+            return first != 0 && first < 224
+                    && !(first == 100 && (second & 0xc0) == 64)
+                    && !(first == 192 && ((second == 0 && (third == 0 || third == 2))
+                            || (second == 88 && third == 99)))
+                    && !(first == 198 && (second == 18 || second == 19 || (second == 51 && third == 100)))
+                    && !(first == 203 && second == 0 && third == 113);
         }
-        return hasDigit;
+        // Global unicast, excluding dedicated protocol, tunnel and documentation prefixes.
+        // This also excludes embedded IPv4, NAT64, and unique-local addresses.
+        return bytes.length == 16 && (first & 0xe0) == 0x20
+                && !(first == 0x20 && second == 1 && (third < 2 || (third == 0x0d && bytes[3] == (byte) 0xb8)))
+                && !(first == 0x20 && second == 2)
+                && !(first == 0x3f && second == 0xff && (third & 0xf0) == 0);
+    }
+    private static List<InetAddress> publicAddresses(URL url, Resolver resolver) throws IOException {
+        InetAddress[] addresses = resolver.resolve(url.getHost());
+        if (addresses.length == 0) throw new UnknownHostException();
+        for (InetAddress address : addresses) {
+            if (!publicAddress(address)) throw new Rejected("MEDIA_HOST_NOT_ALLOWED");
+        }
+        return List.of(addresses);
     }
     static String filename(String id) throws Exception {
         if (id == null || id.isBlank() || id.length() > 200) throw new Rejected("MEDIA_ID_INVALID");
@@ -65,10 +79,6 @@ final class MediaDownload {
     static void limit(long max) throws IOException {
         if (max < 16 || max > MAX_BYTES) throw new Rejected("MEDIA_SIZE_LIMIT_INVALID");
     }
-    static boolean valid(File file, long max) throws IOException {
-        if (!file.isFile() || file.length() < 16 || file.length() > max) return false;
-        try (InputStream in = new FileInputStream(file)) { return header(in, file.length()); }
-    }
     static boolean header(InputStream in, long size) throws IOException {
         byte[] head = new byte[12]; int read = 0, count;
         while (read < head.length && (count = in.read(head, read, head.length - read)) != -1) read += count;
@@ -77,36 +87,36 @@ final class MediaDownload {
         // MP4 ftyp requires major brand, minor version and optional compatible brands.
         return box >= 16 && box <= size && box % 4 == 0;
     }
-    static synchronized File fetch(String address, String id, long max, File directory,
-                                    Connection connector, Pause pause) throws Exception {
-        URL initial = url(address); limit(max);
-        if (!directory.isDirectory() && !directory.mkdirs()) throw new Rejected("MEDIA_STORAGE_UNAVAILABLE");
-        File destination = new File(directory, filename(id));
-        if (valid(destination, max)) return destination;
-        File partial = new File(directory, destination.getName() + ".part");
-        try {
-            for (int attempt = 1; attempt <= 3; attempt++) {
-                try {
-                    transfer(initial, partial, max, connector);
-                    if (!valid(partial, max)) throw new Rejected("MEDIA_INVALID_MP4");
-                    Files.move(partial.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                    return destination;
-                } catch (Rejected permanent) { throw permanent; }
-                catch (IOException transientFailure) {
-                    if (attempt == 3) throw new IOException("MEDIA_TRANSFER_FAILED");
-                    pause.sleep(attempt * 1000L);
-                }
+    static void fetch(URL address, long max, Target target, Resolver resolver, Connection connector,
+                      Pause pause) throws IOException, InterruptedException {
+        limit(max);
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            long bytes;
+            try {
+                bytes = transfer(address, target, max, resolver, connector);
+            } catch (Rejected permanent) { throw permanent; }
+            catch (IOException transientFailure) {
+                if (attempt == 3) throw new IOException("MEDIA_TRANSFER_FAILED");
+                pause.sleep(attempt * 1000L);
+                continue;
             }
-            throw new IOException("MEDIA_TRANSFER_FAILED");
-        } finally { Files.deleteIfExists(partial.toPath()); }
+            target.verify(bytes);
+            return;
+        }
     }
-    private static void transfer(URL address, File target, long max, Connection connector) throws IOException {
+    private static long transfer(URL address, Target target, long max, Resolver resolver,
+                                 Connection connector) throws IOException {
         long deadline = System.nanoTime() + 120_000_000_000L;
         for (int redirect = 0; redirect <= 5; redirect++) {
-            HttpURLConnection connection = connector.open(address);
+            if (System.nanoTime() >= deadline) throw new IOException("MEDIA_TRANSFER_TIMEOUT");
+            HttpURLConnection connection = connector.open(address, publicAddresses(address, resolver));
             try {
                 connection.setInstanceFollowRedirects(false);
-                connection.setConnectTimeout(15_000); connection.setReadTimeout(30_000);
+                connection.setUseCaches(false);
+                long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (remaining <= 0) throw new IOException("MEDIA_TRANSFER_TIMEOUT");
+                connection.setConnectTimeout((int) Math.min(15_000, remaining));
+                connection.setReadTimeout((int) Math.min(30_000, remaining));
                 connection.setRequestProperty("Accept-Encoding", "identity");
                 int status = connection.getResponseCode();
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
@@ -119,7 +129,7 @@ final class MediaDownload {
                 long expected = connection.getContentLengthLong();
                 if (expected > max) throw new Rejected("MEDIA_TOO_LARGE");
                 long bytes = 0;
-                try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(target)) {
+                try (InputStream input = connection.getInputStream(); OutputStream output = target.open()) {
                     byte[] buffer = new byte[64 * 1024]; int count;
                     while ((count = input.read(buffer)) != -1) {
                         if (Thread.currentThread().isInterrupted()) throw new Rejected("MEDIA_CANCELLED");
@@ -128,10 +138,9 @@ final class MediaDownload {
                         if (bytes > max) throw new Rejected("MEDIA_TOO_LARGE");
                         output.write(buffer, 0, count);
                     }
-                    output.getFD().sync();
                 }
                 if (bytes < 16 || expected >= 0 && bytes != expected) throw new IOException("MEDIA_TRUNCATED");
-                return;
+                return bytes;
             } finally { connection.disconnect(); }
         }
         throw new Rejected("MEDIA_TOO_MANY_REDIRECTS");
