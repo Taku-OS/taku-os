@@ -201,6 +201,10 @@ class PrivilegedPermissions(unittest.TestCase):
     def test_product_and_target_files_cli_reject_missing_or_denied_assistant_grants(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
+            products = base / 'products'
+            products.mkdir()
+            linked_parent = base / 'linked-products'
+            linked_parent.symlink_to(products, target_is_directory=True)
             tool = base / 'aapt2'
             # Stand-in only for APK extraction; exercise the real CLI, XML merge,
             # framework-level classification, product collection and audit.
@@ -224,9 +228,16 @@ class PrivilegedPermissions(unittest.TestCase):
                     if mutation == 'missing-audio':contents.pop(routing)
                     if mutation == 'wrong-partition':contents[exact.replace('SYSTEM_EXT/', 'SYSTEM/')] = contents.pop(exact)
                     if mutation == 'deny':contents[exact] = contents[exact].replace(b'<permission ', b'<deny-permission ')
-                    for mode in ('--product', '--target-files'):
-                        with self.subTest(audio=audio, mutation=mutation, mode=mode), tempfile.TemporaryDirectory(dir=base) as case:
+                    for layout in ('product', 'linked-parent', 'linked-root', 'target-files'):
+                        mode = '--target-files' if layout == 'target-files' else '--product'
+                        with self.subTest(audio=audio, mutation=mutation, layout=layout), tempfile.TemporaryDirectory(dir=products) as case:
                             product = Path(case)
+                            if layout == 'linked-parent':
+                                product = linked_parent / product.name
+                            elif layout == 'linked-root':
+                                link = base / product.name
+                                link.symlink_to(product, target_is_directory=True)
+                                product = link
                             if mode == '--product':
                                 for name, raw in contents.items():
                                     partition, relative = name.split('/', 1)
@@ -250,6 +261,36 @@ class PrivilegedPermissions(unittest.TestCase):
                                 self.assertNotEqual(result.returncode, 0)
                                 self.assertIn('not fully allowed: org.agentos.assistant', result.stderr)
                                 self.assertFalse(output.exists())
+
+    def test_product_rejects_linked_inputs_below_its_root(self):
+        # Linked host ancestors are valid, but installed files and directories
+        # must still be real inputs, even when their targets are readable.
+        inputs = ('system', 'system/framework', 'system/framework/framework-res.apk',
+                  'system_ext', 'system_ext/etc', 'system_ext/etc/permissions',
+                  'system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.xml',
+                  'system_ext/priv-app', 'system_ext/priv-app/TakuAssistant',
+                  'system_ext/priv-app/TakuAssistant/TakuAssistant.apk')
+        for linked_parent in (False, True):
+            for relative in inputs:
+                with self.subTest(linked_parent=linked_parent, path=relative), tempfile.TemporaryDirectory() as folder:
+                    base = Path(folder)
+                    product = base / 'products' / 'emulator'
+                    for name, raw in self.contents.items():
+                        partition, rest = name.split('/', 1)
+                        path = product / partition.lower() / rest
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(raw)
+                    path = product / relative
+                    target = base / 'input'
+                    path.rename(target)
+                    path.symlink_to(target, target_is_directory=target.is_dir())
+                    if linked_parent:
+                        link = base / 'linked-products'
+                        link.symlink_to(product.parent, target_is_directory=True)
+                        product = link / product.name
+                    # Rejection must happen before any external APK inspection.
+                    with self.assertRaisesRegex(ValueError, 'Linked permission audit input:'):
+                        G['audit_product'](product, base / 'unused-aapt2')
 
 
 if __name__ == '__main__':unittest.main()

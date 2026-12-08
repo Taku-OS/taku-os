@@ -165,8 +165,13 @@ def audit_product(product, aapt2):
     with tempfile.TemporaryFile() as stream, zipfile.ZipFile(stream, 'w') as archive:
         for path in paths:
             relative = path.relative_to(product)
-            if any(parent.is_symlink() for parent in (path, *path.parents) if parent != product):
-                raise ValueError('Linked permission audit input: ' + str(relative))
+            # Only installed components belong to the audit boundary. The host
+            # may place product under a symlink (for example macOS /var or out/).
+            component = product
+            for part in relative.parts:
+                component = component / part
+                if component.is_symlink():
+                    raise ValueError('Linked permission audit input: ' + str(relative))
             archive.write(path, str(Path(relative.parts[0].upper(), *relative.parts[1:])))
         return audit_built_archive(archive, aapt2)
 
