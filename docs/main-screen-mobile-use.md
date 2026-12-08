@@ -35,15 +35,27 @@ device evidence. Live integration is outside this change.
   fabricated.
 - `WorkingGlowOverlay` increases shader intensity while controlling. A separate
   touchable Take Over window is acknowledged before control starts. It expires
-  if broker heartbeats cease; a heartbeat cannot recreate a dismissed control.
+  after 6 s without a broker heartbeat (each heartbeat forks `content call`,
+  about 1.2 s on Pixel 9); a heartbeat cannot recreate a dismissed control.
   Ordinary pointer touches do not revoke ownership. A user Stop/Take Over prevents
   the same Agent turn from restarting control. Physical keys, foreground
   changes, lock, explicit Stop, Take Over and turn/policy cancellation do.
+  Heartbeat expiry (`HEARTBEAT_LOST`) and overlay transport failures only stop
+  the session: the turn may observe and start again. The audit records
+  `TAKEN_OVER`, `STOPPED` or `HEARTBEAT_LOST` for each stop.
 
 Foreground changes, including Agent navigation, end ownership conservatively.
 The next destination needs a new observation and explicit start. This avoids
-silently adopting an arbitrary newly focused App. Pixel changes during animation
-or caret blinking can invalidate a frame; no tolerance silently ignores changes.
+silently adopting an arbitrary newly focused App. A frame is bound to the WMS
+state (window, activity, UID, user, size, rotation, key/focus epochs, lock/secure)
+and the accessibility tree, read once before and once after the screenshot; both
+reads must be identical. Pixel-only motion (caret, spinner, thinking animation,
+video) therefore no longer invalidates observe or the pre-dispatch re-check, while
+any tree change (node, bounds, text, flags) still returns `FRAME_CHANGED`. Pages
+with no usable tree (no matching root, or only the root node) stay bound to exact
+screenshot bytes. Trade-off: on pages with a real tree, a pixel-only change that
+the tree does not describe (e.g. a canvas redraw) is no longer caught; pay/send/
+delete actions still need a confirmation card.
 Framework checks and Binder input dispatch are separate operations, so this PR
 must not be described as proving atomic lock/secure/input behavior. Race handling
 and target-UID rejection require the device acceptance below.

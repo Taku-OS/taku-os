@@ -54,11 +54,12 @@ final class ForegroundControl {
                         if(SESSION.state()!=null&&SESSION.state().keys()!=current.keys())revoke(owner,"PHYSICAL_KEY");
                         SESSION.requireOwner(owner,current);
                         if(STORE.denied().contains(current.app()))SESSION.stop("SENSITIVE_APP");
-                        if(!ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",true).put("owner",owner)).getBoolean("visible"))revoke(owner,"TAKEN_OVER");
+                        String ended=ForegroundHeartbeat.ended(ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",true).put("owner",owner)));
+                        if(ended!=null)end(owner,ended);
                     }
                     if(SESSION.owner().isEmpty()&&!overlayOwner.isEmpty())hide();
-                }catch(Exception failure){if(!navigationInFlight)revoke(owner,code(failure));else SESSION.stop(code(failure));try{hide();}catch(Exception ignored){}}
-                try{Thread.sleep(200);}catch(InterruptedException ignored){}
+                }catch(Exception failure){if(!navigationInFlight)end(owner,code(failure));else SESSION.stop(code(failure));try{hide();}catch(Exception ignored){}}
+                try{Thread.sleep(ForegroundHeartbeat.MONITOR_PAUSE_MS);}catch(InterruptedException ignored){}
             }
         },"foreground-protection-monitor");monitor.setDaemon(true);monitor.start();
     }
@@ -96,11 +97,19 @@ final class ForegroundControl {
         permission(actor,false);
         ForegroundRequest.validate(operation,args);
         if(operation.equals("stop")) {
+            String stopped=ForegroundHeartbeat.stopOutcome(args);
+            if(stopped.equals(ForegroundHeartbeat.LOST)) {
+                // The overlay expired on its own: end its session, but the user did nothing,
+                // so the turn may observe and start again and pending cards stay valid.
+                String owner=overlayOwner;
+                if(!owner.isEmpty()&&owner.equals(SESSION.owner()))SESSION.stop(stopped);
+                hide();audit(actor,"stop",null,stopped,"");return status();
+            }
             // A confirmation card pauses ownership but must not survive a user Stop.
             Set<String> owners=new java.util.HashSet<>();owners.add(SESSION.owner());owners.add(overlayOwner);
             for(Proposal proposal:PROPOSALS.values())owners.add(proposal.owner);
-            for(String owner:owners)revoke(owner,"STOPPED");
-            hide();audit(actor,"stop",null,"STOPPED","");return status();
+            for(String owner:owners)revoke(owner,stopped);
+            hide();audit(actor,"stop",null,stopped,"");return status();
         }
         if(operation.equals("status")) {
             if(args.has("deniedPackages")){
@@ -170,9 +179,10 @@ final class ForegroundControl {
                 java.util.concurrent.atomic.AtomicBoolean firstDispatch=new java.util.concurrent.atomic.AtomicBoolean(true);
                 ForegroundDevice.Guard dispatch=()->{
                     SESSION.requireEpoch(epoch);SESSION.requireOwner(actor.key(),guard(actor,true));
-                    if(!ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",true).put("owner",actor.key())).getBoolean("visible")) {
-                        revoke(actor.key(),"TAKEN_OVER");throw new IOException("TAKEN_OVER");
-                    }
+                    String ended=ForegroundHeartbeat.ended(ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",true).put("owner",actor.key())));
+                    if(ended!=null){end(actor.key(),ended);throw new IOException(ended);}
+                    // Re-observe once right before input. The frame is bound to WMS state and the
+                    // accessibility tree (ForegroundFrame), so pixel-only motion does not stop it.
                     if(firstDispatch.getAndSet(false))try(ForegroundDevice.Snapshot fresh=ForegroundDevice.capture(()->guard(actor,true))) {
                         if(!fresh.state.equals(snapshot.state)||!fresh.content.equals(snapshot.content))throw new IOException("FRAME_CHANGED");
                     }
@@ -258,6 +268,11 @@ final class ForegroundControl {
     }
     private static ForegroundApproval.Binding binding(Actor actor,JSONObject args,ForegroundDevice.Snapshot snapshot)throws Exception {
         return new ForegroundApproval.Binding(actor.key(),canonicalAction(args),snapshot.content,snapshot.state.app(),snapshot.state.activity(),snapshot.state.window(),snapshot.state.keys());
+    }
+    /** User actions revoke the turn; heartbeat and transport failures only stop the session. */
+    private static void end(String owner,String reason) {
+        if(ForegroundHeartbeat.revokes(reason))revoke(owner,reason);
+        else if(!owner.isEmpty()&&owner.equals(SESSION.owner()))SESSION.stop(reason);
     }
     private static void revoke(String owner,String reason) {
         if(owner.startsWith("agent:"))REVOKED.add(owner);

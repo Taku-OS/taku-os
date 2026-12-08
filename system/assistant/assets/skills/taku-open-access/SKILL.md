@@ -104,8 +104,13 @@ Observe returns a PNG of the foreground **App window**, its full-display pixel
 `origin`, dimensions, UI tree, screenshot hash, and a 30-second `frameId`. Password
 and accessibility-sensitive nodes retain structure but omit text and descriptions.
 Do not infer coordinates outside that window. Animated glow and Take Over are
-separate system windows, excluded from App screenshots and the tree. An animation
-or caret change can cause `FRAME_CHANGED`; observe again, never reuse a stale ID.
+separate system windows, excluded from App screenshots and the tree. The frame is
+bound to the window state and UI tree, so a caret, spinner or video alone does not
+invalidate it; if the window or tree changes you get `FRAME_CHANGED`: observe
+again, never reuse a stale ID. Pages without a usable UI tree stay bound to exact
+pixels. `HEARTBEAT_LOST` means the Take Over control expired without the user
+acting; observe and start again. After a user Stop/Take Over the same turn gets
+`FOREGROUND_RESTART_REQUIRES_USER`.
 Locked/off/secure screens and excluded sensitive apps return a refusal before
 accessibility is read. Older images return `FOREGROUND_FRAMEWORK_REQUIRED`.
 
