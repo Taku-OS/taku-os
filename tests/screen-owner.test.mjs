@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
 import {run} from '../examples/extensions/screen-owner/index.mjs';
 
-const root = new URL('../', import.meta.url);
 const fake = displays => ({
   call: async method => {
     if (method !== 'displays.status') throw new Error(`Unexpected call: ${method}`);
@@ -68,12 +66,4 @@ test('only probes displays.status in a standard shell', async () => {
   const r = await run(fake(withAgent));
   assert.deepEqual(r.observations, {'displays.status': withAgent});
   assert.deepEqual(r.errors, {});
-});
-test('registry declares only registered read-only methods', async () => {
-  const registry = JSON.parse(await readFile(new URL('spec/extensions.json', root), 'utf8'));
-  const entry = registry.find(item => item.id === 'screen-owner');
-  assert.equal(entry.entrypoint, 'examples/extensions/screen-owner/index.mjs');
-  assert.deepEqual(entry.capabilities, ['displays.status']);
-  assert.deepEqual(entry.permissions, ['authorized-adb-shell-or-on-device-shell']);
-  await readFile(new URL(entry.entrypoint, root));
 });

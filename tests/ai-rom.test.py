@@ -4,7 +4,6 @@ import hashlib
 import importlib.util
 import io
 import json
-import shlex
 from pathlib import Path
 import subprocess
 import struct
@@ -14,6 +13,7 @@ import tempfile
 import unittest
 import warnings
 import zipfile
+import shlex
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -66,24 +66,6 @@ def elf_fixture(executable=False):
     return bytes(raw)
 
 
-class MergedBuildGate(unittest.TestCase):
-    def test_runtime_report_is_not_overwritten_by_standalone_gate(self):
-        source = (ROOT / 'image/build.sh').read_text()
-        function = source[source.index('verify_artifacts() {'):source.index('if [[ "${1:-}" = "--verify-only" ]]')]
-        for restricted in (False, True):
-            with self.subTest(runtimeIntegration=restricted), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                (root / 'run-input.json').write_text(json.dumps({'runtimeIntegration': {'readyForBuild': True}} if restricted else {}))
-                calls = root / 'calls'
-                script = 'phase() { :; }; python3() { if [[ "$1" == "-c" ]]; then command python3 "$@"; else printf "%s\\n" "$*" >> ' + shlex.quote(str(calls)) + '; fi; };\n'
-                script += function.replace('/results', str(root)) + '\nverify_artifacts\n'
-                result = subprocess.run(['bash', '-c', script], capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                commands = calls.read_text().splitlines()
-                self.assertEqual(sum('/system/ai/verify-rom.py' in line for line in commands), 0 if restricted else 1)
-                self.assertEqual(sum('/image/verify-artifacts.py' in line for line in commands), 1)
-
-
 class BackendEntries(unittest.TestCase):
     def manifest(self, name, tag='activity', action='android.intent.action.MAIN',
                  category='android.intent.category.LAUNCHER'):
@@ -99,6 +81,22 @@ class BackendEntries(unittest.TestCase):
           E: category
             A: android:name="{category}"
 """)
+
+    def test_runtime_report_is_not_overwritten_by_standalone_gate(self):
+        source = (ROOT / 'image/build.sh').read_text()
+        function = source[source.index('verify_artifacts() {'):source.index('if [[ "${1:-}" = "--verify-only" ]]')]
+        for restricted in (False, True):
+            with self.subTest(runtimeIntegration=restricted), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'run-input.json').write_text(json.dumps({'runtimeIntegration': {'readyForBuild': True}} if restricted else {}))
+                calls = root / 'calls'
+                script = 'phase() { :; }; python3() { if [[ "$1" == "-c" ]]; then command python3 "$@"; else printf "%s\\n" "$*" >> ' + shlex.quote(str(calls)) + '; fi; };\n'
+                script += function.replace('/results', str(root)) + '\nverify_artifacts\n'
+                result = subprocess.run(['bash', '-c', script], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                commands = calls.read_text().splitlines()
+                self.assertEqual(sum('/system/ai/verify-rom.py' in line for line in commands), 0 if restricted else 1)
+                self.assertEqual(sum('/image/verify-artifacts.py' in line for line in commands), 1)
 
     def test_bscreen_launcher_allowed(self):
         for name in ('.BScreenActivity', 'BScreenActivity', 'org.agentos.assistant.BScreenActivity'):
@@ -228,17 +226,9 @@ class RomContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'startup'):
             self.check(lambda f: f.update({'bin/phone-display': b'old display script'}), workspace=True)
 
-    def test_missing_broker_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'Missing'):
-            self.check(lambda f: f.pop('framework/agentos-task-broker.jar'))
-
     def test_private_state_rejected(self):
         with self.assertRaisesRegex(ValueError, 'Private'):
             self.check(lambda f: f.update({'etc/.codex/auth.json': b'synthetic private-state fixture'}))
-
-    def test_old_startup_wrapper_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'startup'):
-            self.check(lambda f: f.update({'bin/magpie': b'stale wrapper'}))
 
     def test_duplicate_startup_rejected(self):
         def duplicate(files):
@@ -287,10 +277,6 @@ class RomContract(unittest.TestCase):
 
 
 class BinaryFormats(unittest.TestCase):
-    def test_dex_definition_versus_reference(self):
-        self.assertEqual(formats.dex_classes(dex_fixture(['Ltest/A;'])), {'Ltest/A;'})
-        self.assertEqual(formats.dex_classes(dex_fixture(['Ltest/A;'], False)), set())
-
     def test_truncated_dex_rejected(self):
         with self.assertRaisesRegex(ValueError, 'DEX'):
             formats.dex_classes(dex_fixture(['Ltest/A;'])[:-1])

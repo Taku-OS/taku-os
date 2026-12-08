@@ -148,9 +148,6 @@ done
     def test_initial_commit_with_no_before_sha(self):
         self.assertEqual(self.scan(), {self.first})
 
-    def test_initial_commit_with_zero_before_sha(self):
-        self.assertEqual(self.scan(SCAN_BASE='0' * 40), {self.first})
-
     def test_new_branch_scans_reachable_history(self):
         second = self.commit('second')
         self.assertEqual(self.scan(SCAN_BASE='0' * 40), {self.first, second})

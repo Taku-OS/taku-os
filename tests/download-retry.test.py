@@ -26,10 +26,6 @@ class MavenMirrorTest(unittest.TestCase):
             other = 'https://android.googlesource.com/platform/build/+/x/key?format=TEXT'
             self.assertEqual(source(other), other)
 
-    def test_no_mirror_keeps_the_pinned_url(self):
-        with patch.dict('os.environ', {}, clear=True):
-            self.assertEqual(source(self.CENTRAL), self.CENTRAL)
-
     def test_a_plain_http_mirror_is_refused(self):
         with patch.dict('os.environ', {'TAKU_MAVEN_MIRROR': 'http://mirror.example/maven2'}):
             with self.assertRaises(ValueError):

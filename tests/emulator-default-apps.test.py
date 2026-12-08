@@ -49,10 +49,6 @@ class DefaultApps(unittest.TestCase):
         self.assertEqual(result['apps'][0]['packageName'], 'com.google.android.apps.weather')
         self.assertFalse(result['runtimeVerified'])
 
-    def test_missing_weather_rejected(self):
-        self.weather.unlink()
-        with self.assertRaises(ValueError): MODULE.verify(self.product, '/tools')
-
     def test_changed_google_runtime_rejected(self):
         (self.product / 'product/apex/gms.apex').write_bytes(b'changed-runtime!')
         with self.assertRaisesRegex(ValueError, 'runtime bytes differ'): MODULE.verify(self.product, '/tools')

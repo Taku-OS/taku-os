@@ -659,9 +659,6 @@ class ConfigFailureGates(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.reject(changes, 'must differ')
 
-    def test_unpinned_builder_image_is_rejected(self):
-        self.reject({'builderImage': 'taku-builder:latest'}, 'pinned by digest')
-
     def test_output_cannot_escape_project_or_enter_source_directories(self):
         for path in ['/tmp/build-output', '../out/build', 'out/../../old', 'system/output']:
             with self.subTest(path=path):

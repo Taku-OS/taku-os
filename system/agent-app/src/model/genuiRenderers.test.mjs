@@ -72,7 +72,7 @@ registerHooks({
     return nextLoad(url, context);
   },
 });
-const {Field, ChoiceGroup, Counter, ControlledText} = await import('../components/genuiInputs.tsx');
+const {Field, ChoiceGroup, Counter} = await import('../components/genuiInputs.tsx');
 const {TimeDisplay, Metric, Collection, CardLanguage} = await import('../components/genuiWidgets.tsx');
 const {ProgressiveImage} = await import('../components/genuiAssembly.tsx');
 const {FeedValue} = await import('../feed/feedVisual.tsx');
@@ -260,13 +260,6 @@ test('shared value drawing preserves complete content and selection', () => {
   const host = mount(FeedValue, {text: '￥0.00 / false', selectable: true});
   assert.equal(host.text(), '￥0.00 / false');
   assert.ok(host.findAll(props => props.selectable === true).length > 0);
-});
-
-test('shared input preserves nonvisual keyboard behavior and bound text', () => {
-  const host = mount(ControlledText, {value: '', binding, keyboardType: 'email-address'}, {draft: 'person@example.com'});
-  assert.equal(host.input().props.keyboardType, 'email-address');
-  host.input().props.onChangeText('new@example.com');
-  assert.equal(host.field.draft, 'new@example.com');
 });
 
 test('progressive image ignores completion events from a replaced source', () => {

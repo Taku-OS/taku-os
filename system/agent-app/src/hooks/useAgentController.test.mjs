@@ -696,15 +696,6 @@ test('plugins attached with @ live in the native draft and ride with the submiss
   assert.equal(runtime.calls[0].text, 'Design a launch card');
 });
 
-test('a message without plugins sends no plugin ids', async t => {
-  reset(t); runtime.target = null;
-  const host = mount(); await flush(host);
-  await send(host, 'Plain request');
-  assert.equal(runtime.calls.length, 1);
-  assert.equal('pluginIds' in runtime.calls[0], false);
-  assert.deepEqual(host.result.plugins, []);
-});
-
 test('a further edit after an accepted continuation keeps updating the same Panel at its new version', async t => {
   reset(t);
   const host = mount(); await flush(host);

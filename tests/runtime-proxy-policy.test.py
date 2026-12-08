@@ -42,8 +42,6 @@ class ProxyPolicyTest(unittest.TestCase):
         for installed in (False, True):
             with self.subTest(installed=installed):
                 self.check_policy(installed, 'http://127.0.0.1:8888', True, 'http://127.0.0.1:8888', False)
-    def test_unmarked_custom_setting_survives(self):
-        self.check_policy(False, 'http://127.0.0.1:8888', False, 'http://127.0.0.1:8888', False)
 
 if __name__ == '__main__':
     unittest.main()

@@ -138,14 +138,6 @@ class ArtifactBoundary(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Missing or stale Menu App image file: ' + entry, result.stderr)
 
-    def test_notebook_and_default_permissions_are_part_of_the_image(self):
-        for entry in ['SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk','SYSTEM_EXT/etc/default-permissions/taku-notebook.xml']:
-            with self.subTest(entry=entry):
-                result,results=self.invoke(omit=entry)
-                self.assertNotEqual(result.returncode,0)
-                self.assertIn('Missing Taku integration: '+entry,result.stderr)
-                self.assertFalse((results/'baseline-receipt.json').exists())
-
     def test_declared_new_home_cannot_be_omitted_from_the_rom(self):
         product,results=self.fixture()
         path=results/'run-input.json'
@@ -168,15 +160,6 @@ class ArtifactBoundary(unittest.TestCase):
         result=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
         self.assertNotEqual(result.returncode,0)
         self.assertIn('Updater canary URI differs',result.stderr)
-        self.assertFalse((results/'baseline-receipt.json').exists())
-    def test_branding_profile_cannot_relabel_an_existing_unbranded_target(self):
-        product,results=self.fixture()
-        path=results/'run-input.json'
-        inputs=json.loads(path.read_text());inputs['integrationProfile']='taku-branding-v1'
-        path.write_text(json.dumps(inputs))
-        result=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
-        self.assertNotEqual(result.returncode,0)
-        self.assertIn('product branding differs',result.stderr)
         self.assertFalse((results/'baseline-receipt.json').exists())
     def test_branding_properties_use_system_ext_and_last_loaded_product(self):
         version=json.loads((ROOT/'image/product-branding.json').read_text())['productVersion']

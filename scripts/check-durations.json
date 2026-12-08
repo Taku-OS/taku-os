@@ -55,7 +55,6 @@
  "python3 tests/sepolicy-contract.test.py": 0.1,
  "python3 tests/source-repair.test.py": 0.5,
  "python3 tests/system-ai-artifacts.test.py": 0.2,
- "python3 tests/system-ai-observer.test.py": 0.1,
  "python3 tests/system-uid-cli-patch.test.py": 0.1,
  "python3 tests/taku-core.test.py": 2.7,
  "python3 tests/taku-netguard.test.py": 1.8,

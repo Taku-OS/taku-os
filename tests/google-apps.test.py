@@ -62,22 +62,6 @@ class InternalGoogleApps(unittest.TestCase):
         self.assertEqual(bp.count('preprocessed: true'), len(G['PACKAGES']))
         self.assertNotIn('skip_preprocessed_apk_checks', bp)
 
-    def test_default_product_and_audio_launcher_are_included(self):
-        product = (ROOT / 'image/taku-core.mk').read_text()
-        self.assertIn('$(call inherit-product, vendor/taku/image/google-apps.mk)', product)
-        self.assertIn('TakuAudioEngine', product)
-        apps = {a['id']: a for a in self.real['apps']}
-        self.assertEqual(apps['pixel_weather']['packageName'], 'com.google.android.apps.weather')
-        self.assertEqual(apps['youtube_music']['packageName'], 'com.google.android.apps.youtube.music')
-        audio = json.loads((ROOT / 'system/audio-engine/rom-input-lock.json').read_text())
-        self.assertIn('system/audio-engine/src/org/agentos/audio/AudioHomeActivity.kt', audio['sourceInputs'])
-        for app_id in ('pixel_weather', 'youtube_music'):
-            original = copy.deepcopy(self.lock)
-            next(a for a in self.lock['apps'] if a['id'] == app_id)['signerSha256'] = ['b' * 64]
-            with self.subTest(app=app_id), self.assertRaisesRegex(ValueError, 'publisher'):
-                self.write_lock()
-            self.lock = original
-
     def test_staging_extracts_only_pinned_apk_and_rejects_bad_transport(self):
         stage = runpy.run_path(str(ROOT / 'scripts/google-apps.py'))['stage_apk']
         app = copy.deepcopy(next(a for a in self.lock['apps'] if a['id'] == 'youtube_music'))

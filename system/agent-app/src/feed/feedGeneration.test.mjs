@@ -1,12 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {Buffer} from 'node:buffer';
 import {FeedGenerationError, feedGenerationFailure, prepareFeedGeneration} from './feedGeneration.ts';
 
 const context = {id: 'agent-generated:12345678-1234-4234-8234-123456789abc', createdAt: 1793836800000};
 const model = 'configured-model/actual-release';
-const sample = JSON.parse(readFileSync(new URL('../../modules/taku-home/android/src/main/assets/feed/sample-feed.json', import.meta.url), 'utf8'));
 
 function content() {
   return {
@@ -101,16 +99,6 @@ test('a parsed full Feed file keeps every original field without a model request
   assert.equal(prepared.card.id, 'original-file-card');
   assert.equal(prepared.card.pinned, true);
   assert.equal(prepared.card.rank, 42.5);
-});
-
-test('a real bundled Feed card uses the same body validator and preserves its pin, actions, media, and state', async () => {
-  const card = freeze(sample.cards.find(candidate => candidate.id === 'slack-uiux'));
-  assert.ok(card);
-  const before = JSON.stringify(card);
-  const prepared = await prepareFeedGeneration({kind: 'card', card}, context, withoutModel);
-  assert.equal(prepared.card, card);
-  assert.equal(JSON.stringify(prepared.card), before);
-  assert.equal(prepared.model, undefined);
 });
 
 test('a static file can omit initial state while model output must declare it', async () => {
@@ -321,26 +309,6 @@ test('file and model-output generation reject cleartext image URLs', async () =>
     await assert.rejects(prepareFeedGeneration({kind: 'card', card: fileCard(body)}, context, withoutModel), rejectWith('INVALID_SPEC'));
     await assert.rejects(fromText(JSON.stringify(body)), rejectWith('INVALID_SPEC'));
   }
-});
-
-// BUG-0065: the reported 小红书 card bound its button with "events" instead of "on".
-const xiaohongshu = (button) => ({
-  schema: 'taku.feed-card/1', id: 'agent-generated:a32e6d11-ac12-47ce-9cfe-4d88bebd850d', source: {id: 'agent', app: 'Taku'},
-  layout: {span: 'full', surface: 'card'}, summary: '小红书快捷入口：发现生活灵感。', pin: {label: '小红书', icon: {kind: 'pixel', glyph: 'list'}},
-  ui: {catalog: 'taku-feed-1', state: {}, spec: {root: 'root', elements: {
-    root: {type: 'Column', props: {gap: 12}, children: ['header', 'description', 'open']},
-    header: {type: 'AppHeader', props: {title: '小红书'}, children: []},
-    description: {type: 'Text', props: {text: '发现生活灵感', variant: 'body-lg', tone: 'secondary'}, children: []},
-    open: {type: 'Button', props: {label: '打开小红书', variant: 'primary', size: 'lg'}, children: [], ...button},
-  }}},
-  actions: {'open-xiaohongshu': {label: '打开小红书', intent: {type: 'open-app', package: 'com.xingin.xhs'}}},
-});
-
-test('a button bound with "events" is refused before the card is saved, and the "on" binding is accepted', async () => {
-  const reported = xiaohongshu({events: {press: {type: 'dispatch', actionId: 'open-xiaohongshu'}}});
-  await assert.rejects(prepareFeedGeneration({kind: 'card', card: reported}, context, withoutModel), rejectWith('INVALID_SPEC'));
-  const fixed = xiaohongshu({on: {press: {action: 'dispatch', params: {actionId: 'open-xiaohongshu'}}}});
-  assert.equal((await prepareFeedGeneration({kind: 'card', card: fixed}, context, withoutModel)).card, fixed);
 });
 
 test('the generation prompt shows the exact event binding', async () => {

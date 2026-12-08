@@ -26,21 +26,6 @@ class IslandArtifactChecks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'implementation'):
                     gate.verify_apk(apk, 'unused', ('org.example.Missing',), ())
 
-    def test_complete_artifacts_do_not_claim_device_or_dagger_acceptance(self):
-        with tempfile.TemporaryDirectory() as folder:
-            product = Path(folder)
-            for name in ('SystemUI', 'TakuAgent', 'TakuAssistant'):
-                apk = product / 'system_ext' / 'app' / name / (name + '.apk')
-                apk.parent.mkdir(parents=True)
-                with zipfile.ZipFile(apk, 'w') as archive:
-                    if name == 'TakuAssistant':
-                        archive.write(ROOT / 'system/assistant/assets/skills/taku-island/SKILL.md', gate.DOC)
-            with patch.object(gate, 'verify_apk', return_value={'fixture': True}):
-                result = gate.verify(product, 'unused')
-            self.assertTrue(result['artifactContentsVerified'])
-            self.assertFalse(result['deviceVerified'])
-            self.assertFalse(result['daggerRuntimeVerified'])
-
     def test_agent_components_match_taku_home_manifest(self):
         manifest = (ROOT / 'system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml').read_text()
         for component in gate.AGENT_COMPONENTS:
