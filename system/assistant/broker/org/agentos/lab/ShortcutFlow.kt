@@ -8,7 +8,7 @@ import org.json.JSONObject
 
 /**
  * Pure deterministic expression, transform, condition, template gallery, and natural-language
- * goal compiler for `taku.shortcut/2` workflows.
+ * goal compiler for `taku.shortcut/1` workflows.
  */
 internal object ShortcutFlow {
     private val PLACEHOLDER_PATTERN = Pattern.compile("\\{\\{\\s*([a-zA-Z0-9_.-]+)\\s*\\}\\}")
@@ -219,7 +219,7 @@ internal object ShortcutFlow {
         return cmp(a, b)
     }
 
-    /** Returns curated ready-to-import `taku.shortcut/2` starter templates tailored to installed apps. */
+    /** Returns curated ready-to-import `taku.shortcut/1` starter templates tailored to installed apps. */
     fun builtInTemplates(availableApps: List<JSONObject>): JSONArray {
         val result = JSONArray()
 
@@ -610,7 +610,7 @@ internal object ShortcutFlow {
     }
 
     /**
-     * Compiles a natural-language goal into a validated `taku.shortcut/2` portable definition.
+     * Compiles a natural-language goal into a validated `taku.shortcut/1` portable definition.
      * Uses on-device System AI when available and falls back to deterministic template synthesis so
      * compilation always returns a valid runnable shortcut.
      */
@@ -631,7 +631,7 @@ internal object ShortcutFlow {
 
         if (aiRunner != null) {
             val prompt = buildString {
-                append("You are the Taku OS Shortcut Compiler. Output ONLY a single valid JSON object conforming to schema \"taku.shortcut/2\" with NO markdown fences.\n")
+                append("You are the Taku OS Shortcut Compiler. Output ONLY a single valid JSON object conforming to schema \"taku.shortcut/1\" with NO markdown fences.\n")
                 append("Allowed ops: launch, waitFor, read, click, scroll, setText, switchApp, setVar, if, repeat, tryCatch, parallel, delay, return, callShortcut, kvGet, kvSet, deviceEnv, settingGet, settingSet, clipboardGet, clipboardSet, mediaControl, httpFetch, memorySearch, aiTransform, notify.\n")
                 append("Inputs support types string, number, boolean, choice (with optional default and choices).\n")
                 append("Writable settings allowlist: system/screen_brightness, system/screen_off_timeout, system/accelerometer_rotation, global/zen_mode, global/low_power, global/stay_on_while_plugged_in.\n")

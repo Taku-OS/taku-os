@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Pure `taku.shortcut/2` portable definition model, strict validator, and effect derivation.
+ * `taku.shortcut/1` portable definition model, strict validator, and effect derivation.
  *
  * Supports typed inputs with defaults/choices, multi-app chaining (`switchApp`), structured
  * control flow (`if`, `repeat`, `tryCatch`, `parallel`, `delay`, `return`, `callShortcut`),
@@ -1019,7 +1019,7 @@ internal data class ShortcutDefinition(
     }
 
     companion object {
-        const val SCHEMA = "taku.shortcut/2"
+        const val SCHEMA = "taku.shortcut/1"
 
         const val OP_LAUNCH = "launch"
         const val OP_WAIT_FOR = "waitFor"
@@ -1059,11 +1059,11 @@ internal data class ShortcutDefinition(
         const val MAX_BYTES = 64 * 1024
         const val MAX_TITLE_CODE_POINTS = 80
         const val MAX_LABEL_CODE_POINTS = 80
-        const val MAX_APP_ID_LENGTH = 200
-        const val MAX_PREDICATE_STRING_CODE_POINTS = 256
+        const val MAX_APP_ID_LENGTH = 400
+        const val MAX_PREDICATE_STRING_CODE_POINTS = 512
         const val MAX_INPUT_VALUE_CODE_POINTS = 2_048
         const val MAX_TEMPLATE_CODE_POINTS = 2_048
-        const val MAX_STOP_IF_PER_STEP = 4
+        const val MAX_STOP_IF_PER_STEP = 8
         const val MIN_TIMEOUT_MS = 100
         const val MAX_TIMEOUT_MS = 10_000
         const val MAX_AI_TIMEOUT_MS = 30_000

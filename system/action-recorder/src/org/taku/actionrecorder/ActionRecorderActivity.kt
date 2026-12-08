@@ -1094,7 +1094,7 @@ class ActionRecorderActivity : Activity() {
                 RecorderGlyph.COPY,
                 RecorderStyle.IconTone.SUBTLE,
                 "Import JSON",
-                "Paste a portable taku.shortcut/2 workflow or bundle.",
+                "Paste a portable taku.shortcut/1 workflow or bundle.",
             ) {
                 promptImportJson()
             },
@@ -1785,7 +1785,7 @@ class ActionRecorderActivity : Activity() {
         metaCard.addView(titleRow)
         val appIdStr = def.optString("appId")
         metaCard.addView(
-            style.metaText(if (appIdStr.isBlank()) "System, AI & State flow · taku.shortcut/2" else "App: $appIdStr · taku.shortcut/2")
+            style.metaText(if (appIdStr.isBlank()) "System, AI & State flow · taku.shortcut/1" else "App: $appIdStr · taku.shortcut/1")
                 .apply { setPadding(0, style.dp(4), 0, style.dp(2)) },
         )
 
@@ -1919,7 +1919,7 @@ class ActionRecorderActivity : Activity() {
                 val detail = if (submits) "$valDesc · Presses Enter" else valDesc
                 stepCard.addView(style.metaText(detail, style.subtle))
             }
-            renderV2StepDetails(stepCard, step)
+            renderFlowStepDetails(stepCard, step)
             step.optJSONArray("stopIf")?.let { guards ->
                 if (guards.length() > 0) {
                     val summary = (0 until guards.length()).joinToString("; ") { idx ->
@@ -3502,7 +3502,7 @@ class ActionRecorderActivity : Activity() {
         else -> style.wall to style.muted
     }
 
-    private fun renderV2StepDetails(stepCard: LinearLayout, step: JSONObject) {
+    private fun renderFlowStepDetails(stepCard: LinearLayout, step: JSONObject) {
         when (step.optString("op")) {
             "switchApp" -> {
                 stepCard.addView(style.metaText("Switch to ${step.optString("appId")}").apply { setPadding(0, style.dp(6), 0, 0) })
@@ -3635,7 +3635,7 @@ class ActionRecorderActivity : Activity() {
     private fun toggleStepHeal(index: Int) {
         val def = currentDraftDefinition ?: return
         val next = JSONObject(def.toString())
-        next.put("schema", "taku.shortcut/2")
+        next.put("schema", "taku.shortcut/1")
         val steps = next.getJSONArray("steps")
         val step = steps.getJSONObject(index)
         val nowOn = !step.optBoolean("heal", false)
@@ -3668,12 +3668,12 @@ class ActionRecorderActivity : Activity() {
             .setTitle("Add smart step")
             .setItems(kinds) { _, which ->
                 when (which) {
-                    0 -> appendV2Step(JSONObject().put("id", nextStepId("env")).put("op", "deviceEnv").put("label", "Read device signals").put("output", "env"))
+                    0 -> appendFlowStep(JSONObject().put("id", nextStepId("env")).put("op", "deviceEnv").put("label", "Read device signals").put("output", "env"))
                     1 -> promptAddSetVarStep()
                     2 -> promptAddIfStep()
                     3 -> promptAddRepeatStep()
                     4 -> promptAddTryCatchStep()
-                    5 -> appendV2Step(
+                    5 -> appendFlowStep(
                         JSONObject()
                             .put("id", nextStepId("par"))
                             .put("op", "parallel")
@@ -3693,8 +3693,8 @@ class ActionRecorderActivity : Activity() {
                     11 -> promptAddMemoryStep()
                     12 -> promptAddSettingSetStep()
                     13 -> promptAddNotifyStep()
-                    14 -> appendV2Step(JSONObject().put("id", nextStepId("wait")).put("op", "delay").put("label", "Pause 500ms").put("ms", 500))
-                    15 -> appendV2Step(JSONObject().put("id", nextStepId("ret")).put("op", "return").put("label", "Return early"))
+                    14 -> appendFlowStep(JSONObject().put("id", nextStepId("wait")).put("op", "delay").put("label", "Pause 500ms").put("ms", 500))
+                    15 -> appendFlowStep(JSONObject().put("id", nextStepId("ret")).put("op", "return").put("label", "Return early"))
                     16 -> promptAddSwitchAppStep()
                     17 -> promptAddCallShortcutStep()
                 }
@@ -3722,7 +3722,7 @@ class ActionRecorderActivity : Activity() {
                         .put("label", "Fallback notice").put("title", "Recovered from {{error.code}}").put("body", "Step {{error.stepId}} handled cleanly"),
                 ),
             )
-        appendV2Step(step)
+        appendFlowStep(step)
     }
 
     private fun promptAddKvStep() {
@@ -3740,14 +3740,14 @@ class ActionRecorderActivity : Activity() {
                     .setPositiveButton("Add") { _, _ ->
                         val key = keyField.text.toString().trim().ifEmpty { "last_value" }
                         if (which == 0) {
-                            appendV2Step(
+                            appendFlowStep(
                                 JSONObject().put("id", nextStepId("kv_get")).put("op", "kvGet")
                                     .put("label", "Load $key").put("key", key)
                                     .put("default", valField.text.toString().ifBlank { "0" })
                                     .put("output", "prev_$key".replace(Regex("[^a-z0-9_]"), "_").take(28)),
                             )
                         } else {
-                            appendV2Step(
+                            appendFlowStep(
                                 JSONObject().put("id", nextStepId("kv_set")).put("op", "kvSet")
                                     .put("label", "Save $key").put("key", key)
                                     .put("value", valField.text.toString()),
@@ -3770,7 +3770,7 @@ class ActionRecorderActivity : Activity() {
             .setTitle("HTTP JSON Fetch")
             .setView(box)
             .setPositiveButton("Add") { _, _ ->
-                appendV2Step(
+                appendFlowStep(
                     JSONObject().put("id", nextStepId("http")).put("op", "httpFetch")
                         .put("label", "Fetch URL")
                         .put("method", "GET")
@@ -3789,14 +3789,14 @@ class ActionRecorderActivity : Activity() {
             .setTitle("Clipboard")
             .setItems(modes) { _, which ->
                 if (which == 0) {
-                    appendV2Step(JSONObject().put("id", nextStepId("clip_in")).put("op", "clipboardGet").put("label", "Read clipboard").put("output", "clip"))
+                    appendFlowStep(JSONObject().put("id", nextStepId("clip_in")).put("op", "clipboardGet").put("label", "Read clipboard").put("output", "clip"))
                 } else {
                     val input = EditText(this).apply { hint = "Text or {{template}} to copy" }
                     AlertDialog.Builder(this)
                         .setTitle("Copy to clipboard")
                         .setView(input)
                         .setPositiveButton("Add") { _, _ ->
-                            appendV2Step(JSONObject().put("id", nextStepId("clip_out")).put("op", "clipboardSet").put("label", "Copy to clipboard").put("value", input.text.toString()))
+                            appendFlowStep(JSONObject().put("id", nextStepId("clip_out")).put("op", "clipboardSet").put("label", "Copy to clipboard").put("value", input.text.toString()))
                         }
                         .setNegativeButton("Cancel", null)
                         .show()
@@ -3812,16 +3812,16 @@ class ActionRecorderActivity : Activity() {
             .setTitle("Media Control")
             .setItems(actions) { _, which ->
                 val act = actions[which]
-                appendV2Step(JSONObject().put("id", nextStepId("media")).put("op", "mediaControl").put("label", "Media: $act").put("action", act))
+                appendFlowStep(JSONObject().put("id", nextStepId("media")).put("op", "mediaControl").put("label", "Media: $act").put("action", act))
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun appendV2Step(stepObj: JSONObject) {
+    private fun appendFlowStep(stepObj: JSONObject) {
         val def = currentDraftDefinition ?: return
         val next = JSONObject(def.toString())
-        next.put("schema", "taku.shortcut/2")
+        next.put("schema", "taku.shortcut/1")
         val steps = next.optJSONArray("steps") ?: JSONArray().also { next.put("steps", it) }
         steps.put(stepObj)
         updateCurrentDraft(next, "Added ${stepObj.optString("op")} step")
@@ -3846,7 +3846,7 @@ class ActionRecorderActivity : Activity() {
                 } else {
                     step.put("transform", tx).put("source", expr)
                 }
-                appendV2Step(step)
+                appendFlowStep(step)
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -3886,7 +3886,7 @@ class ActionRecorderActivity : Activity() {
                                 .put("channel", "island"),
                         ),
                     )
-                appendV2Step(step)
+                appendFlowStep(step)
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -3918,7 +3918,7 @@ class ActionRecorderActivity : Activity() {
                                 .put("template", bodyField.text.toString().ifBlank { "Step {{loop_index}}" }),
                         ),
                     )
-                appendV2Step(step)
+                appendFlowStep(step)
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -3945,7 +3945,7 @@ class ActionRecorderActivity : Activity() {
                     .put("fallbackTemplate", "AI unavailable (offline fallback)")
                     .put("output", out)
                     .put("timeoutMs", 15000)
-                appendV2Step(step)
+                appendFlowStep(step)
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -3961,7 +3961,7 @@ class ActionRecorderActivity : Activity() {
             .setView(box)
             .setPositiveButton("Add") { _, _ ->
                 val out = outField.text.toString().trim().lowercase().ifEmpty { "memories" }
-                appendV2Step(
+                appendFlowStep(
                     JSONObject()
                         .put("id", nextStepId("mem"))
                         .put("op", "memorySearch")
@@ -3993,7 +3993,7 @@ class ActionRecorderActivity : Activity() {
                     3 -> listOf("global", "zen_mode", "0", "Disable Focus Mode")
                     else -> listOf("global", "low_power", "1", "Enable Battery Saver")
                 }
-                appendV2Step(
+                appendFlowStep(
                     JSONObject()
                         .put("id", nextStepId("set"))
                         .put("op", "settingSet")
@@ -4016,7 +4016,7 @@ class ActionRecorderActivity : Activity() {
             .setTitle("Send Notification / Island Card")
             .setView(box)
             .setPositiveButton("Add") { _, _ ->
-                appendV2Step(
+                appendFlowStep(
                     JSONObject()
                         .put("id", nextStepId("notify"))
                         .put("op", "notify")
@@ -4052,7 +4052,7 @@ class ActionRecorderActivity : Activity() {
                 AlertDialog.Builder(this)
                     .setTitle("Switch to app")
                     .setItems(labels.toTypedArray()) { _, which ->
-                        appendV2Step(
+                        appendFlowStep(
                             JSONObject()
                                 .put("id", nextStepId("switch"))
                                 .put("op", "switchApp")
@@ -4077,7 +4077,7 @@ class ActionRecorderActivity : Activity() {
             .setTitle("Call saved shortcut")
             .setItems(labels) { _, which ->
                 val target = shortcuts[which]
-                appendV2Step(
+                appendFlowStep(
                     JSONObject()
                         .put("id", nextStepId("call"))
                         .put("op", "callShortcut")
@@ -4101,7 +4101,7 @@ class ActionRecorderActivity : Activity() {
         }
         AlertDialog.Builder(this)
             .setTitle("AI Flow Studio")
-            .setMessage("Describe the workflow you want. It will compile into an editable taku.shortcut/2 flow.")
+            .setMessage("Describe the workflow you want. It will compile into an editable taku.shortcut/1 flow.")
             .setView(box)
             .setPositiveButton("Compile") { _, _ ->
                 val goal = input.text.toString().trim()
@@ -4168,7 +4168,7 @@ class ActionRecorderActivity : Activity() {
 
     private fun promptImportJson() {
         val input = EditText(this).apply {
-            hint = "Paste taku.shortcut/2 JSON here"
+            hint = "Paste taku.shortcut/1 JSON here"
             minLines = 4
         }
         val box = LinearLayout(this).apply {

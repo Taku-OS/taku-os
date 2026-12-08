@@ -198,7 +198,7 @@ internal class ShortcutClient(private val context: Context) {
     fun discardDraft(draftId: String, ifRevision: Int): Result =
         call("recordings/discard", JSONObject().put("draftId", draftId).put("ifRevision", ifRevision))
 
-    // ---- taku.shortcut/2 Studio, Self-Healing, Templates, Triggers & Sharing ----
+    // ---- taku.shortcut/1 Studio, Self-Healing, Templates, Triggers & Sharing ----
 
     fun exportShortcut(shortcutId: String): Result =
         call("shortcuts/export", JSONObject().put("shortcutId", shortcutId))

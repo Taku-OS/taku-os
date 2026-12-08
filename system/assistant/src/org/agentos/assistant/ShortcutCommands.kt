@@ -144,7 +144,7 @@ internal object ShortcutCommands {
         val prompt = buildString {
             append("Create, test, and save a reusable Taku Shortcut in Action Recorder for this request: \"")
             append(goal)
-            append("\". Use `workspaces/apps` to find any needed appIds, inspect apps on a background screen using `recordings/start` and `recordings/inspect` (or build a rich `taku.shortcut/2` workflow with `if`, `repeat`, `setVar`, `switchApp`, `deviceEnv`, `settingGet`/`settingSet`, `memorySearch`, `aiTransform`, `notify`, `heal: true`, and `callShortcut`), test it with `shortcuts/test`, and save it with `shortcuts/save`. Keep titles concise and use real installed app IDs and selectors.")
+            append("\". Use `workspaces/apps` to find any needed appIds, inspect apps on a background screen using `recordings/start` and `recordings/inspect` (or build a rich `taku.shortcut/1` workflow with `if`, `repeat`, `setVar`, `switchApp`, `deviceEnv`, `settingGet`/`settingSet`, `memorySearch`, `aiTransform`, `notify`, `heal: true`, and `callShortcut`), test it with `shortcuts/test`, and save it with `shortcuts/save`. Keep titles concise and use real installed app IDs and selectors.")
         }
         val created = ComposerDelivery.createThread()
         val threadId = created.optJSONObject("thread")?.optString("id")?.takeIf { it.isNotEmpty() }

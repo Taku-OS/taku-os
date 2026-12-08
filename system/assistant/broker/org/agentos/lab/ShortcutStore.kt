@@ -989,16 +989,9 @@ internal class ShortcutStore(
     private fun loadAll() {
         if (shortcutsFile.isFile) {
             val arr = JSONArray(String(readBytes(shortcutsFile, 4 * 1024 * 1024), StandardCharsets.UTF_8))
-            var droppedLegacy = false
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                val defObj = obj.optJSONObject("definition") ?: continue
-                val def = try {
-                    ShortcutDefinition.fromJson(defObj)
-                } catch (_: IOException) {
-                    droppedLegacy = true
-                    continue
-                }
+                val def = ShortcutDefinition.fromJson(obj.getJSONObject("definition"))
                 val rec = ShortcutRecord(
                     shortcutId = obj.getString("shortcutId"),
                     revision = obj.getInt("revision"),
@@ -1009,20 +1002,12 @@ internal class ShortcutStore(
                 )
                 shortcuts[rec.shortcutId] = rec
             }
-            if (droppedLegacy) persistShortcutsLocked()
         }
         if (draftsFile.isFile) {
             val arr = JSONArray(String(readBytes(draftsFile, 4 * 1024 * 1024), StandardCharsets.UTF_8))
-            var droppedLegacy = false
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                val defObj = obj.optJSONObject("definition") ?: continue
-                val def = try {
-                    ShortcutDefinition.fromJson(defObj)
-                } catch (_: IOException) {
-                    droppedLegacy = true
-                    continue
-                }
+                val def = ShortcutDefinition.fromJson(obj.getJSONObject("definition"))
                 val rec = DraftRecord(
                     draftId = obj.getString("draftId"),
                     draftRevision = obj.getInt("draftRevision"),
@@ -1035,20 +1020,12 @@ internal class ShortcutStore(
                 )
                 drafts[rec.draftId] = rec
             }
-            if (droppedLegacy) persistDraftsLocked()
         }
         if (receiptsFile.isFile) {
             val arr = JSONArray(String(readBytes(receiptsFile, 8 * 1024 * 1024), StandardCharsets.UTF_8))
-            var droppedLegacy = false
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                val defObj = obj.optJSONObject("pinnedDefinition") ?: continue
-                val def = try {
-                    ShortcutDefinition.fromJson(defObj)
-                } catch (_: IOException) {
-                    droppedLegacy = true
-                    continue
-                }
+                val def = ShortcutDefinition.fromJson(obj.getJSONObject("pinnedDefinition"))
                 val healed = ArrayList<HealedStepRecord>()
                 val healedArr = obj.optJSONArray("healedSteps")
                 if (healedArr != null) {
@@ -1098,7 +1075,6 @@ internal class ShortcutStore(
                 )
                 receipts[rec.runId] = rec
             }
-            if (droppedLegacy) persistReceiptsLocked()
         }
         if (triggersFile.isFile) {
             val arr = JSONArray(String(readBytes(triggersFile, 2 * 1024 * 1024), StandardCharsets.UTF_8))

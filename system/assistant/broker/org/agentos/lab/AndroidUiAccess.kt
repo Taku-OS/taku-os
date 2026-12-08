@@ -1813,7 +1813,7 @@ object AndroidUiAccess {
     }
 
     /**
-     * Emits a strict `taku.shortcut/2` selector containing only allowed keys
+     * Emits a strict `taku.shortcut/1` selector containing only allowed keys
      * (`resourceId`, `className`, `text`, `contentDescription`, and optional `ancestor`).
      */
     private fun buildLiveSelector(target: AccessibilityNodeInfo): JSONObject {

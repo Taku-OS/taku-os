@@ -36,12 +36,12 @@ object ShortcutEngineTest {
         testModelToolsAndAccessRevocation()
         testDedicatedScreensStandaloneLedgerIsolation()
         testHeadingSelectorAndLiveSkippedReporting()
-        testV2ControlFlowTransformsLoopsAndSubroutines()
-        testV2MultiAppSwitchAndCrossAppPiping()
-        testV2SelfHealingFallbacksAndApplyHeal()
-        testV2SystemAiMemoryNotifyTemplatesCompileAndExportImport()
-        testV2AutonomousTriggersAndSafetyGates()
-        testV2ResilienceParallelKvHttpClipboardMediaTypedInputsAndTrace()
+        testControlFlowTransformsLoopsAndSubroutines()
+        testMultiAppSwitchAndCrossAppPiping()
+        testSelfHealingFallbacksAndApplyHeal()
+        testSystemAiMemoryNotifyTemplatesCompileAndExportImport()
+        testAutonomousTriggersAndSafetyGates()
+        testResilienceParallelKvHttpClipboardMediaTypedInputsAndTrace()
         println("ALL $passed SHORTCUT ENGINE TESTS PASSED")
     }
 
@@ -71,7 +71,7 @@ object ShortcutEngineTest {
         title: String = "Check balance",
         appId: String = "org.taku.walletfixture/.MainActivity",
     ): JSONObject = JSONObject()
-        .put("schema", "taku.shortcut/2")
+        .put("schema", "taku.shortcut/1")
         .put("title", title)
         .put("appId", appId)
         .put("inputs", JSONObject())
@@ -519,7 +519,7 @@ object ShortcutEngineTest {
 
     // ---- Suite 1: Strict JSON & Schema Validation ----
 
-    private fun testStrictJsonAndSchemaValidation() = runTest("Strict JSON & pure taku.shortcut/2 schema validation (v1 rejected)") {
+    private fun testStrictJsonAndSchemaValidation() = runTest("Strict JSON & taku.shortcut/1 schema validation") {
         // Duplicate JSON keys rejected at root and nested levels
         expectCode("INVALID_ARGUMENT") { ShortcutJson.parseObjectStrict("""{"a":1,"a":2}""") }
         expectCode("INVALID_ARGUMENT") { ShortcutJson.parseObjectStrict("""{"outer":{"x":1,"x":2}}""") }
@@ -530,9 +530,39 @@ object ShortcutEngineTest {
         check(valid.effect == ShortcutDefinition.Effect.READ, "Wallet read shortcut must derive effect=read")
         check(valid.outputNames == listOf("balance"), "Output name should be balance")
 
-        // Legacy taku.shortcut/1 and unknown schema versions MUST be rejected
+        // taku.shortcut/1 is the only protocol: definitions saved before the flow ops were added
+        // still validate unchanged, at the original limits (8 stopIf guards, 512-code-point
+        // predicates, 400-character appId), and survive a portable round trip.
+        val activity = "/.MainActivity"
+        val longPkg = "org.taku." + "a".repeat(400 - "org.taku.".length - activity.length)
+        val original = walletDefinition(appId = longPkg + activity)
+        val guards = JSONArray()
+        repeat(8) { i ->
+            guards.put(
+                JSONObject()
+                    .put("selector", JSONObject().put("text", "g$i".padEnd(512, 'x')))
+                    .put("code", "UNEXPECTED_PAGE"),
+            )
+        }
+        original.getJSONArray("steps").getJSONObject(1).put("stopIf", guards)
+        check(original.getString("appId").length == 400, "Fixture appId must hit the 400-character limit")
+        val parsedOriginal = ShortcutDefinition.fromJson(original)
+        check(parsedOriginal.schema == "taku.shortcut/1", "Schema must stay taku.shortcut/1")
+        check(parsedOriginal.steps[1].stepStopIf().size == 8, "All 8 stopIf guards must be kept")
+        val roundTripped = ShortcutDefinition.fromJson(parsedOriginal.toPortableJson())
+        check(
+            roundTripped.toPortableJson().toString() == parsedOriginal.toPortableJson().toString(),
+            "Portable JSON must round-trip",
+        )
         expectCode("INVALID_ARGUMENT") {
-            ShortcutDefinition.fromJson(walletDefinition().put("schema", "taku.shortcut/1"))
+            val tooMany = JSONObject(original.toString())
+            tooMany.getJSONArray("steps").getJSONObject(1).getJSONArray("stopIf").put(guards.getJSONObject(0))
+            ShortcutDefinition.fromJson(tooMany)
+        }
+
+        // Any other schema string is rejected
+        expectCode("INVALID_ARGUMENT") {
+            ShortcutDefinition.fromJson(walletDefinition().put("schema", "taku.shortcut/2"))
         }
         expectCode("INVALID_ARGUMENT") {
             ShortcutDefinition.fromJson(walletDefinition().put("schema", "taku.shortcut/99"))
@@ -1589,11 +1619,11 @@ object ShortcutEngineTest {
         }
     }
 
-    // ---- Suite 14: taku.shortcut/2 Control Flow, Transforms, Loops & Subroutines ----
+    // ---- Suite 14: taku.shortcut/1 Control Flow, Transforms, Loops & Subroutines ----
 
-    private fun testV2ControlFlowTransformsLoopsAndSubroutines() =
-        runTest("taku.shortcut/2 control flow, transforms, loops, and callShortcut cycle guard") {
-            val dir = java.nio.file.Files.createTempDirectory("taku-sc-v2-flow").toFile()
+    private fun testControlFlowTransformsLoopsAndSubroutines() =
+        runTest("taku.shortcut/1 control flow, transforms, loops, and callShortcut cycle guard") {
+            val dir = java.nio.file.Files.createTempDirectory("taku-sc-flow-flow").toFile()
             val env = FakeEnv()
             val engine = ShortcutEngine(ShortcutStore(dir, env.clockMs), env)
             try {
@@ -1672,12 +1702,12 @@ object ShortcutEngineTest {
                         .put("inputs", JSONObject().put("price", "$75.00")),
                 )
                 val finalStatus = awaitTerminal(engine, runResp.getString("runId"))
-                check(finalStatus.getString("status") == "succeeded", "v2 flow must succeed: $finalStatus")
+                check(finalStatus.getString("status") == "succeeded", "Flow must succeed: $finalStatus")
                 val outs = finalStatus.getJSONObject("outputs")
                 check(outs.getJSONObject("sub_doubled").get("value").toString() == "150", "sub_doubled must be 150")
                 check(outs.getJSONObject("tier").getString("value") == "HIGH(150)", "if branch must pick HIGH(150)")
                 check(outs.getJSONObject("last_tag").getString("value") == "GAMMA", "repeat loop must end on GAMMA")
-                check(env.launchedLeases.isEmpty(), "App-less v2 shortcut must allocate zero BScreens")
+                check(env.launchedLeases.isEmpty(), "App-less shortcut must allocate zero BScreens")
 
                 // Self-recursion cycle guard
                 val cycleDef = JSONObject()
@@ -1708,9 +1738,9 @@ object ShortcutEngineTest {
 
     // ---- Suite 15: Multi-App switchApp Chaining & Cross-App Piping ----
 
-    private fun testV2MultiAppSwitchAndCrossAppPiping() =
-        runTest("taku.shortcut/2 multi-app switchApp chaining and cross-app setText.template piping") {
-            val dir = java.nio.file.Files.createTempDirectory("taku-sc-v2-multi").toFile()
+    private fun testMultiAppSwitchAndCrossAppPiping() =
+        runTest("taku.shortcut/1 multi-app switchApp chaining and cross-app setText.template piping") {
+            val dir = java.nio.file.Files.createTempDirectory("taku-sc-flow-multi").toFile()
             val env = FakeEnv()
             val engine = ShortcutEngine(ShortcutStore(dir, env.clockMs), env)
             try {
@@ -1793,9 +1823,9 @@ object ShortcutEngineTest {
 
     // ---- Suite 16: Self-Healing Selectors, Fallbacks & shortcuts/applyHeal ----
 
-    private fun testV2SelfHealingFallbacksAndApplyHeal() =
-        runTest("taku.shortcut/2 fallbackSelectors, semantic self-healing, ambiguity safety, and applyHeal") {
-            val dir = java.nio.file.Files.createTempDirectory("taku-sc-v2-heal").toFile()
+    private fun testSelfHealingFallbacksAndApplyHeal() =
+        runTest("taku.shortcut/1 fallbackSelectors, semantic self-healing, ambiguity safety, and applyHeal") {
+            val dir = java.nio.file.Files.createTempDirectory("taku-sc-flow-heal").toFile()
             val env = FakeEnv()
             val engine = ShortcutEngine(ShortcutStore(dir, env.clockMs), env)
             try {
@@ -1929,9 +1959,9 @@ object ShortcutEngineTest {
 
     // ---- Suite 17: Hybrid AI, System Env/Settings, Memory, Notify, Templates, CompileGoal, Export/Import ----
 
-    private fun testV2SystemAiMemoryNotifyTemplatesCompileAndExportImport() =
-        runTest("taku.shortcut/2 deviceEnv, settings allowlist, memorySearch, aiTransform, notify, templates, compileGoal & export/import") {
-            val dir = java.nio.file.Files.createTempDirectory("taku-sc-v2-sys").toFile()
+    private fun testSystemAiMemoryNotifyTemplatesCompileAndExportImport() =
+        runTest("taku.shortcut/1 deviceEnv, settings allowlist, memorySearch, aiTransform, notify, templates, compileGoal & export/import") {
+            val dir = java.nio.file.Files.createTempDirectory("taku-sc-flow-sys").toFile()
             val env = FakeEnv()
             val engine = ShortcutEngine(ShortcutStore(dir, env.clockMs), env)
             try {
@@ -2010,9 +2040,9 @@ object ShortcutEngineTest {
 
     // ---- Suite 18: Autonomous Triggers CRUD, Edge Detection, Cooldown & Safety Gates ----
 
-    private fun testV2AutonomousTriggersAndSafetyGates() =
-        runTest("taku.shortcut/2 autonomous triggers, edge detection, cooldown, safety gate, and cascade delete") {
-            val dir = java.nio.file.Files.createTempDirectory("taku-sc-v2-trig").toFile()
+    private fun testAutonomousTriggersAndSafetyGates() =
+        runTest("taku.shortcut/1 autonomous triggers, edge detection, cooldown, safety gate, and cascade delete") {
+            val dir = java.nio.file.Files.createTempDirectory("taku-sc-flow-trig").toFile()
             val env = FakeEnv()
             val engine = ShortcutEngine(ShortcutStore(dir, env.clockMs), env)
             try {
@@ -2090,11 +2120,11 @@ object ShortcutEngineTest {
             }
         }
 
-    // ---- Suite 19: Pure v2 Superpowers (Typed Inputs, tryCatch, retry, onError, parallel, KV, HTTP, Clipboard, Media, Return & Trace) ----
+    // ---- Suite 19: Resilience (Typed Inputs, tryCatch, retry, onError, parallel, KV, HTTP, Clipboard, Media, Return & Trace) ----
 
-    private fun testV2ResilienceParallelKvHttpClipboardMediaTypedInputsAndTrace() =
-        runTest("taku.shortcut/2 typed inputs, tryCatch, retry, onError, parallel, KV state, httpFetch, clipboard, media, return & execution trace") {
-            val dir = java.nio.file.Files.createTempDirectory("taku-sc-v2-super").toFile()
+    private fun testResilienceParallelKvHttpClipboardMediaTypedInputsAndTrace() =
+        runTest("taku.shortcut/1 typed inputs, tryCatch, retry, onError, parallel, KV state, httpFetch, clipboard, media, return & execution trace") {
+            val dir = java.nio.file.Files.createTempDirectory("taku-sc-flow-super").toFile()
             val env = FakeEnv()
             val engine = ShortcutEngine(ShortcutStore(dir, env.clockMs), env)
             try {

@@ -132,7 +132,7 @@ internal class ShortcutEngine(
 
         fun onModelAccessRevoked(shortcutId: String) {}
 
-        // ---- v2 System, Memory, AI, Ambient & Catalog hooks ----
+        // ---- System, Memory, AI, Ambient & Catalog hooks ----
 
         fun readDeviceEnv(deadlineNanos: Long): JSONObject {
             val nowMs = clockMs()
