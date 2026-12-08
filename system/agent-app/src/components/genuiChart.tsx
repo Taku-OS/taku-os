@@ -1,5 +1,5 @@
 /**
- * A native chart over a collection's typed values (docs/gui-card-refactor-proposal.md §4, "图表"):
+ * A native chart over a collection's typed values:
  * bars for comparisons, a line for a trend, a ring for shares of a whole. Labels and values come
  * from the bound items; unknown values are left out, never drawn as zero.
  */

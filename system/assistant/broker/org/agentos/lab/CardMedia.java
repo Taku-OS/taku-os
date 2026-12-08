@@ -16,7 +16,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Card images the agent supplies (docs/gui-card-refactor-proposal.md §6): a picture cropped from
+ * Card images the agent supplies: a picture cropped from
  * its execution screen, or the cover image of a public entity's own page. Each is re-encoded as a
  * JPEG under runtime/card-media/<kind>/<sha256>.jpg, served to the app by the system gateway, and
  * named in cards by a taku-media:// handle. The model never writes an image URL into a card.

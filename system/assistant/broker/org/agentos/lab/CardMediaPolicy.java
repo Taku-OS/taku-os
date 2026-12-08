@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 import org.json.JSONArray;
 
 /**
- * The rules for card images the agent supplies (docs/gui-card-refactor-proposal.md §6), kept free
+ * The rules for card images the agent supplies, kept free
  * of Android so the host test runs them: which part of a screen frame a crop takes, which public
  * page an image may come from, and the handles cards carry. CardMedia does the pixels and storage.
  */

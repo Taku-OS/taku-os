@@ -1,7 +1,6 @@
 /**
  * The light or dark variant of a generated card. The surface hosting a card picks it, never the
- * model (docs/gui-card-refactor-proposal.md §5): the chat follows its appearance setting (dark by
- * default), Panels and the Feed are light. A card pinned from the chat redraws light in its Panel.
+ * model: the chat follows its appearance setting (dark by default), Panels and the Feed are light. A card pinned from the chat redraws light in its Panel.
  */
 import {createContext, useContext} from 'react';
 import {content, fills, frosted, main, surface, tones, type Fill, type Tone} from './feedTokens.ts';

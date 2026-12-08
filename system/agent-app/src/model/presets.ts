@@ -1,5 +1,5 @@
 /**
- * Presets: hand-designed cards for common scenarios (docs/gui-card-refactor-proposal.md §4). The
+ * Presets: hand-designed cards for common scenarios. The
  * model picks one by name and supplies its data; the layout is ours. Each preset is one registered
  * component in both catalogs, so its data schema is the component's `data` prop and reaches the
  * broker through the exported reply contract.

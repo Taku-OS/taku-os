@@ -64,7 +64,7 @@ export function FeedCardView({card, onDispatch, onHeight}: {
   const half = card.layout?.span === 'half';
   // Text is drawn on the light glass surface, or over the photo of a media card.
   const backdrop = (card.layout as {surface?: string} | undefined)?.surface === 'media' ? 'photo' : 'light';
-  // Feed cards are always the light variant (docs/gui-card-refactor-proposal.md §5).
+  // Feed cards are always the light variant (cardTheme.ts).
   return <View collapsable={false} style={[styles.root, half && styles.half]} onLayout={e => onHeight?.(e.nativeEvent.layout.height)}>
     <CardThemeContext.Provider value="light"><CardSurfaceContext.Provider value="feed"><FeedActionError.Provider value={setActionError}>
       {issues.length ? <Summary text={card.summary}/> : <CardBoundary key={card.id} fallback={card.summary}>
