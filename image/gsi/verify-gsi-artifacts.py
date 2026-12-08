@@ -54,10 +54,10 @@ APEX_FS_MAGICS = (
     ('erofs', 1024, b'\xe2\xe1\xf5\xe0'),
 )
 APEX_FS_PROBE_BYTES = max(off + len(magic) for _, off, magic in APEX_FS_MAGICS)
-# Canonical property files that Android init loads with O_NOFOLLOW and mode checks.
+# Canonical property files that Android init loads on normal boot (O_NOFOLLOW + mode checks).
 CANONICAL_PROP_FILES = ('build.prop', 'system_ext/etc/build.prop', 'product/etc/build.prop')
 OPTIONAL_INIT_PROP_FILES = ('default.prop', 'prop.default', 'etc/prop.default')
-INIT_BOOT_PROP_FILES = frozenset(CANONICAL_PROP_FILES + OPTIONAL_INIT_PROP_FILES)
+NORMAL_BOOT_PROP_FILES = frozenset(CANONICAL_PROP_FILES)
 # Android android-base/properties.h ParseBool exact case-sensitive spellings.
 TRUE_BOOL_PROPS = ('true', '1', 'y', 'yes', 'on')
 FALSE_BOOL_PROPS = ('false', '0', 'n', 'no', 'off')
@@ -112,7 +112,7 @@ def walk_tree(root):
 
 def _map_device_absolute_link(target, label):
     tparts = pathlib.PurePosixPath(target).parts
-    require(len(tparts) > 2 and tparts[0] == '/',
+    require(len(tparts) >= 2 and tparts[0] == '/',
             'Symlink points outside merged system tree: %s -> %s' % (label, target))
     if tparts[1] in ROOT_LINKS:
         return [tparts[1], *tparts[2:]]
@@ -303,9 +303,9 @@ def security_properties(system, entries=None):
     for key, where in REQUIRED_SECURITY.items():
         files = found.get(key, [])
         if where is None:
-            # Positive evidence must come from a path pinned init actually loads at boot.
-            require(any(rel in INIT_BOOT_PROP_FILES for rel in files),
-                    'Missing %s in an init-loaded property file' % key)
+            # Positive evidence must come from a normal-boot property file pinned init loads.
+            require(any(rel in NORMAL_BOOT_PROP_FILES for rel in files),
+                    'Missing %s in a normal-boot init property file' % key)
         else:
             require(where in files, 'Missing %s in system/%s' % (key, where))
     return {key: sorted(set(files)) for key, files in sorted(found.items())}
@@ -397,7 +397,11 @@ def validate_apex_archive(resolved, display):
     require(head == APEX_ZIP_MAGIC, 'Invalid APEX ZIP archive (expected ZIP header at offset 0): ' + display)
     try:
         with zipfile.ZipFile(resolved, 'r') as zf:
-            infos = {info.filename: info for info in zf.infolist()}
+            infos = {}
+            for info in zf.infolist():
+                require(info.filename not in infos,
+                        'Duplicate ZIP member in APEX archive %s: %s' % (display, info.filename))
+                infos[info.filename] = info
             require('original_apex' not in infos,
                     'Compressed APEX payload (contains original_apex): ' + display)
             payload = infos.get('apex_payload.img')
@@ -498,17 +502,18 @@ def init_references(product):
             rel = rc.relative_to(product).as_posix()
             # Pinned init/parser.cpp enumerates DT_REG and loads via ReadFile (O_NOFOLLOW + mode & 0022 == 0).
             if 'taku' not in rc.name and 'agentos' not in rc.name:
-                # Non-Taku RC files are only inspected if they are regular files referencing /system_ext/bin/taku.
+                # Non-Taku RC files are skipped only when confirmed non-regular (DT_REG rule);
+                # inspection/read errors must propagate rather than silently omitting services.
                 try:
                     st = os.lstat(rc)
-                except OSError:
-                    continue
+                except OSError as err:
+                    raise GsiViolation('Unreadable init file %s (%s)' % (rel, err.strerror))
                 if not stat.S_ISREG(st.st_mode):
                     continue
                 try:
                     text = rc.read_text(errors='replace')
-                except OSError:
-                    continue
+                except OSError as err:
+                    raise GsiViolation('Unreadable init file %s (%s)' % (rel, err.strerror))
                 if '/system_ext/bin/taku' not in text:
                     continue
                 check_init_readable_file(rc, rel, kind='init .rc file', missing_prefix='Missing init file: ')
@@ -626,6 +631,7 @@ def _debugfs_list_dir(debugfs, system_image, img_dir):
     require(result.returncode == 0,
             'debugfs ls failed for %s: %s' % (img_dir, result.stderr.strip() or 'nonzero exit'))
     entries = []
+    saw_dot = False
     nonempty = 0
     for line in result.stdout.splitlines():
         text = line.strip()
@@ -634,16 +640,24 @@ def _debugfs_list_dir(debugfs, system_image, img_dir):
         nonempty += 1
         parts = text.split('/')
         # debugfs ls -p emits: /inode/mode/uid/gid/name/size/ (or // for dirs).
-        if len(parts) >= 7 and parts[0] == '' and parts[1].isdigit():
-            mode = int(parts[2], 8)
-            name = parts[5]
-            size = int(parts[6]) if parts[6].isdigit() else None
-            if name not in ('.', '..'):
-                entries.append((name, mode, size))
-    if nonempty == 0 and 'not found' in result.stderr.lower():
-        return None
-    if nonempty > 0 and not entries and '/.' not in result.stdout:
-        raise GsiViolation('Unparseable debugfs ls output for %s: %s' % (img_dir, result.stdout.strip()))
+        require(len(parts) >= 7 and parts[0] == '' and parts[-1] == '' and parts[1].isdigit()
+                and re.fullmatch(r'[0-7]+', parts[2]),
+                'Malformed debugfs ls line for %s: %s' % (img_dir, text))
+        mode = int(parts[2], 8)
+        name = parts[5]
+        size_field = parts[6]
+        require(size_field == '' or size_field.isdigit(),
+                'Malformed debugfs ls size for %s: %s' % (img_dir, text))
+        size = int(size_field) if size_field.isdigit() else None
+        if name == '.':
+            saw_dot = True
+        elif name != '..':
+            entries.append((name, mode, size))
+    if nonempty == 0:
+        if 'file not found' in result.stderr.lower() or 'ext2_lookup' in result.stderr.lower():
+            return None
+        raise GsiViolation('Empty or failed debugfs ls output for %s: %s' % (img_dir, result.stderr.strip()))
+    require(saw_dot, 'Incomplete debugfs ls output for %s (missing "." entry)' % img_dir)
     return entries
 
 

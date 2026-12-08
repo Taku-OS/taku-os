@@ -345,10 +345,11 @@ class VerifierTest(unittest.TestCase):
                     self.tree.put(path, original)
         self.tree.put('system/build.prop', 'ro.debuggable=1\n')
         self.fails('Missing ro.secure')
-        # ro.secure declared only in an arbitrary non-init-loaded subtree must NOT satisfy presence.
-        unused = self.tree.put('system/etc/unused/build.prop', 'ro.secure=1\n')
-        self.fails('Missing ro.secure in an init-loaded property file')
-        unused.unlink()
+        # ro.secure declared only in an unused subtree OR in recovery-only /system/default.prop must fail.
+        for non_boot in ('system/etc/unused/build.prop', 'system/default.prop'):
+            extra = self.tree.put(non_boot, 'ro.secure=1\n')
+            self.fails('Missing ro.secure in a normal-boot init property file')
+            extra.unlink()
         self.tree.put('system/build.prop', 'ro.secure=1\nro.debuggable=1\n')
         self.verify()
 
@@ -523,12 +524,16 @@ class VerifierTest(unittest.TestCase):
         self.fails('missing apex_manifest.pb')
         write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.other')
         self.fails('manifest declares com.android.other')
+        # Duplicate ZIP member names (even ancillary) are rejected by Android libziparchive.
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering')
+        with zipfile.ZipFile(tethering, 'a') as zf:
+            zf.writestr('ancillary.txt', b'a')
+            zf.writestr('ancillary.txt', b'b')
+        self.fails('Duplicate ZIP member.*ancillary.txt')
         # Prepended junk before ZIP header must fail even though zipfile tolerates it.
-        valid_bytes = tethering.read_bytes()
         write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering')
         tethering.write_bytes(b'JUNK' + tethering.read_bytes())
         self.fails('ZIP header at offset 0')
-        del valid_bytes
         tethering.unlink()
         # Dangling, escaping, cyclic, and .capex-targeted symlinks must be rejected.
         tethering.symlink_to('missing.apex')
@@ -590,7 +595,7 @@ class VerifierTest(unittest.TestCase):
         target.unlink()
         target.write_bytes(original)
         real.unlink()
-        # Intermediate device-absolute directory symlink works without consulting the host root.
+        # Intermediate device-absolute directory symlinks (including exact '/system') work inside system/.
         bin_dir = self.root / 'system/system_ext/bin'
         moved_bin = self.root / 'system/alt_bin'
         bin_dir.rename(moved_bin)
@@ -598,6 +603,28 @@ class VerifierTest(unittest.TestCase):
         self.verify()
         bin_dir.unlink()
         moved_bin.rename(bin_dir)
+        sys_root_link = self.root / 'system/sys_root_alias'
+        sys_root_link.symlink_to('/system')
+        target.unlink()
+        target.symlink_to('/system/sys_root_alias/bin/real-taku-runtime-start')
+        real.write_bytes(original)
+        self.verify()
+        target.unlink()
+        target.write_bytes(original)
+        real.unlink()
+        sys_root_link.unlink()
+        # Neutral-named RC read failure must fail closed rather than silently skip.
+        neutral_rc = self.tree.put('system/system_ext/etc/init/neutral.rc', '# neutral\n')
+        real_read_text = Path.read_text
+
+        def failing_read_text(path_self, *args, **kwargs):
+            if path_self.name == 'neutral.rc':
+                raise PermissionError(13, 'Permission denied', str(path_self))
+            return real_read_text(path_self, *args, **kwargs)
+
+        with unittest.mock.patch.object(Path, 'read_text', failing_read_text):
+            self.fails('Unreadable init file.*neutral.rc')
+        neutral_rc.unlink()
         self.verify()
 
     def test_unreadable_directory_fails_closed(self):
@@ -719,12 +746,33 @@ class VerifierTest(unittest.TestCase):
             staged_teth.unlink()
             staged_ver.unlink()
             write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering')
-            # Unparseable / failing debugfs stat must not masquerade as file absence.
+            # Exact '/system' intermediate directory symlink inside both staging and raw image passes.
+            staged_teth.unlink()
+            staged_alias = self.root / 'system/apex_root_alias'
+            staged_alias.symlink_to('/system')
+            staged_ver = write_apex(self.root, 'system/apex/com.android.tethering@37.apex',
+                                    package='com.android.tethering')
+            staged_teth.symlink_to('/system/apex_root_alias/apex/com.android.tethering@37.apex')
+            raw_teth.unlink()
+            raw_alias = img_root / 'system/apex_root_alias'
+            raw_alias.symlink_to('/system')
+            raw_ver = img_root / 'system/apex/com.android.tethering@37.apex'
+            raw_ver.write_bytes(staged_ver.read_bytes())
+            raw_teth.symlink_to('/system/apex_root_alias/apex/com.android.tethering@37.apex')
+            self.verify(debugfs=stub, raw_image=raw)
+            raw_ver.unlink()
+            raw_teth.unlink()
+            raw_alias.unlink()
+            raw_teth.write_bytes(orig_teth)
+            staged_teth.unlink()
+            staged_ver.unlink()
+            staged_alias.unlink()
+            staged_teth.write_bytes(orig_teth)
+            # Unparseable / failing debugfs stat and ls outputs must fail closed.
             bad_stub = temp_path / 'bad_debugfs'
             bad_stub.write_text('#!/bin/sh\necho "unexpected noise"\nexit 0\n')
             bad_stub.chmod(0o755)
             self.fails('no /system_ext symlink|Unparseable', debugfs=bad_stub, raw_image=raw)
-            # Also verify unparseable stat specifically on an optional property file fails closed.
             bad_opt_stub = temp_path / 'bad_opt_debugfs'
             bad_opt_stub.write_text(
                 '#!%s\n'
@@ -737,6 +785,31 @@ class VerifierTest(unittest.TestCase):
             )
             bad_opt_stub.chmod(0o755)
             self.fails('Unparseable debugfs stat output', debugfs=bad_opt_stub, raw_image=raw)
+            bad_ls_err_stub = temp_path / 'bad_ls_err_debugfs'
+            bad_ls_err_stub.write_text(
+                '#!%s\n'
+                'import subprocess, sys\n'
+                'if sys.argv[2] == "ls -p /system/apex":\n'
+                '    sys.stderr.write("ls: Inode is corrupted\\n")\n'
+                '    sys.exit(0)\n'
+                'sys.exit(subprocess.call([%r, *sys.argv[1:]]))\n'
+                % (sys.executable, str(stub))
+            )
+            bad_ls_err_stub.chmod(0o755)
+            self.fails('Empty or failed debugfs ls output', debugfs=bad_ls_err_stub, raw_image=raw)
+            bad_ls_row_stub = temp_path / 'bad_ls_row_debugfs'
+            bad_ls_row_stub.write_text(
+                '#!%s\n'
+                'import subprocess, sys\n'
+                'if sys.argv[2] == "ls -p /system/apex":\n'
+                '    print("/1/040755/0/0/.//")\n'
+                '    print("malformed row")\n'
+                '    sys.exit(0)\n'
+                'sys.exit(subprocess.call([%r, *sys.argv[1:]]))\n'
+                % (sys.executable, str(stub))
+            )
+            bad_ls_row_stub.chmod(0o755)
+            self.fails('Malformed debugfs ls line', debugfs=bad_ls_row_stub, raw_image=raw)
             self.verify(debugfs=stub, raw_image=raw)
 
     def test_google_and_internal_payload_fail(self):
