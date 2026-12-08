@@ -1378,7 +1378,7 @@ internal class LiveTalk(
       val state = if (status.optBoolean("needsUser")) "needs_user" else status.optString("state")
       val progress = (status.opt("progress") as? String)?.trim()?.take(400)?.takeIf(String::isNotBlank)
       task.turnId = turn
-      task.questionTurnId = status.optString("continuationTurnId").takeIf(String::isNotBlank) ?: turn
+      task.questionTurnId = if (status.optBoolean("continued")) status.optString("continuationTurnId").takeIf(String::isNotBlank) else turn
       task.continuationTaskId = status.optString("continuationTaskId").takeIf(String::isNotBlank)
       task.terminal = status.optBoolean("terminal")
       task.state = state
@@ -1391,7 +1391,7 @@ internal class LiveTalk(
           (status.opt("reply") as? String)?.trim()?.take(2_400)?.takeIf { turn != null && it.isNotBlank() }
             ?: "The Agent task completed."
         "failed" -> "The Agent task failed. See the original chat for details."
-        "cancelled" -> "The Agent task was cancelled."
+        "cancelled" -> cancellationSummary(status)
         else -> null
       }
     }
@@ -1840,7 +1840,7 @@ internal class LiveTalk(
     val state = if (status.optBoolean("needsUser")) "needs_user" else status.optString("state")
     val progress = (status.opt("progress") as? String)?.trim()?.take(400)?.takeIf(String::isNotBlank)
     task.turnId = turn ?: task.turnId
-    task.questionTurnId = status.optString("continuationTurnId").takeIf(String::isNotBlank) ?: task.turnId
+    task.questionTurnId = if (status.optBoolean("continued")) status.optString("continuationTurnId").takeIf(String::isNotBlank) else task.turnId
     task.continuationTaskId = status.optString("continuationTaskId").takeIf(String::isNotBlank)
     task.terminal = status.optBoolean("terminal")
     task.state = state
@@ -1855,10 +1855,16 @@ internal class LiveTalk(
           ?: if (background) "A background Agent task completed." else "The Agent task completed."
       "failed" -> if (background) "A background Agent task failed. See its chat for details."
         else "The Agent task failed. See the original chat for details."
-      "cancelled" -> if (background) "A background Agent task was cancelled." else "The Agent task was cancelled."
+      "cancelled" -> cancellationSummary(status, background)
       else -> null
     }
   }
+
+  /** Stopping an event follow-up does not cancel the provider's already submitted generation. */
+  private fun cancellationSummary(status: JSONObject, background: Boolean = false): String =
+    (status.opt("reply") as? String)?.trim()?.take(2_400)
+      ?.takeIf { status.optBoolean("continued") && status.optBoolean("terminal") && it.isNotBlank() }
+      ?: if (background) "A background Agent task was cancelled." else "The Agent task was cancelled."
 
   /** Authoritative progress and result summary for the model, returned directly by `status`. */
   private fun statusSummary(s: Session, requested: Task? = null): String {
@@ -1955,6 +1961,11 @@ internal class LiveTalk(
    * confirmation, approval or secret answer must be given on screen.
    */
   private suspend fun confirm(s: Session, command: Command, task: Task) {
+    if (task.continuationTaskId != null && task.questionTurnId == null) {
+      s.command = null
+      toolReply(s, command.callId, "needs_user", "Review the event proposal on screen in the original chat; no follow-up turn has started.")
+      return
+    }
     val request = delivery.pendingRequest(task.request.threadId, task.questionTurnId ?: task.turnId)
     if (!current(s, command)) return
     val permit = s.permit

@@ -220,3 +220,10 @@ A read-only event wake stays read-only. `live/task-cancel` / `live/task-replace`
 `LIVE_TASK_CONTINUED` for this chain: control the new task in its original chat.
 Live voice may relay only the already-supported non-secret question choices to the
 reported continuation turn; it cannot approve a spend/proposal or grant write access.
+When a wait exceeds its automatic-wake budget, its proposal has no `ready` marker
+or native turn. The bus's `proposed`/`snoozed` state projects as `needs_user` with a
+stable `pendingKey` and `continuationTaskId`; confirmation stays on screen in the
+original chat. `declined`/`expired` projects as terminal `cancelled`, with a reply
+explaining that automatic follow-up stopped and the provider job may still run.
+Confirming the proposal resumes observation of its queued task under the original
+receipt. Reading any of these states never starts or authorizes the follow-up.

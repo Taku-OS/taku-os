@@ -128,6 +128,22 @@ public final class CodexAppServer implements AutoCloseable {
                 if (link.optBoolean("waiting")) return result;
                 String nextId = link.getString("taskId");
                 if (!LIVE_TASK_ID.matcher(nextId).matches()) throw new IOException("LIVE_TASK_MISMATCH");
+                // Proposals deliberately have no ready marker or native turn. Their lifecycle lives
+                // in the durable bus (expiry need not update the job files), not in queue readiness.
+                String proposalState = link.optString("state");
+                if (link.optString("kind").equals("proposal")
+                        && Set.of("proposed", "snoozed", "declined", "expired").contains(proposalState)) {
+                    result.put("continuationTaskId", nextId);
+                    result.remove("continuationTurnId");
+                    if (proposalState.equals("proposed") || proposalState.equals("snoozed")) {
+                        String message = proposalState.equals("snoozed") ? "Follow-up proposal is snoozed. " : "Automatic follow-up needs approval. ";
+                        return result.put("state", "needs_user").put("needsUser", true).put("pendingKey", "event-proposal:" + nextId)
+                                .put("progress", message + "Review it on screen in the original chat to continue the existing job; do not submit another generation.");
+                    }
+                    String message = "Follow-up proposal " + proposalState + "; automatic waiting stopped. The existing provider job may still be running. "
+                            + "Check that job in the original chat before continuing; do not submit another generation.";
+                    return result.put("state", "cancelled").put("terminal", true).put("progress", message).put("reply", message);
+                }
                 File nextDir = new File(new File(TaskBroker.ROOT, "tasks"), nextId);
                 // A committed wake may not yet have published its ready marker. Keep waiting.
                 if (!new File(nextDir, "ready").isFile()) return result;

@@ -547,7 +547,8 @@ final class ProactiveEventBus {
         for (int i = wakes.length() - 1; i >= 0; i--) {
             JSONObject wake = wakes.getJSONObject(i), b = wake.getJSONObject("binding");
             if (b.optBoolean("once") && thread.equals(wake.optString("threadId")) && turn.equals(b.optString("originTurnId")))
-                return new JSONObject().put("bindingId", b.getString("id")).put("taskId", wake.getString("taskId"));
+                return new JSONObject().put("bindingId", b.getString("id")).put("taskId", wake.getString("taskId"))
+                        .put("kind", wake.getString("kind")).put("state", wake.getString("state"));
         }
         return null;
     }

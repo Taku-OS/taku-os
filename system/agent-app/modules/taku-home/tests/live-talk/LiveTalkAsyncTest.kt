@@ -273,4 +273,36 @@ fun main() = runBlocking {
     println("PASS browser generation: five-minute wait, reconnect, quote and gallery receipt without duplicate submit")
   } finally { browser.close() }
 
+  for (outcome in listOf("declined", "expired")) {
+    val proposal = AsyncFixture()
+    try {
+      proposal.asyncSubmit("a")
+      event(JSONObject().put("kind", "ToolCancelled").put("callId", "async-a").put("reason", "timed out"))
+      proposal.states["t-1"] = status("t-1", "needs_user").put("continued", true).put("continuationTaskId", "42")
+        .put("pendingKey", "event-proposal:42").put("progress", "Review the follow-up proposal on screen in the original chat")
+      proposal.talk.step("observe")
+      check(results().single().params.getString("text").contains("original chat"))
+      event(JSONObject().put("kind", "TaskResult").put("offerId", results().single().params.getString("offerId")).put("sent", true))
+      proposal.delivery.onPendingRequest = { _, _ -> error("An unstarted event proposal has no native question turn") }
+      input("answer", "yes")
+      tool("proposal-confirm", "answer", "confirm", "yes")
+      check(JSONObject(replies("proposal-confirm").single().params.getString("result")).getString("message").contains("on screen"))
+      check(proposal.delivery.answered.isEmpty())
+      proposal.states["t-1"]!!.put("progress", "Follow-up proposal is snoozed; review it in the original chat")
+      proposal.talk.step("observe")
+      check(results().size == 1) { "The same proposal was announced again" }
+      val stopped = "Follow-up proposal $outcome; automatic waiting stopped. The existing provider job may still be running."
+      proposal.states["t-1"] = status("t-1", "cancelled").put("terminal", true).put("continued", true)
+        .put("continuationTaskId", "42").put("reply", stopped)
+      proposal.talk.step("observe")
+      check(results().last().params.getString("text") == stopped) { "Stopped follow-up was reported as cancelled generation" }
+      event(JSONObject().put("kind", "TaskResult").put("offerId", results().last().params.getString("offerId")).put("sent", true))
+      proposal.talk.step("observe")
+      check(results().size == 2 && proposal.delivery.submitted.size == 1)
+      tool("proposal-status", "answer", "status", "")
+      check(JSONObject(replies("proposal-status").single().params.getString("result")).getString("message").contains(stopped))
+      println("PASS event proposal: on-screen confirmation only, snooze, $outcome receipt and one generation submission")
+    } finally { proposal.close() }
+  }
+
 }

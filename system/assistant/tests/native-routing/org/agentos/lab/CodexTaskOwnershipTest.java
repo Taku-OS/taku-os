@@ -812,9 +812,68 @@ public final class CodexTaskOwnershipTest {
         } finally { singleton.set(null, before); NativeBridge.requests.clear(); }
     }
 
+    private static void liveEventProposal() throws Exception {
+        for (String outcome : List.of("declined", "expired", "confirmed")) {
+            TaskBroker.ROOT = Files.createTempDirectory("live-event-proposal-").toFile();
+            NativeBridge.state.clear(); NativeBridge.requests.clear();
+            java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong(1_800_000_000_000L);
+            ProactiveEventStore store = new ProactiveEventStore(new File(TaskBroker.ROOT, "events"));
+            ProactiveEventJobs jobs = new ProactiveEventJobs(new File(TaskBroker.ROOT, "tasks"), ignored -> {});
+            ProactiveEvents events = new ProactiveEvents(new ProactiveEventBus(store, clock::get, java.time.ZoneId.of("UTC")), jobs, clock::get);
+            java.lang.reflect.Field singleton = ProactiveEvents.class.getDeclaredField("shared");
+            singleton.setAccessible(true); Object before = singleton.get(null);
+            try {
+                File original = publish("902", "Resume the existing Higgsfield job", "readOnly");
+                TaskBroker.write(new File(original, "runtime-info.json"), new JSONObject().put("taskId", "902").put("threadId", THREAD).put("turnId", "origin").toString());
+                TaskBroker.state(original, new JSONObject().put("id", "902"), "completed", "");
+                TaskBroker.write(new File(original, "done"), "completed");
+                events.tool(THREAD, "origin", new JSONObject().put("action", "wait").put("source", "higgsfield_completion").put("matchKey", "job-7").put("timeoutSeconds", 60));
+                // Persist a full daily budget, then reload: the real kindFor/timer path must propose.
+                JSONObject saved = store.load(); JSONArray budget = new JSONArray();
+                for (int i = 0; i < ProactiveEventBus.AGENT_WAIT_WAKES_PER_DAY; i++) budget.put(clock.get());
+                saved.getJSONObject("agentWakes").put(THREAD, budget); store.save(saved);
+                events = new ProactiveEvents(new ProactiveEventBus(store, clock::get, java.time.ZoneId.of("UTC")), jobs, clock::get);
+                singleton.set(null, events); clock.addAndGet(61_000); events.tick();
+                String next = events.bus.continuation(THREAD, "origin").getString("taskId");
+                File child = new File(jobs.tasks, next);
+                check(events.bus.wake(next).getString("state").equals("proposed") && !new File(child, "ready").exists(), "Full budget did not produce an unready proposal");
+                JSONObject query = liveInput("902", "Resume the existing Higgsfield job", "read");
+                JSONObject proposal = CodexAppServer.liveTask(query);
+                check(proposal.getBoolean("needsUser") && proposal.getString("state").equals("needs_user") && !proposal.getBoolean("terminal"), "Live hid the exhausted-budget proposal behind waiting_event");
+                check(proposal.getString("taskId").equals("902") && proposal.getString("turnId").equals("origin") && proposal.getString("continuationTaskId").equals(next), "Proposal lost receipt or follow-up identity");
+                check(proposal.getString("progress").contains("original chat") && !proposal.has("continuationTurnId"), "Proposal needs on-screen review, not an invented turn");
+                rejects("LIVE_TASK_CONTINUED", () -> CodexAppServer.liveTask(liveInput("902", "Resume the existing Higgsfield job", "cancel")));
+                check(events.bus.continuation(THREAD, "other-turn") == null, "Proposal leaked to a different origin turn");
+                if (outcome.equals("declined")) {
+                    events.control(new JSONObject().put("action", "snooze").put("taskId", next).put("delayMinutes", 2));
+                    JSONObject snoozed = CodexAppServer.liveTask(query);
+                    check(snoozed.getBoolean("needsUser") && snoozed.getString("progress").contains("snoozed") && !snoozed.getBoolean("terminal"), "Snoozed proposal was lost");
+                    events = new ProactiveEvents(new ProactiveEventBus(store, clock::get, java.time.ZoneId.of("UTC")), jobs, clock::get);
+                    singleton.set(null, events);
+                    check(CodexAppServer.liveTask(query).getString("pendingKey").equals(proposal.getString("pendingKey")), "Proposal identity changed on restart");
+                    events.control(new JSONObject().put("action", "decline").put("taskId", next));
+                } else if (outcome.equals("expired")) {
+                    clock.addAndGet(86_400_001); events.tick();
+                    check(events.bus.wake(next).getString("state").equals("expired"), "Proposal did not expire");
+                } else {
+                    events.control(new JSONObject().put("action", "confirm").put("taskId", next));
+                    JSONObject queued = CodexAppServer.liveTask(query);
+                    check(queued.getString("state").equals("queued") && !queued.getBoolean("needsUser") && !queued.getBoolean("terminal"), "Confirmed proposal did not resume tracking");
+                    check(new JSONObject(TaskBroker.read(new File(child, "request.json"))).getString("permissionMode").equals("readOnly"), "Tracking changed proposal permissions");
+                    continue;
+                }
+                JSONObject stopped = CodexAppServer.liveTask(query);
+                check(stopped.getBoolean("terminal") && !stopped.getBoolean("needsUser") && stopped.getString("state").equals("cancelled"), "Settled proposal stayed pending: " + outcome);
+                check(stopped.getString("reply").contains(outcome) && stopped.getString("reply").contains("may still be running"), "Stopped wait was confused with cancelled generation");
+                check(!new File(child, "ready").exists(), "Observing a proposal started its task");
+            } finally { singleton.set(null, before); NativeBridge.requests.clear(); }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if(args.length>0&&args[0].equals("runtime")){runtime();return;}
         liveEventContinuation();
+        liveEventProposal();
         PhoneQuestionNotices.send=()->new java.util.TreeSet<>();
         ownership("success");ownership("conflict");ownership("reject");
         liveTaskControl("replace");

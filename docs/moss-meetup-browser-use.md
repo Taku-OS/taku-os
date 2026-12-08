@@ -35,6 +35,7 @@ count host fakes as evidence of a successful third-party generation.
 | Visible browser demo | Explicitly require creation through Cinema Studio. | Actual browser upload/settings/submission; do not also submit through MCP. Record the same job rather than regenerating. |
 | Long generation | Keep the job running 1–5 minutes, allow an event wait/timeout and interrupt/reconnect Live. | Progress remains pending; ask for status; one paid submission; final project link or video receipt reported once. Follow-up task history is accessible. |
 | Login/quote | Pause for login/verification or a quote; then complete the approved action on screen. | Live reports the request; no code/payment approval is inferred from silence or a reconnect. |
+| Wait quota | Exhaust the thread's daily automatic-wake budget and let the next wait become a proposal. Snooze, confirm, decline or let it expire. | Live reports required on-screen input; confirmation resumes the same follow-up; decline/expiry stops tracking without claiming the existing generation was cancelled. |
 | Isolation | Start an unrelated task in another thread while the first waits. | Its events/results cannot replace the original receipt's progress. |
 
 ## Reproducible host checks
