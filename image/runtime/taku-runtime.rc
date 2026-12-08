@@ -38,6 +38,7 @@ service taku_resolver /system_ext/bin/taku-runtime-start resolver
     group system inet
     capabilities NET_BIND_SERVICE
     seclabel u:r:taku_resolver:s0
+    setenv TMPDIR /data/local/agentos/tmp
     disabled
     restart_period 10
 

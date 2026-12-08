@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Static contract checks for enforcing Taku SELinux policies (Android 17 / API 37)."""
+import os
 import pathlib
 import re
+import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -214,14 +217,52 @@ class SepolicyContractTests(unittest.TestCase):
         runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
         restore_idx = runtime_rc.index('restorecon_recursive /data/local/agentos')
         self.assertIn('mkdir /data/local/agentos/tmp 0700 system system', runtime_rc[:restore_idx])
-        self.assertRegex(
-            runtime_rc,
-            r'service taku_broker\b[\s\S]*?setenv TMPDIR /data/local/agentos/tmp\b[\s\S]*?service taku_display\b',
-        )
-        self.assertRegex(
-            runtime_rc,
-            r'service taku_display\b[\s\S]*?setenv TMPDIR /data/local/agentos/tmp\b[\s\S]*?service taku_resolver\b',
-        )
+        services = dict(re.findall(r'^service (\w+)[^\n]*\n((?:[ \t]+[^\n]*\n|\n)*)', runtime_rc, re.M))
+        for service in ('taku_broker', 'taku_display', 'taku_resolver'):
+            self.assertIn('setenv TMPDIR /data/local/agentos/tmp', services[service])
+            self.assertIn('user system', services[service])
+            policy = self.read_te(service + '.te')
+            self.assertRegex(policy, rf'allow {service} taku_data_file:dir (?:create|rw)_dir_perms;')
+            self.assertRegex(
+                policy,
+                rf'allow {service} taku_data_file:(?:file|\{{ file lnk_file sock_file \}}) create_file_perms;',
+            )
+        contexts = (SEPOLICY_DIR / 'file_contexts').read_text(encoding='utf-8')
+        self.assertRegex(contexts, re.escape('/data/local/agentos(/.*)?') + r'\s+u:object_r:taku_data_file:s0')
+
+        # Exercise all three exec paths, including the early broker/resolver returns,
+        # with an unset or unwritable inherited TMPDIR and no init environment.
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            app_process = root / 'app_process'
+            app_process.write_text('#!/bin/sh\nprintf "%s\\n" "$TMPDIR" "$2"\n', encoding='utf-8')
+            app_process.chmod(0o755)
+            am = root / 'am'
+            am.write_text('#!/bin/sh\necho RUNNING_UNLOCKED\n', encoding='utf-8')
+            am.chmod(0o755)
+            launcher = root / 'start'
+            launcher.write_text(
+                (ROOT / 'image/runtime/start').read_text(encoding='utf-8')
+                .replace('/system/bin/app_process', str(app_process))
+                .replace('/system/bin/am', str(am))
+                .replace('/data/local/agentos', str(root)),
+                encoding='utf-8',
+            )
+            for role, java_class in (('broker', 'TaskBroker'), ('display', 'VirtualDisplayHost'), ('resolver', 'ResolverBridge')):
+                for inherited in (None, '/nonexistent-ro-dir'):
+                    env = dict(os.environ)
+                    env.pop('TMPDIR', None)
+                    if inherited is not None:
+                        env['TMPDIR'] = inherited
+                    result = subprocess.run(
+                        ['/bin/sh', str(launcher), role],
+                        env=env,
+                        text=True,
+                        capture_output=True,
+                        timeout=5,
+                        check=True,
+                    )
+                    self.assertEqual(result.stdout.splitlines(), [str(root / 'tmp'), 'org.agentos.lab.' + java_class])
 
         bp_text = (ROOT / 'Android.bp').read_text(encoding='utf-8')
         sh_srcs = re.findall(r'sh_binary\s*\{[^}]*?\bsrc:\s*"([^"]+)"', bp_text, re.DOTALL)
