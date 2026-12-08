@@ -10,11 +10,12 @@ DEPS="${TAKU_TRYON_NATIVE_DEPS:-$REPO/out/tryon-native-deps}"
 python3 "$MODULE/app/prepare-native-deps.py" --output "$DEPS" >/dev/null
 CP="$(cat "$DEPS/classpath.txt")"
 JSON_JAR="${TAKU_TEST_JSON_JAR:-$REPO/out/tryon/test-deps/json-20240303.jar}"
-python3 - "$JSON_JAR" <<'PY'
+python3 - "$JSON_JAR" "$REPO/scripts" <<'PY'
 import hashlib,pathlib,sys,urllib.request
+sys.path.insert(0,sys.argv[2]);from download_retry import source
 path=pathlib.Path(sys.argv[1]);digest='3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
 if not path.exists():
-    data=urllib.request.urlopen('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar',timeout=30).read()
+    data=urllib.request.urlopen(source('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar'),timeout=30).read()
     assert hashlib.sha256(data).hexdigest()==digest
     path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
 assert hashlib.sha256(path.read_bytes()).hexdigest()==digest

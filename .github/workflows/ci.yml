@@ -2,6 +2,11 @@ name: source-check
 on: [push, pull_request]
 permissions:
   contents: read
+env:
+  # Maven Central rate-limits GitHub's shared runner addresses (HTTP 429). Pinned Maven
+  # downloads come from Google's Maven Central mirror instead; every file is still checked
+  # against its SHA-256 pin (scripts/download_retry.py source()).
+  TAKU_MAVEN_MIRROR: https://maven-central.storage-download.googleapis.com/maven2
 # A newer commit on the same branch or pull request makes the older run's result moot, so it
 # is cancelled. Push and pull_request runs keep separate groups; main is never cancelled, so
 # every commit on main keeps a complete result.

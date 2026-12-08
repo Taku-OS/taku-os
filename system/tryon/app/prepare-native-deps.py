@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import shutil
+import sys
 import tempfile
 import time
 import urllib.error
@@ -16,6 +17,8 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 DEFAULT = ROOT / 'out/tryon-native-deps'
+sys.path.insert(0, str(ROOT / 'scripts'))
+from download_retry import source  # noqa: E402
 
 
 def verify(path, artifact):
@@ -28,7 +31,7 @@ def fetch_verified(path, artifact):
         temporary = None
         delay = 2 ** attempt
         try:
-            request = urllib.request.Request(artifact['url'], headers={'User-Agent': 'Taku-build-dependency-fetch/1'})
+            request = urllib.request.Request(source(artifact['url']), headers={'User-Agent': 'Taku-build-dependency-fetch/1'})
             with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + '.', suffix='.download', delete=False) as output:
                 temporary = Path(output.name)
                 with urllib.request.urlopen(request, timeout=60) as response:

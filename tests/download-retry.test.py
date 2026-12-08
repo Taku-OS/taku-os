@@ -10,11 +10,30 @@ import urllib.error
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from download_retry import download
+from download_retry import download, source
 
 
 def http_error(code, headers=None):
     return urllib.error.HTTPError('https://example.invalid/input', code, 'test', headers or {}, None)
+
+
+class MavenMirrorTest(unittest.TestCase):
+    CENTRAL = 'https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar'
+
+    def test_mirror_replaces_only_the_maven_central_prefix(self):
+        with patch.dict('os.environ', {'TAKU_MAVEN_MIRROR': 'https://mirror.example/maven2/'}):
+            self.assertEqual(source(self.CENTRAL), 'https://mirror.example/maven2/org/json/json/20240303/json-20240303.jar')
+            other = 'https://android.googlesource.com/platform/build/+/x/key?format=TEXT'
+            self.assertEqual(source(other), other)
+
+    def test_no_mirror_keeps_the_pinned_url(self):
+        with patch.dict('os.environ', {}, clear=True):
+            self.assertEqual(source(self.CENTRAL), self.CENTRAL)
+
+    def test_a_plain_http_mirror_is_refused(self):
+        with patch.dict('os.environ', {'TAKU_MAVEN_MIRROR': 'http://mirror.example/maven2'}):
+            with self.assertRaises(ValueError):
+                source(self.CENTRAL)
 
 
 class DownloadRetryTest(unittest.TestCase):
