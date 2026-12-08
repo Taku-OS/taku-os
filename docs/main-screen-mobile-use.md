@@ -60,6 +60,11 @@ device evidence. Live integration is outside this change.
   Heartbeat expiry (`HEARTBEAT_LOST`) and overlay transport failures only stop
   the session: the turn may observe and start again. The audit records
   `TAKEN_OVER`, `STOPPED` or `HEARTBEAT_LOST` for each stop.
+  All broker calls to the overlay (`foreground/overlay`: start, heartbeats,
+  hides) are serialized by `ForegroundOverlayGate`, and idle cleanup never hides
+  an overlay whose start has not finished `SESSION.start()`. When the broker
+  hides its own controls the overlay reports `OVERLAY_HIDDEN`, which never
+  revokes the turn.
 
 Foreground changes, including Agent navigation, end ownership conservatively.
 The next destination needs a new observation and explicit start. This avoids

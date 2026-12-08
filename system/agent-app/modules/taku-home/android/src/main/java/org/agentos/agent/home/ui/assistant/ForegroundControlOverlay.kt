@@ -42,7 +42,11 @@ internal class ForegroundControlOverlay private constructor(private val context:
         main.removeCallbacks(expire)
         main.postDelayed(expire, HEARTBEAT_TIMEOUT_MS)
       }
-    } else if (owner == requested) detach()
+    } else if (owner == requested) {
+      // The broker removed its own controls; a late heartbeat must not read this as Take Over.
+      if (button != null) ended = OVERLAY_HIDDEN
+      detach()
+    }
     val visible = button != null && owner == requested
     return JSONObject().put("visible", visible)
       .put("uid", Process.myUid())
@@ -103,6 +107,7 @@ internal class ForegroundControlOverlay private constructor(private val context:
     const val HEARTBEAT_TIMEOUT_MS = 6_000L
     const val HEARTBEAT_LOST = "HEARTBEAT_LOST"
     const val USER_TAKEOVER = "USER_TAKEOVER"
+    const val OVERLAY_HIDDEN = "OVERLAY_HIDDEN"
     private var instance: ForegroundControlOverlay? = null
     fun get(context: Context): ForegroundControlOverlay = instance
       ?: ForegroundControlOverlay(context.applicationContext).also { instance = it }

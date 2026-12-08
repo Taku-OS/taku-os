@@ -21,8 +21,10 @@ final class ForegroundHeartbeat {
     /** Overlay reasons sent with foreground/stop and reported in the heartbeat reply. */
     static final String LOST = "HEARTBEAT_LOST";
     static final String USER = "USER_TAKEOVER";
+    /** The broker hid its own controls (Stop, failed start, idle cleanup). */
+    static final String HIDDEN = "OVERLAY_HIDDEN";
     /** Transport/infrastructure failures: the user did nothing, so nothing is revoked. */
-    private static final Set<String> TRANSPORT = Set.of(LOST, "FOREGROUND_UI_UNAVAILABLE",
+    private static final Set<String> TRANSPORT = Set.of(LOST, HIDDEN, "FOREGROUND_UI_UNAVAILABLE",
             "FOREGROUND_TIMEOUT", "FOREGROUND_COMMAND_FAILED", "FOREGROUND_FRAMEWORK_REQUIRED",
             "FOREGROUND_UNAVAILABLE", "RESULT_LIMIT");
 
@@ -31,7 +33,8 @@ final class ForegroundHeartbeat {
     /** Null while the overlay is shown for the owner; otherwise why control ended. */
     static String ended(JSONObject overlay) throws Exception {
         if (overlay.getBoolean("visible")) return null;
-        return LOST.equals(overlay.optString("ended")) ? LOST : "TAKEN_OVER";
+        String ended = overlay.optString("ended");
+        return LOST.equals(ended) || HIDDEN.equals(ended) ? ended : "TAKEN_OVER";
     }
 
     /** Audit outcome of a foreground/stop request. Unknown or missing reasons are a user Stop. */

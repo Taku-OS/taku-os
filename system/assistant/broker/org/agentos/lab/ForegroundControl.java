@@ -20,7 +20,7 @@ final class ForegroundControl {
     private static final Set<String> REVOKED=ConcurrentHashMap.newKeySet();
     private static volatile boolean navigationInFlight;
     private static volatile int overlayUid=-1;
-    private static volatile String overlayOwner="";
+    private static final ForegroundOverlayGate OVERLAY=new ForegroundOverlayGate();
     private record Actor(int uid,String thread,String turn) {
         String key(){return thread.isEmpty()?"uid:"+uid:"agent:"+thread+":"+turn;}
     }
@@ -54,11 +54,11 @@ final class ForegroundControl {
                         if(SESSION.state()!=null&&SESSION.state().keys()!=current.keys())revoke(owner,"PHYSICAL_KEY");
                         SESSION.requireOwner(owner,current);
                         if(STORE.denied().contains(current.app()))SESSION.stop("SENSITIVE_APP");
-                        String ended=ForegroundHeartbeat.ended(ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",true).put("owner",owner)));
+                        String ended=ForegroundHeartbeat.ended(OVERLAY.call(()->ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",true).put("owner",owner))));
                         if(ended!=null)end(owner,ended);
                     }
-                    if(SESSION.owner().isEmpty()&&!overlayOwner.isEmpty())hide();
-                }catch(Exception failure){if(!navigationInFlight)end(owner,code(failure));else SESSION.stop(code(failure));try{hide();}catch(Exception ignored){}}
+                    hideIfIdle();
+                }catch(Exception failure){if(!navigationInFlight)end(owner,code(failure));else SESSION.stop(code(failure));try{hideIfIdle();}catch(Exception ignored){}}
                 try{Thread.sleep(ForegroundHeartbeat.MONITOR_PAUSE_MS);}catch(InterruptedException ignored){}
             }
         },"foreground-protection-monitor");monitor.setDaemon(true);monitor.start();
@@ -101,12 +101,12 @@ final class ForegroundControl {
             if(stopped.equals(ForegroundHeartbeat.LOST)) {
                 // The overlay expired on its own: end its session, but the user did nothing,
                 // so the turn may observe and start again and pending cards stay valid.
-                String owner=overlayOwner;
+                String owner=OVERLAY.owner();
                 if(!owner.isEmpty()&&owner.equals(SESSION.owner()))SESSION.stop(stopped);
                 hide();audit(actor,"stop",null,stopped,"");return status();
             }
             // A confirmation card pauses ownership but must not survive a user Stop.
-            Set<String> owners=new java.util.HashSet<>();owners.add(SESSION.owner());owners.add(overlayOwner);
+            Set<String> owners=new java.util.HashSet<>();owners.add(SESSION.owner());owners.add(OVERLAY.owner());
             for(Proposal proposal:PROPOSALS.values())owners.add(proposal.owner);
             for(String owner:owners)revoke(owner,stopped);
             hide();audit(actor,"stop",null,stopped,"");return status();
@@ -145,13 +145,15 @@ final class ForegroundControl {
                 SESSION.requireFrame(actor.key(),frame,snapshot.state,snapshot.content,System.currentTimeMillis());
                 if(operation.equals("start")) {
                     if(!args.optBoolean("explicit"))throw new IOException("EXPLICIT_REQUEST_REQUIRED");
-                    JSONObject shown=ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",true).put("begin",true).put("owner",actor.key()));
-                    overlayUid=shown.getInt("uid");overlayOwner=actor.key();
-                    if(!shown.getBoolean("visible"))throw new IOException("TAKEOVER_UI_REQUIRED");
+                    // Until SESSION.start() returns, the monitor must not treat this overlay as idle.
+                    JSONObject shown=OVERLAY.begin(actor.key(),()->ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",true).put("begin",true).put("owner",actor.key())));
                     try {
+                        overlayUid=shown.getInt("uid");
+                        if(!shown.getBoolean("visible"))throw new IOException("TAKEOVER_UI_REQUIRED");
                         ForegroundSession.State current=guard(actor,true);
                         SESSION.start(actor.key(),frame,current,snapshot.content,System.currentTimeMillis());
                     }catch(Exception failure){hide();throw failure;}
+                    finally{OVERLAY.finish();}
                     outcome="STARTED";return status();
                 }
                 String action=args.getString("action");
@@ -179,7 +181,7 @@ final class ForegroundControl {
                 java.util.concurrent.atomic.AtomicBoolean firstDispatch=new java.util.concurrent.atomic.AtomicBoolean(true);
                 ForegroundDevice.Guard dispatch=()->{
                     SESSION.requireEpoch(epoch);SESSION.requireOwner(actor.key(),guard(actor,true));
-                    String ended=ForegroundHeartbeat.ended(ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",true).put("owner",actor.key())));
+                    String ended=ForegroundHeartbeat.ended(OVERLAY.call(()->ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",true).put("owner",actor.key()))));
                     if(ended!=null){end(actor.key(),ended);throw new IOException(ended);}
                     // Re-observe once right before input. The frame is bound to WMS state and the
                     // accessibility tree (ForegroundFrame), so pixel-only motion does not stop it.
@@ -231,17 +233,17 @@ final class ForegroundControl {
             navigationInFlight=false;
             PhoneTextInput.AUTOMATION_LOCK.unlock();
             audit(actor,operation,initial,outcome,imageHash);
-            if(SESSION.owner().isEmpty()&&!overlayOwner.isEmpty())hide();
+            hideIfIdle();
         }
     }
     static JSONObject status()throws Exception{return new JSONObject().put("active",!SESSION.owner().isEmpty()).put("owner",SESSION.owner()).put("reason",SESSION.reason());}
     static void stopTurn(String thread,String turn){if(SESSION.owner().startsWith("agent:"+thread+":")&&(turn.isEmpty()||SESSION.owner().equals("agent:"+thread+":"+turn)))SESSION.stop("TURN_STOPPED");PROPOSALS.values().removeIf(p->p.owner.startsWith("agent:"+thread+":"));}
     static void stopAll(){SESSION.stop("RUNTIME_STOPPED");PROPOSALS.clear();REVOKED.clear();}
     private static void hide()throws Exception {
-        String previous=overlayOwner;
-        if(previous.isEmpty())return;
-        ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",false).put("owner",previous));
-        overlayOwner="";
+        OVERLAY.hide(owner->ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",false).put("owner",owner)));
+    }
+    private static void hideIfIdle()throws Exception {
+        OVERLAY.hideIfIdle(SESSION::owner,owner->ForegroundDevice.provider(UI,"foreground/overlay",new JSONObject().put("active",false).put("owner",owner)));
     }
     static void bindConfirmation(JSONObject params)throws Exception {
         JSONObject args=params.getJSONObject("arguments");String id=args.optString("foregroundActionId");if(id.isEmpty())return;

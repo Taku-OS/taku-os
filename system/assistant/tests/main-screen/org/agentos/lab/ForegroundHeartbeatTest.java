@@ -31,6 +31,9 @@ public final class ForegroundHeartbeatTest {
         check("TAKEN_OVER".equals(ForegroundHeartbeat.ended(new JSONObject().put("visible",false).put("ended",ForegroundHeartbeat.USER))),"user takeover misread");
         check(ForegroundHeartbeat.LOST.equals(ForegroundHeartbeat.ended(new JSONObject().put("visible",false).put("ended","HEARTBEAT_LOST"))),"expiry misread");
         check("TAKEN_OVER".equals(ForegroundHeartbeat.ended(new JSONObject().put("visible",false).put("ended","forged"))),"unknown end is not fail-closed");
+        check(ForegroundHeartbeat.HIDDEN.equals(ForegroundHeartbeat.ended(new JSONObject().put("visible",false).put("ended","OVERLAY_HIDDEN"))),"broker hide misread as takeover");
+        check(!ForegroundHeartbeat.revokes(ForegroundHeartbeat.HIDDEN),"broker hide revokes");
+        check(kotlin.contains("OVERLAY_HIDDEN = \""+ForegroundHeartbeat.HIDDEN+"\"")&&kotlin.contains("ended = OVERLAY_HIDDEN"),"overlay does not report broker hides");
 
         // foreground/stop reasons: only the overlay's own expiry avoids revocation.
         check(ForegroundHeartbeat.LOST.equals(ForegroundHeartbeat.stopOutcome(new JSONObject().put("reason","HEARTBEAT_LOST"))),"expiry stop");
