@@ -101,8 +101,9 @@ test('a card only reports Pinned after the native pin receipt', async () => {
   };
   const pinned = mounted.result.pinToPanels();
   await settle();
-  const call = runtime.calls.at(-1);
-  assert.equal(call[1].operation, 'pin');
+  // The pin request, wherever it falls among the card's own matter reads.
+  const call = runtime.calls.find(([method, params]) => method === 'panels' && params?.operation === 'pin');
+  assert.ok(call, 'pinToPanels sends a pin request');
   assert.deepEqual(call[1].args.source, pinCapability(reply).source);
   assert.equal(typeof call[1].args.requestId, 'string');
   assert.equal(getCard('pin-thread/pin-card').pin.panelId, null, 'no panel id is shown before the commit');
