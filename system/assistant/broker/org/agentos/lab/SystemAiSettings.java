@@ -16,6 +16,17 @@ final class SystemAiSettings {
   public void delete(String key)throws Exception{raw.delete(key);}
   public Map<String,String> list()throws Exception{return raw.list();}
  };}
+ /** All of Settings.Global as printed by one `settings list global`; read-only. */
+ static Store snapshot(String listing){
+  Map<String,String> values=new HashMap<>();
+  for(String line:listing.split("\n")){int i=line.indexOf('=');if(i>0)values.put(line.substring(0,i),line.substring(i+1));}
+  return new Store(){
+   public String get(String key){return values.get(key);}
+   public void put(String key,String value){throw new UnsupportedOperationException("read-only settings snapshot");}
+   public void delete(String key){throw new UnsupportedOperationException("read-only settings snapshot");}
+   public Map<String,String> list(){Map<String,String> out=new HashMap<>();for(Map.Entry<String,String> e:values.entrySet())if(e.getKey().startsWith("taku_ai_"))out.put(e.getKey(),e.getValue());return out;}
+  };
+ }
  static void publishConfig(Store store)throws Exception{
   if(store.get(CONFIG)!=null)return;
   JSONObject c=new JSONObject().put("version",1).put("updated_at",System.currentTimeMillis()).put("updated_by","migration")
