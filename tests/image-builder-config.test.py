@@ -391,12 +391,32 @@ class BuilderIsolation(unittest.TestCase):
                 self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}, before)
                 shutil.rmtree(self.out / 'snapshots', ignore_errors=True)
 
-    def camera_lifecycle_fixture(self):
+    def camera_lifecycle_fixture(self, dispatcher=False, hardened_builder=False):
         snapshot = self.lifecycle_fixture()
         receipt = snapshot / builder.CAMERA_RUNTIME / 'runtime-manifest.json'
         receipt.parent.mkdir(parents=True)
         receipt.write_text('recorded camera receipt')
-        records = [{'path': receipt.relative_to(snapshot).as_posix(), 'sha256': builder.digest(receipt)}]
+        tracked = [receipt]
+        build_sh = snapshot / 'image/build.sh'
+        build_sh.parent.mkdir(parents=True, exist_ok=True)
+        if dispatcher:
+            build_sh.write_text((ROOT / 'image/build.sh').read_text())
+            build_cfg = snapshot / 'image/build-config.json'
+            build_cfg.write_text(json.dumps({'devicePack': 'tokay'}))
+            tokay_sh = snapshot / 'image/devices/tokay/build.sh'
+            tokay_sh.parent.mkdir(parents=True, exist_ok=True)
+            tokay_sh.write_text(
+                'TAKU_RELEASE_HARDENED=$(python3 /taku/image/release_variant.py resolve)\n'
+                if hardened_builder else '#!/bin/bash\n# legacy pack fixture\n'
+            )
+            tracked.extend([build_sh, build_cfg, tokay_sh])
+        else:
+            build_sh.write_text('#!/bin/bash\n# legacy pre-hardening build.sh fixture\n')
+            tracked.append(build_sh)
+        records = sorted(
+            [{'path': p.relative_to(snapshot).as_posix(), 'sha256': builder.digest(p)} for p in tracked],
+            key=lambda item: item['path'],
+        )
         key = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
         (snapshot / 'input-manifest.json').write_text(json.dumps({'digest': key, 'files': records}))
         run_input = self.out / 'run-input.json'
@@ -520,24 +540,59 @@ class BuilderIsolation(unittest.TestCase):
             commands.assert_not_called()
             self.assertFalse((self.out / 'attempts').exists())
             self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}, before)
-            # Current-builder snapshot in resume/verify must also reject a receipt lacking releaseHardened.
-            tokay_build = snapshot / 'image/devices/tokay/build.sh'
-            tokay_build.parent.mkdir(parents=True, exist_ok=True)
-            tokay_build.write_text('TAKU_RELEASE_HARDENED=$(python3 /taku/image/release_variant.py resolve)\n')
-            try:
-                for kwargs in ({'resume': True}, {'verify': True}):
-                    with self.subTest(legacy_current_builder=kwargs):
-                        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
-                                mock.patch.dict(builder.os.environ, {}, clear=True), \
-                                mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([info]).encode()), \
-                                mock.patch.object(builder, 'archive_run_evidence') as archive, \
-                                mock.patch.object(builder, 'run') as commands:
-                            with self.assertRaisesRegex(SystemExit, 'TAKU_RELEASE_HARDENED=false'):
-                                builder.retry(**kwargs)
-                            archive.assert_not_called()
+            # Missing or tampered frozen entry script on legacy camera snapshot must reject before archival/rename.
+            build_sh = snapshot / 'image/build.sh'
+            orig_build = build_sh.read_bytes()
+            for mutation, pattern in (('missing', 'snapshot builder file missing'), ('changed', 'snapshot builder file differs')):
+                with self.subTest(legacy_entry_script=mutation):
+                    if mutation == 'missing':
+                        build_sh.unlink()
+                    else:
+                        build_sh.write_bytes(orig_build + b'# tampered\n')
+                    try:
+                        for kwargs in ({'resume': True}, {'verify': True}):
+                            with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                                    mock.patch.dict(builder.os.environ, {}, clear=True), \
+                                    mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([info]).encode()), \
+                                    mock.patch.object(builder, 'run') as commands:
+                                with self.assertRaisesRegex(SystemExit, pattern):
+                                    builder.retry(**kwargs)
                             commands.assert_not_called()
-            finally:
-                tokay_build.unlink()
+                            self.assertFalse((self.out / 'attempts').exists())
+                            self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}, before)
+                    finally:
+                        build_sh.write_bytes(orig_build)
+            # Dispatcher snapshot: intact hardened pack rejects legacy receipt; missing/tampered pack script rejects too.
+            shutil.rmtree(snapshot)
+            disp_snap, _, disp_prev = self.camera_lifecycle_fixture(dispatcher=True, hardened_builder=True)
+            run_input.write_text(json.dumps({k: v for k, v in disp_prev.items() if k != 'releaseHardened'}))
+            tokay_sh = disp_snap / 'image/devices/tokay/build.sh'
+            orig_tokay = tokay_sh.read_bytes()
+            for state, pattern in (
+                ('intact-hardened', 'TAKU_RELEASE_HARDENED=false'),
+                ('missing-pack', 'snapshot builder file missing'),
+                ('changed-pack', 'snapshot builder file differs'),
+            ):
+                with self.subTest(dispatcher_state=state):
+                    if state == 'missing-pack':
+                        tokay_sh.unlink()
+                    elif state == 'changed-pack':
+                        tokay_sh.write_bytes(orig_tokay + b'# tampered\n')
+                    try:
+                        for kwargs in ({'resume': True}, {'verify': True}):
+                            with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                                    mock.patch.dict(builder.os.environ, {}, clear=True), \
+                                    mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([info]).encode()), \
+                                    mock.patch.object(builder, 'archive_run_evidence') as archive, \
+                                    mock.patch.object(builder, 'run') as commands:
+                                with self.assertRaisesRegex(SystemExit, pattern):
+                                    builder.retry(**kwargs)
+                                archive.assert_not_called()
+                                commands.assert_not_called()
+                    finally:
+                        tokay_sh.write_bytes(orig_tokay)
+            snapshot = disp_snap
+            previous = disp_prev
         finally:
             shutil.rmtree(self.root / builder.CAMERA_RUNTIME, ignore_errors=True)
         # Rebuild with staged camera and default hardened userdebug rejects before export/archive/rename.

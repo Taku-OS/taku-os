@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Snapshot source inputs and run the isolated, pinned Pixel 9 builder."""
-import argparse,datetime,fcntl,hashlib,json,os,pathlib,shutil,subprocess,sys,runpy
+import argparse,datetime,fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,sys,runpy
 import time
 import urllib.error,urllib.request
 from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE
@@ -619,12 +619,31 @@ def validate_carrier_candidate(snap, preinstall_tryon=False):
     return runpy.run_path(str(snap/'image/carrier_defaults.py'))['declaration']()
 
 
-def _snapshot_uses_hardened_default(snap):
-    for rel in ('image/devices/tokay/build.sh', 'image/build.sh'):
+def _verified_builder_scripts(snap, manifest=None):
+    manifest = manifest if manifest is not None else json.loads((snap / 'input-manifest.json').read_text())
+    receipts = manifest['files']
+    if manifest.get('digest') != hashlib.sha256(json.dumps(receipts, sort_keys=True).encode()).hexdigest():
+        raise ValueError('snapshot digest differs')
+    by_path = {item['path']: item['sha256'] for item in receipts}
+
+    def read_verified(rel):
+        if rel not in by_path:
+            raise ValueError('snapshot manifest missing ' + rel)
         p = snap / rel
-        if p.is_file() and 'release_variant.py resolve' in p.read_text(errors='replace'):
-            return True
-    return False
+        if p.is_symlink() or not p.is_file():
+            raise ValueError('snapshot builder file missing: ' + rel)
+        if digest(p) != by_path[rel]:
+            raise ValueError('snapshot builder file differs: ' + rel)
+        return p.read_text(errors='replace')
+
+    entry = read_verified('image/build.sh')
+    scripts = [entry]
+    if 'TAKU_DEVICE_PACK' in entry:
+        pack = json.loads(read_verified('image/build-config.json')).get('devicePack', '')
+        if not isinstance(pack, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', pack):
+            raise ValueError('invalid snapshot device pack: ' + repr(pack))
+        scripts.append(read_verified(f'image/devices/{pack}/build.sh'))
+    return scripts
 
 
 def _allows_legacy_camera_receipt(snap, previous_run_input, reuse_frozen_snapshot):
@@ -632,7 +651,11 @@ def _allows_legacy_camera_receipt(snap, previous_run_input, reuse_frozen_snapsho
         return False
     if 'releaseHardened' in previous_run_input:
         return False
-    return not _snapshot_uses_hardened_default(snap)
+    try:
+        scripts = _verified_builder_scripts(snap)
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
+    return not any('release_variant.py resolve' in text for text in scripts)
 
 
 def has_camera_runtime(snapshot):
@@ -715,6 +738,7 @@ def recorded_camera_snapshot(inputs):
             source = snap / relative
             if source.parent != runtime or source.is_symlink() or digest(source) != expected:
                 raise ValueError('staged runtime file differs: ' + relative)
+        _verified_builder_scripts(snap, manifest=manifest)
     except (KeyError, OSError, TypeError, ValueError) as error:
         raise SystemExit('Cannot resume/verify without the recorded immutable Pixel camera snapshot: ' + str(error)) from error
     return snap, key

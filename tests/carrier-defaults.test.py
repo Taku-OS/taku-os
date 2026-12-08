@@ -189,10 +189,12 @@ public final class PolicyHarness {
         failed = {'State': {'Running': False, 'ExitCode': 1}, 'Id': 'fixture', 'HostConfig': {}}
         globals = controller['retry'].__globals__
         start, archive, run = mock.Mock(), mock.Mock(), mock.Mock()
+        validator = mock.Mock(return_value=CARRIER.declaration())
         with mock.patch.dict(globals, {'OUT': self.root, 'start': start, 'archive_run_evidence': archive,
-                                      'run': run, 'validate_carrier_candidate': lambda p: CARRIER.declaration()}), \
+                                      'run': run, 'validate_carrier_candidate': validator}), \
                 mock.patch.object(subprocess, 'check_output', return_value=json.dumps([failed]).encode()):
             controller['retry'](resume=True)
+            validator.assert_called_once_with(snap, preinstall_tryon=False)
             self.assertEqual(start.call_args.kwargs['snapshot_input'], (snap, key))
             self.assertTrue(start.call_args.kwargs['resume'])
             archive.reset_mock(); run.reset_mock(); start.reset_mock()
