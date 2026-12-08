@@ -64,6 +64,10 @@ jobs:
           node-version: '24.22.2'
           cache: npm
           cache-dependency-path: system/agent-app/package-lock.json
+      # Typecheck (bun check) and the tests (bun test) run on Bun; npm still installs.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
       # Fails on npm releases that predate the package.json "allowScripts" policy,
       # before any dependency install script can run.
       - run: npm approve-scripts --allow-scripts-pending

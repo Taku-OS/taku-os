@@ -309,7 +309,8 @@ their digits on Hermes without passing BigInt into Intl.
 
 The app targets Expo SDK 58 (React Native 0.88, React 19.3). Use Node 24.22.2
 (CI uses this exact version; `engines` also accepts `^22.18.0` and `>=26`) with
-its bundled npm 11.19 or newer, and JDK 17. The repository's
+its bundled npm 11.19 or newer, Bun 1.4.5 (`npm run typecheck` runs `bun check`, `npm test` runs
+`bun test`; npm still installs), and JDK 17. The repository's
 `../../scripts/android-env.sh` resolves the Android SDK and Java installation.
 Expo Go cannot run this app's local native gateway module.
 
@@ -321,7 +322,7 @@ npm run doctor            # expo-doctor, pinned in devDependencies
 node node_modules/expo/bin/cli install --check  # SDK version alignment
 npm run typecheck
 npm run lint              # ESLint over the whole package, zero warnings
-npm test
+npm test                  # bun test: files in parallel, isolated, in random order (seed printed)
 npm run build:android
 ```
 

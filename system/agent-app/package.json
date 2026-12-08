@@ -12,8 +12,8 @@
     "web": "expo start --web",
     "pregallery": "npm run prepare:feed-assets",
     "gallery": "expo start --web --localhost --port 8083",
-    "typecheck": "node node_modules/typescript7/bin/tsc --noEmit",
-    "test": "node --test src/model/*.test.mjs src/feed/*.test.mjs src/hooks/*.test.mjs src/theme/*.test.mjs src/native/*.test.mjs src/plugins/*.test.mjs src/chat/*.test.mjs src/panels/*.test.mjs src/steward/*.test.mjs plugins/*.test.js scripts/*.test.cjs",
+    "typecheck": "bun check",
+    "test": "bun test --parallel --randomize ./src ./plugins ./scripts",
     "prebuild:android": "npm run patch:markdown && expo prebuild --platform android",
     "build:android": "bash scripts/build-android.sh",
     "lint": "eslint . --max-warnings 0",
@@ -72,8 +72,7 @@
     "eslint": "^9.39.5",
     "eslint-config-expo": "~58.0.4",
     "expo-doctor": "1.21.6",
-    "typescript": "~6.0.3",
-    "typescript7": "npm:typescript@7.0.2"
+    "typescript": "~6.0.3"
   },
   "private": true,
   "engines": {
