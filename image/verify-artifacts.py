@@ -122,6 +122,9 @@ with zipfile.ZipFile(packages[0]) as archive:
     signing_evidence['vbmetaFlags']=vbmeta_flags
     for suffix in ['/TakuAssistant.apk','/agentos-task-broker.jar','/agentos-virtual-display.jar','/agentos-resolver-bridge.jar','/phone-display','/bin/taku-display-lock','/bin/taku-display-migrate','/taku-device','/device-probe.sh','/taku-runtime-start','/bin/taku-netguard','/bin/taku-data-owner','/bin/codex-aarch64-unknown-linux-musl','/bin/codex-code-mode-host','/bin/magpie','/bin/taku-magpie-gate','/bin/magpie-runtime','/etc/init/taku-magpie.rc','/etc/magpie-LICENSE']:
         if not any(n.endswith(suffix) for n in names):raise SystemExit('Missing Taku integration: '+suffix)
+    # image/apply-vendor-exclusions.py: Pixel's Quick Share extension crash-loops without certified Play services.
+    excluded_vendor_apps=[n for n in names if n.startswith('SYSTEM_EXT/priv-app/MoseyApp/')]
+    if excluded_vendor_apps:raise SystemExit('Excluded vendor app is still installed: '+str(excluded_vendor_apps))
     forbidden_dev_tokens=('TakuGodMode','taku-godmode','taku-adb','taku-rea','rea-provider','rea-pack.conf','codex.tar.gz','code-mode-host.tar.gz')
     dev_leaks=[n for n in names if any(tok in n for tok in forbidden_dev_tokens)]
     if dev_leaks:raise SystemExit('Hardened build must not include dev/RE artifacts: '+str(dev_leaks))
