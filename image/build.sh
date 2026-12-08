@@ -157,6 +157,7 @@ elif [[ "${1:-}" = "--resume" || "${1:-}" = "--verify-only" ]]; then
         python3 /taku/image/apply-display-audio-patch.py --source-root /src --results-dir /results --verify-only
     fi
     python3 /taku/image/apply-display-power-patch.py --source-root /src --results-dir /results --verify-only
+    python3 /taku/image/apply-vendor-exclusions.py --source-root /src --results-dir /results --verify-only
     if [ -f /taku/image/apply-system-uid-cli-patch.py ]; then
         python3 /taku/image/apply-system-uid-cli-patch.py --source-root /src --results-dir /results --verify-only
         python3 /taku/image/apply-foreground-patch.py --source-root /src --results-dir /results --verify-only
