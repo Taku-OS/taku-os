@@ -222,6 +222,10 @@ class SepolicyContractTests(unittest.TestCase):
             self.assertIn('setenv TMPDIR /data/local/agentos/tmp', services[service])
             self.assertIn('user system', services[service])
             policy = self.read_te(service + '.te')
+            if service == 'taku_resolver':
+                # The resolver is a loopback DNS bridge, not a runtime file consumer.
+                self.assertNotRegex(policy, r'allow\s+taku_resolver\s+[^:;]*\btaku_data_file\b')
+                continue
             self.assertRegex(policy, rf'allow {service} taku_data_file:dir (?:create|rw)_dir_perms;')
             self.assertRegex(
                 policy,

@@ -22,8 +22,3 @@ allow taku_resolver tmpfs:file rw_file_perms;
 dontaudit taku_resolver tmpfs:file execute;
 allow taku_resolver node:udp_socket node_bind;
 allow taku_resolver port:udp_socket name_bind;
-
-# TMPDIR is the init-owned 0700 system:system directory under agentos.
-# Regular temporary files only; no executable, symlink, socket or secret access.
-allow taku_resolver taku_data_file:dir rw_dir_perms;
-allow taku_resolver taku_data_file:file create_file_perms;
