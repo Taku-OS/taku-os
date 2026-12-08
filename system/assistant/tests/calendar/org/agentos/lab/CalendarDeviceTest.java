@@ -63,6 +63,12 @@ public final class CalendarDeviceTest {
             reject("create",new JSONObject().put("calendarId",selected).put("title",PREFIX).put("start",start).put("end",start).put("timezone","UTC"),"CALENDAR_RANGE_INVALID");
             reject("create",new JSONObject().put("calendarId",selected).put("title",PREFIX).put("start",start).put("end",start+1).put("timezone","Fake/Zone"),"CALENDAR_TIMEZONE_INVALID");
             long first=create(selected,start,"A"),second=create(selected,start+2*60000L,"B");
+            JSONObject beforeRsvp=get(first);
+            reject("respond",new JSONObject().put("eventId",first).put("response","accepted"),"CALENDAR_RSVP_NOT_INVITED");
+            JSONObject afterRsvp=get(first);
+            check(beforeRsvp.getJSONArray("attendees").toString().equals(afterRsvp.getJSONArray("attendees").toString())
+                    && beforeRsvp.getInt("selfAttendeeStatus")==afterRsvp.getInt("selfAttendeeStatus"),
+                    "RSVP on an event without an invitation leaves attendees and self status unchanged");
             JSONObject conflicts=call("conflicts",new JSONObject().put("windowStart",start).put("windowEnd",start+20*60000L).put("excludeEventId",first));
             boolean matched=false;JSONArray list=conflicts.getJSONArray("conflicts");for(int i=0;i<list.length();i++)if(list.getJSONObject(i).getLong("eventId")==second)matched=true;
             check(matched,"overlapping synthetic event detected");
