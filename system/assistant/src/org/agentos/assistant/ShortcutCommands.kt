@@ -24,7 +24,6 @@ import org.json.JSONObject
 internal object ShortcutCommands {
     const val RECORDER_PACKAGE = "org.taku.actionrecorder"
     private const val MAX_REQUEST_BYTES = 64 * 1024
-    @Volatile private var lastShortcutClip: String = ""
 
     private val SHORTCUT_METHODS = setOf(
         "shortcuts/list",
@@ -116,13 +115,13 @@ internal object ShortcutCommands {
             return JSONObject().put("opened", opened).put("threadId", tid)
         }
         if (method == "shortcuts/clipboardGet") {
-            val text = readClipboardMainThread(context).ifEmpty { lastShortcutClip }
+            // "" is an empty clipboard; a read that failed or timed out is an error, never stale text.
+            val text = readClipboardMainThread(context) ?: throw IOException("CLIPBOARD_UNAVAILABLE")
             return JSONObject().put("text", text)
         }
         if (method == "shortcuts/clipboardSet") {
             val req = JSONObject(normalizedArg)
             val text = req.optString("text", "")
-            lastShortcutClip = text
             val copied = writeClipboardMainThread(context, text)
             return JSONObject().put("copied", copied)
         }
@@ -262,39 +261,47 @@ internal object ShortcutCommands {
         }
     }
 
-    private fun readClipboardMainThread(context: Context): String {
+    /** Returns the primary clip as text, "" when the clipboard is empty, or null if the read failed. */
+    private fun readClipboardMainThread(context: Context): String? {
         val latch = java.util.concurrent.CountDownLatch(1)
-        var result = ""
+        val result = java.util.concurrent.atomic.AtomicReference<String?>(null)
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             try {
                 val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-                val clip = cm?.primaryClip
-                if (clip != null && clip.itemCount > 0) {
-                    result = clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+                if (cm != null) {
+                    val clip = cm.primaryClip
+                    result.set(
+                        if (clip != null && clip.itemCount > 0) {
+                            clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+                        } else {
+                            ""
+                        },
+                    )
                 }
             } catch (_: Exception) {
             } finally {
                 latch.countDown()
             }
         }
-        latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
-        return result
+        if (!latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) return null
+        return result.get()
     }
 
     private fun writeClipboardMainThread(context: Context, text: String): Boolean {
         val latch = java.util.concurrent.CountDownLatch(1)
-        var ok = false
+        val ok = java.util.concurrent.atomic.AtomicBoolean(false)
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             try {
                 val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Taku Shortcut", text))
-                ok = cm != null
+                if (cm != null) {
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Taku Shortcut", text))
+                    ok.set(true)
+                }
             } catch (_: Exception) {
             } finally {
                 latch.countDown()
             }
         }
-        latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
-        return ok
+        return latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS) && ok.get()
     }
 }

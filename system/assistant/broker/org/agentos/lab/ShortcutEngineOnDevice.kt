@@ -27,6 +27,9 @@ internal object ShortcutEngineOnDevice {
             store = ShortcutStore(STORE_DIR),
             env = DeviceEnvironment,
         )
+        // Recovery runs once, whenever the engine is first built: at broker start, or on the first
+        // Shortcut call if startup could not open the store.
+        engine.recoverOnStartup()
         DedicatedScreensOnDevice.shared().policyListener { blocked ->
             engine.onPackagesBlocked(blocked)
         }
@@ -36,7 +39,7 @@ internal object ShortcutEngineOnDevice {
 
     @JvmStatic
     fun initialize() {
-        shared().recoverOnStartup()
+        shared()
     }
 
     @JvmStatic
@@ -219,44 +222,22 @@ internal object ShortcutEngineOnDevice {
                 else -> 7
             }
             val dowName = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[dow - 1]
-            var batteryLevel = 100
-            var charging = false
-            try {
-                val bat = command(deadlineNanos, "UI_INSPECT_UNAVAILABLE", 16 * 1024, "/system/bin/dumpsys", "battery")
-                for (rawLine in bat.lines()) {
-                    val line = rawLine.trim()
-                    when {
-                        line.startsWith("level:") -> {
-                            line.substringAfter("level:").trim().toIntOrNull()?.let { batteryLevel = it }
-                        }
-                        line.startsWith("AC powered:") && line.endsWith("true") -> charging = true
-                        line.startsWith("USB powered:") && line.endsWith("true") -> charging = true
-                        line.startsWith("Wireless powered:") && line.endsWith("true") -> charging = true
-                        line.startsWith("status:") -> {
-                            val st = line.substringAfter("status:").trim().toIntOrNull()
-                            if (st == 2 || st == 5) charging = true
-                        }
-                    }
-                }
+            // A signal that cannot be read is null, never a guess: triggers on it do not fire.
+            val (batteryLevel, charging) = try {
+                ShortcutDeviceSignals.parseBattery(command(deadlineNanos, "UI_INSPECT_UNAVAILABLE", 16 * 1024, "/system/bin/dumpsys", "battery"))
             } catch (_: Exception) {
+                null to null
             }
-
-            var wifiConnected = false
-            try {
-                val wifi = command(deadlineNanos, "UI_INSPECT_UNAVAILABLE", 32 * 1024, "/system/bin/dumpsys", "connectivity")
-                wifiConnected = wifi.contains("type: WIFI", ignoreCase = true) && wifi.contains("CONNECTED", ignoreCase = true)
+            val wifiConnected = try {
+                ShortcutDeviceSignals.parseWifiStatus(command(deadlineNanos, "UI_INSPECT_UNAVAILABLE", 16 * 1024, "/system/bin/cmd", "wifi", "status"))
             } catch (_: Exception) {
-                try {
-                    val wifiOn = command(deadlineNanos, "UI_INSPECT_UNAVAILABLE", 128, "/system/bin/settings", "get", "global", "wifi_on").trim()
-                    wifiConnected = wifiOn == "1"
-                } catch (_: Exception) {
-                }
+                null
             }
 
             return JSONObject()
-                .put("batteryLevel", batteryLevel)
-                .put("charging", charging)
-                .put("wifiConnected", wifiConnected)
+                .put("batteryLevel", batteryLevel ?: JSONObject.NULL)
+                .put("charging", charging ?: JSONObject.NULL)
+                .put("wifiConnected", wifiConnected ?: JSONObject.NULL)
                 .put("hour", cal.get(java.util.Calendar.HOUR_OF_DAY))
                 .put("minute", cal.get(java.util.Calendar.MINUTE))
                 .put("dayOfWeek", dowName)
@@ -344,8 +325,9 @@ internal object ShortcutEngineOnDevice {
             false
         }
 
-        override fun readClipboard(deadlineNanos: Long): String = try {
-            val out = command(
+        override fun readClipboard(deadlineNanos: Long): String {
+            val out = try {
+                command(
                 deadlineNanos,
                 "CLIPBOARD_UNAVAILABLE",
                 64 * 1024,
@@ -359,11 +341,13 @@ internal object ShortcutEngineOnDevice {
                 "shortcuts/clipboardGet",
                 "--arg",
                 "{}",
-            )
-            val parsed = MemoryBridge.contentResult(out)
-            parsed?.optJSONObject("result")?.optString("text", "").orEmpty()
-        } catch (_: Exception) {
-            ""
+                )
+            } catch (_: IOException) {
+                throw IOException("CLIPBOARD_UNAVAILABLE")
+            }
+            val result = MemoryBridge.contentResult(out)?.optJSONObject("result")
+            if (result == null || !result.has("text")) throw IOException("CLIPBOARD_UNAVAILABLE")
+            return result.optString("text", "")
         }
 
         override fun writeClipboard(text: String, deadlineNanos: Long): Boolean = try {
@@ -384,7 +368,8 @@ internal object ShortcutEngineOnDevice {
                 arg,
             )
             val parsed = MemoryBridge.contentResult(out)
-            parsed?.optBoolean("ok", false) == true
+            parsed?.optBoolean("ok", false) == true &&
+                parsed.optJSONObject("result")?.optBoolean("copied", false) == true
         } catch (_: Exception) {
             false
         }
@@ -415,26 +400,48 @@ internal object ShortcutEngineOnDevice {
             timeoutMs: Int,
             deadlineNanos: Long,
         ): JSONObject {
-            val conn = try {
-                java.net.URL(url).openConnection() as java.net.HttpURLConnection
-            } catch (_: Exception) {
-                throw IOException("HTTP_FAILED")
-            }
-            try {
+            // Redirects are followed here, GET only and at most 5 hops, so that every hop passes the
+            // same URL allowlist as the original request. Other methods return the 3xx response.
+            var currentUrl = url
+            var hops = 0
+            var conn: java.net.HttpURLConnection
+            while (true) {
+                if (!ShortcutFlow.isAllowedHttpUrl(currentUrl)) throw IOException("INVALID_ARGUMENT")
+                conn = try {
+                    java.net.URI(currentUrl.trim()).toURL().openConnection() as java.net.HttpURLConnection
+                } catch (_: Exception) {
+                    throw IOException("HTTP_FAILED")
+                }
                 val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()).coerceAtLeast(500L)
                 val effTimeout = minOf(timeoutMs.toLong(), remainingMs).toInt()
-                conn.requestMethod = method
-                conn.connectTimeout = effTimeout
-                conn.readTimeout = effTimeout
-                conn.instanceFollowRedirects = true
-                for ((k, v) in headers) conn.setRequestProperty(k, v)
-                if (body != null && (method == "POST" || method == "PUT")) {
-                    conn.doOutput = true
-                    if (!headers.keys.any { it.equals("Content-Type", ignoreCase = true) }) {
-                        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                try {
+                    conn.requestMethod = method
+                    conn.connectTimeout = effTimeout
+                    conn.readTimeout = effTimeout
+                    conn.instanceFollowRedirects = false
+                    for ((k, v) in headers) conn.setRequestProperty(k, v)
+                    if (body != null && (method == "POST" || method == "PUT")) {
+                        conn.doOutput = true
+                        if (!headers.keys.any { it.equals("Content-Type", ignoreCase = true) }) {
+                            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        }
+                        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                     }
-                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                    val code = conn.responseCode
+                    val location = conn.getHeaderField("Location")
+                    if (method != "GET" || code !in setOf(301, 302, 303, 307, 308) || location == null) break
+                    if (++hops > 5) throw IOException("HTTP_FAILED")
+                    currentUrl = java.net.URI(currentUrl.trim()).resolve(location.trim()).toString()
+                } catch (e: IOException) {
+                    conn.disconnect()
+                    throw if (e.message == "INVALID_ARGUMENT") e else IOException("HTTP_FAILED", e)
+                } catch (e: Exception) {
+                    conn.disconnect()
+                    throw IOException("HTTP_FAILED", e)
                 }
+                conn.disconnect()
+            }
+            try {
                 val status = conn.responseCode
                 val stream = if (status in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
                 val maxBytes = 128 * 1024

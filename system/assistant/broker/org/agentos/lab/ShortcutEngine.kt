@@ -47,7 +47,7 @@ internal class ShortcutEngine(
             "APP_INPUT_CONFIRMATION_REQUIRED", "MODEL_ACCESS_DISABLED",
             "WORKSPACE_LAUNCH_CLEANUP_FAILED", "ANDROID_USER_CHANGED",
             "AI_UNAVAILABLE", "TRIGGER_NOT_FOUND", "CYCLE_DETECTED", "SETTING_NOT_ALLOWED",
-            "HTTP_FAILED", "CLIPBOARD_UNAVAILABLE",
+            "HTTP_FAILED", "CLIPBOARD_UNAVAILABLE", "STORAGE_FULL",
         )
 
         @JvmStatic
@@ -230,6 +230,8 @@ internal class ShortcutEngine(
         @Volatile var currentStepLabel: String? = null,
         @Volatile var currentStepIndex: Int = 0,
         @Volatile var totalSteps: Int = 0,
+        /** Every package this run opened or controls, including `switchApp` targets. */
+        val packages: MutableSet<String> = ConcurrentHashMap.newKeySet(),
     ) {
         fun requestCancel() {
             cancelled.set(true)
@@ -332,7 +334,9 @@ internal class ShortcutEngine(
         store.evictOutputsForPackages(blockedPackages)
         for (run in activeRuns.values) {
             val receipt = store.getReceipt(run.runId)
-            if (receipt != null && receipt.packageName in blockedPackages) {
+            if ((receipt != null && receipt.packageName in blockedPackages) ||
+                run.packages.any { it in blockedPackages }
+            ) {
                 run.requestCancel()
             }
         }
@@ -997,8 +1001,12 @@ internal class ShortcutEngine(
                 }
                 "environment" -> {
                     val curMatched = matchEnvironmentSignal(trigger, devEnv)
-                    val prevMatched = lastEnvSignalState.put(trigger.triggerId, curMatched)
-                    curMatched && (prevMatched != true || trigger.lastFiredAtMs == null)
+                    if (curMatched == null) {
+                        false
+                    } else {
+                        val prevMatched = lastEnvSignalState.put(trigger.triggerId, curMatched)
+                        curMatched && (prevMatched != true || trigger.lastFiredAtMs == null)
+                    }
                 }
                 else -> false
             }
@@ -1067,17 +1075,18 @@ internal class ShortcutEngine(
         return JSONObject().put("evaluated", triggers.size).put("fired", fired)
     }
 
-    private fun matchEnvironmentSignal(trigger: ShortcutStore.TriggerRecord, devEnv: JSONObject): Boolean {
-        val battery = devEnv.optInt("batteryLevel", 100)
-        val charging = devEnv.optBoolean("charging", false)
-        val wifi = devEnv.optBoolean("wifiConnected", true)
+    /** Null when the signal could not be read: the trigger neither fires nor changes edge state. */
+    private fun matchEnvironmentSignal(trigger: ShortcutStore.TriggerRecord, devEnv: JSONObject): Boolean? {
+        val battery = devEnv.opt("batteryLevel") as? Number
+        val charging = devEnv.opt("charging") as? Boolean
+        val wifi = devEnv.opt("wifiConnected") as? Boolean
         return when (trigger.signal) {
-            "battery_below" -> battery < (trigger.threshold ?: 25)
-            "battery_above" -> battery > (trigger.threshold ?: 80)
+            "battery_below" -> battery?.let { it.toInt() < (trigger.threshold ?: 25) }
+            "battery_above" -> battery?.let { it.toInt() > (trigger.threshold ?: 80) }
             "charging_started" -> charging
-            "charging_stopped" -> !charging
+            "charging_stopped" -> charging?.not()
             "wifi_connected" -> wifi
-            "wifi_disconnected" -> !wifi
+            "wifi_disconnected" -> wifi?.not()
             else -> false
         }
     }
@@ -1104,7 +1113,52 @@ internal class ShortcutEngine(
         var interactionStatus: String = ShortcutStore.INTERACTION_NONE,
         val turnRecheck: ((Long) -> Unit)? = null,
         val stateLock: Any = Any(),
+        /** True inside a `parallel` branch, where no step may touch the UI (also via `callShortcut`). */
+        val inParallelBranch: Boolean = false,
+        /** Counts app input that took effect (or may have), shared by every branch of the run. */
+        val appInputDispatches: java.util.concurrent.atomic.AtomicInteger = java.util.concurrent.atomic.AtomicInteger(),
     ) {
+        /**
+         * A context for one `parallel` branch: shares variables, outputs, trace and counters, but
+         * has its own call stack so sibling branches can call the same Shortcut.
+         */
+        fun forParallelBranch(): RunContext = RunContext(
+            run = run,
+            runId = runId,
+            kvBucket = kvBucket,
+            isStandalone = isStandalone,
+            allowAppInput = allowAppInput,
+            runDeadlineNanos = runDeadlineNanos,
+            variables = variables,
+            collectedOutputs = collectedOutputs,
+            healedSteps = healedSteps,
+            trace = trace,
+            callStack = LinkedHashSet(callStack),
+            activeLease = activeLease,
+            activeTarget = activeTarget,
+            activePackage = activePackage,
+            lastCompletedStepId = lastCompletedStepId,
+            currentStepId = currentStepId,
+            interactionStatus = interactionStatus,
+            turnRecheck = turnRecheck,
+            stateLock = stateLock,
+            inParallelBranch = true,
+            appInputDispatches = appInputDispatches,
+        )
+
+        /** Folds a finished branch's progress back into this context. */
+        fun mergeBranch(branch: RunContext, failed: Boolean) = synchronized(stateLock) {
+            if (branch.lastCompletedStepId != null) lastCompletedStepId = branch.lastCompletedStepId
+            if (failed) currentStepId = branch.currentStepId
+            interactionStatus = when {
+                interactionStatus == ShortcutStore.INTERACTION_UNKNOWN ||
+                    branch.interactionStatus == ShortcutStore.INTERACTION_UNKNOWN -> ShortcutStore.INTERACTION_UNKNOWN
+                interactionStatus == ShortcutStore.INTERACTION_ACKNOWLEDGED ||
+                    branch.interactionStatus == ShortcutStore.INTERACTION_ACKNOWLEDGED -> ShortcutStore.INTERACTION_ACKNOWLEDGED
+                else -> interactionStatus
+            }
+        }
+
         fun addTrace(entry: ShortcutStore.StepTraceEntry) = synchronized(stateLock) {
             if (trace.size < 200) trace.add(entry)
         }
@@ -1208,6 +1262,7 @@ internal class ShortcutEngine(
                     lastCompletedStepId = ctx.lastCompletedStepId,
                     interactionStatus = ctx.interactionStatus,
                     outputs = ctx.collectedOutputs,
+                    outputPackages = run.packages,
                     healedSteps = ctx.healedSteps,
                     trace = ctx.trace,
                 )
@@ -1306,6 +1361,8 @@ internal class ShortcutEngine(
             if (ctx.activePackage != packageName) throw IOException("APP_NOT_ALLOWED")
             return
         }
+        // Record the target before it opens, so a block that lands mid-launch still cancels.
+        ctx.run.packages.add(packageName)
         val prevLease = ctx.activeLease
         if (prevLease != null) {
             env.releaseStandalone(
@@ -1382,6 +1439,7 @@ internal class ShortcutEngine(
             var attempt = 0
             while (true) {
                 attempt++
+                val dispatchesBefore = ctx.appInputDispatches.get()
                 try {
                     val detail = executeSingleStep(ctx, def, step, inputs, depth, outputPrefix)
                     val elapsed = (env.clockMs() - startedMs).coerceAtLeast(0L)
@@ -1427,11 +1485,16 @@ internal class ShortcutEngine(
                     throw ie
                 } catch (failure: Exception) {
                     val code = normalizeErrorCode(failure)
-                    if (attempt < maxAttempts && !ctx.run.cancelled.get()) {
+                    // Retry only attempts that changed nothing: a step (or block) that already
+                    // clicked, typed, wrote a setting or sent a POST is not repeated.
+                    if (attempt < maxAttempts && !ctx.run.cancelled.get() &&
+                        ctx.appInputDispatches.get() == dispatchesBefore
+                    ) {
                         val remMs = TimeUnit.NANOSECONDS.toMillis(ctx.runDeadlineNanos - env.nanoTime())
                         if (remMs > 0) {
                             Thread.sleep(minOf(backoffMs.toLong(), remMs))
                             checkRunActive(ctx.run, ctx.runDeadlineNanos)
+                            ctx.recheckLease(ctx.runDeadlineNanos, env)
                             continue
                         }
                     }
@@ -1472,6 +1535,9 @@ internal class ShortcutEngine(
         depth: Int,
         outputPrefix: String?,
     ): String? {
+        // The validator keeps UI steps out of `parallel`; this also covers Shortcuts reached
+        // through `callShortcut`, whose steps are only known at run time.
+        if (ctx.inParallelBranch && step.usesUi()) throw IOException("INVALID_ARGUMENT")
         val varsSnapshot = synchronized(ctx.stateLock) { HashMap(ctx.variables) }
         return when (step) {
             is ShortcutDefinition.Step.Launch -> {
@@ -1551,8 +1617,15 @@ internal class ShortcutEngine(
             }
             is ShortcutDefinition.Step.Parallel -> {
                 val futures = step.branches.map { branchSteps ->
+                    val branchCtx = ctx.forParallelBranch()
                     runPool.submit<Unit> {
-                        executeStepList(ctx, def, branchSteps, inputs, depth + 1, outputPrefix)
+                        var failed = true
+                        try {
+                            executeStepList(branchCtx, def, branchSteps, inputs, depth + 1, outputPrefix)
+                            failed = false
+                        } finally {
+                            ctx.mergeBranch(branchCtx, failed)
+                        }
                     }
                 }
                 try {
@@ -1647,7 +1720,7 @@ internal class ShortcutEngine(
             is ShortcutDefinition.Step.DeviceEnv -> {
                 val envJson = env.readDeviceEnv(ctx.runDeadlineNanos)
                 recordOutput(ctx, step.output, envJson, outputPrefix)
-                "bat=${envJson.optInt("batteryLevel", -1)}%"
+                (envJson.opt("batteryLevel") as? Number)?.let { "bat=$it%" } ?: "bat=unknown"
             }
             is ShortcutDefinition.Step.SettingGet -> {
                 val value = env.readSetting(step.namespace, step.key, ctx.runDeadlineNanos) ?: ""
@@ -1659,6 +1732,7 @@ internal class ShortcutEngine(
                     throw IOException("SETTING_NOT_ALLOWED")
                 }
                 val resolvedVal = ShortcutFlow.interpolate(step.value, varsSnapshot)
+                ctx.appInputDispatches.incrementAndGet()
                 val ok = env.writeSetting(step.namespace, step.key, resolvedVal, ctx.runDeadlineNanos)
                 if (!ok) throw IOException("ACTION_REJECTED")
                 ctx.interactionStatus = ShortcutStore.INTERACTION_ACKNOWLEDGED
@@ -1671,6 +1745,7 @@ internal class ShortcutEngine(
             }
             is ShortcutDefinition.Step.ClipboardSet -> {
                 val value = ShortcutFlow.interpolate(step.value, varsSnapshot)
+                ctx.appInputDispatches.incrementAndGet()
                 if (!env.writeClipboard(value, ctx.runDeadlineNanos)) {
                     throw IOException("CLIPBOARD_UNAVAILABLE")
                 }
@@ -1678,6 +1753,7 @@ internal class ShortcutEngine(
                 "copied"
             }
             is ShortcutDefinition.Step.MediaControl -> {
+                ctx.appInputDispatches.incrementAndGet()
                 if (!env.sendMediaControl(step.action, ctx.runDeadlineNanos)) {
                     throw IOException("ACTION_REJECTED")
                 }
@@ -1686,13 +1762,7 @@ internal class ShortcutEngine(
             }
             is ShortcutDefinition.Step.HttpFetch -> {
                 val resolvedUrl = ShortcutFlow.interpolate(step.url, varsSnapshot).trim()
-                val lowerUrl = resolvedUrl.lowercase()
-                if (!lowerUrl.startsWith("https://") &&
-                    !lowerUrl.startsWith("http://127.0.0.1") &&
-                    !lowerUrl.startsWith("http://localhost")
-                ) {
-                    throw IOException("INVALID_ARGUMENT")
-                }
+                if (!ShortcutFlow.isAllowedHttpUrl(resolvedUrl)) throw IOException("INVALID_ARGUMENT")
                 val resolvedHeaders = LinkedHashMap<String, String>(step.headers.size)
                 for ((k, v) in step.headers) {
                     resolvedHeaders[k] = ShortcutFlow.interpolate(v, varsSnapshot)
@@ -1702,6 +1772,8 @@ internal class ShortcutEngine(
                     env.nanoTime() + TimeUnit.MILLISECONDS.toNanos(step.timeoutMs.toLong()),
                     ctx.runDeadlineNanos,
                 )
+                // A POST/PUT that fails may still have reached the server, so it is never retried.
+                if (step.method != "GET") ctx.appInputDispatches.incrementAndGet()
                 val resp = env.httpFetch(step.method, resolvedUrl, resolvedHeaders, resolvedBody, step.timeoutMs, stepDeadline)
                 if (step.method != "GET") ctx.interactionStatus = ShortcutStore.INTERACTION_ACKNOWLEDGED
                 recordOutput(ctx, step.output, resp, outputPrefix)
@@ -1755,6 +1827,7 @@ internal class ShortcutEngine(
                     inputs = inputs,
                 )
                 if (outcome.interactionStatus != null) {
+                    if (outcome.interactionStatus != ShortcutStore.INTERACTION_NONE) ctx.appInputDispatches.incrementAndGet()
                     ctx.interactionStatus = outcome.interactionStatus
                 }
                 if (outcome.healed != null) {
@@ -2002,6 +2075,7 @@ internal class ShortcutEngine(
                             )
                         }
                         ctx.activePackage = def.packageName
+                        run.packages.add(def.packageName)
                         ctx.activeTarget = AndroidUiAccess.Target.AgentWorkspace(
                             subjectId = lease.threadId(),
                             turnId = lease.turnId(),
@@ -2049,6 +2123,7 @@ internal class ShortcutEngine(
                         activePackage = ctx.activePackage,
                         turnRecheck = recheckAll,
                         stateLock = ctx.stateLock,
+                        appInputDispatches = ctx.appInputDispatches,
                     )
                     try {
                         try {
@@ -2071,6 +2146,7 @@ internal class ShortcutEngine(
                         lastCompletedStepId = ctx.lastCompletedStepId,
                         interactionStatus = ctx.interactionStatus,
                         outputs = ctx.collectedOutputs,
+                        outputPackages = run.packages,
                         healedSteps = ctx.healedSteps,
                         trace = ctx.trace,
                     )
@@ -3412,5 +3488,43 @@ internal class ShortcutEngine(
         val value = ShortcutJson.requireString(obj, key)
         if (!ShortcutJson.isLowercaseUuid(value)) throw IOException("INVALID_ARGUMENT")
         return value
+    }
+}
+
+/** Parses the shell outputs the device environment reads. Unreadable values are null. */
+internal object ShortcutDeviceSignals {
+    /** `dumpsys battery` -> (level 0..100, charging). */
+    fun parseBattery(output: String): Pair<Int?, Boolean?> {
+        var level: Int? = null
+        var charging: Boolean? = null
+        for (rawLine in output.lines()) {
+            val line = rawLine.trim()
+            val value = line.substringAfter(':', "").trim()
+            when {
+                line.startsWith("level:") -> level = value.toIntOrNull()?.takeIf { it in 0..100 }
+                line.startsWith("status:") -> when (value.toIntOrNull()) {
+                    // BatteryManager.BATTERY_STATUS_CHARGING / _FULL
+                    2, 5 -> charging = true
+                    // _DISCHARGING / _NOT_CHARGING
+                    3, 4 -> if (charging == null) charging = false
+                }
+                line.startsWith("AC powered:") || line.startsWith("USB powered:") ||
+                    line.startsWith("Wireless powered:") || line.startsWith("Dock powered:") -> when (value) {
+                    "true" -> charging = true
+                    "false" -> if (charging == null) charging = false
+                }
+            }
+        }
+        return level to charging
+    }
+
+    /** `cmd wifi status` -> connected to a network, or null when the output is not recognised. */
+    fun parseWifiStatus(output: String): Boolean? {
+        val lines = output.lines().map { it.trim() }
+        return when {
+            lines.any { it.startsWith("Wifi is connected to") } -> true
+            lines.any { it == "Wifi is not connected" || it == "Wifi is disabled" } -> false
+            else -> null
+        }
     }
 }

@@ -15,6 +15,27 @@ internal object ShortcutFlow {
     private val SINGLE_PLACEHOLDER_PATTERN = Pattern.compile("^\\{\\{\\s*([a-zA-Z0-9_.-]+)\\s*\\}\\}$")
     private val NUMBER_PATTERN = Pattern.compile("-?\\d+(?:,\\d{3})*(?:\\.\\d+)?")
 
+    /**
+     * Returns true for the URLs `httpFetch` may reach: any `https://` host, or plain `http://` to
+     * exactly `127.0.0.1` or `localhost`. The URL is parsed, not prefix-matched, so user info
+     * (`http://localhost@host`), look-alike hosts (`http://localhost.example`) and malformed
+     * authorities are refused.
+     */
+    fun isAllowedHttpUrl(url: String): Boolean {
+        val uri = try {
+            java.net.URI(url.trim())
+        } catch (_: Exception) {
+            return false
+        }
+        if (uri.isOpaque || uri.rawUserInfo != null) return false
+        val host = uri.host?.lowercase(Locale.US) ?: return false
+        return when (uri.scheme?.lowercase(Locale.US)) {
+            "https" -> true
+            "http" -> host == "127.0.0.1" || host == "localhost"
+            else -> false
+        }
+    }
+
     /** Resolves a dotted path like `env.batteryLevel` or `mem.0.title` against runtime variables. */
     fun resolvePath(path: String, variables: Map<String, Any>): Any? {
         if (variables.containsKey(path)) return variables[path]
@@ -121,16 +142,11 @@ internal object ShortcutFlow {
                 }
             }
             ShortcutDefinition.TransformOp.REGEX -> {
-                val patternStr = step.pattern ?: throw IOException("INVALID_ARGUMENT")
-                val pattern = try {
-                    Pattern.compile(patternStr)
-                } catch (_: Exception) {
-                    throw IOException("INVALID_ARGUMENT")
-                }
-                val matcher = pattern.matcher(sourceStr)
-                if (!matcher.find()) ""
-                else if (matcher.groupCount() >= 1) matcher.group(1) ?: ""
-                else matcher.group(0) ?: ""
+                val pattern = ShortcutRegex.compile(step.pattern ?: throw IOException("INVALID_ARGUMENT"))
+                val match = pattern.find(sourceStr)
+                if (match == null) ""
+                else if (pattern.groupCount >= 1) match.group(1) ?: ""
+                else match.group(0) ?: ""
             }
             ShortcutDefinition.TransformOp.REPLACE -> {
                 val patternStr = step.pattern ?: throw IOException("INVALID_ARGUMENT")
@@ -196,11 +212,13 @@ internal object ShortcutFlow {
             ShortcutDefinition.ConditionOp.CONTAINS -> leftStr.contains(rightStr, ignoreCase = true)
             ShortcutDefinition.ConditionOp.NOT_CONTAINS -> !leftStr.contains(rightStr, ignoreCase = true)
             ShortcutDefinition.ConditionOp.MATCHES -> {
-                try {
-                    Pattern.compile(rightStr).matcher(leftStr).find()
-                } catch (_: Exception) {
-                    false
+                // An invalid or unsupported pattern is false, as before; matching is linear-time.
+                val pattern = try {
+                    ShortcutRegex.compile(rightStr)
+                } catch (_: IOException) {
+                    null
                 }
+                pattern != null && pattern.find(leftStr) != null
             }
             ShortcutDefinition.ConditionOp.GT -> compareNumbers(leftRaw, rightRaw) { a, b -> a > b }
             ShortcutDefinition.ConditionOp.GTE -> compareNumbers(leftRaw, rightRaw) { a, b -> a >= b }

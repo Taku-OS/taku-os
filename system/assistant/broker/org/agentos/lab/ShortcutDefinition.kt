@@ -1761,6 +1761,9 @@ internal data class ShortcutDefinition(
         }
 
         private fun isSafeHttpUrlTemplate(url: String): Boolean {
+            // A template without placeholders is checked exactly; one with placeholders must at
+            // least fix the scheme here, and the resolved URL is checked again before every fetch.
+            if (!url.contains("{{")) return ShortcutFlow.isAllowedHttpUrl(url)
             val trimmed = url.trim().lowercase()
             return trimmed.startsWith("https://") ||
                 trimmed.startsWith("http://127.0.0.1") ||

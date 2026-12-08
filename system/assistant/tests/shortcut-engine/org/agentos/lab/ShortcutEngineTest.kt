@@ -42,6 +42,8 @@ object ShortcutEngineTest {
         testSystemAiMemoryNotifyTemplatesCompileAndExportImport()
         testAutonomousTriggersAndSafetyGates()
         testResilienceParallelKvHttpClipboardMediaTypedInputsAndTrace()
+        testStoreRecoveryAndSizeLimits()
+        testFlowSafetyGuards()
         println("ALL $passed SHORTCUT ENGINE TESTS PASSED")
     }
 
@@ -446,7 +448,12 @@ object ShortcutEngineTest {
             return true
         }
 
-        override fun readClipboard(deadlineNanos: Long): String = clipboardText
+        var clipboardError: String? = null
+
+        override fun readClipboard(deadlineNanos: Long): String {
+            clipboardError?.let { throw IOException(it) }
+            return clipboardText
+        }
 
         override fun writeClipboard(text: String, deadlineNanos: Long): Boolean {
             clipboardText = text
@@ -2114,6 +2121,349 @@ object ShortcutEngineTest {
                 engine.dispatch("shortcuts/delete", JSONObject().put("shortcutId", scId).put("ifRevision", 1))
                 val remaining = engine.dispatch("shortcuts/triggers/list", JSONObject().put("shortcutId", scId)).getJSONArray("triggers")
                 check(remaining.length() == 0, "Deleting shortcut must cascade-delete its triggers")
+            } finally {
+                engine.shutdown()
+                dir.deleteRecursively()
+            }
+        }
+
+    // ---- Suite 20: Store recovery and size limits ----
+
+    private fun bigDefinition(title: String): ShortcutDefinition {
+        val steps = JSONArray().put(JSONObject().put("id", "open").put("op", "launch"))
+        for (i in 1 until 60) {
+            steps.put(
+                JSONObject().put("id", "w$i").put("op", "waitFor")
+                    .put("selector", JSONObject().put("text", "t$i".padEnd(500, 'x')))
+                    .put("timeoutMs", 1000),
+            )
+        }
+        return ShortcutDefinition.fromJson(walletDefinition(title = title).put("steps", steps))
+    }
+
+    private fun finishedReceipt(runId: String, createdAtMs: Long, def: ShortcutDefinition) = ShortcutStore.RunReceipt(
+        runId = runId,
+        requestId = UUID.randomUUID().toString(),
+        callerScope = "owner",
+        requestDigest = "digest",
+        kind = "saved",
+        shortcutId = null,
+        revision = null,
+        draftId = null,
+        draftRevision = null,
+        title = def.title,
+        appId = def.appId,
+        packageName = def.packageName,
+        effect = "read",
+        status = ShortcutStore.STATUS_SUCCEEDED,
+        createdAtMs = createdAtMs,
+        startedAtMs = createdAtMs,
+        finishedAtMs = createdAtMs,
+        lastCompletedStepId = "open",
+        failedStepId = null,
+        errorCode = null,
+        interactionStatus = ShortcutStore.INTERACTION_NONE,
+        pendingDispatchStepId = null,
+        cleanupState = ShortcutStore.CLEANUP_RELEASED,
+        leaseScreenKey = null,
+        leaseGeneration = null,
+        leaseAllocationId = null,
+        hasOutputs = false,
+        pinnedDefinition = def,
+    )
+
+    private fun testStoreRecoveryAndSizeLimits() =
+        runTest("Store keeps loading past bad records and never writes a file it cannot read back") {
+            val dir = Files.createTempDirectory("taku-sc-store-limits").toFile()
+            val env = FakeEnv()
+            try {
+                // A valid record next to one the validator rejects, plus an unparseable drafts file.
+                val good = ShortcutStore(dir, env.clockMs)
+                    .saveShortcut(null, null, ShortcutDefinition.fromJson(walletDefinition()), false).first
+                val shortcutsFile = java.io.File(dir, "shortcuts.json")
+                val records = JSONArray(shortcutsFile.readText())
+                val bad = JSONObject(records.getJSONObject(0).toString())
+                    .put("shortcutId", UUID.randomUUID().toString())
+                bad.getJSONObject("definition").put("schema", "taku.shortcut/2")
+                shortcutsFile.writeText(records.put(bad).toString())
+                java.io.File(dir, "drafts.json").writeText("{not json")
+
+                val reopened = ShortcutStore(dir, env.clockMs)
+                check(reopened.getShortcut(good.shortcutId) != null, "Valid shortcut must still load")
+                check(reopened.getShortcut(bad.getString("shortcutId")) == null, "Invalid shortcut is not loaded")
+                check(JSONArray(shortcutsFile.readText()).length() == 1, "shortcuts.json keeps only loadable records")
+                val rejected = dir.listFiles()!!.filter { it.name.startsWith("shortcuts.json.rejected-") }
+                check(rejected.size == 1 && JSONArray(rejected[0].readText()).getJSONObject(0).getString("shortcutId") == bad.getString("shortcutId"),
+                    "Rejected record must be kept aside, not deleted")
+                check(dir.listFiles()!!.any { it.name.startsWith("drafts.json.corrupt-") }, "Unparseable drafts.json must be moved aside")
+                check(!java.io.File(dir, "drafts.json").exists(), "Corrupt drafts.json must not be reloaded")
+
+                // Seed kv.json just under its limit and an over-budget receipt history, as a busy
+                // device could have produced before the limits existed.
+                val kvRoot = JSONObject()
+                for (b in 0 until 8) {
+                    val bucket = JSONObject()
+                    for (k in 0 until 64) bucket.put("k$k", "v".repeat(4000))
+                    kvRoot.put("bucket$b", bucket)
+                }
+                val padding = ShortcutStore.MAX_KV_FILE_BYTES - kvRoot.toString().length - 2_000
+                kvRoot.put("pad", JSONObject().put("p", "p".repeat(padding)))
+                java.io.File(dir, "kv.json").writeText(kvRoot.toString())
+                check(java.io.File(dir, "kv.json").length() in (ShortcutStore.MAX_KV_FILE_BYTES - 4_000)..ShortcutStore.MAX_KV_FILE_BYTES, "KV fixture sits just under the limit")
+                val def = bigDefinition("Big")
+                val ids = ArrayList<String>()
+                val seeded = JSONArray()
+                for (i in 0 until 140) {
+                    val id = UUID.randomUUID().toString()
+                    ids.add(id)
+                    seeded.put(finishedReceipt(id, env.nowMs.get() + i, def).toPersistedJson())
+                }
+                val receiptsFile = java.io.File(dir, "receipts.json")
+                receiptsFile.writeText(seeded.toString())
+                check(receiptsFile.length() in (ShortcutStore.RECEIPTS_WRITE_BUDGET_BYTES + 1L)..ShortcutStore.MAX_RECEIPTS_FILE_BYTES.toLong(), "Receipt fixture exceeds the write budget (${receiptsFile.length()})")
+                val limited = ShortcutStore(dir, env.clockMs)
+
+                // KV: a write past the limit fails with STORAGE_FULL and changes nothing.
+                try {
+                    limited.kvSet("bucket0", "extra", "v".repeat(4000))
+                    throw AssertionError("KV write past the file limit must fail")
+                } catch (e: IOException) {
+                    check(e.message == "STORAGE_FULL", "KV overflow must fail with STORAGE_FULL, got ${e.message}")
+                }
+                check(limited.kvGet("bucket0", "extra") == null, "Refused KV write must not stay in memory")
+                limited.kvSet("bucket0", "k0", "small")
+                check(java.io.File(dir, "kv.json").length() <= ShortcutStore.MAX_KV_FILE_BYTES, "kv.json stays within its read limit")
+
+                // Receipts: the next write trims the oldest finished receipts to the budget.
+                val newest = UUID.randomUUID().toString()
+                ids.add(newest)
+                limited.createReceipt(finishedReceipt(newest, env.nowMs.get() + 1_000, def))
+                check(receiptsFile.length() <= ShortcutStore.RECEIPTS_WRITE_BUDGET_BYTES, "receipts.json stays within its budget (${receiptsFile.length()})")
+                check(limited.getReceipt(ids.last()) != null, "Newest receipt is kept")
+                check(limited.getReceipt(ids.first()) == null, "Oldest finished receipt is dropped first")
+
+                // Everything written must load again.
+                val third = ShortcutStore(dir, env.clockMs)
+                check(third.getReceipt(ids.last()) != null && third.getShortcut(good.shortcutId) != null, "Store reopens after hitting its limits")
+                check(dir.listFiles()!!.count { it.name.contains(".corrupt-") } == 1, "No file written by the store is rejected on reload")
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+
+    // ---- Suite 21: Flow safety guards ----
+
+    private fun runAndAwait(engine: ShortcutEngine, definition: JSONObject): JSONObject {
+        val saved = engine.dispatch("shortcuts/save", JSONObject().put("definition", definition))
+        val run = engine.dispatch(
+            "shortcuts/run",
+            JSONObject().put("shortcutId", saved.getString("shortcutId")).put("revision", saved.getInt("revision"))
+                .put("requestId", UUID.randomUUID().toString()).put("inputs", JSONObject()).put("confirmAppInput", true),
+        )
+        return awaitTerminal(engine, run.getString("runId"))
+    }
+
+    private fun flow(title: String, vararg steps: JSONObject): JSONObject = JSONObject()
+        .put("schema", ShortcutDefinition.SCHEMA)
+        .put("title", title)
+        .put("inputs", JSONObject())
+        .put("steps", JSONArray().apply { steps.forEach { put(it) } })
+
+    private fun testFlowSafetyGuards() =
+        runTest("httpFetch URL parsing, linear-time regex, isolated parallel branches, safe retry, unknown signals, clipboard errors, multi-app eviction") {
+            // URLs are parsed, not prefix-matched.
+            for (ok in listOf("https://api.example.com/x", "http://127.0.0.1:8080/a", "http://localhost/b", "HTTPS://Example.com")) {
+                check(ShortcutFlow.isAllowedHttpUrl(ok), "Must allow $ok")
+            }
+            for (bad in listOf(
+                "http://localhost@evil.example/", "http://localhost.evil.example/", "http://127.0.0.1.nip.io/",
+                "https://user:pw@example.com/", "http://example.com/", "ftp://localhost/", "http://localhost\\@evil.example/", "javascript:alert(1)",
+            )) {
+                check(!ShortcutFlow.isAllowedHttpUrl(bad), "Must refuse $bad")
+            }
+            expectCode("INVALID_ARGUMENT") {
+                ShortcutDefinition.fromJson(
+                    flow("Bad URL", JSONObject().put("id", "h").put("op", "httpFetch").put("method", "GET").put("url", "http://localhost@evil.example/").put("output", "r")),
+                )
+            }
+
+            // Regex runs in linear time: inputs that make backtracking engines exponential finish fast.
+            val started = System.nanoTime()
+            for (evil in listOf("(a+)+$", "(a|aa)+$", "(a|a)*b", "(\\w+\\s?)+$", "(.*a){12}x")) {
+                check(
+                    !ShortcutFlow.evaluateCondition(
+                        ShortcutDefinition.Condition(ShortcutDefinition.ConditionOp.MATCHES, left = "a".repeat(5_000) + "!", right = evil),
+                        emptyMap(),
+                    ) { false },
+                    "$evil must not match",
+                )
+            }
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 5_000, "Pathological patterns must stay fast")
+            // Same answers and groups as java.util.regex for the supported syntax.
+            val cases = listOf(
+                "\\d+" to "order 42 shipped", "(\\d+)\\.(\\d{2})" to "total 19.99 USD", "^abc$" to "abc", "^abc$" to "abc\n",
+                "a.c" to "a\nc abc", "[^a-c]+" to "abcdef", "[a-c-]+" to "x-a-b", "(?i)hello" to "Say HeLLo", "colou?r" to "color colour",
+                "a{2,3}" to "aaaa", "a{2,}?" to "aaaa", "(a|ab)(c|bcd)(d*)" to "abcd", "\\bcat\\b" to "concat cat",
+                "\\Bcat" to "concat", "(?:x|y)+(z)?" to "xyxq", "(?<num>\\d+)-(\\w)" to "id 12-b", "\\s+$" to "trail  \n",
+                "[\\d\\s]+" to "a 1 2 b", "\\$\\d+" to "cost $30", "x*" to "", "(a)|b" to "b", "\\u0041\\x42" to "zAB",
+                "[A-Z][a-z]+ [A-Z][a-z]+" to "met John Smith today", ".*?(\\d)" to "abc7def8", "(\\w+)@(\\w+)\\.com" to "mail bob@site.com now",
+            )
+            for ((pattern, input) in cases) {
+                val expected = java.util.regex.Pattern.compile(pattern).matcher(input)
+                val actual = ShortcutRegex.compile(pattern).find(input)
+                check(expected.find() == (actual != null), "Match presence differs for /$pattern/ on '$input'")
+                if (actual != null) {
+                    for (g in 0..expected.groupCount()) {
+                        check(expected.group(g) == actual.group(g), "Group $g differs for /$pattern/ on '$input': '${expected.group(g)}' vs '${actual.group(g)}'")
+                    }
+                }
+            }
+            for (unsupported in listOf("(?=a)", "(?!a)", "(?<=a)b", "(a)\\1", "a++", "(?>a)", "\\p{L}", "[a&&b]", "(?m)^a", "a{1001}", "(")) {
+                expectCode("INVALID_ARGUMENT") { ShortcutRegex.compile(unsupported) }
+            }
+            expectCode("INVALID_ARGUMENT") { ShortcutRegex.compile("a".repeat(500) + "b").find("a".repeat(200_000)) }
+
+            // Device signal parsing: unknown is null, never a guess.
+            check(ShortcutDeviceSignals.parseBattery("Current Battery Service state:\n  AC powered: false\n  USB powered: true\n  status: 2\n  level: 57\n") == (57 to true), "Battery parse")
+            check(ShortcutDeviceSignals.parseBattery("  AC powered: false\n  USB powered: false\n  status: 3\n  level: 12\n") == (12 to false), "Discharging parse")
+            check(ShortcutDeviceSignals.parseBattery("") == (null to null), "Unreadable battery is unknown")
+            check(ShortcutDeviceSignals.parseWifiStatus("Wifi is enabled\nWifi is connected to \"Home\"\n") == true, "Wi-Fi connected")
+            check(ShortcutDeviceSignals.parseWifiStatus("Wifi is enabled\nWifi is not connected\n") == false, "Wi-Fi not connected")
+            check(ShortcutDeviceSignals.parseWifiStatus("Wifi is disabled\n") == false, "Wi-Fi disabled")
+            check(ShortcutDeviceSignals.parseWifiStatus("garbage") == null, "Unknown Wi-Fi output is null")
+
+            val dir = Files.createTempDirectory("taku-sc-flow-guards").toFile()
+            val env = FakeEnv()
+            val engine = ShortcutEngine(ShortcutStore(dir, env.clockMs), env)
+            try {
+                // Runtime URL check after interpolation.
+                val httpCalls = AtomicInteger(0)
+                env.httpResponder = { _, _, _, _ ->
+                    httpCalls.incrementAndGet()
+                    throw IOException("HTTP_FAILED")
+                }
+                val sneaky = runAndAwait(
+                    engine,
+                    flow(
+                        "Sneaky URL",
+                        JSONObject().put("id", "sfx").put("op", "setVar").put("output", "sfx").put("template", "@evil.example/"),
+                        JSONObject().put("id", "h").put("op", "httpFetch").put("method", "GET").put("url", "http://localhost{{sfx}}").put("output", "r"),
+                    ),
+                )
+                check(sneaky.getString("errorCode") == "INVALID_ARGUMENT" && httpCalls.get() == 0, "Interpolated look-alike URL must be refused before any request: $sneaky")
+
+                // A POST that failed may have been delivered: never retried.
+                val post = runAndAwait(
+                    engine,
+                    flow(
+                        "Post once",
+                        JSONObject().put("id", "p").put("op", "httpFetch").put("method", "POST").put("url", "https://api.example.com/orders")
+                            .put("body", "{}").put("retry", JSONObject().put("maxAttempts", 3).put("backoffMs", 100)).put("output", "r"),
+                    ),
+                )
+                check(post.getString("status") == "failed" && httpCalls.get() == 1, "POST must be sent once, got ${httpCalls.get()}")
+
+                // A block that already took an action is not replayed by retry.
+                httpCalls.set(0)
+                val block = runAndAwait(
+                    engine,
+                    flow(
+                        "Act then fail",
+                        JSONObject().put("id", "blk").put("op", "if")
+                            .put("condition", JSONObject().put("op", "eq").put("left", "a").put("right", "a"))
+                            .put("retry", JSONObject().put("maxAttempts", 3).put("backoffMs", 100))
+                            .put(
+                                "then",
+                                JSONArray()
+                                    .put(JSONObject().put("id", "m").put("op", "mediaControl").put("action", "next"))
+                                    .put(JSONObject().put("id", "g").put("op", "httpFetch").put("method", "GET").put("url", "https://api.example.com/x").put("output", "r")),
+                            ),
+                    ),
+                )
+                check(block.getString("status") == "failed" && env.mediaActions.size == 1, "Media key must be pressed once, got ${env.mediaActions}")
+
+                // A GET with no action taken is still retried.
+                httpCalls.set(0)
+                runAndAwait(
+                    engine,
+                    flow(
+                        "Get retry",
+                        JSONObject().put("id", "g").put("op", "httpFetch").put("method", "GET").put("url", "https://api.example.com/x")
+                            .put("retry", JSONObject().put("maxAttempts", 3).put("backoffMs", 100)).put("output", "r"),
+                    ),
+                )
+                check(httpCalls.get() == 3, "GET retries all attempts, got ${httpCalls.get()}")
+
+                // Parallel branches each have their own call stack...
+                val child = engine.dispatch(
+                    "shortcuts/save",
+                    JSONObject().put("definition", flow("Child", JSONObject().put("id", "c").put("op", "setVar").put("output", "c_out").put("template", "x"))),
+                ).getString("shortcutId")
+                for (attempt in 0 until 5) {
+                    val par = runAndAwait(
+                        engine,
+                        flow(
+                            "Fan out $attempt",
+                            JSONObject().put("id", "par").put("op", "parallel").put(
+                                "branches",
+                                JSONArray()
+                                    .put(JSONArray().put(JSONObject().put("id", "a").put("op", "callShortcut").put("shortcutId", child)))
+                                    .put(JSONArray().put(JSONObject().put("id", "b").put("op", "callShortcut").put("shortcutId", child))),
+                            ),
+                        ),
+                    )
+                    check(par.getString("status") == "succeeded", "Same child in two branches must not be a cycle: $par")
+                }
+                // ...and cannot reach the UI through callShortcut.
+                val uiChild = engine.dispatch("shortcuts/save", JSONObject().put("definition", walletDefinition())).getString("shortcutId")
+                val uiPar = runAndAwait(
+                    engine,
+                    flow(
+                        "UI in parallel",
+                        JSONObject().put("id", "par").put("op", "parallel").put(
+                            "branches",
+                            JSONArray()
+                                .put(JSONArray().put(JSONObject().put("id", "a").put("op", "callShortcut").put("shortcutId", uiChild)))
+                                .put(JSONArray().put(JSONObject().put("id", "b").put("op", "delay").put("ms", 50))),
+                        ),
+                    ),
+                )
+                check(uiPar.getString("errorCode") == "INVALID_ARGUMENT" && env.launchedLeases.isEmpty(), "UI Shortcut in a parallel branch must not open an app: $uiPar")
+
+                // Clipboard read failures surface instead of returning stale text.
+                env.clipboardError = "CLIPBOARD_UNAVAILABLE"
+                val clip = runAndAwait(engine, flow("Clip", JSONObject().put("id", "c").put("op", "clipboardGet").put("output", "clip")))
+                check(clip.getString("errorCode") == "CLIPBOARD_UNAVAILABLE", "Failed clipboard read must fail the step: $clip")
+                env.clipboardError = null
+
+                // Unknown signals never fire triggers.
+                val readOnly = engine.dispatch(
+                    "shortcuts/save",
+                    JSONObject().put("definition", flow("Note", JSONObject().put("id", "n").put("op", "notify").put("title", "t").put("body", "b"))),
+                ).getString("shortcutId")
+                for (signal in listOf("battery_above", "battery_below", "charging_stopped", "wifi_connected", "wifi_disconnected")) {
+                    val args = JSONObject().put("shortcutId", readOnly).put("kind", "environment").put("signal", signal).put("enabled", true)
+                    if (signal.startsWith("battery")) args.put("threshold", 50)
+                    engine.dispatch("shortcuts/triggers/save", args)
+                }
+                env.deviceEnv = JSONObject().put("batteryLevel", JSONObject.NULL).put("charging", JSONObject.NULL).put("wifiConnected", JSONObject.NULL)
+                val unknown = engine.dispatch("shortcuts/triggers/evaluate", JSONObject())
+                check(unknown.getJSONArray("fired").length() == 0, "No trigger may fire on unknown signals: $unknown")
+
+                // Outputs from an app reached by switchApp are evicted when that app is blocked.
+                val store = engine.store
+                val def = ShortcutDefinition.fromJson(walletDefinition())
+                val runId = UUID.randomUUID().toString()
+                store.createReceipt(finishedReceipt(runId, env.nowMs.get(), def).copy(status = ShortcutStore.STATUS_RUNNING, finishedAtMs = null))
+                store.commitTerminal(
+                    runId = runId,
+                    terminalStatus = ShortcutStore.STATUS_SUCCEEDED,
+                    outputs = mapOf("note" to ShortcutStore.CapturedOutput("secret", env.nowMs.get())),
+                    outputPackages = setOf("org.taku.notes"),
+                )
+                check(store.outputState(runId) == "available", "Outputs cached after success")
+                engine.onPackagesBlocked(setOf("org.taku.notes"))
+                check(store.outputState(runId) != "available", "Blocking the switched-to app must evict outputs")
             } finally {
                 engine.shutdown()
                 dir.deleteRecursively()

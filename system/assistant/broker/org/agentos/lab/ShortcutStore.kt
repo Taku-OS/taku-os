@@ -27,6 +27,16 @@ internal class ShortcutStore(
         const val RECEIPT_RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
         const val OUTPUT_TTL_MS = 5L * 60L * 1000L
 
+        // Every file is written only if it can be read back: writes beyond these sizes fail with
+        // STORAGE_FULL, except receipts, which drop their oldest finished entries to fit.
+        const val MAX_SHORTCUTS_FILE_BYTES = 4 * 1024 * 1024
+        const val MAX_DRAFTS_FILE_BYTES = 4 * 1024 * 1024
+        const val MAX_RECEIPTS_FILE_BYTES = 8 * 1024 * 1024
+        const val RECEIPTS_WRITE_BUDGET_BYTES = 4 * 1024 * 1024
+        const val MAX_TRIGGERS_FILE_BYTES = 2 * 1024 * 1024
+        const val MAX_KV_FILE_BYTES = 2 * 1024 * 1024
+        const val MAX_RECORDINGS_FILE_BYTES = 512 * 1024
+
         const val STATUS_QUEUED = "queued"
         const val STATUS_RUNNING = "running"
         const val STATUS_STOPPING = "stopping"
@@ -410,7 +420,8 @@ internal class ShortcutStore(
         val runId: String,
         val callerScope: String,
         val shortcutId: String?,
-        val packageName: String,
+        /** The root app plus every app the run switched to; blocking any of them evicts. */
+        val packageNames: Set<String>,
         val outputs: Map<String, CapturedOutput>,
         val expiresAtMs: Long,
     )
@@ -534,8 +545,7 @@ internal class ShortcutStore(
                 createdAtMs = now,
                 updatedAtMs = now,
             )
-            shortcuts[id] = record
-            persistShortcutsLocked()
+            putPersistedLocked(shortcuts, id, record) { persistShortcutsLocked() }
             return@synchronized record to false
         }
         val existing = shortcuts[shortcutId] ?: throw IOException("SHORTCUT_NOT_FOUND")
@@ -550,8 +560,7 @@ internal class ShortcutStore(
             definition = definition,
             updatedAtMs = now,
         )
-        shortcuts[shortcutId] = updated
-        persistShortcutsLocked()
+        putPersistedLocked(shortcuts, shortcutId, updated) { persistShortcutsLocked() }
         if (modelRevoked) evictModelOutputsForShortcutLocked(shortcutId)
         updated to modelRevoked
     }
@@ -578,10 +587,20 @@ internal class ShortcutStore(
     @Throws(IOException::class)
     fun kvSet(bucket: String, key: String, value: String) = synchronized(lock) {
         if (value.toByteArray(StandardCharsets.UTF_8).size > 4096) throw IOException("INVALID_ARGUMENT")
-        val map = kvBuckets.getOrPut(bucket) { LinkedHashMap() }
-        if (!map.containsKey(key) && map.size >= 256) throw IOException("INVALID_ARGUMENT")
-        map[key] = value
-        persistKvLocked()
+        val existingMap = kvBuckets[bucket]
+        if (existingMap != null && !existingMap.containsKey(key) && existingMap.size >= 256) {
+            throw IOException("INVALID_ARGUMENT")
+        }
+        val map = existingMap ?: LinkedHashMap()
+        val previous = map.put(key, value)
+        if (existingMap == null) kvBuckets[bucket] = map
+        try {
+            persistKvLocked()
+        } catch (e: IOException) {
+            if (previous == null) map.remove(key) else map[key] = previous
+            if (map.isEmpty()) kvBuckets.remove(bucket)
+            throw e
+        }
     }
 
     fun kvDelete(bucket: String, key: String): Boolean = synchronized(lock) {
@@ -645,8 +664,7 @@ internal class ShortcutStore(
             createdAtMs = existing?.createdAtMs ?: now,
             updatedAtMs = now,
         )
-        triggers[id] = record
-        persistTriggersLocked()
+        putPersistedLocked(triggers, id, record) { persistTriggersLocked() }
         record
     }
 
@@ -701,8 +719,7 @@ internal class ShortcutStore(
             activeRecordingId = null,
             updatedAtMs = now,
         )
-        drafts[id] = draft
-        persistDraftsLocked()
+        putPersistedLocked(drafts, id, draft) { persistDraftsLocked() }
         draft
     }
 
@@ -727,8 +744,7 @@ internal class ShortcutStore(
             tested = tested,
             updatedAtMs = clockMs(),
         )
-        drafts[draftId] = updated
-        persistDraftsLocked()
+        putPersistedLocked(drafts, draftId, updated) { persistDraftsLocked() }
         updated
     }
 
@@ -848,6 +864,7 @@ internal class ShortcutStore(
         outputs: Map<String, CapturedOutput>? = null,
         healedSteps: List<HealedStepRecord>? = null,
         trace: List<StepTraceEntry>? = null,
+        outputPackages: Set<String> = emptySet(),
     ): Pair<RunReceipt, Boolean> = synchronized(lock) {
         val current = receipts[runId] ?: throw IOException("RUN_NOT_FOUND")
         if (current.isTerminal) return@synchronized current to false
@@ -872,7 +889,7 @@ internal class ShortcutStore(
                 runId = runId,
                 callerScope = next.callerScope,
                 shortcutId = next.shortcutId,
-                packageName = next.packageName,
+                packageNames = (outputPackages + next.packageName).filter { it.isNotEmpty() }.toSet(),
                 outputs = LinkedHashMap(outputs),
                 expiresAtMs = now + OUTPUT_TTL_MS,
             )
@@ -912,7 +929,7 @@ internal class ShortcutStore(
 
     fun evictOutputsForPackages(packages: Set<String>) = synchronized(lock) {
         if (packages.isEmpty()) return@synchronized
-        outputCache.entries.removeIf { it.value.packageName in packages }
+        outputCache.entries.removeIf { entry -> entry.value.packageNames.any { it in packages } }
     }
 
     fun evictModelOutputsForShortcut(shortcutId: String) = synchronized(lock) {
@@ -986,158 +1003,220 @@ internal class ShortcutStore(
         return key
     }
 
+    /**
+     * Loads every file. A record that no longer parses, or a whole file that is unreadable or over
+     * its size limit, is moved aside to `<file>.rejected-<ms>` / `<file>.corrupt-<ms>` in this
+     * directory and the remaining records load, so one bad entry never blocks the Shortcut Engine
+     * or deletes data.
+     */
     private fun loadAll() {
-        if (shortcutsFile.isFile) {
-            val arr = JSONArray(String(readBytes(shortcutsFile, 4 * 1024 * 1024), StandardCharsets.UTF_8))
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val def = ShortcutDefinition.fromJson(obj.getJSONObject("definition"))
-                val rec = ShortcutRecord(
-                    shortcutId = obj.getString("shortcutId"),
-                    revision = obj.getInt("revision"),
-                    modelAllowed = obj.optBoolean("modelAllowed", false),
-                    definition = def,
-                    createdAtMs = obj.getLong("createdAtMs"),
-                    updatedAtMs = obj.getLong("updatedAtMs"),
-                )
-                shortcuts[rec.shortcutId] = rec
-            }
-        }
-        if (draftsFile.isFile) {
-            val arr = JSONArray(String(readBytes(draftsFile, 4 * 1024 * 1024), StandardCharsets.UTF_8))
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val def = ShortcutDefinition.fromJson(obj.getJSONObject("definition"))
-                val rec = DraftRecord(
-                    draftId = obj.getString("draftId"),
-                    draftRevision = obj.getInt("draftRevision"),
-                    sourceShortcutId = if (obj.isNull("sourceShortcutId")) null else obj.getString("sourceShortcutId"),
-                    sourceRevision = if (obj.isNull("sourceRevision")) null else obj.getInt("sourceRevision"),
-                    definition = def,
-                    tested = obj.optBoolean("tested", false),
-                    activeRecordingId = if (obj.isNull("activeRecordingId")) null else obj.getString("activeRecordingId"),
-                    updatedAtMs = obj.getLong("updatedAtMs"),
-                )
-                drafts[rec.draftId] = rec
-            }
-        }
-        if (receiptsFile.isFile) {
-            val arr = JSONArray(String(readBytes(receiptsFile, 8 * 1024 * 1024), StandardCharsets.UTF_8))
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val def = ShortcutDefinition.fromJson(obj.getJSONObject("pinnedDefinition"))
-                val healed = ArrayList<HealedStepRecord>()
-                val healedArr = obj.optJSONArray("healedSteps")
-                if (healedArr != null) {
-                    for (hIdx in 0 until healedArr.length()) {
-                        healed.add(HealedStepRecord.fromJson(healedArr.getJSONObject(hIdx)))
-                    }
-                }
-                val traceList = ArrayList<StepTraceEntry>()
-                val traceArr = obj.optJSONArray("trace")
-                if (traceArr != null) {
-                    for (tIdx in 0 until traceArr.length()) {
-                        traceList.add(StepTraceEntry.fromJson(traceArr.getJSONObject(tIdx)))
-                    }
-                }
-                val rec = RunReceipt(
-                    runId = obj.getString("runId"),
-                    requestId = obj.getString("requestId"),
-                    callerScope = obj.getString("callerScope"),
-                    requestDigest = obj.getString("requestDigest"),
-                    kind = obj.getString("kind"),
-                    shortcutId = if (obj.isNull("shortcutId")) null else obj.getString("shortcutId"),
-                    revision = if (obj.isNull("revision")) null else obj.getInt("revision"),
-                    draftId = if (obj.isNull("draftId")) null else obj.getString("draftId"),
-                    draftRevision = if (obj.isNull("draftRevision")) null else obj.getInt("draftRevision"),
-                    title = obj.getString("title"),
-                    appId = obj.getString("appId"),
-                    packageName = obj.getString("packageName"),
-                    effect = obj.getString("effect"),
-                    status = obj.getString("status"),
-                    createdAtMs = obj.getLong("createdAtMs"),
-                    startedAtMs = if (obj.isNull("startedAtMs")) null else obj.getLong("startedAtMs"),
-                    finishedAtMs = if (obj.isNull("finishedAtMs")) null else obj.getLong("finishedAtMs"),
-                    lastCompletedStepId = if (obj.isNull("lastCompletedStepId")) null else obj.getString("lastCompletedStepId"),
-                    failedStepId = if (obj.isNull("failedStepId")) null else obj.getString("failedStepId"),
-                    errorCode = if (obj.isNull("errorCode")) null else obj.getString("errorCode"),
-                    interactionStatus = obj.optString("interactionStatus", INTERACTION_NONE),
-                    pendingDispatchStepId = if (obj.isNull("pendingDispatchStepId")) null else obj.getString("pendingDispatchStepId"),
-                    cleanupState = obj.optString("cleanupState", CLEANUP_PENDING),
-                    leaseScreenKey = if (obj.isNull("leaseScreenKey")) null else obj.getString("leaseScreenKey"),
-                    leaseGeneration = if (obj.isNull("leaseGeneration")) null else obj.getString("leaseGeneration"),
-                    leaseAllocationId = if (obj.isNull("leaseAllocationId")) null else obj.getString("leaseAllocationId"),
-                    hasOutputs = obj.optBoolean("hasOutputs", false),
-                    pinnedDefinition = def,
-                    triggerId = if (obj.has("triggerId") && !obj.isNull("triggerId")) obj.getString("triggerId") else null,
-                    healedSteps = healed,
-                    trace = traceList,
-                )
-                receipts[rec.runId] = rec
-            }
-        }
-        if (triggersFile.isFile) {
-            val arr = JSONArray(String(readBytes(triggersFile, 2 * 1024 * 1024), StandardCharsets.UTF_8))
-            for (i in 0 until arr.length()) {
-                val rec = TriggerRecord.fromJson(arr.getJSONObject(i))
-                if (shortcuts.containsKey(rec.shortcutId)) {
-                    triggers[rec.triggerId] = rec
+        if (loadRecords(shortcutsFile, MAX_SHORTCUTS_FILE_BYTES) { obj ->
+            val def = ShortcutDefinition.fromJson(obj.getJSONObject("definition"))
+            val rec = ShortcutRecord(
+                shortcutId = obj.getString("shortcutId"),
+                revision = obj.getInt("revision"),
+                modelAllowed = obj.optBoolean("modelAllowed", false),
+                definition = def,
+                createdAtMs = obj.getLong("createdAtMs"),
+                updatedAtMs = obj.getLong("updatedAtMs"),
+            )
+            shortcuts[rec.shortcutId] = rec
+        }) persistShortcutsLocked()
+        if (loadRecords(draftsFile, MAX_DRAFTS_FILE_BYTES) { obj ->
+            val def = ShortcutDefinition.fromJson(obj.getJSONObject("definition"))
+            val rec = DraftRecord(
+                draftId = obj.getString("draftId"),
+                draftRevision = obj.getInt("draftRevision"),
+                sourceShortcutId = if (obj.isNull("sourceShortcutId")) null else obj.getString("sourceShortcutId"),
+                sourceRevision = if (obj.isNull("sourceRevision")) null else obj.getInt("sourceRevision"),
+                definition = def,
+                tested = obj.optBoolean("tested", false),
+                activeRecordingId = if (obj.isNull("activeRecordingId")) null else obj.getString("activeRecordingId"),
+                updatedAtMs = obj.getLong("updatedAtMs"),
+            )
+            drafts[rec.draftId] = rec
+        }) persistDraftsLocked()
+        if (loadRecords(receiptsFile, MAX_RECEIPTS_FILE_BYTES) { obj ->
+            val def = ShortcutDefinition.fromJson(obj.getJSONObject("pinnedDefinition"))
+            val healed = ArrayList<HealedStepRecord>()
+            val healedArr = obj.optJSONArray("healedSteps")
+            if (healedArr != null) {
+                for (hIdx in 0 until healedArr.length()) {
+                    healed.add(HealedStepRecord.fromJson(healedArr.getJSONObject(hIdx)))
                 }
             }
-        }
+            val traceList = ArrayList<StepTraceEntry>()
+            val traceArr = obj.optJSONArray("trace")
+            if (traceArr != null) {
+                for (tIdx in 0 until traceArr.length()) {
+                    traceList.add(StepTraceEntry.fromJson(traceArr.getJSONObject(tIdx)))
+                }
+            }
+            val rec = RunReceipt(
+                runId = obj.getString("runId"),
+                requestId = obj.getString("requestId"),
+                callerScope = obj.getString("callerScope"),
+                requestDigest = obj.getString("requestDigest"),
+                kind = obj.getString("kind"),
+                shortcutId = if (obj.isNull("shortcutId")) null else obj.getString("shortcutId"),
+                revision = if (obj.isNull("revision")) null else obj.getInt("revision"),
+                draftId = if (obj.isNull("draftId")) null else obj.getString("draftId"),
+                draftRevision = if (obj.isNull("draftRevision")) null else obj.getInt("draftRevision"),
+                title = obj.getString("title"),
+                appId = obj.getString("appId"),
+                packageName = obj.getString("packageName"),
+                effect = obj.getString("effect"),
+                status = obj.getString("status"),
+                createdAtMs = obj.getLong("createdAtMs"),
+                startedAtMs = if (obj.isNull("startedAtMs")) null else obj.getLong("startedAtMs"),
+                finishedAtMs = if (obj.isNull("finishedAtMs")) null else obj.getLong("finishedAtMs"),
+                lastCompletedStepId = if (obj.isNull("lastCompletedStepId")) null else obj.getString("lastCompletedStepId"),
+                failedStepId = if (obj.isNull("failedStepId")) null else obj.getString("failedStepId"),
+                errorCode = if (obj.isNull("errorCode")) null else obj.getString("errorCode"),
+                interactionStatus = obj.optString("interactionStatus", INTERACTION_NONE),
+                pendingDispatchStepId = if (obj.isNull("pendingDispatchStepId")) null else obj.getString("pendingDispatchStepId"),
+                cleanupState = obj.optString("cleanupState", CLEANUP_PENDING),
+                leaseScreenKey = if (obj.isNull("leaseScreenKey")) null else obj.getString("leaseScreenKey"),
+                leaseGeneration = if (obj.isNull("leaseGeneration")) null else obj.getString("leaseGeneration"),
+                leaseAllocationId = if (obj.isNull("leaseAllocationId")) null else obj.getString("leaseAllocationId"),
+                hasOutputs = obj.optBoolean("hasOutputs", false),
+                pinnedDefinition = def,
+                triggerId = if (obj.has("triggerId") && !obj.isNull("triggerId")) obj.getString("triggerId") else null,
+                healedSteps = healed,
+                trace = traceList,
+            )
+            receipts[rec.runId] = rec
+        }) persistReceiptsLocked()
+        if (loadRecords(triggersFile, MAX_TRIGGERS_FILE_BYTES) { obj ->
+            val rec = TriggerRecord.fromJson(obj)
+            if (shortcuts.containsKey(rec.shortcutId)) {
+                triggers[rec.triggerId] = rec
+            }
+        }) persistTriggersLocked()
         if (kvFile.isFile) {
-            val root = JSONObject(String(readBytes(kvFile, 2 * 1024 * 1024), StandardCharsets.UTF_8))
-            val bKeys = root.keys()
-            while (bKeys.hasNext()) {
-                val bucket = bKeys.next()
-                val bObj = root.optJSONObject(bucket) ?: continue
-                val map = LinkedHashMap<String, String>()
-                val ks = bObj.keys()
-                while (ks.hasNext()) {
-                    val k = ks.next()
-                    map[k] = bObj.optString(k, "")
+            val root = try {
+                JSONObject(String(readBytes(kvFile, MAX_KV_FILE_BYTES), StandardCharsets.UTF_8))
+            } catch (e: Exception) {
+                if (e is IOException && e.message != "STORE_RECORD_TOO_LARGE") throw e
+                moveAside(kvFile, "corrupt")
+                null
+            }
+            if (root != null) {
+                val bKeys = root.keys()
+                while (bKeys.hasNext()) {
+                    val bucket = bKeys.next()
+                    val bObj = root.optJSONObject(bucket) ?: continue
+                    val map = LinkedHashMap<String, String>()
+                    val ks = bObj.keys()
+                    while (ks.hasNext()) {
+                        val k = ks.next()
+                        map[k] = bObj.optString(k, "")
+                    }
+                    kvBuckets[bucket] = map
                 }
-                kvBuckets[bucket] = map
             }
         }
-        if (recordingsFile.isFile) {
-            val arr = JSONArray(String(readBytes(recordingsFile, 512 * 1024), StandardCharsets.UTF_8))
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val lease = ActiveRecordingLease(
-                    recordingId = obj.getString("recordingId"),
-                    draftId = obj.getString("draftId"),
-                    screenKey = obj.getString("screenKey"),
-                    generation = obj.getString("generation"),
-                    allocationId = obj.getString("allocationId"),
-                )
-                activeRecordingLeases[lease.recordingId] = lease
+        if (loadRecords(recordingsFile, MAX_RECORDINGS_FILE_BYTES) { obj ->
+            val lease = ActiveRecordingLease(
+                recordingId = obj.getString("recordingId"),
+                draftId = obj.getString("draftId"),
+                screenKey = obj.getString("screenKey"),
+                generation = obj.getString("generation"),
+                allocationId = obj.getString("allocationId"),
+            )
+            activeRecordingLeases[lease.recordingId] = lease
+        }) persistActiveRecordingsLocked()
+    }
+
+    /**
+     * Reads a JSON array file and hands each object to [accept]. Returns true when records were
+     * rejected (and saved aside), so the caller rewrites the file with the records it kept.
+     */
+    private fun loadRecords(file: File, maxBytes: Int, accept: (JSONObject) -> Unit): Boolean {
+        if (!file.isFile) return false
+        val arr = try {
+            JSONArray(String(readBytes(file, maxBytes), StandardCharsets.UTF_8))
+        } catch (e: Exception) {
+            // I/O failures propagate; only unparseable or oversized content is moved aside.
+            if (e is IOException && e.message != "STORE_RECORD_TOO_LARGE") throw e
+            moveAside(file, "corrupt")
+            return false
+        }
+        val rejected = JSONArray()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i)
+            try {
+                if (obj == null) throw IOException("INVALID_ARGUMENT")
+                accept(obj)
+            } catch (_: Exception) {
+                rejected.put(arr.opt(i))
             }
+        }
+        if (rejected.length() == 0) return false
+        writeAtomic(
+            File(rootDir, "${file.name}.rejected-${clockMs()}"),
+            rejected.toString().toByteArray(StandardCharsets.UTF_8),
+        )
+        return true
+    }
+
+    private fun moveAside(file: File, reason: String) {
+        val target = File(rootDir, "${file.name}.$reason-${clockMs()}")
+        if (!file.renameTo(target)) throw IOException("STORE_UNREADABLE")
+    }
+
+    /** Puts [value] and persists; on a failed write the map is restored so memory matches disk. */
+    private fun <K, V> putPersistedLocked(map: MutableMap<K, V>, key: K, value: V, persist: () -> Unit) {
+        val previous = map.put(key, value)
+        try {
+            persist()
+        } catch (e: IOException) {
+            if (previous == null) map.remove(key) else map[key] = previous
+            throw e
         }
     }
 
     private fun persistShortcutsLocked() {
         val arr = JSONArray()
         for (rec in shortcuts.values) arr.put(rec.toPersistedJson())
-        writeAtomic(shortcutsFile, arr.toString().toByteArray(StandardCharsets.UTF_8))
+        writeBounded(shortcutsFile, arr.toString(), MAX_SHORTCUTS_FILE_BYTES)
     }
 
     private fun persistDraftsLocked() {
         val arr = JSONArray()
         for (rec in drafts.values) arr.put(rec.toPersistedJson())
-        writeAtomic(draftsFile, arr.toString().toByteArray(StandardCharsets.UTF_8))
+        writeBounded(draftsFile, arr.toString(), MAX_DRAFTS_FILE_BYTES)
     }
 
+    /**
+     * Receipts keep 7 days of history, but never more than [RECEIPTS_WRITE_BUDGET_BYTES]: when a
+     * frequent trigger would exceed it, the oldest finished receipts are dropped first.
+     */
     private fun persistReceiptsLocked() {
-        val arr = JSONArray()
-        for (rec in receipts.values) arr.put(rec.toPersistedJson())
-        writeAtomic(receiptsFile, arr.toString().toByteArray(StandardCharsets.UTF_8))
+        val encoded = LinkedHashMap<String, String>(receipts.size)
+        var total = 2L
+        for ((runId, rec) in receipts) {
+            val json = rec.toPersistedJson().toString()
+            encoded[runId] = json
+            total += json.toByteArray(StandardCharsets.UTF_8).size + 1L
+        }
+        if (total > RECEIPTS_WRITE_BUDGET_BYTES) {
+            val oldestFinished = receipts.values.filter { it.isTerminal }.sortedBy { it.createdAtMs }
+            for (rec in oldestFinished) {
+                if (total <= RECEIPTS_WRITE_BUDGET_BYTES) break
+                val json = encoded.remove(rec.runId) ?: continue
+                total -= json.toByteArray(StandardCharsets.UTF_8).size + 1L
+                receipts.remove(rec.runId)
+                outputCache.remove(rec.runId)
+            }
+        }
+        writeBounded(receiptsFile, encoded.values.joinToString(",", "[", "]"), MAX_RECEIPTS_FILE_BYTES)
     }
 
     private fun persistTriggersLocked() {
         val arr = JSONArray()
         for (rec in triggers.values) arr.put(rec.toJson())
-        writeAtomic(triggersFile, arr.toString().toByteArray(StandardCharsets.UTF_8))
+        writeBounded(triggersFile, arr.toString(), MAX_TRIGGERS_FILE_BYTES)
     }
 
     private fun persistKvLocked() {
@@ -1147,7 +1226,7 @@ internal class ShortcutStore(
             for ((k, v) in map) bObj.put(k, v)
             root.put(bucket, bObj)
         }
-        writeAtomic(kvFile, root.toString().toByteArray(StandardCharsets.UTF_8))
+        writeBounded(kvFile, root.toString(), MAX_KV_FILE_BYTES)
     }
 
     private fun persistActiveRecordingsLocked() {
@@ -1162,7 +1241,14 @@ internal class ShortcutStore(
                     .put("allocationId", rec.allocationId),
             )
         }
-        writeAtomic(recordingsFile, arr.toString().toByteArray(StandardCharsets.UTF_8))
+        writeBounded(recordingsFile, arr.toString(), MAX_RECORDINGS_FILE_BYTES)
+    }
+
+    /** Never writes a file larger than the loader accepts for it. */
+    private fun writeBounded(target: File, json: String, maxBytes: Int) {
+        val bytes = json.toByteArray(StandardCharsets.UTF_8)
+        if (bytes.size > maxBytes) throw IOException("STORAGE_FULL")
+        writeAtomic(target, bytes)
     }
 
     private fun readBytes(file: File, maxBytes: Int): ByteArray {

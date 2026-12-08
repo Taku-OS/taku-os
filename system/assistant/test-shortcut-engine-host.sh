@@ -28,6 +28,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
   system/assistant/broker/org/agentos/lab/ShortcutJson.kt \
   system/assistant/broker/org/agentos/lab/ShortcutDefinition.kt \
   system/assistant/broker/org/agentos/lab/ShortcutFlow.kt \
+  system/assistant/broker/org/agentos/lab/ShortcutRegex.kt \
   system/assistant/broker/org/agentos/lab/ShortcutMatcher.kt \
   system/assistant/broker/org/agentos/lab/AndroidUiAccess.kt \
   system/assistant/broker/org/agentos/lab/ShortcutStore.kt \

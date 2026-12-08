@@ -147,7 +147,7 @@ final class NativeBridge {
   try (CleanupWork.Held held5 = lock()) {
   if(started)return;
   PhoneNativeTools.clearActionReceipts();
-  WorkspaceExecutionRuntime.initialize();ShortcutEngineOnDevice.initialize();LocalServerSocket server=early!=null?early:new LocalServerSocket(SOCKET);early=null;started=true;
+  WorkspaceExecutionRuntime.initialize();try{ShortcutEngineOnDevice.initialize();}catch(Exception unavailable){System.err.println("shortcut engine unavailable: "+unavailable.getMessage());}LocalServerSocket server=early!=null?early:new LocalServerSocket(SOCKET);early=null;started=true;
   try{AudioConfigBridge.start();}catch(Exception unavailable){System.err.println("audio config bridge unavailable");}
   // Root and system keep a thread per connection (session streams stay open). Shell and apps,
   // which may only reach plugin operations, share small bounded pools so they can't exhaust the broker.
