@@ -15,7 +15,7 @@ public final class ProactiveNativeSourcesTest {
     private static int checks;
     static final String A = ProactiveEventBusTest.A, B = ProactiveEventBusTest.B;
     static final String ASSISTANT = ProactiveEventSources.ASSISTANT_APP, MEMORY = ProactiveEventSources.MEMORY_APP;
-    static final String[] DEVICE_SOURCES = {"screenshot", "file_download", "sms", "device_context", "missed_call"};
+    static final String[] DEVICE_SOURCES = {"album_photo", "screenshot", "file_download", "sms", "device_context", "missed_call"};
 
     static void check(boolean value, String reason) { checks++; if (!value) throw new AssertionError(reason); }
 
@@ -63,6 +63,7 @@ public final class ProactiveNativeSourcesTest {
         try {
             registryAndBoundary(new File(root, "boundary"));
             screenshot(new File(root, "screenshot"));
+            albumPhoto(new File(root, "album"));
             fileDownload(new File(root, "download"));
             oneTimeCodeFilter();
             sms(new File(root, "sms"));
@@ -112,6 +113,38 @@ public final class ProactiveNativeSourcesTest {
                 .put("takenAt", now()).put("width", 1080).put("height", 2400).put("sizeBytes", 512_000).put("ownerPackage", owner);
         if (app != null) fields.put("appPackage", app);
         return fields;
+    }
+
+    static void albumPhoto(File root) throws Exception {
+        ProactiveEvents events = open(root);
+        JSONObject binding = set(events, new JSONObject().put("threadId", A).put("source", "album_photo").put("matchKey", "*")
+                .put("authorization", "proposal").put("permissionMode", "ask").put("label", "Higgsfield estimate 1 credit, cap 1").put("instructions", "Run taku-higgsfield after confirmation; re-quote before spending."));
+        JSONObject fields = shot(200, "DCIM/Camera/", "com.android.camera", null);
+        JSONObject first = produce(events, "album_photo", fields);
+        check(first.getInt("deliveries") == 1, "camera creates one private delivery");
+        JSONObject saved = payload(events, first.getString("eventId"));
+        check(saved.getString("uri").equals("content://media/external/images/media/200") && !saved.has("appPackage"), "canonical photo URI, metadata only");
+        check(lastEvent(events).getString("matchKey").equals("camera"), "camera key");
+        check(produce(events,"album_photo",fields).getBoolean("duplicate"), "repeat photo deduplicates");
+        check(ProactiveEventSources.albumPhoto(shot(201,"Pictures/Imported/","com.example.photos",null)).matchKey().equals("album"), "album key");
+        for (String owner : new String[]{"org.agentos.assistant","org.taku.camera"})
+            check(ProactiveEventSources.albumPhoto(shot(202,"DCIM/Camera/",owner,null)).skip().equals("taku_self"),"self loop guard");
+        check(ProactiveEventSources.albumPhoto(shot(202,"Pictures/", "com.chase.sig.android",null)).skip().equals("sensitive_app"),"sensitive owner");
+        check(ProactiveEventSources.albumPhoto(shot(202,"Pictures/Screenshots/","com.example.app",null)).skip().equals("screenshot"),"screenshots excluded");
+        check(ProactiveEventSources.albumPhoto(fields.put("pending",true)).skip().equals("pending"),"pending excluded");
+        fields.remove("pending"); fields.put("displayName","X".repeat(10000)).put("relativePath","X".repeat(10000)).put("width",-1);
+        JSONObject clipped = ProactiveEventSources.albumPhoto(fields).payload();
+        check(clipped.getString("displayName").length()<=120 && clipped.getString("relativePath").length()<=120 && clipped.getInt("width")==0 && clipped.toString().length()<8192,"bounded safe schema");
+        rejects("EVENT_FIELD_INVALID",()->ProactiveEventSources.albumPhoto(new JSONObject().put("mediaId",0)));
+        ProactiveEventsTest.tick(events);
+        JSONObject proposal = events.control(new JSONObject().put("action","proposals")).getJSONArray("proposals").getJSONObject(0);
+        check(proposal.getString("kind").equals("proposal"),"photo produces confirmation not autonomous generation");
+        check(ProactiveEventJobs.proposalMessage(proposal).contains("estimate 1 credit"),"proposal displays owner credit estimate without interpreting payload");
+        File job = ProactiveEventsTest.task(root, proposal.getString("taskId"));
+        check(!new File(job,"ready").exists(), "no work or spending before confirmation");
+        check(ProactiveEventsTest.read(new File(job,"state.json")).getString("message").contains("estimate 1 credit"), "materialized card and notification show estimate");
+        events.control(new JSONObject().put("action","confirm").put("taskId",proposal.getString("taskId")).put("permissionMode","ask"));
+        check(new File(job,"ready").exists() && ProactiveEventsTest.read(new File(job,"request.json")).getString("permissionMode").equals("ask"), "confirmation queues ordinary approval-gated work");
     }
 
     static void screenshot(File root) throws Exception {

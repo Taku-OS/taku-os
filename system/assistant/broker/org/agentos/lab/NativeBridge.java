@@ -578,6 +578,7 @@ final class NativeBridge {
   String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",method).put("params",params));
  } }
  private static String phoneApprovalReason(String tool,JSONObject args){
+  if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
   if(matchesTool(tool,"surf"))return "Allow Surf action "+(args==null?"":args.optString("action"))+" with the displayed arguments on this exact screen allocation?";
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";

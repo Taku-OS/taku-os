@@ -326,7 +326,7 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, id);
             check(server.replies.get(id).getBoolean("success"), tool + " can read without approval");
         }
-        for (String tool : new String[]{"notebook_open", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch"}) {
+        for (String tool : new String[]{"notebook_open", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch", "save_video"}) {
             int id = request++;
             NativeBridge.request(server, call(id, thread, turn, "taku_phone." + tool, new JSONObject()));
             check(!server.replies.get(id).getBoolean("success"), tool + " is blocked in read-only conversations");
@@ -344,6 +344,12 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
         check(!server.replies.get(open).getBoolean("success") && PhoneNativeTools.executions.get() == before + 4,
                 "Declining opening a Notebook source never launches it");
+        int save = request++;
+        NativeBridge.request(server, call(save, thread, turn, "save_video", new JSONObject().put("url","https://example.com/video.mp4").put("stableId","test/job")));
+        JSONObject mediaApproval = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0);
+        check(!server.replies.containsKey(save) && mediaApproval.getJSONObject("params").getString("reason").contains("gallery"), "Media delivery asks before storage/network writes");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+        check(!server.replies.get(save).getBoolean("success") && PhoneNativeTools.executions.get() == before + 4, "Declined media delivery never executes");
         complete(thread, turn);
         PhoneNativeTools.executions.set(before);
     }

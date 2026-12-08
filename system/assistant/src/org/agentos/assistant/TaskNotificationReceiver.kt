@@ -116,6 +116,21 @@ class TaskNotificationReceiver : BroadcastReceiver() {
         }
 
         @JvmStatic
+        fun showMediaCompletion(context: Context, uri: Uri, filename: String): Boolean {
+            val manager = taskNotifications(context)
+            if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(TASK_CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
+            val open = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            val link = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE)
+            manager.notify("media-delivery-$filename", 1, Notification.Builder(context, TASK_CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Video saved to gallery")
+                .setContentText("Movies/Taku/$filename")
+                .setContentIntent(link).setOnlyAlertOnce(true).setAutoCancel(true).build())
+            return true
+        }
+
+        @JvmStatic
         fun diningNotifications(context: Context): NotificationManager {
             val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
             manager.createNotificationChannel(NotificationChannel(

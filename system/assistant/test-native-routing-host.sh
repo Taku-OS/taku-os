@@ -110,6 +110,7 @@ compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/DiningPollBookingFlow.java \
  system/assistant/src/org/agentos/assistant/DiningRestaurantIdentity.java \
  system/assistant/tests/native-routing/org/agentos/assistant/DiningWatchFixture.java \
+ system/assistant/tests/native-routing/org/agentos/lab/MediaDeliveryToolTest.java \
  system/assistant/tests/native-routing/org/agentos/lab/DiningBrokerTest.java
 "$JDK/bin/java" -cp "$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
  org.agentos.lab.DiningBrokerTest | tee "$task_out/dining-result.txt"
@@ -123,3 +124,5 @@ mkdir -p "$task_out/observed-action"
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" \
  -cp "$task_out/observed-action:$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
  org.agentos.lab.NativeBridgeObservedActionTest | tee -a "$task_out/result.txt"
+
+"$JDK/bin/java" -cp "$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.MediaDeliveryToolTest
