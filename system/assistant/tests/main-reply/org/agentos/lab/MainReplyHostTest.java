@@ -32,7 +32,8 @@ public final class MainReplyHostTest {
     private static void incremental() {
         MainReplyStream stream=stream();
         stream.push("@taku.reply/1\n"+begin()+line(BLOCK)+line(ROOT));
-        check(stream.snapshot().isNull("card"),"An empty Card root cannot publish invisible semantic content");
+        // The model's bare Card would show nothing; the card keeps the automatic layout of its block.
+        check(!stream.snapshot().isNull("card")&&elements(stream).has("block-forecast"),"An empty Card root does not replace visible content with an empty card");
         stream.push(line(COLLECTION)+line(MONDAY));
         JSONObject before=stream.snapshot();
         check(phase(stream).equals("streaming") && before.getJSONObject("card")!=null,"A real bound subtree publishes before done");
@@ -98,8 +99,8 @@ public final class MainReplyHostTest {
         MainReplyStream gap=stream();gap.push(prefix());gap.push(done(7));check(code(gap).equals("RECORD_SEQUENCE_CONFLICT"),"Sequence gaps cannot skip validation");
         MainReplyStream after=stream();after.push(prefix()+done(6)+line("{\"n\":7,\"type\":\"card\",\"title\":\"late\"}"));
         check(phase(after).equals("failed"),"Records after done fail instead of extending the sealed card");
-        MainReplyStream missingView=stream();missingView.push("@taku.reply/1\n"+begin()+line(BLOCK)+line(ROOT)+done(4));
-        check(code(missingView).equals("INVALID_REPLY_VIEW"),"Done requires semantic coverage in the supplied view");
+        MainReplyStream missingView=stream();missingView.push("@taku.reply/1\n"+begin()+line(BLOCK)+line(ROOT)+done(4));missingView.finish("completed");
+        check(phase(missingView).equals("completed")&&elements(missingView).has("block-forecast")&&!elements(missingView).has("forecast-view"),"Elements that never show every block give way to the automatic layout at done");
         MainReplyStream truncated=stream();truncated.push(prefix()+"{\"n\":6,\"type\":");truncated.finish("completed");
         check(phase(truncated).equals("failed")&&firstBlock(truncated).getJSONArray("items").length()==1,"Truncation retains useful content without success");
         MainReplyStream missingDone=stream();missingDone.push(prefix());missingDone.finish("completed");check(code(missingDone).equals("INCOMPLETE_REPLY"),"Native completion requires protocol done");
@@ -540,24 +541,50 @@ public final class MainReplyHostTest {
             +line("{\"n\":2,\"type\":\"block\",\"id\":\"lead\",\"kind\":\"text\",\"text\":\"Rain after lunch, so the afternoon is indoors.\"}")
             +line("{\"n\":3,\"type\":\"block\",\"id\":\"rain\",\"kind\":\"metric\",\"title\":\"Chance of rain\",\"value\":{\"type\":\"number\",\"value\":70,\"unit\":\"%\"},\"config\":{\"size\":\"medium_size\",\"group\":\"weather\"}}")
             +line("{\"n\":4,\"type\":\"block\",\"id\":\"high\",\"kind\":\"metric\",\"title\":\"High\",\"value\":{\"type\":\"number\",\"value\":18,\"unit\":\"C\"},\"config\":{\"group\":\"weather\"}}")
-            +line("{\"n\":5,\"type\":\"block\",\"id\":\"indoor\",\"kind\":\"collection\",\"title\":\"Indoor picks\",\"items\":[{\"id\":\"museum\",\"label\":\"Kyoto National Museum\",\"detail\":\"Open 9:30 to 17:00.\",\"image\":\""+cache+"\"},{\"id\":\"nishiki\",\"label\":\"Nishiki Market\",\"image\":\"taku-media://app-icon/com.example.market\"}]}")
-            +line("{\"n\":6,\"type\":\"block\",\"id\":\"pick\",\"kind\":\"choices\",\"title\":\"Lunch\",\"items\":[{\"id\":\"ramen\",\"label\":\"Ramen\"},{\"id\":\"tofu\",\"label\":\"Tofu\"}]}")
-            +line("{\"n\":7,\"type\":\"block\",\"id\":\"photo\",\"kind\":\"media\",\"title\":\"Your photo\",\"image\":\"taku-media://attachment/0f8fad5b-d9cb-469f-a165-70867728950e\",\"config\":{\"mediaType\":\"image\"}}")
-            +line("{\"n\":8,\"type\":\"action\",\"id\":\"go\",\"label\":\"Book lunch\",\"reply\":\"Book the lunch I picked.\",\"style\":\"primary\"}")
-            +done(9);
+            +line("{\"n\":5,\"type\":\"block\",\"id\":\"umbrella\",\"kind\":\"text\",\"title\":\"Bring\",\"text\":\"A folding umbrella.\",\"config\":{\"group\":\"weather\"}}")
+            +line("{\"n\":6,\"type\":\"block\",\"id\":\"indoor\",\"kind\":\"collection\",\"title\":\"Indoor picks\",\"items\":[{\"id\":\"museum\",\"label\":\"Kyoto National Museum\",\"detail\":\"Open 9:30 to 17:00.\",\"image\":\""+cache+"\"},{\"id\":\"nishiki\",\"label\":\"Nishiki Market\",\"image\":\"taku-media://app-icon/com.example.market\"}]}")
+            +line("{\"n\":7,\"type\":\"block\",\"id\":\"pick\",\"kind\":\"choices\",\"title\":\"Lunch\",\"items\":[{\"id\":\"ramen\",\"label\":\"Ramen\"},{\"id\":\"tofu\",\"label\":\"Tofu\"}]}")
+            +line("{\"n\":8,\"type\":\"block\",\"id\":\"photo\",\"kind\":\"media\",\"title\":\"Your photo\",\"image\":\"taku-media://attachment/0f8fad5b-d9cb-469f-a165-70867728950e\",\"config\":{\"mediaType\":\"image\"}}")
+            +line("{\"n\":9,\"type\":\"action\",\"id\":\"go\",\"label\":\"Book lunch\",\"reply\":\"Book the lunch I picked.\",\"style\":\"primary\"}")
+            +done(10);
         MainReplyStream full=stream();full.push(rich);full.finish("completed");
         check(phase(full).equals("completed"),"Every composed kind is laid out without element records: "+full.snapshot());
         nodes=elements(full);
-        check(nodes.getJSONObject("block-rain").getJSONArray("children").getString(0).equals("block-high")&&!nodes.getJSONObject("root").getJSONArray("children").toList().contains("block-high"),"A sized metric holds its group's details");
+        check(nodes.getJSONObject("block-rain").getJSONArray("children").toList().equals(List.of("block-high","block-umbrella"))&&!nodes.getJSONObject("root").getJSONArray("children").toList().contains("block-high"),"A sized metric holds its group's details, prose included");
         check(nodes.getJSONObject("action-go").getJSONObject("on").getJSONObject("press").getJSONObject("params").getJSONArray("select").getString(0).equals("/ui/collections/pick/selectedItemIds"),"Buttons send the user's choice");
-        // The app lays out this same request with templateSpec (agent-app src/model/composedReply.test.mjs).
+        // The rest of the kinds (a reply holds at most eight blocks).
+        String rest="@taku.reply/1\n"+composedBegin()
+            +line("{\"n\":2,\"type\":\"block\",\"id\":\"leave\",\"kind\":\"metric\",\"title\":\"Leave at\",\"value\":{\"type\":\"instant\",\"value\":\"2026-12-12T09:00:00+09:00\",\"timeZone\":\"Asia/Tokyo\"}}")
+            +line("{\"n\":3,\"type\":\"block\",\"id\":\"day\",\"kind\":\"timeline\",\"title\":\"Day\",\"items\":[{\"id\":\"am\",\"label\":\"Museum\",\"detail\":\"9:30\"},{\"id\":\"pm\",\"label\":\"Market\",\"detail\":\"14:00\"}]}")
+            +line("{\"n\":4,\"type\":\"block\",\"id\":\"cited\",\"kind\":\"sources\",\"title\":\"Sources\",\"items\":[{\"id\":\"jma\",\"label\":\"Japan Meteorological Agency\",\"url\":\"https://www.jma.go.jp/\"}]}")
+            +line("{\"n\":5,\"type\":\"block\",\"id\":\"walk\",\"kind\":\"route\",\"title\":\"Walk\",\"image\":\"taku-media://crop/"+"a".repeat(64)+"\",\"items\":[{\"id\":\"from\",\"label\":\"Kyoto Station\"},{\"id\":\"to\",\"label\":\"Nishiki Market\"}]}")
+            +line("{\"n\":6,\"type\":\"block\",\"id\":\"view\",\"kind\":\"overlay\",\"title\":\"Kiyomizu\",\"text\":\"Best at dusk.\",\"image\":\"asset:feed/presets/sample-hotel.jpg\"}")
+            +line("{\"n\":7,\"type\":\"block\",\"id\":\"budget\",\"kind\":\"progress\",\"title\":\"Budget used\",\"value\":{\"type\":\"number\",\"value\":40},\"config\":{\"min\":0,\"max\":100}}")
+            +line("{\"n\":8,\"type\":\"block\",\"id\":\"people\",\"kind\":\"input\",\"title\":\"People\",\"value\":{\"type\":\"number\",\"value\":2},\"config\":{\"editor\":\"range\",\"min\":1,\"max\":8,\"step\":1}}")
+            +line("{\"n\":9,\"type\":\"block\",\"id\":\"took\",\"kind\":\"metric\",\"title\":\"Trip\",\"value\":{\"type\":\"duration\",\"value\":1800000}}")
+            +done(10);
+        MainReplyStream more=stream();more.push(rest);more.finish("completed");
+        check(phase(more).equals("completed"),"The remaining kinds are laid out without element records: "+more.snapshot());
+        nodes=elements(more);
+        check(nodes.getJSONObject("block-leave").getString("type").equals("TimeDisplay")&&nodes.getJSONObject("block-took").getString("type").equals("TimeDisplay")&&nodes.getJSONObject("block-walk").getString("type").equals("RouteView")
+            &&nodes.getJSONObject("block-view").getString("type").equals("Overlay")&&nodes.getJSONObject("block-budget").getString("type").equals("Progress")&&nodes.getJSONObject("block-people").getString("type").equals("Field"),"Each remaining kind is drawn as its own widget");
+        // The app lays out these same requests with templateSpec (agent-app src/model/composedReply.test.mjs).
         File fixture=new File("system/agent-app/src/model/composedReplyFixture.json");
-        if("1".equals(System.getenv("TAKU_WRITE_COMPOSED_FIXTURE")))Files.writeString(fixture.toPath(),full.snapshot().toString(2)+"\n");
-        JSONObject expected=json(Files.readString(fixture.toPath()));
-        check(expected.getJSONObject("card").similar(full.snapshot().getJSONObject("card"))&&expected.getString("readableText").equals(full.snapshot().getString("readableText")),"The broker's automatic layout matches the app's fixture");
+        JSONArray replies=new JSONArray().put(full.snapshot()).put(more.snapshot());
+        if("1".equals(System.getenv("TAKU_WRITE_COMPOSED_FIXTURE")))Files.writeString(fixture.toPath(),replies.toString(2)+"\n");
+        JSONArray expected=new JSONArray(Files.readString(fixture.toPath()));
+        check(expected.length()==replies.length(),"The fixture holds every composed reply");
+        for(int i=0;i<replies.length();i++)check(expected.getJSONObject(i).getJSONObject("card").similar(replies.getJSONObject(i).getJSONObject("card"))&&expected.getJSONObject(i).getString("readableText").equals(replies.getJSONObject(i).getString("readableText")),"The broker's automatic layout matches the app's fixture "+i);
 
         MainReplyStream own=stream();own.push("@taku.reply/1\n"+composedBegin()+line(BLOCK)+line(ROOT)+line(COLLECTION)+line(MONDAY)+done(6));own.finish("completed");
         check(phase(own).equals("completed")&&elements(own).has("forecast-view")&&!elements(own).has("block-forecast"),"A model's own elements replace the automatic layout");
+        // Blocks first, elements later: the card stays whole until the model's tree shows every block.
+        MainReplyStream late=stream();late.push("@taku.reply/1\n"+composedBegin()+line(BLOCK)+line(MONDAY.replace("\"n\":5","\"n\":3")));
+        check(elements(late).has("block-forecast"),"Streamed blocks show in the automatic layout");
+        late.push(line(ROOT.replace("\"n\":3","\"n\":4")));
+        check(phase(late).equals("streaming")&&elements(late).has("block-forecast")&&elements(late).getJSONObject("root").getJSONArray("children").length()==1,"A bare root element does not empty the card");
+        late.push(line(COLLECTION.replace("\"n\":4","\"n\":5"))+done(6));late.finish("completed");
+        check(phase(late).equals("completed")&&elements(late).has("forecast-view")&&!elements(late).has("block-forecast"),"The model's tree takes over once it shows every block");
         // A card carries no colour or scene of its own; a composed block is never a preset.
         String[] refused={
             "@taku.reply/1\n"+composedBegin().replace("\"mode\"","\"scene\":\"sky\",\"mode\""),

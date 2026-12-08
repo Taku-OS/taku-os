@@ -35,6 +35,8 @@ internal class MainReplyStream(
     private var elements = JSONObject()
     private var parents = LinkedHashMap<String, String?>()
     private var root: String? = null
+    /** The tree the card shows, chosen once per accepted record (see [view]). */
+    private var shown: Pair<String, JSONObject>? = null
     private var begun = false
     private var revision = 0
     private var published: JSONObject? = null
@@ -261,24 +263,30 @@ internal class MainReplyStream(
                 "done" -> {
                     require(begun)
                     exact(record, setOf("n", "type"))
-                    val view = view(next, nodes, nextRoot)
-                    require(view != null && useful(next) && next.getJSONArray("blocks").length() > 0)
-                    validateView(next, view.second, true)
                     settle(readiness, false)
                 }
                 else -> error("unknown record")
             }
             validateRequest(next)
-            view(next, nodes, nextRoot)?.let { validateView(next, it.second, false) }
+            // The model's own elements (or a preset's) are checked as they arrive; the tree shown
+            // is chosen once, and an automatic layout is checked like any other.
+            if (nodes.length() > 0) validateView(next, nodes, false)
+            val tree = view(next, nodes, nextRoot)
+            if (tree != null && tree.second !== nodes) validateView(next, tree.second, false)
+            if (type == "done") {
+                require(tree != null && useful(next) && next.getJSONArray("blocks").length() > 0)
+                validateView(next, tree.second, true)
+            }
             val previousRequest = request
             val previousFields = fields
             val previousElements = elements
             val previousParents = parents
             val previousRoot = root
-            request = next; fields = readiness; elements = nodes; parents = ancestry; root = nextRoot
+            val previousShown = shown
+            request = next; fields = readiness; elements = nodes; parents = ancestry; root = nextRoot; shown = tree
             // Reserve terminal lifecycle metadata and revision digits inside the persisted record bound.
             if (snapshotValue(phase).toString().length > MAX_SNAPSHOT - 128) {
-                request = previousRequest; fields = previousFields; elements = previousElements; parents = previousParents; root = previousRoot
+                request = previousRequest; fields = previousFields; elements = previousElements; parents = previousParents; root = previousRoot; shown = previousShown
                 fail("REPLY_LIMIT_EXCEEDED")
                 return
             }
@@ -358,11 +366,7 @@ internal class MainReplyStream(
             val actionId = identity(action.getString("id"))
             require(find(next.getJSONArray("actions"), actionId) == null)
             next.getJSONArray("actions").put(JSONObject().put("id", actionId).put("label", action.getString("label")).put("reply", action.getString("reply")).put("style", action.getString("style")))
-            val p = "/data/actionsById/$actionId"
-            val buttonProps = JSONObject().put("label", bind("$p/label")).put("variant", bind("$p/style")).put("disabled", bind("$p/disabled"))
-            if (action.getString("style") == "primary") buttonProps.put("icon", "sparkle")
-            val press = JSONObject().put("action", "reply").put("params", JSONObject().put("actionId", actionId).put("text", bind("$p/reply")).put("select", JSONArray(select.toString())))
-            nodes.put("action-$actionId", JSONObject().put("type", "Button").put("props", buttonProps).put("children", JSONArray()).put("on", JSONObject().put("press", press)))
+            nodes.put("action-$actionId", replyButton(actionId, select, action.getString("style") == "primary"))
             ancestry["action-$actionId"] = element
             buttons.put("action-$actionId")
             actionIds.put(actionId)
@@ -401,14 +405,19 @@ internal class MainReplyStream(
     }
 
     /**
-     * The card's element tree: the model's own elements or a preset's native layout when there is a
-     * root, otherwise (a composed reply with no element records) the automatic layout.
+     * The card's element tree: a preset's native layout; for a composed reply, the model's own
+     * elements once they show every block and action, and the automatic layout until then (a reply
+     * that streams its blocks first keeps a full card while its elements arrive) or if they never
+     * do by `done`.
      */
     private fun view(request: JSONObject, nodes: JSONObject, root: String?): Pair<String, JSONObject>? {
         if (hasPreset(request)) return root?.let { it to nodes }
-        if (root == null) return if (request.getJSONArray("blocks").length() > 0) "root" to autoLayout(request) else null
-        return root to nodes
+        if (root != null && covers(request, nodes)) return root to nodes
+        return if (request.getJSONArray("blocks").length() > 0) "root" to autoLayout(request) else null
     }
+
+    private fun covers(request: JSONObject, nodes: JSONObject): Boolean =
+        try { validateView(request, nodes, true); true } catch (_: Exception) { false }
 
     private fun mergeItem(block: JSONObject, record: JSONObject, readiness: JSONObject) {
         exact(record, setOf("n", "type", "blockId", "id", "label", "detail", "value", "image", "url", "icon", "pending"))
@@ -657,7 +666,7 @@ internal class MainReplyStream(
         if (code != null) lifecycle.put("code", code)
         val value = JSONObject().put("schema", "taku.main-reply/1").put("id", id).put("key", id).put("revision", 0)
             .put("readableText", readable(request)).put("provenance", copy(provenance)).put("lifecycle", lifecycle).put("card", JSONObject.NULL)
-        val tree = view(request, elements, root)
+        val tree = shown
         if (tree != null && request.getJSONArray("blocks").length() > 0 && renderable(tree.second)) {
             val metrics = JSONObject().put("level", "primary").put("fallback", "").put("ms", 0).put("jevSteps", 0)
                 .put("inputTokens", JSONObject.NULL).put("llmUsage", JSONObject.NULL)
@@ -778,16 +787,26 @@ internal class MainReplyStream(
                 nodes.put("actions", node("Row", JSONObject().put("gap", 8).put("wrap", true), buttons))
                 for (i in 0 until actions.length()) {
                     val actionId = actions.getJSONObject(i).getString("id")
-                    val p = "/data/actionsById/$actionId"
                     buttons.put("action-$actionId")
-                    val press = JSONObject().put("action", "reply").put("params", JSONObject().put("actionId", actionId).put("text", bind("$p/reply")).put("select", JSONArray(select.toString())))
-                    nodes.put("action-$actionId", node("Button", JSONObject().put("label", bind("$p/label")).put("variant", bind("$p/style")).put("disabled", bind("$p/disabled")), JSONArray())
-                        .put("on", JSONObject().put("press", press)))
+                    nodes.put("action-$actionId", replyButton(actionId, select, false))
                 }
             }
             return nodes
         }
         private fun node(type: String, props: JSONObject, children: JSONArray) = JSONObject().put("type", type).put("props", props).put("children", children)
+        /**
+         * A declared reply action's button, as validateView requires it: label, style and disabled
+         * bound to the action, a press that sends its bound reply with [select]'s selections. A
+         * preset's primary button carries the sparkle ([sparkle]); the composed layout's does not
+         * (genui.ts templateSpec).
+         */
+        private fun replyButton(actionId: String, select: JSONArray, sparkle: Boolean): JSONObject {
+            val p = "/data/actionsById/$actionId"
+            val props = JSONObject().put("label", bind("$p/label")).put("variant", bind("$p/style")).put("disabled", bind("$p/disabled"))
+            if (sparkle) props.put("icon", "sparkle")
+            val press = JSONObject().put("action", "reply").put("params", JSONObject().put("actionId", actionId).put("text", bind("$p/reply")).put("select", JSONArray(select.toString())))
+            return node("Button", props, JSONArray()).put("on", JSONObject().put("press", press))
+        }
         /** One block's widget, as genui.ts blockElement. */
         private fun blockNode(block: JSONObject): JSONObject {
             val id = block.getString("id")

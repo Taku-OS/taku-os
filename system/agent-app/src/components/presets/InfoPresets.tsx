@@ -11,7 +11,7 @@ import {usePalette} from '../../feed/cardTheme';
 import {FeedIcon, FeedProgress} from '../../feed/feedVisual';
 import {useBoundProp} from '@json-render/react-native';
 import {checkedChoices, type BillSplitData, type BriefingData, type ChecklistData, type MeetingNotesData, type ParcelData, type RecurringPlanData, type TaskFollowupData} from '../../model/presets';
-import {ActionRow, Chip, Label, PresetFrame, PresetImage, PresetShell, mediaSource, usePresetWords} from './parts';
+import {ActionRow, Chip, Label, PresetFrame, PresetImage, PresetShell, usePresetWords} from './parts';
 
 type Props<D> = {text?: string; data: D; children?: ReactNode};
 const join = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(' · ');
@@ -170,7 +170,7 @@ export function BriefingPreset({text, data, children}: Props<BriefingData>) {
     </View> : null}
     <View style={styles.rows}>
       {data.items.map(item => <View key={item.id} style={styles.share}>
-        {item.image ? <PresetImage src={mediaSource(item.image)} label={item.title} width={56} height={56} radius={radii.lg}/> : null}
+        {item.image ? <PresetImage src={item.image} label={item.title} width={56} height={56} radius={radii.lg}/> : null}
         <View style={styles.flex}>
           <Label text={item.title} variant="body-md-medium" lines={2}/>
           {item.time || item.source ? <Label text={join(item.time, item.source)} variant="body-sm" tone="tertiary" lines={1}/> : null}

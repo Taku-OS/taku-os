@@ -1,5 +1,8 @@
 package org.agentos.agent.home.panels
 
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -7,6 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
@@ -24,7 +29,8 @@ import org.agentos.agent.home.ui.ReactCardPool
  * The root fills the page and scrolls under the status bar and the bottom glass, like the Feed, so
  * Home's top and bottom progressive blurs soften its edges instead of a hard clip. A page is
  * mounted only while it is on screen or at most one page away ([mounted]); unmounting a page stops
- * that root's surface and nothing else.
+ * that root's surface and nothing else. Until the root draws, Compose shows the title in its
+ * place; later insets and title changes are handed to the running root.
  */
 @Composable
 fun PanelPage(
@@ -43,9 +49,17 @@ fun PanelPage(
 
 @Composable
 private fun PanelRoot(panelId: String, title: String, pool: ReactCardPool, top: Dp, bottom: Dp) {
-  // Props are read when the surface starts; a remount (page released and reacquired) takes new ones.
   val view = remember(panelId) { pool.acquirePanel(panelId, title, top.value, bottom.value) }
   DisposableEffect(panelId) { onDispose { pool.releasePanel(panelId) } }
+  // The surface started with the props above; later insets (the navigation bar arriving, a
+  // navigation mode change, rotation) and a renamed title reach the running root.
+  val started = remember(panelId) { mutableStateOf(Triple(title, top, bottom)) }
+  LaunchedEffect(panelId, title, top, bottom) {
+    if (started.value != Triple(title, top, bottom)) {
+      started.value = Triple(title, top, bottom)
+      pool.updatePanel(panelId, title, top.value, bottom.value)
+    }
+  }
   if (view == null) {
     Column(Modifier.fillMaxSize().padding(top = top)) {
       PanelTitle(title)
@@ -56,9 +70,20 @@ private fun PanelRoot(panelId: String, title: String, pool: ReactCardPool, top: 
       )
     }
   } else {
+    // Until the root draws its first frame the page shows its title where TakuPanel puts it, so a
+    // freshly mounted page is never bare wallpaper.
+    val drawn = remember(panelId) { mutableStateOf(view.hasContent()) }
+    if (!drawn.value) Box(Modifier.fillMaxSize().padding(top = top)) { PanelTitle(title) }
+    DisposableEffect(view) {
+      val listener = ViewTreeObserver.OnGlobalLayoutListener { if (view.hasContent()) drawn.value = true }
+      view.viewTreeObserver.addOnGlobalLayoutListener(listener)
+      onDispose { view.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
+    }
     AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
   }
 }
+
+private fun View.hasContent() = (this as? ViewGroup)?.let { it.childCount > 0 } ?: true
 
 /** The page title where `PanelRoot.tsx` draws it: Heading/xl with 16 × 12 dp padding. */
 @Composable

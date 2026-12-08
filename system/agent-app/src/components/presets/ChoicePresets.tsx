@@ -147,7 +147,7 @@ export function RidePreset({data, ...rest}: Choosable & {data: RideData}) {
   const map = mediaSource(data.map);
   return <ChoiceCard {...rest} preset="ride" data={data} items={data.vehicles.map(vehicle => ({...vehicle, label: vehicle.name}))}
     header={<FeedHeader icon={mediaSource(data.providerIcon)} title={data.provider} trailing={data.status}/>}
-    before={<>{map ? <PresetImage src={map} label={`${data.origin.label} → ${data.destination.label}`} aspectRatio={16 / 9}/> : null}
+    before={<>{map ? <PresetImage src={data.map} label={`${data.origin.label} → ${data.destination.label}`} aspectRatio={16 / 9}/> : null}
       <Stops origin={data.origin} destination={data.destination}/></>}
     row={vehicle => <>
       <PresetImage src={vehicle.image} label={vehicle.name} width={48} height={48} radius={radii.lg} fit="contain" fallback={vehicle.name}/>

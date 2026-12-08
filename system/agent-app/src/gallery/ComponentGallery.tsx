@@ -7,6 +7,7 @@ import {CardLanguage} from '../components/genuiWidgets';
 import {FeedButton, FeedStatus, FeedSurface, FeedText, FeedTextInput} from '../feed/feedVisual';
 import {content, main, radii, spacing, surface} from '../feed/feedTokens';
 import {setFeedAssetBase} from '../feed/assets';
+import {setGalleryImageBase} from '../model/cardImage';
 import {catalog} from '../model/genuiCatalog';
 import {assemblySpec} from '../model/genuiAssembly';
 import {GENERIC_KINDS, compositionCandidates, type UiRequest} from '../model/genui';
@@ -137,6 +138,7 @@ export default function ComponentGallery({assetBase}: {assetBase: string}) {
   const [contentWidth, setContentWidth] = useState(0);
   const examples = useMemo(() => {
     setFeedAssetBase(new URL(FEED_ASSETS, assetBase).href);
+    setGalleryImageBase(new URL('/gallery/', assetBase).href);
     return componentExamples(assetBase);
   }, [assetBase]);
   const scopes = useMemo(() => {

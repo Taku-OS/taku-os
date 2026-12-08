@@ -45,7 +45,7 @@ export function ItineraryPreset({text, data, selection, binding, children}: Prop
   const cover = mediaSource(data.cover);
   return <PresetShell text={text}><PresetFrame>
     {cover ? <View style={styles.cover}>
-      <View style={StyleSheet.absoluteFill}><PresetImage src={cover} width="100%" height="100%" radius={radii.xl}/></View>
+      <View style={StyleSheet.absoluteFill}><PresetImage src={data.cover} width="100%" height="100%" radius={radii.xl}/></View>
       <View style={styles.coverText}>
         <Label text={data.title} variant="heading-xl" tone="inverse" lines={1}/>
         {data.dateRange ? <Label text={data.dateRange} tone="inverseSoft" lines={1}/> : null}
@@ -83,7 +83,7 @@ export function DevicePreset({text, data, children}: Props<DeviceData>) {
   const dots = {green: '#34C759', brand: accent.brand, info: '#3B82F6'};
   return <PresetShell text={text}><View style={styles.device}>
     <View style={[styles.hero, {backgroundColor: colors.inset}, !image && styles.heroPlain]}>
-      {image ? <View style={StyleSheet.absoluteFill}><PresetImage src={image} width="100%" height="100%" radius={radii['3xl']} fit="contain"/></View> : null}
+      {image ? <View style={StyleSheet.absoluteFill}><PresetImage src={data.image} width="100%" height="100%" radius={radii['3xl']} fit="contain"/></View> : null}
       <View style={styles.heroText}>
         <Label text={data.name.toUpperCase()} variant="heading-2xl" lines={2} style={styles.heroName}/>
         {data.subtitle ? <Label text={data.subtitle} tone="secondary" lines={1}/> : null}

@@ -84,12 +84,12 @@ function PanelScene({panel, card, language, interactive}: {
   const home = homePanelLayout(screen.width, screen.height, useSafeAreaInsets());
   return <View style={{width: home.width, height: home.height}} pointerEvents={interactive ? 'box-none' : 'none'}>
     <Image source={WALLPAPER} resizeMode="cover" style={StyleSheet.absoluteFill}/>
-    <Text numberOfLines={1} style={[chatType.headingXl(containsChinese(panel.title)), styles.homeTitle, {marginTop: home.top}]}>{panel.title || 'Panel'}</Text>
-    <View style={[styles.homeBody, {paddingBottom: home.bottom, paddingHorizontal: home.side}]}>
-      <ScrollView scrollEnabled={interactive} showsVerticalScrollIndicator={false} contentContainerStyle={styles.homeScroll}>
-        <PanelCardView panel={panel} card={card} language={language} active={interactive} preload={!interactive} width={home.cardWidth}/>
-      </ScrollView>
-    </View>
+    {/* As on Home (PanelRoot.tsx): the whole page scrolls, title included, between the insets. */}
+    <ScrollView scrollEnabled={interactive} showsVerticalScrollIndicator={false} style={styles.homeBody}
+      contentContainerStyle={[styles.homeScroll, {paddingTop: home.top, paddingBottom: home.bottom + 16, paddingHorizontal: home.side}]}>
+      <Text numberOfLines={1} style={[chatType.headingXl(containsChinese(panel.title)), styles.homeTitle]}>{panel.title || 'Panel'}</Text>
+      <PanelCardView panel={panel} card={card} language={language} active={interactive} preload={!interactive} width={home.cardWidth}/>
+    </ScrollView>
   </View>;
 }
 
@@ -115,9 +115,9 @@ export function PanelPreview({panel, language, height, radius = 24, interactive 
 
 const styles = themedStyles(() => StyleSheet.create({
   tile: {overflow: 'hidden', backgroundColor: chatColors.fillControl},
-  homeTitle: {paddingHorizontal: 16, paddingVertical: 12},
+  homeTitle: {paddingTop: 12, paddingBottom: 16},
   homeBody: {flex: 1},
-  homeScroll: {paddingVertical: 16},
+  homeScroll: {gap: 12},
   placeholder: {minHeight: 240, alignItems: 'center', justifyContent: 'center', borderRadius: 32, backgroundColor: chatColors.fillControl, padding: 16},
   bare: {backgroundColor: 'transparent'},
   tertiary: {color: chatColors.textTertiary},

@@ -77,7 +77,7 @@ export function CameraGuidePreset({text, data, selection, binding, children}: Ch
   return <PresetShell text={text}><PresetFrame style={styles.dark}>
     <CardThemeContext.Provider value="dark">
       <View style={styles.viewfinder}>
-        {image ? <PresetImage src={image} width="100%" height="100%" radius={radii.xl}/> : null}
+        {image ? <PresetImage src={data.image} width="100%" height="100%" radius={radii.xl}/> : null}
         <Thirds/>
         <View style={styles.overTop}><Over text={data.hint}/>{data.status ? <Over text={data.status} dot={accent.brand}/> : null}</View>
       </View>
