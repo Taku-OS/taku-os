@@ -1,7 +1,7 @@
 #!/system/bin/sh
 set -eu
 
-# Also cover direct invocations outside init, before the broker/resolver execs.
+# Also cover direct invocations outside init, before the broker/display/resolver execs.
 export TMPDIR=/data/local/agentos/tmp
 
 if [ "${1:-}" = resolver ]; then

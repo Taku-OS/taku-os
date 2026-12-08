@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Static contract checks for enforcing Taku SELinux policies (Android 17 / API 37)."""
+import os
 import pathlib
 import re
-import os
 import subprocess
 import tempfile
 import unittest
@@ -18,19 +18,23 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertNotRegex(broker, r'allow taku_broker\s+\S+:security[^;]*(?:setenforce|load_policy)')
         self.assertNotRegex(broker, r'allow taku_broker selinuxfs:file[^;]*(?:write|w_file_perms)')
 
-    def test_device_regression_denials_are_granted_read_only(self):
+    def test_broker_and_magpie_enforcing_probes_are_read_only(self):
         broker = self.read_te('taku_broker.te')
+        self.assertIn('activity_task_service', broker)
+        self.assertIn('thermal_service', broker)
         self.assertIn('get_prop(taku_broker, { custom_version_prop build_attestation_prop })', broker)
         self.assertNotRegex(broker, r'set_prop\(taku_broker,[^)]*(?:custom_version_prop|build_attestation_prop)')
         self.assertIn('r_dir_file(taku_broker, keychain_data_file)', broker)
         self.assertNotRegex(broker, r'allow taku_broker keychain_data_file:[^;]*(?:write|create|w_file_perms)')
-        self.assertIn('thermal_service', self.read_te('taku_display.te'))
-        display = self.read_te('taku_display.te')
-        self.assertIn('allow taku_display surfaceflinger:unix_stream_socket { read write };', display)
-        self.assertNotRegex(display, r'allow taku_display surfaceflinger:unix_stream_socket[^;]*(?:connectto|create)')
         magpie = self.read_te('taku_magpie.te')
         self.assertIn('allow taku_magpie taku_codex_exec:file getattr;', magpie)
         self.assertNotRegex(magpie, r'allow taku_magpie[^;]*taku_codex_exec:file[^;]*(?:execute|rx_file_perms)')
+
+    def test_display_can_use_thermal_service_and_surfaceflinger_vsync_channel(self):
+        display = self.read_te('taku_display.te')
+        self.assertIn('thermal_service', display)
+        self.assertIn('allow taku_display surfaceflinger:unix_stream_socket { read write getattr getopt shutdown };', display)
+        self.assertNotRegex(display, r'allow taku_display surfaceflinger:unix_stream_socket[^;]*(?:connectto|create|setopt|bind|listen|accept)')
 
     def read_te(self, name):
         return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
@@ -77,51 +81,6 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertRegex(runtime_rc, r'service taku_netguard\b[\s\S]*?\bgroup root system shell\b')
         self.assertRegex(runtime_rc, r'service taku_broker\b[\s\S]*?\bgroup system shell inet input graphics\b')
         self.assertRegex(runtime_rc, r'service taku_display\b[\s\S]*?\bgroup system shell inet input graphics\b')
-
-    def test_runtime_temporary_directory_is_configured_and_writable_by_services(self):
-        runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
-        services = dict(re.findall(r'^service (\w+)[^\n]*\n((?:[ \t]+[^\n]*\n|\n)*)', runtime_rc, re.M))
-        for service in ('taku_broker', 'taku_display', 'taku_resolver'):
-            self.assertIn('setenv TMPDIR /data/local/agentos/tmp', services[service])
-            self.assertIn('user system', services[service])
-            policy = self.read_te(service + '.te')
-            self.assertRegex(policy, rf'allow {service} taku_data_file:dir (?:create|rw)_dir_perms;')
-            self.assertRegex(policy, rf'allow {service} taku_data_file:(?:file|\{{ file lnk_file sock_file \}}) create_file_perms;')
-        self.assertIn('mkdir /data/local/agentos/tmp 0700 system system', runtime_rc)
-        contexts = (SEPOLICY_DIR / 'file_contexts').read_text(encoding='utf-8')
-        self.assertRegex(contexts, re.escape('/data/local/agentos(/.*)?') + r'\s+u:object_r:taku_data_file:s0')
-
-        # Exercise all three exec paths, including the early broker/resolver
-        # returns, with an incorrect inherited TMPDIR and no init environment.
-        with tempfile.TemporaryDirectory() as directory:
-            root = pathlib.Path(directory)
-            app_process = root / 'app_process'
-            app_process.write_text('#!/bin/sh\nprintf "%s\\n" "$TMPDIR" "$2"\n', encoding='utf-8')
-            app_process.chmod(0o755)
-            am = root / 'am'
-            am.write_text('#!/bin/sh\necho RUNNING_UNLOCKED\n', encoding='utf-8')
-            am.chmod(0o755)
-            host = root / 'taku-display-host'
-            host.write_text((ROOT / 'system/display/taku-display-host').read_text()
-                            .replace('/system/bin/sh', '/bin/sh')
-                            .replace('/data/local/agentos/tmp', str(root / 'tmp'))
-                            .replace('/system/bin/app_process', str(app_process)))
-            host.chmod(0o755)
-            launcher = root / 'start'
-            launcher.write_text((ROOT / 'image/runtime/start').read_text(encoding='utf-8')
-                                .replace('/system/bin/app_process', str(app_process))
-                                .replace('/system_ext/bin/taku-display-host', str(host))
-                                .replace('/system/bin/am', str(am))
-                                .replace('/data/local/agentos', str(root)), encoding='utf-8')
-            for role, java_class in (('broker', 'TaskBroker'), ('display', 'VirtualDisplayHost'), ('resolver', 'ResolverBridge')):
-                for inherited in (None, '/nonexistent-ro-dir'):
-                    env = dict(os.environ)
-                    env.pop('TMPDIR', None)
-                    if inherited is not None:
-                        env['TMPDIR'] = inherited
-                    result = subprocess.run(['/bin/sh', str(launcher), role], env=env,
-                                            text=True, capture_output=True, timeout=5, check=True)
-                    self.assertEqual(result.stdout.splitlines(), [str(root / 'tmp'), 'org.agentos.lab.' + java_class])
 
     def test_broker_transitions_only_at_the_dedicated_display_entry(self):
         contexts = self.read_te('file_contexts')
@@ -269,6 +228,83 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertNotIn('MagpieGatewayAuth.waitForToken', codex_server)
         self.assertIn('MagpieWorkerRelay.BASE_URL', model_conn)
         self.assertIn('"TAKU_MAGPIE_WORKER_TOKEN"', model_conn)
+
+    def test_runtime_tmpdir_and_no_mksh_heredocs_in_device_sh_binaries(self):
+        """BUG-0076: non-root runtime services have writable TMPDIR and device sh_binary scripts avoid mksh heredocs."""
+        runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
+        restore_idx = runtime_rc.index('restorecon_recursive /data/local/agentos')
+        self.assertIn('mkdir /data/local/agentos/tmp 0700 system system', runtime_rc[:restore_idx])
+        services = dict(re.findall(r'^service (\w+)[^\n]*\n((?:[ \t]+[^\n]*\n|\n)*)', runtime_rc, re.M))
+        for service in ('taku_broker', 'taku_display', 'taku_resolver'):
+            self.assertIn('setenv TMPDIR /data/local/agentos/tmp', services[service])
+            self.assertIn('user system', services[service])
+            policy = self.read_te(service + '.te')
+            if service == 'taku_resolver':
+                # The resolver is a loopback DNS bridge, not a runtime file consumer.
+                self.assertNotRegex(policy, r'allow\s+taku_resolver\s+[^:;]*\btaku_data_file\b')
+                continue
+            self.assertRegex(policy, rf'allow {service} taku_data_file:dir (?:create|rw)_dir_perms;')
+            self.assertRegex(
+                policy,
+                rf'allow {service} taku_data_file:(?:file|\{{ file lnk_file sock_file \}}) create_file_perms;',
+            )
+        contexts = (SEPOLICY_DIR / 'file_contexts').read_text(encoding='utf-8')
+        self.assertRegex(contexts, re.escape('/data/local/agentos(/.*)?') + r'\s+u:object_r:taku_data_file:s0')
+
+        # Exercise all three exec paths, including the early broker/resolver returns,
+        # with an unset or unwritable inherited TMPDIR and no init environment.
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            app_process = root / 'app_process'
+            app_process.write_text('#!/bin/sh\nprintf "%s\\n" "$TMPDIR" "$2"\n', encoding='utf-8')
+            app_process.chmod(0o755)
+            am = root / 'am'
+            am.write_text('#!/bin/sh\necho RUNNING_UNLOCKED\n', encoding='utf-8')
+            am.chmod(0o755)
+            host = root / 'taku-display-host'
+            host.write_text((ROOT / 'system/display/taku-display-host').read_text()
+                            .replace('/system/bin/sh', '/bin/sh')
+                            .replace('/data/local/agentos/tmp', str(root / 'tmp'))
+                            .replace('/system/bin/app_process', str(app_process)))
+            host.chmod(0o755)
+            launcher = root / 'start'
+            launcher.write_text(
+                (ROOT / 'image/runtime/start').read_text(encoding='utf-8')
+                .replace('/system/bin/app_process', str(app_process))
+                .replace('/system_ext/bin/taku-display-host', str(host))
+                .replace('/system/bin/am', str(am))
+                .replace('/data/local/agentos', str(root)),
+                encoding='utf-8',
+            )
+            for role, java_class in (('broker', 'TaskBroker'), ('display', 'VirtualDisplayHost'), ('resolver', 'ResolverBridge')):
+                for inherited in (None, '/nonexistent-ro-dir'):
+                    env = dict(os.environ)
+                    env.pop('TMPDIR', None)
+                    if inherited is not None:
+                        env['TMPDIR'] = inherited
+                    result = subprocess.run(
+                        ['/bin/sh', str(launcher), role],
+                        env=env,
+                        text=True,
+                        capture_output=True,
+                        timeout=5,
+                        check=True,
+                    )
+                    self.assertEqual(result.stdout.splitlines(), [str(root / 'tmp'), 'org.agentos.lab.' + java_class])
+
+        bp_text = (ROOT / 'Android.bp').read_text(encoding='utf-8')
+        sh_srcs = re.findall(r'sh_binary\s*\{[^}]*?\bsrc:\s*"([^"]+)"', bp_text, re.DOTALL)
+        self.assertIn('system/display/phone-display', sh_srcs)
+        for rel in sh_srcs:
+            script = ROOT / rel
+            self.assertTrue(script.is_file(), f'missing sh_binary source: {rel}')
+            for lineno, line in enumerate(script.read_text(encoding='utf-8').splitlines(), 1):
+                code = line.split('#', 1)[0]
+                self.assertNotIn(
+                    '<<',
+                    code,
+                    f'{rel}:{lineno} uses heredoc/here-string, which fails in Android mksh when TMPDIR is unwritable',
+                )
 
 
 if __name__ == '__main__':

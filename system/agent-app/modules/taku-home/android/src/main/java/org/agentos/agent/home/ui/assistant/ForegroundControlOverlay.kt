@@ -21,8 +21,10 @@ internal class ForegroundControlOverlay private constructor(private val context:
   private var button: Button? = null
   private var owner = ""
   private var deadline = 0L
+  // Why the current owner's controls went away; reported back on its next heartbeat.
+  private var ended = ""
   private val expire = Runnable {
-    if (button != null && SystemClock.uptimeMillis() >= deadline) stop("Control connection lost")
+    if (button != null && SystemClock.uptimeMillis() >= deadline) stop(HEARTBEAT_LOST)
   }
 
   fun update(input: JSONObject): JSONObject {
@@ -32,16 +34,23 @@ internal class ForegroundControlOverlay private constructor(private val context:
       if (input.optBoolean("begin")) {
         if (button != null && owner != requested) error("FOREGROUND_BUSY")
         owner = requested
+        ended = ""
         attach()
       }
       if (button != null && owner == requested) {
-        deadline = SystemClock.uptimeMillis() + 1500
+        deadline = SystemClock.uptimeMillis() + HEARTBEAT_TIMEOUT_MS
         main.removeCallbacks(expire)
-        main.postDelayed(expire, 1500)
+        main.postDelayed(expire, HEARTBEAT_TIMEOUT_MS)
       }
-    } else if (owner == requested) detach()
-    return JSONObject().put("visible", button != null && owner == requested)
+    } else if (owner == requested) {
+      // The broker removed its own controls; a late heartbeat must not read this as Take Over.
+      if (button != null) ended = OVERLAY_HIDDEN
+      detach()
+    }
+    val visible = button != null && owner == requested
+    return JSONObject().put("visible", visible)
       .put("uid", Process.myUid())
+      .apply { if (!visible && owner == requested && ended.isNotEmpty()) put("ended", ended) }
   }
 
   private fun attach() {
@@ -53,7 +62,7 @@ internal class ForegroundControlOverlay private constructor(private val context:
       setTextColor(Color.WHITE)
       setBackgroundColor(Color.rgb(26, 32, 42))
       setPadding((20 * density).toInt(), (8 * density).toInt(), (20 * density).toInt(), (8 * density).toInt())
-      setOnClickListener { stop("User took over") }
+      setOnClickListener { stop(USER_TAKEOVER) }
     }
     val layout = WindowManager.LayoutParams(
       WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -81,6 +90,8 @@ internal class ForegroundControlOverlay private constructor(private val context:
 
   private fun stop(reason: String) {
     // Remove the controls first. Heartbeats cannot reattach; only a new explicit start can.
+    // The broker revokes the agent turn for USER_TAKEOVER only; HEARTBEAT_LOST lets it start again.
+    ended = reason
     detach()
     Thread({
       runCatching {
@@ -91,6 +102,12 @@ internal class ForegroundControlOverlay private constructor(private val context:
   }
 
   companion object {
+    // Each broker heartbeat forks `content call` (~1.2 s on Pixel 9). Keep several rounds of
+    // margin; ForegroundHeartbeat.OVERLAY_TIMEOUT_MS must stay equal (host-tested).
+    const val HEARTBEAT_TIMEOUT_MS = 6_000L
+    const val HEARTBEAT_LOST = "HEARTBEAT_LOST"
+    const val USER_TAKEOVER = "USER_TAKEOVER"
+    const val OVERLAY_HIDDEN = "OVERLAY_HIDDEN"
     private var instance: ForegroundControlOverlay? = null
     fun get(context: Context): ForegroundControlOverlay = instance
       ?: ForegroundControlOverlay(context.applicationContext).also { instance = it }

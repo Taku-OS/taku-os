@@ -36,51 +36,77 @@ final class ForegroundDevice {
         state(result).requireSafe();return result;
     }
 
+    /** One accessibility read of the application window that matches an authoritative WMS state. */
+    static final class Tree implements AutoCloseable {
+        final JSONArray rows=new JSONArray();
+        final Map<String,AccessibilityNodeInfo> nodes=new LinkedHashMap<>();
+        final List<AccessibilityWindowInfo> windows=new ArrayList<>();
+        public void close(){for(var node:nodes.values())node.recycle();for(var window:windows)window.recycle();nodes.clear();windows.clear();}
+    }
     static final class Snapshot implements AutoCloseable {
         final JSONObject system;
         final ForegroundSession.State state;
-        final JSONArray tree=new JSONArray();
-        final Map<String,AccessibilityNodeInfo> nodes=new LinkedHashMap<>();
-        final List<AccessibilityWindowInfo> windows=new ArrayList<>();
+        final JSONArray tree;
+        final Map<String,AccessibilityNodeInfo> nodes;
+        private final Tree source;
         String png, imageHash, content;
-        Snapshot(JSONObject value)throws Exception { system=value;state=state(value);png=value.getString("png");imageHash=imageHash(png); }
-        public void close(){for(var node:nodes.values())node.recycle();for(var window:windows)window.recycle();}
+        Snapshot(JSONObject value,Tree read)throws Exception {
+            system=value;state=state(value);png=value.getString("png");imageHash=imageHash(png);
+            source=read;tree=read.rows;nodes=read.nodes;
+        }
+        public void close(){source.close();}
     }
+    /**
+     * Screenshot and tree must describe the same page. The tree is read before and after the
+     * screenshot under one unchanged WMS state (window, activity, UID, user, size, rotation,
+     * key/focus epochs, lock/secure); an identical tree on both sides brackets the pixels.
+     * Pixel-only motion (cursor, spinner, video) is tolerated; see ForegroundFrame.
+     */
     static Snapshot capture(Guard guard)throws Exception {
         guard.check(); // Includes caller/turn, sensitive-app policy, lock, secure and display state.
-        Snapshot snapshot=new Snapshot(system("capture"));
-        try {
+        JSONObject before=system("state");
+        ForegroundSession.State expected=state(before);
+        try(Tree settled=tree(before,expected)) {
             guard.check();
+            JSONObject shot=system("capture");
+            if(!expected.equals(state(shot)))throw new IOException("FRAME_CHANGED");
+            guard.check();
+            Snapshot snapshot=new Snapshot(shot,tree(shot,expected));
+            try {
+                ForegroundFrame.requireSettled(expected,state(system("state")),settled.rows,snapshot.tree);
+                guard.check();
+                snapshot.content=ForegroundFrame.content(snapshot.imageHash,snapshot.tree);
+                return snapshot;
+            }catch(Exception failure){snapshot.close();throw failure;}
+        }
+    }
+    private static Tree tree(JSONObject system,ForegroundSession.State state)throws Exception {
+        Tree read=new Tree();
+        try {
             UiAutomation ui=BrokerUiAutomation.get();
             var all=ui.getWindowsOnAllDisplays();
             List<AccessibilityWindowInfo> windows=all.get(0);
             // Recycle every returned display, not just the selected one.
-            for(int i=0;i<all.size();i++)snapshot.windows.addAll(all.valueAt(i));
+            for(int i=0;i<all.size();i++)read.windows.addAll(all.valueAt(i));
             AccessibilityWindowInfo selected=null;
             if(windows!=null)for(var window:windows) {
                 if(window.getType()!=AccessibilityWindowInfo.TYPE_APPLICATION)continue;
                 Rect rect=new Rect();window.getBoundsInScreen(rect);
-                if(rect.left!=snapshot.system.getInt("left")||rect.top!=snapshot.system.getInt("top")
-                        ||rect.width()!=snapshot.state.width()||rect.height()!=snapshot.state.height())continue;
+                if(rect.left!=system.getInt("left")||rect.top!=system.getInt("top")
+                        ||rect.width()!=state.width()||rect.height()!=state.height())continue;
                 AccessibilityNodeInfo root=window.getRoot();
                 if(root==null)continue;
-                boolean matches=snapshot.state.app().contentEquals(root.getPackageName());root.recycle();
+                boolean matches=state.app().contentEquals(root.getPackageName());root.recycle();
                 if(matches&&(selected==null||window.getLayer()>selected.getLayer()))selected=window;
             }
             if(selected!=null) {
                 AccessibilityNodeInfo root=selected.getRoot();
-                if(root!=null)walk(snapshot,root,"0",false,0);
+                if(root!=null)walk(read,root,"0",false,0);
             }
-            // Never return a screenshot from one page paired with a tree from another.
-            JSONObject after=system("capture");
-            if(!snapshot.state.equals(state(after))||!snapshot.imageHash.equals(imageHash(after.getString("png"))))
-                throw new IOException("FRAME_CHANGED");
-            guard.check();
-            snapshot.content=hash(snapshot.imageHash+snapshot.tree.toString());
-            return snapshot;
-        }catch(Exception failure){snapshot.close();throw failure;}
+            return read;
+        }catch(Exception failure){read.close();throw failure;}
     }
-    private static void walk(Snapshot snapshot,AccessibilityNodeInfo node,String id,boolean inherited,int depth)throws Exception {
+    private static void walk(Tree snapshot,AccessibilityNodeInfo node,String id,boolean inherited,int depth)throws Exception {
         if(snapshot.nodes.size()>=512||depth>50){node.recycle();throw new IOException("UI_TREE_LIMIT");}
         snapshot.nodes.put(id,node);
         boolean sensitive=inherited||node.isPassword()||node.isAccessibilityDataSensitive();
@@ -95,7 +121,7 @@ final class ForegroundDevice {
         if(!sensitive) {
             row.put("text",bounded(node.getText())).put("description",bounded(node.getContentDescription()));
         }
-        snapshot.tree.put(row);
+        snapshot.rows.put(row);
         for(int i=0;i<node.getChildCount();i++) {
             AccessibilityNodeInfo child=node.getChild(i);
             if(child!=null)walk(snapshot,child,id+"."+i,sensitive,depth+1);
