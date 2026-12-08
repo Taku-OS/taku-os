@@ -35,10 +35,13 @@ jobs:
           node-version: '22'
       - run: npm --prefix tooling/app-kit/api ci --ignore-scripts --no-audit --no-fund
       - run: npm --prefix tooling/app-kit/api test
+  # The Expo companion's source checks, one job per check so they run side by side.
+  # Not an Android build. Each job installs from the lockfile with install scripts off
+  # (.github/actions/agent-app-setup).
   agent-app:
-    # Dependency security and source checks for the Expo companion. Not an Android build.
+    # Dependency security and configuration: audit, signatures, patches, Expo and prebuild.
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     defaults:
       run:
         working-directory: system/agent-app
@@ -46,23 +49,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '24.22.2'
-          cache: npm
-          cache-dependency-path: system/agent-app/package-lock.json
-      # Fails on npm releases that predate the package.json "allowScripts" policy,
-      # before any dependency install script can run.
-      - run: npm approve-scripts --allow-scripts-pending
-      - run: node scripts/check-dependency-lock.cjs
-      # Source checks need no downloaded native grammar sources. Verify packages
-      # before executing any dependency code, and skip all install hooks in CI.
-      - run: npm ci --ignore-scripts --no-fund
+      - uses: ./.github/actions/agent-app-setup
       - name: npm audit (all severities, zero findings required)
         run: node scripts/audit-dependencies.cjs
       - run: npm audit signatures
-      - run: npm run patch:markdown
-      - run: npm run prepare:feed-assets
       - run: node scripts/patch-enriched-markdown.cjs --check
       # Validate against the installed SDK's bundled version map so Expo
       # releases cannot change the expected versions for a locked install.
@@ -72,11 +62,6 @@ jobs:
       - run: npm run doctor
         env:
           EXPO_OFFLINE: '1'
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm test
-      - name: Verify build tooling is absent from the Android bundle
-        run: npm run check:audit-boundary
       # Runs the config plugins (Gradle checksum pin, manifest, fonts) against the SDK
       # template. Generates android/ only; no Gradle build or Android SDK needed.
       - run: node node_modules/expo/bin/cli prebuild --platform android --no-install
@@ -88,6 +73,48 @@ jobs:
           path: system/agent-app/out/security/*.json
           retention-days: 30
           if-no-files-found: warn
+  agent-app-typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/agent-app-setup
+      - run: npm run typecheck
+        working-directory: system/agent-app
+  agent-app-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/agent-app-setup
+      - run: npm run lint
+        working-directory: system/agent-app
+  agent-app-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/agent-app-setup
+      - run: npm test
+        working-directory: system/agent-app
+  agent-app-bundle:
+    # Builds the production Android JavaScript bundle and verifies build tooling stays out of it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/agent-app-setup
+      - name: Verify build tooling is absent from the Android bundle
+        run: npm run check:audit-boundary
+        working-directory: system/agent-app
   plugin-host:
     strategy:
       fail-fast: false
