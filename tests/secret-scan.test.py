@@ -40,6 +40,34 @@ class SecretScanAllowlist(unittest.TestCase):
             with self.subTest(digest=digest):
                 self.assert_path_bound_allowlist('system/audio-engine/rom-input-lock.json', digest)
 
+    def test_lock_file_digest_of_a_source_path_is_not_a_key(self):
+        # A regenerated lock maps credential-named sources to fresh content digests.
+        fresh = hashlib.sha256(b'regenerated lock entry').hexdigest()
+        token = 'Zx9Qv3Lm8Rt2Wk7Np4Hs6Jd1Fb5Gc0Ya'
+        cases = (
+            ('system/audio-engine/rom-input-lock.json', f'"system/audio-engine/src/AudioOpenAccessProvider.kt": "{fresh}",', 0),
+            ('image/runtime-assets.lock.json', f'  "system/relay/BridgeAuth.kt": "{fresh}"', 0),
+            # The same entry outside a lock file, a key-shaped name or a non-digest value stays a finding.
+            ('system/audio-engine/notes.json', f'"system/audio-engine/src/AudioOpenAccessProvider.kt": "{fresh}",', 1),
+            ('system/audio-engine/rom-input-lock.json', f'"apiKey": "{fresh}",', 1),
+            ('system/audio-engine/rom-input-lock.json', f'"system/relay/BridgeAuth.kt": "{token}",', 1),
+            # Only a whole line of the digest shape is allowed: a key beside it keeps both findings.
+            ('system/audio-engine/rom-input-lock.json', f'"BridgeAuth.kt": "{fresh}", "accessKey": "{token}"', 2),
+        )
+        config = SCRIPT.parents[1] / '.gitleaks.toml'
+        for relative, line, expected in cases:
+            with self.subTest(path=relative, line=line), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / 'source'
+                path = root / relative
+                path.parent.mkdir(parents=True)
+                path.write_text('{\n' + line + '\n}\n')
+                report = Path(directory) / 'report.json'
+                result = subprocess.run([
+                    SCANNER, 'dir', '.', '--config', str(config),
+                    '--redact=100', '--no-banner', '--report-format', 'json',
+                    '--report-path', str(report)], cwd=root, capture_output=True, text=True)
+                self.assertEqual(len(json.loads(report.read_text())), expected, result.stderr)
+
     def assert_path_bound_allowlist(self, reviewed_path, known):
         config = SCRIPT.parents[1] / '.gitleaks.toml'
         with tempfile.TemporaryDirectory() as directory:
