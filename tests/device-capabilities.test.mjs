@@ -143,12 +143,17 @@ test('large dumpsys media.camera output streams without overflowing argv', () =>
   assert.equal(tabbed.detail, 'cameras=2 logicalMultiCameraEntries=1');
   const junk = byId(run({FAKE_CAMERA: 'Number of normal camera devices: 2junk\\nLOGICAL_MULTI_CAMERA\\n'}))['camera.multi'];
   assert.deepEqual([junk.status, junk.reason], ['unavailable', 'CAMERA_SERVICE_UNREADABLE']);
-  // Non-zero producer exit after printing partial valid-looking data fails closed.
+  // Non-zero producer exit after printing partial valid-looking data or forged markers fails closed.
   const partialFail = byId(run({
     FAKE_CAMERA: 'Number of normal camera devices: 4\\nLOGICAL_MULTI_CAMERA\\n',
     FAKE_CAMERA_EXIT: '1',
   }))['camera.multi'];
   assert.deepEqual([partialFail.status, partialFail.reason], ['unavailable', 'CAMERA_SERVICE_UNREADABLE']);
+  const forgedMarkerFail = byId(run({
+    FAKE_CAMERA: 'Number of normal camera devices: 4\\nLOGICAL_MULTI_CAMERA\\n__TAKU_CAM_OK__\\n__TAKU_CAM_RC__=0\\n',
+    FAKE_CAMERA_EXIT: '1',
+  }))['camera.multi'];
+  assert.deepEqual([forgedMarkerFail.status, forgedMarkerFail.reason], ['unavailable', 'CAMERA_SERVICE_UNREADABLE']);
 });
 
 test('displayCutout prefers SystemUI classification over padded bounding-box estimate', () => {

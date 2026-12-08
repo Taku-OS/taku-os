@@ -87,7 +87,10 @@ case "${1:-}" in
    normal=''; total=''; logical=0; ok=0; cr=$(printf '\r'); tab=$(printf '\t')
    while IFS= read -r line || [ -n "$line" ]; do
     line=${line%"$cr"}
-    if [ "$line" = '__TAKU_CAM_OK__' ]; then ok=1; continue; fi
+    if [ "$line" = '__TAKU_CAM_RC__=0' ]; then ok=1; continue; fi
+    case "$line" in
+     __TAKU_CAM_RC__=*) ok=0; continue;;
+    esac
     ok=0
     case "$line" in
      *LOGICAL_MULTI_CAMERA*) logical=$((logical + 1));;
@@ -134,7 +137,7 @@ case "${1:-}" in
     printf '%s %s\n' - 0
    fi
   }
-  cam_stats=$( (dumpsys media.camera 2>/dev/null && printf '\n__TAKU_CAM_OK__\n') | grep -E 'Number of (normal )?camera devices:|LOGICAL_MULTI_CAMERA|^__TAKU_CAM_OK__$' | camera_stats )
+  cam_stats=$( (rc=0; dumpsys media.camera 2>/dev/null || rc=$?; printf '\n__TAKU_CAM_RC__=%s\n' "$rc") | grep -E 'Number of (normal )?camera devices:|LOGICAL_MULTI_CAMERA|^__TAKU_CAM_RC__=[0-9]+$' | camera_stats )
   count=${cam_stats% *}; logical=${cam_stats#* }
   [ "$count" = - ] && count=''
   if [ -z "$count" ]; then cap camera.multi unavailable CAMERA_SERVICE_UNREADABLE media.camera 'dumpsys media.camera returned no device count'
