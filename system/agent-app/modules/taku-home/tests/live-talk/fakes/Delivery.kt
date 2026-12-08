@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+// Host-test fake: only the members LiveTalk touches.
+package org.agentos.agent.home.assistant
+import android.content.Context
+import android.os.ParcelFileDescriptor
+import org.json.JSONObject
+internal data class LiveInput(val itemId: String, val text: String)
+internal data class LiveRequest(val sessionId: String, val threadId: String, val callId: String, val version: Long, val inputs: List<LiveInput>, val requestId: String = "test-request") {
+  val text = inputs.joinToString("\n", transform = LiveInput::text)
+}
+internal data class LiveReceipt(val state: String, val taskId: String? = null, val code: String? = null) {
+  val pending get() = state == "deliveryUnknown"
+  val accepted get() = state == "accepted" || state == "queued"
+}
+internal class LiveTalkDelivery {
+  val submitted = mutableListOf<LiveRequest>()
+  val steered = mutableListOf<Triple<String, String, String>>()
+  val answered = mutableListOf<Pair<String, JSONObject>>()
+  var onSubmit: (LiveRequest) -> LiveReceipt = { LiveReceipt("notSent") }
+  var onTask: suspend (String, LiveRequest, String) -> JSONObject = { _, _, _ -> JSONObject() }
+  var onSteer: suspend (String, String, String) -> JSONObject = { _, _, _ -> JSONObject().put("state", "accepted") }
+  var onPendingRequest: (String, String?) -> JSONObject? = { _, _ -> null }
+  /** Gateway reads by method, for history tests; the default answers like an empty gateway. */
+  var onGateway: (String, JSONObject) -> JSONObject = { _, _ -> JSONObject() }
+  val gatewayReads = mutableListOf<Pair<String, JSONObject>>()
+  /** Suspends preloads until completed, to model a gateway slower than the connection. */
+  var preloadGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+  suspend fun history(scope: String, threadId: String?, taskId: String?, limit: Int, allowed: () -> Boolean): String =
+    LiveHistoryContext.query(scope, threadId, taskId, limit) { method, args ->
+      if (!allowed()) throw GatewayException("INPUT_REVOKED", "History request expired")
+      gatewayReads.add(method to args); onGateway(method, args)
+    }
+  suspend fun recentHistory(threadId: String): List<Pair<String, String>> {
+    preloadGate?.await()
+    val args = JSONObject().put("threadId", threadId).put("refresh", true)
+    gatewayReads.add("readSession" to args)
+    return LiveHistoryContext.recent(onGateway("readSession", args))
+  }
+  suspend fun reconcileArchived(thread: String, session: String): LiveRequest? = null
+  suspend fun reconcile(request: LiveRequest) = LiveReceipt("notSent")
+  suspend fun task(method: String, request: LiveRequest, taskId: String, allowed: () -> Boolean = { true }): JSONObject {
+    if (!allowed()) throw GatewayException("INPUT_REVOKED", "request revoked before dispatch")
+    return onTask(method, request, taskId)
+  }
+  private var threadCount = 0
+  suspend fun createThread() = "thread-${++threadCount}"
+  suspend fun submit(request: LiveRequest, allowed: () -> Boolean, screenshot: ParcelFileDescriptor?): LiveReceipt {
+    if (!allowed()) return LiveReceipt("notSent", code = "INPUT_REVOKED")
+    submitted.add(request)
+    return onSubmit(request)
+  }
+  val sameTurnSteers = mutableListOf<Boolean>()
+  suspend fun steer(thread: String, turn: String, text: String, allowed: () -> Boolean, sameTurn: Boolean = false): JSONObject {
+    if (!allowed()) throw GatewayException("INPUT_REVOKED", "request revoked before dispatch")
+    steered.add(Triple(thread, turn, text)); sameTurnSteers.add(sameTurn)
+    return onSteer(thread, turn, text)
+  }
+  suspend fun pendingRequest(thread: String, turn: String?): JSONObject? = onPendingRequest(thread, turn)
+  suspend fun answer(thread: String, key: String, response: JSONObject, allowed: () -> Boolean) {
+    if (!allowed()) throw GatewayException("INPUT_REVOKED", "request revoked before dispatch")
+    answered.add(key to response)
+  }
+}
+internal class AssistantException(val code: String, message: String): RuntimeException(message)
+internal class GatewayException(val code: String, message: String): RuntimeException(message)
+internal object AssistantSession { const val MAX_TEXT = 16_000 }
+internal object VoiceState { const val LEVEL_HISTORY = 32 }
+internal object LiveTalkSetup {
+  fun service(code: String, provider: String?, settings: JSONObject?): String? = null
+  fun missingKey(code: String) = false
+  fun readAudioSettings(context: Context) = JSONObject()
+}
