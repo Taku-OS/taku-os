@@ -335,6 +335,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             if (failure.getCandidates() != null) {
                 try { env.put("candidates", failure.getCandidates()); } catch (Exception ignored) { }
             }
+            if (failure.getReason() != null) {
+                try { env.put("reason", failure.getReason()).put("message", failure.getMessage()); } catch (Exception ignored) { }
+            }
             out.putString("result", env.toString());
             return out;
         } catch (Exception failure) {

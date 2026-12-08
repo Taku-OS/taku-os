@@ -269,6 +269,7 @@ final class NativeBridge {
    }else if("shortcuts".equals(input.optString("op")) || "recordings".equals(input.optString("op"))){
     String code=ShortcutEngine.normalizeErrorCode(failure);
     error.put("code",code).put("message",code);
+    if(failure instanceof ShortcutFailure reasoned)error.put("reason",reasoned.getReason()).put("message",reasoned.getDetail());
     if(failure instanceof ShortcutEngine.AmbiguousSelectorException ambiguous){
      error.put("candidates",ShortcutMatcher.INSTANCE.candidatesToJson(ambiguous.getCandidates()));
     }

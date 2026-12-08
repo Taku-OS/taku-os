@@ -47,7 +47,7 @@ internal class ShortcutEngine(
             "APP_INPUT_CONFIRMATION_REQUIRED", "MODEL_ACCESS_DISABLED",
             "WORKSPACE_LAUNCH_CLEANUP_FAILED", "ANDROID_USER_CHANGED",
             "AI_UNAVAILABLE", "TRIGGER_NOT_FOUND", "CYCLE_DETECTED", "SETTING_NOT_ALLOWED",
-            "HTTP_FAILED", "CLIPBOARD_UNAVAILABLE", "STORAGE_FULL",
+            "HTTP_FAILED", "CLIPBOARD_UNAVAILABLE", "STORAGE_FULL", "COMPILE_FAILED",
         )
 
         @JvmStatic
@@ -167,6 +167,17 @@ internal class ShortcutEngine(
             JSONObject().put("count", 0).put("items", JSONArray()).put("summary", "")
 
         fun runSystemAi(prompt: String, timeoutMs: Int, deadlineNanos: Long): String? = null
+
+        /**
+         * One System AI answer for `shortcuts/compileGoal`. Unlike [runSystemAi] (where
+         * `aiTransform` has its own fallback), a failure says why: [ShortcutFailure]
+         * `AI_UNAVAILABLE` with reason `paused`, `assistant_off`, `no_model`, `busy`, `timeout` or
+         * `unavailable`.
+         */
+        @Throws(IOException::class)
+        fun compileWithSystemAi(prompt: String, timeoutMs: Int, deadlineNanos: Long): String =
+            runSystemAi(prompt, timeoutMs, deadlineNanos)?.takeIf { it.isNotBlank() }
+                ?: throw ShortcutFailure("AI_UNAVAILABLE", "unavailable", "System AI is unavailable right now.")
 
         fun postNotification(title: String, body: String, channel: String, deadlineNanos: Long): Boolean = true
 
@@ -749,7 +760,7 @@ internal class ShortcutEngine(
         val apps = env.listLaunchableApps()
         val deadline = env.nanoTime() + TimeUnit.SECONDS.toNanos(15)
         val compiled = ShortcutFlow.compileGoal(goal, apps) { prompt ->
-            env.runSystemAi(prompt, 12_000, deadline)
+            env.compileWithSystemAi(prompt, 12_000, deadline)
         }
         if (createDraft) {
             val def = ShortcutDefinition.fromJson(compiled.getJSONObject("definition"))
@@ -3528,3 +3539,9 @@ internal object ShortcutDeviceSignals {
         }
     }
 }
+
+/**
+ * A Shortcut error with a machine-readable [reason] and a user-facing [detail], returned next to
+ * the error code (`{ok:false,code,reason,message}`) so callers can say what to fix.
+ */
+internal class ShortcutFailure(code: String, val reason: String, val detail: String) : IOException(code)

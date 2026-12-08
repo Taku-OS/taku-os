@@ -628,63 +628,51 @@ internal object ShortcutFlow {
     }
 
     /**
-     * Compiles a natural-language goal into a validated `taku.shortcut/1` portable definition.
-     * Uses on-device System AI when available and falls back to deterministic template synthesis so
-     * compilation always returns a valid runnable shortcut.
+     * Compiles a natural-language goal into a validated `taku.shortcut/1` portable definition with
+     * System AI. There is no offline fallback: a keyword template cannot know that it matches the
+     * goal or honours its constraints, so failures are reported instead of returning another flow.
+     *
+     * [aiRunner] returns the model's text or throws [ShortcutFailure] `AI_UNAVAILABLE` with a
+     * reason. A reply that is not a valid definition fails with `COMPILE_FAILED`.
      */
     @Throws(IOException::class)
     fun compileGoal(
         goal: String,
         availableApps: List<JSONObject>,
-        aiRunner: ((String) -> String?)?,
+        aiRunner: (String) -> String,
     ): JSONObject {
         val trimmedGoal = goal.trim()
         if (trimmedGoal.isEmpty() || trimmedGoal.length > 500) {
             throw IOException("INVALID_ARGUMENT")
         }
+        val raw = aiRunner(compilerPrompt(trimmedGoal, availableApps))
+        val candidate = extractJsonObject(raw)
+            ?: throw ShortcutFailure("COMPILE_FAILED", "invalid_output", "System AI did not return a flow for this goal. Try rewording it.")
+        val parsed = try {
+            ShortcutDefinition.fromJson(candidate)
+        } catch (_: IOException) {
+            throw ShortcutFailure("COMPILE_FAILED", "invalid_definition", "System AI returned a flow that is not valid. Try rewording the goal.")
+        }
+        return JSONObject()
+            .put("compiledBy", "system_ai")
+            .put("definition", parsed.toPortableJson())
+    }
 
-        val appsSummary = availableApps.take(20).joinToString("\n") { app ->
+    private fun compilerPrompt(goal: String, availableApps: List<JSONObject>): String = buildString {
+        append("You are the Taku OS Shortcut Compiler. Output ONLY one JSON object conforming to schema \"taku.shortcut/1\", with no markdown fences or commentary.\n")
+        append("Root keys: schema (\"taku.shortcut/1\"), title (1-80 chars), optional appId, inputs, steps.\n")
+        append("inputs: {\"name\": {\"type\": \"string\"|\"number\"|\"boolean\"|\"choice\", \"label\": \"...\", optional \"default\", \"choices\" (for choice), \"required\"}}. Reference values as {{name}}.\n")
+        append("Every step has a unique id matching [a-z][a-z0-9_]{0,31}, an op, and an optional label.\n")
+        append("Ops: launch, waitFor, read, click, scroll, setText, switchApp, setVar, if, repeat, tryCatch, parallel, delay, return, callShortcut, kvGet, kvSet, deviceEnv, settingGet, settingSet, clipboardGet, clipboardSet, mediaControl, httpFetch, memorySearch, aiTransform, notify.\n")
+        append("setVar: {output, transform: template|extractNumber|trim|lowercase|uppercase|length|regex|replace|math|jsonPath, template | source, pattern, replacement, mathOp: add|sub|mul|div, operand}. ")
+        append("return: {outputs: {\"name\": \"{{var}}\"}}.\n")
+        append("Writable settings allowlist: system/screen_brightness, system/screen_off_timeout, system/accelerometer_rotation, global/zen_mode, global/low_power, global/stay_on_while_plugged_in.\n")
+        append("Include only the steps the goal needs. Honour every constraint in the goal: never add notify, launch, switchApp, settingSet, clipboardSet, mediaControl or httpFetch unless the goal asks for it. If no app UI is needed, omit appId and launch.\n")
+        val apps = availableApps.take(20).joinToString("\n") { app ->
             "- ${app.optString("label")} -> appId=${app.optString("appId")}"
         }
-
-        if (aiRunner != null) {
-            val prompt = buildString {
-                append("You are the Taku OS Shortcut Compiler. Output ONLY a single valid JSON object conforming to schema \"taku.shortcut/1\" with NO markdown fences.\n")
-                append("Allowed ops: launch, waitFor, read, click, scroll, setText, switchApp, setVar, if, repeat, tryCatch, parallel, delay, return, callShortcut, kvGet, kvSet, deviceEnv, settingGet, settingSet, clipboardGet, clipboardSet, mediaControl, httpFetch, memorySearch, aiTransform, notify.\n")
-                append("Inputs support types string, number, boolean, choice (with optional default and choices).\n")
-                append("Writable settings allowlist: system/screen_brightness, system/screen_off_timeout, system/accelerometer_rotation, global/zen_mode, global/low_power, global/stay_on_while_plugged_in.\n")
-                append("If no app UI is needed, omit appId and launch.\n")
-                if (appsSummary.isNotEmpty()) {
-                    append("Installed apps:\n").append(appsSummary).append("\n")
-                }
-                append("User goal: ").append(trimmedGoal).append("\n")
-                append("Return valid JSON with keys: schema, title, inputs, steps (and optional appId).")
-            }
-            val raw = try {
-                aiRunner(prompt)
-            } catch (_: Exception) {
-                null
-            }
-            if (!raw.isNullOrBlank()) {
-                val candidate = extractJsonObject(raw)
-                if (candidate != null) {
-                    try {
-                        val parsed = ShortcutDefinition.fromJson(candidate)
-                        return JSONObject()
-                            .put("compiledBy", "system_ai")
-                            .put("definition", parsed.toPortableJson())
-                    } catch (_: Exception) {
-                        // Fall through to deterministic compiler
-                    }
-                }
-            }
-        }
-
-        val deterministic = synthesizeDeterministicGoal(trimmedGoal, availableApps)
-        val parsed = ShortcutDefinition.fromJson(deterministic)
-        return JSONObject()
-            .put("compiledBy", "deterministic")
-            .put("definition", parsed.toPortableJson())
+        if (apps.isNotEmpty()) append("Installed apps:\n").append(apps).append("\n")
+        append("User goal: ").append(goal)
     }
 
     private fun extractJsonObject(raw: String): JSONObject? {
@@ -696,188 +684,5 @@ internal object ShortcutFlow {
         } catch (_: Exception) {
             null
         }
-    }
-
-    private fun synthesizeDeterministicGoal(goal: String, availableApps: List<JSONObject>): JSONObject {
-        val lower = goal.lowercase(Locale.US)
-        val title = goal.trim().replaceFirstChar { it.uppercaseChar() }.take(64)
-
-        // Battery / brightness / power guard
-        if (lower.contains("battery") || lower.contains("power") || lower.contains("brightness") || lower.contains("dim")) {
-            val pct = extractNumberOrNull(goal)?.toInt()?.coerceIn(5, 95) ?: 25
-            return JSONObject()
-                .put("schema", ShortcutDefinition.SCHEMA)
-                .put("title", title)
-                .put("inputs", JSONObject())
-                .put(
-                    "steps",
-                    JSONArray()
-                        .put(JSONObject().put("id", "s1").put("op", "deviceEnv").put("label", "Read battery state").put("output", "env"))
-                        .put(
-                            JSONObject()
-                                .put("id", "s2")
-                                .put("op", "if")
-                                .put("label", "Battery below $pct%?")
-                                .put("condition", JSONObject().put("op", "lt").put("left", "{{env.batteryLevel}}").put("right", pct.toString()))
-                                .put(
-                                    "then",
-                                    JSONArray()
-                                        .put(
-                                            JSONObject()
-                                                .put("id", "s3")
-                                                .put("op", "settingSet")
-                                                .put("label", "Dim brightness")
-                                                .put("namespace", "system")
-                                                .put("key", "screen_brightness")
-                                                .put("value", "64"),
-                                        )
-                                        .put(
-                                            JSONObject()
-                                                .put("id", "s4")
-                                                .put("op", "notify")
-                                                .put("label", "Alert low battery")
-                                                .put("title", title)
-                                                .put("body", "Battery is {{env.batteryLevel}}% (below $pct%). Dimmed screen.")
-                                                .put("channel", "island"),
-                                        ),
-                                )
-                                .put(
-                                    "else",
-                                    JSONArray().put(
-                                        JSONObject()
-                                            .put("id", "s5")
-                                            .put("op", "setVar")
-                                            .put("output", "summary")
-                                            .put("template", "Battery is {{env.batteryLevel}}% (at or above $pct%)."),
-                                    ),
-                                ),
-                        ),
-                )
-        }
-
-        // Focus / DND / silent
-        if (lower.contains("focus") || lower.contains("dnd") || lower.contains("do not disturb") || lower.contains("zen")) {
-            val enable = !lower.contains("off") && !lower.contains("disable")
-            val targetVal = if (enable) "1" else "0"
-            return JSONObject()
-                .put("schema", ShortcutDefinition.SCHEMA)
-                .put("title", title)
-                .put("inputs", JSONObject())
-                .put(
-                    "steps",
-                    JSONArray()
-                        .put(
-                            JSONObject()
-                                .put("id", "s1")
-                                .put("op", "settingSet")
-                                .put("label", if (enable) "Enable Focus Mode" else "Disable Focus Mode")
-                                .put("namespace", "global")
-                                .put("key", "zen_mode")
-                                .put("value", targetVal),
-                        )
-                        .put(
-                            JSONObject()
-                                .put("id", "s2")
-                                .put("op", "notify")
-                                .put("label", "Post Focus update")
-                                .put("title", title)
-                                .put("body", if (enable) "Do Not Disturb enabled." else "Do Not Disturb disabled.")
-                                .put("channel", "island"),
-                        ),
-                )
-        }
-
-        // Wallet balance check
-        val walletApp = availableApps.firstOrNull { it.optString("packageName") == "org.taku.walletfixture" }
-        if (walletApp != null && (lower.contains("wallet") || lower.contains("balance"))) {
-            val threshold = extractNumberOrNull(goal)?.toInt() ?: 100
-            return JSONObject()
-                .put("schema", ShortcutDefinition.SCHEMA)
-                .put("title", title)
-                .put("appId", walletApp.optString("appId"))
-                .put("inputs", JSONObject())
-                .put(
-                    "steps",
-                    JSONArray()
-                        .put(JSONObject().put("id", "s1").put("op", "launch").put("label", "Open Wallet"))
-                        .put(
-                            JSONObject()
-                                .put("id", "s2")
-                                .put("op", "click")
-                                .put("label", "Refresh balance")
-                                .put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/refresh_balance"))
-                                .put("heal", true)
-                                .put("timeoutMs", 5000),
-                        )
-                        .put(
-                            JSONObject()
-                                .put("id", "s3")
-                                .put("op", "read")
-                                .put("label", "Read balance")
-                                .put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/available_balance"))
-                                .put("heal", true)
-                                .put("field", "text")
-                                .put("output", "balance_text")
-                                .put("timeoutMs", 5000),
-                        )
-                        .put(
-                            JSONObject()
-                                .put("id", "s4")
-                                .put("op", "setVar")
-                                .put("output", "balance_num")
-                                .put("transform", "extractNumber")
-                                .put("source", "{{balance_text}}"),
-                        )
-                        .put(
-                            JSONObject()
-                                .put("id", "s5")
-                                .put("op", "notify")
-                                .put("label", "Report balance")
-                                .put("title", title)
-                                .put("body", "Wallet balance: {{balance_text}} (threshold $threshold)")
-                                .put("channel", "island"),
-                        ),
-                )
-        }
-
-        // Memory / notes / briefing / summary
-        return JSONObject()
-            .put("schema", ShortcutDefinition.SCHEMA)
-            .put("title", title)
-            .put("inputs", JSONObject())
-            .put(
-                "steps",
-                JSONArray()
-                    .put(JSONObject().put("id", "s1").put("op", "deviceEnv").put("label", "Read device context").put("output", "env"))
-                    .put(
-                        JSONObject()
-                            .put("id", "s2")
-                            .put("op", "memorySearch")
-                            .put("label", "Search Taku Memory")
-                            .put("query", goal.take(80))
-                            .put("limit", 5)
-                            .put("output", "memories"),
-                    )
-                    .put(
-                        JSONObject()
-                            .put("id", "s3")
-                            .put("op", "aiTransform")
-                            .put("label", "Generate AI result")
-                            .put("mode", "summarize")
-                            .put("prompt", "Fulfill this user request concisely using device state ({{env}}) and memory ({{memories}}): $goal")
-                            .put("fallbackTemplate", "$title — battery {{env.batteryLevel}}%, {{memories.count}} memory match(es).")
-                            .put("output", "result")
-                            .put("timeoutMs", 15000),
-                    )
-                    .put(
-                        JSONObject()
-                            .put("id", "s4")
-                            .put("op", "notify")
-                            .put("label", "Notify user")
-                            .put("title", title)
-                            .put("body", "{{result}}")
-                            .put("channel", "island"),
-                    ),
-            )
     }
 }

@@ -4111,7 +4111,11 @@ class ActionRecorderActivity : Activity() {
                     val res = client.compileGoal(goal, createDraft = true)
                     main.post {
                         when (res) {
-                            is ShortcutClient.Result.Error -> showBanner("Compile failed: ${res.code}", true)
+                            // No draft is created on failure; the service's message says what to fix.
+                            is ShortcutClient.Result.Error -> showBanner(
+                                if (res.reason != null) "Couldn't compile: ${res.message}" else "Compile failed: ${res.code}",
+                                true,
+                            )
                             is ShortcutClient.Result.Ok -> {
                                 val draft = res.data.optJSONObject("draft")
                                 val by = res.data.optString("compiledBy", "studio")

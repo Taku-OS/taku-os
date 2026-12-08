@@ -44,6 +44,7 @@ object ShortcutEngineTest {
         testResilienceParallelKvHttpClipboardMediaTypedInputsAndTrace()
         testStoreRecoveryAndSizeLimits()
         testFlowSafetyGuards()
+        testCompileGoalReportsAiFailure()
         println("ALL $passed SHORTCUT ENGINE TESTS PASSED")
     }
 
@@ -2029,11 +2030,15 @@ object ShortcutEngineTest {
                 // Templates + CompileGoal + Export/Import round-trip
                 val templates = engine.dispatch("shortcuts/templates", JSONObject()).getJSONArray("templates")
                 check(templates.length() >= 3, "Must return built-in starter templates")
-                val compiled = engine.dispatch(
-                    "shortcuts/compileGoal",
-                    JSONObject().put("goal", "Dim screen if battery is below 20%").put("createDraft", true),
-                )
-                check(compiled.has("draft"), "compileGoal with createDraft=true must create a draft")
+                // The AI answers with prose, not a flow: compile fails and no draft is created.
+                val draftsBefore = engine.dispatch("recordings/drafts", JSONObject()).getJSONArray("drafts").length()
+                expectCode("COMPILE_FAILED") {
+                    engine.dispatch(
+                        "shortcuts/compileGoal",
+                        JSONObject().put("goal", "Dim screen if battery is below 20%").put("createDraft", true),
+                    )
+                }
+                check(engine.dispatch("recordings/drafts", JSONObject()).getJSONArray("drafts").length() == draftsBefore, "Failed compile must not create a draft")
 
                 val exported = engine.dispatch("shortcuts/export", JSONObject().put("shortcutId", saved.getString("shortcutId")))
                 check(exported.getString("format") == "taku.shortcut.bundle/1", "Export bundle format mismatch")
@@ -2464,6 +2469,75 @@ object ShortcutEngineTest {
                 check(store.outputState(runId) == "available", "Outputs cached after success")
                 engine.onPackagesBlocked(setOf("org.taku.notes"))
                 check(store.outputState(runId) != "available", "Blocking the switched-to app must evict outputs")
+            } finally {
+                engine.shutdown()
+                dir.deleteRecursively()
+            }
+        }
+
+    // ---- Suite 22: compileGoal never substitutes an unrelated flow ----
+
+    private fun testCompileGoalReportsAiFailure() =
+        runTest("compileGoal reports why System AI failed and never returns an unrelated flow") {
+            val dir = Files.createTempDirectory("taku-sc-compile").toFile()
+            val env = FakeEnv()
+            val engine = ShortcutEngine(ShortcutStore(dir, env.clockMs), env)
+            val goal = "Create a flow with a number input named amount, default 21. Multiply amount by 2 and return the result. " +
+                "Do not open apps, send notifications, or change any settings."
+            fun draftCount() = engine.dispatch("recordings/drafts", JSONObject()).getJSONArray("drafts").length()
+            try {
+                // AI unavailable (SC-01): a reasoned error, no draft, no keyword template.
+                env.aiResponder = null
+                try {
+                    engine.dispatch("shortcuts/compileGoal", JSONObject().put("goal", goal).put("createDraft", true))
+                    throw AssertionError("compileGoal must fail when System AI is unavailable")
+                } catch (failure: ShortcutFailure) {
+                    check(failure.message == "AI_UNAVAILABLE" && failure.reason == "unavailable", "Expected AI_UNAVAILABLE/unavailable, got ${failure.message}/${failure.reason}")
+                    check(failure.detail.isNotBlank(), "Failure must carry a user-facing message")
+                }
+                check(draftCount() == 0, "No draft may be created when compiling fails")
+
+                // The model's own failure reason is passed through unchanged.
+                val busyEnv = object : ShortcutEngine.Environment by env {
+                    override fun compileWithSystemAi(prompt: String, timeoutMs: Int, deadlineNanos: Long): String =
+                        throw ShortcutFailure("AI_UNAVAILABLE", "assistant_off", "Taku AI is off for Taku Assistant.")
+                }
+                val offEngine = ShortcutEngine(ShortcutStore(dir, env.clockMs), busyEnv)
+                try {
+                    offEngine.dispatch("shortcuts/compileGoal", JSONObject().put("goal", goal))
+                    throw AssertionError("compileGoal must fail")
+                } catch (failure: ShortcutFailure) {
+                    check(failure.reason == "assistant_off", "Reason must be kept, got ${failure.reason}")
+                } finally {
+                    offEngine.shutdown()
+                }
+
+                // The prompt carries the goal's constraints and asks for nothing extra.
+                var seenPrompt = ""
+                env.aiResponder = { prompt ->
+                    seenPrompt = prompt
+                    """Here is the flow: {"schema":"taku.shortcut/1","title":"Double amount","inputs":{"amount":{"type":"number","label":"Amount","default":21}},""" +
+                        """"steps":[{"id":"double","op":"setVar","output":"result","transform":"math","source":"{{amount}}","mathOp":"mul","operand":"2"},""" +
+                        """{"id":"done","op":"return","outputs":{"result":"{{result}}"}}]}"""
+                }
+                val compiled = engine.dispatch("shortcuts/compileGoal", JSONObject().put("goal", goal).put("createDraft", true))
+                check(seenPrompt.contains(goal) && seenPrompt.contains("never add notify"), "Prompt must include the goal and the no-extra-steps rule")
+                check(compiled.getString("compiledBy") == "system_ai", "Only System AI compiles goals")
+                val def = compiled.getJSONObject("definition")
+                check(def.getJSONObject("inputs").getJSONObject("amount").getString("type") == "number", "amount input kept")
+                val ops = (0 until def.getJSONArray("steps").length()).map { def.getJSONArray("steps").getJSONObject(it).getString("op") }
+                check(ops == listOf("setVar", "return"), "Flow must contain exactly what the goal asked for: $ops")
+                check(compiled.has("draft") && draftCount() == 1, "Successful compile creates one draft")
+
+                // A reply that is not a valid definition fails instead of falling back.
+                env.aiResponder = { """{"schema":"taku.shortcut/1","title":"Bad","inputs":{},"steps":[{"id":"x","op":"teleport"}]}""" }
+                try {
+                    engine.dispatch("shortcuts/compileGoal", JSONObject().put("goal", goal).put("createDraft", true))
+                    throw AssertionError("Invalid model output must fail")
+                } catch (failure: ShortcutFailure) {
+                    check(failure.message == "COMPILE_FAILED" && failure.reason == "invalid_definition", "Expected COMPILE_FAILED/invalid_definition")
+                }
+                check(draftCount() == 1, "Invalid model output creates no draft")
             } finally {
                 engine.shutdown()
                 dir.deleteRecursively()

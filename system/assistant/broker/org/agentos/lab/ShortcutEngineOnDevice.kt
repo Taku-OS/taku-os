@@ -72,6 +72,9 @@ internal object ShortcutEngineOnDevice {
         return PhoneNativeTools.failure(envelope.toString())
     }
 
+    /** The assistant's Taku AI consumer; its text scene is "App text processing". */
+    private const val AI_CONSUMER = "org.agentos.assistant"
+
     private object DeviceEnvironment : ShortcutEngine.Environment {
         override val uiBackend: AndroidUiAccess.Backend = AndroidUiAccess.DEVICE_BACKEND
 
@@ -288,13 +291,52 @@ internal object ShortcutEngineOnDevice {
 
         override fun runSystemAi(prompt: String, timeoutMs: Int, deadlineNanos: Long): String? = try {
             val req = JSONObject()
-                .put("consumer", "org.agentos.assistant")
+                .put("consumer", AI_CONSUMER)
                 .put("role", "text")
                 .put("prompt", prompt.take(7_800))
             val resp = SystemAi.generate(req)
             resp.optString("text").ifBlank { null }
         } catch (_: Exception) {
             null
+        }
+
+        /**
+         * Same consumer and route as [runSystemAi] (the assistant's Taku AI switch and "App text
+         * processing"), but checks why it cannot run first, as notification AI actions do.
+         */
+        override fun compileWithSystemAi(prompt: String, timeoutMs: Int, deadlineNanos: Long): String {
+            fun unavailable(reason: String, detail: String): Nothing = throw ShortcutFailure("AI_UNAVAILABLE", reason, detail)
+            val config = try {
+                SystemAi.config()
+            } catch (_: Exception) {
+                unavailable("unavailable", "System AI is unavailable right now.")
+            }
+            if (!config.optBoolean("enabled")) {
+                unavailable("paused", "Taku AI is paused. Resume it in Taku AI settings to compile flows.")
+            }
+            if (config.optJSONObject("apps")?.optBoolean(AI_CONSUMER, false) != true) {
+                unavailable("assistant_off", "Taku AI is off for Taku Assistant. Turn it on in Taku AI settings to compile flows.")
+            }
+            val bound = try {
+                MagpieSettings.binding(AI_CONSUMER, "text").isNotEmpty()
+            } catch (_: Exception) {
+                false
+            }
+            if (!bound) unavailable("no_model", "No model is set for App text processing. Choose one in Taku AI settings.")
+            if (prompt.length > 7_800) unavailable("unavailable", "The goal is too long for System AI.")
+            val text = try {
+                SystemAi.generate(JSONObject().put("consumer", AI_CONSUMER).put("role", "text").put("prompt", prompt))
+                    .optString("text")
+            } catch (e: Exception) {
+                when (SystemAi.errorCode(e)) {
+                    "rate_limited" -> unavailable("busy", "System AI is busy. Try again shortly.")
+                    "timeout" -> unavailable("timeout", "System AI did not answer in time. Try again.")
+                    "disabled" -> unavailable("assistant_off", "Taku AI is off for Taku Assistant. Turn it on in Taku AI settings to compile flows.")
+                    else -> unavailable("unavailable", "System AI is unavailable right now.")
+                }
+            }
+            if (text.isBlank()) unavailable("unavailable", "System AI returned an empty answer.")
+            return text
         }
 
         override fun postNotification(title: String, body: String, channel: String, deadlineNanos: Long): Boolean = try {

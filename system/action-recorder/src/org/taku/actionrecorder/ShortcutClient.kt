@@ -25,6 +25,8 @@ internal class ShortcutClient(private val context: Context) {
             val code: String,
             val message: String,
             val candidates: JSONArray? = null,
+            /** Set when the service explains the failure; [message] is then user-facing. */
+            val reason: String? = null,
         ) : Result()
     }
 
@@ -45,7 +47,7 @@ internal class ShortcutClient(private val context: Context) {
             } else {
                 val code = envelope.optString("code", "SOURCE_UNAVAILABLE")
                 val msg = envelope.optString("message", code)
-                Result.Error(code, msg, envelope.optJSONArray("candidates"))
+                Result.Error(code, msg, envelope.optJSONArray("candidates"), envelope.optString("reason").ifEmpty { null })
             }
         } catch (failure: Exception) {
             Result.Error("SOURCE_UNAVAILABLE", failure.message ?: "Request failed")
