@@ -39,12 +39,18 @@ if [ "$include_google_apps" = "true" ]; then
     python3 /taku/image/google_services.py --source /src/vendor/gapps
     python3 /taku/image/google_apps.py --source /src/vendor/taku-google-apps
 fi
-if [ -z "${TAKU_PREINSTALL_TRYON:-}" ]; then
-    TAKU_PREINSTALL_TRYON=$(python3 -c "import json; print('true' if json.load(open('/taku/emulator-input.json')).get('tryonPreinstall') else 'false')")
-fi
-if [ "$TAKU_PREINSTALL_TRYON" != "true" ] && [ "$TAKU_PREINSTALL_TRYON" != "false" ]; then
-    echo "Invalid TAKU_PREINSTALL_TRYON=$TAKU_PREINSTALL_TRYON (expected true or false)" >&2
-    exit 1
+sealed_tryon=$(python3 -c "import json; print('true' if json.load(open('/taku/emulator-input.json')).get('tryonPreinstall') else 'false')")
+if [ -n "${TAKU_PREINSTALL_TRYON:-}" ]; then
+    if [ "$TAKU_PREINSTALL_TRYON" != "true" ] && [ "$TAKU_PREINSTALL_TRYON" != "false" ]; then
+        echo "Invalid TAKU_PREINSTALL_TRYON=$TAKU_PREINSTALL_TRYON (expected true or false)" >&2
+        exit 1
+    fi
+    if [ "$TAKU_PREINSTALL_TRYON" != "$sealed_tryon" ]; then
+        echo "TAKU_PREINSTALL_TRYON=$TAKU_PREINSTALL_TRYON conflicts with sealed emulator-input.json (tryonPreinstall=$sealed_tryon)" >&2
+        exit 1
+    fi
+else
+    TAKU_PREINSTALL_TRYON="$sealed_tryon"
 fi
 export TAKU_PREINSTALL_TRYON
 if [ "$TAKU_PREINSTALL_TRYON" = "true" ]; then
@@ -86,6 +92,9 @@ product="out/target/product/$target_device"
 if [ -f /taku/system/taku-surf/Android.bp ]; then
     test -s "$product/system_ext/app/TakuSurf/TakuSurf.apk"
     test -s "$product/system_ext/overlay/TakuSurfBrowserOverlay.apk"
+fi
+if [ "$TAKU_PREINSTALL_TRYON" = "true" ]; then
+    test -s "$product/system_ext/app/TakuTryOn/TakuTryOn.apk"
 fi
 python3 /taku/image/emulator/verify-abi.py --product "$product" --abi "$abi" --omitted "${omitted_modules[@]}"
 python3 /taku/image/emulator/prepare-audio.py --product "$product" > /results/emulator-audio.json

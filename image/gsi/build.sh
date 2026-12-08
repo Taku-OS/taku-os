@@ -19,12 +19,18 @@ if [ "${TAKU_INCLUDE_GOOGLE_APPS:-false}" != "false" ]; then
     echo "The GSI is Vanilla; TAKU_INCLUDE_GOOGLE_APPS must be false" >&2
     exit 1
 fi
-if [ -z "${TAKU_PREINSTALL_TRYON:-}" ]; then
-    TAKU_PREINSTALL_TRYON=$(python3 -c "import json; print('true' if json.load(open('/taku/emulator-input.json')).get('tryonPreinstall') else 'false')")
-fi
-if [ "$TAKU_PREINSTALL_TRYON" != "true" ] && [ "$TAKU_PREINSTALL_TRYON" != "false" ]; then
-    echo "Invalid TAKU_PREINSTALL_TRYON=$TAKU_PREINSTALL_TRYON (expected true or false)" >&2
-    exit 1
+sealed_tryon=$(python3 -c "import json; print('true' if json.load(open('/taku/emulator-input.json')).get('tryonPreinstall') else 'false')")
+if [ -n "${TAKU_PREINSTALL_TRYON:-}" ]; then
+    if [ "$TAKU_PREINSTALL_TRYON" != "true" ] && [ "$TAKU_PREINSTALL_TRYON" != "false" ]; then
+        echo "Invalid TAKU_PREINSTALL_TRYON=$TAKU_PREINSTALL_TRYON (expected true or false)" >&2
+        exit 1
+    fi
+    if [ "$TAKU_PREINSTALL_TRYON" != "$sealed_tryon" ]; then
+        echo "TAKU_PREINSTALL_TRYON=$TAKU_PREINSTALL_TRYON conflicts with sealed emulator-input.json (tryonPreinstall=$sealed_tryon)" >&2
+        exit 1
+    fi
+else
+    TAKU_PREINSTALL_TRYON="$sealed_tryon"
 fi
 export TAKU_PREINSTALL_TRYON
 if [ "$TAKU_PREINSTALL_TRYON" = "true" ]; then

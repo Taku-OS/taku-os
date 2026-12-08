@@ -277,6 +277,38 @@ class EmulatorScripts(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('TAKU_GAPPS_DIR', result.stderr)
 
+    def test_emu64a_tryon_sealed_contract_and_arch_independent_apk_check(self):
+        script = (Path(__file__).resolve().parents[1] / 'image/devices/emu64a/build.sh').read_text()
+        import re
+        match = re.search(r'(sealed_tryon=\$\([\s\S]*?export TAKU_PREINSTALL_TRYON)', script)
+        self.assertIsNotNone(match)
+        snippet = match.group(1)
+        for sealed, env_val, expect_ok, expect_out in (
+            (False, None, True, 'false'),
+            (False, 'false', True, 'false'),
+            (False, 'true', False, None),
+            (True, None, True, 'true'),
+            (True, 'true', True, 'true'),
+            (True, 'false', False, None),
+            (False, 'bad', False, None),
+        ):
+            with self.subTest(sealed=sealed, env=env_val), tempfile.TemporaryDirectory() as temp:
+                manifest = Path(temp) / 'emulator-input.json'
+                manifest.write_text(json.dumps({'tryonPreinstall': sealed}))
+                body = snippet.replace('/taku/emulator-input.json', str(manifest)) + '\nprintf "%s" "$TAKU_PREINSTALL_TRYON"\n'
+                env = {'PATH': os.environ['PATH']}
+                if env_val is not None:
+                    env['TAKU_PREINSTALL_TRYON'] = env_val
+                result = subprocess.run(['bash', '-c', 'set -euo pipefail\n' + body],
+                                        capture_output=True, text=True, env=env, check=False)
+                self.assertEqual(result.returncode == 0, expect_ok, result.stderr)
+                if expect_ok:
+                    self.assertEqual(result.stdout, expect_out)
+        # TryOn APK existence check must precede the arm64-only device gate so x86_64 also enforces it.
+        apk_check = 'test -s "$product/system_ext/app/TakuTryOn/TakuTryOn.apk"'
+        self.assertIn(apk_check, script)
+        self.assertLess(script.index(apk_check), script.index('if [ "$arch" = arm64 ]; then'))
+
     def test_windows_launcher_defaults(self):
         script = (self.ROOT / 'windows/Start-Taku.ps1').read_text()
         for needle in ('[int]$Cores = 4', '[int]$RamMB = 4096', '-accel-check', 'HypervisorPlatform',

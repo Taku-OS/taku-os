@@ -148,6 +148,23 @@ class ArtifactBoundary(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((results/'baseline-receipt.json').exists())
 
+    def test_resolver_rejects_commented_loopback_or_external_nameserver(self):
+        for body in (
+            '# nameserver 127.0.0.1\nnameserver 192.0.2.1\n',
+            'nameserver 127.0.0.1\nnameserver 8.8.8.8\n',
+            '; nameserver 127.0.0.1\n',
+        ):
+            with self.subTest(body=body):
+                product, results = self.fixture(omit='resolver')
+                target = next((product / 'obj/PACKAGING/target_files_intermediates').glob('*.zip'))
+                with zipfile.ZipFile(target, 'a') as archive:
+                    archive.writestr('SYSTEM_EXT/etc/resolv.conf', body)
+                result = subprocess.run([sys.executable, str(ROOT / 'image/verify-artifacts.py'),
+                                         str(product), str(results)], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Missing loopback resolver', result.stderr)
+                self.assertFalse((results / 'baseline-receipt.json').exists())
+
     def test_assistant_default_permissions_are_part_of_the_image(self):
         entry='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
         result,results=self.invoke(omit=entry)
@@ -312,8 +329,9 @@ class ArtifactBoundary(unittest.TestCase):
         self.assertNotEqual(p.returncode,0);self.assertIn('dev/RE artifacts',p.stderr)
         p,_=self.invoke(extra_entries={'SYSTEM_EXT/bin/taku-rea-mcp':b'leak'})
         self.assertNotEqual(p.returncode,0);self.assertIn('dev/RE artifacts',p.stderr)
-        p,_=self.invoke(extra_entries={'SYSTEM_EXT/priv-app/TakuCameraEffect/TakuCameraEffect.apk':b'leak'})
-        self.assertNotEqual(p.returncode,0);self.assertIn('dev/RE artifacts',p.stderr)
+        for cam_path in ('SYSTEM_EXT/framework/taku-camera-effect.apk', 'SYSTEM_EXT/etc/init/taku-camera-effect.rc'):
+            p,_=self.invoke(extra_entries={cam_path:b'leak'})
+            self.assertNotEqual(p.returncode,0);self.assertIn('dev/RE artifacts',p.stderr)
         p,_=self.invoke(init_rc_text='service taku_magpie /system_ext/bin/magpie\n    seclabel u:r:su:s0\n')
         self.assertNotEqual(p.returncode,0);self.assertIn('u:r:su:s0',p.stderr)
         p,_=self.invoke(assistant_manifest=b'<manifest><receiver android:name=".JevTestTrigger"/></manifest>')

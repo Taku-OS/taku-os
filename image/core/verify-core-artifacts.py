@@ -376,6 +376,18 @@ def image_sizes(archive, names):
     return {'images': sizes, 'totalBytes': sum(sizes.values())}
 
 
+def _active_nameservers(raw_bytes):
+    servers = []
+    for line in raw_bytes.decode('utf-8', errors='strict').splitlines():
+        active = line.split('#', 1)[0].split(';', 1)[0].strip()
+        if not active:
+            continue
+        fields = active.split()
+        if fields[0] == 'nameserver':
+            servers.append(fields[1] if len(fields) == 2 else '')
+    return servers
+
+
 def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROOT, tryon_preinstall=False):
     """Run every Core gate on an open target-files ZipFile; raise CoreViolation."""
     config = config or load_config()
@@ -393,8 +405,13 @@ def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROO
             raise CoreViolation('Missing requested TryOn integration: ' + tryon_entry)
     if 'SYSTEM/etc/resolv.conf' in names:
         raise CoreViolation('Core resolver configuration must not be installed in system')
-    if ('SYSTEM_EXT/etc/resolv.conf' not in names
-            or b'nameserver 127.0.0.1' not in archive.read('SYSTEM_EXT/etc/resolv.conf')):
+    if 'SYSTEM_EXT/etc/resolv.conf' not in names:
+        raise CoreViolation('Missing loopback resolver configuration')
+    try:
+        nameservers = _active_nameservers(archive.read('SYSTEM_EXT/etc/resolv.conf'))
+    except UnicodeDecodeError as error:
+        raise CoreViolation('Invalid loopback resolver configuration: ' + str(error))
+    if not nameservers or any(server != '127.0.0.1' for server in nameservers):
         raise CoreViolation('Missing loopback resolver configuration')
     product_props = properties(archive, 'PRODUCT/etc/build.prop') if 'PRODUCT/etc/build.prop' in names else {}
     for key, token in config['requiredProductProperties'].items():

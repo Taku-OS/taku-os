@@ -586,7 +586,7 @@ def verify_signatures(inputs):
                        ['otaPackageSignatureVerified','payloadSignatureVerified','avbSignatureVerified'])):
         raise SystemExit('Signature verification does not prove this candidate')
     return evidence,frozen
-def validate_carrier_candidate(snap):
+def validate_carrier_candidate(snap, preinstall_tryon=False):
     """Accept a rebound derivative or an exact clean full-workspace snapshot."""
     import runpy
     manifest=json.loads((snap/'input-manifest.json').read_text())
@@ -611,12 +611,28 @@ def validate_carrier_candidate(snap):
         commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT).strip()
         if subprocess.check_output(['git','status','--porcelain'],cwd=ROOT):
             raise SystemExit('Fresh carrier snapshot requires a clean Git checkout')
-        fresh,key=snapshot()
+        fresh,key=snapshot(preinstall_tryon=True) if preinstall_tryon else snapshot()
         if (key!=manifest['digest'] or fresh.resolve()!=snap.resolve()
                 or subprocess.check_output(['git','status','--porcelain'],cwd=ROOT)
                 or subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT).strip()!=commit):
             raise SystemExit('Fresh carrier snapshot differs from the clean checkout')
     return runpy.run_path(str(snap/'image/carrier_defaults.py'))['declaration']()
+
+
+def _snapshot_uses_hardened_default(snap):
+    for rel in ('image/devices/tokay/build.sh', 'image/build.sh'):
+        p = snap / rel
+        if p.is_file() and 'release_variant.py resolve' in p.read_text(errors='replace'):
+            return True
+    return False
+
+
+def _allows_legacy_camera_receipt(snap, previous_run_input, reuse_frozen_snapshot):
+    if not reuse_frozen_snapshot or previous_run_input is None:
+        return False
+    if 'releaseHardened' in previous_run_input:
+        return False
+    return not _snapshot_uses_hardened_default(snap)
 
 
 def has_camera_runtime(snapshot):
@@ -779,8 +795,10 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     else:
         build_variant=check_build_variant(previous_run_input,inherit_variant)
     release_hardened=check_release_variant(previous_run_input,inherit_variant,build_variant=build_variant)
-    legacy_recorded=inherit_variant and 'releaseHardened' not in (previous_run_input or {})
-    check_camera_variant(snapshot_input[0] if snapshot_input else ROOT,build_variant,release_hardened,legacy_recorded=legacy_recorded)
+    reuse_frozen=bool(snapshot_input) and inherit_variant
+    precheck_target=snapshot_input[0] if snapshot_input else ROOT
+    legacy_recorded=_allows_legacy_camera_receipt(precheck_target,previous_run_input,reuse_frozen)
+    check_camera_variant(precheck_target,build_variant,release_hardened,legacy_recorded=legacy_recorded)
     tryon_preinstall=check_tryon_preinstall(previous_run_input,inherit_variant,build_variant)
     cpus,memory,swap,machine=container_resources(resources)
     if subprocess.run(['docker','container','inspect',NAME],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
@@ -791,10 +809,11 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     run('docker','volume','inspect',REFERENCE,stdout=subprocess.DEVNULL)
     run('docker','volume','inspect',PREVIOUS,stdout=subprocess.DEVNULL)
     snap,key=snapshot_input if snapshot_input else (snapshot(preinstall_tryon=True) if tryon_preinstall else snapshot());OUT.mkdir(exist_ok=True)
-    check_camera_variant(snap,build_variant,release_hardened,legacy_recorded=legacy_recorded)
+    check_camera_variant(snap,build_variant,release_hardened,
+                         legacy_recorded=_allows_legacy_camera_receipt(snap,previous_run_input,reuse_frozen))
     if tryon_preinstall:
         verify_tryon_snapshot(snap)
-    carrier=validate_carrier_candidate(snap)
+    carrier=validate_carrier_candidate(snap,preinstall_tryon=tryon_preinstall)
     google=None
     if (snap/'image/google-services.lock.json').is_file():
         google=runpy.run_path(str(ROOT/'image/google_services.py'))['build_mount'](snap,ROOT)
@@ -996,10 +1015,11 @@ def updater_preview(base,profile):
     if accepted['runInputSha256']!=hashlib.sha256(frozen_inputs).hexdigest():
         raise SystemExit('Updater preview parent differs from immutable export')
     snap,key=integration_snapshot(base,profile)
-    check_camera_variant(snap,build_variant,release_hardened,legacy_recorded=('releaseHardened' not in current))
+    check_camera_variant(snap,build_variant,release_hardened,
+                         legacy_recorded=_allows_legacy_camera_receipt(snap,current,True))
     if tryon_preinstall:
         verify_tryon_snapshot(snap)
-    validate_carrier_candidate(snap)
+    validate_carrier_candidate(snap,preinstall_tryon=tryon_preinstall)
     stamp=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     results=OUT/'updater-previews'/(stamp+'-'+key[:16]);results.mkdir(parents=True)
     preview_name=NAME+'-updater-'+stamp
@@ -1075,10 +1095,11 @@ def google_apps_preview(candidate,telephony=False):
     if accepted['runInputSha256']!=hashlib.sha256(frozen_inputs).hexdigest():
         raise SystemExit('Internal app preview parent differs from immutable export')
     snap=OUT/'snapshots'/candidate;manifest=json.loads((snap/'input-manifest.json').read_text())
-    check_camera_variant(snap,build_variant,release_hardened,legacy_recorded=('releaseHardened' not in current))
+    check_camera_variant(snap,build_variant,release_hardened,
+                         legacy_recorded=_allows_legacy_camera_receipt(snap,current,True))
     if tryon_preinstall:
         verify_tryon_snapshot(snap)
-    carrier=validate_carrier_candidate(snap)
+    carrier=validate_carrier_candidate(snap,preinstall_tryon=tryon_preinstall)
     if telephony and carrier is None:raise SystemExit('Telephony preview requires declared carrier inputs')
     if manifest.get('digest')!=candidate or hashlib.sha256(json.dumps(manifest['files'],sort_keys=True).encode()).hexdigest()!=candidate:
         raise SystemExit('Prepared internal app snapshot differs')
@@ -1181,7 +1202,7 @@ def rebuild(base=None,overlays=(),integration=None,snapshot_input=None):
     check_camera_variant(candidate[0],build_variant,release_hardened)
     if tryon_preinstall:
         verify_tryon_snapshot(candidate[0])
-    validate_carrier_candidate(candidate[0])
+    validate_carrier_candidate(candidate[0],preinstall_tryon=tryon_preinstall)
     # Preserve and verify the previous delivery before reusing its source/output volume.
     if completed:export()
     label='completed-' if completed else 'failed-'
@@ -1200,7 +1221,6 @@ def retry(resume=False,verify=False):
     else:
         build_variant=check_build_variant(inputs,True)
     release_hardened=check_release_variant(inputs,True,build_variant=build_variant)  # before archive_run_evidence and docker rename
-    legacy_recorded='releaseHardened' not in inputs
     tryon_preinstall=check_tryon_preinstall(inputs,True,build_variant)
     container_resources(info['HostConfig'])
     if inputs.get('carrierDefaults'):
@@ -1209,7 +1229,7 @@ def retry(resume=False,verify=False):
         if manifest.get('digest')!=inputs['snapshotDigest']:
             raise SystemExit('Carrier retry must keep the recorded immutable snapshot')
         try:
-            carrier = validate_carrier_candidate(snap)
+            carrier = validate_carrier_candidate(snap,preinstall_tryon=tryon_preinstall)
         except SystemExit as error:
             if not camera_snapshot:
                 raise
@@ -1217,9 +1237,11 @@ def retry(resume=False,verify=False):
         if carrier!=inputs['carrierDefaults']:
             raise SystemExit('Carrier retry declaration differs')
         candidate=(snap,inputs['snapshotDigest'])
-    check_camera_variant(candidate[0] if candidate else ROOT,build_variant,release_hardened,legacy_recorded=legacy_recorded)
+    target=candidate[0] if candidate else ROOT
+    legacy_recorded=_allows_legacy_camera_receipt(target,inputs,reuse_frozen_snapshot=bool(candidate))
+    check_camera_variant(target,build_variant,release_hardened,legacy_recorded=legacy_recorded)
     if tryon_preinstall:
-        verify_tryon_snapshot(candidate[0] if candidate else ROOT)
+        verify_tryon_snapshot(target)
     # Preserve the failed container and immutable input snapshot for diagnosis.
     archive_run_evidence(info,OUT/'attempts'/info['Id'][:12],new_candidate=not (resume or verify))
     run('docker','rename',NAME,NAME+'-failed-'+info['Id'][:12])

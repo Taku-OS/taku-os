@@ -41,8 +41,9 @@ PIXEL_ONLY_PREFIXES = (
     'system/system_ext/app/TakuPersonalProxy/',
     'system/system_ext/lib64/taku-flclash/',
     'system/system_ext/bin/taku-flclash/',
-    'system/system_ext/priv-app/TakuCameraEffect/',
-    'system/system_ext/bin/taku-camera-effect',
+    'system/system_ext/framework/taku-camera-effect.apk',
+    'system/system_ext/lib64/taku-camera-effect/',
+    'system/system_ext/etc/taku-camera-effect/',
     'system/system_ext/etc/init/taku-camera-effect.rc',
 )
 INIT_EXEC = re.compile(r'^\s*service\s+\S+\s+(/\S+)')
@@ -534,24 +535,24 @@ def init_references(product):
                 except OSError as err:
                     raise GsiViolation('Unreadable init file %s (%s)' % (rel, err.strerror))
             for number, line in enumerate(text.splitlines(), 1):
-                paths = []
+                typed_paths = []
                 match = INIT_EXEC.match(line)
                 if match:
-                    paths.append(match.group(1))
+                    typed_paths.append(('exec', match.group(1)))
                 match = INIT_RUN.match(line)
                 if match:
-                    paths.append(match.group(1))
+                    typed_paths.append(('exec', match.group(1)))
                 match = INIT_CLASSPATH.match(line)
                 if match:
-                    paths.extend(p for p in match.group(1).split(':') if p)
-                for path in paths:
+                    typed_paths.extend(('classpath', p) for p in match.group(1).split(':') if p)
+                for kind, path in typed_paths:
                     target = device_path(product, path)
                     resolve_in_system_file(
                         system, target,
                         display='%s:%d: %s' % (rel, number, path),
                         missing_message='%s:%d: %s does not exist in the merged GSI layout' % (rel, number, path),
                     )
-                    found.append({'rc': rel, 'line': number, 'path': path})
+                    found.append({'rc': rel, 'line': number, 'path': path, 'kind': kind})
     require(found, 'No Taku init services found in the GSI product tree')
     return found
 
@@ -860,11 +861,18 @@ def verify_raw_image(product, system_image, debugfs, expected_apexes,
                 'Raw system.img init .rc file %s differs from staged tree' % img_path)
 
     required_rels = set()
+    executable_rels = set()
     for ref in init_refs:
         staged = device_path(product, ref['path'])
-        required_rels.add(staged.relative_to(product).as_posix())
+        rel = staged.relative_to(product).as_posix()
+        required_rels.add(rel)
+        if ref.get('kind', 'exec') == 'exec':
+            executable_rels.add(rel)
     for entry in core_entries:
-        required_rels.add(_core_entry_to_merged_rel(entry))
+        rel = _core_entry_to_merged_rel(entry)
+        required_rels.add(rel)
+        if '/bin/' in '/' + entry:
+            executable_rels.add(rel)
     verified_files = {}
     for rel in sorted(required_rels):
         staged = product / rel
@@ -874,6 +882,16 @@ def verify_raw_image(product, system_image, debugfs, expected_apexes,
         require(raw_resolved == expected_resolved,
                 'Raw system.img file target mismatch for /%s (image=%s, staged=%s)'
                 % (rel, raw_resolved, expected_resolved))
+        require((info['mode'] & (stat.S_IWGRP | stat.S_IWOTH)) == 0,
+                'Raw system.img file /%s has insecure mode %04o' % (rel, info['mode'] & 0o7777))
+        if rel in executable_rels:
+            require((info['mode'] & 0o555) == 0o555,
+                    'Raw system.img executable /%s has non-executable mode %04o'
+                    % (rel, info['mode'] & 0o7777))
+        else:
+            require((info['mode'] & 0o444) == 0o444,
+                    'Raw system.img file /%s has unreadable mode %04o'
+                    % (rel, info['mode'] & 0o7777))
         require(info['size'] == staged_resolved.lstat().st_size,
                 'Raw system.img file size mismatch for /%s (image=%s, staged=%s)'
                 % (rel, info['size'], staged_resolved.lstat().st_size))

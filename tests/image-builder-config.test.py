@@ -501,6 +501,45 @@ class BuilderIsolation(unittest.TestCase):
                         commands.assert_not_called()
         finally:
             shutil.rmtree(self.root / builder.CAMERA_RUNTIME, ignore_errors=True)
+        # Legacy userdebug receipt (no releaseHardened) on plain retry (fresh current builder)
+        # or resume/verify against a current hardened-default snapshot rejects before archival/rename.
+        legacy_rec = {k: v for k, v in previous.items() if k != 'releaseHardened'}
+        run_input.write_text(json.dumps(legacy_rec))
+        staged_root_camera.parent.mkdir(parents=True, exist_ok=True)
+        staged_root_camera.write_text('staged checkout camera receipt')
+        try:
+            for name in builder.PER_RUN_OUTPUTS:
+                (self.out / name).write_text('live evidence: ' + name)
+            before = {p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}
+            with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                    mock.patch.dict(builder.os.environ, {}, clear=True), \
+                    mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([info]).encode()), \
+                    mock.patch.object(builder, 'run') as commands:
+                with self.assertRaisesRegex(SystemExit, 'TAKU_RELEASE_HARDENED=false'):
+                    builder.retry()
+            commands.assert_not_called()
+            self.assertFalse((self.out / 'attempts').exists())
+            self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}, before)
+            # Current-builder snapshot in resume/verify must also reject a receipt lacking releaseHardened.
+            tokay_build = snapshot / 'image/devices/tokay/build.sh'
+            tokay_build.parent.mkdir(parents=True, exist_ok=True)
+            tokay_build.write_text('TAKU_RELEASE_HARDENED=$(python3 /taku/image/release_variant.py resolve)\n')
+            try:
+                for kwargs in ({'resume': True}, {'verify': True}):
+                    with self.subTest(legacy_current_builder=kwargs):
+                        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                                mock.patch.dict(builder.os.environ, {}, clear=True), \
+                                mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([info]).encode()), \
+                                mock.patch.object(builder, 'archive_run_evidence') as archive, \
+                                mock.patch.object(builder, 'run') as commands:
+                            with self.assertRaisesRegex(SystemExit, 'TAKU_RELEASE_HARDENED=false'):
+                                builder.retry(**kwargs)
+                            archive.assert_not_called()
+                            commands.assert_not_called()
+            finally:
+                tokay_build.unlink()
+        finally:
+            shutil.rmtree(self.root / builder.CAMERA_RUNTIME, ignore_errors=True)
         # Rebuild with staged camera and default hardened userdebug rejects before export/archive/rename.
         with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
                 mock.patch.dict(builder.os.environ, {'TAKU_BUILD_VARIANT': 'userdebug'}, clear=True), \
@@ -568,20 +607,48 @@ class BuilderIsolation(unittest.TestCase):
                 mock.patch.object(builder, 'run'):
             with self.assertRaisesRegex(SystemExit, 'TryOn preinstall snapshot is missing'):
                 builder.start(snapshot_input=(snapshot, 'a' * 64))
-        # Snapshot with verified TryOn inputs passes and records tryonPreinstall=True + env var.
+        # Snapshot with verified TryOn inputs passes, forwards preinstall_tryon to carrier validation,
+        # and records tryonPreinstall=True + env var.
         shutil.copytree(self.root / 'system', snapshot / 'system')
         with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
                 mock.patch.dict(builder.os.environ, {'TAKU_BUILD_VARIANT': 'userdebug', 'TAKU_PREINSTALL_TRYON': 'true'}, clear=True), \
                 mock.patch.object(builder.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
                 mock.patch.object(builder.subprocess, 'check_output', side_effect=['b' * 40, b'']), \
                 mock.patch.object(builder.subprocess, 'Popen'), \
+                mock.patch.object(builder, 'validate_carrier_candidate', return_value=None) as carrier_check, \
                 mock.patch.object(builder, 'run') as commands, \
                 mock.patch.object(builder, 'ensure_report_server'), \
                 mock.patch.object(builder, 'state'):
             builder.start(snapshot_input=(snapshot, 'a' * 64))
+            carrier_check.assert_called_once_with(snapshot, preinstall_tryon=True)
             launch = next(call.args for call in commands.call_args_list if call.args[:2] == ('docker', 'run'))
             self.assertIn('TAKU_PREINSTALL_TRYON=true', launch)
             self.assertIs(json.loads((self.out / 'run-input.json').read_text())['tryonPreinstall'], True)
+        # Real validate_carrier_candidate must reseal with preinstall_tryon=True so fresh TryOn + carrier builds match.
+        carrier_snap = self.out / 'snapshots' / 'carrier-tryon'
+        carrier_snap.mkdir(parents=True)
+        (carrier_snap / 'image/carrier-defaults').mkdir(parents=True)
+        (carrier_snap / 'image/carrier-defaults/manifest.json').write_text('{}')
+        (carrier_snap / 'image/carrier_defaults.py').write_text("def declaration(): return {'profile': 'fixture'}\n")
+        carrier_files = []
+        for rel in ('image/carrier-defaults/manifest.json', 'image/carrier_defaults.py'):
+            carrier_files.append({'path': rel, 'sha256': builder.digest(carrier_snap / rel)})
+        carrier_digest = hashlib.sha256(json.dumps(carrier_files, sort_keys=True).encode()).hexdigest()
+        (carrier_snap / 'input-manifest.json').write_text(json.dumps({'digest': carrier_digest, 'files': carrier_files}))
+        def fake_reseal(preinstall_tryon=False):
+            if preinstall_tryon:
+                return carrier_snap, carrier_digest
+            return self.out / 'snapshots' / 'without-tryon', '0' * 64
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.object(builder, 'snapshot', side_effect=fake_reseal) as reseal, \
+                mock.patch.object(builder.subprocess, 'check_output', side_effect=[b'c' * 40, b'', b'', b'c' * 40]):
+            self.assertEqual(builder.validate_carrier_candidate(carrier_snap, preinstall_tryon=True), {'profile': 'fixture'})
+            reseal.assert_called_once_with(preinstall_tryon=True)
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.object(builder, 'snapshot', side_effect=fake_reseal), \
+                mock.patch.object(builder.subprocess, 'check_output', side_effect=[b'c' * 40, b'', b'', b'c' * 40]):
+            with self.assertRaisesRegex(SystemExit, 'Fresh carrier snapshot differs'):
+                builder.validate_carrier_candidate(carrier_snap, preinstall_tryon=False)
         # soong_inputs fails on corrupted download and succeeds on verified download.
         helper = __import__('runpy').run_path(str(self.root / 'system/tryon/app/prepare-native-deps.py'))
         self.assertEqual(helper['soong_inputs'](self.root), ['system/tryon/app/downloads/fixture.aar'])

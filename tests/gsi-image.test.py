@@ -140,6 +140,33 @@ class BuildScriptTest(unittest.TestCase):
                 result = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode == 0, expect_ok, result.stderr)
 
+    def test_tryon_preinstall_sealed_contract(self):
+        match = re.search(r'(sealed_tryon=\$\([\s\S]*?export TAKU_PREINSTALL_TRYON)', self.script)
+        self.assertIsNotNone(match)
+        snippet = match.group(1)
+        cases = (
+            (False, None, True, 'false'),
+            (False, 'false', True, 'false'),
+            (False, 'true', False, None),
+            (True, None, True, 'true'),
+            (True, 'true', True, 'true'),
+            (True, 'false', False, None),
+            (False, 'maybe', False, None),
+        )
+        for sealed, env_val, expect_ok, expect_out in cases:
+            with self.subTest(sealed=sealed, env=env_val), tempfile.TemporaryDirectory() as temp:
+                manifest = Path(temp) / 'emulator-input.json'
+                manifest.write_text(json.dumps({'tryonPreinstall': sealed}))
+                body = snippet.replace('/taku/emulator-input.json', str(manifest)) + '\nprintf "%s" "$TAKU_PREINSTALL_TRYON"\n'
+                env = {'PATH': os.environ['PATH']}
+                if env_val is not None:
+                    env['TAKU_PREINSTALL_TRYON'] = env_val
+                result = subprocess.run(['bash', '-c', 'set -euo pipefail\n' + body],
+                                        capture_output=True, text=True, env=env, check=False)
+                self.assertEqual(result.returncode == 0, expect_ok, result.stderr)
+                if expect_ok:
+                    self.assertEqual(result.stdout, expect_out)
+
     def test_scan_accepts_the_sealed_input_manifest(self):
         # build.sh scans /taku, whose root emulator-input.json lists every sealed path,
         # including the emulator product; the same text elsewhere is still rejected.
@@ -298,6 +325,7 @@ def make_product(root, image=True):
         target = VERIFY['device_path'](Path(root), path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b'#!/system/bin/sh\n')
+        target.chmod(0o644 if path.endswith('.jar') else 0o755)
     if image:
         fake_ext4(Path(root) / 'system.img')
     return tree
@@ -844,11 +872,16 @@ class VerifierTest(unittest.TestCase):
         self.fails('internal-test-only')
 
     def test_pixel_only_payload_rejected_in_public_gsi(self):
+        cam_runtime = runpy.run_path(
+            str(ROOT / 'system/camera-pipeline/pixel/integration/runtime.py'),
+            run_name='gsi_cam_runtime_under_test',
+        )
+        camera_install_rels = tuple('system/system_ext/' + dest for dest in cam_runtime['INSTALL'].values())
         for rel in (
             'system/system_ext/priv-app/MoseyApp/MoseyApp.apk',
             'system/system_ext/app/TakuPersonalProxy/TakuPersonalProxy.apk',
             'system/system_ext/lib64/taku-flclash/unwanted.so',
-            'system/system_ext/priv-app/TakuCameraEffect/TakuCameraEffect.apk',
+            *camera_install_rels,
         ):
             with self.subTest(rel=rel):
                 path = self.tree.put(rel, b'pixel-only')
@@ -873,14 +906,14 @@ class VerifierTest(unittest.TestCase):
             if entry.endswith('.apk'):
                 self.tree.put(rel, apk_signing_fixture.sign(entry.encode(), cert))
             else:
-                self.tree.put(rel, b'#!/system/bin/sh\n')
+                self.tree.put(rel, b'#!/system/bin/sh\n', mode=0o755 if '/bin/' in '/' + entry else 0o644)
         self.tree.put('system/system_ext/etc/resolv.conf', 'nameserver 127.0.0.1\n')
         # M5: Empty top-level product/ and system_ext/ directories must not break merged Core verification.
         (self.root / 'product').mkdir(exist_ok=True)
         (self.root / 'system_ext').mkdir(exist_ok=True)
         report = VERIFY['verify_product'](self.root, with_core=True)
         self.assertEqual(report['core']['sourceLeakGate'], 'passed')
-        # m6: Stale system/etc/resolv.conf or missing system_ext/etc/resolv.conf fails combined GSI+Core gate.
+        # m6 + m1: Stale system/etc/resolv.conf, missing resolv.conf, or commented loopback fails combined GSI+Core gate.
         stale = self.tree.put('system/etc/resolv.conf', 'nameserver 192.0.2.1\n')
         with self.assertRaisesRegex(VERIFY['GsiViolation'], 'must not be installed in system'):
             VERIFY['verify_product'](self.root, with_core=True)
@@ -889,8 +922,15 @@ class VerifierTest(unittest.TestCase):
         resolv.unlink()
         with self.assertRaisesRegex(VERIFY['GsiViolation'], 'Missing loopback resolver'):
             VERIFY['verify_product'](self.root, with_core=True)
+        self.tree.put('system/system_ext/etc/resolv.conf', '# nameserver 127.0.0.1\nnameserver 192.0.2.1\n')
+        with self.assertRaisesRegex(VERIFY['GsiViolation'], 'Missing loopback resolver'):
+            VERIFY['verify_product'](self.root, with_core=True)
         self.tree.put('system/system_ext/etc/resolv.conf', 'nameserver 127.0.0.1\n')
-        # M8: Raw system.img parity covers required Core helpers (including taku-display-migrate) and resolv.conf.
+        # M8 + M4 + M3: Raw system.img parity covers required Core helpers, executable modes, and real camera payloads.
+        cam_runtime = runpy.run_path(
+            str(ROOT / 'system/camera-pipeline/pixel/integration/runtime.py'),
+            run_name='gsi_cam_runtime_raw_check',
+        )
         with tempfile.TemporaryDirectory() as temp:
             temp_path = Path(temp)
             img_root = temp_path / 'img_root'
@@ -909,21 +949,42 @@ class VerifierTest(unittest.TestCase):
                 VERIFY['verify_product'](self.root, debugfs=stub, raw_image=raw, with_core=True)
             # Mutating taku-display-migrate bytes ONLY in raw system.img must fail closed.
             raw_migrate.write_bytes(saved + b'# drift')
+            raw_migrate.chmod(0o755)
             with self.assertRaisesRegex(VERIFY['GsiViolation'], 'size mismatch|digest differs'):
                 VERIFY['verify_product'](self.root, debugfs=stub, raw_image=raw, with_core=True)
+            # M4: Unchanged bytes with non-executable mode (0600) on raw helper must fail closed.
             raw_migrate.write_bytes(saved)
+            raw_migrate.chmod(0o600)
+            with self.assertRaisesRegex(VERIFY['GsiViolation'], 'non-executable mode 0600'):
+                VERIFY['verify_product'](self.root, debugfs=stub, raw_image=raw, with_core=True)
+            raw_migrate.chmod(0o755)
+            # Non-executable classpath JAR remains valid at 0644, while 0600 fails as unreadable.
+            raw_jar = img_root / 'system/system_ext/framework/agentos-task-broker.jar'
+            raw_jar.chmod(0o600)
+            with self.assertRaisesRegex(VERIFY['GsiViolation'], 'unreadable mode 0600'):
+                VERIFY['verify_product'](self.root, debugfs=stub, raw_image=raw, with_core=True)
+            raw_jar.chmod(0o644)
             # Injecting /system/etc/resolv.conf ONLY in raw system.img must fail closed.
             (img_root / 'system/etc').mkdir(parents=True, exist_ok=True)
             (img_root / 'system/etc/resolv.conf').write_text('nameserver 192.0.2.1\n')
             with self.assertRaisesRegex(VERIFY['GsiViolation'], 'must not contain /system/etc/resolv.conf'):
                 VERIFY['verify_product'](self.root, debugfs=stub, raw_image=raw, with_core=True)
             (img_root / 'system/etc/resolv.conf').unlink()
-            # Injecting Pixel-only MoseyApp ONLY in raw system.img must fail closed.
-            mosey = img_root / 'system/system_ext/priv-app/MoseyApp/MoseyApp.apk'
-            mosey.parent.mkdir(parents=True, exist_ok=True)
-            mosey.write_bytes(b'apk')
-            with self.assertRaisesRegex(VERIFY['GsiViolation'], 'Pixel-only payload'):
-                VERIFY['verify_product'](self.root, debugfs=stub, raw_image=raw, with_core=True)
+            # M3: Injecting MoseyApp or any actual Pixel camera install path ONLY in raw system.img must fail closed.
+            for raw_rel in (
+                'system/system_ext/priv-app/MoseyApp/MoseyApp.apk',
+                *('system/system_ext/' + dest for dest in cam_runtime['INSTALL'].values()),
+            ):
+                with self.subTest(raw_pixel_only=raw_rel):
+                    bad = img_root / raw_rel
+                    existed = bad.parent.exists()
+                    bad.parent.mkdir(parents=True, exist_ok=True)
+                    bad.write_bytes(b'pixel-only')
+                    with self.assertRaisesRegex(VERIFY['GsiViolation'], 'Pixel-only payload'):
+                        VERIFY['verify_product'](self.root, debugfs=stub, raw_image=raw, with_core=True)
+                    bad.unlink()
+                    if not existed and bad.parent.is_dir() and not any(bad.parent.iterdir()):
+                        bad.parent.rmdir()
 
     def test_symlink_check_rejects_non_ext4(self):
         (self.root / 'system.img').write_bytes(b'\0' * 4096)

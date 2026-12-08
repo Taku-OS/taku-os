@@ -140,7 +140,7 @@ with zipfile.ZipFile(packages[0]) as archive:
         except ValueError as error:
             raise SystemExit(str(error))
     if is_hardened:
-        forbidden_dev_tokens=('TakuGodMode','taku-godmode','taku-adb','taku-rea','rea-provider','rea-pack.conf','codex.tar.gz','code-mode-host.tar.gz','TakuCameraEffect','taku-camera-effect')
+        forbidden_dev_tokens=('TakuGodMode','taku-godmode','taku-adb','taku-rea','rea-provider','rea-pack.conf','codex.tar.gz','code-mode-host.tar.gz','taku-camera-effect')
         dev_leaks=[n for n in names if any(tok in n for tok in forbidden_dev_tokens)]
         if dev_leaks:raise SystemExit('Hardened build must not include dev/RE artifacts: '+str(dev_leaks))
     for init_rc in sorted(n for n in names if n.startswith('SYSTEM_EXT/etc/init/') and n.endswith('.rc')):
