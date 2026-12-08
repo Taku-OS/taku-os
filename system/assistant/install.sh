@@ -20,7 +20,10 @@ HOME_COMPONENT=org.agentos.agent/org.agentos.agent.home.HomeActivity
 "$ADB" -s "$SERIAL" push out/task-broker.jar /system_ext/framework/agentos-task-broker.jar
 "$ADB" -s "$SERIAL" push task-result.schema.json /system_ext/etc/agentos/task-result.schema.json
 "$ADB" -s "$SERIAL" push agentos-codex.rc /system_ext/etc/init/agentos-codex.rc
-"$ADB" -s "$SERIAL" shell 'chmod 644 /system_ext/priv-app/AgentOSAssistant/AgentOSAssistant.apk /system_ext/framework/agentos-task-broker.jar /system_ext/etc/agentos/task-result.schema.json /system_ext/etc/init/agentos-codex.rc; restorecon -R /system_ext/priv-app/AgentOSAssistant /system_ext/etc/agentos /system_ext/etc/init/agentos-codex.rc /system_ext/framework/agentos-task-broker.jar; cmd role add-role-holder --user 0 android.app.role.ASSISTANT org.agentos.agent; settings put global power_button_long_press 5; pm grant org.agentos.assistant android.permission.POST_NOTIFICATIONS'
+# Same privileged-permission allowlist the ROM installs; without it system_server stops at the next boot.
+"$ADB" -s "$SERIAL" shell 'mkdir -p /system_ext/etc/permissions'
+"$ADB" -s "$SERIAL" push privapp-permissions.xml /system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.xml
+"$ADB" -s "$SERIAL" shell 'chmod 644 /system_ext/priv-app/AgentOSAssistant/AgentOSAssistant.apk /system_ext/framework/agentos-task-broker.jar /system_ext/etc/agentos/task-result.schema.json /system_ext/etc/init/agentos-codex.rc /system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.xml; restorecon -R /system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.xml /system_ext/priv-app/AgentOSAssistant /system_ext/etc/agentos /system_ext/etc/init/agentos-codex.rc /system_ext/framework/agentos-task-broker.jar; cmd role add-role-holder --user 0 android.app.role.ASSISTANT org.agentos.agent; settings put global power_button_long_press 5; pm grant org.agentos.assistant android.permission.POST_NOTIFICATIONS'
 # The desktop is the TakuAgent HomeActivity. Read it back so a missing or stale Agent APK
 # fails here instead of leaving the legacy CodexHomeActivity as the HOME app.
 "$ADB" -s "$SERIAL" shell "cmd package set-home-activity --user 0 $HOME_COMPONENT"
