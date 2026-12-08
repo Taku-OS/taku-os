@@ -17,7 +17,7 @@ const STUBS = {
     + ' ro.product.cpu.pagesize.max) printf "%s\\n" "$FAKE_PAGEMAX";; *) echo;; esac',
   pm: 'case " $FAKE_FEATURES " in *" $2 "*) echo true;; *) echo false;; esac',
   content: '[ -n "$FAKE_AUDIO" ] || exit 1; printf "Result: Bundle[{result=%s}]\\n" "$FAKE_AUDIO"',
-  dumpsys: 'case "$1" in media.camera) printf "%b\\n" "$FAKE_CAMERA";; display) printf "%s\\n" "$FAKE_DISPLAY";;'
+  dumpsys: 'case "$1" in media.camera) if [ -n "${FAKE_CAMERA_FILE:-}" ]; then cat "$FAKE_CAMERA_FILE"; else printf "%b\\n" "$FAKE_CAMERA"; fi;; display) printf "%s\\n" "$FAKE_DISPLAY";;'
     + ' window) printf "  winConfig={ mDisplayRotation=ROTATION_%s }\\n" "$FAKE_ROTATION";; esac',
   wm: 'case "$1" in size) printf "Physical size: %s\\n" "$FAKE_SIZE";; density) printf "Physical density: %s\\n" "$FAKE_DENSITY";; esac',
   getconf: 'printf "%s\\n" "$FAKE_PAGE"',
@@ -113,6 +113,28 @@ test('cutout kinds match the Island layout classes', () => {
   // A tablet whose natural orientation is landscape is landscape at rotation 0 and not at 90.
   assert.equal(kind(rect(1230, 0, 1330, 120), {FAKE_SIZE: '2560x1600', FAKE_ROTATION: '0'}), 'kind=landscape');
   assert.notEqual(kind(rect(1230, 0, 1330, 120), {FAKE_SIZE: '2560x1600', FAKE_ROTATION: '90'}), 'kind=landscape');
+});
+
+test('large dumpsys media.camera output streams without overflowing argv', () => {
+  const dumpPath = join(bin, 'large-camera-dump.txt');
+  const padding = '    android.scaler.availableStreamConfigurations: [33, 4096, 3072, OUTPUT]\n'.repeat(4000);
+  assert.ok(padding.length > 256 * 1024);
+  writeFileSync(dumpPath,
+    '== Service global info: ==\n'
+    + '  note: ignored Number of normal camera devices: 99\n'
+    + 'Number of camera devices: 5\n'
+    + 'Number of normal camera devices: 4\n'
+    + padding
+    + '    android.request.availableCapabilities: [BACKWARD_COMPATIBLE, LOGICAL_MULTI_CAMERA]\n');
+  const caps = byId(run({FAKE_CAMERA: '', FAKE_CAMERA_FILE: dumpPath}));
+  assert.deepEqual([caps['camera.multi'].status, caps['camera.multi'].reason], ['available', null]);
+  assert.equal(caps['camera.multi'].detail, 'cameras=4 logicalMultiCameraEntries=1');
+  // Unreadable / empty camera service still reports CAMERA_SERVICE_UNREADABLE.
+  const empty = byId(run({FAKE_CAMERA: ''}))['camera.multi'];
+  assert.deepEqual([empty.status, empty.reason], ['unavailable', 'CAMERA_SERVICE_UNREADABLE']);
+  // Zero normal camera devices must report NO_CAMERA rather than falling back to total count.
+  const zeroNormal = byId(run({FAKE_CAMERA: 'Number of camera devices: 2\\nNumber of normal camera devices: 0'}))['camera.multi'];
+  assert.deepEqual([zeroNormal.status, zeroNormal.reason], ['unavailable', 'NO_CAMERA']);
 });
 
 test('the on-phone CLI wraps the same result', () => {

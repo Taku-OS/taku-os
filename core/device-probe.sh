@@ -79,12 +79,42 @@ case "${1:-}" in
    *'"aecAvailable":false'*) cap liveTalk degraded AEC_UNAVAILABLE audio-engine 'turn-taking: the microphone listens only between replies';;
    *) cap liveTalk unavailable AUDIO_ENGINE_UNAVAILABLE audio-engine 'Taku Audio did not answer';;
   esac
-  # Cameras: the camera service's own count. Lens switching needs a logical multi-camera; two
+  # Cameras: stream dumpsys media.camera instead of passing it through printf argv;
+  # multi-camera dumps regularly exceed Linux's 128 KiB per-argument limit (mksh runs
+  # external /system/bin/printf). Lens switching needs a logical multi-camera; two
   # separate devices (typically one rear, one front) only allow switching between faces.
-  cameras=$(dumpsys media.camera 2>/dev/null || true)
-  count=$(printf '%s\n' "$cameras" | sed -n 's/^ *Number of normal camera devices: *\([0-9][0-9]*\).*/\1/p' | head -n 1)
-  [ -n "$count" ] || count=$(printf '%s\n' "$cameras" | sed -n 's/^ *Number of camera devices: *\([0-9][0-9]*\).*/\1/p' | head -n 1)
-  logical=$(printf '%s\n' "$cameras" | grep -c 'LOGICAL_MULTI_CAMERA' || true)
+  camera_stats() {
+   normal=''; total=''; logical=0
+   while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+     *LOGICAL_MULTI_CAMERA*) logical=$((logical + 1));;
+    esac
+    if [ -z "$normal" ] || [ -z "$total" ]; then
+     trimmed=$line
+     while [ "${trimmed# }" != "$trimmed" ]; do trimmed=${trimmed# }; done
+     case "$trimmed" in
+      'Number of normal camera devices:'*)
+       if [ -z "$normal" ]; then
+        rest=${trimmed#'Number of normal camera devices:'}
+        while [ "${rest# }" != "$rest" ]; do rest=${rest# }; done
+        val=${rest%%[!0-9]*}
+        [ -n "$val" ] && normal=$val
+       fi;;
+      'Number of camera devices:'*)
+       if [ -z "$total" ]; then
+        rest=${trimmed#'Number of camera devices:'}
+        while [ "${rest# }" != "$rest" ]; do rest=${rest# }; done
+        val=${rest%%[!0-9]*}
+        [ -n "$val" ] && total=$val
+       fi;;
+     esac
+    fi
+   done
+   printf '%s %s\n' "${normal:-${total:--}}" "$logical"
+  }
+  cam_stats=$(dumpsys media.camera 2>/dev/null | grep -E 'Number of (normal )?camera devices:|LOGICAL_MULTI_CAMERA' | camera_stats)
+  count=${cam_stats% *}; logical=${cam_stats#* }
+  [ "$count" = - ] && count=''
   if [ -z "$count" ]; then cap camera.multi unavailable CAMERA_SERVICE_UNREADABLE media.camera 'dumpsys media.camera returned no device count'
   elif [ "$count" -ge 2 ] && [ "$logical" -gt 0 ]; then cap camera.multi available '' media.camera "cameras=$count logicalMultiCameraEntries=$logical"
   elif [ "$count" -ge 2 ]; then cap camera.multi degraded NO_LOGICAL_MULTI_CAMERA media.camera "cameras=$count logicalMultiCameraEntries=0"
