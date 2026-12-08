@@ -9,6 +9,24 @@ SEPOLICY_DIR = ROOT / 'image/sepolicy'
 
 
 class SepolicyContractTests(unittest.TestCase):
+    def test_broker_can_report_enforcement_without_changing_it(self):
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('allow taku_broker selinuxfs:file r_file_perms;', broker)
+        self.assertNotRegex(broker, r'allow taku_broker\s+\S+:security[^;]*(?:setenforce|load_policy)')
+        self.assertNotRegex(broker, r'allow taku_broker selinuxfs:file[^;]*(?:write|w_file_perms)')
+
+    def test_broker_and_magpie_enforcing_probes_are_read_only(self):
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('activity_task_service', broker)
+        self.assertIn('thermal_service', broker)
+        self.assertIn('get_prop(taku_broker, { custom_version_prop build_attestation_prop })', broker)
+        self.assertNotRegex(broker, r'set_prop\(taku_broker,[^)]*(?:custom_version_prop|build_attestation_prop)')
+        self.assertIn('r_dir_file(taku_broker, keychain_data_file)', broker)
+        self.assertNotRegex(broker, r'allow taku_broker keychain_data_file:[^;]*(?:write|create|w_file_perms)')
+        magpie = self.read_te('taku_magpie.te')
+        self.assertIn('allow taku_magpie taku_codex_exec:file getattr;', magpie)
+        self.assertNotRegex(magpie, r'allow taku_magpie[^;]*taku_codex_exec:file[^;]*(?:execute|rx_file_perms)')
+
     def read_te(self, name):
         return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
 
