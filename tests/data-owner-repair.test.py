@@ -42,6 +42,7 @@ class DataOwnerRepairTests(unittest.TestCase):
             outside = base / 'outside'
             (tree / 'home/.codex').mkdir(parents=True)
             (tree / 'home/.codex/auth.json').write_text('{}', encoding='utf-8')
+            (tree / 'home/.codex/session.json').write_text('{}', encoding='utf-8')
             outside.mkdir()
             (outside / 'secret').write_text('x', encoding='utf-8')
             (tree / 'link-to-outside').symlink_to(outside)
@@ -52,6 +53,9 @@ class DataOwnerRepairTests(unittest.TestCase):
             self.assertTrue(chowns and chgrps, calls)
             for call in chowns + chgrps:
                 self.assertRegex(call, r'^ch(own|grp) -h 1000 ')
+            self.assertTrue(any(str(tree / 'home/.codex/auth.json') in c
+                                and str(tree / 'home/.codex/session.json') in c
+                                for c in chowns), chowns)
             touched = ' '.join(chowns)
             self.assertIn(str(tree / 'home/.codex/auth.json'), touched)
             self.assertIn(str(tree / 'link-to-outside'), touched)
@@ -129,7 +133,8 @@ echo LINK=$(stat -c %u "$T/home/escape")
         self.assertIn('-xdev', SCRIPT)
         self.assertNotRegex(SCRIPT, r'find\s+-L|-follow|chown\s+-R|chgrp\s+-R|chmod|\brm\s')
         # Per entry, so a directory is handed to system before find reads it.
-        self.assertIn('-user 0 -exec chown -h 1000 {} \\;', SCRIPT)
+        self.assertIn('-type d -user 0 -exec chown -h 1000 {} \\;', SCRIPT)
+        self.assertIn('-user 0 -exec chown -h 1000 {} +', SCRIPT)
         self.assertIn('-group 0 -exec chgrp -h 1000 {} +', SCRIPT)
 
     def test_runs_after_relabel_and_before_any_taku_service(self):
