@@ -203,6 +203,296 @@ internal object ShortcutEngineOnDevice {
             NativeBridge.invalidateShortcutApprovals(shortcutId)
         }
 
+        override val enableTriggerScheduler: Boolean = true
+
+        override fun readDeviceEnv(deadlineNanos: Long): JSONObject {
+            val nowMs = System.currentTimeMillis()
+            val cal = java.util.Calendar.getInstance()
+            cal.timeInMillis = nowMs
+            val dow = when (cal.get(java.util.Calendar.DAY_OF_WEEK)) {
+                java.util.Calendar.MONDAY -> 1
+                java.util.Calendar.TUESDAY -> 2
+                java.util.Calendar.WEDNESDAY -> 3
+                java.util.Calendar.THURSDAY -> 4
+                java.util.Calendar.FRIDAY -> 5
+                java.util.Calendar.SATURDAY -> 6
+                else -> 7
+            }
+            val dowName = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[dow - 1]
+            var batteryLevel = 100
+            var charging = false
+            try {
+                val bat = command(deadlineNanos, "UI_INSPECT_UNAVAILABLE", 16 * 1024, "/system/bin/dumpsys", "battery")
+                for (rawLine in bat.lines()) {
+                    val line = rawLine.trim()
+                    when {
+                        line.startsWith("level:") -> {
+                            line.substringAfter("level:").trim().toIntOrNull()?.let { batteryLevel = it }
+                        }
+                        line.startsWith("AC powered:") && line.endsWith("true") -> charging = true
+                        line.startsWith("USB powered:") && line.endsWith("true") -> charging = true
+                        line.startsWith("Wireless powered:") && line.endsWith("true") -> charging = true
+                        line.startsWith("status:") -> {
+                            val st = line.substringAfter("status:").trim().toIntOrNull()
+                            if (st == 2 || st == 5) charging = true
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            var wifiConnected = false
+            try {
+                val wifi = command(deadlineNanos, "UI_INSPECT_UNAVAILABLE", 32 * 1024, "/system/bin/dumpsys", "connectivity")
+                wifiConnected = wifi.contains("type: WIFI", ignoreCase = true) && wifi.contains("CONNECTED", ignoreCase = true)
+            } catch (_: Exception) {
+                try {
+                    val wifiOn = command(deadlineNanos, "UI_INSPECT_UNAVAILABLE", 128, "/system/bin/settings", "get", "global", "wifi_on").trim()
+                    wifiConnected = wifiOn == "1"
+                } catch (_: Exception) {
+                }
+            }
+
+            return JSONObject()
+                .put("batteryLevel", batteryLevel)
+                .put("charging", charging)
+                .put("wifiConnected", wifiConnected)
+                .put("hour", cal.get(java.util.Calendar.HOUR_OF_DAY))
+                .put("minute", cal.get(java.util.Calendar.MINUTE))
+                .put("dayOfWeek", dowName)
+                .put("dayOfWeekNum", dow)
+                .put("timestampMs", nowMs)
+        }
+
+        override fun readSetting(namespace: String, key: String, deadlineNanos: Long): String? = try {
+            val raw = command(deadlineNanos, "UI_INSPECT_UNAVAILABLE", 2048, "/system/bin/settings", "get", namespace, key).trim()
+            if (raw == "null") null else raw
+        } catch (_: Exception) {
+            null
+        }
+
+        override fun writeSetting(namespace: String, key: String, value: String, deadlineNanos: Long): Boolean = try {
+            command(deadlineNanos, "ACTION_REJECTED", 2048, "/system/bin/settings", "put", namespace, key, value)
+            true
+        } catch (_: Exception) {
+            false
+        }
+
+        override fun searchMemory(query: String, limit: Int, deadlineNanos: Long): JSONObject = try {
+            val res = MemoryBridge.provider("search", JSONObject().put("query", query).put("limit", limit))
+            val items = res.optJSONArray("items")
+                ?: res.optJSONArray("memories")
+                ?: res.optJSONArray("results")
+                ?: org.json.JSONArray()
+            val summaryLines = ArrayList<String>()
+            for (i in 0 until minOf(items.length(), limit)) {
+                val item = items.optJSONObject(i) ?: continue
+                val text = item.optString("summary")
+                    .ifBlank { item.optString("title") }
+                    .ifBlank { item.optString("body") }
+                    .ifBlank { item.optString("text") }
+                    .take(180)
+                if (text.isNotBlank()) summaryLines.add("- $text")
+            }
+            JSONObject()
+                .put("count", items.length())
+                .put("items", items)
+                .put("summary", summaryLines.joinToString("\n"))
+        } catch (_: Exception) {
+            JSONObject()
+                .put("count", 0)
+                .put("items", org.json.JSONArray())
+                .put("summary", "")
+        }
+
+        override fun runSystemAi(prompt: String, timeoutMs: Int, deadlineNanos: Long): String? = try {
+            val req = JSONObject()
+                .put("consumer", "org.agentos.assistant")
+                .put("role", "text")
+                .put("prompt", prompt.take(7_800))
+            val resp = SystemAi.generate(req)
+            resp.optString("text").ifBlank { null }
+        } catch (_: Exception) {
+            null
+        }
+
+        override fun postNotification(title: String, body: String, channel: String, deadlineNanos: Long): Boolean = try {
+            command(
+                deadlineNanos,
+                "UI_INSPECT_UNAVAILABLE",
+                4096,
+                "/system/bin/am",
+                "broadcast",
+                "--user",
+                OWNER_USER.toString(),
+                "-a",
+                "org.agentos.assistant.SHORTCUT_NOTIFY",
+                "-n",
+                "org.agentos.assistant/.TaskNotificationReceiver",
+                "--es",
+                "title",
+                title.take(120),
+                "--es",
+                "body",
+                body.take(500),
+                "--es",
+                "channel",
+                channel,
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
+
+        override fun readClipboard(deadlineNanos: Long): String = try {
+            val out = command(
+                deadlineNanos,
+                "CLIPBOARD_UNAVAILABLE",
+                64 * 1024,
+                "/system/bin/content",
+                "call",
+                "--user",
+                OWNER_USER.toString(),
+                "--uri",
+                "content://org.agentos.assistant.open-access",
+                "--method",
+                "shortcuts/clipboardGet",
+                "--arg",
+                "{}",
+            )
+            val parsed = MemoryBridge.contentResult(out)
+            parsed?.optJSONObject("result")?.optString("text", "").orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+
+        override fun writeClipboard(text: String, deadlineNanos: Long): Boolean = try {
+            val arg = JSONObject().put("text", text.take(8192)).toString()
+            val out = command(
+                deadlineNanos,
+                "CLIPBOARD_UNAVAILABLE",
+                8192,
+                "/system/bin/content",
+                "call",
+                "--user",
+                OWNER_USER.toString(),
+                "--uri",
+                "content://org.agentos.assistant.open-access",
+                "--method",
+                "shortcuts/clipboardSet",
+                "--arg",
+                arg,
+            )
+            val parsed = MemoryBridge.contentResult(out)
+            parsed?.optBoolean("ok", false) == true
+        } catch (_: Exception) {
+            false
+        }
+
+        override fun sendMediaControl(action: String, deadlineNanos: Long): Boolean {
+            val keyCode = when (action) {
+                "playPause" -> "85"
+                "next" -> "87"
+                "previous" -> "88"
+                "volumeUp" -> "24"
+                "volumeDown" -> "25"
+                "mute" -> "164"
+                else -> return false
+            }
+            return try {
+                command(deadlineNanos, "ACTION_REJECTED", 1024, "/system/bin/input", "keyevent", keyCode)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        override fun httpFetch(
+            method: String,
+            url: String,
+            headers: Map<String, String>,
+            body: String?,
+            timeoutMs: Int,
+            deadlineNanos: Long,
+        ): JSONObject {
+            val conn = try {
+                java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            } catch (_: Exception) {
+                throw IOException("HTTP_FAILED")
+            }
+            try {
+                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()).coerceAtLeast(500L)
+                val effTimeout = minOf(timeoutMs.toLong(), remainingMs).toInt()
+                conn.requestMethod = method
+                conn.connectTimeout = effTimeout
+                conn.readTimeout = effTimeout
+                conn.instanceFollowRedirects = true
+                for ((k, v) in headers) conn.setRequestProperty(k, v)
+                if (body != null && (method == "POST" || method == "PUT")) {
+                    conn.doOutput = true
+                    if (!headers.keys.any { it.equals("Content-Type", ignoreCase = true) }) {
+                        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                }
+                val status = conn.responseCode
+                val stream = if (status in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+                val maxBytes = 128 * 1024
+                val rawBytes = if (stream != null) {
+                    stream.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(4096)
+                        var n: Int
+                        while (input.read(buf).also { n = it } > 0) {
+                            val allow = minOf(n, maxBytes - out.size())
+                            if (allow > 0) out.write(buf, 0, allow)
+                            if (out.size() >= maxBytes) break
+                        }
+                        out.toByteArray()
+                    }
+                } else ByteArray(0)
+                val respBody = String(rawBytes, Charsets.UTF_8)
+                val res = JSONObject()
+                    .put("status", status)
+                    .put("ok", status in 200..299)
+                    .put("body", respBody)
+                val trimmed = respBody.trim()
+                try {
+                    when {
+                        trimmed.startsWith("{") -> res.put("json", JSONObject(trimmed))
+                        trimmed.startsWith("[") -> res.put("json", org.json.JSONArray(trimmed))
+                    }
+                } catch (_: Exception) {
+                }
+                return res
+            } catch (e: IOException) {
+                throw IOException("HTTP_FAILED", e)
+            } finally {
+                conn.disconnect()
+            }
+        }
+
+        override fun listLaunchableApps(): List<JSONObject> = try {
+            val resp = PhoneAppCatalog.query(JSONObject().put("limit", 50))
+            val arr = resp.optJSONArray("apps") ?: org.json.JSONArray()
+            val out = ArrayList<JSONObject>(arr.length())
+            for (i in 0 until arr.length()) {
+                val app = arr.optJSONObject(i) ?: continue
+                val comp = app.optString("launchComponent")
+                if (comp.isNotBlank()) {
+                    out.add(
+                        JSONObject()
+                            .put("appId", comp)
+                            .put("packageName", app.optString("packageName"))
+                            .put("label", app.optString("label")),
+                    )
+                }
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+
         private fun requireHostLive(screenKey: String, generation: String, displayId: Int, deadlineNanos: Long) {
             val status = command(
                 deadlineNanos,

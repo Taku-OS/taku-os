@@ -46,6 +46,8 @@ internal class ShortcutEngine(
             "RUN_TIMEOUT", "BROKER_RESTARTED",
             "APP_INPUT_CONFIRMATION_REQUIRED", "MODEL_ACCESS_DISABLED",
             "WORKSPACE_LAUNCH_CLEANUP_FAILED", "ANDROID_USER_CHANGED",
+            "AI_UNAVAILABLE", "TRIGGER_NOT_FOUND", "CYCLE_DETECTED", "SETTING_NOT_ALLOWED",
+            "HTTP_FAILED", "CLIPBOARD_UNAVAILABLE",
         )
 
         @JvmStatic
@@ -129,6 +131,64 @@ internal class ShortcutEngine(
         fun reconcileAbandonedHost(screenKey: String, generation: String): Boolean
 
         fun onModelAccessRevoked(shortcutId: String) {}
+
+        // ---- v2 System, Memory, AI, Ambient & Catalog hooks ----
+
+        fun readDeviceEnv(deadlineNanos: Long): JSONObject {
+            val nowMs = clockMs()
+            val cal = java.util.Calendar.getInstance()
+            cal.timeInMillis = nowMs
+            val dow = when (cal.get(java.util.Calendar.DAY_OF_WEEK)) {
+                java.util.Calendar.MONDAY -> 1
+                java.util.Calendar.TUESDAY -> 2
+                java.util.Calendar.WEDNESDAY -> 3
+                java.util.Calendar.THURSDAY -> 4
+                java.util.Calendar.FRIDAY -> 5
+                java.util.Calendar.SATURDAY -> 6
+                else -> 7
+            }
+            val dowName = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[dow - 1]
+            return JSONObject()
+                .put("batteryLevel", 100)
+                .put("charging", false)
+                .put("wifiConnected", true)
+                .put("hour", cal.get(java.util.Calendar.HOUR_OF_DAY))
+                .put("minute", cal.get(java.util.Calendar.MINUTE))
+                .put("dayOfWeek", dowName)
+                .put("dayOfWeekNum", dow)
+                .put("timestampMs", nowMs)
+        }
+
+        fun readSetting(namespace: String, key: String, deadlineNanos: Long): String? = null
+
+        fun writeSetting(namespace: String, key: String, value: String, deadlineNanos: Long): Boolean = false
+
+        fun searchMemory(query: String, limit: Int, deadlineNanos: Long): JSONObject =
+            JSONObject().put("count", 0).put("items", JSONArray()).put("summary", "")
+
+        fun runSystemAi(prompt: String, timeoutMs: Int, deadlineNanos: Long): String? = null
+
+        fun postNotification(title: String, body: String, channel: String, deadlineNanos: Long): Boolean = true
+
+        fun readClipboard(deadlineNanos: Long): String = ""
+
+        fun writeClipboard(text: String, deadlineNanos: Long): Boolean = true
+
+        fun sendMediaControl(action: String, deadlineNanos: Long): Boolean = true
+
+        @Throws(IOException::class)
+        fun httpFetch(
+            method: String,
+            url: String,
+            headers: Map<String, String>,
+            body: String?,
+            timeoutMs: Int,
+            deadlineNanos: Long,
+        ): JSONObject = throw IOException("HTTP_FAILED")
+
+        fun listLaunchableApps(): List<JSONObject> = emptyList()
+
+        val enableTriggerScheduler: Boolean get() = false
 
         val uiBackend: AndroidUiAccess.Backend
         val clockMs: () -> Long get() = { System.currentTimeMillis() }
@@ -231,6 +291,8 @@ internal class ShortcutEngine(
         Thread(r, "shortcut-engine-timer").apply { isDaemon = true }
     }
     private val activeRuns = ConcurrentHashMap<String, ActiveRun>()
+    private val lastEnvSignalState = ConcurrentHashMap<String, Boolean>()
+    @Volatile private var triggerSchedulerFuture: ScheduledFuture<*>? = null
     private val recordingLock = Any()
     private var activeRecording: ActiveRecording? = null
     private val endedRecordings = LinkedHashMap<String, JSONObject>()
@@ -247,6 +309,14 @@ internal class ShortcutEngine(
                     )
                 }
             }
+        }
+        if (env.enableTriggerScheduler && triggerSchedulerFuture == null) {
+            triggerSchedulerFuture = scheduler.scheduleAtFixedRate(
+                { evaluateTriggersSafe() },
+                30L,
+                30L,
+                TimeUnit.SECONDS,
+            )
         }
     }
 
@@ -310,6 +380,20 @@ internal class ShortcutEngine(
             "shortcuts/runStatus" -> shortcutsRunStatus(input)
             "shortcuts/runPreview" -> shortcutsRunPreview(input)
             "shortcuts/cancel" -> shortcutsCancel(input)
+            "shortcuts/export" -> shortcutsExport(input)
+            "shortcuts/import" -> shortcutsImport(input)
+            "shortcuts/templates" -> shortcutsTemplates(input)
+            "shortcuts/compileGoal" -> shortcutsCompileGoal(input)
+            "shortcuts/applyHeal" -> shortcutsApplyHeal(input)
+            "shortcuts/triggers/list" -> triggersList(input)
+            "shortcuts/triggers/save" -> triggersSave(input)
+            "shortcuts/triggers/delete" -> triggersDelete(input)
+            "shortcuts/triggers/toggle" -> triggersToggle(input)
+            "shortcuts/triggers/evaluate" -> triggersEvaluate(input)
+            "shortcuts/kv/list" -> kvList(input)
+            "shortcuts/kv/get" -> kvGet(input)
+            "shortcuts/kv/set" -> kvSet(input)
+            "shortcuts/kv/delete" -> kvDelete(input)
             "recordings/start" -> recordingsStart(input)
             "recordings/preview" -> recordingsPreview(input)
             "recordings/inspect" -> recordingsInspect(input)
@@ -371,8 +455,10 @@ internal class ShortcutEngine(
         if ((shortcutId == null) != (ifRevision == null)) throw IOException("INVALID_ARGUMENT")
         val modelAllowed = if (input.has("modelAllowed")) ShortcutJson.requireBoolean(input, "modelAllowed") else null
 
-        // Verify target app is installed and launchable before publishing.
-        env.requireLaunchableApp(definition.packageName, definition.normalizedComponent)
+        // Verify all referenced apps (root app + switchApp targets) are installed and launchable before publishing.
+        for ((pkg, normComp) in definition.referencedAppIds()) {
+            env.requireLaunchableApp(pkg, normComp)
+        }
 
         val (saved, modelRevoked) = store.saveShortcut(shortcutId, ifRevision, definition, modelAllowed)
         if (modelRevoked) {
@@ -609,9 +695,448 @@ internal class ShortcutEngine(
         return updated.toPublicJson(store.outputState(runId), outputs = null)
     }
 
+    // ---- Portable Export / Import / Templates / Natural-Language Compiler / Self-Heal ----
+
+    private fun shortcutsExport(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("shortcutId"))
+        val shortcutId = requireUuid(input, "shortcutId")
+        val record = store.getShortcut(shortcutId) ?: throw IOException("SHORTCUT_NOT_FOUND")
+        return JSONObject()
+            .put("format", "taku.shortcut.bundle/1")
+            .put("exportedAtMs", env.clockMs())
+            .put("definition", record.definition.toPortableJson())
+    }
+
+    private fun shortcutsImport(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("definition", "bundle", "save", "modelAllowed"))
+        val hasDef = input.has("definition")
+        val hasBundle = input.has("bundle")
+        if (hasDef == hasBundle) throw IOException("INVALID_ARGUMENT")
+        val defObj = if (hasDef) {
+            ShortcutJson.requireObject(input, "definition")
+        } else {
+            val bundle = ShortcutJson.requireObject(input, "bundle")
+            ShortcutJson.requireObject(bundle, "definition")
+        }
+        val definition = ShortcutDefinition.fromJson(defObj)
+        val saveDirectly = ShortcutJson.optionalBoolean(input, "save", false)
+        val modelAllowed = if (input.has("modelAllowed")) ShortcutJson.requireBoolean(input, "modelAllowed") else false
+        if (saveDirectly) {
+            for ((pkg, normComp) in definition.referencedAppIds()) {
+                env.requireLaunchableApp(pkg, normComp)
+            }
+            val (saved, _) = store.saveShortcut(null, null, definition, modelAllowed)
+            return JSONObject().put("importedAs", "shortcut").put("shortcut", saved.toFullJson())
+        }
+        val draft = store.createDraft(definition = definition)
+        return JSONObject().put("importedAs", "draft").put("draft", draft.toFullJson())
+    }
+
+    private fun shortcutsTemplates(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, emptySet())
+        val apps = env.listLaunchableApps()
+        return JSONObject().put("templates", ShortcutFlow.builtInTemplates(apps))
+    }
+
+    private fun shortcutsCompileGoal(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("goal", "createDraft"))
+        val goal = ShortcutJson.requireString(input, "goal")
+        val createDraft = ShortcutJson.optionalBoolean(input, "createDraft", false)
+        val apps = env.listLaunchableApps()
+        val deadline = env.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+        val compiled = ShortcutFlow.compileGoal(goal, apps) { prompt ->
+            env.runSystemAi(prompt, 12_000, deadline)
+        }
+        if (createDraft) {
+            val def = ShortcutDefinition.fromJson(compiled.getJSONObject("definition"))
+            val draft = store.createDraft(definition = def)
+            compiled.put("draft", draft.toFullJson())
+        }
+        return compiled
+    }
+
+    private fun shortcutsApplyHeal(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("shortcutId", "ifRevision", "runId"))
+        val shortcutId = requireUuid(input, "shortcutId")
+        val ifRevision = ShortcutJson.requirePositiveInt(input, "ifRevision")
+        val runId = requireUuid(input, "runId")
+        val record = store.getShortcut(shortcutId) ?: throw IOException("SHORTCUT_NOT_FOUND")
+        if (record.revision != ifRevision) throw IOException("REVISION_CHANGED")
+        val receipt = store.getReceipt(runId) ?: throw IOException("RUN_NOT_FOUND")
+        if (receipt.healedSteps.isEmpty()) throw IOException("INVALID_ARGUMENT")
+        var updatedDef = record.definition
+        for (healed in receipt.healedSteps) {
+            updatedDef = updatedDef.withReplacedStepSelector(healed.stepId, healed.healedSelector)
+        }
+        val (saved, _) = store.saveShortcut(shortcutId, ifRevision, updatedDef, record.modelAllowed)
+        return saved.toFullJson().put("healedCount", receipt.healedSteps.size)
+    }
+
+    // ---- Autonomous Triggers ----
+
+    private fun triggersList(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("shortcutId"))
+        val shortcutId = if (input.has("shortcutId") && !input.isNull("shortcutId")) {
+            requireUuid(input, "shortcutId")
+        } else null
+        val arr = JSONArray()
+        for (t in store.listTriggers(shortcutId)) {
+            val obj = t.toJson()
+            val sc = store.getShortcut(t.shortcutId)
+            if (sc != null) obj.put("shortcutTitle", sc.definition.title)
+            arr.put(obj)
+        }
+        return JSONObject().put("triggers", arr)
+    }
+
+    private fun triggersSave(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(
+            input,
+            setOf(
+                "triggerId", "shortcutId", "kind", "enabled", "everyMinutes",
+                "hour", "minute", "daysOfWeek", "signal", "threshold",
+                "inputs", "allowAutonomousAppInput", "cooldownMs",
+            ),
+        )
+        val triggerId = if (input.has("triggerId") && !input.isNull("triggerId")) requireUuid(input, "triggerId") else null
+        val shortcutId = requireUuid(input, "shortcutId")
+        val record = store.getShortcut(shortcutId) ?: throw IOException("SHORTCUT_NOT_FOUND")
+        val kind = ShortcutJson.requireString(input, "kind")
+        val enabled = ShortcutJson.optionalBoolean(input, "enabled", true)
+        val allowAppInput = ShortcutJson.optionalBoolean(input, "allowAutonomousAppInput", false)
+        val cooldownMs = if (input.has("cooldownMs")) {
+            val raw = input.get("cooldownMs")
+            if (raw !is Number || raw is Double || raw is Float) throw IOException("INVALID_ARGUMENT")
+            raw.toLong().also { if (it < 0L || it > 86_400_000L) throw IOException("INVALID_ARGUMENT") }
+        } else 300_000L
+
+        var everyMinutes: Int? = null
+        var hour: Int? = null
+        var minute: Int? = null
+        val daysOfWeek = ArrayList<Int>()
+        var signal: String? = null
+        var threshold: Int? = null
+
+        when (kind) {
+            "interval" -> {
+                everyMinutes = ShortcutJson.requireInt(input, "everyMinutes").also {
+                    if (it < 1 || it > 1440) throw IOException("INVALID_ARGUMENT")
+                }
+            }
+            "daily" -> {
+                hour = ShortcutJson.requireInt(input, "hour").also {
+                    if (it < 0 || it > 23) throw IOException("INVALID_ARGUMENT")
+                }
+                minute = ShortcutJson.requireInt(input, "minute").also {
+                    if (it < 0 || it > 59) throw IOException("INVALID_ARGUMENT")
+                }
+                if (input.has("daysOfWeek")) {
+                    val arr = ShortcutJson.requireArray(input, "daysOfWeek")
+                    for (i in 0 until arr.length()) {
+                        val d = arr.optInt(i, -1)
+                        if (d !in 1..7) throw IOException("INVALID_ARGUMENT")
+                        daysOfWeek.add(d)
+                    }
+                }
+            }
+            "environment" -> {
+                signal = ShortcutJson.requireString(input, "signal").also {
+                    if (it !in setOf(
+                            "battery_below", "battery_above",
+                            "charging_started", "charging_stopped",
+                            "wifi_connected", "wifi_disconnected",
+                        )
+                    ) throw IOException("INVALID_ARGUMENT")
+                }
+                if (signal == "battery_below" || signal == "battery_above") {
+                    threshold = ShortcutJson.requireInt(input, "threshold").also {
+                        if (it < 1 || it > 99) throw IOException("INVALID_ARGUMENT")
+                    }
+                }
+            }
+            else -> throw IOException("INVALID_ARGUMENT")
+        }
+
+        val inputsObj = if (input.has("inputs")) ShortcutJson.requireObject(input, "inputs") else JSONObject()
+        val validatedInputs = record.definition.validateRunInputs(inputsObj)
+
+        val saved = store.saveTrigger(
+            triggerId = triggerId,
+            shortcutId = shortcutId,
+            kind = kind,
+            enabled = enabled,
+            everyMinutes = everyMinutes,
+            hour = hour,
+            minute = minute,
+            daysOfWeek = daysOfWeek,
+            signal = signal,
+            threshold = threshold,
+            inputs = validatedInputs,
+            allowAutonomousAppInput = allowAppInput,
+            cooldownMs = cooldownMs,
+        )
+        return saved.toJson().put("shortcutTitle", record.definition.title)
+    }
+
+    private fun triggersToggle(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("triggerId", "enabled"))
+        val triggerId = requireUuid(input, "triggerId")
+        val enabled = ShortcutJson.requireBoolean(input, "enabled")
+        return store.toggleTrigger(triggerId, enabled).toJson()
+    }
+
+    private fun triggersDelete(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("triggerId"))
+        val triggerId = requireUuid(input, "triggerId")
+        store.deleteTrigger(triggerId)
+        lastEnvSignalState.remove(triggerId)
+        return JSONObject().put("deleted", true).put("triggerId", triggerId)
+    }
+
+    private fun triggersEvaluate(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("triggerId"))
+        val onlyTriggerId = if (input.has("triggerId") && !input.isNull("triggerId")) {
+            requireUuid(input, "triggerId")
+        } else null
+        return evaluateTriggersInternal(onlyTriggerId)
+    }
+
+    // ---- Persistent Stateful KV Store Commands ----
+
+    private fun resolveKvBucket(input: JSONObject): String {
+        val scope = ShortcutJson.optionalString(input, "scope") ?: "global"
+        return when (scope) {
+            "global" -> "global"
+            "shortcut" -> "shortcut:${requireUuid(input, "shortcutId")}"
+            else -> throw IOException("INVALID_ARGUMENT")
+        }
+    }
+
+    private fun kvList(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("scope", "shortcutId"))
+        val bucket = resolveKvBucket(input)
+        val map = store.kvList(bucket)
+        val entries = JSONObject()
+        for ((k, v) in map) entries.put(k, v)
+        return JSONObject().put("bucket", bucket).put("entries", entries)
+    }
+
+    private fun kvGet(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("scope", "shortcutId", "key"))
+        val bucket = resolveKvBucket(input)
+        val key = ShortcutJson.requireString(input, "key")
+        val value = store.kvGet(bucket, key)
+        return JSONObject()
+            .put("bucket", bucket)
+            .put("key", key)
+            .put("exists", value != null)
+            .put("value", value ?: JSONObject.NULL)
+    }
+
+    private fun kvSet(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("scope", "shortcutId", "key", "value"))
+        val bucket = resolveKvBucket(input)
+        val key = ShortcutJson.requireString(input, "key")
+        if (!Regex("^[a-zA-Z0-9_.:-]{1,64}$").matches(key)) throw IOException("INVALID_ARGUMENT")
+        val value = ShortcutJson.requireString(input, "value")
+        store.kvSet(bucket, key, value)
+        return JSONObject().put("bucket", bucket).put("key", key).put("saved", true)
+    }
+
+    private fun kvDelete(input: JSONObject): JSONObject {
+        ShortcutJson.requireOnlyKeys(input, setOf("scope", "shortcutId", "key"))
+        val bucket = resolveKvBucket(input)
+        val key = ShortcutJson.requireString(input, "key")
+        val deleted = store.kvDelete(bucket, key)
+        return JSONObject().put("bucket", bucket).put("key", key).put("deleted", deleted)
+    }
+
+    private fun evaluateTriggersSafe() {
+        try {
+            env.requireOwnerUnlocked(env.nanoTime() + TimeUnit.SECONDS.toNanos(3))
+            evaluateTriggersInternal(null)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun evaluateTriggersInternal(onlyTriggerId: String?): JSONObject {
+        val nowMs = env.clockMs()
+        val deadlineNanos = env.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        val triggers = store.listTriggers().filter { it.enabled && (onlyTriggerId == null || it.triggerId == onlyTriggerId) }
+        if (triggers.isEmpty()) {
+            return JSONObject().put("evaluated", 0).put("fired", JSONArray())
+        }
+        val devEnv = try {
+            env.readDeviceEnv(deadlineNanos)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val fired = JSONArray()
+        for (trigger in triggers) {
+            val shortcut = store.getShortcut(trigger.shortcutId) ?: continue
+            val def = shortcut.definition
+            if (def.effect == ShortcutDefinition.Effect.APP_INPUT && !trigger.allowAutonomousAppInput) {
+                continue
+            }
+            if (trigger.lastFiredAtMs != null && (nowMs - trigger.lastFiredAtMs) < trigger.cooldownMs) {
+                continue
+            }
+            val shouldFire = when (trigger.kind) {
+                "interval" -> {
+                    val intervalMs = (trigger.everyMinutes ?: 60) * 60_000L
+                    trigger.lastFiredAtMs == null || (nowMs - trigger.lastFiredAtMs) >= intervalMs
+                }
+                "daily" -> {
+                    val curHour = devEnv.optInt("hour", -1)
+                    val curMinute = devEnv.optInt("minute", -1)
+                    val curDow = devEnv.optInt("dayOfWeekNum", 1)
+                    val dayOk = trigger.daysOfWeek.isEmpty() || curDow in trigger.daysOfWeek
+                    val timeOk = curHour == trigger.hour && curMinute == trigger.minute
+                    val notFiredThisMinute = trigger.lastFiredAtMs == null || (nowMs - trigger.lastFiredAtMs) >= 60_000L
+                    dayOk && timeOk && notFiredThisMinute
+                }
+                "environment" -> {
+                    val curMatched = matchEnvironmentSignal(trigger, devEnv)
+                    val prevMatched = lastEnvSignalState.put(trigger.triggerId, curMatched)
+                    curMatched && (prevMatched != true || trigger.lastFiredAtMs == null)
+                }
+                else -> false
+            }
+            if (!shouldFire) continue
+
+            val requestId = UUID.randomUUID().toString()
+            val inputsObj = JSONObject()
+            for ((k, v) in trigger.inputs) inputsObj.put(k, v)
+            val digest = store.requestDigest(
+                ShortcutJson.canonicalize(
+                    JSONObject()
+                        .put("kind", "trigger")
+                        .put("triggerId", trigger.triggerId)
+                        .put("shortcutId", shortcut.shortcutId)
+                        .put("revision", shortcut.revision)
+                        .put("at", nowMs),
+                ),
+            )
+            val runId = UUID.randomUUID().toString()
+            val receipt = store.createReceipt(
+                ShortcutStore.RunReceipt(
+                    runId = runId,
+                    requestId = requestId,
+                    callerScope = "owner",
+                    requestDigest = digest,
+                    kind = "trigger",
+                    shortcutId = shortcut.shortcutId,
+                    revision = shortcut.revision,
+                    draftId = null,
+                    draftRevision = null,
+                    title = def.title,
+                    appId = def.appId,
+                    packageName = def.packageName,
+                    effect = def.effect.wire,
+                    status = ShortcutStore.STATUS_QUEUED,
+                    createdAtMs = nowMs,
+                    startedAtMs = null,
+                    finishedAtMs = null,
+                    lastCompletedStepId = null,
+                    failedStepId = null,
+                    errorCode = null,
+                    interactionStatus = ShortcutStore.INTERACTION_NONE,
+                    pendingDispatchStepId = null,
+                    cleanupState = ShortcutStore.CLEANUP_PENDING,
+                    leaseScreenKey = null,
+                    leaseGeneration = null,
+                    leaseAllocationId = null,
+                    hasOutputs = false,
+                    pinnedDefinition = def,
+                    triggerId = trigger.triggerId,
+                ),
+            )
+            store.markTriggerFired(trigger.triggerId, nowMs, runId)
+            launchStandaloneAsync(
+                receipt = receipt,
+                inputs = HashMap(trigger.inputs),
+                allowAppInput = trigger.allowAutonomousAppInput,
+            )
+            fired.put(
+                JSONObject()
+                    .put("triggerId", trigger.triggerId)
+                    .put("shortcutId", shortcut.shortcutId)
+                    .put("runId", runId),
+            )
+        }
+        return JSONObject().put("evaluated", triggers.size).put("fired", fired)
+    }
+
+    private fun matchEnvironmentSignal(trigger: ShortcutStore.TriggerRecord, devEnv: JSONObject): Boolean {
+        val battery = devEnv.optInt("batteryLevel", 100)
+        val charging = devEnv.optBoolean("charging", false)
+        val wifi = devEnv.optBoolean("wifiConnected", true)
+        return when (trigger.signal) {
+            "battery_below" -> battery < (trigger.threshold ?: 25)
+            "battery_above" -> battery > (trigger.threshold ?: 80)
+            "charging_started" -> charging
+            "charging_stopped" -> !charging
+            "wifi_connected" -> wifi
+            "wifi_disconnected" -> !wifi
+            else -> false
+        }
+    }
+
     // ---- Standalone Run Execution ----
 
-    private fun launchStandaloneAsync(receipt: ShortcutStore.RunReceipt, inputs: MutableMap<String, String>) {
+    private class RunContext(
+        val run: ActiveRun,
+        val runId: String,
+        val kvBucket: String,
+        val isStandalone: Boolean,
+        val allowAppInput: Boolean,
+        val runDeadlineNanos: Long,
+        val variables: MutableMap<String, Any>,
+        val collectedOutputs: LinkedHashMap<String, ShortcutStore.CapturedOutput>,
+        val healedSteps: MutableList<ShortcutStore.HealedStepRecord>,
+        val trace: MutableList<ShortcutStore.StepTraceEntry>,
+        val callStack: MutableSet<String>,
+        var activeLease: DedicatedScreens.StandaloneLease? = null,
+        var activeTarget: AndroidUiAccess.Target? = null,
+        var activePackage: String? = null,
+        var lastCompletedStepId: String? = null,
+        var currentStepId: String? = null,
+        var interactionStatus: String = ShortcutStore.INTERACTION_NONE,
+        val turnRecheck: ((Long) -> Unit)? = null,
+        val stateLock: Any = Any(),
+    ) {
+        fun addTrace(entry: ShortcutStore.StepTraceEntry) = synchronized(stateLock) {
+            if (trace.size < 200) trace.add(entry)
+        }
+
+        fun withInputLock(deadline: Long, env: Environment, block: () -> StepExecutionOutcome?): StepExecutionOutcome? {
+            if (!isStandalone) return block()
+            val lease = activeLease ?: throw IOException("APP_NOT_OPENED_ON_SCREEN")
+            val pkg = activePackage ?: throw IOException("APP_NOT_OPENED_ON_SCREEN")
+            return env.withStandaloneInput(lease, pkg, deadline, block)
+        }
+
+        fun recheckLease(deadline: Long, env: Environment) {
+            if (!isStandalone) {
+                turnRecheck?.invoke(deadline)
+                return
+            }
+            env.requireOwnerUnlocked(deadline)
+            val lease = activeLease
+            val pkg = activePackage
+            if (lease != null && pkg != null) {
+                env.checkStandaloneLease(lease, pkg, deadline)
+            }
+        }
+    }
+
+    private class EarlyReturnException : Exception()
+
+    private fun launchStandaloneAsync(
+        receipt: ShortcutStore.RunReceipt,
+        inputs: MutableMap<String, String>,
+        allowAppInput: Boolean = true,
+    ) {
         val run = ActiveRun(
             runId = receipt.runId,
             callerScope = receipt.callerScope,
@@ -623,11 +1148,34 @@ internal class ShortcutEngine(
         val runDeadlineNanos = env.nanoTime() + TimeUnit.MILLISECONDS.toNanos(env.runDeadlineMs)
         runPool.execute {
             run.workerThread = Thread.currentThread()
-            var lease: DedicatedScreens.StandaloneLease? = null
-            var lastCompletedStepId: String? = null
-            var currentStepId: String? = null
-            var interactionStatus = ShortcutStore.INTERACTION_NONE
-            val collectedOutputs = LinkedHashMap<String, ShortcutStore.CapturedOutput>()
+            val variables = LinkedHashMap<String, Any>()
+            val inputsJson = JSONObject()
+            for ((k, v) in inputs) {
+                variables[k] = v
+                inputsJson.put(k, v)
+            }
+            variables["inputs"] = inputsJson
+            val callStack = LinkedHashSet<String>()
+            if (receipt.shortcutId != null) callStack.add(receipt.shortcutId)
+            val kvBucket = when {
+                receipt.shortcutId != null -> "shortcut:${receipt.shortcutId}"
+                receipt.draftId != null -> "draft:${receipt.draftId}"
+                else -> "global"
+            }
+
+            val ctx = RunContext(
+                run = run,
+                runId = receipt.runId,
+                kvBucket = kvBucket,
+                isStandalone = true,
+                allowAppInput = allowAppInput,
+                runDeadlineNanos = runDeadlineNanos,
+                variables = variables,
+                collectedOutputs = LinkedHashMap(),
+                healedSteps = ArrayList(),
+                trace = ArrayList(),
+                callStack = callStack,
+            )
             try {
                 if (run.cancelled.get() || store.getReceipt(receipt.runId)?.isTerminal == true) {
                     store.commitTerminal(receipt.runId, ShortcutStore.STATUS_CANCELLED)
@@ -640,97 +1188,28 @@ internal class ShortcutEngine(
                 if (started == null || started.isTerminal) return@execute
 
                 val def = receipt.pinnedDefinition
-                val launchStep = def.steps[0]
-                currentStepId = launchStep.id
                 run.totalSteps = def.steps.size
-                run.currentStepIndex = 1
-                run.currentStepId = launchStep.id
-                run.currentStepLabel = "Opening ${def.title}"
                 checkRunActive(run, runDeadlineNanos)
                 env.requireOwnerUnlocked(runDeadlineNanos)
-                val meta = env.requireLaunchableApp(def.packageName, def.normalizedComponent)
-                checkRunActive(run, runDeadlineNanos)
 
-                // Single admission attempt; workspace errors preserved in receipt.
-                lease = env.launchStandalone(
-                    subjectId = receipt.runId,
-                    subjectKind = DedicatedScreens.SubjectKind.SHORTCUT_RUN,
-                    packageName = def.packageName,
-                    normalizedComponent = def.normalizedComponent,
-                    label = meta.label,
-                )
-                val boundLease = lease
-                run.lease = boundLease
-                store.updateReceipt(receipt.runId) { cur ->
-                    cur.copy(
-                        leaseScreenKey = boundLease.screenKey(),
-                        leaseGeneration = boundLease.generation(),
-                        leaseAllocationId = boundLease.allocationId(),
-                        lastCompletedStepId = launchStep.id,
-                    )
-                }
-                lastCompletedStepId = launchStep.id
-
-                val target = AndroidUiAccess.Target.StandaloneShortcut(
-                    subjectId = boundLease.subjectId(),
-                    screenKey = boundLease.screenKey(),
-                    generation = boundLease.generation(),
-                    allocationId = boundLease.allocationId(),
-                    displayId = boundLease.displayId(),
-                    userId = boundLease.userId(),
-                    controlRevision = boundLease.controlRevision(),
-                    policyRevision = boundLease.policyRevision(),
-                    expectedPackage = def.packageName,
-                )
-
-                for (index in 1 until def.steps.size) {
-                    val step = def.steps[index]
-                    currentStepId = step.id
-                    run.currentStepIndex = index + 1
-                    run.currentStepId = step.id
-                    run.currentStepLabel = step.label ?: step.id
-                    checkRunActive(run, runDeadlineNanos)
-                    val outcome = executeStep(
-                        run = run,
-                        runId = receipt.runId,
-                        target = target,
-                        step = step,
-                        inputs = inputs,
-                        runDeadlineNanos = runDeadlineNanos,
-                        withInputLock = { deadline, block ->
-                            env.withStandaloneInput(boundLease, def.packageName, deadline, block)
-                        },
-                        recheckLease = { deadline ->
-                            env.requireOwnerUnlocked(deadline)
-                            env.checkStandaloneLease(boundLease, def.packageName, deadline)
-                        },
-                    )
-                    if (outcome.interactionStatus != null) {
-                        interactionStatus = outcome.interactionStatus
-                    }
-                    if (outcome.outputName != null && outcome.outputValue != null) {
-                        collectedOutputs[outcome.outputName] = outcome.outputValue
-                    }
-                    lastCompletedStepId = step.id
-                    store.updateReceipt(receipt.runId) { cur ->
-                        cur.copy(
-                            lastCompletedStepId = lastCompletedStepId,
-                            interactionStatus = interactionStatus,
-                            pendingDispatchStepId = null,
-                        )
-                    }
+                try {
+                    executeStepList(ctx, def, def.steps, inputs, depth = 0)
+                } catch (_: EarlyReturnException) {
+                    // Clean early exit from `return` step
                 }
 
                 // Final owner + lease verification before publishing outputs atomically.
                 checkRunActive(run, runDeadlineNanos)
                 env.requireOwnerUnlocked(runDeadlineNanos)
-                env.checkStandaloneLease(boundLease, def.packageName, runDeadlineNanos)
+                ctx.recheckLease(runDeadlineNanos, env)
                 val (_, committed) = store.commitTerminal(
                     runId = receipt.runId,
                     terminalStatus = ShortcutStore.STATUS_SUCCEEDED,
-                    lastCompletedStepId = lastCompletedStepId,
-                    interactionStatus = interactionStatus,
-                    outputs = collectedOutputs,
+                    lastCompletedStepId = ctx.lastCompletedStepId,
+                    interactionStatus = ctx.interactionStatus,
+                    outputs = ctx.collectedOutputs,
+                    healedSteps = ctx.healedSteps,
+                    trace = ctx.trace,
                 )
                 if (committed && receipt.kind == "test" && receipt.draftId != null && receipt.draftRevision != null) {
                     store.markDraftTested(receipt.draftId, receipt.draftRevision)
@@ -739,8 +1218,10 @@ internal class ShortcutEngine(
                 store.commitTerminal(
                     runId = receipt.runId,
                     terminalStatus = ShortcutStore.STATUS_CANCELLED,
-                    lastCompletedStepId = lastCompletedStepId,
-                    interactionStatus = interactionStatus,
+                    lastCompletedStepId = ctx.lastCompletedStepId,
+                    interactionStatus = ctx.interactionStatus,
+                    healedSteps = ctx.healedSteps,
+                    trace = ctx.trace,
                 )
             } catch (interrupted: InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -748,19 +1229,23 @@ internal class ShortcutEngine(
                     runId = receipt.runId,
                     terminalStatus = if (run.cancelled.get()) ShortcutStore.STATUS_CANCELLED else ShortcutStore.STATUS_FAILED,
                     errorCode = if (run.cancelled.get()) null else "UI_INSPECT_UNAVAILABLE",
-                    failedStepId = if (run.cancelled.get()) null else currentStepId,
-                    lastCompletedStepId = lastCompletedStepId,
-                    interactionStatus = interactionStatus,
+                    failedStepId = if (run.cancelled.get()) null else ctx.currentStepId,
+                    lastCompletedStepId = ctx.lastCompletedStepId,
+                    interactionStatus = ctx.interactionStatus,
+                    healedSteps = ctx.healedSteps,
+                    trace = ctx.trace,
                 )
             } catch (unknown: UncertainOutcomeException) {
-                interactionStatus = ShortcutStore.INTERACTION_UNKNOWN
+                ctx.interactionStatus = ShortcutStore.INTERACTION_UNKNOWN
                 store.commitTerminal(
                     runId = receipt.runId,
                     terminalStatus = ShortcutStore.STATUS_FAILED,
                     errorCode = "ACTION_OUTCOME_UNKNOWN",
-                    failedStepId = currentStepId,
-                    lastCompletedStepId = lastCompletedStepId,
+                    failedStepId = ctx.currentStepId,
+                    lastCompletedStepId = ctx.lastCompletedStepId,
                     interactionStatus = ShortcutStore.INTERACTION_UNKNOWN,
+                    healedSteps = ctx.healedSteps,
+                    trace = ctx.trace,
                 )
             } catch (failure: Exception) {
                 val code = normalizeErrorCode(failure)
@@ -773,24 +1258,28 @@ internal class ShortcutEngine(
                     runId = receipt.runId,
                     terminalStatus = terminalStatus,
                     errorCode = if (terminalStatus == ShortcutStore.STATUS_CANCELLED) null else code,
-                    failedStepId = if (terminalStatus == ShortcutStore.STATUS_CANCELLED) null else currentStepId,
-                    lastCompletedStepId = lastCompletedStepId,
-                    interactionStatus = interactionStatus,
+                    failedStepId = if (terminalStatus == ShortcutStore.STATUS_CANCELLED) null else ctx.currentStepId,
+                    lastCompletedStepId = ctx.lastCompletedStepId,
+                    interactionStatus = ctx.interactionStatus,
+                    healedSteps = ctx.healedSteps,
+                    trace = ctx.trace,
                 )
             } finally {
-                // Always clear sensitive inputs from run memory immediately on completion.
+                // Always clear sensitive inputs and runtime variables immediately on completion.
                 inputs.clear()
+                variables.clear()
                 run.lease = null
                 activeRuns.remove(receipt.runId)
                 // Standalone runs release their lease on every terminal path.
-                val released = if (lease != null) {
+                val leaseToRelease = ctx.activeLease
+                val released = if (leaseToRelease != null) {
                     val wasInterrupted = Thread.interrupted()
                     try {
                         env.releaseStandalone(
-                            lease.subjectId(),
-                            lease.screenKey(),
-                            lease.generation(),
-                            lease.allocationId(),
+                            leaseToRelease.subjectId(),
+                            leaseToRelease.screenKey(),
+                            leaseToRelease.generation(),
+                            leaseToRelease.allocationId(),
                         )
                     } finally {
                         if (wasInterrupted) Thread.currentThread().interrupt()
@@ -805,6 +1294,546 @@ internal class ShortcutEngine(
                 }
             }
         }
+    }
+
+    private fun acquireOrSwitchStandaloneApp(
+        ctx: RunContext,
+        packageName: String,
+        normalizedComponent: String,
+        titleFallback: String,
+    ) {
+        if (!ctx.isStandalone) {
+            if (ctx.activePackage != packageName) throw IOException("APP_NOT_ALLOWED")
+            return
+        }
+        val prevLease = ctx.activeLease
+        if (prevLease != null) {
+            env.releaseStandalone(
+                prevLease.subjectId(),
+                prevLease.screenKey(),
+                prevLease.generation(),
+                prevLease.allocationId(),
+            )
+            ctx.activeLease = null
+            ctx.activeTarget = null
+            ctx.activePackage = null
+            ctx.run.lease = null
+        }
+        checkRunActive(ctx.run, ctx.runDeadlineNanos)
+        env.requireOwnerUnlocked(ctx.runDeadlineNanos)
+        val meta = env.requireLaunchableApp(packageName, normalizedComponent)
+        checkRunActive(ctx.run, ctx.runDeadlineNanos)
+
+        val boundLease = env.launchStandalone(
+            subjectId = ctx.runId,
+            subjectKind = DedicatedScreens.SubjectKind.SHORTCUT_RUN,
+            packageName = packageName,
+            normalizedComponent = normalizedComponent,
+            label = meta.label.ifBlank { titleFallback },
+        )
+        ctx.activeLease = boundLease
+        ctx.activePackage = packageName
+        ctx.run.lease = boundLease
+        ctx.activeTarget = AndroidUiAccess.Target.StandaloneShortcut(
+            subjectId = boundLease.subjectId(),
+            screenKey = boundLease.screenKey(),
+            generation = boundLease.generation(),
+            allocationId = boundLease.allocationId(),
+            displayId = boundLease.displayId(),
+            userId = boundLease.userId(),
+            controlRevision = boundLease.controlRevision(),
+            policyRevision = boundLease.policyRevision(),
+            expectedPackage = packageName,
+        )
+        store.updateReceipt(ctx.runId) { cur ->
+            cur.copy(
+                leaseScreenKey = boundLease.screenKey(),
+                leaseGeneration = boundLease.generation(),
+                leaseAllocationId = boundLease.allocationId(),
+            )
+        }
+    }
+
+    private fun executeStepList(
+        ctx: RunContext,
+        def: ShortcutDefinition,
+        steps: List<ShortcutDefinition.Step>,
+        inputs: Map<String, String>,
+        depth: Int,
+        outputPrefix: String? = null,
+    ) {
+        if (depth > ShortcutDefinition.MAX_NESTING_DEPTH + 1) throw IOException("INVALID_ARGUMENT")
+        for ((index, step) in steps.withIndex()) {
+            ctx.currentStepId = step.id
+            if (depth == 0) {
+                ctx.run.currentStepIndex = index + 1
+            }
+            ctx.run.currentStepId = step.id
+            ctx.run.currentStepLabel = step.label ?: when (step) {
+                is ShortcutDefinition.Step.Launch -> "Opening ${def.title}"
+                else -> step.id
+            }
+            checkRunActive(ctx.run, ctx.runDeadlineNanos)
+            ctx.recheckLease(ctx.runDeadlineNanos, env)
+
+            val maxAttempts = step.retry?.maxAttempts ?: 1
+            val backoffMs = step.retry?.backoffMs ?: 300
+            val startedMs = env.clockMs()
+            var attempt = 0
+            while (true) {
+                attempt++
+                try {
+                    val detail = executeSingleStep(ctx, def, step, inputs, depth, outputPrefix)
+                    val elapsed = (env.clockMs() - startedMs).coerceAtLeast(0L)
+                    val healedThisStep = synchronized(ctx.stateLock) { ctx.healedSteps.any { it.stepId == step.id } }
+                    ctx.addTrace(
+                        ShortcutStore.StepTraceEntry(
+                            stepId = step.id,
+                            op = step.op,
+                            status = if (healedThisStep) "healed" else "ok",
+                            durationMs = elapsed,
+                            detail = detail,
+                        ),
+                    )
+                    markStepDone(ctx, step.id)
+                    break
+                } catch (ret: EarlyReturnException) {
+                    val elapsed = (env.clockMs() - startedMs).coerceAtLeast(0L)
+                    ctx.addTrace(
+                        ShortcutStore.StepTraceEntry(
+                            stepId = step.id,
+                            op = step.op,
+                            status = "returned",
+                            durationMs = elapsed,
+                        ),
+                    )
+                    markStepDone(ctx, step.id)
+                    throw ret
+                } catch (c: CancelledException) {
+                    throw c
+                } catch (u: UncertainOutcomeException) {
+                    val elapsed = (env.clockMs() - startedMs).coerceAtLeast(0L)
+                    ctx.addTrace(
+                        ShortcutStore.StepTraceEntry(
+                            stepId = step.id,
+                            op = step.op,
+                            status = "failed",
+                            durationMs = elapsed,
+                            errorCode = "ACTION_OUTCOME_UNKNOWN",
+                        ),
+                    )
+                    throw u
+                } catch (ie: InterruptedException) {
+                    throw ie
+                } catch (failure: Exception) {
+                    val code = normalizeErrorCode(failure)
+                    if (attempt < maxAttempts && !ctx.run.cancelled.get()) {
+                        val remMs = TimeUnit.NANOSECONDS.toMillis(ctx.runDeadlineNanos - env.nanoTime())
+                        if (remMs > 0) {
+                            Thread.sleep(minOf(backoffMs.toLong(), remMs))
+                            checkRunActive(ctx.run, ctx.runDeadlineNanos)
+                            continue
+                        }
+                    }
+                    val elapsed = (env.clockMs() - startedMs).coerceAtLeast(0L)
+                    if (step.onError == ShortcutDefinition.ErrorPolicy.CONTINUE) {
+                        ctx.addTrace(
+                            ShortcutStore.StepTraceEntry(
+                                stepId = step.id,
+                                op = step.op,
+                                status = "continued",
+                                durationMs = elapsed,
+                                errorCode = code,
+                            ),
+                        )
+                        markStepDone(ctx, step.id)
+                        break
+                    }
+                    ctx.addTrace(
+                        ShortcutStore.StepTraceEntry(
+                            stepId = step.id,
+                            op = step.op,
+                            status = "failed",
+                            durationMs = elapsed,
+                            errorCode = code,
+                        ),
+                    )
+                    throw failure
+                }
+            }
+        }
+    }
+
+    private fun executeSingleStep(
+        ctx: RunContext,
+        def: ShortcutDefinition,
+        step: ShortcutDefinition.Step,
+        inputs: Map<String, String>,
+        depth: Int,
+        outputPrefix: String?,
+    ): String? {
+        val varsSnapshot = synchronized(ctx.stateLock) { HashMap(ctx.variables) }
+        return when (step) {
+            is ShortcutDefinition.Step.Launch -> {
+                if (ctx.isStandalone) {
+                    acquireOrSwitchStandaloneApp(ctx, def.packageName, def.normalizedComponent, def.title)
+                }
+                def.packageName
+            }
+            is ShortcutDefinition.Step.SwitchApp -> {
+                acquireOrSwitchStandaloneApp(ctx, step.packageName, step.normalizedComponent, step.appId)
+                step.packageName
+            }
+            is ShortcutDefinition.Step.SetVar -> {
+                val value = ShortcutFlow.evaluateTransform(step, varsSnapshot)
+                recordOutput(ctx, step.output, value, outputPrefix)
+                step.transform.wire
+            }
+            is ShortcutDefinition.Step.IfBranch -> {
+                val branchTaken = ShortcutFlow.evaluateCondition(step.condition, varsSnapshot) { sel ->
+                    checkUiExists(ctx, sel)
+                }
+                val chosen = if (branchTaken) step.thenSteps else step.elseSteps
+                if (chosen.isNotEmpty()) {
+                    executeStepList(ctx, def, chosen, inputs, depth + 1, outputPrefix)
+                }
+                if (branchTaken) "then" else "else"
+            }
+            is ShortcutDefinition.Step.RepeatLoop -> {
+                val items: List<Any> = if (step.count != null) {
+                    (0 until minOf(step.count, step.maxIterations, ShortcutDefinition.MAX_LOOP_ITERATIONS)).toList()
+                } else {
+                    val resolved = ShortcutFlow.resolveExpression(step.over.orEmpty(), varsSnapshot)
+                    val rawList: List<Any> = when (resolved) {
+                        is JSONArray -> (0 until resolved.length()).mapNotNull { i ->
+                            if (resolved.isNull(i)) null else resolved.get(i)
+                        }
+                        else -> ShortcutFlow.stringifyValue(resolved)
+                            .split(step.delimiter)
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                    }
+                    rawList.take(minOf(step.maxIterations, ShortcutDefinition.MAX_LOOP_ITERATIONS))
+                }
+                for ((iterIdx, item) in items.withIndex()) {
+                    checkRunActive(ctx.run, ctx.runDeadlineNanos)
+                    synchronized(ctx.stateLock) {
+                        ctx.variables["loop_index"] = iterIdx
+                        ctx.variables[step.itemVar] = item
+                    }
+                    executeStepList(ctx, def, step.steps, inputs, depth + 1, outputPrefix)
+                }
+                "${items.size}x"
+            }
+            is ShortcutDefinition.Step.TryCatch -> {
+                try {
+                    executeStepList(ctx, def, step.trySteps, inputs, depth + 1, outputPrefix)
+                    "try"
+                } catch (e: CancelledException) {
+                    throw e
+                } catch (e: UncertainOutcomeException) {
+                    throw e
+                } catch (e: EarlyReturnException) {
+                    throw e
+                } catch (e: InterruptedException) {
+                    throw e
+                } catch (failure: Exception) {
+                    val code = normalizeErrorCode(failure)
+                    val errObj = JSONObject()
+                        .put("code", code)
+                        .put("stepId", ctx.currentStepId ?: step.id)
+                    synchronized(ctx.stateLock) {
+                        ctx.variables[step.errorVar] = errObj
+                    }
+                    executeStepList(ctx, def, step.catchSteps, inputs, depth + 1, outputPrefix)
+                    "caught:$code"
+                }
+            }
+            is ShortcutDefinition.Step.Parallel -> {
+                val futures = step.branches.map { branchSteps ->
+                    runPool.submit<Unit> {
+                        executeStepList(ctx, def, branchSteps, inputs, depth + 1, outputPrefix)
+                    }
+                }
+                try {
+                    for (f in futures) {
+                        val remNs = (ctx.runDeadlineNanos - env.nanoTime()).coerceAtLeast(1L)
+                        try {
+                            f.get(remNs, TimeUnit.NANOSECONDS)
+                        } catch (ex: java.util.concurrent.ExecutionException) {
+                            val cause = ex.cause
+                            if (cause is Exception) throw cause else throw IOException("UI_INSPECT_UNAVAILABLE")
+                        } catch (_: java.util.concurrent.TimeoutException) {
+                            throw IOException("RUN_TIMEOUT")
+                        }
+                    }
+                } finally {
+                    for (f in futures) if (!f.isDone) f.cancel(true)
+                }
+                "${step.branches.size} branches"
+            }
+            is ShortcutDefinition.Step.Delay -> {
+                var remaining = step.ms.toLong()
+                while (remaining > 0L) {
+                    checkRunActive(ctx.run, ctx.runDeadlineNanos)
+                    val slice = minOf(remaining, 100L)
+                    Thread.sleep(slice)
+                    remaining -= slice
+                }
+                "${step.ms}ms"
+            }
+            is ShortcutDefinition.Step.Return -> {
+                for ((k, tmpl) in step.outputs) {
+                    val v = ShortcutFlow.resolveExpression(tmpl, varsSnapshot) ?: ""
+                    recordOutput(ctx, k, v, outputPrefix)
+                }
+                throw EarlyReturnException()
+            }
+            is ShortcutDefinition.Step.CallShortcut -> {
+                if (ctx.callStack.size >= 4) throw IOException("INVALID_ARGUMENT")
+                if (!ctx.callStack.add(step.shortcutId)) throw IOException("CYCLE_DETECTED")
+                try {
+                    val subRecord = store.getShortcut(step.shortcutId) ?: throw IOException("SHORTCUT_NOT_FOUND")
+                    val subDef = subRecord.definition
+                    if (subDef.effect == ShortcutDefinition.Effect.APP_INPUT && !ctx.allowAppInput) {
+                        throw IOException("APP_INPUT_CONFIRMATION_REQUIRED")
+                    }
+                    val subInputsObj = JSONObject()
+                    for ((k, tmpl) in step.inputs) {
+                        subInputsObj.put(k, ShortcutFlow.interpolate(tmpl, varsSnapshot))
+                    }
+                    val subInputs = subDef.validateRunInputs(subInputsObj)
+                    val savedVars = synchronized(ctx.stateLock) {
+                        val copy = HashMap(ctx.variables)
+                        for ((k, v) in subInputs) ctx.variables[k] = v
+                        copy
+                    }
+                    try {
+                        val combinedPrefix = when {
+                            outputPrefix != null && step.outputPrefix != null -> "${outputPrefix}_${step.outputPrefix}"
+                            step.outputPrefix != null -> step.outputPrefix
+                            else -> outputPrefix
+                        }
+                        try {
+                            executeStepList(ctx, subDef, subDef.steps, subInputs, depth + 1, combinedPrefix)
+                        } catch (_: EarlyReturnException) {
+                            // Subroutine returned early cleanly
+                        }
+                    } finally {
+                        synchronized(ctx.stateLock) {
+                            for ((k, v) in savedVars) {
+                                if (!ctx.collectedOutputs.containsKey(k)) ctx.variables[k] = v
+                            }
+                        }
+                    }
+                    subDef.title
+                } finally {
+                    ctx.callStack.remove(step.shortcutId)
+                }
+            }
+            is ShortcutDefinition.Step.KvGet -> {
+                val bucket = if (step.scope == "global") "global" else ctx.kvBucket
+                val stored = store.kvGet(bucket, step.key)
+                val value = stored ?: step.defaultValue?.let { ShortcutFlow.interpolate(it, varsSnapshot) } ?: ""
+                recordOutput(ctx, step.output, value, outputPrefix)
+                if (stored != null) "hit" else "default"
+            }
+            is ShortcutDefinition.Step.KvSet -> {
+                val bucket = if (step.scope == "global") "global" else ctx.kvBucket
+                val value = ShortcutFlow.interpolate(step.value, varsSnapshot)
+                store.kvSet(bucket, step.key, value)
+                "${step.scope}:${step.key}"
+            }
+            is ShortcutDefinition.Step.DeviceEnv -> {
+                val envJson = env.readDeviceEnv(ctx.runDeadlineNanos)
+                recordOutput(ctx, step.output, envJson, outputPrefix)
+                "bat=${envJson.optInt("batteryLevel", -1)}%"
+            }
+            is ShortcutDefinition.Step.SettingGet -> {
+                val value = env.readSetting(step.namespace, step.key, ctx.runDeadlineNanos) ?: ""
+                recordOutput(ctx, step.output, value, outputPrefix)
+                "${step.namespace}/${step.key}"
+            }
+            is ShortcutDefinition.Step.SettingSet -> {
+                if (step.key !in ShortcutDefinition.SAFE_WRITABLE_SETTINGS) {
+                    throw IOException("SETTING_NOT_ALLOWED")
+                }
+                val resolvedVal = ShortcutFlow.interpolate(step.value, varsSnapshot)
+                val ok = env.writeSetting(step.namespace, step.key, resolvedVal, ctx.runDeadlineNanos)
+                if (!ok) throw IOException("ACTION_REJECTED")
+                ctx.interactionStatus = ShortcutStore.INTERACTION_ACKNOWLEDGED
+                "${step.namespace}/${step.key}"
+            }
+            is ShortcutDefinition.Step.ClipboardGet -> {
+                val text = env.readClipboard(ctx.runDeadlineNanos)
+                recordOutput(ctx, step.output, text, outputPrefix)
+                "${text.length} chars"
+            }
+            is ShortcutDefinition.Step.ClipboardSet -> {
+                val value = ShortcutFlow.interpolate(step.value, varsSnapshot)
+                if (!env.writeClipboard(value, ctx.runDeadlineNanos)) {
+                    throw IOException("CLIPBOARD_UNAVAILABLE")
+                }
+                ctx.interactionStatus = ShortcutStore.INTERACTION_ACKNOWLEDGED
+                "copied"
+            }
+            is ShortcutDefinition.Step.MediaControl -> {
+                if (!env.sendMediaControl(step.action, ctx.runDeadlineNanos)) {
+                    throw IOException("ACTION_REJECTED")
+                }
+                ctx.interactionStatus = ShortcutStore.INTERACTION_ACKNOWLEDGED
+                step.action
+            }
+            is ShortcutDefinition.Step.HttpFetch -> {
+                val resolvedUrl = ShortcutFlow.interpolate(step.url, varsSnapshot).trim()
+                val lowerUrl = resolvedUrl.lowercase()
+                if (!lowerUrl.startsWith("https://") &&
+                    !lowerUrl.startsWith("http://127.0.0.1") &&
+                    !lowerUrl.startsWith("http://localhost")
+                ) {
+                    throw IOException("INVALID_ARGUMENT")
+                }
+                val resolvedHeaders = LinkedHashMap<String, String>(step.headers.size)
+                for ((k, v) in step.headers) {
+                    resolvedHeaders[k] = ShortcutFlow.interpolate(v, varsSnapshot)
+                }
+                val resolvedBody = step.body?.let { ShortcutFlow.interpolate(it, varsSnapshot) }
+                val stepDeadline = minOf(
+                    env.nanoTime() + TimeUnit.MILLISECONDS.toNanos(step.timeoutMs.toLong()),
+                    ctx.runDeadlineNanos,
+                )
+                val resp = env.httpFetch(step.method, resolvedUrl, resolvedHeaders, resolvedBody, step.timeoutMs, stepDeadline)
+                if (step.method != "GET") ctx.interactionStatus = ShortcutStore.INTERACTION_ACKNOWLEDGED
+                recordOutput(ctx, step.output, resp, outputPrefix)
+                "${step.method} ${resp.optInt("status", 0)}"
+            }
+            is ShortcutDefinition.Step.MemorySearch -> {
+                val query = ShortcutFlow.interpolate(step.query, varsSnapshot)
+                val memResult = env.searchMemory(query, step.limit, ctx.runDeadlineNanos)
+                recordOutput(ctx, step.output, memResult, outputPrefix)
+                "${memResult.optInt("count", 0)} items"
+            }
+            is ShortcutDefinition.Step.AiTransform -> {
+                val renderedPrompt = ShortcutFlow.interpolate(step.prompt, varsSnapshot)
+                val fullPrompt = buildAiPrompt(step.mode, renderedPrompt, step.choices)
+                val stepDeadline = minOf(
+                    env.nanoTime() + TimeUnit.MILLISECONDS.toNanos(step.timeoutMs.toLong()),
+                    ctx.runDeadlineNanos,
+                )
+                val rawAi = try {
+                    env.runSystemAi(fullPrompt, step.timeoutMs, stepDeadline)
+                } catch (_: Exception) {
+                    null
+                }
+                val resultText = if (!rawAi.isNullOrBlank()) {
+                    normalizeAiOutput(rawAi.trim(), step.choices)
+                } else if (step.fallbackTemplate != null) {
+                    ShortcutFlow.interpolate(step.fallbackTemplate, varsSnapshot)
+                } else {
+                    throw IOException("AI_UNAVAILABLE")
+                }
+                recordOutput(ctx, step.output, resultText, outputPrefix)
+                if (!rawAi.isNullOrBlank()) "system_ai" else "fallback"
+            }
+            is ShortcutDefinition.Step.Notify -> {
+                val title = ShortcutFlow.interpolate(step.title, varsSnapshot)
+                val body = ShortcutFlow.interpolate(step.body, varsSnapshot)
+                env.postNotification(title, body, step.channel, ctx.runDeadlineNanos)
+                step.channel
+            }
+            is ShortcutDefinition.Step.WaitFor,
+            is ShortcutDefinition.Step.Read,
+            is ShortcutDefinition.Step.Click,
+            is ShortcutDefinition.Step.Scroll,
+            is ShortcutDefinition.Step.SetText,
+            -> {
+                val target = ctx.activeTarget ?: throw IOException("APP_NOT_OPENED_ON_SCREEN")
+                val outcome = executeUiStep(
+                    ctx = ctx,
+                    target = target,
+                    step = step,
+                    inputs = inputs,
+                )
+                if (outcome.interactionStatus != null) {
+                    ctx.interactionStatus = outcome.interactionStatus
+                }
+                if (outcome.healed != null) {
+                    synchronized(ctx.stateLock) { ctx.healedSteps.add(outcome.healed) }
+                }
+                if (outcome.outputName != null && outcome.outputValue != null) {
+                    val key = if (outputPrefix != null) "${outputPrefix}_${outcome.outputName}" else outcome.outputName
+                    synchronized(ctx.stateLock) {
+                        ctx.variables[outcome.outputName] = outcome.outputValue.value
+                        ctx.variables[key] = outcome.outputValue.value
+                        ctx.collectedOutputs[key] = outcome.outputValue
+                    }
+                }
+                if (outcome.healed != null) "healed" else null
+            }
+        }
+    }
+
+    private fun recordOutput(ctx: RunContext, name: String, value: Any, outputPrefix: String?) {
+        val key = if (outputPrefix != null) "${outputPrefix}_$name" else name
+        synchronized(ctx.stateLock) {
+            ctx.variables[name] = value
+            ctx.variables[key] = value
+            ctx.collectedOutputs[key] = ShortcutStore.CapturedOutput(value, env.clockMs())
+        }
+    }
+
+    private fun markStepDone(ctx: RunContext, stepId: String) {
+        ctx.lastCompletedStepId = stepId
+        val healedCopy = synchronized(ctx.stateLock) { ctx.healedSteps.toList() }
+        store.updateReceipt(ctx.runId) { cur ->
+            cur.copy(
+                lastCompletedStepId = stepId,
+                interactionStatus = ctx.interactionStatus,
+                pendingDispatchStepId = null,
+                healedSteps = if (healedCopy.isEmpty()) cur.healedSteps else healedCopy,
+            )
+        }
+    }
+
+    private fun checkUiExists(ctx: RunContext, selector: ShortcutDefinition.Selector): Boolean {
+        val target = ctx.activeTarget ?: return false
+        val deadline = minOf(
+            env.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OBSERVATION_LIMIT_MS),
+            ctx.runDeadlineNanos,
+        )
+        return try {
+            val found = ctx.withInputLock(deadline, env) {
+                val snap = env.uiBackend.snapshot(target, deadline, includeActions = false)
+                if (!snap.snapshot.truncated && ShortcutMatcher.findMatches(snap.snapshot, selector).isNotEmpty()) {
+                    StepExecutionOutcome(interactionStatus = "FOUND")
+                } else null
+            }
+            found != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun buildAiPrompt(mode: ShortcutDefinition.AiMode, prompt: String, choices: List<String>): String {
+        val prefix = when (mode) {
+            ShortcutDefinition.AiMode.EXTRACT -> "Extract ONLY the requested value concisely:\n"
+            ShortcutDefinition.AiMode.SUMMARIZE -> "Summarize concisely in plain text:\n"
+            ShortcutDefinition.AiMode.CLASSIFY -> "Classify into exactly one category:\n"
+            ShortcutDefinition.AiMode.DECIDE -> "Choose the best decision:\n"
+            ShortcutDefinition.AiMode.GENERATE -> ""
+        }
+        val suffix = if (choices.isNotEmpty()) {
+            "\nRespond with ONLY one of these exact choices: ${choices.joinToString(", ")}"
+        } else ""
+        return prefix + prompt + suffix
+    }
+
+    private fun normalizeAiOutput(raw: String, choices: List<String>): String {
+        if (choices.isEmpty()) return raw
+        val cleaned = raw.trim().trim('"', '\'', '.', ' ')
+        choices.firstOrNull { it.equals(cleaned, ignoreCase = true) }?.let { return it }
+        choices.firstOrNull { cleaned.contains(it, ignoreCase = true) }?.let { return it }
+        return cleaned
     }
 
     // ---- Model Tools: taku_phone.list_shortcuts & taku_phone.run_shortcut ----
@@ -941,82 +1970,96 @@ internal class ShortcutEngine(
                 workerThread = Thread.currentThread(),
             )
             activeRuns[runId] = run
-            var lastCompletedStepId: String? = null
-            var currentStepId: String? = def.steps[0].id
-            var interactionStatus = ShortcutStore.INTERACTION_NONE
-            val collectedOutputs = LinkedHashMap<String, ShortcutStore.CapturedOutput>()
+            val variables = LinkedHashMap<String, Any>()
+            val inputsJson = JSONObject()
+            for ((k, v) in prepared.inputs) {
+                variables[k] = v
+                inputsJson.put(k, v)
+            }
+            variables["inputs"] = inputsJson
+            val callStack = LinkedHashSet<String>().apply { add(prepared.shortcutId) }
+            val ctx = RunContext(
+                run = run,
+                runId = runId,
+                kvBucket = "shortcut:${prepared.shortcutId}",
+                isStandalone = false,
+                allowAppInput = def.effect == ShortcutDefinition.Effect.APP_INPUT,
+                runDeadlineNanos = runDeadlineNanos,
+                variables = variables,
+                collectedOutputs = LinkedHashMap(),
+                healedSteps = ArrayList(),
+                trace = ArrayList(),
+                callStack = callStack,
+            )
             return try {
-                env.withTurnShortcut(
-                    threadId = prepared.threadId,
-                    turnId = prepared.turnId,
-                    expectedPackage = def.packageName,
-                    appInput = def.effect == ShortcutDefinition.Effect.APP_INPUT,
-                    deadlineNanos = runDeadlineNanos,
-                ) { lease, recheck ->
-                    store.updateReceipt(runId) { cur ->
-                        cur.copy(
-                            leaseScreenKey = lease.screenKey(),
-                            leaseGeneration = lease.generation(),
-                            leaseAllocationId = lease.allocationId(),
-                            lastCompletedStepId = def.steps[0].id,
+                val runInside: (DedicatedScreens.InspectionLease?, (() -> Unit)?) -> JSONObject = { lease, recheck ->
+                    if (lease != null) {
+                        store.updateReceipt(runId) { cur ->
+                            cur.copy(
+                                leaseScreenKey = lease.screenKey(),
+                                leaseGeneration = lease.generation(),
+                                leaseAllocationId = lease.allocationId(),
+                            )
+                        }
+                        ctx.activePackage = def.packageName
+                        ctx.activeTarget = AndroidUiAccess.Target.AgentWorkspace(
+                            subjectId = lease.threadId(),
+                            turnId = lease.turnId(),
+                            screenKey = lease.screenKey(),
+                            generation = lease.generation(),
+                            allocationId = lease.allocationId(),
+                            displayId = lease.displayId(),
+                            userId = lease.userId(),
+                            controlRevision = lease.controlRevision(),
+                            policyRevision = lease.policyRevision(),
+                            expectedPackage = def.packageName,
                         )
                     }
-                    lastCompletedStepId = def.steps[0].id
-                    val target = AndroidUiAccess.Target.AgentWorkspace(
-                        subjectId = lease.threadId(),
-                        turnId = lease.turnId(),
-                        screenKey = lease.screenKey(),
-                        generation = lease.generation(),
-                        allocationId = lease.allocationId(),
-                        displayId = lease.displayId(),
-                        userId = lease.userId(),
-                        controlRevision = lease.controlRevision(),
-                        policyRevision = lease.policyRevision(),
-                        expectedPackage = def.packageName,
-                    )
 
                     val recheckAll: (Long) -> Unit = { deadline ->
                         env.requireOwnerUnlocked(deadline)
                         requireTurnActive()
                         val latest = store.getShortcut(prepared.shortcutId)
                         if (latest == null || !latest.modelAllowed) throw IOException("MODEL_ACCESS_DISABLED")
-                        try {
-                            recheck()
-                        } catch (wrapped: RuntimeException) {
-                            val cause = wrapped.cause
-                            if (cause is IOException) throw cause
-                            if (cause is InterruptedException) throw cause
-                            throw wrapped
+                        if (recheck != null) {
+                            try {
+                                recheck()
+                            } catch (wrapped: RuntimeException) {
+                                val cause = wrapped.cause
+                                if (cause is IOException) throw cause
+                                if (cause is InterruptedException) throw cause
+                                throw wrapped
+                            }
                         }
                     }
 
-                    for (index in 1 until def.steps.size) {
-                        val step = def.steps[index]
-                        currentStepId = step.id
-                        checkRunActive(run, runDeadlineNanos)
-                        recheckAll(runDeadlineNanos)
-                        val outcome = executeStep(
-                            run = run,
-                            runId = runId,
-                            target = target,
-                            step = step,
-                            inputs = prepared.inputs,
-                            runDeadlineNanos = runDeadlineNanos,
-                            withInputLock = { _, block -> block() }, // Turn child already holds screen input lock.
-                            recheckLease = recheckAll,
-                        )
-                        if (outcome.interactionStatus != null) interactionStatus = outcome.interactionStatus
-                        if (outcome.outputName != null && outcome.outputValue != null) {
-                            collectedOutputs[outcome.outputName] = outcome.outputValue
+                    val runCtx = RunContext(
+                        run = ctx.run,
+                        runId = ctx.runId,
+                        kvBucket = ctx.kvBucket,
+                        isStandalone = false,
+                        allowAppInput = ctx.allowAppInput,
+                        runDeadlineNanos = ctx.runDeadlineNanos,
+                        variables = ctx.variables,
+                        collectedOutputs = ctx.collectedOutputs,
+                        healedSteps = ctx.healedSteps,
+                        trace = ctx.trace,
+                        callStack = ctx.callStack,
+                        activeTarget = ctx.activeTarget,
+                        activePackage = ctx.activePackage,
+                        turnRecheck = recheckAll,
+                        stateLock = ctx.stateLock,
+                    )
+                    try {
+                        try {
+                            executeStepList(runCtx, def, def.steps, prepared.inputs, depth = 0)
+                        } catch (_: EarlyReturnException) {
+                            // Clean early exit from `return` step
                         }
-                        lastCompletedStepId = step.id
-                        store.updateReceipt(runId) { cur ->
-                            cur.copy(
-                                lastCompletedStepId = lastCompletedStepId,
-                                interactionStatus = interactionStatus,
-                                pendingDispatchStepId = null,
-                            )
-                        }
+                    } finally {
+                        ctx.lastCompletedStepId = runCtx.lastCompletedStepId
+                        ctx.currentStepId = runCtx.currentStepId
+                        ctx.interactionStatus = runCtx.interactionStatus
                     }
 
                     // Final check before publishing outputs to the model turn.
@@ -1025,9 +2068,11 @@ internal class ShortcutEngine(
                     val (terminal, _) = store.commitTerminal(
                         runId = runId,
                         terminalStatus = ShortcutStore.STATUS_SUCCEEDED,
-                        lastCompletedStepId = lastCompletedStepId,
-                        interactionStatus = interactionStatus,
-                        outputs = collectedOutputs,
+                        lastCompletedStepId = ctx.lastCompletedStepId,
+                        interactionStatus = ctx.interactionStatus,
+                        outputs = ctx.collectedOutputs,
+                        healedSteps = ctx.healedSteps,
+                        trace = ctx.trace,
                     )
                     val (outputState, outputs) = store.readOutputsIfAvailable(runId, callerScope)
                     terminal.toPublicJson(
@@ -1035,12 +2080,28 @@ internal class ShortcutEngine(
                         if (outputState == ShortcutStore.OUTPUT_AVAILABLE) outputs else null,
                     )
                 }
+
+                if (def.packageName.isEmpty()) {
+                    runInside(null, null)
+                } else {
+                    env.withTurnShortcut(
+                        threadId = prepared.threadId,
+                        turnId = prepared.turnId,
+                        expectedPackage = def.packageName,
+                        appInput = def.effect == ShortcutDefinition.Effect.APP_INPUT,
+                        deadlineNanos = runDeadlineNanos,
+                    ) { lease, recheck ->
+                        runInside(lease, recheck)
+                    }
+                }
             } catch (cancelled: CancelledException) {
                 val (terminal, _) = store.commitTerminal(
                     runId = runId,
                     terminalStatus = ShortcutStore.STATUS_CANCELLED,
-                    lastCompletedStepId = lastCompletedStepId,
-                    interactionStatus = interactionStatus,
+                    lastCompletedStepId = ctx.lastCompletedStepId,
+                    interactionStatus = ctx.interactionStatus,
+                    healedSteps = ctx.healedSteps,
+                    trace = ctx.trace,
                 )
                 terminal.toPublicJson(ShortcutStore.OUTPUT_NONE, null)
             } catch (unknown: UncertainOutcomeException) {
@@ -1048,9 +2109,11 @@ internal class ShortcutEngine(
                     runId = runId,
                     terminalStatus = ShortcutStore.STATUS_FAILED,
                     errorCode = "ACTION_OUTCOME_UNKNOWN",
-                    failedStepId = currentStepId,
-                    lastCompletedStepId = lastCompletedStepId,
+                    failedStepId = ctx.currentStepId,
+                    lastCompletedStepId = ctx.lastCompletedStepId,
                     interactionStatus = ShortcutStore.INTERACTION_UNKNOWN,
+                    healedSteps = ctx.healedSteps,
+                    trace = ctx.trace,
                 )
                 terminal.toPublicJson(ShortcutStore.OUTPUT_NONE, null)
             } catch (failure: Exception) {
@@ -1059,12 +2122,15 @@ internal class ShortcutEngine(
                     runId = runId,
                     terminalStatus = if (run.cancelled.get()) ShortcutStore.STATUS_CANCELLED else ShortcutStore.STATUS_FAILED,
                     errorCode = if (run.cancelled.get()) null else code,
-                    failedStepId = if (run.cancelled.get()) null else currentStepId,
-                    lastCompletedStepId = lastCompletedStepId,
-                    interactionStatus = interactionStatus,
+                    failedStepId = if (run.cancelled.get()) null else ctx.currentStepId,
+                    lastCompletedStepId = ctx.lastCompletedStepId,
+                    interactionStatus = ctx.interactionStatus,
+                    healedSteps = ctx.healedSteps,
+                    trace = ctx.trace,
                 )
                 terminal.toPublicJson(ShortcutStore.OUTPUT_NONE, null)
             } finally {
+                variables.clear()
                 activeRuns.remove(runId)
             }
         } finally {
@@ -1076,6 +2142,7 @@ internal class ShortcutEngine(
         val interactionStatus: String? = null,
         val outputName: String? = null,
         val outputValue: ShortcutStore.CapturedOutput? = null,
+        val healed: ShortcutStore.HealedStepRecord? = null,
     )
 
     private class CancelledException : Exception()
@@ -1086,16 +2153,15 @@ internal class ShortcutEngine(
         if (env.nanoTime() >= runDeadlineNanos) throw IOException("RUN_TIMEOUT")
     }
 
-    private fun executeStep(
-        run: ActiveRun,
-        runId: String,
+    private fun executeUiStep(
+        ctx: RunContext,
         target: AndroidUiAccess.Target,
         step: ShortcutDefinition.Step,
         inputs: Map<String, String>,
-        runDeadlineNanos: Long,
-        withInputLock: (deadlineNanos: Long, block: () -> StepExecutionOutcome?) -> StepExecutionOutcome?,
-        recheckLease: (deadlineNanos: Long) -> Unit,
     ): StepExecutionOutcome {
+        val run = ctx.run
+        val runId = ctx.runId
+        val runDeadlineNanos = ctx.runDeadlineNanos
         val timeoutMs = step.stepTimeoutMs() ?: DEFAULT_STEP_TIMEOUT_MS
         val stepDeadlineNanos = minOf(
             env.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.toLong()),
@@ -1103,6 +2169,21 @@ internal class ShortcutEngine(
         )
         var lastPendingCode = "TARGET_NOT_FOUND"
         var sawPending = false
+        var attemptCount = 0
+
+        val beforeDispatch: (Int, Int) -> Boolean = { _, _ ->
+            if (run.cancelled.get() || Thread.currentThread().isInterrupted) false
+            else if (env.nanoTime() >= stepDeadlineNanos) false
+            else {
+                ctx.recheckLease(stepDeadlineNanos, env)
+                val persisted = store.updateReceipt(runId) { cur ->
+                    if (cur.isTerminal || cur.status == ShortcutStore.STATUS_STOPPING) cur
+                    else cur.copy(pendingDispatchStepId = step.id)
+                }
+                persisted != null && !persisted.isTerminal &&
+                    persisted.status != ShortcutStore.STATUS_STOPPING && !run.cancelled.get()
+            }
+        }
 
         while (true) {
             checkRunActive(run, runDeadlineNanos)
@@ -1114,16 +2195,18 @@ internal class ShortcutEngine(
                 now + TimeUnit.MILLISECONDS.toNanos(OBSERVATION_LIMIT_MS),
                 stepDeadlineNanos,
             )
+            val allowHealThisAttempt = step.stepHealEnabled() &&
+                (attemptCount >= 1 || TimeUnit.NANOSECONDS.toMillis(stepDeadlineNanos - now) <= env.pollIntervalMs * 2)
 
             val attemptOutcome = try {
-                withInputLock(attemptDeadline) {
+                ctx.withInputLock(attemptDeadline, env) {
                     checkRunActive(run, runDeadlineNanos)
-                    recheckLease(attemptDeadline)
+                    ctx.recheckLease(attemptDeadline, env)
                     when (step) {
                         is ShortcutDefinition.Step.WaitFor, is ShortcutDefinition.Step.Read -> {
                             val snap = env.uiBackend.snapshot(target, attemptDeadline, includeActions = false)
                             checkRunActive(run, runDeadlineNanos)
-                            recheckLease(attemptDeadline)
+                            ctx.recheckLease(attemptDeadline, env)
                             when (val eval = ShortcutMatcher.evaluateStep(snap.snapshot, step)) {
                                 is ShortcutMatcher.StepEvaluation.Matched -> {
                                     if (step is ShortcutDefinition.Step.Read) {
@@ -1137,9 +2220,53 @@ internal class ShortcutEngine(
                                     }
                                 }
                                 is ShortcutMatcher.StepEvaluation.Pending -> {
-                                    sawPending = true
-                                    lastPendingCode = eval.timeoutCode
-                                    null
+                                    // Try fallback selectors first, then semantic self-healing when enabled.
+                                    var fallbackOutcome: StepExecutionOutcome? = null
+                                    for (fbSel in step.stepFallbackSelectors()) {
+                                        val fbEval = ShortcutMatcher.evaluateStepWithSelector(snap.snapshot, step, fbSel)
+                                        if (fbEval is ShortcutMatcher.StepEvaluation.Matched) {
+                                            fallbackOutcome = if (step is ShortcutDefinition.Step.Read) {
+                                                val v = fbEval.readValue ?: continue
+                                                StepExecutionOutcome(
+                                                    outputName = step.output,
+                                                    outputValue = ShortcutStore.CapturedOutput(v, snap.snapshot.capturedAtMs),
+                                                )
+                                            } else StepExecutionOutcome()
+                                            break
+                                        }
+                                    }
+                                    if (fallbackOutcome != null) {
+                                        fallbackOutcome
+                                    } else if (allowHealThisAttempt && eval.timeoutCode == "TARGET_NOT_FOUND") {
+                                        val healed = ShortcutMatcher.healSelector(snap.snapshot, step)
+                                        if (healed != null) {
+                                            val record = ShortcutStore.HealedStepRecord(
+                                                stepId = step.id,
+                                                originalSelector = step.stepSelector()!!,
+                                                healedSelector = healed.healedSelector,
+                                                confidence = healed.confidence,
+                                                reason = healed.reason,
+                                            )
+                                            if (step is ShortcutDefinition.Step.Read) {
+                                                val v = healed.readValue ?: throw IOException("VALUE_UNAVAILABLE")
+                                                StepExecutionOutcome(
+                                                    outputName = step.output,
+                                                    outputValue = ShortcutStore.CapturedOutput(v, snap.snapshot.capturedAtMs),
+                                                    healed = record,
+                                                )
+                                            } else {
+                                                StepExecutionOutcome(healed = record)
+                                            }
+                                        } else {
+                                            sawPending = true
+                                            lastPendingCode = eval.timeoutCode
+                                            null
+                                        }
+                                    } else {
+                                        sawPending = true
+                                        lastPendingCode = eval.timeoutCode
+                                        null
+                                    }
                                 }
                                 is ShortcutMatcher.StepEvaluation.Failed -> throw IOException(eval.code)
                             }
@@ -1148,32 +2275,85 @@ internal class ShortcutEngine(
                         is ShortcutDefinition.Step.Scroll,
                         is ShortcutDefinition.Step.SetText,
                         -> {
-                            val inputVal = if (step is ShortcutDefinition.Step.SetText) inputs[step.input] else null
+                            val inputVal = if (step is ShortcutDefinition.Step.SetText) {
+                                when {
+                                    step.template != null -> ShortcutFlow.interpolate(step.template, ctx.variables)
+                                    step.input.isNotEmpty() -> inputs[step.input]
+                                    else -> ""
+                                }
+                            } else null
+
                             val actResult = env.uiBackend.act(
                                 target = target,
                                 step = step,
                                 inputValue = inputVal,
                                 deadlineNanos = attemptDeadline,
-                            ) { _, _ ->
-                                if (run.cancelled.get() || Thread.currentThread().isInterrupted) return@act false
-                                if (env.nanoTime() >= stepDeadlineNanos) return@act false
-                                recheckLease(attemptDeadline)
-                                // Persist dispatch marker BEFORE Android action submission so restart recovery sees it.
-                                val persisted = store.updateReceipt(runId) { cur ->
-                                    if (cur.isTerminal || cur.status == ShortcutStore.STATUS_STOPPING) cur
-                                    else cur.copy(pendingDispatchStepId = step.id)
-                                }
-                                persisted != null && !persisted.isTerminal &&
-                                    persisted.status != ShortcutStore.STATUS_STOPPING && !run.cancelled.get()
-                            }
+                                beforeCommit = beforeDispatch,
+                            )
                             when (actResult) {
                                 is AndroidUiAccess.ActResult.Acknowledged -> {
                                     StepExecutionOutcome(interactionStatus = ShortcutStore.INTERACTION_ACKNOWLEDGED)
                                 }
                                 is AndroidUiAccess.ActResult.Pending -> {
-                                    sawPending = true
-                                    lastPendingCode = actResult.timeoutCode
-                                    null
+                                    var recovered: StepExecutionOutcome? = null
+                                    val canHealAct = step.stepHealEnabled()
+                                    val canTryRecovery = step.stepFallbackSelectors().isNotEmpty() || canHealAct
+                                    if (canTryRecovery && actResult.timeoutCode == "TARGET_NOT_FOUND") {
+                                        val recoveryDeadline = minOf(
+                                            env.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OBSERVATION_LIMIT_MS),
+                                            runDeadlineNanos,
+                                        )
+                                        val snap = env.uiBackend.snapshot(target, recoveryDeadline, includeActions = true)
+                                        // 1. Try fallback selectors
+                                        for (fbSel in step.stepFallbackSelectors()) {
+                                            val fbEval = ShortcutMatcher.evaluateStepWithSelector(snap.snapshot, step, fbSel)
+                                            if (fbEval is ShortcutMatcher.StepEvaluation.Matched) {
+                                                val fbAct = env.uiBackend.act(
+                                                    target = target,
+                                                    step = step.withReplacedSelector(fbSel),
+                                                    inputValue = inputVal,
+                                                    deadlineNanos = minOf(
+                                                        env.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OBSERVATION_LIMIT_MS),
+                                                        runDeadlineNanos,
+                                                    ),
+                                                    beforeCommit = beforeDispatch,
+                                                )
+                                                recovered = handleActRecoveryResult(runId, fbAct, healedRecord = null)
+                                                if (recovered != null) break
+                                            }
+                                        }
+                                        // 2. Try semantic self-healing
+                                        if (recovered == null && canHealAct) {
+                                            val healed = ShortcutMatcher.healSelector(snap.snapshot, step)
+                                            if (healed != null) {
+                                                val healedRecord = ShortcutStore.HealedStepRecord(
+                                                    stepId = step.id,
+                                                    originalSelector = step.stepSelector()!!,
+                                                    healedSelector = healed.healedSelector,
+                                                    confidence = healed.confidence,
+                                                    reason = healed.reason,
+                                                )
+                                                val healAct = env.uiBackend.act(
+                                                    target = target,
+                                                    step = step.withReplacedSelector(healed.healedSelector),
+                                                    inputValue = inputVal,
+                                                    deadlineNanos = minOf(
+                                                        env.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OBSERVATION_LIMIT_MS),
+                                                        runDeadlineNanos,
+                                                    ),
+                                                    beforeCommit = beforeDispatch,
+                                                )
+                                                recovered = handleActRecoveryResult(runId, healAct, healedRecord = healedRecord)
+                                            }
+                                        }
+                                    }
+                                    if (recovered != null) {
+                                        recovered
+                                    } else {
+                                        sawPending = true
+                                        lastPendingCode = actResult.timeoutCode
+                                        null
+                                    }
                                 }
                                 is AndroidUiAccess.ActResult.Failed -> {
                                     store.updateReceipt(runId) { cur -> cur.copy(pendingDispatchStepId = null) }
@@ -1184,7 +2364,7 @@ internal class ShortcutEngine(
                                 }
                             }
                         }
-                        is ShortcutDefinition.Step.Launch -> StepExecutionOutcome()
+                        else -> StepExecutionOutcome()
                     }
                 }
             } catch (e: IOException) {
@@ -1194,6 +2374,7 @@ internal class ShortcutEngine(
                 throw e
             }
             if (attemptOutcome != null) return attemptOutcome
+            attemptCount++
 
             val remainingMs = TimeUnit.NANOSECONDS.toMillis(stepDeadlineNanos - env.nanoTime())
             if (remainingMs <= 0) {
@@ -1201,6 +2382,23 @@ internal class ShortcutEngine(
             }
             Thread.sleep(minOf(env.pollIntervalMs, remainingMs))
         }
+    }
+
+    private fun handleActRecoveryResult(
+        runId: String,
+        actResult: AndroidUiAccess.ActResult,
+        healedRecord: ShortcutStore.HealedStepRecord?,
+    ): StepExecutionOutcome? = when (actResult) {
+        is AndroidUiAccess.ActResult.Acknowledged -> StepExecutionOutcome(
+            interactionStatus = ShortcutStore.INTERACTION_ACKNOWLEDGED,
+            healed = healedRecord,
+        )
+        is AndroidUiAccess.ActResult.Pending -> null
+        is AndroidUiAccess.ActResult.Failed -> {
+            store.updateReceipt(runId) { cur -> cur.copy(pendingDispatchStepId = null) }
+            throw IOException(actResult.code)
+        }
+        is AndroidUiAccess.ActResult.OutcomeUnknown -> throw UncertainOutcomeException()
     }
 
     // ---- recordings/* ----
@@ -1520,6 +2718,7 @@ internal class ShortcutEngine(
                     label = stepLabel,
                     selector = selector,
                     timeoutMs = stepTimeoutMs,
+                    heal = true,
                 )
                 // If the user explicitly clicked a submit/load/search button right after an auto-submitting
                 // SetText, clear submit on the SetText so replay does not double-submit.
@@ -1568,6 +2767,7 @@ internal class ShortcutEngine(
                     selector = selector,
                     direction = dir,
                     timeoutMs = stepTimeoutMs,
+                    heal = true,
                 )
                 appendLiveStep(rec, draft, step, stepLabel)
             }
@@ -1612,6 +2812,7 @@ internal class ShortcutEngine(
                     input = inputName,
                     timeoutMs = stepTimeoutMs,
                     submit = autoSubmit,
+                    heal = true,
                 )
                 val candidate = try {
                     ShortcutDefinition.fromJson(
@@ -1882,23 +3083,23 @@ internal class ShortcutEngine(
                     val newStep: ShortcutDefinition.Step = when (op) {
                         ShortcutDefinition.OP_WAIT_FOR -> {
                             ShortcutJson.requireOnlyKeys(stepObj, setOf("op", "id", "label", "targetToken", "selector", "timeoutMs"))
-                            ShortcutDefinition.Step.WaitFor(stepId, label, resolvedSelector, timeoutMs)
+                            ShortcutDefinition.Step.WaitFor(stepId, label, resolvedSelector, timeoutMs, heal = true)
                         }
                         ShortcutDefinition.OP_READ -> {
                             ShortcutJson.requireOnlyKeys(stepObj, setOf("op", "id", "label", "targetToken", "selector", "field", "output", "timeoutMs"))
                             val field = excludedReadField!!
                             val output = ShortcutJson.requireString(stepObj, "output")
                             if (!ShortcutJson.isIdentifier(output)) throw IOException("INVALID_ARGUMENT")
-                            ShortcutDefinition.Step.Read(stepId, label, resolvedSelector, field, output, timeoutMs)
+                            ShortcutDefinition.Step.Read(stepId, label, resolvedSelector, field, output, timeoutMs, heal = true)
                         }
                         ShortcutDefinition.OP_CLICK -> {
                             ShortcutJson.requireOnlyKeys(stepObj, setOf("op", "id", "label", "targetToken", "selector", "timeoutMs"))
-                            ShortcutDefinition.Step.Click(stepId, label, resolvedSelector, timeoutMs)
+                            ShortcutDefinition.Step.Click(stepId, label, resolvedSelector, timeoutMs, heal = true)
                         }
                         ShortcutDefinition.OP_SCROLL -> {
                             ShortcutJson.requireOnlyKeys(stepObj, setOf("op", "id", "label", "targetToken", "selector", "direction", "timeoutMs"))
                             val dir = ShortcutDefinition.ScrollDirection.fromWire(ShortcutJson.requireString(stepObj, "direction"))
-                            ShortcutDefinition.Step.Scroll(stepId, label, resolvedSelector, dir, timeoutMs)
+                            ShortcutDefinition.Step.Scroll(stepId, label, resolvedSelector, dir, timeoutMs, heal = true)
                         }
                         ShortcutDefinition.OP_SET_TEXT -> {
                             ShortcutJson.requireOnlyKeys(stepObj, setOf("op", "id", "label", "targetToken", "selector", "input", "sampleInput", "timeoutMs"))
@@ -1908,7 +3109,7 @@ internal class ShortcutEngine(
                             if (ShortcutJson.codePointCount(sampleInput) > ShortcutDefinition.MAX_INPUT_VALUE_CODE_POINTS) {
                                 throw IOException("INVALID_ARGUMENT")
                             }
-                            ShortcutDefinition.Step.SetText(stepId, label, resolvedSelector, inputName, timeoutMs)
+                            ShortcutDefinition.Step.SetText(stepId, label, resolvedSelector, inputName, timeoutMs, heal = true)
                         }
                         else -> throw IOException("INVALID_ARGUMENT")
                     }

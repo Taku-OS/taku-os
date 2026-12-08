@@ -24,6 +24,7 @@ import org.json.JSONObject
 internal object ShortcutCommands {
     const val RECORDER_PACKAGE = "org.taku.actionrecorder"
     private const val MAX_REQUEST_BYTES = 64 * 1024
+    @Volatile private var lastShortcutClip: String = ""
 
     private val SHORTCUT_METHODS = setOf(
         "shortcuts/list",
@@ -36,6 +37,22 @@ internal object ShortcutCommands {
         "shortcuts/runStatus",
         "shortcuts/runPreview",
         "shortcuts/cancel",
+        "shortcuts/export",
+        "shortcuts/import",
+        "shortcuts/templates",
+        "shortcuts/compileGoal",
+        "shortcuts/applyHeal",
+        "shortcuts/triggers/list",
+        "shortcuts/triggers/save",
+        "shortcuts/triggers/delete",
+        "shortcuts/triggers/toggle",
+        "shortcuts/triggers/evaluate",
+        "shortcuts/kv/list",
+        "shortcuts/kv/get",
+        "shortcuts/kv/set",
+        "shortcuts/kv/delete",
+        "shortcuts/clipboardGet",
+        "shortcuts/clipboardSet",
         "shortcuts/delegate",
         "shortcuts/openThread",
     )
@@ -98,6 +115,17 @@ internal object ShortcutCommands {
             }
             return JSONObject().put("opened", opened).put("threadId", tid)
         }
+        if (method == "shortcuts/clipboardGet") {
+            val text = readClipboardMainThread(context).ifEmpty { lastShortcutClip }
+            return JSONObject().put("text", text)
+        }
+        if (method == "shortcuts/clipboardSet") {
+            val req = JSONObject(normalizedArg)
+            val text = req.optString("text", "")
+            lastShortcutClip = text
+            val copied = writeClipboardMainThread(context, text)
+            return JSONObject().put("copied", copied)
+        }
         val op = if (method.startsWith("shortcuts/")) "shortcuts" else "recordings"
         val request = JSONObject()
             .put("op", op)
@@ -116,7 +144,7 @@ internal object ShortcutCommands {
         val prompt = buildString {
             append("Create, test, and save a reusable Taku Shortcut in Action Recorder for this request: \"")
             append(goal)
-            append("\". Use `workspaces/apps` to find the installed appId, inspect the app on a background screen using `recordings/start` and `recordings/inspect` (or build a valid `taku.shortcut/1` definition), test it with `shortcuts/test`, and save it with `shortcuts/save`. Keep titles concise and use real installed app IDs and selectors.")
+            append("\". Use `workspaces/apps` to find any needed appIds, inspect apps on a background screen using `recordings/start` and `recordings/inspect` (or build a rich `taku.shortcut/2` workflow with `if`, `repeat`, `setVar`, `switchApp`, `deviceEnv`, `settingGet`/`settingSet`, `memorySearch`, `aiTransform`, `notify`, `heal: true`, and `callShortcut`), test it with `shortcuts/test`, and save it with `shortcuts/save`. Keep titles concise and use real installed app IDs and selectors.")
         }
         val created = ComposerDelivery.createThread()
         val threadId = created.optJSONObject("thread")?.optString("id")?.takeIf { it.isNotEmpty() }
@@ -232,5 +260,41 @@ internal object ShortcutCommands {
             }
             return call("frame")
         }
+    }
+
+    private fun readClipboardMainThread(context: Context): String {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var result = ""
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            try {
+                val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                val clip = cm?.primaryClip
+                if (clip != null && clip.itemCount > 0) {
+                    result = clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+                }
+            } catch (_: Exception) {
+            } finally {
+                latch.countDown()
+            }
+        }
+        latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        return result
+    }
+
+    private fun writeClipboardMainThread(context: Context, text: String): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var ok = false
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            try {
+                val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Taku Shortcut", text))
+                ok = cm != null
+            } catch (_: Exception) {
+            } finally {
+                latch.countDown()
+            }
+        }
+        latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        return ok
     }
 }

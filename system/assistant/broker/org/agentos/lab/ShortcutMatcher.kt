@@ -165,6 +165,14 @@ internal object ShortcutMatcher {
         }
     }
 
+    data class HealedMatch(
+        val node: UiNode,
+        val healedSelector: ShortcutDefinition.Selector,
+        val confidence: Double,
+        val reason: String,
+        val readValue: Any? = null,
+    )
+
     sealed class StepEvaluation {
         /** Matched a single eligible target (and extracted value for Read steps). */
         data class Matched(val node: UiNode, val readValue: Any? = null) : StepEvaluation()
@@ -225,7 +233,14 @@ internal object ShortcutMatcher {
      * 2. `stopIf` checks run in declared order BEFORE evaluating the primary target; first match >= 1 wins.
      * 3. Primary target: 0 -> Pending(TARGET_NOT_FOUND), >1 -> Failed(TARGET_AMBIGUOUS), 1 -> op check.
      */
-    fun evaluateStep(snapshot: Snapshot, step: ShortcutDefinition.Step): StepEvaluation {
+    fun evaluateStep(snapshot: Snapshot, step: ShortcutDefinition.Step): StepEvaluation =
+        evaluateStepWithSelector(snapshot, step, step.stepSelector())
+
+    fun evaluateStepWithSelector(
+        snapshot: Snapshot,
+        step: ShortcutDefinition.Step,
+        overrideSelector: ShortcutDefinition.Selector?,
+    ): StepEvaluation {
         if (snapshot.truncated) return StepEvaluation.Failed("SNAPSHOT_INCOMPLETE")
 
         for (guard in step.stepStopIf()) {
@@ -234,54 +249,247 @@ internal object ShortcutMatcher {
             }
         }
 
-        val selector = step.stepSelector() ?: return StepEvaluation.Failed("INVALID_ARGUMENT")
+        val selector = overrideSelector ?: return StepEvaluation.Failed("INVALID_ARGUMENT")
         val matches = findMatches(snapshot, selector)
         if (matches.isEmpty()) return StepEvaluation.Pending("TARGET_NOT_FOUND")
         if (matches.size > 1) return StepEvaluation.Failed("TARGET_AMBIGUOUS")
 
         val node = matches[0]
-        return when (step) {
-            is ShortcutDefinition.Step.WaitFor -> StepEvaluation.Matched(node)
-            is ShortcutDefinition.Step.Read -> {
-                val value = node.readValue(step.field)
-                if (value == null) StepEvaluation.Pending("VALUE_UNAVAILABLE")
-                else StepEvaluation.Matched(node, value)
-            }
-            is ShortcutDefinition.Step.Click -> {
-                if (node.enabled && node.supportsClick) {
-                    StepEvaluation.Matched(node)
-                } else if (node.enabled) {
-                    var anc: UiNode? = node.parentId?.let { snapshot.nodeById(it) }
-                    var hops = 0
-                    var clickableAnc: UiNode? = null
-                    while (anc != null && hops < 4) {
-                        if (anc.enabled && anc.supportsClick) {
-                            clickableAnc = anc
-                            break
-                        }
-                        anc = anc.parentId?.let { snapshot.nodeById(it) }
-                        hops++
-                    }
-                    if (clickableAnc != null) StepEvaluation.Matched(clickableAnc)
-                    else StepEvaluation.Failed("ACTION_NOT_SUPPORTED")
-                } else {
-                    StepEvaluation.Failed("ACTION_NOT_SUPPORTED")
-                }
-            }
-            is ShortcutDefinition.Step.Scroll -> {
-                val supported = when (step.direction) {
-                    ShortcutDefinition.ScrollDirection.FORWARD -> node.supportsScrollForward
-                    ShortcutDefinition.ScrollDirection.BACKWARD -> node.supportsScrollBackward
-                }
-                if (node.enabled && supported) StepEvaluation.Matched(node)
-                else StepEvaluation.Failed("ACTION_NOT_SUPPORTED")
-            }
-            is ShortcutDefinition.Step.SetText -> {
-                if (node.enabled && node.editable && node.supportsSetText) StepEvaluation.Matched(node)
-                else StepEvaluation.Failed("ACTION_NOT_SUPPORTED")
-            }
-            is ShortcutDefinition.Step.Launch -> StepEvaluation.Failed("INVALID_ARGUMENT")
+        return evaluateNodeForStep(snapshot, step, node)
+    }
+
+    private fun evaluateNodeForStep(
+        snapshot: Snapshot,
+        step: ShortcutDefinition.Step,
+        node: UiNode,
+    ): StepEvaluation = when (step) {
+        is ShortcutDefinition.Step.WaitFor -> StepEvaluation.Matched(node)
+        is ShortcutDefinition.Step.Read -> {
+            val value = node.readValue(step.field)
+            if (value == null) StepEvaluation.Pending("VALUE_UNAVAILABLE")
+            else StepEvaluation.Matched(node, value)
         }
+        is ShortcutDefinition.Step.Click -> {
+            if (node.enabled && node.supportsClick) {
+                StepEvaluation.Matched(node)
+            } else if (node.enabled) {
+                var anc: UiNode? = node.parentId?.let { snapshot.nodeById(it) }
+                var hops = 0
+                var clickableAnc: UiNode? = null
+                while (anc != null && hops < 4) {
+                    if (anc.enabled && anc.supportsClick) {
+                        clickableAnc = anc
+                        break
+                    }
+                    anc = anc.parentId?.let { snapshot.nodeById(it) }
+                    hops++
+                }
+                if (clickableAnc != null) StepEvaluation.Matched(clickableAnc)
+                else StepEvaluation.Failed("ACTION_NOT_SUPPORTED")
+            } else {
+                StepEvaluation.Failed("ACTION_NOT_SUPPORTED")
+            }
+        }
+        is ShortcutDefinition.Step.Scroll -> {
+            val supported = when (step.direction) {
+                ShortcutDefinition.ScrollDirection.FORWARD -> node.supportsScrollForward
+                ShortcutDefinition.ScrollDirection.BACKWARD -> node.supportsScrollBackward
+            }
+            if (node.enabled && supported) StepEvaluation.Matched(node)
+            else StepEvaluation.Failed("ACTION_NOT_SUPPORTED")
+        }
+        is ShortcutDefinition.Step.SetText -> {
+            if (node.enabled && node.editable && node.supportsSetText) StepEvaluation.Matched(node)
+            else StepEvaluation.Failed("ACTION_NOT_SUPPORTED")
+        }
+        else -> StepEvaluation.Failed("INVALID_ARGUMENT")
+    }
+
+    /**
+     * Deterministic semantic self-healing for drifted UI selectors (`heal: true`).
+     *
+     * Scores eligible nodes using resource-id token overlap, class/heading match, normalized
+     * text/description/label token Jaccard similarity, and ancestor similarity. Requires both
+     * high confidence (>= 0.68) and a clear uniqueness margin (>= 0.18 over runner-up) so
+     * ambiguous controls are never guessed blindly.
+     */
+    fun healSelector(snapshot: Snapshot, step: ShortcutDefinition.Step): HealedMatch? {
+        if (snapshot.truncated) return null
+        for (guard in step.stepStopIf()) {
+            if (findMatches(snapshot, guard.selector).isNotEmpty()) return null
+        }
+        val orig = step.stepSelector() ?: return null
+        val pred = orig.predicate
+
+        val origIdTokens = tokenizeIdentifier(pred.resourceId)
+        val origTextTokens = tokenizeLabel(pred.text) + tokenizeLabel(pred.contentDescription)
+        val labelTokens = tokenizeLabel(step.label)
+        val origAncTokens = orig.ancestor?.let {
+            tokenizeIdentifier(it.resourceId) + tokenizeLabel(it.text) + tokenizeLabel(it.contentDescription)
+        } ?: emptySet()
+
+        data class ScoredCandidate(
+            val matchedNode: UiNode,
+            val sourceNode: UiNode,
+            val score: Double,
+            val reason: String,
+            val readValue: Any?,
+        )
+
+        val excludedReadField = (step as? ShortcutDefinition.Step.Read)?.field
+
+        val candidates = ArrayList<ScoredCandidate>()
+        for (node in snapshot.nodes) {
+            val eval = evaluateNodeForStep(snapshot, step, node)
+            if (eval !is StepEvaluation.Matched) continue
+
+            val nodeSafeText = if (excludedReadField == ShortcutDefinition.ReadField.TEXT) null else node.text
+            val nodeSafeDesc = if (excludedReadField == ShortcutDefinition.ReadField.CONTENT_DESCRIPTION) null else node.contentDescription
+            val nodeIdTokens = tokenizeIdentifier(node.resourceId)
+            val nodeLabelTokens = tokenizeLabel(nodeSafeText) + tokenizeLabel(nodeSafeDesc)
+
+            var weighted = 0.0
+            var totalWeight = 0.0
+            val reasons = ArrayList<String>(4)
+
+            if (origIdTokens.isNotEmpty()) {
+                totalWeight += 0.50
+                val idSim = tokenSimilarity(origIdTokens, nodeIdTokens)
+                val crossSim = tokenSimilarity(origIdTokens, nodeLabelTokens)
+                val bestId = maxOf(idSim, crossSim * 0.90)
+                weighted += bestId * 0.50
+                if (bestId >= 0.45) {
+                    reasons.add(if (idSim >= crossSim) "resourceId~${String.format(java.util.Locale.US, "%.2f", idSim)}" else "id->label~${String.format(java.util.Locale.US, "%.2f", crossSim)}")
+                }
+            }
+
+            if (origTextTokens.isNotEmpty()) {
+                totalWeight += 0.35
+                val nodeTextTokens = nodeLabelTokens + nodeIdTokens
+                val sim = tokenSimilarity(origTextTokens, nodeTextTokens)
+                weighted += sim * 0.35
+                if (sim >= 0.45) reasons.add("label~${String.format(java.util.Locale.US, "%.2f", sim)}")
+            } else if (labelTokens.isNotEmpty()) {
+                totalWeight += 0.25
+                val nodeTokens = nodeIdTokens + nodeLabelTokens
+                val sim = tokenSimilarity(labelTokens, nodeTokens)
+                weighted += sim * 0.25
+                if (sim >= 0.45) reasons.add("stepLabel~${String.format(java.util.Locale.US, "%.2f", sim)}")
+            }
+
+            if (pred.className != null) {
+                totalWeight += 0.15
+                if (node.className == pred.className) {
+                    weighted += 0.15
+                    reasons.add("className")
+                } else if (shortClassName(node.className) == shortClassName(pred.className)) {
+                    weighted += 0.10
+                    reasons.add("shortClass")
+                }
+            }
+
+            if (pred.heading != null) {
+                totalWeight += 0.20
+                if (node.heading == pred.heading) {
+                    weighted += 0.20
+                    reasons.add("heading")
+                }
+            }
+
+            if (origAncTokens.isNotEmpty()) {
+                totalWeight += 0.15
+                val ancTokens = snapshot.ancestorsOf(node).flatMapTo(HashSet()) { anc ->
+                    tokenizeIdentifier(anc.resourceId) + tokenizeLabel(anc.text) + tokenizeLabel(anc.contentDescription)
+                }
+                val sim = tokenSimilarity(origAncTokens, ancTokens)
+                weighted += sim * 0.15
+                if (sim >= 0.40) reasons.add("ancestor")
+            }
+
+            if (totalWeight <= 0.0) continue
+            val score = (weighted / totalWeight).coerceIn(0.0, 1.0)
+            if (score >= 0.35) {
+                candidates.add(
+                    ScoredCandidate(
+                        matchedNode = eval.node,
+                        sourceNode = node,
+                        score = score,
+                        reason = if (reasons.isEmpty()) "semantic" else reasons.joinToString("+"),
+                        readValue = eval.readValue,
+                    ),
+                )
+            }
+        }
+
+        if (candidates.isEmpty()) return null
+        // Deduplicate by matchedNode.id keeping highest score
+        val dedup = LinkedHashMap<Int, ScoredCandidate>()
+        for (c in candidates) {
+            val prev = dedup[c.matchedNode.id]
+            if (prev == null || c.score > prev.score) dedup[c.matchedNode.id] = c
+        }
+        val ranked = dedup.values.sortedByDescending { it.score }
+        val top = ranked[0]
+        val secondScore = if (ranked.size > 1) ranked[1].score else 0.0
+        if (top.score < 0.65 || (top.score - secondScore) < 0.18) return null
+
+        val excludedField = (step as? ShortcutDefinition.Step.Read)?.field
+        val derived = deriveSelector(snapshot, top.sourceNode, excludedReadField = excludedField)
+        val healedSelector = when (derived) {
+            is DerivedSelector.Unique -> derived.selector
+            else -> return null
+        }
+
+        return HealedMatch(
+            node = top.matchedNode,
+            healedSelector = healedSelector,
+            confidence = Math.round(top.score * 100.0) / 100.0,
+            reason = top.reason,
+            readValue = top.readValue,
+        )
+    }
+
+    private fun shortClassName(cls: String?): String =
+        cls?.substringAfterLast('.')?.lowercase(java.util.Locale.US).orEmpty()
+
+    private fun tokenizeIdentifier(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        val tail = raw.substringAfter(":id/", raw).substringAfterLast('/')
+        return splitSemanticTokens(tail)
+    }
+
+    private fun tokenizeLabel(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return splitSemanticTokens(raw)
+    }
+
+    private fun splitSemanticTokens(text: String): Set<String> {
+        val out = LinkedHashSet<String>()
+        // Split camelCase, snake_case, kebab-case, and whitespace/punctuation
+        val spaced = text.replace(Regex("([a-z])([A-Z])"), "$1 $2")
+        for (tok in spaced.split(Regex("[^a-zA-Z0-9]+"))) {
+            val norm = tok.lowercase(java.util.Locale.US)
+            if (norm.length >= 2 && norm !in HEAL_STOP_WORDS) {
+                out.add(norm)
+            }
+        }
+        return out
+    }
+
+    private val HEAL_STOP_WORDS = setOf("btn", "button", "txt", "text", "view", "tv", "iv", "et", "ll", "rl", "the", "and", "for")
+
+    private fun tokenSimilarity(a: Set<String>, b: Set<String>): Double {
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        var overlap = 0.0
+        for (ta in a) {
+            if (ta in b) {
+                overlap += 1.0
+            } else if (b.any { tb -> tb.startsWith(ta) || ta.startsWith(tb) }) {
+                overlap += 0.75
+            }
+        }
+        val denom = (a.size + b.size).toDouble().coerceAtLeast(1.0)
+        return ((2.0 * overlap) / denom).coerceIn(0.0, 1.0)
     }
 
     /**

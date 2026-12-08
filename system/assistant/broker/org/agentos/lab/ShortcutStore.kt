@@ -61,6 +61,7 @@ internal class ShortcutStore(
         fun toSummaryJson(): JSONObject = JSONObject()
             .put("shortcutId", shortcutId)
             .put("revision", revision)
+            .put("schema", definition.schema)
             .put("title", definition.title)
             .put("appId", definition.appId)
             .put("inputs", JSONArray(definition.inputNames))
@@ -94,6 +95,7 @@ internal class ShortcutStore(
         fun toSummaryJson(): JSONObject = JSONObject()
             .put("draftId", draftId)
             .put("draftRevision", draftRevision)
+            .put("schema", definition.schema)
             .put("title", definition.title)
             .put("appId", definition.appId)
             .put("effect", definition.effect.wire)
@@ -128,6 +130,146 @@ internal class ShortcutStore(
             .put("capturedAtMs", capturedAtMs)
     }
 
+    data class StepTraceEntry(
+        val stepId: String,
+        val op: String,
+        val status: String, // "ok" | "healed" | "caught" | "continued" | "returned" | "failed"
+        val durationMs: Long,
+        val detail: String? = null,
+        val errorCode: String? = null,
+    ) {
+        fun toJson(): JSONObject {
+            val obj = JSONObject()
+                .put("stepId", stepId)
+                .put("op", op)
+                .put("status", status)
+                .put("durationMs", durationMs)
+            if (detail != null) obj.put("detail", detail)
+            if (errorCode != null) obj.put("errorCode", errorCode)
+            return obj
+        }
+
+        companion object {
+            fun fromJson(obj: JSONObject): StepTraceEntry = StepTraceEntry(
+                stepId = obj.getString("stepId"),
+                op = obj.getString("op"),
+                status = obj.getString("status"),
+                durationMs = obj.optLong("durationMs", 0L),
+                detail = if (obj.has("detail") && !obj.isNull("detail")) obj.getString("detail") else null,
+                errorCode = if (obj.has("errorCode") && !obj.isNull("errorCode")) obj.getString("errorCode") else null,
+            )
+        }
+    }
+
+    data class HealedStepRecord(
+        val stepId: String,
+        val originalSelector: ShortcutDefinition.Selector,
+        val healedSelector: ShortcutDefinition.Selector,
+        val confidence: Double,
+        val reason: String,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("stepId", stepId)
+            .put("originalSelector", originalSelector.toJson())
+            .put("healedSelector", healedSelector.toJson())
+            .put("confidence", confidence)
+            .put("reason", reason)
+
+        companion object {
+            fun fromJson(obj: JSONObject): HealedStepRecord = HealedStepRecord(
+                stepId = obj.getString("stepId"),
+                originalSelector = ShortcutDefinition.parseSelector(obj.getJSONObject("originalSelector")),
+                healedSelector = ShortcutDefinition.parseSelector(obj.getJSONObject("healedSelector")),
+                confidence = obj.optDouble("confidence", 0.0),
+                reason = obj.optString("reason", "semantic"),
+            )
+        }
+    }
+
+    data class TriggerRecord(
+        val triggerId: String,
+        val shortcutId: String,
+        val kind: String, // "interval" | "daily" | "environment"
+        val enabled: Boolean,
+        val everyMinutes: Int? = null,
+        val hour: Int? = null,
+        val minute: Int? = null,
+        val daysOfWeek: List<Int> = emptyList(), // 1=Mon .. 7=Sun (ISO)
+        val signal: String? = null, // "battery_below" | "battery_above" | "charging_started" | "charging_stopped" | "wifi_connected" | "wifi_disconnected"
+        val threshold: Int? = null,
+        val inputs: Map<String, String> = emptyMap(),
+        val allowAutonomousAppInput: Boolean = false,
+        val cooldownMs: Long = 300_000L,
+        val lastFiredAtMs: Long? = null,
+        val lastRunId: String? = null,
+        val createdAtMs: Long,
+        val updatedAtMs: Long,
+    ) {
+        fun toJson(): JSONObject {
+            val obj = JSONObject()
+                .put("triggerId", triggerId)
+                .put("shortcutId", shortcutId)
+                .put("kind", kind)
+                .put("enabled", enabled)
+                .put("allowAutonomousAppInput", allowAutonomousAppInput)
+                .put("cooldownMs", cooldownMs)
+                .put("lastFiredAtMs", lastFiredAtMs ?: JSONObject.NULL)
+                .put("lastRunId", lastRunId ?: JSONObject.NULL)
+                .put("createdAtMs", createdAtMs)
+                .put("updatedAtMs", updatedAtMs)
+            if (everyMinutes != null) obj.put("everyMinutes", everyMinutes)
+            if (hour != null) obj.put("hour", hour)
+            if (minute != null) obj.put("minute", minute)
+            if (daysOfWeek.isNotEmpty()) obj.put("daysOfWeek", JSONArray(daysOfWeek))
+            if (signal != null) obj.put("signal", signal)
+            if (threshold != null) obj.put("threshold", threshold)
+            if (inputs.isNotEmpty()) {
+                val inp = JSONObject()
+                for ((k, v) in inputs) inp.put(k, v)
+                obj.put("inputs", inp)
+            }
+            return obj
+        }
+
+        companion object {
+            fun fromJson(obj: JSONObject): TriggerRecord {
+                val days = ArrayList<Int>()
+                val daysArr = obj.optJSONArray("daysOfWeek")
+                if (daysArr != null) {
+                    for (i in 0 until daysArr.length()) days.add(daysArr.getInt(i))
+                }
+                val inputs = LinkedHashMap<String, String>()
+                val inpObj = obj.optJSONObject("inputs")
+                if (inpObj != null) {
+                    val keys = inpObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        inputs[k] = inpObj.optString(k, "")
+                    }
+                }
+                return TriggerRecord(
+                    triggerId = obj.getString("triggerId"),
+                    shortcutId = obj.getString("shortcutId"),
+                    kind = obj.getString("kind"),
+                    enabled = obj.optBoolean("enabled", true),
+                    everyMinutes = if (obj.has("everyMinutes") && !obj.isNull("everyMinutes")) obj.getInt("everyMinutes") else null,
+                    hour = if (obj.has("hour") && !obj.isNull("hour")) obj.getInt("hour") else null,
+                    minute = if (obj.has("minute") && !obj.isNull("minute")) obj.getInt("minute") else null,
+                    daysOfWeek = days,
+                    signal = if (obj.has("signal") && !obj.isNull("signal")) obj.getString("signal") else null,
+                    threshold = if (obj.has("threshold") && !obj.isNull("threshold")) obj.getInt("threshold") else null,
+                    inputs = inputs,
+                    allowAutonomousAppInput = obj.optBoolean("allowAutonomousAppInput", false),
+                    cooldownMs = obj.optLong("cooldownMs", 300_000L),
+                    lastFiredAtMs = if (obj.has("lastFiredAtMs") && !obj.isNull("lastFiredAtMs")) obj.getLong("lastFiredAtMs") else null,
+                    lastRunId = if (obj.has("lastRunId") && !obj.isNull("lastRunId")) obj.getString("lastRunId") else null,
+                    createdAtMs = obj.getLong("createdAtMs"),
+                    updatedAtMs = obj.getLong("updatedAtMs"),
+                )
+            }
+        }
+    }
+
     data class RunReceipt(
         val runId: String,
         val requestId: String,
@@ -157,6 +299,9 @@ internal class ShortcutStore(
         val leaseAllocationId: String?,
         val hasOutputs: Boolean,
         val pinnedDefinition: ShortcutDefinition,
+        val triggerId: String? = null,
+        val healedSteps: List<HealedStepRecord> = emptyList(),
+        val trace: List<StepTraceEntry> = emptyList(),
     ) {
         val isTerminal: Boolean get() = status in TERMINAL_STATUSES
 
@@ -182,6 +327,17 @@ internal class ShortcutStore(
             if (revision != null) obj.put("revision", revision)
             if (draftId != null) obj.put("draftId", draftId)
             if (draftRevision != null) obj.put("draftRevision", draftRevision)
+            if (triggerId != null) obj.put("triggerId", triggerId)
+            if (healedSteps.isNotEmpty()) {
+                val arr = JSONArray()
+                for (h in healedSteps) arr.put(h.toJson())
+                obj.put("healedSteps", arr)
+            }
+            if (trace.isNotEmpty()) {
+                val arr = JSONArray()
+                for (t in trace) arr.put(t.toJson())
+                obj.put("trace", arr)
+            }
             if (outputs != null) {
                 val outObj = JSONObject()
                 for ((k, v) in outputs) outObj.put(k, v.toJson())
@@ -190,35 +346,49 @@ internal class ShortcutStore(
             return obj
         }
 
-        fun toPersistedJson(): JSONObject = JSONObject()
-            .put("runId", runId)
-            .put("requestId", requestId)
-            .put("callerScope", callerScope)
-            .put("requestDigest", requestDigest)
-            .put("kind", kind)
-            .put("shortcutId", shortcutId ?: JSONObject.NULL)
-            .put("revision", revision ?: JSONObject.NULL)
-            .put("draftId", draftId ?: JSONObject.NULL)
-            .put("draftRevision", draftRevision ?: JSONObject.NULL)
-            .put("title", title)
-            .put("appId", appId)
-            .put("packageName", packageName)
-            .put("effect", effect)
-            .put("status", status)
-            .put("createdAtMs", createdAtMs)
-            .put("startedAtMs", startedAtMs ?: JSONObject.NULL)
-            .put("finishedAtMs", finishedAtMs ?: JSONObject.NULL)
-            .put("lastCompletedStepId", lastCompletedStepId ?: JSONObject.NULL)
-            .put("failedStepId", failedStepId ?: JSONObject.NULL)
-            .put("errorCode", errorCode ?: JSONObject.NULL)
-            .put("interactionStatus", interactionStatus)
-            .put("pendingDispatchStepId", pendingDispatchStepId ?: JSONObject.NULL)
-            .put("cleanupState", cleanupState)
-            .put("leaseScreenKey", leaseScreenKey ?: JSONObject.NULL)
-            .put("leaseGeneration", leaseGeneration ?: JSONObject.NULL)
-            .put("leaseAllocationId", leaseAllocationId ?: JSONObject.NULL)
-            .put("hasOutputs", hasOutputs)
-            .put("pinnedDefinition", pinnedDefinition.toPortableJson())
+        fun toPersistedJson(): JSONObject {
+            val obj = JSONObject()
+                .put("runId", runId)
+                .put("requestId", requestId)
+                .put("callerScope", callerScope)
+                .put("requestDigest", requestDigest)
+                .put("kind", kind)
+                .put("shortcutId", shortcutId ?: JSONObject.NULL)
+                .put("revision", revision ?: JSONObject.NULL)
+                .put("draftId", draftId ?: JSONObject.NULL)
+                .put("draftRevision", draftRevision ?: JSONObject.NULL)
+                .put("title", title)
+                .put("appId", appId)
+                .put("packageName", packageName)
+                .put("effect", effect)
+                .put("status", status)
+                .put("createdAtMs", createdAtMs)
+                .put("startedAtMs", startedAtMs ?: JSONObject.NULL)
+                .put("finishedAtMs", finishedAtMs ?: JSONObject.NULL)
+                .put("lastCompletedStepId", lastCompletedStepId ?: JSONObject.NULL)
+                .put("failedStepId", failedStepId ?: JSONObject.NULL)
+                .put("errorCode", errorCode ?: JSONObject.NULL)
+                .put("interactionStatus", interactionStatus)
+                .put("pendingDispatchStepId", pendingDispatchStepId ?: JSONObject.NULL)
+                .put("cleanupState", cleanupState)
+                .put("leaseScreenKey", leaseScreenKey ?: JSONObject.NULL)
+                .put("leaseGeneration", leaseGeneration ?: JSONObject.NULL)
+                .put("leaseAllocationId", leaseAllocationId ?: JSONObject.NULL)
+                .put("hasOutputs", hasOutputs)
+                .put("pinnedDefinition", pinnedDefinition.toPortableJson())
+            if (triggerId != null) obj.put("triggerId", triggerId)
+            if (healedSteps.isNotEmpty()) {
+                val arr = JSONArray()
+                for (h in healedSteps) arr.put(h.toJson())
+                obj.put("healedSteps", arr)
+            }
+            if (trace.isNotEmpty()) {
+                val arr = JSONArray()
+                for (t in trace) arr.put(t.toJson())
+                obj.put("trace", arr)
+            }
+            return obj
+        }
     }
 
     data class ActiveRecordingLease(
@@ -249,6 +419,8 @@ internal class ShortcutStore(
     private val shortcuts = LinkedHashMap<String, ShortcutRecord>()
     private val drafts = LinkedHashMap<String, DraftRecord>()
     private val receipts = LinkedHashMap<String, RunReceipt>()
+    private val triggers = LinkedHashMap<String, TriggerRecord>()
+    private val kvBuckets = LinkedHashMap<String, LinkedHashMap<String, String>>()
     private val activeRecordingLeases = LinkedHashMap<String, ActiveRecordingLease>()
     private val outputCache = HashMap<String, CachedOutputs>()
     private val digestKey: ByteArray
@@ -256,6 +428,8 @@ internal class ShortcutStore(
     private val shortcutsFile = File(rootDir, "shortcuts.json")
     private val draftsFile = File(rootDir, "drafts.json")
     private val receiptsFile = File(rootDir, "receipts.json")
+    private val triggersFile = File(rootDir, "triggers.json")
+    private val kvFile = File(rootDir, "kv.json")
     private val recordingsFile = File(rootDir, "active-recordings.json")
     private val keyFile = File(rootDir, "digest.key")
 
@@ -388,8 +562,116 @@ internal class ShortcutStore(
         if (existing.revision != ifRevision) throw IOException("REVISION_CHANGED")
         shortcuts.remove(shortcutId)
         persistShortcutsLocked()
+        val removedTriggers = triggers.entries.removeIf { it.value.shortcutId == shortcutId }
+        if (removedTriggers) persistTriggersLocked()
+        if (kvBuckets.remove("shortcut:$shortcutId") != null) persistKvLocked()
         evictModelOutputsForShortcutLocked(shortcutId)
         existing
+    }
+
+    // ---- Persistent Stateful KV Store ----
+
+    fun kvGet(bucket: String, key: String): String? = synchronized(lock) {
+        kvBuckets[bucket]?.get(key)
+    }
+
+    @Throws(IOException::class)
+    fun kvSet(bucket: String, key: String, value: String) = synchronized(lock) {
+        if (value.toByteArray(StandardCharsets.UTF_8).size > 4096) throw IOException("INVALID_ARGUMENT")
+        val map = kvBuckets.getOrPut(bucket) { LinkedHashMap() }
+        if (!map.containsKey(key) && map.size >= 256) throw IOException("INVALID_ARGUMENT")
+        map[key] = value
+        persistKvLocked()
+    }
+
+    fun kvDelete(bucket: String, key: String): Boolean = synchronized(lock) {
+        val map = kvBuckets[bucket] ?: return@synchronized false
+        val removed = map.remove(key) != null
+        if (map.isEmpty()) kvBuckets.remove(bucket)
+        if (removed) persistKvLocked()
+        removed
+    }
+
+    fun kvList(bucket: String): Map<String, String> = synchronized(lock) {
+        LinkedHashMap(kvBuckets[bucket] ?: emptyMap())
+    }
+
+    // ---- Autonomous Triggers CRUD ----
+
+    fun listTriggers(shortcutId: String? = null): List<TriggerRecord> = synchronized(lock) {
+        triggers.values
+            .filter { shortcutId == null || it.shortcutId == shortcutId }
+            .sortedWith(compareByDescending<TriggerRecord> { it.updatedAtMs }.thenBy { it.triggerId })
+    }
+
+    fun getTrigger(triggerId: String): TriggerRecord? = synchronized(lock) { triggers[triggerId] }
+
+    @Throws(IOException::class)
+    fun saveTrigger(
+        triggerId: String?,
+        shortcutId: String,
+        kind: String,
+        enabled: Boolean,
+        everyMinutes: Int?,
+        hour: Int?,
+        minute: Int?,
+        daysOfWeek: List<Int>,
+        signal: String?,
+        threshold: Int?,
+        inputs: Map<String, String>,
+        allowAutonomousAppInput: Boolean,
+        cooldownMs: Long,
+    ): TriggerRecord = synchronized(lock) {
+        if (!shortcuts.containsKey(shortcutId)) throw IOException("SHORTCUT_NOT_FOUND")
+        val now = clockMs()
+        val existing = if (triggerId != null) triggers[triggerId] ?: throw IOException("TRIGGER_NOT_FOUND") else null
+        val id = existing?.triggerId ?: java.util.UUID.randomUUID().toString()
+        val record = TriggerRecord(
+            triggerId = id,
+            shortcutId = shortcutId,
+            kind = kind,
+            enabled = enabled,
+            everyMinutes = everyMinutes,
+            hour = hour,
+            minute = minute,
+            daysOfWeek = daysOfWeek,
+            signal = signal,
+            threshold = threshold,
+            inputs = LinkedHashMap(inputs),
+            allowAutonomousAppInput = allowAutonomousAppInput,
+            cooldownMs = cooldownMs,
+            lastFiredAtMs = existing?.lastFiredAtMs,
+            lastRunId = existing?.lastRunId,
+            createdAtMs = existing?.createdAtMs ?: now,
+            updatedAtMs = now,
+        )
+        triggers[id] = record
+        persistTriggersLocked()
+        record
+    }
+
+    @Throws(IOException::class)
+    fun toggleTrigger(triggerId: String, enabled: Boolean): TriggerRecord = synchronized(lock) {
+        val existing = triggers[triggerId] ?: throw IOException("TRIGGER_NOT_FOUND")
+        val updated = existing.copy(enabled = enabled, updatedAtMs = clockMs())
+        triggers[triggerId] = updated
+        persistTriggersLocked()
+        updated
+    }
+
+    @Throws(IOException::class)
+    fun deleteTrigger(triggerId: String): TriggerRecord = synchronized(lock) {
+        val existing = triggers.remove(triggerId) ?: throw IOException("TRIGGER_NOT_FOUND")
+        persistTriggersLocked()
+        existing
+    }
+
+    fun markTriggerFired(triggerId: String, firedAtMs: Long, runId: String): TriggerRecord? = synchronized(lock) {
+        val existing = triggers[triggerId] ?: return@synchronized null
+        val updated = existing.copy(lastFiredAtMs = firedAtMs, lastRunId = runId, updatedAtMs = firedAtMs)
+        triggers[triggerId] = updated
+        persistTriggersLocked()
+        updated
     }
 
     // ---- Draft CRUD ----
@@ -564,6 +846,8 @@ internal class ShortcutStore(
         lastCompletedStepId: String? = null,
         interactionStatus: String? = null,
         outputs: Map<String, CapturedOutput>? = null,
+        healedSteps: List<HealedStepRecord>? = null,
+        trace: List<StepTraceEntry>? = null,
     ): Pair<RunReceipt, Boolean> = synchronized(lock) {
         val current = receipts[runId] ?: throw IOException("RUN_NOT_FOUND")
         if (current.isTerminal) return@synchronized current to false
@@ -578,6 +862,8 @@ internal class ShortcutStore(
             interactionStatus = interactionStatus ?: current.interactionStatus,
             pendingDispatchStepId = null,
             hasOutputs = hasOutputs,
+            healedSteps = healedSteps ?: current.healedSteps,
+            trace = trace ?: current.trace,
         )
         receipts[runId] = next
         persistReceiptsLocked()
@@ -703,40 +989,80 @@ internal class ShortcutStore(
     private fun loadAll() {
         if (shortcutsFile.isFile) {
             val arr = JSONArray(String(readBytes(shortcutsFile, 4 * 1024 * 1024), StandardCharsets.UTF_8))
+            var droppedLegacy = false
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
+                val defObj = obj.optJSONObject("definition") ?: continue
+                val def = try {
+                    ShortcutDefinition.fromJson(defObj)
+                } catch (_: IOException) {
+                    droppedLegacy = true
+                    continue
+                }
                 val rec = ShortcutRecord(
                     shortcutId = obj.getString("shortcutId"),
                     revision = obj.getInt("revision"),
                     modelAllowed = obj.optBoolean("modelAllowed", false),
-                    definition = ShortcutDefinition.fromJson(obj.getJSONObject("definition")),
+                    definition = def,
                     createdAtMs = obj.getLong("createdAtMs"),
                     updatedAtMs = obj.getLong("updatedAtMs"),
                 )
                 shortcuts[rec.shortcutId] = rec
             }
+            if (droppedLegacy) persistShortcutsLocked()
         }
         if (draftsFile.isFile) {
             val arr = JSONArray(String(readBytes(draftsFile, 4 * 1024 * 1024), StandardCharsets.UTF_8))
+            var droppedLegacy = false
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
+                val defObj = obj.optJSONObject("definition") ?: continue
+                val def = try {
+                    ShortcutDefinition.fromJson(defObj)
+                } catch (_: IOException) {
+                    droppedLegacy = true
+                    continue
+                }
                 val rec = DraftRecord(
                     draftId = obj.getString("draftId"),
                     draftRevision = obj.getInt("draftRevision"),
                     sourceShortcutId = if (obj.isNull("sourceShortcutId")) null else obj.getString("sourceShortcutId"),
                     sourceRevision = if (obj.isNull("sourceRevision")) null else obj.getInt("sourceRevision"),
-                    definition = ShortcutDefinition.fromJson(obj.getJSONObject("definition")),
+                    definition = def,
                     tested = obj.optBoolean("tested", false),
                     activeRecordingId = if (obj.isNull("activeRecordingId")) null else obj.getString("activeRecordingId"),
                     updatedAtMs = obj.getLong("updatedAtMs"),
                 )
                 drafts[rec.draftId] = rec
             }
+            if (droppedLegacy) persistDraftsLocked()
         }
         if (receiptsFile.isFile) {
             val arr = JSONArray(String(readBytes(receiptsFile, 8 * 1024 * 1024), StandardCharsets.UTF_8))
+            var droppedLegacy = false
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
+                val defObj = obj.optJSONObject("pinnedDefinition") ?: continue
+                val def = try {
+                    ShortcutDefinition.fromJson(defObj)
+                } catch (_: IOException) {
+                    droppedLegacy = true
+                    continue
+                }
+                val healed = ArrayList<HealedStepRecord>()
+                val healedArr = obj.optJSONArray("healedSteps")
+                if (healedArr != null) {
+                    for (hIdx in 0 until healedArr.length()) {
+                        healed.add(HealedStepRecord.fromJson(healedArr.getJSONObject(hIdx)))
+                    }
+                }
+                val traceList = ArrayList<StepTraceEntry>()
+                val traceArr = obj.optJSONArray("trace")
+                if (traceArr != null) {
+                    for (tIdx in 0 until traceArr.length()) {
+                        traceList.add(StepTraceEntry.fromJson(traceArr.getJSONObject(tIdx)))
+                    }
+                }
                 val rec = RunReceipt(
                     runId = obj.getString("runId"),
                     requestId = obj.getString("requestId"),
@@ -765,9 +1091,37 @@ internal class ShortcutStore(
                     leaseGeneration = if (obj.isNull("leaseGeneration")) null else obj.getString("leaseGeneration"),
                     leaseAllocationId = if (obj.isNull("leaseAllocationId")) null else obj.getString("leaseAllocationId"),
                     hasOutputs = obj.optBoolean("hasOutputs", false),
-                    pinnedDefinition = ShortcutDefinition.fromJson(obj.getJSONObject("pinnedDefinition")),
+                    pinnedDefinition = def,
+                    triggerId = if (obj.has("triggerId") && !obj.isNull("triggerId")) obj.getString("triggerId") else null,
+                    healedSteps = healed,
+                    trace = traceList,
                 )
                 receipts[rec.runId] = rec
+            }
+            if (droppedLegacy) persistReceiptsLocked()
+        }
+        if (triggersFile.isFile) {
+            val arr = JSONArray(String(readBytes(triggersFile, 2 * 1024 * 1024), StandardCharsets.UTF_8))
+            for (i in 0 until arr.length()) {
+                val rec = TriggerRecord.fromJson(arr.getJSONObject(i))
+                if (shortcuts.containsKey(rec.shortcutId)) {
+                    triggers[rec.triggerId] = rec
+                }
+            }
+        }
+        if (kvFile.isFile) {
+            val root = JSONObject(String(readBytes(kvFile, 2 * 1024 * 1024), StandardCharsets.UTF_8))
+            val bKeys = root.keys()
+            while (bKeys.hasNext()) {
+                val bucket = bKeys.next()
+                val bObj = root.optJSONObject(bucket) ?: continue
+                val map = LinkedHashMap<String, String>()
+                val ks = bObj.keys()
+                while (ks.hasNext()) {
+                    val k = ks.next()
+                    map[k] = bObj.optString(k, "")
+                }
+                kvBuckets[bucket] = map
             }
         }
         if (recordingsFile.isFile) {
@@ -802,6 +1156,22 @@ internal class ShortcutStore(
         val arr = JSONArray()
         for (rec in receipts.values) arr.put(rec.toPersistedJson())
         writeAtomic(receiptsFile, arr.toString().toByteArray(StandardCharsets.UTF_8))
+    }
+
+    private fun persistTriggersLocked() {
+        val arr = JSONArray()
+        for (rec in triggers.values) arr.put(rec.toJson())
+        writeAtomic(triggersFile, arr.toString().toByteArray(StandardCharsets.UTF_8))
+    }
+
+    private fun persistKvLocked() {
+        val root = JSONObject()
+        for ((bucket, map) in kvBuckets) {
+            val bObj = JSONObject()
+            for ((k, v) in map) bObj.put(k, v)
+            root.put(bucket, bObj)
+        }
+        writeAtomic(kvFile, root.toString().toByteArray(StandardCharsets.UTF_8))
     }
 
     private fun persistActiveRecordingsLocked() {

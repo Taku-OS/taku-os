@@ -197,4 +197,66 @@ internal class ShortcutClient(private val context: Context) {
 
     fun discardDraft(draftId: String, ifRevision: Int): Result =
         call("recordings/discard", JSONObject().put("draftId", draftId).put("ifRevision", ifRevision))
+
+    // ---- taku.shortcut/2 Studio, Self-Healing, Templates, Triggers & Sharing ----
+
+    fun exportShortcut(shortcutId: String): Result =
+        call("shortcuts/export", JSONObject().put("shortcutId", shortcutId))
+
+    fun importShortcut(
+        definition: JSONObject? = null,
+        bundle: JSONObject? = null,
+        save: Boolean = false,
+        modelAllowed: Boolean = false,
+    ): Result {
+        val args = JSONObject().put("save", save).put("modelAllowed", modelAllowed)
+        if (definition != null) args.put("definition", definition)
+        if (bundle != null) args.put("bundle", bundle)
+        return call("shortcuts/import", args)
+    }
+
+    fun listTemplates(): Result = call("shortcuts/templates")
+
+    fun compileGoal(goal: String, createDraft: Boolean = true): Result =
+        call("shortcuts/compileGoal", JSONObject().put("goal", goal).put("createDraft", createDraft))
+
+    fun applyHeal(shortcutId: String, ifRevision: Int, runId: String): Result =
+        call(
+            "shortcuts/applyHeal",
+            JSONObject()
+                .put("shortcutId", shortcutId)
+                .put("ifRevision", ifRevision)
+                .put("runId", runId),
+        )
+
+    fun listTriggers(shortcutId: String? = null): Result =
+        call("shortcuts/triggers/list", JSONObject().apply { if (shortcutId != null) put("shortcutId", shortcutId) })
+
+    fun saveTrigger(args: JSONObject): Result = call("shortcuts/triggers/save", args)
+
+    fun toggleTrigger(triggerId: String, enabled: Boolean): Result =
+        call("shortcuts/triggers/toggle", JSONObject().put("triggerId", triggerId).put("enabled", enabled))
+
+    fun deleteTrigger(triggerId: String): Result =
+        call("shortcuts/triggers/delete", JSONObject().put("triggerId", triggerId))
+
+    fun evaluateTriggers(triggerId: String? = null): Result =
+        call("shortcuts/triggers/evaluate", JSONObject().apply { if (triggerId != null) put("triggerId", triggerId) })
+
+    fun listKv(scope: String = "global", shortcutId: String? = null): Result =
+        call("shortcuts/kv/list", JSONObject().put("scope", scope).apply { if (shortcutId != null) put("shortcutId", shortcutId) })
+
+    fun setKv(scope: String, shortcutId: String?, key: String, value: String): Result =
+        call(
+            "shortcuts/kv/set",
+            JSONObject().put("scope", scope).put("key", key).put("value", value)
+                .apply { if (shortcutId != null) put("shortcutId", shortcutId) },
+        )
+
+    fun deleteKv(scope: String, shortcutId: String?, key: String): Result =
+        call(
+            "shortcuts/kv/delete",
+            JSONObject().put("scope", scope).put("key", key)
+                .apply { if (shortcutId != null) put("shortcutId", shortcutId) },
+        )
 }
