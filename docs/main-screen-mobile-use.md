@@ -5,6 +5,23 @@ pinned framework changes must ship together. The matching Taku emulator image an
 five device acceptance groups have not been verified yet; host results are not
 device evidence. Live integration is outside this change.
 
+## Which screen (decided 2026-12-08)
+
+- The user asks to open, show or use an App for them ("open Xiaohongshu",
+  "open X on my phone"): main screen 0. That request is the explicit
+  main-screen request; `foreground_start` takes `explicit:true` without the user
+  having to say "main screen". Flow: `foreground_observe` → `foreground_start` →
+  `open_foreground_app` / `foreground_act`.
+- The Agent operates Apps itself to reach a goal (lookups, price comparison,
+  editing, background collection, scheduled or multi-step work): background
+  BScreen via `request_apps` → `open_app`.
+- A screen the user names wins. `APP_ON_BACKGROUND_DISPLAY` from a main-screen
+  open means the App is still on a background screen: `release_apps` it if this
+  conversation holds it and open again, otherwise tell the user.
+- The rule lives in the `execution` harness module and the `taku_phone` tool
+  descriptions; `tests/foreground-routing.test.py` keeps them aligned.
+  `APP_ON_BACKGROUND_DISPLAY` is not released automatically.
+
 ## Runtime boundaries
 
 - `ForegroundControl` is the single dispatcher for native `taku_phone` tools and
