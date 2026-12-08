@@ -3,8 +3,6 @@ import type {Spec} from '@json-render/core';
 /** Presentation only: prose uses a chat bubble; interactive/rich cards keep their own surface. */
 export function isTextReplySpec(spec: Spec): boolean {
   if (spec.elements[spec.root]?.type !== 'Card') return false;
-  // A card drawn on a colour scene keeps its surface, even when it holds only prose.
-  if (spec.elements[spec.root]?.props?.scene) return false;
   const seen = new Set<string>();
   let text = false;
   const visit = (id: string): boolean => {

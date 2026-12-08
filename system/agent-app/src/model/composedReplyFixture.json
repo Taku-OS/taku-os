@@ -5,7 +5,7 @@
   "provenance": {
     "threadId": "10000000-0000-0000-0000-000000000001",
     "turnId": "20000000-0000-0000-0000-000000000001",
-    "contractHash": "190ea17cc76d9d9c8506d0ae3386c09bad32a63b219c6870b6d5ee916d1a9898",
+    "contractHash": "a5d0abfa72ba0fa48dc0e3638709b735ba60d286ccf64199a594c8f5973b958d",
     "kind": "primary-assistant-reply",
     "anchorOrdinal": 0,
     "anchorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -206,8 +206,7 @@
             "type": "Card",
             "props": {
               "subtitle": {"$state": "/data/summary"},
-              "title": {"$state": "/data/title"},
-              "scene": "dusk"
+              "title": {"$state": "/data/title"}
             }
           },
           "block-lead-text": {

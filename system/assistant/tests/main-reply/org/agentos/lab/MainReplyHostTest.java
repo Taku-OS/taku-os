@@ -518,7 +518,7 @@ public final class MainReplyHostTest {
     }
 
 
-    private static String composedBegin(String scene) {return line(new JSONObject().put("n",1).put("type","begin").put("catalogVersion",contract.getString("catalogVersion")).put("mode","card").put("title","Saturday in Kyoto").put("scene",scene).toString());}
+    private static String composedBegin() {return line(new JSONObject().put("n",1).put("type","begin").put("catalogVersion",contract.getString("catalogVersion")).put("mode","card").put("title","Saturday in Kyoto").toString());}
     /** Composed replies without element records are laid out natively, as the app's templateSpec does. */
     private static void composed() throws Exception {
         String prompt=contract.getString("prompt");
@@ -531,13 +531,12 @@ public final class MainReplyHostTest {
         example.push(wire.substring(wire.indexOf("{\"n\":4")));example.finish("completed");
         check(phase(example).equals("completed"),"The prompt's composed example completes: "+example.snapshot());
         JSONObject nodes=elements(example);
-        check(nodes.getJSONObject("root").getJSONObject("props").getString("scene").equals("sky"),"The begin record's scene is the Card's scene");
         check(nodes.getJSONObject("block-rain").getString("type").equals("Metric")&&nodes.getJSONObject("block-indoor").getString("type").equals("Collection"),"Each block is drawn as its own widget");
         check(nodes.getJSONObject("root").getJSONArray("children").toList().equals(List.of("block-rain","block-indoor","actions")),"Blocks in order, then the buttons");
         check(nodes.getJSONObject("action-plan").getJSONObject("on").getJSONObject("press").getJSONObject("params").getJSONObject("text").getString("$state").equals("/data/actionsById/plan/reply"),"Buttons are the declared reply actions");
 
         String cache="taku-media://cache/"+"d".repeat(64);
-        String rich="@taku.reply/1\n"+composedBegin("dusk")
+        String rich="@taku.reply/1\n"+composedBegin()
             +line("{\"n\":2,\"type\":\"block\",\"id\":\"lead\",\"kind\":\"text\",\"text\":\"Rain after lunch, so the afternoon is indoors.\"}")
             +line("{\"n\":3,\"type\":\"block\",\"id\":\"rain\",\"kind\":\"metric\",\"title\":\"Chance of rain\",\"value\":{\"type\":\"number\",\"value\":70,\"unit\":\"%\"},\"config\":{\"size\":\"medium_size\",\"group\":\"weather\"}}")
             +line("{\"n\":4,\"type\":\"block\",\"id\":\"high\",\"kind\":\"metric\",\"title\":\"High\",\"value\":{\"type\":\"number\",\"value\":18,\"unit\":\"C\"},\"config\":{\"group\":\"weather\"}}")
@@ -557,19 +556,15 @@ public final class MainReplyHostTest {
         JSONObject expected=json(Files.readString(fixture.toPath()));
         check(expected.getJSONObject("card").similar(full.snapshot().getJSONObject("card"))&&expected.getString("readableText").equals(full.snapshot().getString("readableText")),"The broker's automatic layout matches the app's fixture");
 
-        MainReplyStream own=stream();own.push("@taku.reply/1\n"+composedBegin("forest")+line(BLOCK)+line(ROOT)+line(COLLECTION)+line(MONDAY)+done(6));own.finish("completed");
-        check(phase(own).equals("completed")&&elements(own).getJSONObject("root").getJSONObject("props").getString("scene").equals("forest")&&elements(own).has("forecast-view")&&!elements(own).has("block-forecast"),"A model's own elements replace the automatic layout and keep the scene");
-        MainReplyStream later=stream();later.push("@taku.reply/1\n"+begin()+line(BLOCK)+line("{\"n\":3,\"type\":\"card\",\"scene\":\"night\"}")+done(4));later.finish("completed");
-        check(phase(later).equals("completed")&&elements(later).getJSONObject("root").getJSONObject("props").getString("scene").equals("night"),"A card record may set the scene");
-        MainReplyStream presetScene=stream();presetScene.push("@taku.reply/1\n"+composedBegin("sky")+presetRecord(2,"answer","flight",FLIGHT,null)+done(3));presetScene.finish("completed");
-        check(phase(presetScene).equals("completed")&&!elements(presetScene).getJSONObject("root").getJSONObject("props").has("scene"),"A preset keeps its own surface");
+        MainReplyStream own=stream();own.push("@taku.reply/1\n"+composedBegin()+line(BLOCK)+line(ROOT)+line(COLLECTION)+line(MONDAY)+done(6));own.finish("completed");
+        check(phase(own).equals("completed")&&elements(own).has("forecast-view")&&!elements(own).has("block-forecast"),"A model's own elements replace the automatic layout");
+        // A card carries no colour or scene of its own; a composed block is never a preset.
         String[] refused={
-            "@taku.reply/1\n"+composedBegin("crimson"),
-            "@taku.reply/1\n"+composedBegin("sky").replace("\"sky\"","\"#ff0000\""),
-            "@taku.reply/1\n"+composedBegin("sky")+line("{\"n\":2,\"type\":\"card\",\"scene\":\"night\"}"),
+            "@taku.reply/1\n"+composedBegin().replace("\"mode\"","\"scene\":\"sky\",\"mode\""),
+            "@taku.reply/1\n"+begin()+line("{\"n\":2,\"type\":\"card\",\"scene\":\"night\"}"),
             "@taku.reply/1\n"+begin()+line("{\"n\":2,\"type\":\"block\",\"id\":\"p\",\"kind\":\"preset\",\"text\":\"x\"}")
         };
-        for(String bad:refused){MainReplyStream stream=stream();stream.push(bad);check(code(stream).equals("INVALID_REPLY_RECORD"),"Only a named, unchanged scene and no preset blocks: "+bad);}
+        for(String bad:refused){MainReplyStream stream=stream();stream.push(bad);check(code(stream).equals("INVALID_REPLY_RECORD"),"No scene field and no preset blocks: "+bad);}
     }
 
     private static JSONObject byId(JSONArray rows,String id) {for(int i=0;i<rows.length();i++)if(rows.getJSONObject(i).optString("id").equals(id))return rows.getJSONObject(i);return null;}

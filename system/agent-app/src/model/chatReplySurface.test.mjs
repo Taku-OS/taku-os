@@ -35,9 +35,3 @@ test('missing nodes, cycles and an empty stream are not mistaken for text replie
   assert.equal(isTextReplySpec(cycle), false);
   assert.equal(isTextReplySpec({root: 'r', elements: {r: {type: 'Card', props: {}}}}), false);
 });
-
-test('prose on a colour scene keeps its card surface', () => {
-  const scened = prose();
-  scened.elements.card.props.scene = 'dusk';
-  assert.equal(isTextReplySpec(scened), false);
-});

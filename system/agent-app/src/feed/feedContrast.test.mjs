@@ -88,20 +88,3 @@ test('the reported white sparkle and bundled white glyphs remain visible on a li
     assert.equal(readableIconAsset(src, 'light'), src, 'app artwork is not recoloured');
   }
 });
-
-test('every card scene keeps the dark theme text readable', async () => {
-  const {scenes, surface} = await import('./feedTokens.ts');
-  const channels = color => color.startsWith('#') ? [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16))
-    : color.match(/[\d.]+/g).slice(0, 3).map(Number);
-  const alpha = color => color.startsWith('#') ? 1 : Number(color.match(/[\d.]+/g)[3] ?? 1);
-  const over = (fg, bg) => channels(fg).map((c, i) => c * alpha(fg) + bg[i] * (1 - alpha(fg)));
-  const luminance = rgb => rgb.map(c => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
-    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-  const contrast = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
-  for (const [name, stops] of Object.entries(scenes)) for (const stop of stops) {
-    // Text sits on the scene itself or on an inset (the dark theme's white 6 % fill).
-    const inset = over('rgba(255,255,255,0.06)', channels(stop));
-    assert.ok(contrast(over(surface[900], inset), inset) >= 4.5, `${name} ${stop} primary`);
-    assert.ok(contrast(over(surface[700], inset), inset) >= 3, `${name} ${stop} tertiary`);
-  }
-});

@@ -35,8 +35,6 @@ internal class MainReplyStream(
     private var elements = JSONObject()
     private var parents = LinkedHashMap<String, String?>()
     private var root: String? = null
-    /** The composed card's named scene (begin/card `scene`); presets draw their own surface. */
-    private var scene: String? = null
     private var begun = false
     private var revision = 0
     private var published: JSONObject? = null
@@ -151,17 +149,15 @@ internal class MainReplyStream(
             val nodes = copy(elements)
             val ancestry = LinkedHashMap(parents)
             var nextRoot = root
-            var nextScene = scene
             val type = record.getString("type")
             recordType = type
             when (type) {
                 "begin" -> {
-                    exact(record, setOf("n", "type", "catalogVersion", "mode", "title", "summary", "scene", "pending"))
+                    exact(record, setOf("n", "type", "catalogVersion", "mode", "title", "summary", "pending"))
                     require(!begun && number == 1 && record.getString("catalogVersion") == contract.getString("catalogVersion"))
                     require(record.getString("mode") in setOf("card", "panel"))
                     next.put("mode", record.getString("mode"))
                     card(record, next, readiness)
-                    nextScene = chosenScene(record, nextScene)
                 }
                 "preset" -> {
                     require(begun)
@@ -174,10 +170,9 @@ internal class MainReplyStream(
                 }
                 "card" -> {
                     require(begun)
-                    exact(record, setOf("n", "type", "title", "summary", "scene", "pending"))
-                    require(record.has("title") || record.has("summary") || record.has("scene"))
+                    exact(record, setOf("n", "type", "title", "summary", "pending"))
+                    require(record.has("title") || record.has("summary"))
                     card(record, next, readiness)
-                    nextScene = chosenScene(record, nextScene)
                 }
                 "block" -> {
                     require(begun && !hasPreset(next))
@@ -266,7 +261,7 @@ internal class MainReplyStream(
                 "done" -> {
                     require(begun)
                     exact(record, setOf("n", "type"))
-                    val view = view(next, nodes, nextRoot, nextScene)
+                    val view = view(next, nodes, nextRoot)
                     require(view != null && useful(next) && next.getJSONArray("blocks").length() > 0)
                     validateView(next, view.second, true)
                     settle(readiness, false)
@@ -274,17 +269,16 @@ internal class MainReplyStream(
                 else -> error("unknown record")
             }
             validateRequest(next)
-            view(next, nodes, nextRoot, nextScene)?.let { validateView(next, it.second, false) }
+            view(next, nodes, nextRoot)?.let { validateView(next, it.second, false) }
             val previousRequest = request
             val previousFields = fields
             val previousElements = elements
             val previousParents = parents
             val previousRoot = root
-            val previousScene = scene
-            request = next; fields = readiness; elements = nodes; parents = ancestry; root = nextRoot; scene = nextScene
+            request = next; fields = readiness; elements = nodes; parents = ancestry; root = nextRoot
             // Reserve terminal lifecycle metadata and revision digits inside the persisted record bound.
             if (snapshotValue(phase).toString().length > MAX_SNAPSHOT - 128) {
-                request = previousRequest; fields = previousFields; elements = previousElements; parents = previousParents; root = previousRoot; scene = previousScene
+                request = previousRequest; fields = previousFields; elements = previousElements; parents = previousParents; root = previousRoot
                 fail("REPLY_LIMIT_EXCEEDED")
                 return
             }
@@ -406,27 +400,14 @@ internal class MainReplyStream(
         readiness(record, next, "", arrayOf("title", "summary", "body", "actions"), readiness, false)
     }
 
-    /** A named scene from the Card component's own enum in the contract; never a colour value. Once set it stays. */
-    private fun chosenScene(record: JSONObject, current: String?): String? {
-        if (!record.has("scene")) return current
-        val chosen = record.getString("scene")
-        UiCardRequest.validateSchema(chosen, contract.getJSONObject("components").getJSONObject("Card").getJSONObject("props").getJSONObject("properties").getJSONObject("scene"))
-        require(current == null || current == chosen)
-        return chosen
-    }
-
     /**
      * The card's element tree: the model's own elements or a preset's native layout when there is a
-     * root, otherwise (a composed reply with no element records) the automatic layout. A composed
-     * card's scene is set on its root Card either way.
+     * root, otherwise (a composed reply with no element records) the automatic layout.
      */
-    private fun view(request: JSONObject, nodes: JSONObject, root: String?, scene: String?): Pair<String, JSONObject>? {
+    private fun view(request: JSONObject, nodes: JSONObject, root: String?): Pair<String, JSONObject>? {
         if (hasPreset(request)) return root?.let { it to nodes }
-        if (root == null) return if (request.getJSONArray("blocks").length() > 0) "root" to autoLayout(request, scene) else null
-        if (scene == null) return root to nodes
-        val scened = copy(nodes)
-        scened.getJSONObject(root).getJSONObject("props").put("scene", scene)
-        return root to scened
+        if (root == null) return if (request.getJSONArray("blocks").length() > 0) "root" to autoLayout(request) else null
+        return root to nodes
     }
 
     private fun mergeItem(block: JSONObject, record: JSONObject, readiness: JSONObject) {
@@ -676,7 +657,7 @@ internal class MainReplyStream(
         if (code != null) lifecycle.put("code", code)
         val value = JSONObject().put("schema", "taku.main-reply/1").put("id", id).put("key", id).put("revision", 0)
             .put("readableText", readable(request)).put("provenance", copy(provenance)).put("lifecycle", lifecycle).put("card", JSONObject.NULL)
-        val tree = view(request, elements, root, scene)
+        val tree = view(request, elements, root)
         if (tree != null && request.getJSONArray("blocks").length() > 0 && renderable(tree.second)) {
             val metrics = JSONObject().put("level", "primary").put("fallback", "").put("ms", 0).put("jevSteps", 0)
                 .put("inputTokens", JSONObject.NULL).put("llmUsage", JSONObject.NULL)
@@ -758,7 +739,7 @@ internal class MainReplyStream(
          * the title and summary, each block's widget in order (a sized metric group nests its members
          * under its first metric), then the actions as a row of buttons.
          */
-        internal fun autoLayout(request: JSONObject, scene: String?): JSONObject {
+        internal fun autoLayout(request: JSONObject): JSONObject {
             val blocks = request.getJSONArray("blocks")
             val rows = (0 until blocks.length()).map { blocks.getJSONObject(it) }
             fun group(block: JSONObject): Any? = block.getJSONObject("config").opt("group")
@@ -771,7 +752,6 @@ internal class MainReplyStream(
             for ((primary, members) in groups) for (member in members) owners[member.getString("id")] = primary.getString("id")
             val children = JSONArray()
             val rootProps = JSONObject().put("title", bind("/data/title")).put("subtitle", bind("/data/summary"))
-            if (scene != null) rootProps.put("scene", scene)
             val nodes = JSONObject().put("root", node("Card", rootProps, children))
             for (block in rows) {
                 val id = block.getString("id")

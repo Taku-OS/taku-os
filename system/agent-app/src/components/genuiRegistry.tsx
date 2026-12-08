@@ -45,7 +45,7 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
       {props.subtitle ? <FeedText text={props.subtitle} variant="body-lg" tone={tone} links/> : subtitleWaiting ? <FeedPlaceholder kind="text"/> : null}
       <CardBodyRegions>{children}</CardBodyRegions>
     </AssistantBubble>;
-    return <FeedSurface kind="card" scene={props.scene ?? undefined}><View style={styles.cardBody}>
+    return <FeedSurface kind="card"><View style={styles.cardBody}>
       {props.title ? <FeedHeader title={props.title}/> : titleWaiting ? <FeedPlaceholder kind="text"/> : null}
       {props.subtitle ? <FeedText text={props.subtitle} variant="body-sm" tone="secondary"/> : subtitleWaiting ? <FeedPlaceholder kind="text"/> : null}
       <CardBodyRegions>{children}</CardBodyRegions>

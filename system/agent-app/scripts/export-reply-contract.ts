@@ -7,7 +7,6 @@ import process from 'node:process';
 import {fileURLToPath} from 'node:url';
 import {z} from 'zod';
 import {CATALOG_VERSION, catalog} from '../src/model/genuiCatalog.ts';
-import {SCENE_NAMES} from '../src/feed/feedTokens.ts';
 import {PRESETS, PRESET_NAMES, type PresetDefinition} from '../src/model/presets.ts';
 
 type Rule = Record<string, unknown>;
@@ -134,10 +133,9 @@ const prompt = [
     actions: [{id: 'detail', label: 'View detail', reply: 'Show the details of this flight booking.', style: 'secondary'}]}),
   JSON.stringify({n: 3, type: 'done'}),
   'COMPOSED CARD records and exact fields (unknown fields fail):',
-  'begin: {n,type:"begin",catalogVersion,mode:"card"|"panel",title?,summary?,scene?,pending?}. First record only. The native owner supplies request version/key, thread/turn/source identities, provenance and completion. Never emit those fields.',
+  'begin: {n,type:"begin",catalogVersion,mode:"card"|"panel",title?,summary?,pending?}. First record only. The native owner supplies request version/key, thread/turn/source identities, provenance and completion. Never emit those fields.',
   'mode: use "panel" only when the user explicitly asks for a panel (or a dashboard, tracker or board to keep), or when the answer is ongoing reference worth keeping at hand, such as a trip plan, schedule, checklist, status board or tracker. Only panel replies offer Pin to Panels. Everything else, including greetings, questions, clarifications and one-off answers, uses "card".',
-  'card: {n,type:"card",title?,summary?,scene?,pending?}. Supply title, summary and/or scene. Omitted fields remain unchanged.',
-  `scene: optional name of the colour a composed card is drawn on, never a colour value: ${SCENE_NAMES.join(', ')}. Each is a deep gradient with light text. Pick one when the answer has a clear subject or mood (sky for weather or flights, ocean for the sea and travel, forest for nature and health, sunset or dusk for evening plans, rose for people and celebrations, night for night-time and quiet summaries); omit it for the plain card. Set it once. Presets draw their own colours and ignore it.`,
+  'card: {n,type:"card",title?,summary?,pending?}. Supply title and/or summary. Omitted fields remain unchanged.',
   'block: {n,type:"block",id,kind?,title?,text?,value?,image?,url?,items?,config?,pending?}. Declare kind on first appearance. Use the exact UiRequest V2 roles supplied alongside this contract. A value is a COMPLETE tagged {type,value,...metadata} object. Scalars, time/progress and inputs require correct complete tagged value and editor metadata together before display. Missing optional display strings/items are empty/absent, not invented facts. Stable kind, value type/metadata and structural editor/layout config after display. No deletion or row reordering.',
   'Taku shows the blocks in order: text (its title and prose), metric (a typed headline value with supporting items), collection, timeline and sources (rows of items with label, detail, value, image and url), choices (the user picks items; config.multi for several), input (an editable field, config.editor), route (ordered stops and a map image), media (an image, or an audio/video url), progress (a typed value within config min/max), overlay (text over an image). A metric with config.size and config.group holds that group\'s later blocks as its expandable details. The actions follow as a row of buttons.',
   'item: {n,type:"item",blockId,id,label?,value?,detail?,url?,image?,icon?,pending?}. Parent block must exist. Initial label required. Stable IDs append once; later supplied fields update. Omitted rows/fields remain. Empty arrays do not erase known content.',
@@ -148,7 +146,7 @@ const prompt = [
   'Bounds: source262144 UTF-16 units, each line16384,4096 records,96 elements,tree depth32,8 blocks,20 items per block,32 actions. Title80,summary160,block text1000,item label80/detail200,action label40/reply300 characters. Use stable text blocks for longer prose. Exceeding bounds fails honestly; do not claim a truncated answer is complete.',
   'Composed reply example (each record is visible as soon as it arrives):',
   '@taku.reply/1',
-  JSON.stringify({n: 1, type: 'begin', catalogVersion: CATALOG_VERSION, mode: 'card', title: 'Kyoto on Saturday', scene: 'sky'}),
+  JSON.stringify({n: 1, type: 'begin', catalogVersion: CATALOG_VERSION, mode: 'card', title: 'Kyoto on Saturday'}),
   JSON.stringify({n: 2, type: 'block', id: 'rain', kind: 'metric', title: 'Chance of rain', text: 'Showers after 13:00.', value: {type: 'number', value: 70, unit: '%'}}),
   JSON.stringify({n: 3, type: 'block', id: 'indoor', kind: 'collection', title: 'Indoor picks', pending: ['items']}),
   JSON.stringify({n: 4, type: 'item', blockId: 'indoor', id: 'museum', label: 'Kyoto National Museum', detail: 'Open 9:30 to 17:00.'}),
@@ -160,7 +158,7 @@ const prompt = [
 
 /** Returned by taku_phone card_layout_guide: the element records a model writes only for a custom layout. */
 const layoutGuide = [
-  'CUSTOM CARD LAYOUT for @taku.reply/1 composed replies. Without element records Taku lays the blocks out itself. With them you own the whole tree: it must show every block and every action. The record scene is applied to your root Card.',
+  'CUSTOM CARD LAYOUT for @taku.reply/1 composed replies. Without element records Taku lays the blocks out itself. With them you own the whole tree: it must show every block and every action.',
   'element: {n,type:"element",id,parent,component,props,on?}. First element is Card with parent:null. Every other parent already exists; native appends this complete node as its child. Use only catalog components/exact props/events. Do not emit children,state,visible,repeat,patch paths, replacements, removal or moves. Existing component/type/parent/props/on never change; append new components when needed.',
   'Bind content with {"$state":"/data/title"}, /data/summary, /data/blocksById/<blockId>/<field>, or /data/actionsById/<actionId>/<field>. Read complete items through /data/blocksById/<id>/items; never array indices. Inputs use {"$bindState":"/ui/fields/<blockId>/draft"}; choices use /ui/collections/<blockId>/selectedItemIds; declared group expansion is /ui/views/<group>/expanded. Only declared editable local paths may be written. No /meta,/commands or model-authored /state. Primary expressions are only $state and $bindState; no $template,$cond or arbitrary expressions.',
   'Content props named in the component manifest must bind the semantic data (draft/selection controls bind declared /ui). Literal spacing, typography, enum roles and other layout constants are allowed. Source URLs/images/icons must come from actual supplied/observed content, never invented placeholders. Exact props are checked after binding resolution.',

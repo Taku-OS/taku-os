@@ -11,7 +11,7 @@ const fixture = JSON.parse(readFileSync(new URL('./composedReplyFixture.json', i
 const request = fixture.card.request, spec = fixture.card.view.spec;
 
 test('the broker lays a composed reply out exactly as the app does', () => {
-  assert.deepEqual(templateSpec(request, spec.elements.root.props.scene), spec);
+  assert.deepEqual(templateSpec(request), spec);
 });
 
 test('the automatically laid out reply is admitted as a primary card', () => {
@@ -20,8 +20,8 @@ test('the automatically laid out reply is admitted as a primary card', () => {
   assert.equal(isTextReplySpec(spec), false);
 });
 
-test('a composed card names a scene, never a colour', () => {
-  for (const scene of ['crimson', '#ff0000']) {
+test('a composed card carries no colour of its own', () => {
+  for (const scene of ['sky', '#ff0000']) {
     const forged = structuredClone(fixture);
     forged.card.view.spec.elements.root.props.scene = scene;
     assert.equal(parseMainReply(forged, fixture.provenance.threadId), null, scene);

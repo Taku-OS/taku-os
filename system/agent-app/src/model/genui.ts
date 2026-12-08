@@ -1,7 +1,6 @@
 /** V2 presentation data and stable state projections shared by every generated layout. */
 import type {Experimental_CompositionCandidate, Spec, UIElement} from '@json-render/core';
 import type {CardAssembly} from './genuiAssembly.ts';
-import type {Scene} from '../feed/feedTokens.ts';
 import {IMAGE_PATTERN, PRESETS, checkedChoices, choiceBlockId, isPresetName, type PresetDefinition, type PresetName} from './presets.ts';
 
 type Json = Record<string, unknown>;
@@ -269,15 +268,14 @@ export function presetSpec(r: UiRequest, blocks: UiBlock[]): Spec {
 /** A meaningful immediate render, with one outer surface for every combination of roles. */
 /**
  * A request's layout from its blocks alone. The broker lays out a composed reply that sends no
- * element records the same way (MainReplyStream.autoLayout; both check composedReplyFixture.json),
- * with the reply's named [scene] on its Card.
+ * element records the same way (MainReplyStream.autoLayout; both check composedReplyFixture.json).
  */
-export function templateSpec(r: UiRequest, scene?: Scene): Spec {
+export function templateSpec(r: UiRequest): Spec {
   const presets = r.blocks.filter(b => b.kind === 'preset');
   if (presets.length) return presetSpec(r, presets);
   const groups = contentGroups(r), owners = new Map(groups.flatMap(g => g.members.map(b => [b.id, g.primary.id] as const)));
   const children: string[] = [], elements: Record<string, UIElement> = {
-    root: {type: 'Card', props: {title: bind('/data/title'), subtitle: bind('/data/summary'), ...(scene ? {scene} : {})}, children},
+    root: {type: 'Card', props: {title: bind('/data/title'), subtitle: bind('/data/summary')}, children},
   };
   for (const b of r.blocks) {
     const key = `block-${b.id}`, owner = owners.get(b.id);
