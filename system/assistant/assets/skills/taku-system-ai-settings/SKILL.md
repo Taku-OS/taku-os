@@ -185,10 +185,56 @@ content call --uri content://org.agentos.audio.open-access --method settings --a
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"selectLiveProvider","profileId":"gemini-live"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"saveLiveKey","key":"GEMINI_API_KEY"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeLiveKey"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"saveMossKey","key":"MOSS_API_KEY"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeMossKey"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeFalKey"}'
 ```
 
 Each `arg` is a JSON object with exactly the fields for its action.
+
+Live Talk and always-on wake keep a durable transition log in the Audio Engine.
+It survives the engine process stopping or being killed:
+
+```sh
+content call --uri content://org.agentos.audio.open-access --method live --arg transitions
+```
+
+The result is `{transitions:[...],lastEndReason,wake:{armed,state}}`. Each
+transition is `{at,subject,state,aspect?,reason?,session?}` with `at` in epoch
+milliseconds; the newest 200 are kept. `subject` is `engine` (`started`,
+`stopped` with reason `idle` or `wake_armed`), `wake` (the always-on wake
+states, such as `listening`, `paused`, `off`) or `live` (`opened` with reason
+`wake` or `request`, connection phases under `aspect:"connection"`, standby
+states under `aspect:"standby"`, audio device switches under `aspect:"route"`
+with the device kind as `state`, such as `speaker`, `bluetooth_sco` or
+`usb_headset`, and reason `device_added`, `device_removed` or
+`platform_changed`, and `ended` with the session's end reason such as
+`NETWORK_FAILED`, or `AUDIO_ROUTE_UNAVAILABLE` when no usable audio device was
+left). `lastEndReason` is the newest `live` `ended` entry, or
+null. Only state names and reasons are recorded, never transcripts, audio or
+keys. `wake` reports the running engine's current state; after the engine was
+stopped it reads `armed:false`, `state:"off"`. `wake` transitions also include
+`restored` (an armed listener came back after the engine process died) and
+`rearm_required` with reason `reboot`. `subject:"ear"` entries follow one wake
+word into Live Talk, keyed by `session`: `hit`, `attached` (Taku Agent took the
+session), `upgraded` with the time from wake word to connected as reason (such
+as `850ms`), `upgrade_failed` with the end code, and `attach_failed`. The same
+caller rule as `settings` applies: trusted system callers, or apps granted
+`taku.control`.
+
+```sh
+content call --uri content://org.agentos.audio.open-access --method live --arg ear
+```
+
+The result is `{wake:{armed,state},ear:{...}}` with the wake front-end counters
+of the running engine process (reset when it restarts): `source`
+(`always_on` or `cold_standby`), `capture` (`starts`, `failures`,
+`droppedWindows` when inference fell behind, `queueHighWater`,
+`recordOverruns` when the record buffer overflowed), `vad` (`windows`,
+`speechWindows`), `keyword` (`windows` decoded, `hits`, `misses`,
+`slowDecodes`), `wake` (`hits`, `upgrades`, `upgradeFailures`,
+`attachFailures`, `lastUpgradeMs`, `lastHitAt`), `lastFailure` and
+`failureCodes`. Counts and timings only, never audio or which words were said.
 
 | Action | Required fields besides `action` |
 | --- | --- |
@@ -196,9 +242,12 @@ Each `arg` is a JSON object with exactly the fields for its action.
 | `saveFalKey` | `key`, one string containing a complete fal API Key. |
 | `removeFalKey` | None. |
 | `selectFalModel` | `model`, a string ID from the latest returned `fal.models`. |
-| `selectLiveProvider` | `profileId`, either `fal-grok` or `gemini-live`. |
+| `selectLiveProvider` | `profileId`: `moss-live`, `fal-grok`, or `gemini-live`. |
 | `saveLiveKey` | `key`, one string containing a Google Gemini API key. |
 | `removeLiveKey` | None. Removes only the Gemini key. |
+| `saveMossKey` | `key`, one string containing a MOSS-Live API key. |
+| `removeMossKey` | None. Removes only the MOSS-Live key. |
+| `configureLiveStandby` | `enabled`, `lockScreenWakeEnabled` (booleans), `hotTimeoutSec` (integer 5–120), `coldTimeoutSec` (integer 15–600). |
 | `setAudioEnabled` | `enabled`, a JSON boolean. |
 | `configureReading` | `language`, `voiceId`, and `speed`. |
 | `resetReading` | `language`. |
@@ -225,14 +274,21 @@ characters, and commas. Reading or saving settings makes no provider validation
 call and does not require OpenRouter or a model catalog refresh. Key replacement
 and removal retain the selected model. Model selection requires a readable fal key.
 
-`live.profileId` is the selected Live Talk provider. The default is `fal-grok`
-(Grok Voice via fal). The other profile is `gemini-live` (Google Gemini Live).
-`live.gemini` reports `configured`, `masked`, and `error` for the separate Gemini
-key. `masked` is null without a readable key. `error` is null or `KEY_UNREADABLE`.
+`live.profileId` is the selected Live Talk provider: `moss-live` (MOSS-Live by MOSI),
+`fal-grok` (Grok Voice via fal), or `gemini-live` (Google Gemini Live). Until one is
+selected, a new device or one with a MOSS key uses `moss-live`; a device that already
+has a fal key keeps `fal-grok`, and one with only a Gemini key keeps `gemini-live`.
+The first key save stores that default. `live.gemini` and `live.moss` report
+`configured`, `masked`, and `error` for the separate Gemini and MOSS-Live keys. `masked` is null without a readable key. `error` is null or `KEY_UNREADABLE`.
 `live.configured` reports whether the selected provider has a saved, readable key.
 The Audio Engine checks provider authorization and applies voice policy at session open.
+ROM builds pre-grant `RECORD_AUDIO`, `CAMERA`, and `POST_NOTIFICATIONS` to `org.agentos.audio`
+(`fixed="false"`), and `audio.capabilities` reports `CAMERA` and `CAPTURE_VIDEO_OUTPUT` alongside
+microphone permissions; on upgraded devices where `CAMERA` is not yet granted, switching to camera
+prompts for runtime permission automatically. Never pass API keys via `adb shell content call` on
+shared logs; configure keys through Taku Audio settings (`org.agentos.audio/.AudioHomeActivity`).
 
-You can select either provider before saving its key. The selection applies to
+You can select any provider before saving its key. The selection applies to
 the next Live Talk open, including reconnect. Live Talk has no automatic provider
 fallback. Grok uses the fal key shared by translation and cloud dictation.
 `fal.model` applies to translation. Removing a key ends sessions that depend
@@ -291,8 +347,8 @@ Turning voice or global AI off revokes managed voice sessions and refuses new
 ones. A globally paused system can retain `audioEnabled:true`. A direct
 `settings put global taku_ai_*` takes effect at once while the assistant's Settings
 observer runs. If its process is gone, new reads still see the value within two
-seconds; running voice sessions receive it when the broker restarts the observer,
-within about a minute, or when another voice client connects.
+seconds; running voice sessions (Live, wake listening) receive it when the broker
+restarts the observer, within about a minute, or when another voice client connects.
 
 Failures contain `{ok:false,code,message}`. Codes include `INVALID_ARGUMENT`,
 `UNSUPPORTED_OPERATION`, `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`,
@@ -318,6 +374,13 @@ requires Audio Engine for recognition and reports an unavailable Engine instead
 of accepting injected transcripts. Manual text entry remains available. Older
 native assistant inputs retain their separate platform-recognizer behavior.
 Audio features require the separate package and their corresponding resources.
+
+TakuAgent and the native assistant must share the engine's signing certificate and
+request `org.agentos.audio.USE_AUDIO` for direct service binding/Live foreground
+promotion. Update TakuAgent together with the engine when installing this permission
+change. Android rejects an unauthorized direct start/stop/bind with `SecurityException`;
+App Permission Center consent does not grant this signature permission. Shell/root
+continue through the existing DUMP-protected bootstrap and peer-UID-checked audio CLI.
 
 
 ROM audio delivery can be inspected without starting recording:

@@ -162,6 +162,8 @@ class BuilderIsolation(unittest.TestCase):
             'out/fixture-ime.apk': 'fixture IME',
             'system/audio-engine/rom-input-lock.json': json.dumps({'sourceInputs': {'scripts/audio-build-fixture.sh': hashlib.sha256(b'audio compiler input').hexdigest()}, 'assets': [{'path': 'system/audio-engine/prebuilt/models/fixture.onnx', 'sha256': hashlib.sha256(b'audio model').hexdigest()}]}),
             'system/audio-engine/prebuilt/models/fixture.onnx': 'audio model',
+            'system/audio-engine/prebuilt/models/manifest.json': '{"files":[{"path":"fixture.onnx"}]}',
+            'system/audio-engine/models/rom-files.mk': 'generated model makefile',
             'tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java': 'package org.agentos.runtime;',
             'scripts/audio-build-fixture.sh': 'audio compiler input',
             'scripts/image_build_config.py': 'host only',
@@ -176,13 +178,54 @@ class BuilderIsolation(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
-        listing = ('\0'.join(files) + '\0').encode()
+        memory = 'system/memory/downloads/'
+        memory_files = {
+            memory + 'onnxruntime-android-1.29.0.aar': 'fixture AAR',
+            memory + 'bekko-embedding-v1-a8m/onnx/model.onnx': 'fixture ONNX',
+            memory + 'bekko-embedding-v1-a8m/tokenizer.json': json.dumps({
+                'model': {'type': 'BPE', 'byte_fallback': True, 'unk_token': '<unk>',
+                          'vocab': {'<bos>': 0, '<eos>': 1, '<unk>': 2, 'a': 3}, 'merges': []},
+                'normalizer': {'type': 'Replace', 'pattern': {'String': ' '}, 'content': '▁'},
+                'pre_tokenizer': {'type': 'Metaspace', 'replacement': '▁', 'prepend_scheme': 'always', 'split': True},
+                'added_tokens': [{'content': token, 'id': i, 'special': True, 'normalized': False,
+                                  'single_word': False, 'lstrip': False, 'rstrip': False}
+                                 for i, token in enumerate(('<bos>', '<eos>', '<unk>'))],
+            }),
+        }
+        lock = {'assets': [{'path': name, 'sha256': hashlib.sha256(content.encode()).hexdigest()}
+                           for name, content in memory_files.items()]}
+        memory_files.update({
+            'system/memory/vector-dependencies.json': json.dumps(lock),
+            memory + 'assets/embed/model.onnx': 'fixture ONNX',
+        })
+        for name, content in memory_files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        converter = runpy.run_path(str(ROOT / 'system/memory/tools/tokenizer_bin.py'))
+        tokenizer = self.root / memory / 'assets/embed/tokenizer.bin'
+        converter['convert'](self.root / memory / 'bekko-embedding-v1-a8m/tokenizer.json', tokenizer)
+        expected_tokenizer = tokenizer.read_bytes()
+        listing = ('\0'.join(name for name in files if name != 'system/audio-engine/models/rom-files.mk') + '\0').encode()
         with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
                 mock.patch.object(builder.subprocess, 'check_output', return_value=listing), \
-                mock.patch.object(builder.runpy, 'run_path', return_value={'validate_inputs': mock.Mock()}) as validator:
+                mock.patch.object(builder.runpy, 'run_path', side_effect=lambda path: converter if path.endswith('tokenizer_bin.py') else {
+                    'validate_inputs': mock.Mock(), 'model_makefile': lambda names: 'generated model makefile'}) as validator:
             snapshot, _ = builder.snapshot()
-        self.assertEqual(validator.call_args_list, [
+            tokenizer.write_bytes(b'corrupted tokenizer')
+            with self.assertRaisesRegex(SystemExit, 'Runtime asset missing/hash mismatch'):
+                builder.snapshot()
+            tokenizer.write_bytes(expected_tokenizer)
+            makefile = self.root / 'system/audio-engine/models/rom-files.mk'
+            makefile.write_text('unexpected install target')
+            with self.assertRaisesRegex(SystemExit, 'Generated audio ROM makefile missing or differs'):
+                builder.snapshot()
+            makefile.unlink()
+            with self.assertRaisesRegex(SystemExit, 'Generated audio ROM makefile missing or differs'):
+                builder.snapshot()
+        self.assertEqual(validator.call_args_list[:3], [
             mock.call(str(self.root / 'image/agent_ui.py')),
+            mock.call(str(self.root / 'system/memory/tools/tokenizer_bin.py')),
             mock.call(str(self.root / 'system/audio-engine/prepare-rom.py')),
         ])
         records = json.loads((snapshot / 'input-manifest.json').read_text())['files']
@@ -193,6 +236,10 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn('image/apply-build-workarounds.py', paths)
         self.assertIn('scripts/audio-build-fixture.sh', paths)
         self.assertIn('system/audio-engine/prebuilt/models/fixture.onnx', paths)
+        self.assertIn('system/audio-engine/models/rom-files.mk', paths)
+        self.assertIn(memory + 'assets/embed/model.onnx', paths)
+        self.assertIn(memory + 'assets/embed/tokenizer.bin', paths)
+        self.assertIn(memory + 'onnxruntime-android-1.29.0.aar', paths)
         self.assertIn('tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java', paths)
         self.assertNotIn('scripts/image_build_config.py', paths)
         self.assertNotIn('docs/user-notes.md', paths)

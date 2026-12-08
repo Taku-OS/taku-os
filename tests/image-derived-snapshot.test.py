@@ -389,5 +389,152 @@ class Derived(unittest.TestCase):
             IMAGE.integration_snapshot(self.base, "updater-canary")
 
 
+class MemorySnapshot(unittest.TestCase):
+    """Exercise the real preparer, converter and snapshot with tiny locked inputs."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.work, self.out = self.root / 'work', self.root / 'out'
+        self.work.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.work)], check=True)
+        self.write('.gitignore', (ROOT / '.gitignore').read_bytes())
+        for name in ('scripts/prepare-memory-vectors.py', 'system/memory/tools/tokenizer_bin.py',
+                     'system/memory/Android.bp'):
+            self.write(name, (ROOT / name).read_bytes())
+        tokenizer = {
+            'model': {'type': 'BPE', 'byte_fallback': True, 'unk_token': '<unk>',
+                      'vocab': {'<unk>': 0, '<bos>': 1, '<eos>': 2, '<0x00>': 3,
+                                '▁': 4, '你': 5, '好': 6, '▁你': 7, '你好': 8},
+                      'merges': [['▁', '你'], '你 好']},
+            'normalizer': {'type': 'Replace', 'pattern': {'String': ' '}, 'content': '▁'},
+            'pre_tokenizer': {'type': 'Metaspace', 'replacement': '▁',
+                              'prepend_scheme': 'always', 'split': True},
+            'added_tokens': [dict(id=i, content=token, special=True, normalized=False,
+                                  single_word=False, lstrip=False, rstrip=False)
+                             for token, i in [('<bos>', 1), ('<eos>', 2)]],
+        }
+        self.lock = json.loads((ROOT / 'system/memory/vector-dependencies.json').read_text())
+        for item in self.lock['assets']:
+            raw = (json.dumps(tokenizer, ensure_ascii=False).encode()
+                   if item['path'].endswith('/tokenizer.json') else item['name'].encode())
+            self.write(item['path'], raw)
+            item['sha256'] = hashlib.sha256(raw).hexdigest()
+        self.write('system/memory/vector-dependencies.json', json.dumps(self.lock).encode())
+        # Existing cached files match the synthetic lock: run the unchanged producer
+        # offline, including its actual hard link and tokenizer conversion.
+        subprocess.run([sys.executable, str(self.work / 'scripts/prepare-memory-vectors.py')],
+                       check=True, capture_output=True)
+        self.memory_paths = [i['path'] for i in self.lock['assets']] + [
+            'system/memory/downloads/assets/embed/model.onnx',
+            'system/memory/downloads/assets/embed/tokenizer.bin',
+        ]
+        self.write('image/runtime-assets.lock.json', b'{"assets": []}')
+        self.write('system/assistant/markdown-dependencies.json', b'{"assets": []}')
+        self.write('image/app-kit-files.txt', b'')
+        self.write('system/assistant/out/reply-assets/native/reply-contract.json', b'{}')
+        ime = 'system/inputmethod/prebuilt/TakuInputMethod.apk'
+        self.write(ime, b'fixture IME')
+        self.write('system/inputmethod/rom-input-lock.json', json.dumps({
+            'sourceInputs': {}, 'path': ime, 'sha256': IMAGE.digest(self.work / ime),
+        }).encode())
+        self.write('system/audio-engine/rom-input-lock.json', b'{"sourceInputs": {}, "assets": []}')
+        self.write('system/audio-engine/prebuilt/models/manifest.json', b'{"files": []}')
+        self.write('system/audio-engine/models/rom-files.mk', b'fixture makefile')
+        real_run_path, real_run = IMAGE.runpy.run_path, subprocess.run
+
+        def run_path(path):
+            if path == str(self.work / 'image/agent_ui.py'):
+                return {'validate_inputs': lambda root: None}
+            if path == str(self.work / 'system/audio-engine/prepare-rom.py'):
+                return {'validate_inputs': lambda root, lock: None,
+                        'model_makefile': lambda names: 'fixture makefile'}
+            return real_run_path(path)
+
+        def run(command, **kwargs):
+            if command == ['node', str(self.work / 'system/agent-app/scripts/export-reply-contract.ts')]:
+                return subprocess.CompletedProcess(command, 0)
+            return real_run(command, **kwargs)
+
+        for patch in (mock.patch.object(IMAGE, 'ROOT', self.work),
+                      mock.patch.object(IMAGE, 'OUT', self.out),
+                      mock.patch.object(IMAGE.runpy, 'run_path', side_effect=run_path),
+                      mock.patch.object(IMAGE.subprocess, 'run', side_effect=run)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def write(self, name, raw):
+        path = self.work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+
+    def test_prepared_memory_is_sealed_without_old_bge_cache(self):
+        stale = ['system/memory/downloads/assets/bge/model.onnx',
+                 'system/memory/downloads/assets/bge/vocab.txt']
+        for name in stale:
+            self.write(name, b'stale cache')
+        target, key = IMAGE.snapshot()
+        records = {i['path']: i['sha256'] for i in json.loads(
+            (target / 'input-manifest.json').read_text())['files']}
+        memory = {name for name in records if name.startswith('system/memory/downloads/')}
+        self.assertEqual(memory, set(self.memory_paths))
+        for name in self.memory_paths:
+            self.assertEqual((target / name).read_bytes(), (self.work / name).read_bytes())
+            self.assertEqual(records[name], IMAGE.digest(self.work / name))
+            self.assertFalse((target / name).is_symlink())
+        for item in self.lock['assets']:
+            self.assertEqual(records[item['path']], item['sha256'])
+        self.assertEqual(records[self.memory_paths[-2]], records[self.memory_paths[1]])
+        self.assertTrue((target / self.memory_paths[-1]).read_bytes().startswith(b'TKBPE001'))
+        self.assertEqual(IMAGE.snapshot(), (target, key))
+
+    def assert_bad_memory_rejected(self, kind):
+        for name in self.memory_paths:
+            with self.subTest(path=name, kind=kind):
+                path = self.work / name
+                original = path.read_bytes()
+                path.unlink()  # Break the preparer's hard link before corrupting one input.
+                if kind == 'hash':
+                    path.write_bytes(b'corrupt')
+                elif kind == 'symlink':
+                    backing = self.root / 'same-bytes'
+                    backing.write_bytes(original)
+                    path.symlink_to(backing)
+                try:
+                    with self.assertRaises(SystemExit) as failure:
+                        IMAGE.snapshot()
+                    self.assertIn(name, str(failure.exception))
+                    self.assertFalse((self.out / 'snapshots').exists())
+                finally:
+                    path.unlink(missing_ok=True)
+                    path.write_bytes(original)
+
+    def test_hash_mismatch_rejected_for_downloads_and_derived_assets(self):
+        self.assert_bad_memory_rejected('hash')
+
+    def test_same_bytes_symlinks_rejected_for_downloads_and_derived_assets(self):
+        self.assert_bad_memory_rejected('symlink')
+
+    def test_missing_downloads_and_derived_assets_rejected(self):
+        self.assert_bad_memory_rejected('missing')
+
+    def test_expected_tokenizer_uses_converter_and_cleans_temporary_output(self):
+        scratch = self.root / 'scratch'
+        scratch.mkdir()
+        with mock.patch.object(tempfile, 'tempdir', str(scratch)):
+            assets = IMAGE.memory_rom_assets(self.work)
+            self.assertEqual(assets[-1]['sha256'], IMAGE.digest(self.work / self.memory_paths[-1]))
+            self.assertEqual(list(scratch.iterdir()), [])
+            # A valid hash alone must not bypass the converter's format validation.
+            item = self.lock['assets'][2]
+            self.write(item['path'], b'{"model": {"type": "WordPiece"}}')
+            item['sha256'] = IMAGE.digest(self.work / item['path'])
+            self.write('system/memory/vector-dependencies.json', json.dumps(self.lock).encode())
+            with self.assertRaisesRegex(SystemExit, 'unsupported tokenizer model'):
+                IMAGE.memory_rom_assets(self.work)
+            self.assertEqual(list(scratch.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

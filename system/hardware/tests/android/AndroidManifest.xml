@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.agentos.hardware.probe" android:versionCode="1" android:versionName="0.1.0">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36" />
+    <queries>
+        <provider android:authorities="org.agentos.hardware.open-access" />
+    </queries>
+    <application android:label="Hardware probe">
+        <activity android:name=".ProbeActivity" android:exported="true" />
+    </application>
+</manifest>

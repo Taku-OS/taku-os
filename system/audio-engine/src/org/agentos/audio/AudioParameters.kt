@@ -10,13 +10,19 @@ object AudioParameters {
         val keys=when(method) {
             "audio.capabilities" -> setOf("purpose","language","settingsScope")
             "audio.legacy.acquire" -> emptySet()
-            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history")
+            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history","video","startCue")
             "audio.session.append" -> setOf("sessionId","index","text")
-            "audio.session.finish","audio.session.close","audio.session.status" -> setOf("sessionId")
+            "audio.session.finish","audio.session.close","audio.session.status","audio.session.attach" -> setOf("sessionId")
             "audio.live.mute" -> setOf("sessionId","muted")
             "audio.live.text" -> setOf("sessionId","text")
             "audio.live.result" -> setOf("sessionId","offerId","afterInput","text")
             "audio.live.tool" -> setOf("sessionId","callId","result")
+            "audio.live.video" -> setOf("sessionId","source")
+            "audio.live.keyframe" -> setOf("sessionId","reason")
+            "audio.live.context" -> setOf("sessionId","text")
+            "audio.live.snapshot" -> setOf("sessionId")
+            "audio.live.standby" -> setOf("sessionId","mode","callId")
+            "audio.live.proactive" -> setOf("sessionId","offerId","context","hook")
             else -> throw AudioFailure("METHOD_NOT_FOUND","Audio method is not implemented")
         }
         if(params.keys().asSequence().any{it !in keys})invalid("Audio parameters contain an unknown field")
@@ -31,6 +37,7 @@ object AudioParameters {
             val purpose=string(params,"purpose","DICTATION")
             if(purpose !in listOf("DICTATION","SPEAK","MEDIA_TRANSLATE","CALL_TRANSLATE","LIVE_TALK"))invalid("This purpose is not integrated yet")
             if(params.has("muted") && (purpose!="LIVE_TALK" || params.opt("muted") !is Boolean))invalid("Initial mute applies only to Live Talk and must be boolean")
+            if(params.has("startCue") && (purpose!="LIVE_TALK" || params.opt("startCue") !is Boolean))invalid("Start cue applies only to Live Talk and must be boolean")
             if(params.has("history")) {
                 if(purpose!="LIVE_TALK")invalid("Conversation history applies only to Live Talk")
                 val history=params.optJSONArray("history") ?: invalid("History must be an array")
@@ -45,6 +52,7 @@ object AudioParameters {
                 }
                 if(length>12000)invalid("History may contain at most 12000 characters")
             }
+            if(params.has("video") && (purpose!="LIVE_TALK" || params.opt("video") !in listOf("none","screen","camera")))invalid("Initial video applies only to Live Talk and must be none, screen or camera")
             if(params.has("interruptible") && (params.opt("interruptible") !is Boolean || purpose!="SPEAK"))invalid("Voice interruption accepts a boolean only for the reading purpose")
             val language=string(params,"language","zh-CN")
             val call=purpose=="CALL_TRANSLATE"
@@ -104,6 +112,24 @@ object AudioParameters {
                     val result=string(params,"result","")
                     if(result.length>12000)invalid("Tool result is too long")
                     try{JSONObject(result)}catch(_: Exception){invalid("Tool result must be a JSON object encoded as a string")}
+                }
+                "audio.live.video" -> if(string(params,"source","") !in listOf("none","screen","camera"))invalid("Video source must be none, screen or camera")
+                "audio.live.standby" -> {
+                    if(string(params,"mode","") !in listOf("hot","cold","wake"))invalid("Standby mode must be hot, cold or wake")
+                    if(params.has("callId") && string(params,"callId","").let { it.isBlank() || it.length>256 })invalid("Invalid tool call identifier")
+                }
+                "audio.live.keyframe" -> if(!string(params,"reason","").matches(Regex("[a-z_]{1,32}")))invalid("Invalid keyframe reason")
+                "audio.live.proactive" -> {
+                    val offerId=string(params,"offerId","")
+                    if(offerId.isBlank() || offerId.length>64)invalid("Invalid proactive offer")
+                    val context=string(params,"context","")
+                    if(context.isBlank() || context.length>600)invalid("Proactive context must contain 1–600 characters")
+                    val hook=string(params,"hook","")
+                    if(hook.isBlank() || hook.length>120)invalid("Proactive hook must contain 1–120 characters")
+                }
+                "audio.live.context" -> {
+                    val text=string(params,"text","")
+                    if(text.isBlank() || text.length>4000)invalid("Live context must contain 1–4000 characters")
                 }
                 "audio.live.result" -> {
                     val offerId=string(params,"offerId", "")

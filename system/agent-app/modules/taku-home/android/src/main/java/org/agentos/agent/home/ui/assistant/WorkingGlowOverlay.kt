@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 internal class WorkingGlowOverlay private constructor(private val context: Context) {
   private val windows = context.getSystemService(WindowManager::class.java)
   private val requests = HashMap<Any, Boolean>()
+  private val foreground = HashSet<Any>()
   private val clock = WorkingGlowClock()
   private var view: WorkingGlowView? = null
 
@@ -39,8 +40,14 @@ internal class WorkingGlowOverlay private constructor(private val context: Conte
     update()
   }
 
+  fun requestForeground(owner: Any, on: Boolean) {
+    if (on) foreground.add(owner) else foreground.remove(owner)
+    request(owner, on)
+  }
+
   /** [owner] left the screen (disposed): it no longer asks for the glow. */
   fun release(owner: Any) {
+    foreground.remove(owner)
     if (requests.remove(owner) != null) update()
   }
 
@@ -49,6 +56,7 @@ internal class WorkingGlowOverlay private constructor(private val context: Conte
     val current = view
     if (wanted) {
       val shown = current ?: attach() ?: return
+      shown.setForegroundControl(foreground.isNotEmpty())
       shown.setWorking(true)
     } else current?.setWorking(false)
   }

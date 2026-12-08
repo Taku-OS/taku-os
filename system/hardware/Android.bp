@@ -1,0 +1,38 @@
+// Taku hardware broker: camera hub, leases, watchdog and emergency stop behind
+// content://org.agentos.hardware.open-access. Persistent platform app.
+android_app {
+    name: "TakuHardware",
+    manifest: "AndroidManifest.xml",
+    srcs: ["src/**/*.java", "android/**/*.java"],
+    resource_dirs: ["res"],
+    sdk_version: "current",
+    certificate: "platform",
+    privileged: true,
+    system_ext_specific: true,
+    required: ["TakuHardwarePermissions", "taku-hardware-default-permissions"],
+}
+
+// For system components that consume camera frames (Live Talk's encoder surface).
+java_library {
+    name: "taku-hardware-client",
+    srcs: ["client/**/*.java"],
+    sdk_version: "current",
+    min_sdk_version: "36",
+    java_version: "17",
+}
+
+prebuilt_etc {
+    name: "TakuHardwarePermissions",
+    src: "permissions/org.agentos.hardware.xml",
+    filename: "privapp-permissions-org.agentos.hardware.xml",
+    sub_dir: "permissions",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "taku-hardware-default-permissions",
+    src: "default-permissions.xml",
+    filename: "taku-hardware.xml",
+    sub_dir: "default-permissions",
+    system_ext_specific: true,
+}

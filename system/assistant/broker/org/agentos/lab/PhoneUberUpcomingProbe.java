@@ -12,7 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONObject;
 
-/** Bounded child-process, display-scoped read only. No navigation or accessibility action. */
+/** Broker-owned connection, display-scoped read only. No navigation or accessibility action. */
 public final class PhoneUberUpcomingProbe {
     static final String PREFIX = "TAKU_UBER_UPCOMING:";
     private record Snapshot(int window, List<UberUpcomingPolicy.Label> labels, boolean loading, boolean editable) {}
@@ -22,31 +22,11 @@ public final class PhoneUberUpcomingProbe {
         boolean loading, editable;
     }
 
-    public static void main(String[] args) throws Exception {
-        JSONObject result;
+    static JSONObject inspect(int display) throws Exception {
+        if (display <= 0) throw new IOException("INVALID_DISPLAY");
+        PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();
         try {
-            if (args.length != 1 || !args[0].matches("[1-9][0-9]{0,5}")) throw new IOException("INVALID_DISPLAY");
-            Looper.prepareMainLooper();
-            result = inspect(Integer.parseInt(args[0]));
-        } catch (Exception unavailable) { result = UberUpcomingPolicy.unknown("native-view-unavailable"); }
-        System.out.println(PREFIX + result);
-        System.exit(0);
-    }
-
-    private static JSONObject inspect(int display) throws Exception {
-        HandlerThread callbacks = new HandlerThread("uber-upcoming-read");
-        callbacks.start();
-        UiAutomation ui = null;
-        try {
-            Class<?> binder = Class.forName("android.app.IUiAutomationConnection");
-            Object connection = Class.forName("android.app.UiAutomationConnection").getConstructor().newInstance();
-            var constructor = UiAutomation.class.getDeclaredConstructor(Looper.class, binder);
-            constructor.setAccessible(true);
-            ui = constructor.newInstance(callbacks.getLooper(), connection);
-            UiAutomation.class.getMethod("connect", int.class).invoke(ui, 1);
-            AccessibilityServiceInfo service = ui.getServiceInfo();
-            service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
-            ui.setServiceInfo(service);
+            UiAutomation ui = BrokerUiAutomation.get();
             try {
                 ui.waitForIdle(100, 1000);
             } catch (java.util.concurrent.TimeoutException loading) {
@@ -59,8 +39,7 @@ public final class PhoneUberUpcomingProbe {
             if (!first.equals(second)) return UberUpcomingPolicy.unknown("native-view-changed");
             return UberUpcomingPolicy.classify(second.labels(), second.loading(), second.editable(), second.window());
         } finally {
-            if (ui != null) try { UiAutomation.class.getMethod("disconnect").invoke(ui); } catch (Exception ignored) {}
-            callbacks.quitSafely();
+            PhoneTextInput.AUTOMATION_LOCK.unlock();
         }
     }
 

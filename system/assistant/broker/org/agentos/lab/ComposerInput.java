@@ -152,8 +152,7 @@ public final class ComposerInput {
      * path, an `@` plugin, a quote or a Panel's context. Chat lists and titles leave these out.
      */
     public static boolean isNote(String text) {
-        return text != null && (isQuote(text) || isPanelContext(text) || PLUGIN_NOTE.matcher(text).matches()
-                || ATTACHMENT_NOTE.matcher(text).matches());
+        return isQuote(text) || isComposerNote(text);
     }
 
     /** The model-facing quote note for a stored `{id, kind, text, title?}`; nothing without a quote. */

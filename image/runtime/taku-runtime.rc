@@ -15,6 +15,7 @@ service taku_data_owner /system_ext/bin/taku-data-owner
     disabled
 
 service taku_broker /system_ext/bin/taku-runtime-start broker
+    setenv TMPDIR /data/local/agentos/tmp
     class late_start
     user system
     group system shell inet input graphics
@@ -24,6 +25,7 @@ service taku_broker /system_ext/bin/taku-runtime-start broker
     restart_period 10
 
 service taku_display /system_ext/bin/taku-runtime-start display
+    setenv TMPDIR /data/local/agentos/tmp
     class late_start
     user system
     group system shell inet input graphics
@@ -33,12 +35,12 @@ service taku_display /system_ext/bin/taku-runtime-start display
     restart_period 10
 
 service taku_resolver /system_ext/bin/taku-runtime-start resolver
+    setenv TMPDIR /data/local/agentos/tmp
     class late_start
     user system
     group system inet
     capabilities NET_BIND_SERVICE
     seclabel u:r:taku_resolver:s0
-    setenv TMPDIR /data/local/agentos/tmp
     disabled
     restart_period 10
 

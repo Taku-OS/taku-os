@@ -89,5 +89,6 @@ if not args.asset:
         'codex-code-mode-host-aarch64-unknown-linux-musl',
         ROOT / 'adapters/codex-runtime/downloads/codex-code-mode-host',
     )
+    subprocess.run([sys.executable, str(ROOT / 'scripts/prepare-memory-vectors.py')], check=True)
     subprocess.run([sys.executable, str(ROOT / 'scripts/prepare-markdown.py')], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(['node', str(ROOT / 'system/agent-app/scripts/export-reply-contract.ts')], check=True)

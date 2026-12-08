@@ -29,12 +29,14 @@ _taku_core_packages := \
     TakuClock \
     TakuWeather \
     TakuAudioEngine \
+    TakuHardware \
     agentos-task-broker \
     agentos-virtual-display \
     agentos-resolver-bridge \
     taku-device \
     taku-device-probe \
     phone-display \
+    taku-display-host \
     taku-display-lock \
     taku-display-migrate \
     taku-runtime-start \

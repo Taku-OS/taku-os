@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Snapshot source inputs and run the isolated, pinned Pixel 9 builder."""
 import argparse,datetime,fcntl,hashlib,json,os,pathlib,shutil,subprocess,sys,runpy
-import time
+import tempfile,time
 import urllib.error,urllib.request
 from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE
 def run(*args,**kw):return subprocess.run(args,check=True,**kw)
@@ -90,11 +90,32 @@ def ensure_report_server():
     except urllib.error.URLError:pass
     with (OUT/'publication.log').open('a') as log:
         subprocess.Popen([sys.executable,str(ROOT/'scripts/serve-image-status.py')],stdout=log,stderr=log,start_new_session=True)
+def memory_rom_assets(root):
+    """Seal both pinned memory downloads and the exact derived Soong assets."""
+    assets=json.loads((root/'system/memory/vector-dependencies.json').read_text())['assets']
+    hashes={item['path']:item['sha256'] for item in assets}
+    base='system/memory/downloads/'
+    model=base+'bekko-embedding-v1-a8m/onnx/model.onnx'
+    tokenizer=base+'bekko-embedding-v1-a8m/tokenizer.json'
+    path=root/tokenizer
+    if not path.is_file() or path.is_symlink() or digest(path)!=hashes[tokenizer]:
+        raise SystemExit('Memory tokenizer missing or differs from dependency lock: '+tokenizer)
+    # Use the same converter as prepare-memory-vectors.py and memory/build.sh;
+    # never trust the staged tokenizer.bin to define its own expected hash.
+    convert=runpy.run_path(str(root/'system/memory/tools/tokenizer_bin.py'))['convert']
+    with tempfile.TemporaryDirectory(prefix='taku-memory-tokenizer-') as temporary:
+        expected=pathlib.Path(temporary)/'tokenizer.bin'
+        convert(path,expected)
+        tokenizer_hash=digest(expected)
+    return [*assets, {'path':base+'assets/embed/model.onnx','sha256':hashes[model]},
+            {'path':base+'assets/embed/tokenizer.bin','sha256':tokenizer_hash}]
+
 def snapshot():
     subprocess.run(['node',str(ROOT/'system/agent-app/scripts/export-reply-contract.ts')],check=True,stdout=subprocess.DEVNULL)
     runpy.run_path(str(ROOT/'image/agent_ui.py'))['validate_inputs'](ROOT)
     asset_lock=json.loads((ROOT/'image/runtime-assets.lock.json').read_text())
     asset_lock['assets']+=json.loads((ROOT/'system/assistant/markdown-dependencies.json').read_text())['assets']
+    asset_lock['assets']+=memory_rom_assets(ROOT)
     reply_contract='system/assistant/out/reply-assets/native/reply-contract.json'
     asset_lock['assets'].append({'path':reply_contract,'sha256':digest(ROOT/reply_contract)})
     ime=json.loads((ROOT/'system/inputmethod/rom-input-lock.json').read_text())
@@ -110,11 +131,23 @@ def snapshot():
         runpy.run_path(str(ROOT/'adapters/network-client/prepare-rom.py'))['validate_inputs'](ROOT,flclash)
         asset_lock['assets'] += [{'path':i['path'],'sha256':i['sha256']} for i in flclash['jni']]
     audio=json.loads((ROOT/'system/audio-engine/rom-input-lock.json').read_text())
-    runpy.run_path(str(ROOT/'system/audio-engine/prepare-rom.py'))['validate_inputs'](ROOT,audio)
+    audio_tools=runpy.run_path(str(ROOT/'system/audio-engine/prepare-rom.py'))
+    audio_tools['validate_inputs'](ROOT,audio)
+    # This generated product include is gitignored and not an APK/model asset.
+    # Reconstruct its expected bytes from the sealed model manifest, then freeze
+    # the exact generated input alongside the assets instead of silently omitting it.
+    model_manifest=json.loads((ROOT/'system/audio-engine/prebuilt/models/manifest.json').read_text())
+    model_names=sorted([entry['path'] for entry in model_manifest['files']]+['manifest.json'])
+    audio_makefile='system/audio-engine/models/rom-files.mk'
+    path=ROOT/audio_makefile
+    if (not path.is_file() or path.is_symlink()
+            or path.read_text()!=audio_tools['model_makefile'](model_names)):
+        raise SystemExit('Generated audio ROM makefile missing or differs from sealed models: '+audio_makefile)
     asset_lock['assets'] += audio['assets']
     for item in asset_lock['assets']:
         p=ROOT/item['path']
-        if not p.is_file() or digest(p)!=item['sha256']:raise SystemExit('Runtime asset missing/hash mismatch: '+item['path'])
+        if p.is_symlink() or not p.is_file() or digest(p)!=item['sha256']:
+            raise SystemExit('Runtime asset missing/hash mismatch or symlink: '+item['path'])
     codex_prebuilts = (
         [
             'adapters/codex-runtime/downloads/codex-aarch64-unknown-linux-musl',
@@ -139,7 +172,7 @@ def snapshot():
         if name in GOOGLE_APPS_ADDITIONS:continue
         if name=='Android.bp' or name in additional_files or p.parts[0] in ('system','adapters','core','spec','image'):
             if (ROOT/name).is_file() and not (ROOT/name).is_symlink():files.append(name)
-    files+=list(audio['sourceInputs'])
+    files+=list(audio['sourceInputs'])+[audio_makefile]
     files+= [x['path'] for x in asset_lock['assets']]
     files+=codex_prebuilts
     camera_runtime = ROOT / 'system/camera-pipeline/pixel/integration/runtime.py'
