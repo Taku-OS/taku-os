@@ -12,7 +12,12 @@ parser.add_argument('--shell', default='/bin/sh')
 parser.add_argument('--tmpdir-mode', choices=('inherit', 'unset', 'unwritable', 'missing'), default='inherit')
 options = parser.parse_args()
 SOURCE = Path(__file__).resolve().parents[1] / 'phone-display'
-assert '<<' not in SOURCE.read_text(), 'phone-display must never depend on shell heredoc temporary files'
+# Android mksh implements heredocs/here-strings via temp files in $TMPDIR
+# (defaulting to root-only /data/local when unset). Guard against regressions.
+for _lineno, _line in enumerate(SOURCE.read_text(encoding='utf-8').splitlines(), 1):
+    _code = _line.split('#', 1)[0]
+    assert '<<' not in _code, f'phone-display:{_lineno} uses heredoc/here-string (fails under non-root mksh): {_line}'
+
 with tempfile.TemporaryDirectory(prefix='taku-display-test-') as directory:
     root = Path(directory)
     binary = root / 'bin'
@@ -87,6 +92,8 @@ elif name == 'app_process':
                        .replace('/data/local/agentos/virtual-display', str(root / 'display')))
     environment = dict(os.environ, PATH=str(binary) + ':' + os.environ['PATH'],
                        DISPLAY_TEST_STATE=str(state), DISPLAY_TEST_LOG=str(log))
+    # BUG-0076: also exercise invocations whose TMPDIR is completely unset.
+    environment_no_tmp = {k: v for k, v in environment.items() if k != 'TMPDIR'}
     prefix = []
     if options.tmpdir_mode != 'inherit':
         assert os.geteuid() != 0, 'temporary-file regression must run as a non-root user'
@@ -108,9 +115,9 @@ elif name == 'app_process':
     wrapper_command = prefix + [options.shell, '-c', 'export DISPLAY_TEST_CALLER_PID=$$; exec "$@"',
                         'phone-display-test', options.shell, str(wrapper)]
     count = 0
-    def run(*args, code=0):
+    def run(*args, code=0, env=None):
         global count
-        result = subprocess.run(wrapper_command + list(args), env=environment,
+        result = subprocess.run(wrapper_command + list(args), env=environment if env is None else env,
                                 text=True, capture_output=True, timeout=15)
         assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
         count += 1
@@ -197,4 +204,11 @@ elif name == 'app_process':
         assert (state / key).read_text() == new_generation, 'stale stop killed the replacement host'
         assert not any(call[0] == 'setprop' for call in calls()[before:]), 'stale stop reached init'
         count += 2
+    # BUG-0076 regression: verify invocations also succeed with TMPDIR completely unset
+    # and never touch TMPDIR at all.
+    assert json.loads(run('start', 'no-tmp', env=environment_no_tmp))['screenKey'] == 'no-tmp'
+    assert json.loads(run('status', 'no-tmp', env=environment_no_tmp))['screenKey'] == 'no-tmp'
+    assert run('id', 'no-tmp', env=environment_no_tmp).strip() == '42'
+    run('stop', 'no-tmp', (state / 'no-tmp').read_text(), env=environment_no_tmp)
+    run('--locked', code=2, env=environment_no_tmp)
     print(f'phone-display wrapper: {count} invocations passed (shell={options.shell}, TMPDIR={options.tmpdir_mode}, uid={os.geteuid()}, no device)')
