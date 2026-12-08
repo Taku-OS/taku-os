@@ -70,6 +70,16 @@ class ProductTest(unittest.TestCase):
         self.assertIn('$(LOCAL_DIR)/lineage_taku_gsi_arm64.mk', products)
         self.assertIn('lineage_taku_gsi_arm64-userdebug', products)
 
+    def test_public_identity_follows_the_device_and_apexes_stay_uncompressed(self):
+        # TrustKernel rejected the GSI brand/model, /data never came up and the
+        # compressed tethering APEX (netbpfload) could not mount.
+        [config] = expand(GSI_MK.read_text(), [('userdebug', '', '', '')], emulator=True)
+        self.assertIn('ro.product.property_source_order=odm,vendor,product,system_ext,system',
+                      config['PRODUCT_PRODUCT_PROPERTIES'].split())
+        code = '\n'.join(l for l in GSI_MK.read_text().splitlines() if not l.lstrip().startswith('#'))
+        self.assertRegex(code, re.compile(r'^PRODUCT_COMPRESSED_APEX := false$', re.M))
+        self.assertLess(code.rindex('inherit-product'), code.index('PRODUCT_COMPRESSED_APEX := false'))
+
     def test_marks_the_build_as_a_lineage_gsi(self):
         # gsi_release.mk only matches lineage_gsi_%; our product name does not.
         code = '\n'.join(l for l in GSI_MK.read_text().splitlines() if not l.lstrip().startswith('#'))
@@ -107,12 +117,28 @@ class BuildScriptTest(unittest.TestCase):
         steps = ['release_variant.py scan /taku', 'integrate.py --source-root /src --results-dir /results\n',
                  '--verify-only', 'apply-product vendor/taku/image/gsi/lineage_taku_gsi_arm64.mk --hardened false',
                  'lunch "lineage_taku_gsi_arm64-', 'check-build-vars --hardened false',
-                 "TARGET_COPY_OUT_SYSTEM_EXT=system/system_ext", 'droid checkvintf simg2img debugfs',
+                 "TARGET_COPY_OUT_SYSTEM_EXT=system/system_ext", 'PRODUCT_COMPRESSED_APEX=$compressed_apex',
+                 'droid checkvintf simg2img debugfs',
                  'checkvintf" --check-one', 'verify-island-artifacts.py', 'package-dsu.py',
                  'verify-gsi-artifacts.py', 'TAKU_GSI_BUILD_COMPLETE']
         positions = [self.script.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn('WITH_ADB_INSECURE=', self.script)
+
+    def test_compressed_apex_build_var_gate(self):
+        match = re.search(r'(compressed_apex="\$\(get_build_var PRODUCT_COMPRESSED_APEX\)"[\s\S]*?\bfi\b)', self.script)
+        self.assertIsNotNone(match)
+        snippet = match.group(1)
+        for value, rc, expect_ok in (('false', 0, True), ('true', 0, False), ('', 0, False), ('false', 1, False)):
+            with self.subTest(value=value, rc=rc), tempfile.TemporaryDirectory() as temp:
+                layout = Path(temp) / 'gsi-layout.txt'
+                cmd = (
+                    'set -euo pipefail\n'
+                    f'get_build_var() {{ printf "%s" "{value}"; return {rc}; }}\n'
+                    + snippet.replace('/results/gsi-layout.txt', str(layout))
+                )
+                result = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode == 0, expect_ok, result.stderr)
 
     def test_scan_accepts_the_sealed_input_manifest(self):
         # build.sh scans /taku, whose root emulator-input.json lists every sealed path,
@@ -141,6 +167,7 @@ class ProductTree:
         path = self.root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+        path.chmod(0o644 if mode is None else mode)
         return path
 
 
@@ -155,13 +182,70 @@ def init_paths():
     return paths
 
 
+SOURCE_ORDER_LINE = 'ro.product.property_source_order=odm,vendor,product,system_ext,system\n'
+TRUNCATED_ZIP_HEADER = b'PK\x03\x04' + b'\0' * 26
+FAKE_APEX_PAYLOAD = b'\0' * (1024 + 0x38) + b'\x53\xef' + b'\0' * 3014
+
+
+def _encode_varint(value):
+    out = bytearray()
+    while True:
+        byte = value & 0x7f
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            break
+    return bytes(out)
+
+
+def encode_apex_manifest_pb(package_name, version=370000000):
+    raw = package_name.encode('utf-8')
+    # Protobuf field 1 (name), wire type 2 = 0x0a; field 2 (version), wire type 0 = 0x10.
+    data = bytes([0x0a]) + _encode_varint(len(raw)) + raw
+    if version is not None:
+        data += bytes([0x10]) + _encode_varint(version)
+    return data
+
+
+def write_apex(root, relative, package=None, version=370000000, payload=FAKE_APEX_PAYLOAD,
+               payload_compress=zipfile.ZIP_STORED, include_payload=True,
+               include_manifest=True, json_only_manifest=False, extra_entries=None):
+    path = Path(root) / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pkg = package if package is not None else path.stem.split('@', 1)[0]
+    def _info(name, compress):
+        zi = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+        zi.compress_type = compress
+        return zi
+
+    with zipfile.ZipFile(path, 'w') as zf:
+        if include_manifest:
+            if json_only_manifest:
+                zf.writestr(_info('apex_manifest.json', zipfile.ZIP_STORED),
+                            json.dumps({'name': pkg, 'version': version or 1}))
+            else:
+                zf.writestr(_info('apex_manifest.pb', zipfile.ZIP_STORED),
+                            encode_apex_manifest_pb(pkg, version=version))
+        if include_payload:
+            zf.writestr(_info('apex_payload.img', payload_compress), payload)
+        for name, data in (extra_entries or {}).items():
+            zf.writestr(_info(name, zipfile.ZIP_STORED), data)
+    path.chmod(0o644)
+    return path
+
+
 def make_product(root, image=True):
     tree = ProductTree(root)
     tree.put('system/build.prop', 'ro.secure=1\nro.debuggable=1\n')
     tree.put('system/system_ext/etc/build.prop', 'ro.taku.image.target=gsi\nro.adb.secure=1\n'
              'lineage.updater.uri=http://127.0.0.1:9/gsi-no-ota\n')
     tree.put('system/product/etc/build.prop', 'ro.product.product.name=lineage_taku_gsi_arm64\n'
-             'ro.product.product.device=generic_arm64\n')
+             'ro.product.product.device=generic_arm64\n' + SOURCE_ORDER_LINE)
+    write_apex(root, 'system/apex/com.android.tethering.apex', package='com.android.tethering')
+    write_apex(root, 'system/apex/com.android.art.apex', package='com.android.art')
+    write_apex(root, 'system/system_ext/apex/com.android.vndk.v34.apex', package='com.android.vndk.v34')
     for name in INIT_FILES:
         tree.put('system/system_ext/etc/init/' + Path(name).name, (ROOT / name).read_text())
     for path in init_paths():
@@ -261,6 +345,487 @@ class VerifierTest(unittest.TestCase):
                     self.tree.put(path, original)
         self.tree.put('system/build.prop', 'ro.debuggable=1\n')
         self.fails('Missing ro.secure')
+        # ro.secure declared only in an unused subtree OR in recovery-only /system/default.prop must fail.
+        for non_boot in ('system/etc/unused/build.prop', 'system/default.prop'):
+            extra = self.tree.put(non_boot, 'ro.secure=1\n')
+            self.fails('Missing ro.secure in a normal-boot init property file')
+            extra.unlink()
+        self.tree.put('system/build.prop', 'ro.secure=1\nro.debuggable=1\n')
+        self.verify()
+
+    def test_healthy_product_reports_identity_source_and_apexes(self):
+        self.assertTrue(zipfile.is_zipfile(self.root / 'system/apex/com.android.tethering.apex'))
+        report = self.verify()
+        self.assertEqual(report['productPropertySourceOrder'], 'odm,vendor,product,system_ext,system')
+        self.assertEqual(report['apexCount'], 3)
+
+    def test_product_identity_must_derive_from_the_device(self):
+        product_prop = 'system/product/etc/build.prop'
+        ext_prop = 'system/system_ext/etc/build.prop'
+        base = 'ro.product.product.name=lineage_taku_gsi_arm64\nro.product.product.device=generic_arm64\n'
+        ext_base = 'ro.taku.image.target=gsi\nro.adb.secure=1\nlineage.updater.uri=http://127.0.0.1:9/gsi-no-ota\n'
+        for path, text, message in (
+            (product_prop, base, 'must be set once'),
+            (product_prop, base + 'ro.product.property_source_order=product,odm,vendor,system_ext,system\n',
+             'must be set once'),
+            ('system/build.prop', 'ro.secure=1\nro.debuggable=1\n' + SOURCE_ORDER_LINE, 'must be set once'),
+            ('system/build.prop', 'ro.secure=1\nro.debuggable=1\nro.product.model=Taku GSI on ARM64\n',
+             'ro.product.model is set explicitly in build.prop'),
+            (ext_prop, ext_base + 'ro.product.brand?=Taku\n', 'ro.product.brand is set explicitly'),
+            (product_prop, base + 'ro.product.property_source_order?=odm,vendor,product,system_ext,system\n',
+             'unresolved \\?='),
+            (product_prop, base + 'ro.product.property_source_order=${ro.custom.order}\n', 'property expansion'),
+            (ext_prop, 'ro.taku.image.target?=gsi\nro.adb.secure=1\n'
+             'lineage.updater.uri=http://127.0.0.1:9/gsi-no-ota\n', 'unresolved \\?='),
+            (ext_prop, 'ro.taku.image.target=gsi\nro.adb.secure=1\n'
+             'lineage.updater.uri?=http://127.0.0.1:9/gsi-no-ota\n', 'unresolved \\?='),
+            (product_prop, 'ro.product.product.name?=lineage_taku_gsi_arm64\n'
+             'ro.product.product.device=generic_arm64\n' + SOURCE_ORDER_LINE, 'unresolved \\?='),
+            # Conflicting duplicate in same file and later-partition override (init is last-wins).
+            (ext_prop, ext_base + 'lineage.updater.uri=https://ota.example/\n', 'OTA feed'),
+            (product_prop, base + SOURCE_ORDER_LINE + 'lineage.updater.uri=https://ota.example/\n', 'OTA feed'),
+            (product_prop, base + SOURCE_ORDER_LINE + 'ro.taku.image.target=device\n', 'ro.taku.image.target=gsi'),
+            # ExpandProps syntax (braced ${...} and terminal '$') on managed properties.
+            (ext_prop, 'ro.taku.image.target=gsi\nro.adb.secure=1\n'
+             'lineage.updater.uri=${ro.ota.url}\n', 'property expansion'),
+            (product_prop, base + SOURCE_ORDER_LINE + 'ro.taku.image.distribution=${ro.dist}\n',
+             'property expansion'),
+            (product_prop, base + SOURCE_ORDER_LINE + 'ro.taku.image.distribution=internal-test-only$\n',
+             'property expansion'),
+            # Property import directives (including paths containing '=').
+            ('system/build.prop', 'ro.secure=1\nro.debuggable=1\nimport /system/etc/a=b.prop\n',
+             'Unsupported property import'),
+            (product_prop, base + SOURCE_ORDER_LINE + '  import /product/etc/extra.prop\n',
+             'Unsupported property import'),
+            # Bare CR inside comment or Unicode line separator must not synthesize records.
+            (product_prop, base + '# comment\r' + SOURCE_ORDER_LINE, 'control/line-separator'),
+            (product_prop, base + '# comment\u2028' + SOURCE_ORDER_LINE, 'control/line-separator'),
+        ):
+            with self.subTest(path=path, message=message):
+                original = (self.root / path).read_text()
+                self.tree.put(path, text)
+                self.fails(message)
+                self.tree.put(path, original)
+        prop_default = self.tree.put('system/etc/prop.default', 'import /system/etc/extra.prop\n')
+        self.fails('Unsupported property import')
+        prop_default.unlink()
+        # Unresolved ?= must not satisfy required security properties either.
+        original_ext = (self.root / ext_prop).read_text()
+        self.tree.put(ext_prop, 'ro.taku.image.target=gsi\nro.adb.secure?=1\n'
+                      'lineage.updater.uri=http://127.0.0.1:9/gsi-no-ota\n')
+        self.fails('unresolved \\?=')
+        self.tree.put(ext_prop, original_ext)
+        # Positive grammar cases: CRLF, comments mentioning import, import=x property, non-space import\t.
+        original_sys = (self.root / 'system/build.prop').read_text()
+        (self.root / 'system/build.prop').write_bytes(
+            b'# import /system/etc/ignored.prop\r\nimport=x\r\nimport\t/ignored\r\nro.secure=1\r\nro.debuggable=1\r\n')
+        (self.root / 'system/build.prop').chmod(0o644)
+        self.verify()
+        self.tree.put('system/build.prop', original_sys)
+
+    def test_canonical_property_file_modes_and_symlinks(self):
+        prop = self.root / 'system/product/etc/build.prop'
+        original = prop.read_text()
+        # Canonical file replaced by symlink (init uses O_NOFOLLOW).
+        sibling = self.tree.put('system/product/etc/real.prop', original)
+        prop.unlink()
+        prop.symlink_to('real.prop')
+        self.fails('O_NOFOLLOW')
+        prop.unlink()
+        sibling.unlink()
+        self.tree.put('system/product/etc/build.prop', original)
+        # Group-writable and world-writable modes (init skips mode & 0022).
+        for bad_mode in (0o664, 0o646):
+            prop.chmod(bad_mode)
+            self.fails('Insecure mode')
+        prop.chmod(0o644)
+        # Unused legacy alias symlink pointing to canonical regular file must not double-count.
+        alias = self.root / 'system/product/build.prop'
+        alias.symlink_to('etc/build.prop')
+        self.verify()
+        alias.unlink()
+        # Symlinked property file pointing to a non-canonical file must be rejected.
+        other = self.tree.put('system/etc/other.prop', 'ro.foo=bar\n')
+        bad_link = self.root / 'system/etc/prop.default'
+        bad_link.symlink_to('other.prop')
+        self.fails('Unexpected symlinked property file')
+        bad_link.unlink()
+        other.unlink()
+        self.verify()
+
+    def test_compressed_apexes_fail(self):
+        capex = self.tree.put('system/apex/com.android.adbd.capex')
+        self.fails('compressed APEXes.*com.android.adbd.capex')
+        capex.unlink()
+        nested = self.tree.put('system/apex/nested/com.android.hidden.capex')
+        self.fails('compressed APEXes.*com.android.hidden.capex')
+        shutil.rmtree(nested.parent)
+        ext = self.tree.put('system/system_ext/apex/com.android.compos.capex')
+        self.fails('compressed APEXes.*system_ext/apex/com.android.compos.capex')
+        ext.unlink()
+        for bad_val, message in (
+            ('true', 'apexd.config.compressed_apex=true in system/build.prop'),
+            ('1', 'apexd.config.compressed_apex=true in system/build.prop'),
+            ('yes', 'apexd.config.compressed_apex=true in system/build.prop'),
+            ('on', 'apexd.config.compressed_apex=true in system/build.prop'),
+            ('TRUE', 'Unsupported apexd.config.compressed_apex=TRUE'),
+            ('${ro.apex.comp:-true}', 'property expansion'),
+            ('true$', 'property expansion'),
+        ):
+            with self.subTest(bad_val=bad_val):
+                self.tree.put('system/build.prop', f'ro.secure=1\nro.debuggable=1\napexd.config.compressed_apex={bad_val}\n')
+                self.fails(message)
+        for ok_val in ('false', '0'):
+            self.tree.put('system/build.prop', f'ro.secure=1\nro.debuggable=1\napexd.config.compressed_apex={ok_val}\n')
+            self.verify()
+
+    def test_missing_or_invalid_tethering_apex_fails(self):
+        tethering = self.root / 'system/apex/com.android.tethering.apex'
+        tethering.unlink()
+        self.fails('com.android.tethering.apex')
+        # Directory masquerading as an APEX must be rejected.
+        tethering.mkdir()
+        self.fails('Not a regular file.*com.android.tethering.apex')
+        tethering.rmdir()
+        # Empty file, non-ZIP, and truncated 4-byte ZIP magic must be rejected.
+        tethering.write_bytes(b'')
+        self.fails('Empty APEX file.*com.android.tethering.apex')
+        tethering.write_bytes(b'not-a-zip')
+        self.fails('Invalid APEX ZIP archive.*com.android.tethering.apex')
+        tethering.write_bytes(TRUNCATED_ZIP_HEADER)
+        self.fails('Invalid APEX ZIP archive.*com.android.tethering.apex')
+        # Compressed APEX disguised with .apex suffix (contains original_apex).
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering',
+                   extra_entries={'original_apex': b'compressed'})
+        self.fails('contains original_apex')
+        # Missing payload, deflated payload, short/non-fs payload, missing/name-only/JSON-only manifest, wrong pkg.
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering',
+                   include_payload=False)
+        self.fails('missing apex_payload.img')
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering',
+                   payload_compress=zipfile.ZIP_DEFLATED)
+        self.fails('stored uncompressed')
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering',
+                   payload=b'apex-ext4-image')
+        self.fails('too small for filesystem magic')
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering',
+                   payload=b'\0' * 4096)
+        self.fails('no recognized ext4/erofs/f2fs filesystem magic')
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', include_manifest=False)
+        self.fails('missing apex_manifest.pb')
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering',
+                   version=None)
+        self.fails('Missing or invalid version')
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering',
+                   version=0)
+        self.fails('Missing or invalid version')
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering',
+                   json_only_manifest=True)
+        self.fails('missing apex_manifest.pb')
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.other')
+        self.fails('manifest declares com.android.other')
+        # Duplicate ZIP member names (even ancillary) are rejected by Android libziparchive.
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering')
+        with zipfile.ZipFile(tethering, 'a') as zf:
+            zf.writestr('ancillary.txt', b'a')
+            zf.writestr('ancillary.txt', b'b')
+        self.fails('Duplicate ZIP member.*ancillary.txt')
+        # Prepended junk before ZIP header must fail even though zipfile tolerates it.
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering')
+        tethering.write_bytes(b'JUNK' + tethering.read_bytes())
+        self.fails('ZIP header at offset 0')
+        tethering.unlink()
+        # Dangling, escaping, cyclic, and .capex-targeted symlinks must be rejected.
+        tethering.symlink_to('missing.apex')
+        self.fails('Missing or dangling.*com.android.tethering.apex')
+        tethering.unlink()
+        tethering.symlink_to('../../../outside.apex')
+        self.fails('escapes merged system tree.*com.android.tethering.apex')
+        tethering.unlink()
+        tethering.symlink_to('/vendor/apex/com.android.tethering.apex')
+        self.fails('points outside merged system tree.*com.android.tethering.apex')
+        tethering.unlink()
+        tethering.symlink_to('com.android.tethering.apex')
+        self.fails('Symlink loop.*com.android.tethering.apex')
+        tethering.unlink()
+        hidden_capex = write_apex(self.root, 'system/etc/hidden.capex', package='com.android.tethering')
+        tethering.symlink_to('../etc/hidden.capex')
+        self.fails('targets compressed APEX')
+        tethering.unlink()
+        hidden_capex.unlink()
+        # Valid in-image relative and device-absolute symlinks to a real APEX pass.
+        real = write_apex(self.root, 'system/apex/com.android.tethering@37.apex', package='com.android.tethering')
+        tethering.symlink_to('com.android.tethering@37.apex')
+        self.verify()
+        tethering.unlink()
+        tethering.symlink_to('/system/apex/com.android.tethering@37.apex')
+        self.verify()
+        tethering.unlink()
+        real.unlink()
+        write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering')
+        self.verify()
+
+    def test_init_reference_symlinks_resolve_in_image(self):
+        # Taku RC itself must be a regular non-symlink file with init-safe mode (DT_REG + ReadFile).
+        rc = self.root / 'system/system_ext/etc/init/taku-runtime.rc'
+        rc_text = rc.read_text()
+        rc_real = self.tree.put('system/system_ext/etc/init/real-taku-runtime.txt', rc_text)
+        rc.unlink()
+        rc.symlink_to('real-taku-runtime.txt')
+        self.fails('O_NOFOLLOW')
+        rc.unlink()
+        rc_real.unlink()
+        self.tree.put('system/system_ext/etc/init/taku-runtime.rc', rc_text)
+        rc.chmod(0o664)
+        self.fails('Insecure mode')
+        rc.chmod(0o644)
+        # Executable final-component device-absolute symlink resolves inside system/.
+        target = self.root / 'system/system_ext/bin/taku-runtime-start'
+        original = target.read_bytes()
+        real = self.root / 'system/bin/real-taku-runtime-start'
+        real.parent.mkdir(parents=True, exist_ok=True)
+        real.write_bytes(original)
+        target.unlink()
+        target.symlink_to('/system/bin/real-taku-runtime-start')
+        self.verify()
+        # Out-of-image host symlink is rejected.
+        target.unlink()
+        target.symlink_to('/bin/sh')
+        self.fails('points outside merged system tree')
+        target.unlink()
+        target.write_bytes(original)
+        real.unlink()
+        # Intermediate device-absolute directory symlinks (including exact '/system') work inside system/.
+        bin_dir = self.root / 'system/system_ext/bin'
+        moved_bin = self.root / 'system/alt_bin'
+        bin_dir.rename(moved_bin)
+        bin_dir.symlink_to('/system/alt_bin')
+        self.verify()
+        bin_dir.unlink()
+        moved_bin.rename(bin_dir)
+        sys_root_link = self.root / 'system/sys_root_alias'
+        sys_root_link.symlink_to('/system')
+        target.unlink()
+        target.symlink_to('/system/sys_root_alias/bin/real-taku-runtime-start')
+        real.write_bytes(original)
+        self.verify()
+        target.unlink()
+        target.write_bytes(original)
+        real.unlink()
+        sys_root_link.unlink()
+        # Neutral-named RC read failure must fail closed rather than silently skip.
+        neutral_rc = self.tree.put('system/system_ext/etc/init/neutral.rc', '# neutral\n')
+        real_read_text = Path.read_text
+
+        def failing_read_text(path_self, *args, **kwargs):
+            if path_self.name == 'neutral.rc':
+                raise PermissionError(13, 'Permission denied', str(path_self))
+            return real_read_text(path_self, *args, **kwargs)
+
+        with unittest.mock.patch.object(Path, 'read_text', failing_read_text):
+            self.fails('Unreadable init file.*neutral.rc')
+        neutral_rc.unlink()
+        self.verify()
+
+    def test_unreadable_directory_fails_closed(self):
+        real_walk = os.walk
+
+        def failing_walk(top, topdown=True, onerror=None, followlinks=False):
+            if onerror is not None:
+                onerror(PermissionError(13, 'Permission denied', str(Path(top) / 'locked')))
+            return real_walk(top, topdown=topdown, onerror=onerror, followlinks=followlinks)
+
+        with unittest.mock.patch.object(VERIFY['os'], 'walk', side_effect=failing_walk):
+            self.fails('Unreadable directory.*locked')
+
+    def test_raw_image_parity_with_debugfs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp_path = Path(temp)
+            img_root = temp_path / 'img_root'
+            shutil.copytree(self.root / 'system', img_root / 'system', symlinks=True)
+            (img_root / 'system_ext').symlink_to('/system/system_ext')
+            (img_root / 'product').symlink_to('/system/product')
+            raw = fake_ext4(temp_path / 'raw.img')
+            # Stub debugfs backed by img_root (supports stat, dump, ls -p; matches e2fsprogs stderr).
+            stub = temp_path / 'debugfs'
+            stub.write_text(
+                '#!%s\n'
+                'import os, pathlib, stat, sys\n'
+                'root = pathlib.Path(%r)\n'
+                'cmd = sys.argv[2]\n'
+                'parts = cmd.split()\n'
+                'def resolve(p): return root / p.lstrip("/")\n'
+                'if parts[0] == "stat":\n'
+                '    p = resolve(parts[1])\n'
+                '    if not (p.exists() or p.is_symlink()):\n'
+                '        sys.stderr.write(f"stat: File not found by ext2_lookup while trying to resolve {parts[1]}\\n")\n'
+                '        sys.exit(0)\n'
+                '    st = os.lstat(p)\n'
+                '    t = "symlink" if stat.S_ISLNK(st.st_mode) else ("directory" if stat.S_ISDIR(st.st_mode) else "regular")\n'
+                '    print(f"Inode: {st.st_ino}   Type: {t}    Mode:  {stat.S_IMODE(st.st_mode):04o}")\n'
+                '    print(f"Size: {st.st_size}")\n'
+                '    if stat.S_ISLNK(st.st_mode): print(f\'Fast link dest: "{os.readlink(p)}"\')\n'
+                'elif parts[0] == "dump":\n'
+                '    p = resolve(parts[1])\n'
+                '    if p.exists() or p.is_symlink():\n'
+                '        pathlib.Path(parts[2]).write_bytes(os.readlink(p).encode() if p.is_symlink() else p.read_bytes())\n'
+                '    else:\n'
+                '        sys.stderr.write(f"dump: File not found by ext2_lookup\\n")\n'
+                'elif parts[0] == "ls" and parts[1] == "-p":\n'
+                '    d = resolve(parts[2])\n'
+                '    if not d.is_dir():\n'
+                '        sys.stderr.write(f"ls: File not found by ext2_lookup\\n")\n'
+                '        sys.exit(0)\n'
+                '    print(f"/1/040755/0/0/.//")\n'
+                '    print(f"/2/040755/0/0/..//")\n'
+                '    for n in sorted(os.listdir(d)):\n'
+                '        st = os.lstat(d / n)\n'
+                '        sz = "" if stat.S_ISDIR(st.st_mode) else str(st.st_size)\n'
+                '        print(f"/{st.st_ino}/{st.st_mode:06o}/0/0/{n}/{sz}/")\n'
+                % (sys.executable, str(img_root))
+            )
+            stub.chmod(0o755)
+            report = self.verify(debugfs=stub, raw_image=raw)
+            self.assertEqual(report['rootSymlinks'], {'/system_ext': '/system/system_ext', '/product': '/system/product'})
+            # Stale product build.prop inside raw image fails even when staging is clean.
+            raw_prop = img_root / 'system/product/etc/build.prop'
+            orig_prop = raw_prop.read_bytes()
+            raw_prop.write_bytes(orig_prop + b'ro.product.model=Stale\n')
+            self.fails('differs from staged tree', debugfs=stub, raw_image=raw)
+            raw_prop.write_bytes(orig_prop)
+            # Insecure mode on raw image build.prop fails.
+            raw_prop.chmod(0o664)
+            self.fails('insecure mode 0664', debugfs=stub, raw_image=raw)
+            raw_prop.chmod(0o644)
+            # Bidirectional optional prop parity: staged regular prop.default missing or symlinked in raw fails.
+            staged_opt = self.tree.put('system/etc/prop.default', 'ro.example=1\n')
+            self.fails('missing staged property file /system/etc/prop.default', debugfs=stub, raw_image=raw)
+            raw_opt = img_root / 'system/etc/prop.default'
+            raw_opt.parent.mkdir(parents=True, exist_ok=True)
+            raw_opt.symlink_to('../build.prop')
+            self.fails('must be regular, found symlink', debugfs=stub, raw_image=raw)
+            raw_opt.unlink()
+            raw_opt.write_bytes(staged_opt.read_bytes())
+            raw_opt.chmod(0o644)
+            self.verify(debugfs=stub, raw_image=raw)
+            staged_opt.unlink()
+            self.fails('extra property file /system/etc/prop.default', debugfs=stub, raw_image=raw)
+            raw_opt.unlink()
+            # Extra .capex directly AND nested inside a raw-image APEX subdirectory fails.
+            extra_capex = img_root / 'system/apex/com.android.stale.capex'
+            extra_capex.write_bytes(b'x')
+            self.fails('Raw system.img ships compressed APEX', debugfs=stub, raw_image=raw)
+            extra_capex.unlink()
+            nested_capex = img_root / 'system/apex/nested/com.android.stale.capex'
+            nested_capex.parent.mkdir(parents=True, exist_ok=True)
+            nested_capex.write_bytes(b'x')
+            self.fails('Raw system.img ships compressed APEX.*nested/com.android.stale.capex',
+                       debugfs=stub, raw_image=raw)
+            shutil.rmtree(nested_capex.parent)
+            # Same-size drift on regular AND symlinked versioned tethering APEX target both fail.
+            raw_teth = img_root / 'system/apex/com.android.tethering.apex'
+            orig_teth = raw_teth.read_bytes()
+            raw_teth.write_bytes(b'X' * len(orig_teth))
+            self.fails('APEX digest differs from staged tree', debugfs=stub, raw_image=raw)
+            raw_teth.write_bytes(orig_teth)
+            staged_teth = self.root / 'system/apex/com.android.tethering.apex'
+            staged_teth.unlink()
+            staged_ver = write_apex(self.root, 'system/apex/com.android.tethering@37.apex',
+                                    package='com.android.tethering')
+            staged_teth.symlink_to('com.android.tethering@37.apex')
+            raw_teth.unlink()
+            raw_ver = img_root / 'system/apex/com.android.tethering@37.apex'
+            raw_ver.write_bytes(staged_ver.read_bytes())
+            raw_teth.symlink_to('com.android.tethering@37.apex')
+            self.verify(debugfs=stub, raw_image=raw)
+            raw_ver.write_bytes(b'Y' * len(staged_ver.read_bytes()))
+            self.fails('APEX digest differs from staged tree', debugfs=stub, raw_image=raw)
+            raw_ver.unlink()
+            raw_teth.unlink()
+            raw_teth.write_bytes(orig_teth)
+            staged_teth.unlink()
+            staged_ver.unlink()
+            write_apex(self.root, 'system/apex/com.android.tethering.apex', package='com.android.tethering')
+            # Exact '/system' intermediate directory symlink inside both staging and raw image passes.
+            staged_teth.unlink()
+            staged_alias = self.root / 'system/apex_root_alias'
+            staged_alias.symlink_to('/system')
+            staged_ver = write_apex(self.root, 'system/apex/com.android.tethering@37.apex',
+                                    package='com.android.tethering')
+            staged_teth.symlink_to('/system/apex_root_alias/apex/com.android.tethering@37.apex')
+            raw_teth.unlink()
+            raw_alias = img_root / 'system/apex_root_alias'
+            raw_alias.symlink_to('/system')
+            raw_ver = img_root / 'system/apex/com.android.tethering@37.apex'
+            raw_ver.write_bytes(staged_ver.read_bytes())
+            raw_teth.symlink_to('/system/apex_root_alias/apex/com.android.tethering@37.apex')
+            self.verify(debugfs=stub, raw_image=raw)
+            raw_ver.unlink()
+            raw_teth.unlink()
+            raw_alias.unlink()
+            raw_teth.write_bytes(orig_teth)
+            staged_teth.unlink()
+            staged_ver.unlink()
+            staged_alias.unlink()
+            staged_teth.write_bytes(orig_teth)
+            # Unparseable / failing debugfs stat and ls outputs must fail closed.
+            bad_stub = temp_path / 'bad_debugfs'
+            bad_stub.write_text('#!/bin/sh\necho "unexpected noise"\nexit 0\n')
+            bad_stub.chmod(0o755)
+            self.fails('no /system_ext symlink|Unparseable', debugfs=bad_stub, raw_image=raw)
+            bad_opt_stub = temp_path / 'bad_opt_debugfs'
+            bad_opt_stub.write_text(
+                '#!%s\n'
+                'import subprocess, sys\n'
+                'if sys.argv[2] == "stat /system/etc/prop.default":\n'
+                '    print("garbled output")\n'
+                '    sys.exit(0)\n'
+                'sys.exit(subprocess.call([%r, *sys.argv[1:]]))\n'
+                % (sys.executable, str(stub))
+            )
+            bad_opt_stub.chmod(0o755)
+            self.fails('Unparseable debugfs stat output', debugfs=bad_opt_stub, raw_image=raw)
+            bad_ls_err_stub = temp_path / 'bad_ls_err_debugfs'
+            bad_ls_err_stub.write_text(
+                '#!%s\n'
+                'import subprocess, sys\n'
+                'if sys.argv[2] == "ls -p /system/apex":\n'
+                '    sys.stderr.write("ls: Inode is corrupted\\n")\n'
+                '    sys.exit(0)\n'
+                'sys.exit(subprocess.call([%r, *sys.argv[1:]]))\n'
+                % (sys.executable, str(stub))
+            )
+            bad_ls_err_stub.chmod(0o755)
+            self.fails('Empty or failed debugfs ls output', debugfs=bad_ls_err_stub, raw_image=raw)
+            bad_ls_row_stub = temp_path / 'bad_ls_row_debugfs'
+            bad_ls_row_stub.write_text(
+                '#!%s\n'
+                'import subprocess, sys\n'
+                'if sys.argv[2] == "ls -p /system/apex":\n'
+                '    print("/1/040755/0/0/.//")\n'
+                '    print("malformed row")\n'
+                '    sys.exit(0)\n'
+                'sys.exit(subprocess.call([%r, *sys.argv[1:]]))\n'
+                % (sys.executable, str(stub))
+            )
+            bad_ls_row_stub.chmod(0o755)
+            self.fails('Malformed debugfs ls line', debugfs=bad_ls_row_stub, raw_image=raw)
+            bad_ls_partial_stub = temp_path / 'bad_ls_partial_debugfs'
+            bad_ls_partial_stub.write_text(
+                '#!%s\n'
+                'import subprocess, sys\n'
+                'if sys.argv[2] == "ls -p /system/apex":\n'
+                '    sys.stderr.write("debugfs 1.47.0 (5-Feb-2023)\\n")\n'
+                '    sys.stderr.write("ls: Directory block checksum failed\\n")\n'
+                '    print("/1/040755/0/0/.//")\n'
+                '    print("/2/040755/0/0/..//")\n'
+                '    sys.exit(0)\n'
+                'sys.exit(subprocess.call([%r, *sys.argv[1:]]))\n'
+                % (sys.executable, str(stub))
+            )
+            bad_ls_partial_stub.chmod(0o755)
+            self.fails('debugfs ls reported errors', debugfs=bad_ls_partial_stub, raw_image=raw)
+            self.verify(debugfs=stub, raw_image=raw)
 
     def test_google_and_internal_payload_fail(self):
         self.tree.put('system/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk')
@@ -281,17 +846,23 @@ class VerifierTest(unittest.TestCase):
                               ({'product': '/system/product'}, 'no /system_ext symlink')):
             with self.subTest(links=links), tempfile.TemporaryDirectory() as temp:
                 content = Path(temp) / 'root'
-                (content / 'system').mkdir(parents=True)
+                shutil.copytree(self.root / 'system', content / 'system', symlinks=True)
                 for name, target in links.items():
                     (content / name).symlink_to(target)
                 image = Path(temp) / 'system.img'
-                subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(content), str(image), '4M'], check=True)
+                subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(content), str(image), '8M'], check=True)
                 if expect:
                     self.fails(expect, debugfs=shutil.which('debugfs'), raw_image=image)
                 else:
                     report = self.verify(debugfs=shutil.which('debugfs'), raw_image=image)
                     self.assertEqual(report['rootSymlinks'], {'/system_ext': '/system/system_ext',
                                                               '/product': '/system/product'})
+                    # Mutating staging after packaging must fail the raw-image parity check.
+                    prop = self.root / 'system/build.prop'
+                    orig = prop.read_text()
+                    self.tree.put('system/build.prop', orig + '# drift\n')
+                    self.fails('differs from staged tree', debugfs=shutil.which('debugfs'), raw_image=image)
+                    self.tree.put('system/build.prop', orig)
 
 
 class DsuPackageTest(unittest.TestCase):

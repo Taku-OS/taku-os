@@ -28,5 +28,21 @@ PRODUCT_MANUFACTURER := Taku
 
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.taku.image.target=gsi
 
+# The public ro.product.{brand,model,manufacturer,...} values follow the device's
+# vendor/odm partitions; Taku's own identity lives in ro.taku.* and
+# ro.product.product.*. Some vendor TEEs license the device by these values:
+# TrustKernel on the Dimensity 8300 WP500 Ultra rejected "Taku GSI on ARM64",
+# KeyMint stopped working, /data metadata encryption failed and the DSU boot
+# died. The product partition loads last, so this value wins.
+PRODUCT_PRODUCT_PROPERTIES += ro.product.property_source_order=odm,vendor,product,system_ext,system
+
+# Every APEX must be mountable without /data. A compressed APEX (.capex) is only
+# usable after apexd decompresses it into /data/apex/decompressed; when /data is
+# not usable, com.android.tethering never mounts, its netbpfload never replaces
+# the /system/bin/false stub and init reboots with "netbpfload-missing".
+# gsi_release.mk keys its GSI defaults on the lineage_gsi_% product name, so set
+# this explicitly. verify-gsi-artifacts.py rejects any .capex in the image.
+PRODUCT_COMPRESSED_APEX := false
+
 # A GSI runs on arbitrary vendors; it must never consume the Pixel OTA feed.
 PRODUCT_SYSTEM_EXT_PROPERTIES += lineage.updater.uri=http://127.0.0.1:9/gsi-no-ota

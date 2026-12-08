@@ -60,6 +60,13 @@ for name in TARGET_COPY_OUT_SYSTEM_EXT TARGET_COPY_OUT_PRODUCT; do
 done > /results/gsi-layout.txt
 grep -qx 'TARGET_COPY_OUT_SYSTEM_EXT=system/system_ext' /results/gsi-layout.txt
 grep -qx 'TARGET_COPY_OUT_PRODUCT=system/product' /results/gsi-layout.txt
+# APEXes must mount without /data; the artifact gate re-checks the image.
+compressed_apex="$(get_build_var PRODUCT_COMPRESSED_APEX)"
+echo "PRODUCT_COMPRESSED_APEX=$compressed_apex" >> /results/gsi-layout.txt
+if [ "$compressed_apex" != false ]; then
+    echo "The GSI must disable compressed APEXes (PRODUCT_COMPRESSED_APEX=$compressed_apex, expected false)" >&2
+    exit 1
+fi
 rm -rf out/taku-gsi
 m -j"${TAKU_GSI_JOBS:-24}" droid checkvintf simg2img debugfs
 product=out/target/product/generic_arm64
