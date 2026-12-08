@@ -25,7 +25,7 @@ def read_properties(path):
                 if '=' in line and not line.startswith('#'))
 
 
-def verify_product(product, with_core=True, core_config=None):
+def verify_product(product, with_core=True, core_config=None, tryon_preinstall=False):
     product = pathlib.Path(product)
     product_props = read_properties(product / 'product/etc/build.prop')
     system_ext = product / 'system_ext/etc/build.prop'
@@ -45,7 +45,8 @@ def verify_product(product, with_core=True, core_config=None):
     if with_core:
         core = runpy.run_path(str(CORE), run_name='emu64a_device_core')
         try:
-            report['core'] = core['verify_archive'](core['ProductTree'](product), core_config)
+            report['core'] = core['verify_archive'](
+                core['ProductTree'](product), core_config, tryon_preinstall=tryon_preinstall)
         except core['CoreViolation'] as error:
             raise SystemExit(str(error))
     return report
@@ -54,9 +55,10 @@ def verify_product(product, with_core=True, core_config=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--product', type=pathlib.Path, required=True)
+    parser.add_argument('--tryon-preinstall', action='store_true')
     parser.add_argument('--output', type=pathlib.Path)
     args = parser.parse_args(argv)
-    text = json.dumps(verify_product(args.product), indent=2) + '\n'
+    text = json.dumps(verify_product(args.product, tryon_preinstall=args.tryon_preinstall), indent=2) + '\n'
     if args.output:
         args.output.write_text(text)
     sys.stdout.write(text)

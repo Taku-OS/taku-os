@@ -43,12 +43,21 @@ trap finish EXIT
 # Hardened user (default) or userdebug (dev / release-preview); a recorded candidate keeps its variant.
 variant="${TAKU_BUILD_VARIANT:-$(python3 -c "import json; print(json.load(open('/results/run-input.json')).get('buildVariant', 'user'))")}"
 [[ "$variant" = user || "$variant" = userdebug ]] || { echo "Unsupported build variant: $variant" >&2; exit 2; }
-if [[ "$variant" != userdebug && ( -e /taku/out/pixel-camera-runtime || -L /taku/out/pixel-camera-runtime ) ]]; then
-    echo 'The Pixel camera runtime requires TAKU_BUILD_VARIANT=userdebug' >&2
-    exit 2
-fi
 TAKU_RELEASE_HARDENED=$(python3 /taku/image/release_variant.py resolve --run-input /results/run-input.json --build-variant "$variant")
 export TAKU_RELEASE_HARDENED
+if [[ ( "$variant" != userdebug || "$TAKU_RELEASE_HARDENED" != false ) && ( -e /taku/out/pixel-camera-runtime || -L /taku/out/pixel-camera-runtime ) ]]; then
+    echo 'The Pixel camera runtime requires the dev variant (TAKU_BUILD_VARIANT=userdebug TAKU_RELEASE_HARDENED=false)' >&2
+    exit 2
+fi
+if [ -z "${TAKU_PREINSTALL_TRYON:-}" ]; then
+    TAKU_PREINSTALL_TRYON=$(python3 -c "import json; print('true' if json.load(open('/results/run-input.json')).get('tryonPreinstall') else 'false')")
+fi
+[[ "$TAKU_PREINSTALL_TRYON" = true || "$TAKU_PREINSTALL_TRYON" = false ]] || { echo "Unsupported TAKU_PREINSTALL_TRYON: $TAKU_PREINSTALL_TRYON" >&2; exit 2; }
+export TAKU_PREINSTALL_TRYON
+if [[ "$TAKU_PREINSTALL_TRYON" = true && "$variant" != userdebug ]]; then
+    echo 'TAKU_PREINSTALL_TRYON=true requires TAKU_BUILD_VARIANT=userdebug' >&2
+    exit 2
+fi
 export GIT_TERMINAL_PROMPT=0
 git config --global user.name 'Taku Image Builder'
 git config --global user.email 'taku-image@example.invalid'

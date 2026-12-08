@@ -39,6 +39,17 @@ if [ "$include_google_apps" = "true" ]; then
     python3 /taku/image/google_services.py --source /src/vendor/gapps
     python3 /taku/image/google_apps.py --source /src/vendor/taku-google-apps
 fi
+if [ -z "${TAKU_PREINSTALL_TRYON:-}" ]; then
+    TAKU_PREINSTALL_TRYON=$(python3 -c "import json; print('true' if json.load(open('/taku/emulator-input.json')).get('tryonPreinstall') else 'false')")
+fi
+if [ "$TAKU_PREINSTALL_TRYON" != "true" ] && [ "$TAKU_PREINSTALL_TRYON" != "false" ]; then
+    echo "Invalid TAKU_PREINSTALL_TRYON=$TAKU_PREINSTALL_TRYON (expected true or false)" >&2
+    exit 1
+fi
+export TAKU_PREINSTALL_TRYON
+if [ "$TAKU_PREINSTALL_TRYON" = "true" ]; then
+    python3 -c "import runpy; runpy.run_path('/taku/system/tryon/app/prepare-native-deps.py')['soong_inputs']('/taku')"
+fi
 python3 - <<'PY'
 import hashlib,json
 from pathlib import Path
@@ -87,8 +98,11 @@ extra_tar_files=(assistant-pair.json emulator-audio.json)
 if [ "$arch" = arm64 ]; then
     # Same Core gate as the phones (modules, platform signer, 16 KB ELF alignment,
     # no vendor/odm leakage) plus the emulator device layer.
-    python3 /taku/image/devices/emu64a/verify-device-artifacts.py --product "$product" \
-        --output /results/device-artifacts.json
+    device_gate_args=(--product "$product" --output /results/device-artifacts.json)
+    if [ "$TAKU_PREINSTALL_TRYON" = "true" ]; then
+        device_gate_args+=(--tryon-preinstall)
+    fi
+    python3 /taku/image/devices/emu64a/verify-device-artifacts.py "${device_gate_args[@]}"
     extra_tar_files+=(device-artifacts.json)
 fi
 if [ "$include_google_apps" = "true" ]; then

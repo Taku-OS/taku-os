@@ -19,6 +19,17 @@ if [ "${TAKU_INCLUDE_GOOGLE_APPS:-false}" != "false" ]; then
     echo "The GSI is Vanilla; TAKU_INCLUDE_GOOGLE_APPS must be false" >&2
     exit 1
 fi
+if [ -z "${TAKU_PREINSTALL_TRYON:-}" ]; then
+    TAKU_PREINSTALL_TRYON=$(python3 -c "import json; print('true' if json.load(open('/taku/emulator-input.json')).get('tryonPreinstall') else 'false')")
+fi
+if [ "$TAKU_PREINSTALL_TRYON" != "true" ] && [ "$TAKU_PREINSTALL_TRYON" != "false" ]; then
+    echo "Invalid TAKU_PREINSTALL_TRYON=$TAKU_PREINSTALL_TRYON (expected true or false)" >&2
+    exit 1
+fi
+export TAKU_PREINSTALL_TRYON
+if [ "$TAKU_PREINSTALL_TRYON" = "true" ]; then
+    python3 -c "import runpy; runpy.run_path('/taku/system/tryon/app/prepare-native-deps.py')['soong_inputs']('/taku')"
+fi
 python3 - <<'PY'
 import hashlib,json
 from pathlib import Path
@@ -82,8 +93,12 @@ python3 /taku/system/ai/verify-rom.py --assistant-pair \
 python3 /taku/image/gsi/package-dsu.py --system-image "$product/system.img" --simg2img "$tools/simg2img" \
     --build-number "$BUILD_NUMBER" --keep-raw out/taku-gsi/system.raw.img --output /results/dsu
 # Core gate (modules, platform signer, 16 KB ELF alignment, no vendor/odm) + GSI layer.
-python3 /taku/image/gsi/verify-gsi-artifacts.py --product "$product" --debugfs "$tools/debugfs" \
-    --raw-system-image out/taku-gsi/system.raw.img --output /results/gsi-artifacts.json
+gsi_gate_args=(--product "$product" --debugfs "$tools/debugfs"
+    --raw-system-image out/taku-gsi/system.raw.img --output /results/gsi-artifacts.json)
+if [ "$TAKU_PREINSTALL_TRYON" = "true" ]; then
+    gsi_gate_args+=(--tryon-preinstall)
+fi
+python3 /taku/image/gsi/verify-gsi-artifacts.py "${gsi_gate_args[@]}"
 cp "$product/system/build.prop" /results/build.prop
 cp /taku/emulator-input.json /results/
 echo TAKU_GSI_BUILD_COMPLETE

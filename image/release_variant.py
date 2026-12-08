@@ -4,9 +4,9 @@
 Both variants are Lineage ``userdebug`` builds with ``WITH_AVB=true``; they differ in
 whether the device is debuggable:
 
-* ``dev`` (``TAKU_RELEASE_HARDENED=false``, the default): ``ro.debuggable=1``, so
+* ``dev`` (``TAKU_RELEASE_HARDENED=false``): ``ro.debuggable=1``, so
   ``adb root`` / ``adb remount`` / ``adb sync`` work on an unlocked device.
-* ``release-preview`` (``TAKU_RELEASE_HARDENED=true``): ``ro.debuggable=0``.
+* ``release-preview`` (``TAKU_RELEASE_HARDENED=true``, the default for ``userdebug``): ``ro.debuggable=0``.
 
 Where ``ro.debuggable`` really comes from at the pinned sources (see docs/release-variants.md):
 

@@ -1,3 +1,4 @@
+TAKU_RELEASE_HARDENED ?= true
 _taku_device_debug_packages :=
 _taku_device_system_ext_properties :=
 
@@ -12,9 +13,11 @@ ifeq ($(TAKU_ENABLE_PIXEL_OTA),true)
 _taku_device_system_ext_properties := lineage.updater.uri=https://worker.taku.ai/os-update/v1/canary/{device}/{type}/{incr}
 endif
 
-# The image builder stages this file only for a source-matched Camera runtime.
+# The image builder stages this file only for a source-matched Camera runtime (dev variant).
 ifneq ($(filter userdebug eng,$(TARGET_BUILD_VARIANT)),)
+ifeq ($(TAKU_RELEASE_HARDENED),false)
 -include vendor/taku/pixel-camera-runtime/product.mk
+endif
 endif
 
 # Include in the existing product node to preserve Android inheritance ordering.

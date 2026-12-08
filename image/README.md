@@ -112,7 +112,7 @@ Current Android 17 device configuration declares vendor baseline `CP2A.260805.00
 
 Linux musl programs use Android platform DNS through loopback ResolverBridge instead of hard-coded emulator DNS. The bridge, background-display rendering/targeted swipes, main-display activity preservation, and Home/Assistant roles were validated on a fresh Android 16 emulator. October 15 Pixel 9 component acceptance also covered independent proxy networking, real model replies, Android read-only tools, and Wi-Fi/proxy/assistant recovery after cold boot. It did not cover every IME, video, sleep, or hardware behavior and does not replace physical-device regression for current new components.
 
-Pixel images are built as `dev` (`ro.debuggable=1`, default) or `release-preview` (`ro.debuggable=0`) with `TAKU_RELEASE_HARDENED=false|true`; `WITH_ADB_INSECURE` is allowed only in the emulator product. See [release variants](../docs/release-variants.md) for how the switch reaches `ro.debuggable` and the build/artifact gates.
+Pixel images default to hardened `user` (`ro.debuggable=0`). With `TAKU_BUILD_VARIANT=userdebug`, `TAKU_RELEASE_HARDENED=true` (default) builds `release-preview` (`ro.debuggable=0`) and `TAKU_RELEASE_HARDENED=false` builds `dev` (`ro.debuggable=1`); `WITH_ADB_INSECURE` is allowed only in the emulator product. See [release variants](../docs/release-variants.md) for how the switch reaches `ro.debuggable` and the build/artifact gates.
 
 ## Artifact verification
 

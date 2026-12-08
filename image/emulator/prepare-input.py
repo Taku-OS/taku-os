@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import shutil
@@ -29,8 +30,11 @@ def main():
     parser.add_argument('--agent-build', type=Path, required=True, help='Checkout where npm run build:android completed')
     parser.add_argument('--cache', type=Path, action='append', default=[], help='Additional roots with locked dependencies')
     parser.add_argument('--tools', type=Path, required=True, help='Android build-tools directory')
+    parser.add_argument('--include-tryon', action='store_true',
+                        help='Seal verified TryOn Soong archives (also enabled by TAKU_PREINSTALL_TRYON=true)')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
+    include_tryon = args.include_tryon or os.environ.get('TAKU_PREINSTALL_TRYON') == 'true'
     source, agent, output = args.source.resolve(), args.agent_build.resolve(), args.output.resolve()
     if git(source, 'status', '--porcelain', '--untracked-files=no'):
         raise ValueError('Use a clean source worktree to avoid concurrent edits')
@@ -54,6 +58,9 @@ def main():
     flclash = source / 'adapters/network-client/rom-jni-lock.json'
     if flclash.is_file():
         assets += json.loads(flclash.read_text())['jni']
+    if include_tryon:
+        tryon_lock = json.loads((source / 'system/tryon/app/dependencies.lock.json').read_text())['artifacts']
+        assets += [{'path': 'system/tryon/app/downloads/' + a['file'], 'sha256': a['sha256']} for a in tryon_lock]
     assets = [a for a in assets if a['path'] != 'system/agent-app/out/TakuAgent.apk']
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=output.name + '.', dir=output.parent) as temp:
@@ -119,6 +126,8 @@ def main():
         value = {'schema': 'taku.emulator-input/1', 'source': {'commit': source_commit,
                  'credentialsIncluded': False}, 'agent': identity, 'files': files,
                  'digest': hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()}
+        if include_tryon:
+            value['tryonPreinstall'] = True
         (root / 'emulator-input.json').write_text(json.dumps(value, indent=2) + '\n')
         # Catch source changes during input preparation, including edits in the build checkout.
         if (git(source, 'rev-parse', 'HEAD') != source_commit

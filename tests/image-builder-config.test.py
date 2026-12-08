@@ -8,6 +8,7 @@ import os
 import pathlib
 import runpy
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,8 @@ from unittest import mock
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(ROOT / 'scripts') not in sys.path:
+    sys.path.insert(0, str(ROOT / 'scripts'))
 
 
 def load_module(name, path):
@@ -449,6 +452,207 @@ class BuilderIsolation(unittest.TestCase):
                 builder.retry(resume=True)
             archive.assert_not_called()
             commands.assert_not_called()
+
+    def test_camera_runtime_requires_dev_variant_across_launch_entries(self):
+        snapshot, _, previous = self.camera_lifecycle_fixture()
+        run_input = self.out / 'run-input.json'
+        info = {'Id': 'e' * 64, 'State': {'Running': False, 'ExitCode': 1}, 'HostConfig': {}}
+        # Fresh start: userdebug with default releaseHardened=true (release-preview) must be rejected.
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.dict(builder.os.environ, {'TAKU_BUILD_VARIANT': 'userdebug'}, clear=True), \
+                mock.patch.object(builder, 'run') as commands:
+            with self.assertRaisesRegex(SystemExit, 'TAKU_RELEASE_HARDENED=false'):
+                builder.start(snapshot_input=(snapshot, previous['snapshotDigest']))
+            commands.assert_not_called()
+        # Fresh start: explicit dev variant (userdebug + TAKU_RELEASE_HARDENED=false) succeeds.
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.dict(builder.os.environ, {'TAKU_BUILD_VARIANT': 'userdebug', 'TAKU_RELEASE_HARDENED': 'false'}, clear=True), \
+                mock.patch.object(builder.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+                mock.patch.object(builder.subprocess, 'check_output', side_effect=['b' * 40, b'']), \
+                mock.patch.object(builder.subprocess, 'Popen'), \
+                mock.patch.object(builder, 'run') as commands, \
+                mock.patch.object(builder, 'ensure_report_server'), \
+                mock.patch.object(builder, 'state'):
+            builder.start(snapshot_input=(snapshot, previous['snapshotDigest']))
+            launch = next(call.args for call in commands.call_args_list if call.args[:2] == ('docker', 'run'))
+            self.assertIn('TAKU_BUILD_VARIANT=userdebug', launch)
+            self.assertIn('TAKU_RELEASE_HARDENED=false', launch)
+            self.assertIs(json.loads(run_input.read_text())['pixelCameraRuntime'], True)
+        # Empty TAKU_BUILD_VARIANT falls back cleanly instead of failing with an empty value error.
+        with mock.patch.dict(builder.os.environ, {'TAKU_BUILD_VARIANT': ''}, clear=True):
+            self.assertEqual(builder.pixel_build_variant(self.root), 'user')
+        # Retry/resume/verify with hardened recorded candidate reject before archiving/renaming.
+        hardened_rec = {**previous, 'releaseHardened': True}
+        run_input.write_text(json.dumps(hardened_rec))
+        staged_root_camera = self.root / builder.CAMERA_RUNTIME / 'runtime-manifest.json'
+        staged_root_camera.parent.mkdir(parents=True, exist_ok=True)
+        staged_root_camera.write_text('staged checkout camera receipt')
+        try:
+            for kwargs in ({}, {'resume': True}, {'verify': True}):
+                with self.subTest(retry_kwargs=kwargs):
+                    with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                            mock.patch.dict(builder.os.environ, {}, clear=True), \
+                            mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([info]).encode()), \
+                            mock.patch.object(builder, 'archive_run_evidence') as archive, \
+                            mock.patch.object(builder, 'run') as commands:
+                        with self.assertRaisesRegex(SystemExit, 'TAKU_RELEASE_HARDENED=false'):
+                            builder.retry(**kwargs)
+                        archive.assert_not_called()
+                        commands.assert_not_called()
+        finally:
+            shutil.rmtree(self.root / builder.CAMERA_RUNTIME, ignore_errors=True)
+        # Rebuild with staged camera and default hardened userdebug rejects before export/archive/rename.
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.dict(builder.os.environ, {'TAKU_BUILD_VARIANT': 'userdebug'}, clear=True), \
+                mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([info]).encode()), \
+                mock.patch.object(builder, 'export') as export, \
+                mock.patch.object(builder, 'archive_run_evidence') as archive, \
+                mock.patch.object(builder, 'run') as commands:
+            with self.assertRaisesRegex(SystemExit, 'TAKU_RELEASE_HARDENED=false'):
+                builder.rebuild(snapshot_input=(snapshot, previous['snapshotDigest']))
+            export.assert_not_called()
+            archive.assert_not_called()
+            commands.assert_not_called()
+
+    def test_invalid_inherited_resources_reject_before_retiring_builder(self):
+        snapshot, _, previous = self.camera_lifecycle_fixture()
+        tight_host = {'NanoCpus': 1_000_000_000, 'Memory': 4 * 1024**3, 'MemorySwap': 4 * 1024**3}
+        info = {'Id': 'f' * 64, 'State': {'Running': False, 'ExitCode': 1}, 'HostConfig': tight_host}
+        cases = [
+            ('retry', {}, {}),
+            ('retry', {'resume': True}, {}),
+            ('retry', {'verify': True}, {}),
+            ('rebuild', {'snapshot_input': (snapshot, previous['snapshotDigest'])},
+             {'TAKU_BUILD_VARIANT': 'userdebug', 'TAKU_RELEASE_HARDENED': 'false'}),
+        ]
+        for action, kwargs, env in cases:
+            with self.subTest(action=action, kwargs=kwargs):
+                for name in builder.PER_RUN_OUTPUTS:
+                    (self.out / name).write_text('live evidence: ' + name)
+                before = {p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}
+                with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                        mock.patch.dict(builder.os.environ, env, clear=True), \
+                        mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([info]).encode()), \
+                        mock.patch.object(builder, 'export') as export, \
+                        mock.patch.object(builder, 'run') as commands:
+                    with self.assertRaisesRegex(SystemExit, 'does not fit'):
+                        getattr(builder, action)(**kwargs)
+                export.assert_not_called()
+                commands.assert_not_called()
+                self.assertFalse((self.out / 'attempts').exists())
+                self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}, before)
+
+    def test_tryon_opt_in_requires_userdebug_and_seals_verified_downloads(self):
+        snapshot = self.lifecycle_fixture()
+        (self.root / 'system/tryon/app').mkdir(parents=True)
+        shutil.copy2(ROOT / 'system/tryon/app/prepare-native-deps.py', self.root / 'system/tryon/app/prepare-native-deps.py')
+        dl_dir = self.root / 'system/tryon/app/downloads'
+        dl_dir.mkdir(parents=True)
+        payload = b'pinned-tryon-aar-bytes'
+        (dl_dir / 'fixture.aar').write_bytes(payload)
+        lock = {'schemaVersion': 1, 'artifacts': [
+            {'file': 'fixture.aar', 'bytes': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}
+        ]}
+        (self.root / 'system/tryon/app/dependencies.lock.json').write_text(json.dumps(lock))
+        # Opt-in on user build is rejected before launching Docker.
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.dict(builder.os.environ, {'TAKU_PREINSTALL_TRYON': 'true'}, clear=True), \
+                mock.patch.object(builder, 'run') as commands:
+            with self.assertRaisesRegex(SystemExit, 'TAKU_PREINSTALL_TRYON=true requires TAKU_BUILD_VARIANT=userdebug'):
+                builder.start(snapshot_input=(snapshot, 'a' * 64))
+            commands.assert_not_called()
+        # Missing sealed TryOn inputs inside snapshot_input fails closed.
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.dict(builder.os.environ, {'TAKU_BUILD_VARIANT': 'userdebug', 'TAKU_PREINSTALL_TRYON': 'true'}, clear=True), \
+                mock.patch.object(builder.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+                mock.patch.object(builder, 'run'):
+            with self.assertRaisesRegex(SystemExit, 'TryOn preinstall snapshot is missing'):
+                builder.start(snapshot_input=(snapshot, 'a' * 64))
+        # Snapshot with verified TryOn inputs passes and records tryonPreinstall=True + env var.
+        shutil.copytree(self.root / 'system', snapshot / 'system')
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.dict(builder.os.environ, {'TAKU_BUILD_VARIANT': 'userdebug', 'TAKU_PREINSTALL_TRYON': 'true'}, clear=True), \
+                mock.patch.object(builder.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+                mock.patch.object(builder.subprocess, 'check_output', side_effect=['b' * 40, b'']), \
+                mock.patch.object(builder.subprocess, 'Popen'), \
+                mock.patch.object(builder, 'run') as commands, \
+                mock.patch.object(builder, 'ensure_report_server'), \
+                mock.patch.object(builder, 'state'):
+            builder.start(snapshot_input=(snapshot, 'a' * 64))
+            launch = next(call.args for call in commands.call_args_list if call.args[:2] == ('docker', 'run'))
+            self.assertIn('TAKU_PREINSTALL_TRYON=true', launch)
+            self.assertIs(json.loads((self.out / 'run-input.json').read_text())['tryonPreinstall'], True)
+        # soong_inputs fails on corrupted download and succeeds on verified download.
+        helper = __import__('runpy').run_path(str(self.root / 'system/tryon/app/prepare-native-deps.py'))
+        self.assertEqual(helper['soong_inputs'](self.root), ['system/tryon/app/downloads/fixture.aar'])
+        (dl_dir / 'fixture.aar').write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError, 'missing or mismatched TryOn Soong dependency'):
+            helper['soong_inputs'](self.root)
+
+    def test_updater_preview_uses_actual_snapshot_camera_identity_and_validates_limits_first(self):
+        snapshot = self.lifecycle_fixture()
+        # Legacy parent without buildVariant and with stale pixelCameraRuntime=True; derived snapshot has no camera runtime.
+        parent_inputs = {'buildNumber': '20261019233845', 'snapshotDigest': 'a' * 64,
+                         'snapshotPath': str(snapshot), 'pixelCameraRuntime': True}
+        (self.out / 'run-input.json').write_text(json.dumps(parent_inputs))
+        (self.out / 'status.json').write_text(json.dumps({
+            'romBuilt': True, 'artifactSignaturesVerified': True, 'artifactsExported': True,
+            'exportDirectory': str(self.out / 'export'),
+        }))
+        tight_info = {'State': {'Running': False, 'ExitCode': 0},
+                      'HostConfig': {'NanoCpus': 1_000_000_000, 'Memory': 4 * 1024**3, 'MemorySwap': 4 * 1024**3}}
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.dict(builder.os.environ, {}, clear=True), \
+                mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([tight_info]).encode()):
+            with self.assertRaisesRegex(SystemExit, 'does not fit'):
+                builder.updater_preview('a' * 64, 'updater-canary')
+        self.assertFalse((self.out / 'updater-previews').exists())
+        # With valid limits, preview records resolved buildVariant='userdebug', passes env, and drops stale pixelCameraRuntime.
+        ok_info = {'State': {'Running': False, 'ExitCode': 0},
+                   'HostConfig': {'NanoCpus': 8_000_000_000, 'Memory': 36 * 1024**3, 'MemorySwap': 40 * 1024**3}}
+        derived = self.out / 'snapshots' / ('d' * 64)
+        derived.mkdir(parents=True)
+        (derived / 'input-manifest.json').write_text(json.dumps({
+            'digest': 'd' * 64, 'files': [], 'parentSnapshotDigest': 'a' * 64, 'overlayPaths': [],
+        }))
+        raw_apk = b'preview-apk'
+        docker_cmds = []
+        def fake_docker(cmd, **kwargs):
+            cmd = list(cmd)
+            docker_cmds.append(cmd)
+            if cmd[:2] == ['docker', 'run']:
+                mount = next(v for v in cmd if v.endswith(',target=/results'))
+                res_dir = pathlib.Path(mount.removeprefix('type=bind,source=').removesuffix(',target=/results'))
+                (res_dir / 'updater-apk-verification.json').write_text(json.dumps({
+                    'apkSha256': hashlib.sha256(raw_apk).hexdigest(), 'apkSignatureVerified': True,
+                    'versionCode': 2, 'platformCertificateSha256': 'a' * 64,
+                }))
+            elif cmd[:2] == ['docker', 'cp']:
+                pathlib.Path(cmd[-1]).write_bytes(raw_apk)
+            return subprocess.CompletedProcess(cmd, 0)
+        parent_sha = hashlib.sha256((self.out / 'run-input.json').read_bytes()).hexdigest()
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.dict(builder.os.environ, {}, clear=True), \
+                mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([ok_info]).encode()), \
+                mock.patch.object(builder.subprocess, 'run', side_effect=fake_docker), \
+                mock.patch.object(builder, 'integration_snapshot', return_value=(derived, 'd' * 64)), \
+                mock.patch.object(builder, 'validate_carrier_candidate', return_value=None), \
+                mock.patch('ota_release.load_baseline', return_value={'runInputSha256': parent_sha}), \
+                mock.patch('builtins.print'):
+            builder.updater_preview('a' * 64, 'updater-canary')
+        preview_dir = next((self.out / 'updater-previews').iterdir())
+        observed = json.loads((preview_dir / 'run-input.json').read_text())
+        self.assertEqual(observed['buildVariant'], 'userdebug')
+        self.assertNotIn('pixelCameraRuntime', observed)
+        docker_run = next(c for c in docker_cmds if c[:2] == ['docker', 'run'])
+        self.assertIn('TAKU_BUILD_VARIANT=userdebug', docker_run)
+        # google_apps_preview validates inherited container limits before creating google-apps-previews.
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.dict(builder.os.environ, {}, clear=True), \
+                mock.patch.object(builder.subprocess, 'check_output', return_value=json.dumps([tight_info]).encode()):
+            with self.assertRaisesRegex(SystemExit, 'does not fit'):
+                builder.google_apps_preview('d' * 64)
+        self.assertFalse((self.out / 'google-apps-previews').exists())
 
     def test_new_retry_and_rebuild_allocate_new_build_number(self):
         snapshot = self.lifecycle_fixture()
