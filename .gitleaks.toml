@@ -10,6 +10,20 @@ useDefault = true
 id = "generic-api-key"
 
 [[rules.allowlists]]
+description = "Generated lock file entry: a repository source path mapped to its SHA-256 content digest"
+# The generic detector reads a source file named like a credential (BridgeAuth.kt,
+# AudioOpenAccessProvider.kt) as a key name and its content digest as the key, so each
+# regenerated lock went red until someone added the new digest here. Only a whole line of
+# exactly that shape, in a *-lock.json or *.lock.json file, is allowed; any other value,
+# key or file is still scanned.
+condition = "AND"
+regexTarget = "line"
+paths = ['''(^|/)[^/]*[-.]lock\.json$''']
+regexes = [
+    '''^\s*"[A-Za-z0-9_][A-Za-z0-9_./+-]*\.[A-Za-z0-9]{1,8}": "[a-f0-9]{64}",?\s*$''',
+]
+
+[[rules.allowlists]]
 description = "Reviewed digest, public identifier, synthetic fixture, or function-call false positive"
 condition = "AND"
 regexTarget = "secret"
