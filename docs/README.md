@@ -63,6 +63,7 @@ These are the engineering docs for this repository. For user-facing installation
 - [Google services](google-services.md): optional GMS and Play Store integration notes
 - [Acceptance](acceptance.md) & [scenario acceptance](scenario-acceptance.md): system acceptance definitions and scenario baselines
 - [OpenTable reconnect verification](dining-booking-reconnect-verification.md)
+- [MOSS Meetup browser cases](moss-meetup-browser-use.md): independent Live/LibTV/Higgsfield integration and acceptance steps
 - [Source migration](source-migration.md): upstream component migration notes
 - [Ecosystem strategy](ecosystem-strategy.md): contributor tracks and public contract principles
 
