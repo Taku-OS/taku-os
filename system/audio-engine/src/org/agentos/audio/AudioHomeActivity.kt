@@ -35,6 +35,17 @@ class AudioHomeActivity : Activity() {
     private lateinit var geminiState: TextView
     private lateinit var saveGeminiKey: TextView
     private lateinit var removeGeminiKey: TextView
+    private lateinit var mossState: TextView
+    private lateinit var saveMossKey: TextView
+    private lateinit var removeMossKey: TextView
+    private lateinit var standby: Switch
+    private lateinit var alwaysWake: Switch
+    private lateinit var wakeMode: TextView
+    private lateinit var wakeWords: TextView
+    private lateinit var wakeStatus: TextView
+    private lateinit var wakePause: TextView
+    private lateinit var lockWake: Switch
+    private lateinit var standbyTimeouts: TextView
     private lateinit var refresh: TextView
     private lateinit var ui: AudioUi
 
@@ -90,6 +101,42 @@ class AudioHomeActivity : Activity() {
         ui.add(live, geminiState, 14)
         saveGeminiKey = ui.action(live, ui.s("audio_home_add_gemini_key"), "audio_save_gemini_key", primary = true) { editKey(AudioLiveProvider.GEMINI) }
         removeGeminiKey = ui.action(live, ui.s("audio_home_remove_gemini_key"), "audio_remove_gemini_key") { confirmRemoveKey(AudioLiveProvider.GEMINI) }
+        ui.rule(live)
+        mossState = ui.text("", 13, AudioUi.INK).apply { id = ui.id("audio_moss_state") }
+        ui.add(live, mossState, 14)
+        saveMossKey = ui.action(live, ui.s("audio_home_add_moss_key"), "audio_save_moss_key", primary = true) { editKey(AudioLiveProvider.MOSS) }
+        removeMossKey = ui.action(live, ui.s("audio_home_remove_moss_key"), "audio_remove_moss_key") { confirmRemoveKey(AudioLiveProvider.MOSS) }
+        ui.rule(live)
+        standby = ui.toggle(live, ui.s("audio_home_live_standby"), ui.s("audio_home_live_standby_summary"), "audio_live_standby") { enabled ->
+            if (!rendering) snapshot?.live?.standby?.let { request(AudioSettingsCommand.ConfigureLiveStandby(it.copy(enabled = enabled))) }
+        }
+        lockWake = ui.toggle(live, ui.s("audio_home_live_lock_wake"), ui.s("audio_home_live_lock_wake_summary"), "audio_live_lock_wake") { enabled ->
+            if (!rendering) snapshot?.live?.standby?.let { request(AudioSettingsCommand.ConfigureLiveStandby(it.copy(lockScreenWakeEnabled = enabled))) }
+        }
+        alwaysWake = ui.toggle(live, ui.s("audio_home_always_wake"), ui.s("audio_home_always_wake_summary"), "audio_always_wake") { enabled ->
+            if(!rendering) snapshot?.live?.standby?.let {
+                if(enabled && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),11);render()
+                } else request(AudioSettingsCommand.ConfigureWake(enabled,it.wakeMode,it.keywords))
+            }
+        }
+        wakeStatus=ui.text("",12);ui.add(live,wakeStatus,bottom=4)
+        wakePause=ui.action(live,ui.s("audio_home_wake_pause"),"audio_wake_pause") {
+            request(AudioSettingsCommand.WakeControl(if(AlwaysOnWake.state=="paused")"resume" else "pause"))
+        }
+        wakeMode = ui.action(live, ui.s("audio_home_wake_mode"), "audio_wake_mode") {
+            snapshot?.live?.standby?.let { request(AudioSettingsCommand.ConfigureWake(it.alwaysOnWake,
+                if(it.wakeMode=="keyword") "speech" else "keyword",it.keywords)) }
+        }
+        wakeWords = ui.action(live, "Hey Taku / 嘿 Taku", "audio_wake_words") {
+            val current=snapshot?.live?.standby ?: return@action
+            val choices=listOf(WakeKeywords.defaults,listOf("Hey Taku"),listOf("嘿 Taku"))
+            AlertDialog.Builder(this).setTitle(ui.s("audio_home_wake_words")).setSingleChoiceItems(
+                choices.map { it.joinToString(" / ") }.toTypedArray(), choices.indexOf(current.keywords)) { dialog,index ->
+                dialog.dismiss();request(AudioSettingsCommand.ConfigureWake(current.alwaysOnWake,current.wakeMode,choices[index]))
+            }.show()
+        }
+        standbyTimeouts = ui.action(live, ui.s("audio_home_live_standby_timeouts"), "audio_live_standby_timeouts") { selectStandbyTimeouts() }
 
         ui.section(root, ui.s("audio_home_features_section"))
         val features = ui.card(root)
@@ -104,16 +151,52 @@ class AudioHomeActivity : Activity() {
         ui.navigation(features, ui.s("audio_home_status"), ui.s("audio_home_status_summary"), "audio_status") { openPage("status") }
         render()
         if (savedInstanceState == null) intent.getStringExtra("page")?.let { openPage(it) }
+        if (savedInstanceState == null) takeRearm(intent)
+    }
+
+    /** Opened from the post-reboot reminder: re-arm once the saved settings are read, if wake is still wanted. */
+    private var pendingRearm=false
+    private fun takeRearm(intent: Intent?) {
+        if(intent?.getBooleanExtra(EarReminder.EXTRA_REARM,false)!=true)return
+        intent.removeExtra(EarReminder.EXTRA_REARM)
+        pendingRearm=true
+        EarReminder.dismiss(this)
+    }
+    private fun rearmIfPending() {
+        if(!pendingRearm || busy)return
+        val standby=snapshot?.live?.standby ?: return
+        pendingRearm=false
+        if(standby.alwaysOnWake && !AlwaysOnWake.armed)request(AudioSettingsCommand.ConfigureWake(true,standby.wakeMode,standby.keywords))
+    }
+
+    private val wakeStatusHandler=android.os.Handler(android.os.Looper.getMainLooper())
+    private val wakeStatusTick=object: Runnable {
+        override fun run() {
+            wakeStatus.text = AlwaysOnWake.label(this@AudioHomeActivity,AlwaysOnWake.effectiveState(snapshot?.live?.standby?.alwaysOnWake==true))
+            wakePause.text = ui.s(if(AlwaysOnWake.state=="paused")"audio_home_wake_resume" else "audio_home_wake_pause")
+            wakePause.isEnabled = !busy && AlwaysOnWake.armed
+            if(!busy && snapshot?.live?.standby?.alwaysOnWake==true) {
+                rendering=true
+                alwaysWake.isChecked=AlwaysOnWake.effectiveState(true)!="rearm_required"
+                rendering=false
+            }
+            wakeStatusHandler.postDelayed(this,500)
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        AlwaysOnWake.settingsForeground=true
+        wakeStatusHandler.post(wakeStatusTick)
         render()
         if (!busy && failure == null) request(AudioSettingsCommand.Read)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if(requestCode==11 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED) {
+            snapshot?.live?.standby?.let { request(AudioSettingsCommand.ConfigureWake(true,it.wakeMode,it.keywords)) }
+        }
         if (requestCode == 10) {
             if (grantResults.isNotEmpty()) getPreferences(MODE_PRIVATE).edit().putBoolean("microphoneAsked", true).apply()
             render()
@@ -124,6 +207,7 @@ class AudioHomeActivity : Activity() {
         super.onNewIntent(next)
         setIntent(next)
         next.getStringExtra("page")?.let { openPage(it) }
+        takeRearm(next)
     }
 
     private fun openPage(page: String) {
@@ -152,6 +236,7 @@ class AudioHomeActivity : Activity() {
                     snapshot = next
                     notice = ui.s(if (command === AudioSettingsCommand.Read) "audio_home_refreshed" else "audio_home_saved")
                     render()
+                    if (command === AudioSettingsCommand.Read) rearmIfPending()
                 }
             } catch (error: AudioSettingsFailure) {
                 runOnUiThread {
@@ -204,6 +289,7 @@ class AudioHomeActivity : Activity() {
         liveService.text = when (live?.provider) {
             AudioLiveProvider.GROK -> ui.s(if (live.configured) "audio_home_live_grok_summary" else "audio_home_live_grok_missing")
             AudioLiveProvider.GEMINI -> ui.s(if (live.configured) "audio_home_live_gemini_summary" else "audio_home_live_gemini_missing")
+            AudioLiveProvider.MOSS -> ui.s(if (live.configured) "audio_home_live_moss_summary" else "audio_home_live_moss_missing")
             null -> ui.s("audio_home_live_pending")
         }
         val gemini = live?.gemini
@@ -217,38 +303,78 @@ class AudioHomeActivity : Activity() {
         saveGeminiKey.text = ui.s(if (geminiHasKey) "audio_home_replace_gemini_key" else "audio_home_add_gemini_key")
         saveGeminiKey.isEnabled = editable
         removeGeminiKey.isEnabled = editable && geminiHasKey
+        val moss = live?.moss
+        val mossHasKey = moss?.configured == true || moss?.error == AudioGeminiError.KEY_UNREADABLE
+        mossState.text = when {
+            moss == null -> ui.s("audio_home_moss_key_pending")
+            moss.configured -> ui.s("audio_home_moss_key_saved", moss.masked ?: ui.s("audio_home_key_hidden"))
+            moss.error == AudioGeminiError.KEY_UNREADABLE -> ui.s("audio_home_key_unreadable")
+            else -> ui.s("audio_home_moss_key_missing")
+        }
+        saveMossKey.text = ui.s(if (mossHasKey) "audio_home_replace_moss_key" else "audio_home_add_moss_key")
+        saveMossKey.isEnabled = editable
+        removeMossKey.isEnabled = editable && mossHasKey
+        val standbySettings = live?.standby
+        alwaysWake.isChecked = standbySettings?.alwaysOnWake == true && AlwaysOnWake.effectiveState(true)!="rearm_required"
+        wakeStatus.text = AlwaysOnWake.label(this@AudioHomeActivity,AlwaysOnWake.effectiveState(snapshot?.live?.standby?.alwaysOnWake==true))
+            wakePause.text = ui.s(if(AlwaysOnWake.state=="paused")"audio_home_wake_resume" else "audio_home_wake_pause")
+            wakePause.isEnabled = !busy && AlwaysOnWake.armed
+        alwaysWake.isEnabled = editable && standbySettings!=null
+        wakeMode.isEnabled = editable && standbySettings!=null
+        wakeWords.isEnabled = editable && standbySettings!=null
+        wakeMode.text = ui.s("audio_home_wake_mode") + ": " + ui.s(if(standbySettings?.wakeMode=="speech")"audio_home_wake_speech" else "audio_home_wake_keyword")
+        wakeWords.text = ui.s("audio_home_wake_words") + ": " + (standbySettings?.keywords ?: WakeKeywords.defaults).joinToString(" / ")
+        standby.isChecked = standbySettings?.enabled == true
+        standby.isEnabled = editable && standbySettings != null
+        lockWake.isChecked = standbySettings?.lockScreenWakeEnabled == true
+        lockWake.isEnabled = editable && standbySettings?.enabled == true
+        standbyTimeouts.text = standbySettings?.let { ui.s("audio_home_live_standby_timeouts_value", it.hotTimeoutSec, it.coldTimeoutSec) }
+            ?: ui.s("audio_home_live_standby_timeouts")
+        standbyTimeouts.isEnabled = editable && standbySettings?.enabled == true
         rendering = false
     }
 
     private fun editKey(provider: AudioLiveProvider) {
         if (busy || snapshot == null || keyDialog != null) return
-        val gemini = provider == AudioLiveProvider.GEMINI
-        val hint = ui.s(if (gemini) "audio_home_gemini_key_hint" else "audio_home_key_hint")
+        val hint = ui.s(when (provider) {
+            AudioLiveProvider.GEMINI -> "audio_home_gemini_key_hint"
+            AudioLiveProvider.MOSS -> "audio_home_moss_key_hint"
+            AudioLiveProvider.GROK -> "audio_home_key_hint"
+        })
         keyDialog = ui.keyDialog(
-            title = (if (gemini) saveGeminiKey else saveKey).text.toString(),
+            title = when (provider) { AudioLiveProvider.GEMINI -> saveGeminiKey; AudioLiveProvider.MOSS -> saveMossKey; AudioLiveProvider.GROK -> saveKey }.text.toString(),
             privacy = ui.s("audio_home_key_privacy"),
             hint = hint,
             required = hint,
             cancel = ui.s("audio_home_cancel"),
             save = ui.s("audio_home_save"),
-            inputId = if (gemini) "audio_gemini_key_input" else "audio_fal_key_input",
+            inputId = when (provider) { AudioLiveProvider.GEMINI -> "audio_gemini_key_input"; AudioLiveProvider.MOSS -> "audio_moss_key_input"; AudioLiveProvider.GROK -> "audio_fal_key_input" },
             onDismiss = { keyDialog = null }
-        ) { value -> request(if (gemini) AudioSettingsCommand.SaveLiveKey(value) else AudioSettingsCommand.SaveFalKey(value)) }
+        ) { value -> request(when (provider) {
+            AudioLiveProvider.GEMINI -> AudioSettingsCommand.SaveLiveKey(value)
+            AudioLiveProvider.MOSS -> AudioSettingsCommand.SaveMossKey(value)
+            AudioLiveProvider.GROK -> AudioSettingsCommand.SaveFalKey(value)
+        }) }
     }
 
     private fun confirmRemoveKey(provider: AudioLiveProvider) {
         if (busy || snapshot == null) return
-        val gemini = provider == AudioLiveProvider.GEMINI
-        AlertDialog.Builder(this).setTitle(ui.s(if (gemini) "audio_home_remove_gemini_key_title" else "audio_home_remove_key_title"))
-            .setMessage(ui.s(if (gemini) "audio_home_remove_gemini_key_summary" else "audio_home_remove_key_summary"))
+        val prefix = when (provider) { AudioLiveProvider.GEMINI -> "audio_home_remove_gemini_key"; AudioLiveProvider.MOSS -> "audio_home_remove_moss_key"; AudioLiveProvider.GROK -> "audio_home_remove_key" }
+        AlertDialog.Builder(this).setTitle(ui.s("${prefix}_title"))
+            .setMessage(ui.s("${prefix}_summary"))
             .setNegativeButton(ui.s("audio_home_cancel"), null).setPositiveButton(ui.s("audio_home_remove")) { _, _ ->
-                request(if (gemini) AudioSettingsCommand.RemoveLiveKey else AudioSettingsCommand.RemoveFalKey)
+                request(when (provider) {
+                    AudioLiveProvider.GEMINI -> AudioSettingsCommand.RemoveLiveKey
+                    AudioLiveProvider.MOSS -> AudioSettingsCommand.RemoveMossKey
+                    AudioLiveProvider.GROK -> AudioSettingsCommand.RemoveFalKey
+                })
             }.show()
     }
 
     private fun providerName(provider: AudioLiveProvider): String = ui.s(when (provider) {
         AudioLiveProvider.GROK -> "audio_home_live_grok"
         AudioLiveProvider.GEMINI -> "audio_home_live_gemini"
+        AudioLiveProvider.MOSS -> "audio_home_live_moss"
     })
 
     private fun selectLiveProvider() {
@@ -262,6 +388,21 @@ class AudioHomeActivity : Activity() {
             }.setNegativeButton(ui.s("audio_home_cancel"), null).show()
     }
 
+    /** Hot keeps the provider connected; cold disconnects and listens on the device until you speak. */
+    private fun selectStandbyTimeouts() {
+        val current = snapshot?.live?.standby ?: return
+        if (busy) return
+        val choices = listOf(10 to 30, 15 to 60, 30 to 120, 60 to 300)
+        AlertDialog.Builder(this).setTitle(ui.s("audio_home_live_standby_timeouts"))
+            .setSingleChoiceItems(choices.map { (hot, cold) -> ui.s("audio_home_live_standby_timeouts_value", hot, cold) }.toTypedArray(),
+                choices.indexOf(current.hotTimeoutSec to current.coldTimeoutSec)) { dialog, index ->
+                dialog.dismiss()
+                val (hot, cold) = choices[index]
+                if (hot != current.hotTimeoutSec || cold != current.coldTimeoutSec)
+                    request(AudioSettingsCommand.ConfigureLiveStandby(current.copy(hotTimeoutSec = hot, coldTimeoutSec = cold)))
+            }.setNegativeButton(ui.s("audio_home_cancel"), null).show()
+    }
+
     private fun selectModel() {
         val fal = snapshot?.fal ?: return
         if (busy || !fal.configured) return
@@ -271,6 +412,12 @@ class AudioHomeActivity : Activity() {
                 if (fal.models[index].id != fal.model || fal.error == AudioFalError.MODEL_UNREADABLE)
                     request(AudioSettingsCommand.SelectFalModel(fal.models[index].id))
             }.setNegativeButton(ui.s("audio_home_cancel"), null).show()
+    }
+
+    override fun onPause() {
+        AlwaysOnWake.settingsForeground=false
+        wakeStatusHandler.removeCallbacks(wakeStatusTick)
+        super.onPause()
     }
 
     override fun onDestroy() {

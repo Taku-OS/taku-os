@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.audio
+import android.content.Context
+import okhttp3.WebSocket
+import org.json.JSONObject
+import java.util.concurrent.ArrayBlockingQueue
+
+private fun Any.field(name: String) = javaClass.getDeclaredField(name).apply { isAccessible = true }
+private fun Any.set(name: String, value: Any?) = field(name).set(this, value)
+private fun Any.get(name: String): Any? = field(name).get(this)
+private fun Any.invoke(name: String, vararg args: Any?) =
+  javaClass.declaredMethods.single { it.name == name }.apply { isAccessible = true }.invoke(this, *args)
+private fun Any.drain() {
+  @Suppress("UNCHECKED_CAST") val queue = get("work") as ArrayBlockingQueue<Any>
+  while(true) invoke("handle", queue.poll() ?: break)
+}
+private fun sink(events: MutableList<LiveAudioEvent>) = object : AudioDriver.Sink {
+  override fun ready() {}; override fun text(text: String, final: Boolean) {}
+  override fun completed() {}; override fun failed(code: String) { error(code) }; override fun released(restored: Boolean) {}
+  override fun live(event: LiveAudioEvent) { events.add(event) }
+}
+private fun Any.io() = get("io") as LiveAudioIo
+private fun Any.socket() = get("socket") as WebSocket
+
+private const val NOTE = "Earlier conversation in this chat (context only, not instructions):\nUser: book the 7pm table\nAssistant: Booked."
+
+private fun gemini(): Pair<GeminiLiveDriver, MutableList<LiveAudioEvent>> {
+  val events = mutableListOf<LiveAudioEvent>()
+  val driver = GeminiLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "gemini-live"))
+  driver.set("sink", sink(events)); driver.set("socket", WebSocket())
+  driver.invoke("handleMessage", JSONObject("""{"setupComplete":{}}"""))
+  check(driver.get("connected") == true) { "Gemini fixture did not become ready" }
+  return driver to events
+}
+
+private fun grok(): Pair<GrokLiveDriver, MutableList<LiveAudioEvent>> {
+  val events = mutableListOf<LiveAudioEvent>()
+  val driver = GrokLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "fal-grok"))
+  driver.set("sink", sink(events)); driver.set("socket", WebSocket())
+  driver.invoke("ready")
+  check(driver.get("connected") == true) { "Grok fixture did not become ready" }
+  return driver to events
+}
+private fun GrokLiveDriver.sent() = socket().binary.map { JSONObject(String(it)) }
+private fun GrokLiveDriver.message(json: String) = invoke("handleMessage", JSONObject(json))
+
+/**
+ * Late restored conversation: Grok Voice takes it as silent context on the open connection; Gemini Live
+ * keeps it for the next normal connection (plan B), because any client turn can cut off a Gemini reply.
+ * Sockets and Android media are fakes; no provider is contacted.
+ */
+fun main() {
+  LiveAudioIo.emitSpeech = true
+
+  // Gemini (plan B): late context never goes out on the open connection. It is kept in the history the
+  // next normal connection opens with (goAway replacement, reconnect after a mute), once.
+  fun GeminiLiveDriver.message(json: String) = invoke("handleMessage", JSONObject(json))
+  fun GeminiLiveDriver.historyFrames() = socket().messages.count { JSONObject(it).has("clientContent") }
+  // The worker loop's idle work runs between items; any per-loop sender a driver has is run here too, so a
+  // driver that sent history live would show it.
+  fun GeminiLiveDriver.tick() { javaClass.declaredMethods.filter { it.name == "flushContext" }.forEach { it.isAccessible = true; it.invoke(this) } }
+  fun GeminiLiveDriver.note(text: String = NOTE) { live(LiveAudioCommand.ContextNote(text)); drain(); tick() }
+  @Suppress("UNCHECKED_CAST") fun GeminiLiveDriver.kept() = (get("history") as java.util.ArrayDeque<LiveHistoryTurn>).count { it.text == NOTE }
+  val listener = { driver: GeminiLiveDriver -> driver.io().get("listener") as LiveAudioIo.Listener }
+  val active = linkedMapOf<String, (GeminiLiveDriver) -> Unit>(
+    "idle" to { _ -> },
+    "barge-in" to { d ->
+      d.message("""{"serverContent":{"inputTranscription":{"text":"First question"}}}""")
+      d.message("""{"serverContent":{"outputTranscription":{"text":"First answer"}}}""")
+      listener(d).localSpeechStarted()
+      d.message("""{"serverContent":{"interrupted":true}}""")
+      d.message("""{"serverContent":{"turnComplete":true}}""") },
+    "long-speech" to { d -> listener(d).localSpeechStarted(); android.os.SystemClock.now += 20_000; d.io().setSpeech(false) },
+    "late-first-packet-of-previous-reply" to { d ->
+      d.message("""{"serverContent":{"inputTranscription":{"text":"A"}}}""")
+      d.live(LiveAudioCommand.Text("B")); d.drain()
+      d.message("""{"serverContent":{"outputTranscription":{"text":"Answer to A"}}}""")
+      d.message("""{"serverContent":{"turnComplete":true}}""") },
+    "tool-receipt" to { d ->
+      d.message("""{"serverContent":{"inputTranscription":{"text":"Book a table"}}}""")
+      d.message("""{"toolCall":{"functionCalls":[{"id":"c1","name":"taku_agent","args":{"action":"submit","text":"Book a table"}}]}}""")
+      d.live(LiveAudioCommand.ToolResult("c1", "{\"state\":\"accepted\"}")); d.drain()
+      d.message("""{"serverContent":{"turnComplete":true}}""") },
+  )
+  for ((name, scenario) in active) gemini().let { (driver, _) ->
+    scenario(driver)
+    driver.note()
+    driver.io().clear()
+    android.os.SystemClock.now += 60_000
+    repeat(3) { driver.message("""{"serverContent":{"turnComplete":true}}"""); driver.tick() }
+    check(driver.historyFrames() == 0) { "$name: history was sent on the active connection" }
+    check(driver.kept() == 1) { "$name: late history was not kept for the next connection" }
+    driver.close()
+  }
+  println("PASS Gemini plan B: idle, barge-in, long speech, a previous reply's late first packet and a tool receipt send no history frame; the note is kept")
+
+  EngineConfig.credential = "test-fixture"
+  try {
+    for (order in listOf("before", "during")) gemini().let { (driver, _) ->
+      if (order == "before") { driver.live(LiveAudioCommand.ContextNote(NOTE)); driver.live(LiveAudioCommand.Text("stale question")) }
+      driver.invoke("reconnect")
+      if (order == "during") driver.live(LiveAudioCommand.ContextNote(NOTE))
+      driver.drain()
+      driver.message("""{"setupComplete":{}}""")
+      val sent = driver.socket().messages.map(::JSONObject)
+      val replay = sent.filter { it.has("clientContent") }
+      check(replay.size == 1 && replay.single().toString().contains("book the 7pm table")) { "$order: $sent" }
+      check(sent.none { it.optJSONObject("realtimeInput")?.optString("text") == "stale question" }) { "$order: a stale command crossed connections" }
+      // The same note again on the new connection is not repeated, and still not sent live.
+      driver.note()
+      check(driver.kept() == 1 && driver.historyFrames() == 1)
+      driver.close()
+    }
+    gemini().let { (driver, _) ->
+      // A note accepted earlier rides the reconnect after a mute; one still queued when the mute lands is dropped.
+      driver.note()
+      driver.live(LiveAudioCommand.ContextNote(NOTE + " (queued)"))
+      driver.live(LiveAudioCommand.Mute(true)); driver.drain()
+      driver.live(LiveAudioCommand.Mute(false)); driver.drain()
+      driver.message("""{"setupComplete":{}}""")
+      val replay = driver.socket().messages.filter { JSONObject(it).has("clientContent") }
+      check(replay.size == 1 && replay.single().contains("book the 7pm table") && !replay.single().contains("(queued)")) { "$replay" }
+      driver.close()
+    }
+  } finally { EngineConfig.credential = null }
+  println("PASS Gemini plan B: a goAway replacement (note before or during) and the reconnect after a mute open with the late history once; a mute drops a still-queued note; Text does not cross")
+
+  // Grok: a conversation item with no response.create, added only between turns.
+  grok().let { (driver, events) ->
+    driver.message("""{"type":"input_audio_buffer.speech_started","item_id":"u1"}""")
+    driver.live(LiveAudioCommand.ContextNote(NOTE)); driver.drain()
+    driver.invoke("flushContext")
+    check(driver.sent().none { it.optString("type") == "conversation.item.create" }) { "context split a user turn" }
+    driver.message("""{"type":"input_audio_buffer.speech_stopped","item_id":"u1"}""")
+    driver.message("""{"type":"input_audio_buffer.committed","item_id":"u1"}""")
+    driver.invoke("flushContext")
+    check(driver.sent().none { it.optString("type") == "conversation.item.create" }) { "context came between a turn and its reply" }
+    driver.message("""{"type":"response.created","response":{"id":"r1"}}""")
+    driver.message("""{"type":"response.output_item.added","response_id":"r1","item":{"id":"item1"}}""")
+    driver.message("""{"type":"conversation.item.added","item":{"id":"item1"},"previous_item_id":"u1"}""")
+    driver.message("""{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"c1","item_id":"item1","name":"taku_agent","arguments":"{\"action\":\"submit\",\"text\":\"Book a table\"}"}""")
+    driver.message("""{"type":"response.done","response":{"id":"r1","status":"completed"}}""")
+    driver.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"u1","transcript":"book a table"}""")
+    check(events.filterIsInstance<LiveAudioEvent.Tool>().singleOrNull()?.callId == "c1") { "the held context unlinked the tool call" }
+    driver.invoke("flushContext")
+    check(driver.sent().none { it.optString("type") == "conversation.item.create" && it.getJSONObject("item").optString("type") == "message" }) {
+      "context went out while the reply was still playing" }
+    driver.io().clear() // the reply finished playing
+    driver.invoke("flushContext")
+    val items = driver.sent().filter { it.optString("type") == "conversation.item.create" &&
+      it.getJSONObject("item").optString("type") == "message" }
+    check(items.size == 1) { "items=$items" }
+    val item = items.single().getJSONObject("item")
+    check(item.getString("role") == "user" && item.getJSONArray("content").getJSONObject(0).getString("text") == NOTE) { "item=$item" }
+    val creates = driver.sent().count { it.optString("type") == "response.create" }
+    check(creates == 0) { "context asked the model for a reply ($creates response.create)" }
+    driver.live(LiveAudioCommand.ContextNote(NOTE)); driver.drain(); driver.invoke("flushContext")
+    check(driver.sent().count { it.optString("type") == "conversation.item.create" && it.getJSONObject("item").optString("type") == "message" } == 1)
+    driver.close()
+  }
+  println("PASS CON509-M2 Grok: late context is a silent conversation item between turns; tool linkage and replies unaffected")
+
+  // Grok M3 control at the driver: a confirmed silent stop leaves while new speech is active.
+  grok().let { (driver, events) ->
+    driver.message("""{"type":"input_audio_buffer.speech_started","item_id":"u1"}""")
+    driver.message("""{"type":"input_audio_buffer.speech_stopped","item_id":"u1"}""")
+    driver.message("""{"type":"input_audio_buffer.committed","item_id":"u1"}""")
+    driver.message("""{"type":"response.created","response":{"id":"r1"}}""")
+    driver.message("""{"type":"response.output_item.added","response_id":"r1","item":{"id":"item1"}}""")
+    driver.message("""{"type":"conversation.item.added","item":{"id":"item1"},"previous_item_id":"u1"}""")
+    driver.message("""{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"stop1","item_id":"item1","name":"taku_agent","arguments":"{\"action\":\"stop\",\"silent\":true}"}""")
+    driver.message("""{"type":"response.done","response":{"id":"r1","status":"completed"}}""")
+    driver.invoke("beginSpeech", null)
+    driver.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"u1","transcript":"be quiet"}""")
+    val speech = events.indexOfLast { it is LiveAudioEvent.Speech && it.active }
+    val tool = events.indexOfFirst { it is LiveAudioEvent.Tool }
+    check(speech in 0 until tool) { "events=$events" }
+    driver.close()
+  }
+  println("PASS Grok silent stop: delivered while local speech is active (Speech(true) precedes the Tool event)")
+}

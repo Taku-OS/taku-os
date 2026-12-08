@@ -7,7 +7,10 @@ data class AudioRequest @JvmOverloads constructor(val purpose: String = "DICTATI
     val profileId: String = if(purpose=="LIVE_TALK") AudioProfiles.LIVE_GROK else if(purpose=="LEGACY_REALTIME") "native-realtime" else if(purpose=="SPEAK") "kokoro" else if(purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")) "fal-kotoba" else "zipformer", val voiceId: String = "", val speed: Float = 1f,
     val targetLanguage: String = "zh-CN", val targetPackage: String = "", val output: String = "CAPTIONS", val originalAudio: String = "KEEP",
     val outgoingProfileId: String = profileId, val outgoingVoiceId: String = "", val outgoingSpeed: Float = 1f,
-    val interruptible: Boolean = false, val muted: Boolean = false, val history: List<LiveHistoryTurn> = emptyList())
+    val interruptible: Boolean = false, val muted: Boolean = false, val history: List<LiveHistoryTurn> = emptyList(),
+    /** Live Talk only: the video source the user chose earlier in this conversation (`none` or `screen`), or null for the default. */
+    val video: String? = null)
+
 data class AudioEvent(val sessionId: String, val sequence: Long, val phase: AudioPhase, val type: String,
     val text: String = "", val segment: Long = 0, val final: Boolean = false,
     val reason: String = "", val completion: String = "unknown", val restored: Boolean = false,
@@ -21,16 +24,70 @@ sealed interface LiveAudioEvent {
     data class Output(val responseId: String, val text: String, val final: Boolean) : LiveAudioEvent
     data class Playback(val responseId: String, val state: String) : LiveAudioEvent
     data class ResponseDone(val responseId: String, val itemId: String) : LiveAudioEvent
-    data class Tool(val callId: String, val itemId: String, val action: String, val text: String) : LiveAudioEvent
+    /** [args] is the provider's complete argument object as JSON (e.g. `taskId`, `optionIndex`). */
+    data class Tool(val callId: String, val itemId: String, val action: String, val text: String, val args: String = "{}") : LiveAudioEvent
     data class Mic(val muted: Boolean) : LiveAudioEvent
     data class Speech(val active: Boolean) : LiveAudioEvent
     data class TaskResult(val offerId: String, val sent: Boolean) : LiveAudioEvent
+    /** The provider confirmed it received the output of tool call [callId] (MOSS-Live `conversation.item.created`). */
+    data class ToolDelivered(val callId: String) : LiveAudioEvent
+    /**
+     * The provider stopped waiting for async tool call [callId] (MOSS-Live `taku_agent_submit`): it was
+     * cancelled or superseded, or its 120 s wait ran out ([reason]). The task keeps running; its outcome
+     * is reported as an ordinary task update instead of through the call.
+     */
+    data class ToolCancelled(val callId: String, val reason: String) : LiveAudioEvent
+    /**
+     * Video sharing state. [source] is `none` or `screen`; [masked] means frames are
+     * withheld for privacy (locked device or `FLAG_SECURE`); [phase] is `off`, `switching`,
+     * `active`, `paused`, `masked` or `error`; [reason] explains a stop or pause (`DEVICE_LOCKED`,
+     * `FLAG_SECURE`, `NETWORK_THROTTLED`, `VIDEO_UNSUPPORTED`, `PERMISSION_DENIED`, `CAPTURE_FAILED`, ...).
+     */
+    data class Video(
+        val source: String,
+        val active: Boolean,
+        val masked: Boolean = false,
+        val reason: String = "",
+        val phase: String = if(active) "active" else if(masked) "masked" else if(reason.isNotBlank()) "error" else "off",
+    ) : LiveAudioEvent
+    /**
+     * [state] is `active`, `hot_standby` or `cold_standby`; [reason] says why it changed (`quiet`, `speech_wake`, `task_event`, `manual`, `locked`, ...).
+     * In cold standby [wakeMode] is what the local listener reconnects on, `keyword` or `speech`, and
+     * [wakeWord] the first wake keyword it listens for (empty for `speech`); both are empty otherwise.
+     */
+    data class Standby(val state: String, val reason: String, val wakeMode: String = "", val wakeWord: String = "") : LiveAudioEvent
+    /**
+     * Live connection phase and signal quality. [phase] is `connecting`, `handshaking`, `reconnecting` or
+     * `connected`; [rttMs] is measured WebSocket ping/pong latency when available; [quality] is
+     * `good`, `fair`, `poor` or `unknown`. [timings] is the per-stage connect breakdown (monotonic
+     * milliseconds, `null` for a stage not reached or skipped by a reused connection); it is sent on
+     * the `connected` and `failed` phases and contains no credential, URL or speech.
+     */
+    data class Connection(val phase: String, val rttMs: Int? = null, val quality: String = "unknown", val uploadQueueBytes: Long = 0L,
+        val timings: Map<String, Any?>? = null) : LiveAudioEvent
+    /**
+     * Live audio moved to another communication device mid-session. [device] is the device kind
+     * (`speaker`, `bluetooth_sco`, `ble_headset`, `usb_headset`, `wired_headset`, ...; never an address
+     * or product name); [reason] is `device_added`, `device_removed` or `platform_changed`.
+     */
+    data class Route(val device: String, val reason: String) : LiveAudioEvent
 }
 sealed interface LiveAudioCommand {
     data class Mute(val muted: Boolean) : LiveAudioCommand
     data class Text(val text: String) : LiveAudioCommand
     data class ToolResult(val callId: String, val result: String) : LiveAudioCommand
     data class Result(val offerId: String, val afterInput: String, val text: String) : LiveAudioCommand
+    /** Share `screen` frames with the provider, or `none` to stop. */
+    data class SetVideo(val source: String) : LiveAudioCommand
+    data class RequestKeyframe(val reason: String) : LiveAudioCommand
+    /** Context for the model that must not prompt a reply (background task progress). */
+    data class ContextNote(val text: String) : LiveAudioCommand
+    /**
+     * `hot` or `cold` enters that standby now; `wake` returns to active. With [callId] the request
+     * answers that provider tool call: the driver sends the receipt itself, before the transition,
+     * and the receipt never counts as conversation activity.
+     */
+    data class SetStandby(val mode: String, val callId: String? = null) : LiveAudioCommand
 }
 data class LiveHistoryTurn(val role: String, val text: String)
 data class DictationBackend(
@@ -85,7 +142,8 @@ interface AudioDriver {
 object AudioProfiles {
     const val LIVE_GROK = "fal-grok"
     const val LIVE_GEMINI = "gemini-live"
-    val live = setOf(LIVE_GROK, LIVE_GEMINI)
+    const val LIVE_MOSS = "moss-live"
+    val live = setOf(LIVE_GROK, LIVE_GEMINI, LIVE_MOSS)
     val dictation: Map<String,DictationBackend> = linkedMapOf(
         "zipformer" to DictationBackend("zipformer",listOf("zh-CN","en-US"),"LOCAL",true,false,null,5000),
         "fal-whisper" to DictationBackend("fal-whisper",listOf("zh-CN","en-US"),"CLOUD_AUDIO",false,true,60000,100000),

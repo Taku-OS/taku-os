@@ -9,14 +9,30 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** Bound audio host. Messenger provides Binder caller UID and client-death tracking. */
-class AudioEngineService : Service() {
+class AudioEngineService : Service(), LiveVideoHost {
+    private companion object {
+        const val LIVE_LISTENING="Listening · speak to continue, or end here"
+        /** How long a Live Talk foreground promotion waits for its session to open before it is released. */
+        const val PROMOTION_GRACE_MS=30_000L
+        /** Owner of a Live Talk session the engine opened itself on a wake word, until Taku Agent attaches. */
+        const val WAKE_OWNER="engine:wake"
+        /** How long a tool call waits for Taku Agent to attach before it is answered as unavailable. */
+        const val UNATTACHED_TOOL_MS=3_000L
+        /** Events kept for Taku Agent while a wake session is unattached (levels are never kept). */
+        const val WAKE_BACKLOG=128
+    }
     private val main = Handler(Looper.getMainLooper())
     private val clients = mutableMapOf<IBinder, Pair<String,IBinder.DeathRecipient>>()
+    private var openingWakeCapture: StandbyVadEngine? = null
+    /** One HTTP client for every Live connection: DNS cache, pool and TLS resumption survive between sessions. */
+    @Volatile private var liveHttpCreated = false
+    private val liveHttp by lazy { liveHttpCreated = true; LiveConnectHttp.sharedClient() }
     private val runtime = AudioRuntime(clock={SystemClock.elapsedRealtime()}) { request ->
         when (request.purpose) {
             "LIVE_TALK" -> when (request.profileId) {
                 AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request)
                 AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request)
+                AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, openingWakeCapture, liveHttp, LiveConnectCue(this))
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
             }
             "SPEAK" -> KokoroDriver(this, request)
@@ -28,23 +44,57 @@ class AudioEngineService : Service() {
     private val dictationResolver by lazy { DictationResolver(this) }
     private class PendingRead(val operation: EngineConfig.Control,var failure: AudioFailure?=null)
     private val pendingReads=mutableMapOf<IBinder,MutableSet<PendingRead>>()
-    private var speechSession: String?=null
+    @Volatile private var speechSession: String?=null
     private var config: JSONObject? = null
     private val hostClosed = object : android.content.BroadcastReceiver() { override fun onReceive(context: android.content.Context, intent: Intent) { if(intent.action=="org.agentos.audio.STOP_PLAYBACK")runtime.revoke("canceled")else closeHostSessions() } }
     private lateinit var cli: AudioSocket
     private lateinit var configuration: EngineConfig
     private val endpoint = Messenger(Handler(Looper.getMainLooper()) { message -> receive(message); true })
+    private val transitions by lazy { LiveTransitionLog.shared(this) }
+    /** Live Talk phase changes for the durable transition log; quality-only updates are dropped there. */
+    private fun recordLive(event: AudioEvent) {
+        when(val live=event.live) {
+            is LiveAudioEvent.Connection -> transitions.record("live",live.phase,"",event.sessionId,"connection")
+            is LiveAudioEvent.Standby -> transitions.record("live",live.state,live.reason,event.sessionId,"standby")
+            is LiveAudioEvent.Route -> transitions.record("live",live.device,live.reason,event.sessionId,"route")
+            else -> if(event.type=="Closed")transitions.record("live","ended",event.reason.ifEmpty{event.completion},event.sessionId)
+        }
+    }
     override fun onCreate() {
         super.onCreate()
+        transitions.record("engine","started")
         registerReceiver(hostClosed,android.content.IntentFilter("org.agentos.audio.HOST_CLOSED").apply{addAction("org.agentos.audio.STOP_PLAYBACK")},RECEIVER_NOT_EXPORTED)
         configuration = EngineConfig({ next -> main.post { updateConfiguration(next) } }, { main.post {
             config = null
+            stopWakeListener();wakeState("configuration_unavailable")
             pendingReads.keys.forEach { cancelPendingReads(it,"CONFIG_UNAVAILABLE") }
             runtime.revoke("CONFIG_UNAVAILABLE")
         } })
         configuration.start()
         cli=AudioSocket(::receive)
         AudioCliHost.register(cli)
+        restoreWake()
+    }
+    /**
+     * Decision B: a wake armed earlier in this boot comes back with its process (killed, crashed or
+     * restarted by `START_STICKY`); after a reboot it waits for the user and reminds them once.
+     */
+    private fun restoreWake() {
+        when(EarRestore.decide(earStore.armed,earStore.boot,EarStore.bootCount(this))) {
+            EarRestore.Decision.Off -> Unit
+            // Kept (not cleared) so a reminder ignored now comes back after the next reboot.
+            EarRestore.Decision.RearmRequired -> earStore.remindIfNeeded(this)
+            EarRestore.Decision.Restore -> {
+                wakeArmed=true;AlwaysOnWake.armed=true;wakePaused=false;wakeRetryAt=0
+                transitions.record("wake","restored")
+                // Become a started foreground service again; only a bind may have created this process.
+                try { startForegroundService(AlwaysOnWake.action(this,AlwaysOnWake.RESTORE)) }
+                catch(error: Exception) {
+                    wakeArmed=false;AlwaysOnWake.armed=false;earStore.clear();AlwaysOnWake.state="foreground_unavailable"
+                    transitions.record("wake","foreground_unavailable",error.javaClass.simpleName)
+                }
+            }
+        }
     }
     private fun updateConfiguration(snapshot: JSONObject,updatePolicy: Boolean=true) {
         val next=if(updatePolicy)snapshot else JSONObject().apply{snapshot.keys().forEach{key->put(key,snapshot.get(key))}}
@@ -59,6 +109,11 @@ class AudioEngineService : Service() {
         if(!next.optBoolean("enabled") || !next.optBoolean("audioEnabled"))runtime.revoke("POLICY_REVOKED")
         if(next.optJSONObject("fal")?.optBoolean("configured")!=true)runtime.revokeProfiles(AudioProfiles.fal,"PROVIDER_REMOVED")
         if(!geminiConfigured(next))runtime.revokeProfiles(setOf(AudioProfiles.LIVE_GEMINI),"PROVIDER_REMOVED")
+        if(!mossConfigured(next))runtime.revokeProfiles(setOf(AudioProfiles.LIVE_MOSS),"PROVIDER_REMOVED")
+        LiveStandbyPolicy.current=AudioLiveStandby.from(next.optJSONObject("live")?.optJSONObject("standby"))
+        if(wakeArmed && (!LiveStandbyPolicy.current.alwaysOnWake || !next.optBoolean("enabled") || !next.optBoolean("audioEnabled")))disarmWake()
+        // A reboot leaves the arm record for its reminder; turning wake off ends that too.
+        else if(!wakeArmed && !LiveStandbyPolicy.current.alwaysOnWake && earStore.armed) { earStore.clear();EarReminder.dismiss(this) }
         for((binder,value) in clients.toMap()) {
             val uid=value.first.substringBefore(':').toInt()
             if(!allowedConfig(uid)) {
@@ -73,6 +128,14 @@ class AudioEngineService : Service() {
 
     private fun geminiConfigured(snapshot: JSONObject?): Boolean =
         snapshot?.optJSONObject("live")?.optJSONObject("gemini")?.optBoolean("configured") == true
+    private fun mossConfigured(snapshot: JSONObject?): Boolean =
+        snapshot?.optJSONObject("live")?.optJSONObject("moss")?.optBoolean("configured") == true
+
+    private fun liveConfigured(snapshot: JSONObject?): Boolean = when(liveProfile(snapshot)) {
+        AudioProfiles.LIVE_GEMINI -> geminiConfigured(snapshot)
+        AudioProfiles.LIVE_MOSS -> mossConfigured(snapshot)
+        else -> snapshot?.optJSONObject("fal")?.optBoolean("configured") == true
+    }
     private fun cancelPendingReads(binder: IBinder,code: String) {
         pendingReads[binder]?.forEach { pending ->
             if(pending.failure==null)pending.failure=AudioFailure(code,"Audio configuration is no longer valid")
@@ -80,7 +143,173 @@ class AudioEngineService : Service() {
         }
     }
     fun closeHostSessions() { for((_, value) in clients) if(value.first.startsWith("0:") || value.first.startsWith("2000:")) runtime.disconnect(value.first) }
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
+    @Volatile private var wakeArmed=false
+    @Volatile private var wakePaused=false
+    private var wakeListener: StandbyVadEngine?=null
+    private var wakeGeneration=0L
+    private var wakeRetryAt=0L
+    private var wakeRetryState="capture_failed"
+    private var wakeWords: List<String>?=null
+    private val earStore by lazy { EarStore(this) }
+    /**
+     * A Live Talk session opened in this process on a wake word. Until Taku Agent attaches it is
+     * owned by [WAKE_OWNER]; its events wait in [backlog] and its tool calls are answered here.
+     */
+    private class WakeLive(val hitAt: Long) {
+        var sessionId=""
+        var reply: Messenger?=null
+        var binder: IBinder?=null
+        var connectedAt=0L
+        val backlog=ArrayDeque<AudioEvent>()
+        val answered=mutableSetOf<String>()
+    }
+    private var wakeLive: WakeLive?=null
+    private var destroying=false
+    private val wakeTick=object: Runnable {
+        override fun run() {
+            if(!wakeArmed || destroying)return
+            reconcileWake()
+            if(wakeArmed)main.postDelayed(this,500)
+        }
+    }
+    private fun stopWakeListener() {
+        wakeGeneration++;wakeListener?.stop();wakeListener=null;wakeWords=null
+    }
+    private fun wakeState(state:String) {
+        if(AlwaysOnWake.state==state)return
+        AlwaysOnWake.state=state
+        transitions.record("wake",state)
+        if(wakeArmed && speechSession==null)showWakeNotification()
+    }
+    /** [forget] also drops the persisted arm (the user or the settings turned wake off), so it is not restored. */
+    private fun disarmWake(forget: Boolean=true) {
+        wakeArmed=false;AlwaysOnWake.armed=false;wakePaused=false
+        if(forget)earStore.clear()
+        main.removeCallbacks(wakeTick);stopWakeListener();AlwaysOnWake.state="off";transitions.record("wake","off")
+        if(speechSession==null && !destroying)endForeground()
+    }
+    private fun showWakeNotification() {
+        val nm=getSystemService(android.app.NotificationManager::class.java)
+        nm.createNotificationChannel(android.app.NotificationChannel("audio-wake",AlwaysOnWake.label(this,"channel"),android.app.NotificationManager.IMPORTANCE_LOW))
+        fun action(name:String,id:Int)=android.app.PendingIntent.getService(this,id,
+            AlwaysOnWake.action(this,name),android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+        val n=android.app.Notification.Builder(this,"audio-wake").setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle(AlwaysOnWake.label(this,"title")).setContentText(AlwaysOnWake.label(this,AlwaysOnWake.state))
+            .setOngoing(true).setOnlyAlertOnce(true).setVisibility(android.app.Notification.VISIBILITY_PUBLIC)
+            .addAction(android.app.Notification.Action.Builder(null,getString(resources.getIdentifier(if(wakePaused)"audio_home_wake_resume" else "audio_home_wake_pause","string",packageName)),action(if(wakePaused)AlwaysOnWake.RESUME else AlwaysOnWake.PAUSE,2)).build())
+            .addAction(android.app.Notification.Action.Builder(null,AlwaysOnWake.label(this,"stop"),action(AlwaysOnWake.STOP,3)).build()).build()
+        synchronized(foregroundLock) {
+            foreground=n;foregroundTitle=AlwaysOnWake.label(this,"title");foregroundMicrophone=true;foregroundProjection=false
+            try { startForeground(100,n,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) }
+            catch(_:Exception) { wakeArmed=false;AlwaysOnWake.armed=false;earStore.clear();stopWakeListener();AlwaysOnWake.state="foreground_unavailable";transitions.record("wake","foreground_unavailable");stopForeground(STOP_FOREGROUND_REMOVE);stopSelf() }
+        }
+    }
+    private fun wakeBlock(): String? {
+        val settings=LiveStandbyPolicy.current
+        val notifications=getSystemService(android.app.NotificationManager::class.java)
+        val power=getSystemService(PowerManager::class.java)
+        val battery=getSystemService(BatteryManager::class.java)
+        val audio=getSystemService(android.media.AudioManager::class.java)
+        return AlwaysOnWakePolicy.block(
+            paused=wakePaused, visible=AlwaysOnWake.visible(this) &&
+                notifications.getNotificationChannel("audio-wake")?.importance!=android.app.NotificationManager.IMPORTANCE_NONE,
+            configured=config!=null, enabled=config?.optBoolean("enabled")==true &&
+                config?.optBoolean("audioEnabled")==true && settings.alwaysOnWake,
+            providerReady=liveConfigured(config) && liveProfile(config)==AudioProfiles.LIVE_MOSS,
+            lockAllowed=settings.lockScreenWakeEnabled, locked=AlwaysOnWake.locked(this),
+            batteryPercent=battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY), charging=battery.isCharging,
+            saver=power.isPowerSaveMode, leaseBusy=runtime.resources("wake").busy,
+            call=audio.mode in listOf(android.media.AudioManager.MODE_IN_CALL,android.media.AudioManager.MODE_RINGTONE,android.media.AudioManager.MODE_IN_COMMUNICATION),
+            media=audio.isMusicActive, aec=android.media.audiofx.AcousticEchoCanceler.isAvailable())
+    }
+    private fun reconcileWake() {
+        if(!wakeArmed)return
+        val block=wakeBlock()
+        if(block!=null) {
+            stopWakeListener()
+            wakeState(block)
+            return
+        }
+        val models=ModelResources.root(this)
+        if(!ModelResources.vadReady(models)||!ModelResources.kwsReady(models)) {
+            stopWakeListener();wakeState("model_unavailable");return
+        }
+        if(SystemClock.elapsedRealtime()<wakeRetryAt) { wakeState(wakeRetryState);return }
+        val words=LiveStandbyPolicy.current.keywords
+        if(wakeListener!=null && wakeWords==words)return
+        stopWakeListener()
+        val generation=wakeGeneration
+        wakeWords=words
+        wakeListener=StandbyVadEngine(this,ModelResources.vadModel(models),
+            onWake={ _ -> main.post {
+                if(!wakeArmed || generation!=wakeGeneration || wakeBlock()!=null) { if(generation==wakeGeneration)stopWakeListener();return@post }
+                val capture=wakeListener ?: return@post
+                // The running passive capture becomes the new session's opening audio; not a second recorder.
+                wakeGeneration++;wakeListener=null;wakeWords=null
+                upgradeWake(capture)
+            } }, onPaused={ reason -> main.post {
+                if(generation==wakeGeneration && wakeArmed) {
+                    if(reason==null) wakeState("listening")
+                    else {
+                        stopWakeListener()
+                        val retry=AlwaysOnWakePolicy.retryState(reason)
+                        if(retry!=null) {
+                            wakeRetryState=retry
+                            wakeRetryAt=SystemClock.elapsedRealtime()+5_000
+                            wakeState(retry)
+                        } else reconcileWake()
+                    }
+                }
+            } }, keywords=words, source="always_on", additionalYield={
+            val current=LiveStandbyPolicy.current
+            val battery=getSystemService(BatteryManager::class.java)
+            val power=getSystemService(PowerManager::class.java)
+            when {
+                !wakeArmed || wakePaused || !current.alwaysOnWake || !AlwaysOnWake.visible(this) -> "WAKE_REVOKED"
+                !current.lockScreenWakeEnabled && AlwaysOnWake.locked(this) -> "DEVICE_LOCKED"
+                LiveStandbyPolicy.mustEnd(battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),battery.isCharging,power.isPowerSaveMode) -> "BATTERY_LOW"
+                else -> null
+            }
+        })
+        wakeState("listening");wakeListener?.start()
+    }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if(intent?.action in setOf(AlwaysOnWake.START,AlwaysOnWake.STOP,AlwaysOnWake.PAUSE,AlwaysOnWake.RESUME,AlwaysOnWake.RESTORE) &&
+            !AlwaysOnWake.authentic(intent)) return startMode()
+        when(intent?.action) {
+            AlwaysOnWake.START -> {
+                if(!AlwaysOnWake.locked(this) && AlwaysOnWake.visible(this) && AlwaysOnWake.settingsForeground) {
+                    wakeArmed=true;wakePaused=false;wakeRetryAt=0
+                    earStore.arm(EarStore.bootCount(this))
+                    if(speechSession==null)showWakeNotification()
+                    AlwaysOnWake.armed=wakeArmed
+                    main.removeCallbacks(wakeTick);main.post(wakeTick)
+                } else if(speechSession==null)stopSelf()
+            }
+            // Sent by [restoreWake] to this process itself. startForegroundService obliges a
+            // startForeground call even if the arm was withdrawn meanwhile (settings turned it off).
+            AlwaysOnWake.RESTORE -> {
+                if(speechSession==null)showWakeNotification()
+                if(wakeArmed) { main.removeCallbacks(wakeTick);main.post(wakeTick) }
+                else if(speechSession==null)endForeground()
+            }
+            AlwaysOnWake.STOP -> {
+                val settings=LiveStandbyPolicy.current
+                disarmWake()
+                if(settings.alwaysOnWake && intent?.getBooleanExtra("preferenceSaved",false)!=true) Thread {
+                    runCatching { AudioSettings.execute(this,AudioSettingsCommand.ConfigureWake(false,settings.wakeMode,settings.keywords)) }
+                }.start()
+            }
+            AlwaysOnWake.PAUSE -> { wakePaused=true;stopWakeListener();wakeState("paused") }
+            AlwaysOnWake.RESUME -> { if(wakeArmed) {wakePaused=false;reconcileWake()} }
+        }
+        if(intent?.action == AudioClient.ACTION_PROMOTE_LIVE) {
+            promoteLiveForeground()
+        }
+        return startMode()
+    }
+    /** An armed Ear asks Android to recreate this service if its process dies; [restoreWake] re-arms it. */
+    private fun startMode()=if(wakeArmed) START_STICKY else START_NOT_STICKY
     override fun onBind(intent: Intent): IBinder = endpoint.binder
     private fun trusted(uid: Int): Boolean = uid == 0 || uid == 2000 || uid == 1000 || packageManager.checkSignatures(uid,applicationInfo.uid) == PackageManager.SIGNATURE_MATCH
     private fun allowedConfig(uid: Int,snapshot: JSONObject?=config): Boolean {
@@ -94,7 +323,8 @@ class AudioEngineService : Service() {
         return packageManager.getPackagesForUid(uid)?.any { apps.optBoolean(it) } == true
     }
     private fun receive(message: Message) = receiveWithSnapshot(message,null)
-    private fun receiveWithSnapshot(message: Message,refreshed: JSONObject?) {
+    /** [refreshMs] is how long the synchronous settings read took, when one was needed. */
+    private fun receiveWithSnapshot(message: Message,refreshed: JSONObject?,refreshMs: Long?=null) {
         val reply = message.replyTo ?: return
         val requestId = message.data.getString("id","")
         try {
@@ -126,7 +356,12 @@ class AudioEngineService : Service() {
                     }
                 }
             }
-            if(refreshed==null && (method=="audio.session.open" && params.optString("purpose","DICTATION") in setOf("DICTATION","LIVE_TALK") || method=="audio.capabilities" && (params.has("settingsScope") || params.optString("purpose")=="LIVE_TALK"))) {
+            // Live Talk trusts the subscribed configuration only when it already allows this caller and the
+            // provider is configured; a cached "not configured" or "disabled" is re-read so a key saved
+            // milliseconds ago is never refused from a stale snapshot.
+            val liveRequest=params.optString("purpose")=="LIVE_TALK" && (method=="audio.session.open" || method=="audio.capabilities" && !params.has("settingsScope"))
+            val liveCacheHit=refreshed==null && liveRequest && config.let{ it!=null && allowedConfig(uid,it) && liveConfigured(it) }
+            if(refreshed==null && !liveCacheHit && (method=="audio.session.open" && params.optString("purpose","DICTATION") in setOf("DICTATION","LIVE_TALK") || method=="audio.capabilities" && (params.has("settingsScope") || params.optString("purpose")=="LIVE_TALK"))) {
                 refresh(message,owner)
                 return
             }
@@ -158,6 +393,7 @@ class AudioEngineService : Service() {
                     val needsFal = liveProfile == AudioProfiles.LIVE_GROK || media && (selectedProfile in AudioProfiles.fal || call && outgoingProfile in AudioProfiles.fal)
                     if(needsFal && snapshot?.optJSONObject("fal")?.optBoolean("configured")!=true)throw AudioFailure("PROVIDER_NOT_CONFIGURED","Add a fal Key in Taku Audio first")
                     if(liveProfile == AudioProfiles.LIVE_GEMINI && !geminiConfigured(snapshot))throw AudioFailure("PROVIDER_NOT_CONFIGURED","Add a Gemini Live key in Taku Audio first")
+                    if(liveProfile == AudioProfiles.LIVE_MOSS && !mossConfigured(snapshot))throw AudioFailure("PROVIDER_NOT_CONFIGURED","Add a MOSS API key in Taku Audio first")
                     val voice=if(purpose=="SPEAK" || media)params.optString("voiceId",if(purpose=="SPEAK" || hybrid)defaults?.optString("voiceId") ?: "" else "")else ""
                     val speed=if(purpose=="SPEAK" || hybrid)params.optDouble("speed",defaults?.optDouble("speed",1.0) ?: 1.0).toFloat()else 1f
                     if(purpose=="DICTATION" || purpose=="LIVE_TALK") {
@@ -170,20 +406,22 @@ class AudioEngineService : Service() {
                     val request=resolved?.request ?: AudioRequest(purpose,language,selectedProfile,voice,speed,targetLanguage,params.optString("targetPackage",""),params.optString("output","CAPTIONS"),params.optString("originalAudio","KEEP"),outgoingProfile,
                         params.optString("outgoingVoiceId",if(outgoingProfile=="local-hybrid")snapshot?.optJSONObject("reading")?.optJSONObject(language)?.optString("voiceId") ?: "" else ""),
                         params.optDouble("outgoingSpeed",if(outgoingProfile=="local-hybrid")snapshot?.optJSONObject("reading")?.optJSONObject(language)?.optDouble("speed",1.0) ?: 1.0 else 1.0).toFloat(),params.optBoolean("interruptible",false),params.optBoolean("muted",false),
-                        params.optJSONArray("history")?.let{turns->List(turns.length()){index->turns.getJSONObject(index).let{LiveHistoryTurn(it.getString("role"),it.getString("text"))}}} ?: emptyList())
+                        params.optJSONArray("history")?.let{turns->List(turns.length()){index->turns.getJSONObject(index).let{LiveHistoryTurn(it.getString("role"),it.getString("text"))}}} ?: emptyList(),params.opt("video") as? String)
                     if(purpose=="SPEAK")VoiceCatalog.select(request.language,request.voiceId)
                     if(request.interruptible || purpose=="LIVE_TALK") {
                         if(checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED)throw AudioFailure("PERMISSION_DENIED","Allow the audio engine to use the microphone")
                         if(!android.media.audiofx.AcousticEchoCanceler.isAvailable())throw AudioFailure("AEC_UNAVAILABLE","This device has no echo cancellation. Use turn-taking mode")
                     }
-                    if(purpose=="SPEAK" || media || purpose=="LIVE_TALK")showPlaybackNotification(if(purpose=="LIVE_TALK")"Taku Live Talk" else if(call)"Taku is translating this call in both directions" else if(media)"Taku is translating video audio" else if(request.interruptible)"Taku is reading and listening for interruptions"else "Taku is reading",call || request.interruptible || purpose=="LIVE_TALK")
-                    val id=try {runtime.open(owner,request,{ event -> main.post {
-                        send(reply,event.json())
-                        if(event.type=="Closed" && speechSession==event.sessionId){speechSession=null;stopForeground(STOP_FOREGROUND_REMOVE)}
-                    } },params.optString("requestKey"),resolved?.metadata)}catch(e: Exception){if(speechSession==null)stopForeground(STOP_FOREGROUND_REMOVE);throw e}
-                    if((purpose=="SPEAK" || media || purpose=="LIVE_TALK") && runtime.status(owner,id).phase!=AudioPhase.Closed)speechSession=id
-                    sessionInfo(owner,id).put("generation",id).put("phase",runtime.status(owner,id).phase.name)
+                    // An explicit session takes the microphone from passive wake listening.
+                    val requestKey=params.optString("requestKey")
+                    val cue=LiveConnectCuePolicy.startCueOnOpen(purpose,fromWake=false,muted=request.muted,
+                        clientCued=!params.optBoolean("startCue",true),repeated=requestKey.isNotEmpty() && runtime.findRequest(owner,requestKey)!=null)
+                    val id=openSession(owner,request,requestKey,resolved?.metadata,null,cue) { event -> send(reply,event.json()) }
+                    sessionInfo(owner,id).put("generation",id).put("phase",runtime.status(owner,id).phase.name).apply {
+                        if(purpose=="LIVE_TALK")put("connectTiming",JSONObject().put("configCacheHit",refreshed==null).put("configRefreshMs",refreshMs ?: JSONObject.NULL))
+                    }
                 }
+                "audio.session.attach" -> { attachWake(uid,owner,reply,requestId,params.getString("sessionId"));return }
                 "audio.session.append" -> {
                     runtime.append(owner,params.getString("sessionId"),params.getLong("index"),params.getString("text"));JSONObject()
                 }
@@ -196,14 +434,159 @@ class AudioEngineService : Service() {
                 "audio.live.text" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.Text(params.getString("text")));JSONObject()}
                 "audio.live.result" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.Result(params.getString("offerId"),params.getString("afterInput"),params.getString("text")));JSONObject()}
                 "audio.live.tool" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.ToolResult(params.getString("callId"),params.getString("result")));JSONObject()}
-                "audio.session.status" -> { val id=params.getString("sessionId");val data=runtime.status(owner,id).json().getJSONObject("data");val info=sessionInfo(owner,id);info.keys().forEach{key->data.put(key,info.get(key))};data }
+                "audio.live.video" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.SetVideo(params.getString("source")));JSONObject()}
+                "audio.live.keyframe" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.RequestKeyframe(params.getString("reason")));JSONObject()}
+                "audio.live.context" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.ContextNote(params.getString("text")));JSONObject()}
+                "audio.live.standby" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.SetStandby(params.getString("mode"),params.optString("callId").ifBlank{null}));JSONObject()}
+                "audio.live.snapshot" -> { snapshot(reply,requestId,owner,params.getString("sessionId"));return }
+                "audio.session.status" -> { val id=params.getString("sessionId");val data=runtime.status(owner,id).json().getJSONObject("data");val info=sessionInfo(owner,id);info.keys().forEach{key->data.put(key,info.get(key))}
+                    // Kept apart from the latest event: a Level never hides it, and a failed connect keeps it after Closed.
+                    runtime.connectTiming(owner,id)?.let{data.put("connectTiming",timingJson(it))};data }
                 else -> throw AudioFailure("METHOD_NOT_FOUND","Audio method is not implemented")
             }
             respond(reply,requestId,result)
         } catch (e: Exception) {
+            if(message.data.getString("method","")=="audio.session.open")releaseUnclaimedPromotion()
             respondFailure(reply,requestId,e)
         }
     }
+    /**
+     * Opens a session and takes the foreground and microphone accounting it needs. [wakeCapture] is
+     * the Ear's running capture when this session starts from a wake word; its audio opens the turn.
+     */
+    private fun openSession(owner: String,request: AudioRequest,requestKey: String,metadata: DictationSessionMetadata?,
+        wakeCapture: StandbyVadEngine?,startCue: Boolean=false,deliver: (AudioEvent)->Unit): String {
+        val purpose=request.purpose
+        val call=purpose=="CALL_TRANSLATE"
+        val media=purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")
+        stopWakeListener()
+        // For a client that did not cue its own entry; a wake-word start already played it in upgradeWake.
+        if(startCue)WakeCue.play(this,"request")
+        if(purpose=="SPEAK" || media || purpose=="LIVE_TALK")showPlaybackNotification(if(purpose=="LIVE_TALK")"Taku Live Talk" else if(call)"Taku is translating this call in both directions" else if(media)"Taku is translating video audio" else if(request.interruptible)"Taku is reading and listening for interruptions"else "Taku is reading",call || request.interruptible || purpose=="LIVE_TALK")
+        openingWakeCapture=wakeCapture
+        val id=try {runtime.open(owner,request,{ event -> main.post {
+            if(purpose=="LIVE_TALK")recordLive(event)
+            deliver(event)
+            if(event.type=="Closed" && speechSession==event.sessionId){speechSession=null;endForeground()}
+            else if(speechSession==event.sessionId)event.live?.let(::liveNotification)
+        } },requestKey,metadata)}catch(e: Exception){wakeCapture?.stop();if(speechSession==null)endForeground();throw e}finally{openingWakeCapture=null}
+        if(purpose=="LIVE_TALK")transitions.record("live","opened",if(wakeCapture!=null)"wake" else "request",id)
+        if((purpose=="SPEAK" || media || purpose=="LIVE_TALK") && runtime.status(owner,id).phase!=AudioPhase.Closed)speechSession=id
+        return id
+    }
+
+    /**
+     * The wake word was heard: open Live Talk here, with the Ear's capture as its opening audio, and
+     * tell Taku Agent once so it can attach for captions and tool calls. Nothing crosses a process
+     * boundary before the conversation starts, so no token can expire on the way.
+     */
+    private fun upgradeWake(capture: StandbyVadEngine) {
+        val w=WakeLive(SystemClock.elapsedRealtime())
+        WakeCue.play(this,"wake")
+        val snapshot=config
+        val refusal=when {
+            snapshot==null || !snapshot.optBoolean("enabled") || !snapshot.optBoolean("audioEnabled") -> "POLICY_DISABLED"
+            liveProfile(snapshot)!=AudioProfiles.LIVE_MOSS || !mossConfigured(snapshot) -> "PROVIDER_NOT_CONFIGURED"
+            checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED -> "PERMISSION_DENIED"
+            !android.media.audiofx.AcousticEchoCanceler.isAvailable() -> "AEC_UNAVAILABLE"
+            runtime.resources(WAKE_OWNER).busy -> "RESOURCE_BUSY"
+            else -> null
+        }
+        if(refusal!=null) { capture.stop();wakeFailed(refusal,"");reconcileWake();return }
+        val id=try {
+            wakeLive=w
+            openSession(WAKE_OWNER,AudioRequest("LIVE_TALK",profileId=AudioProfiles.LIVE_MOSS,video="none"),"wake-"+UUID.randomUUID(),null,capture) { event -> deliverWake(w,event) }
+        } catch(error: Exception) {
+            if(wakeLive===w)wakeLive=null
+            wakeFailed((error as? AudioFailure)?.code ?: "AUDIO_UNAVAILABLE","")
+            return
+        }
+        w.sessionId=id
+        transitions.record("ear","hit","",id)
+        if(runtime.status(WAKE_OWNER,id).phase==AudioPhase.Closed)return
+        announceWake(w)
+    }
+
+    private fun wakeFailed(code: String,session: String) {
+        EarDiagnostics.upgradeFailed(code)
+        transitions.record("ear","upgrade_failed",code,session)
+    }
+
+    /** Routes a wake session's events to Taku Agent once attached; until then keeps them and answers tool calls. */
+    private fun deliverWake(w: WakeLive,event: AudioEvent) {
+        val live=event.live
+        if(live is LiveAudioEvent.Connection && live.phase=="connected" && w.connectedAt==0L) {
+            w.connectedAt=SystemClock.elapsedRealtime()
+            val ms=w.connectedAt-w.hitAt
+            EarDiagnostics.upgraded(ms)
+            transitions.record("ear","upgraded","${ms}ms",w.sessionId)
+        }
+        if(event.type=="Closed") {
+            if(w.connectedAt==0L)wakeFailed(event.reason.ifEmpty{"closed"},w.sessionId)
+            if(wakeLive===w)wakeLive=null
+        }
+        val reply=w.reply
+        if(reply!=null) { send(reply,event.json());return }
+        if(event.type=="Level")return
+        w.backlog.addLast(event)
+        while(w.backlog.size>WAKE_BACKLOG)w.backlog.removeFirst()
+        if(live is LiveAudioEvent.Tool) main.postDelayed({ answerUnattached(w,live) },UNATTACHED_TOOL_MS)
+    }
+
+    /**
+     * Taku Agent did not attach in time: standby requests are applied here (the engine confirms them
+     * itself) and stop ends the talk; anything that needs the task service is told it is unavailable, and the talk goes on.
+     */
+    private fun answerUnattached(w: WakeLive,tool: LiveAudioEvent.Tool) {
+        if(w.reply!=null || w.sessionId.isEmpty() || !w.answered.add(tool.callId))return
+        runCatching {
+            val mode=if(tool.action=="standby")runCatching{JSONObject(tool.args).optString("standbyMode")}.getOrDefault("") else ""
+            // Ending the talk needs no task service: close it as the Agent's close would.
+            if(tool.action=="stop")runtime.close(WAKE_OWNER,w.sessionId)
+            else if(mode in setOf("hot","cold","wake"))runtime.live(WAKE_OWNER,w.sessionId,LiveAudioCommand.SetStandby(mode,tool.callId))
+            else runtime.live(WAKE_OWNER,w.sessionId,LiveAudioCommand.ToolResult(tool.callId,JSONObject().put("state","failed")
+                .put("message","The task service is not available right now; keep talking with the user.").put("code","TASK_SERVICE_UNAVAILABLE").toString()))
+        }
+    }
+
+    /** One-way, idempotent: Taku Agent attaches by session id; failing that, the talk continues unattached. */
+    private fun announceWake(w: WakeLive) {
+        val id=w.sessionId
+        Thread({
+            var accepted=false
+            for(attempt in 0 until 2) {
+                accepted=runCatching {
+                    val result=contentResolver.call(android.net.Uri.parse("content://org.agentos.agent.home-assistant"),
+                        "assistant/live-attach",JSONObject().put("sessionId",id).toString(),null)
+                    JSONObject(result?.getString("result") ?: "{}").optBoolean("ok")
+                }.getOrDefault(false)
+                if(accepted)break
+                runCatching { Thread.sleep(1_000) }
+            }
+            if(!accepted)main.post { if(wakeLive===w && w.reply==null) { EarDiagnostics.attachFailed();transitions.record("ear","attach_failed","",id) } }
+        },"audio-live-attach").start()
+    }
+
+    /** `audio.session.attach`: Taku Agent takes over the wake session it was told about, and receives what it missed. */
+    private fun attachWake(uid: Int,owner: String,reply: Messenger,requestId: String,id: String) {
+        if(packageManager.getPackagesForUid(uid)?.contains("org.agentos.agent")!=true)throw AudioFailure("PERMISSION_DENIED","Only Taku Agent attaches wake sessions")
+        val w=wakeLive?.takeIf { it.sessionId==id } ?: throw AudioFailure("SESSION_NOT_FOUND","No wake session is waiting")
+        if(w.binder!=null && w.binder!==reply.binder)throw AudioFailure("SESSION_CHANGED","The wake session is already attached")
+        if(w.binder==null) {
+            runtime.transfer(WAKE_OWNER,owner,id)
+            w.reply=reply;w.binder=reply.binder
+            transitions.record("ear","attached","",id)
+        }
+        respond(reply,requestId,sessionInfo(owner,id).put("generation",id).put("phase",runtime.status(owner,id).phase.name))
+        // Calls answered here while unattached are already settled; the rest are Taku Agent's now.
+        while(w.backlog.isNotEmpty()) {
+            val event=w.backlog.removeFirst()
+            val tool=event.live as? LiveAudioEvent.Tool
+            if(tool!=null && !w.answered.add(tool.callId))continue
+            send(reply,event.json())
+        }
+    }
+
     private fun refresh(message: Message,owner: String) {
         val reply=message.replyTo
         val binder=reply.binder
@@ -212,22 +595,53 @@ class AudioEngineService : Service() {
         val operation=EngineConfig.Control(JSONObject().put("op","read"))
         val pending=PendingRead(operation)
         pendingReads.getOrPut(binder){mutableSetOf()}.add(pending)
+        val began=SystemClock.elapsedRealtime()
         Thread({
             val result=runCatching{operation.use{it.execute()}}
+            val elapsed=SystemClock.elapsedRealtime()-began
             main.post {
                 pendingReads[binder]?.let { reads -> reads.remove(pending);if(reads.isEmpty())pendingReads.remove(binder) }
                 try {
                     if(clients[binder]?.first==owner) {
                         val invalid=pending.failure ?: if(config==null)AudioFailure("CONFIG_UNAVAILABLE","Audio configuration service unavailable")else null
-                        if(invalid!=null)respondFailure(reply,requestId,invalid)
+                        if(invalid!=null){releaseIfOpen(retained);respondFailure(reply,requestId,invalid)}
                         else result.fold({ snapshot ->
                         updateConfiguration(snapshot,updatePolicy=false)
-                        receiveWithSnapshot(retained,config)
-                    },{respondFailure(reply,requestId,it as? AudioFailure ?: AudioFailure("CONFIG_UNAVAILABLE","Audio configuration service unavailable"))})
-                    }
+                        receiveWithSnapshot(retained,config,elapsed)
+                    },{releaseIfOpen(retained);respondFailure(reply,requestId,it as? AudioFailure ?: AudioFailure("CONFIG_UNAVAILABLE","Audio configuration service unavailable"))})
+                    } else releaseIfOpen(retained)
                 }finally{retained.recycle()}
             }
         },"audio-settings-read").start()
+    }
+    /**
+     * One PNG of the screen the caller's MOSS-Live session is sharing, for a delegated task. The reply
+     * carries a read-only pipe in `file`; pixels never travel as JSON. Refused unless that session is
+     * sharing an unmasked screen, the device is unlocked and assistant screenshots are allowed.
+     */
+    private fun snapshot(reply: Messenger,requestId: String,owner: String,id: String) {
+        val request=runtime.request(owner,id)
+        if(request.purpose!="LIVE_TALK" || request.profileId!=AudioProfiles.LIVE_MOSS || runtime.status(owner,id).phase!=AudioPhase.Running)
+            throw AudioFailure("SESSION_CHANGED","Live Talk is not running")
+        if(!MossLiveDriver.screenShared)throw AudioFailure("SCREENSHOT_UNAVAILABLE","Share the screen in Live Talk first")
+        if(getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked || !getSystemService(PowerManager::class.java).isInteractive)
+            throw AudioFailure("DEVICE_LOCKED","Unlock the device first")
+        if(android.provider.Settings.Secure.getInt(contentResolver,"assist_screenshot_enabled",1)==0)
+            throw AudioFailure("SCREENSHOT_UNAVAILABLE","Assistant screenshots are turned off")
+        Thread({
+            try {
+                val file=LiveVideoIo.snapshot(this)
+                main.post {
+                    try {
+                        reply.send(Message.obtain(null,1).apply { data=Bundle().apply {
+                            putString("json",JSONObject().put("protocol","taku/0.1").put("type","response").put("id",requestId).put("ok",true)
+                                .put("result",JSONObject().put("format","png")).toString())
+                            putParcelable("file",file)
+                        } })
+                    } catch(_: RemoteException) { } finally { runCatching { file.close() } }
+                }
+            } catch(e: Exception) { main.post { respondFailure(reply,requestId,e) } }
+        },"audio-live-snapshot").start()
     }
     private fun respond(reply: Messenger,id: String,result: JSONObject) {
         send(reply,JSONObject().put("protocol","taku/0.1").put("type","response").put("id",id).put("ok",true).put("result",result))
@@ -245,14 +659,110 @@ class AudioEngineService : Service() {
             .put("targetLanguage",request.targetLanguage).put("targetPackage",request.targetPackage).put("output",request.output).put("originalAudio",request.originalAudio)
             .putDictation(runtime.dictationMetadata(owner,id),request.profileId,request.language,runtime.drainDeadlineMonotonicMs(owner,id))
     }
+    private fun releaseIfOpen(message: Message) { if(message.data.getString("method","")=="audio.session.open")releaseUnclaimedPromotion() }
+    private val promotionTimeout=Runnable { releaseUnclaimedPromotion() }
+    /**
+     * A promotion no Live Talk session has claimed (open refused before a session existed, the bind
+     * failed, or the client went away) leaves the foreground, so no listening notification or started
+     * service outlives it. A running speech or Live session keeps the foreground it owns.
+     */
+    private fun releaseUnclaimedPromotion() {
+        main.removeCallbacks(promotionTimeout)
+        if(speechSession==null && synchronized(foregroundLock){foreground!=null})endForeground()
+    }
+    private fun promoteLiveForeground() {
+        val notifications=getSystemService(android.app.NotificationManager::class.java)
+        notifications.createNotificationChannel(android.app.NotificationChannel("audio-reading","Read aloud",android.app.NotificationManager.IMPORTANCE_LOW))
+        synchronized(foregroundLock) {
+            val active=foreground ?: foregroundNotification("Taku Live Talk",LIVE_LISTENING,true).also {
+                foreground=it;foregroundTitle="Taku Live Talk";liveStandbyText=LIVE_LISTENING;liveVideoText=null
+            }
+            foregroundMicrophone=true
+            if(runCatching { startForeground(100,active,foregroundTypes()) }.isFailure) {
+                foregroundMicrophone=false
+                runCatching { startForeground(100,active,foregroundTypes()) }
+            }
+        }
+        if(speechSession==null) { main.removeCallbacks(promotionTimeout); main.postDelayed(promotionTimeout,PROMOTION_GRACE_MS) }
+    }
     private fun showPlaybackNotification(title: String,microphone: Boolean=false) {
         val notifications=getSystemService(android.app.NotificationManager::class.java)
         notifications.createNotificationChannel(android.app.NotificationChannel("audio-reading","Read aloud",android.app.NotificationManager.IMPORTANCE_LOW))
+        val live=title=="Taku Live Talk"
+        val notification=foregroundNotification(title,if(live)LIVE_LISTENING else "Tap to stop",live)
+        synchronized(foregroundLock) {
+            foreground=notification;foregroundTitle=title;foregroundMicrophone=microphone;foregroundProjection=false
+            liveStandbyText=LIVE_LISTENING;liveVideoText=null
+            startForeground(100,notification,foregroundTypes())
+        }
+    }
+    private fun foregroundNotification(title: String,text: String,live: Boolean): android.app.Notification {
         val stop=android.app.PendingIntent.getBroadcast(this,1,Intent("org.agentos.audio.STOP_PLAYBACK").setPackage(packageName),android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification=android.app.Notification.Builder(this,"audio-reading").setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
-            .setContentTitle(title).setContentText("Tap to stop").setOngoing(true)
+        // Live Talk keeps running on the lock screen; its notification shows only non-private status there.
+        return android.app.Notification.Builder(this,"audio-reading").setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
+            .setContentTitle(title).setContentText(text).setOngoing(true).setOnlyAlertOnce(true)
+            .setVisibility(if(live)android.app.Notification.VISIBILITY_PUBLIC else android.app.Notification.VISIBILITY_PRIVATE)
             .addAction(android.app.Notification.Action.Builder(null,"Stop",stop).build()).build()
-        startForeground(100,notification,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or if(microphone)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
+    }
+    /** Guards the foreground notification and its types; the video thread and the main thread both change them. */
+    private val foregroundLock=Any()
+    private var foreground: android.app.Notification?=null
+    private var foregroundTitle=""
+    private var foregroundMicrophone=false
+    private var foregroundProjection=false
+    private var liveStandbyText=LIVE_LISTENING
+    private var liveVideoText: String?=null
+    private fun foregroundTypes()=android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+        (if(foregroundMicrophone)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+        (if(foregroundProjection)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
+    /** Leaves the foreground; afterwards no late video callback can bring the notification back. */
+    private fun endForeground() {
+        if(wakeArmed && !destroying) { showWakeNotification();main.removeCallbacks(wakeTick);main.post(wakeTick);return }
+        synchronized(foregroundLock) {
+            foreground=null;foregroundProjection=false;liveVideoText=null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+        stopSelf()
+    }
+    /**
+     * Adds the media-projection foreground type only while screen capture runs and drops it as soon
+     * as it stops. Once the session's foreground has ended this never starts it again: a
+     * request to add a type fails, and a request to drop one is a no-op.
+     */
+    override fun videoForeground(projection: Boolean) {
+        synchronized(foregroundLock) {
+            if(foreground==null || speechSession==null) {
+                if(projection)throw AudioFailure("SESSION_CHANGED","Live Talk has ended")
+                return
+            }
+            foregroundProjection=projection
+            try { startForeground(100,foreground!!,foregroundTypes()) }
+            catch(e: Exception) {
+                foregroundProjection=false
+                runCatching { startForeground(100,foreground!!,foregroundTypes()) }
+                if(projection)throw AudioFailure("PERMISSION_DENIED","Video capture is not allowed right now")
+            }
+        }
+    }
+    /** Keeps the lock-screen notification true to what Live Talk is doing, without private content. */
+    private fun liveNotification(event: LiveAudioEvent) {
+        synchronized(foregroundLock) {
+            if(foreground==null || foregroundTitle!="Taku Live Talk")return
+            when(event) {
+                is LiveAudioEvent.Standby -> liveStandbyText=when {
+                    event.state==LiveStandbyPolicy.HOT -> "Standing by · speak to continue"
+                    event.state==LiveStandbyPolicy.COLD && event.reason=="call" -> "Paused for a call"
+                    event.state==LiveStandbyPolicy.COLD && event.reason=="media" -> "Paused while media plays"
+                    event.state==LiveStandbyPolicy.COLD -> "Standing by on this phone · speak to reconnect"
+                    else -> LIVE_LISTENING
+                }
+                is LiveAudioEvent.Video -> liveVideoText=if(!event.active)null else "Sharing your screen"
+                else -> return
+            }
+            val notification=foregroundNotification(foregroundTitle,listOfNotNull(liveVideoText,liveStandbyText).joinToString(" · "),true)
+            foreground=notification
+            runCatching { getSystemService(android.app.NotificationManager::class.java).notify(100,notification) }
+        }
     }
     private fun capabilities(uid: Int,owner: String,filter: JSONObject,snapshot: JSONObject?=config): JSONObject {
         val dictationView=dictationResolver.inspect(snapshot ?: JSONObject())
@@ -285,7 +795,7 @@ class AudioEngineService : Service() {
         }
         val resource=runtime.resources(owner)
         val permissions=JSONObject()
-        for(name in listOf("RECORD_AUDIO","CAPTURE_AUDIO_OUTPUT","MODIFY_AUDIO_ROUTING","CALL_AUDIO_INTERCEPTION","POST_NOTIFICATIONS"))permissions.put(name,checkSelfPermission("android.permission.$name")==PackageManager.PERMISSION_GRANTED)
+        for(name in listOf("RECORD_AUDIO","CAPTURE_AUDIO_OUTPUT","CAPTURE_VIDEO_OUTPUT","MODIFY_AUDIO_ROUTING","CALL_AUDIO_INTERCEPTION","POST_NOTIFICATIONS"))permissions.put(name,checkSelfPermission("android.permission.$name")==PackageManager.PERMISSION_GRANTED)
         val mode=getSystemService(android.media.AudioManager::class.java).mode
         val inCall=mode==android.media.AudioManager.MODE_IN_CALL || mode==android.media.AudioManager.MODE_IN_COMMUNICATION
         val common=mutableListOf<String>()
@@ -330,6 +840,7 @@ class AudioEngineService : Service() {
                     val configured=when {
                         profile in AudioProfiles.fal -> fal
                         profile==AudioProfiles.LIVE_GEMINI -> geminiConfigured(snapshot)
+                        profile==AudioProfiles.LIVE_MOSS -> mossConfigured(snapshot)
                         profile=="local-hybrid" -> textConfigured
                         else -> true
                     }
@@ -348,7 +859,9 @@ class AudioEngineService : Service() {
             .put("requiresMicrophone",true).put("readyRecognitionLanguages",languages).put("qualityVerified",false)
         return JSONObject().put("speechInterruption",interruption).put("availability",availability).put("permissions",permissions).put("consumerAuthorized",authorizedConsumer(uid,snapshot))
             .put("dictation",JSONObject().put("assistant-entry",dictationView.toJson()))
-            .put("live",JSONObject().put("configured",if(liveProfile(snapshot)==AudioProfiles.LIVE_GEMINI)geminiConfigured(snapshot) else fal).put("profileId",liveProfile(snapshot)).put("echoCancelerAvailable",android.media.audiofx.AcousticEchoCanceler.isAvailable()).put("qualityVerified",false))
+            .put("live",JSONObject().put("configured",liveConfigured(snapshot)).put("profileId",liveProfile(snapshot)).put("echoCancelerAvailable",android.media.audiofx.AcousticEchoCanceler.isAvailable()).put("qualityVerified",false)
+                .put("video",JSONObject().put("providers",org.json.JSONArray().put(AudioProfiles.LIVE_MOSS))
+                    .put("screen",if(checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT)==PackageManager.PERMISSION_GRANTED)"system" else "consent")))
             .put("resourceState",JSONObject().put("busy",resource.busy).put("purpose",resource.purpose).put("profileId",resource.profileId).put("phase",resource.phase?.name ?: "Idle")
                 .put("ownedByCaller",resource.ownedByCaller).put("previousRestoreConfirmed",resource.previousRestoreConfirmed ?: JSONObject.NULL))
             .put("availabilityScope","Local prerequisites only; source, remote authorization and connectivity are checked at open")
@@ -368,5 +881,7 @@ class AudioEngineService : Service() {
         pendingReads.remove(binder)?.forEach{it.operation.close()}
         clients.remove(binder)?.let { (owner,death) -> runtime.disconnect(owner); binder.unlinkToDeath(death,0) }
     }
-    override fun onDestroy() { unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); clients.keys.toList().forEach(::disconnect); super.onDestroy() }
+    override fun onDestroy() { transitions.record("engine","stopped",if(wakeArmed)"wake_armed" else "idle");destroying=true;disarmWake(forget=false);endForeground();unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); clients.keys.toList().forEach(::disconnect)
+        if(liveHttpCreated) { liveHttp.dispatcher.executorService.shutdown(); liveHttp.connectionPool.evictAll() }
+        super.onDestroy() }
 }

@@ -29,9 +29,19 @@ private fun LiveAudioEvent.json(): JSONObject = JSONObject().apply {
         is LiveAudioEvent.Output -> put("kind","Output").put("responseId",event.responseId).put("text",event.text).put("final",event.final)
         is LiveAudioEvent.Playback -> put("kind","Playback").put("responseId",event.responseId).put("state",event.state)
         is LiveAudioEvent.ResponseDone -> put("kind","ResponseDone").put("responseId",event.responseId).put("itemId",event.itemId)
-        is LiveAudioEvent.Tool -> put("kind","Tool").put("callId",event.callId).put("itemId",event.itemId).put("action",event.action).put("text",event.text)
+        is LiveAudioEvent.Tool -> put("kind","Tool").put("callId",event.callId).put("itemId",event.itemId).put("action",event.action).put("text",event.text).put("args",event.args)
         is LiveAudioEvent.Mic -> put("kind","Mic").put("muted",event.muted)
         is LiveAudioEvent.Speech -> put("kind","Speech").put("active",event.active)
         is LiveAudioEvent.TaskResult -> put("kind","TaskResult").put("offerId",event.offerId).put("sent",event.sent)
+        is LiveAudioEvent.ToolDelivered -> put("kind","ToolDelivered").put("callId",event.callId)
+        is LiveAudioEvent.ToolCancelled -> put("kind","ToolCancelled").put("callId",event.callId).put("reason",event.reason)
+        is LiveAudioEvent.Standby -> put("kind","Standby").put("state",event.state).put("reason",event.reason).put("wakeMode",event.wakeMode).put("wakeWord",event.wakeWord)
+        is LiveAudioEvent.Video -> put("kind","Video").put("source",event.source).put("active",event.active).put("masked",event.masked).put("reason",event.reason).put("phase",event.phase)
+        is LiveAudioEvent.Connection -> put("kind","Connection").put("phase",event.phase).put("rttMs",event.rttMs ?: JSONObject.NULL).put("quality",event.quality).put("uploadQueueBytes",event.uploadQueueBytes)
+            .apply{event.timings?.let{put("timings",timingJson(it))}}
+        is LiveAudioEvent.Route -> put("kind","Route").put("device",event.device).put("reason",event.reason)
     }
 }
+
+/** Connect breakdown as JSON; an unreached stage stays an explicit null, never 0. */
+internal fun timingJson(timings: Map<String,Any?>): JSONObject = JSONObject().apply { for((key,value) in timings) put(key,value ?: JSONObject.NULL) }
