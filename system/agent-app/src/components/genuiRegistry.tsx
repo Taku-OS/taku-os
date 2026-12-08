@@ -5,7 +5,7 @@ import {defineRegistry} from '@json-render/react-native';
 import {catalog} from '../model/genuiCatalog';
 import {radii, spacing} from '../feed/feedTokens';
 import {FeedButton, FeedCornerTag, FeedDivider, FeedHeader, FeedIcon, FeedInset, FeedItem, FeedPlaceholder, FeedPressable, FeedProgress, FeedSpinner, FeedStatus, FeedSurface, FeedTags, FeedText, FeedValue} from '../feed/feedVisual';
-import {Collection, MediaSurface, Metric, Overlay, Progress, RouteView, TimeDisplay, safeUrl} from './genuiWidgets';
+import {Collection, MediaSurface, Metric, Overlay, Progress, RouteView, TimeDisplay} from './genuiWidgets';
 import {ChoiceGroup, ControlledCheckbox, ControlledSwitch, ControlledText, Counter, Field, RangeEditor} from './genuiInputs';
 import {AssemblyRegion, CardBodyRegions, ProgressiveImage, useRegionSkeleton} from './genuiAssembly';
 import {AssistantBubble} from '../chat/ChatSurfaces';
@@ -15,6 +15,7 @@ import {useChatAppearance} from '../chat/chatTheme';
 import type {Tone} from '../feed/feedTokens';
 import {presetRenderers} from './presets';
 import {Chart} from './genuiChart';
+import {cardImageUri} from '../model/cardImage';
 
 const align = {start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch'} as const;
 const justify = {start: 'flex-start', center: 'center', end: 'flex-end', between: 'space-between'} as const;
@@ -44,7 +45,7 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
       {props.subtitle ? <FeedText text={props.subtitle} variant="body-lg" tone={tone} links/> : subtitleWaiting ? <FeedPlaceholder kind="text"/> : null}
       <CardBodyRegions>{children}</CardBodyRegions>
     </AssistantBubble>;
-    return <FeedSurface kind="card"><View style={styles.cardBody}>
+    return <FeedSurface kind="card" scene={props.scene ?? undefined}><View style={styles.cardBody}>
       {props.title ? <FeedHeader title={props.title}/> : titleWaiting ? <FeedPlaceholder kind="text"/> : null}
       {props.subtitle ? <FeedText text={props.subtitle} variant="body-sm" tone="secondary"/> : subtitleWaiting ? <FeedPlaceholder kind="text"/> : null}
       <CardBodyRegions>{children}</CardBodyRegions>
@@ -76,11 +77,11 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
     <View style={styles.itemBody}><FeedText text={props.title} variant="body-md-medium" lines={2}/>{props.subtitle && <FeedText text={props.subtitle} variant="body-sm" tone="secondary"/>}</View>
   </FeedItem>,
   Image: ({props}) => {
-    const src = safeUrl(props.src);
+    const src = cardImageUri(props.src);
     return src ? <ProgressiveImage src={src} label={props.alt} width={dimension(props.width)} height={dimension(props.height)} aspectRatio={props.aspectRatio} radius={props.radius} fit={props.fit}/> : null;
   },
   Avatar: ({props}) => {
-    const size = {sm: 28, md: 40, lg: 56}[props.size ?? 'md'], src = safeUrl(props.src);
+    const size = {sm: 28, md: 40, lg: 56}[props.size ?? 'md'], src = cardImageUri(props.src);
     return <View style={{width: size, height: size}}><FeedInset radius={radii.full}><View style={[styles.avatar, {width: size, height: size}]}>
       {src ? <ProgressiveImage src={src} width={size} height={size} radius={radii.full}/> : <FeedText text={props.initials ?? ''} variant="body-sm"/>}
     </View></FeedInset></View>;

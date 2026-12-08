@@ -14,7 +14,7 @@ final class HarnessCatalog {
             JSONObject manifest=new JSONObject(asset("assets/native/reply-contract.json"));
             if(!"taku.reply-contract/1".equals(manifest.optString("schema"))||!"taku.reply/1".equals(manifest.optString("protocol")))
                 throw new IOException("Unsupported reply contract");
-            JSONObject hashed=new JSONObject(manifest.toString());hashed.remove("contractHash");hashed.remove("prompt");
+            JSONObject hashed=new JSONObject(manifest.toString());hashed.remove("contractHash");hashed.remove("prompt");hashed.remove("layoutGuide");
             if(!MainReplyStream.manifestHash(hashed).equals(manifest.getString("contractHash")))throw new IOException("Reply contract integrity failure");
             JSONObject components=manifest.getJSONObject("components");
             for(java.util.Iterator<String> names=components.keys();names.hasNext();) {
@@ -26,7 +26,7 @@ final class HarnessCatalog {
             for(java.util.Iterator<String> names=actions.keys();names.hasNext();) {
                 String name=names.next();schema(actions.getJSONObject(name).getJSONObject("params"),name.equals("setState"));
             }
-            manifest.getString("prompt");replyContract=manifest;
+            manifest.getString("prompt");manifest.getString("layoutGuide");replyContract=manifest;
         }
         return replyContract;
     }

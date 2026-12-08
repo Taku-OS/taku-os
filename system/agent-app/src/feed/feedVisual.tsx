@@ -1,10 +1,10 @@
 import {readableIconAsset, type Backdrop} from './feedContrast';
-import React, {useEffect, useLayoutEffect, useMemo, useRef, type ReactNode} from 'react';
+import React, {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {ActivityIndicator, Image, Linking, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View} from 'react-native';
 import Slider from '@react-native-community/slider';
-import Svg, {Path, SvgAst, parse} from 'react-native-svg';
+import Svg, {Defs, LinearGradient, Path, Rect, Stop, SvgAst, parse} from 'react-native-svg';
 import {ICONS, type IconName} from './feedCatalog';
-import {accent, containsCjk, content, frosted, main, radii, shell, surface, textStyle, tones, type Fill, type TextVariant, type Tone} from './feedTokens';
+import {accent, containsCjk, content, frosted, main, radii, scenes, shell, surface, textStyle, tones, type Fill, type Scene, type TextVariant, type Tone} from './feedTokens';
 import {CardThemeContext, fillColor, palette, toneColor, useCardTheme, usePalette} from './cardTheme';
 import {imageUri, isSvg, useSvgAsset} from './assets';
 import {splitValue} from './value';
@@ -122,11 +122,29 @@ export function FeedHeader({title, icon, wordmark, wordmarkWidth, trailing, trai
       </View> : null}
   </View>;
 }
-export function FeedSurface({kind, children}: {kind: 'card' | 'control' | 'sheet'; children: ReactNode}) {
+export function FeedSurface({kind, scene, children}: {kind: 'card' | 'control' | 'sheet'; scene?: Scene; children: ReactNode}) {
   const theme = useCardTheme();
+  if (kind === 'card' && scene) return <SceneSurface scene={scene}>{children}</SceneSurface>;
   // A sheet floats over the dark chat as an opaque panel; cards and controls are glass.
   const dark = theme === 'dark' ? {backgroundColor: kind === 'sheet' ? '#262626' : palette.dark.card} : null;
   return <View style={[kind === 'control' ? styles.surfaceControl : kind === 'sheet' ? styles.sheet : styles.surfaceCard, dark]}>{children}</View>;
+}
+/**
+ * A card on a named scene: the scene's gradient, with its content in the dark card theme (light text
+ * and white-tint fills) whatever theme the host draws in. Until the card is measured the top colour
+ * fills it.
+ */
+function SceneSurface({scene, children}: {scene: Scene; children: ReactNode}) {
+  const [top, bottom] = scenes[scene], gradient = `scene-${useId().replace(/[^A-Za-z0-9_-]/g, '')}`;
+  const [size, setSize] = useState({width: 0, height: 0});
+  return <View style={[styles.surfaceCard, {backgroundColor: top}]}
+    onLayout={event => { const {width, height} = event.nativeEvent.layout; setSize(old => old.width === width && old.height === height ? old : {width, height}); }}>
+    {size.width > 0 && size.height > 0 && <Svg pointerEvents="none" width={size.width} height={size.height} style={StyleSheet.absoluteFill}>
+      <Defs><LinearGradient id={gradient} x1="0" y1="0" x2="0" y2="1"><Stop offset="0" stopColor={top}/><Stop offset="1" stopColor={bottom}/></LinearGradient></Defs>
+      <Rect x={0} y={0} width={size.width} height={size.height} fill={`url(#${gradient})`}/>
+    </Svg>}
+    <CardThemeContext.Provider value="dark">{children}</CardThemeContext.Provider>
+  </View>;
 }
 export function FeedInset({children, fill = 'content-100', radius = radii.xl}: {children: ReactNode; fill?: Fill; radius?: number}) {
   return <View style={[styles.inset, {backgroundColor: fillColor(fill, useCardTheme()), borderRadius: radius}]}>{children}</View>;

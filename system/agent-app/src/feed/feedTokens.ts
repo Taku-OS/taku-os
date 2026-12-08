@@ -29,6 +29,19 @@ export const fills = {
 } as const;
 export type Fill = keyof typeof fills;
 
+/**
+ * Named scenes a composed card may be drawn on (top and bottom of a vertical gradient). A card picks
+ * a name, never a colour (docs/gui-card-refactor-proposal.md §7). Each is deep enough that the dark
+ * card theme's white text stays readable on it in every chat appearance, Panel and Feed: primary
+ * text at least 4.5:1 and tertiary text at least 3:1 on an inset (feedContrast.test.mjs).
+ */
+export const scenes = {
+  sky: ['#1A4A94', '#2862B0'], ocean: ['#0D4560', '#156078'], forest: ['#1B4F3B', '#256649'], sunset: ['#8C3220', '#A8482A'],
+  rose: ['#7E2649', '#97385C'], dusk: ['#35295F', '#5A3B80'], night: ['#131929', '#283249'],
+} as const satisfies Record<string, readonly [string, string]>;
+export type Scene = keyof typeof scenes;
+export const SCENE_NAMES = Object.keys(scenes) as [Scene, ...Scene[]];
+
 export type TextVariant =
   | 'heading-2xl' | 'heading-xl' | 'heading-lg'
   | 'body-xl' | 'body-xl-medium' | 'body-lg' | 'body-lg-medium' | 'body-md' | 'body-md-medium' | 'body-sm' | 'body-sm-medium';

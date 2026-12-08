@@ -518,6 +518,60 @@ public final class MainReplyHostTest {
     }
 
 
+    private static String composedBegin(String scene) {return line(new JSONObject().put("n",1).put("type","begin").put("catalogVersion",contract.getString("catalogVersion")).put("mode","card").put("title","Saturday in Kyoto").put("scene",scene).toString());}
+    /** Composed replies without element records are laid out natively, as the app's templateSpec does. */
+    private static void composed() throws Exception {
+        String prompt=contract.getString("prompt");
+        int at=prompt.indexOf("Composed reply example");
+        String last="{\"n\":7,\"type\":\"done\"}";
+        String wire=prompt.substring(prompt.indexOf("@taku.reply/1\n",at),prompt.indexOf(last,at)+last.length())+"\n";
+        check(!wire.contains("\"element\""),"The prompt's composed example has no element records");
+        MainReplyStream example=stream();example.push(wire.substring(0,wire.indexOf("{\"n\":4")));
+        check(phase(example).equals("streaming")&&!example.snapshot().isNull("card"),"An automatically laid out card shows before done");
+        example.push(wire.substring(wire.indexOf("{\"n\":4")));example.finish("completed");
+        check(phase(example).equals("completed"),"The prompt's composed example completes: "+example.snapshot());
+        JSONObject nodes=elements(example);
+        check(nodes.getJSONObject("root").getJSONObject("props").getString("scene").equals("sky"),"The begin record's scene is the Card's scene");
+        check(nodes.getJSONObject("block-rain").getString("type").equals("Metric")&&nodes.getJSONObject("block-indoor").getString("type").equals("Collection"),"Each block is drawn as its own widget");
+        check(nodes.getJSONObject("root").getJSONArray("children").toList().equals(List.of("block-rain","block-indoor","actions")),"Blocks in order, then the buttons");
+        check(nodes.getJSONObject("action-plan").getJSONObject("on").getJSONObject("press").getJSONObject("params").getJSONObject("text").getString("$state").equals("/data/actionsById/plan/reply"),"Buttons are the declared reply actions");
+
+        String cache="taku-media://cache/"+"d".repeat(64);
+        String rich="@taku.reply/1\n"+composedBegin("dusk")
+            +line("{\"n\":2,\"type\":\"block\",\"id\":\"lead\",\"kind\":\"text\",\"text\":\"Rain after lunch, so the afternoon is indoors.\"}")
+            +line("{\"n\":3,\"type\":\"block\",\"id\":\"rain\",\"kind\":\"metric\",\"title\":\"Chance of rain\",\"value\":{\"type\":\"number\",\"value\":70,\"unit\":\"%\"},\"config\":{\"size\":\"medium_size\",\"group\":\"weather\"}}")
+            +line("{\"n\":4,\"type\":\"block\",\"id\":\"high\",\"kind\":\"metric\",\"title\":\"High\",\"value\":{\"type\":\"number\",\"value\":18,\"unit\":\"C\"},\"config\":{\"group\":\"weather\"}}")
+            +line("{\"n\":5,\"type\":\"block\",\"id\":\"indoor\",\"kind\":\"collection\",\"title\":\"Indoor picks\",\"items\":[{\"id\":\"museum\",\"label\":\"Kyoto National Museum\",\"detail\":\"Open 9:30 to 17:00.\",\"image\":\""+cache+"\"},{\"id\":\"nishiki\",\"label\":\"Nishiki Market\",\"image\":\"taku-media://app-icon/com.example.market\"}]}")
+            +line("{\"n\":6,\"type\":\"block\",\"id\":\"pick\",\"kind\":\"choices\",\"title\":\"Lunch\",\"items\":[{\"id\":\"ramen\",\"label\":\"Ramen\"},{\"id\":\"tofu\",\"label\":\"Tofu\"}]}")
+            +line("{\"n\":7,\"type\":\"block\",\"id\":\"photo\",\"kind\":\"media\",\"title\":\"Your photo\",\"image\":\"taku-media://attachment/0f8fad5b-d9cb-469f-a165-70867728950e\",\"config\":{\"mediaType\":\"image\"}}")
+            +line("{\"n\":8,\"type\":\"action\",\"id\":\"go\",\"label\":\"Book lunch\",\"reply\":\"Book the lunch I picked.\",\"style\":\"primary\"}")
+            +done(9);
+        MainReplyStream full=stream();full.push(rich);full.finish("completed");
+        check(phase(full).equals("completed"),"Every composed kind is laid out without element records: "+full.snapshot());
+        nodes=elements(full);
+        check(nodes.getJSONObject("block-rain").getJSONArray("children").getString(0).equals("block-high")&&!nodes.getJSONObject("root").getJSONArray("children").toList().contains("block-high"),"A sized metric holds its group's details");
+        check(nodes.getJSONObject("action-go").getJSONObject("on").getJSONObject("press").getJSONObject("params").getJSONArray("select").getString(0).equals("/ui/collections/pick/selectedItemIds"),"Buttons send the user's choice");
+        // The app lays out this same request with templateSpec (agent-app src/model/composedReply.test.mjs).
+        File fixture=new File("system/agent-app/src/model/composedReplyFixture.json");
+        if("1".equals(System.getenv("TAKU_WRITE_COMPOSED_FIXTURE")))Files.writeString(fixture.toPath(),full.snapshot().toString(2)+"\n");
+        JSONObject expected=json(Files.readString(fixture.toPath()));
+        check(expected.getJSONObject("card").similar(full.snapshot().getJSONObject("card"))&&expected.getString("readableText").equals(full.snapshot().getString("readableText")),"The broker's automatic layout matches the app's fixture");
+
+        MainReplyStream own=stream();own.push("@taku.reply/1\n"+composedBegin("forest")+line(BLOCK)+line(ROOT)+line(COLLECTION)+line(MONDAY)+done(6));own.finish("completed");
+        check(phase(own).equals("completed")&&elements(own).getJSONObject("root").getJSONObject("props").getString("scene").equals("forest")&&elements(own).has("forecast-view")&&!elements(own).has("block-forecast"),"A model's own elements replace the automatic layout and keep the scene");
+        MainReplyStream later=stream();later.push("@taku.reply/1\n"+begin()+line(BLOCK)+line("{\"n\":3,\"type\":\"card\",\"scene\":\"night\"}")+done(4));later.finish("completed");
+        check(phase(later).equals("completed")&&elements(later).getJSONObject("root").getJSONObject("props").getString("scene").equals("night"),"A card record may set the scene");
+        MainReplyStream presetScene=stream();presetScene.push("@taku.reply/1\n"+composedBegin("sky")+presetRecord(2,"answer","flight",FLIGHT,null)+done(3));presetScene.finish("completed");
+        check(phase(presetScene).equals("completed")&&!elements(presetScene).getJSONObject("root").getJSONObject("props").has("scene"),"A preset keeps its own surface");
+        String[] refused={
+            "@taku.reply/1\n"+composedBegin("crimson"),
+            "@taku.reply/1\n"+composedBegin("sky").replace("\"sky\"","\"#ff0000\""),
+            "@taku.reply/1\n"+composedBegin("sky")+line("{\"n\":2,\"type\":\"card\",\"scene\":\"night\"}"),
+            "@taku.reply/1\n"+begin()+line("{\"n\":2,\"type\":\"block\",\"id\":\"p\",\"kind\":\"preset\",\"text\":\"x\"}")
+        };
+        for(String bad:refused){MainReplyStream stream=stream();stream.push(bad);check(code(stream).equals("INVALID_REPLY_RECORD"),"Only a named, unchanged scene and no preset blocks: "+bad);}
+    }
+
     private static JSONObject byId(JSONArray rows,String id) {for(int i=0;i<rows.length();i++)if(rows.getJSONObject(i).optString("id").equals(id))return rows.getJSONObject(i);return null;}
     private static String panelBegin() {return line(new JSONObject().put("n",1).put("type","begin").put("catalogVersion",contract.getString("catalogVersion")).put("mode","panel").put("title","Kyoto").toString());}
     private static String module(int n,String id,String preset,String data,String span,String actions) {
@@ -578,9 +632,9 @@ public final class MainReplyHostTest {
 
     public static void main(String[] args) throws Exception {
         contract=json(Files.readString(new File(args[0]).toPath()));
-        JSONObject hashed=new JSONObject(contract.toString());hashed.remove("contractHash");hashed.remove("prompt");
+        JSONObject hashed=new JSONObject(contract.toString());hashed.remove("contractHash");hashed.remove("prompt");hashed.remove("layoutGuide");
         check(MainReplyStream.manifestHash(hashed).equals(contract.getString("contractHash")),"Native canonical encoding matches the real exporter manifest hash");
-        incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();presets();panelModules();
+        incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();presets();panelModules();composed();
         System.out.println("MainReplyHostTest: "+assertions+" assertions passed");
     }
 }

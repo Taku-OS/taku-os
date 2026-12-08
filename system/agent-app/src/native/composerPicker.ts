@@ -42,18 +42,9 @@ export const onComposerAttachment = (listener: (threadId: string) => void): {rem
   nativePicker?.addListener?.('onComposerAttachment', event => { if (typeof event.threadId === 'string') listener(event.threadId); })
     ?? {remove() {}};
 
+// Card image URIs live with the one reader of card image references.
+export {appIconUri, cardMediaUri, sentImageUri} from '../model/cardImage';
+
 /** A small JPEG of an image attachment in [threadId]'s draft, served by the system gateway. */
-/** An image already sent in a conversation (its stored file ID): a thumbnail, or the image to view. */
-export const sentImageUri = (fileId: string, thumb: boolean): string =>
-  `content://org.agentos.assistant.agent-gateway/sent/${encodeURIComponent(fileId)}${thumb ? '?size=thumb' : ''}`;
-
-/** A card image the agent cropped from its screen or fetched for a public entity (broker CardMedia). */
-export const cardMediaUri = (kind: 'crop' | 'cache', hash: string): string =>
-  `content://org.agentos.assistant.agent-gateway/media/${kind}/${hash}`;
-
-/** The icon of an app installed on the phone, drawn by the system gateway (a card's brand or app logo). */
-export const appIconUri = (packageName: string): string =>
-  `content://org.agentos.assistant.agent-gateway/app-icon/${encodeURIComponent(packageName)}`;
-
 export const attachmentPreviewUri = (threadId: string, attachmentId: string): string =>
   `content://org.agentos.assistant.agent-gateway/attachment/${encodeURIComponent(attachmentId)}?threadId=${encodeURIComponent(threadId)}`;

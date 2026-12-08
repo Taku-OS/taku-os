@@ -1,7 +1,7 @@
 import {schema} from '@json-render/react-native/schema';
 import {defineCatalog} from '@json-render/core';
 import {z} from 'zod';
-import {TEXT_VARIANTS} from '../feed/feedTokens.ts';
+import {SCENE_NAMES, TEXT_VARIANTS} from '../feed/feedTokens.ts';
 import {ICONS} from '../feed/feedCatalog.ts';
 import {validUiValue} from './genui.ts';
 import {presetComponents} from './presets.ts';
@@ -21,7 +21,7 @@ const box = {gap: space.optional(), padding: space.optional(), paddingX: space.o
 const control = {disabled: z.boolean().optional(), busy: z.boolean().optional(), selected: z.boolean().optional()};
 const textInput = {value: z.string().nullish(), label: z.string().optional(), placeholder: z.string().optional(), disabled: z.boolean().optional()};
 const components = {
-  Card: {props: z.strictObject({title: z.string().optional(), subtitle: z.string().optional(), surface: z.enum(['card', 'none']).optional(), layout: z.enum(['stack', 'grid']).optional()}), slots: ['default'], description: 'Single canonical Feed card surface. surface none only hosts presets, which draw their own; layout grid lays Panel modules out by their span.'},
+  Card: {props: z.strictObject({title: z.string().optional(), subtitle: z.string().optional(), surface: z.enum(['card', 'none']).optional(), layout: z.enum(['stack', 'grid']).optional(), scene: z.enum(SCENE_NAMES).optional()}), slots: ['default'], description: 'Single canonical Feed card surface. surface none only hosts presets, which draw their own; layout grid lays Panel modules out by their span. scene draws the card on a named colour scene with light text (set by the begin/card record scene).'},
   Column: {props: z.strictObject(box), slots: ['default'], description: 'Vertical structural stack with Feed spacing.'},
   Row: {props: z.strictObject(box), slots: ['default'], description: 'Horizontal structural stack; wrap long controls.'},
   Spacer: {props: z.strictObject({size: space.optional(), flex}), slots: [], description: 'Fixed or flexible empty space.'},

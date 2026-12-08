@@ -114,6 +114,10 @@ final class PhoneNativeTools {
       + " pageUrl is the https page your facts came from; imageUrl is optional and used only when that page shows it, otherwise the page's cover image is taken."
       + " Returns {image:'taku-media://cache/<hash>',source} for a preset's image field. Never use it for private content, people or search-result pages.",
     new JSONObject().put("pageUrl",string(2048)).put("imageUrl",string(2048)).put("entity",string(120)),"pageUrl","entity"));
+  tools.put(tool("card_layout_guide",
+    "Read-only. The rules for laying out a composed reply card yourself with element records: bindings, buttons, editable controls and every component's props."
+      + " Taku lays a composed card out automatically from its blocks; call this only when that layout cannot show the answer (a chart, pictures side by side, a custom arrangement) and before writing any element record.",
+    new JSONObject()));
   tools.put(tool("notebook_recall",
     "Read-only lookup of screenshots the user explicitly saved in Taku Notebook. Use this for a saved item such as a restaurant or a motion reference."
     + " For the latest saved restaurant, use category Restaurants and omit query. Category must match the full label."
@@ -259,6 +263,10 @@ final class PhoneNativeTools {
    catch(Exception invalid){return PhoneSurf.failure(invalid);}
   }
   if(name.equals("apps"))return text(PhoneAppCatalog.query(args).toString());
+  if(name.equals("card_layout_guide")){
+   try{return text(HarnessCatalog.replyContract().getString("layoutGuide"));}
+   catch(Exception unavailable){return failure("REPLY_CONTRACT_UNAVAILABLE");}
+  }
   if(name.equals("fetch_card_image")){
    String setting=TaskBroker.command("/system/bin/settings","get","secure",CardMedia.FETCH_SETTING).trim();
    try{return text(CardMedia.fetch(args,!"0".equals(setting)).toString());}
