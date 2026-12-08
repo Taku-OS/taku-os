@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import shlex
 import stat
 import subprocess
 import sys
@@ -148,6 +149,44 @@ class PrivilegedPermissions(unittest.TestCase):
                     for n in manifest.findall('uses-permission')}
         self.assertTrue({'android.permission.SCHEDULE_EXACT_ALARM',
                          'android.permission.MODIFY_AUDIO_ROUTING'} <= requests)
+
+    def test_all_development_privapp_installers_push_both_policies(self):
+        targets = {target.replace('SYSTEM_EXT/', '/system_ext/'): source
+                   for target, source in self.assistant_policies.items()}
+        installers = set()
+        for script in sorted((ROOT / 'system/assistant').glob('*.sh')):
+            text = script.read_text().replace('\\\n', '')
+            if not re.search(r'\bpush\b[^\n]*/system_ext/priv-app/AgentOSAssistant/', text):
+                continue
+            commands = [shlex.split(line)[3:] for line in text.splitlines()
+                        if line.lstrip().startswith('"$ADB" -s "$SERIAL" ')]
+            installers.add(script.name)
+            with self.subTest(script=script.name):
+                self.assertIn('set -euo pipefail', text)
+                self.assertIn(['shell', 'mkdir -p /system_ext/etc/permissions'], commands)
+                mkdir = commands.index(['shell', 'mkdir -p /system_ext/etc/permissions'])
+                pushes = {}
+                for target, source in targets.items():
+                    matches = [(index, command) for index, command in enumerate(commands)
+                               if command[0] == 'push' and command[-1] == target]
+                    self.assertEqual(len(matches), 1, target)
+                    index, command = matches[0]
+                    self.assertEqual((script.parent / command[1]).resolve(), source.resolve())
+                    self.assertLess(mkdir, index)
+                    pushes[target] = index
+                # chmod must succeed before restorecon, and both must cover both files.
+                policies = [(index, command[1]) for index, command in enumerate(commands)
+                            if len(command) == 2 and command[0] == 'shell'
+                            and command[1].startswith('chmod 644 /system_ext/etc/permissions/')]
+                self.assertEqual(len(policies), 1)
+                index, shell = policies[0]
+                chmod, restorecon = shell.split(' && ')
+                self.assertEqual(shlex.split(chmod)[:2], ['chmod', '644'])
+                self.assertEqual(set(shlex.split(chmod)[2:]), set(targets))
+                self.assertEqual(shlex.split(restorecon)[0], 'restorecon')
+                self.assertEqual(set(shlex.split(restorecon)[1:]), set(targets))
+                self.assertTrue(all(push < index for push in pushes.values()))
+        self.assertTrue({'install.sh', 'install-desktop.sh'} <= installers)
 
     def test_build_entry_points_run_the_same_gate_before_export(self):
         emulator = (ROOT / 'image/emulator/build.sh').read_text()
