@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Upgrades without a data wipe: root-owned runtime files are handed to system before Taku starts."""
 import os
-import shutil
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -67,9 +67,22 @@ class DataOwnerRepairTests(unittest.TestCase):
         """Real ownership in a user namespace: uid 0 and 1000 are distinct, the script has no DAC capability."""
         if not (shutil.which('unshare') and shutil.which('setpriv')):
             self.skipTest('unshare/setpriv unavailable')
-        probe = subprocess.run(['unshare', '--user', '--map-root-user', '--map-auto', 'true'], capture_output=True)
+        # Ubuntu 24.04 AppArmor (unprivileged_userns) allows `unshare ... true` to exit 0
+        # while still denying CAP_CHOWN / setpriv inside the namespace. Probe what the test needs.
+        with tempfile.TemporaryDirectory() as probe_tmp:
+            pathlib.Path(probe_tmp).chmod(0o755)
+            probe_cmd = (
+                'set -e; trap \'rm -f "$1"\' EXIT; : > "$1"; chown 1000:2000 "$1"; '
+                'setpriv --reuid=1000 --regid=1000 --clear-groups '
+                '--inh-caps=-all,+chown --ambient-caps=-all,+chown --bounding-set=-all,+chown true'
+            )
+            probe = subprocess.run(
+                ['unshare', '--user', '--map-root-user', '--map-auto', 'sh', '-c', probe_cmd, 'x',
+                 str(pathlib.Path(probe_tmp) / 'probe')],
+                capture_output=True, text=True,
+            )
         if probe.returncode != 0:
-            self.skipTest('user namespaces with subordinate ids unavailable')
+            self.skipTest('user namespaces with CAP_CHOWN and subordinate ids 1000:2000 unavailable')
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
             base.chmod(0o755)  # the script runs as uid 1000 inside the namespace
@@ -140,6 +153,7 @@ echo LINK=$(stat -c %u "$T/home/escape")
     def test_runs_after_relabel_and_before_any_taku_service(self):
         post_fs = RC.split('on post-fs-data', 1)[1].split('\non ', 1)[0]
         self.assertLess(post_fs.index('restorecon_recursive /data/local/agentos'), post_fs.index('exec_start taku_data_owner'))
+        self.assertLess(post_fs.index('exec_start taku_data_owner'), post_fs.index('taku-display-migrate'))
         service = RC.split('service taku_data_owner ', 1)[1].split('\n\n', 1)[0]
         self.assertIn('user system', service)
         self.assertIn('capabilities CHOWN\n', service + '\n')
