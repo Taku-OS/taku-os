@@ -1,0 +1,102 @@
+{
+  "ok": true,
+  "result": {
+    "compiledBy": "deterministic",
+    "definition": {
+      "schema": "taku.shortcut/1",
+      "title": "Create a flow with a number input named amount, default 21. Mult",
+      "inputs": {},
+      "steps": [
+        {
+          "id": "s1",
+          "op": "deviceEnv",
+          "label": "Read device context",
+          "output": "env"
+        },
+        {
+          "id": "s2",
+          "op": "memorySearch",
+          "label": "Search Taku Memory",
+          "query": "Create a flow with a number input named amount, default 21. Multiply amount by 2",
+          "limit": 5,
+          "output": "memories"
+        },
+        {
+          "id": "s3",
+          "op": "aiTransform",
+          "label": "Generate AI result",
+          "mode": "summarize",
+          "prompt": "Fulfill this user request concisely using device state ({{env}}) and memory ({{memories}}): Create a flow with a number input named amount, default 21. Multiply amount by 2 and return the result. Do not open apps, send notifications, or change any settings.",
+          "fallbackTemplate": "Create a flow with a number input named amount, default 21. Mult — battery {{env.batteryLevel}}%, {{memories.count}} memory match(es).",
+          "output": "result",
+          "timeoutMs": 15000
+        },
+        {
+          "id": "s4",
+          "op": "notify",
+          "label": "Notify user",
+          "title": "Create a flow with a number input named amount, default 21. Mult",
+          "body": "{{result}}",
+          "channel": "island"
+        }
+      ]
+    },
+    "draft": {
+      "draftId": "230b3fc0-86f4-4587-85ef-18bdcbbbe243",
+      "draftRevision": 1,
+      "schema": "taku.shortcut/1",
+      "title": "Create a flow with a number input named amount, default 21. Mult",
+      "appId": "",
+      "effect": "read",
+      "sourceShortcutId": null,
+      "sourceRevision": null,
+      "tested": false,
+      "recordingActive": false,
+      "recordingId": null,
+      "updatedAtMs": 1796723503308,
+      "definition": {
+        "schema": "taku.shortcut/1",
+        "title": "Create a flow with a number input named amount, default 21. Mult",
+        "inputs": {},
+        "steps": [
+          {
+            "id": "s1",
+            "op": "deviceEnv",
+            "label": "Read device context",
+            "output": "env"
+          },
+          {
+            "id": "s2",
+            "op": "memorySearch",
+            "label": "Search Taku Memory",
+            "query": "Create a flow with a number input named amount, default 21. Multiply amount by 2",
+            "limit": 5,
+            "output": "memories"
+          },
+          {
+            "id": "s3",
+            "op": "aiTransform",
+            "label": "Generate AI result",
+            "mode": "summarize",
+            "prompt": "Fulfill this user request concisely using device state ({{env}}) and memory ({{memories}}): Create a flow with a number input named amount, default 21. Multiply amount by 2 and return the result. Do not open apps, send notifications, or change any settings.",
+            "fallbackTemplate": "Create a flow with a number input named amount, default 21. Mult — battery {{env.batteryLevel}}%, {{memories.count}} memory match(es).",
+            "output": "result",
+            "timeoutMs": 15000
+          },
+          {
+            "id": "s4",
+            "op": "notify",
+            "label": "Notify user",
+            "title": "Create a flow with a number input named amount, default 21. Mult",
+            "body": "{{result}}",
+            "channel": "island"
+          }
+        ]
+      },
+      "validation": {
+        "valid": true,
+        "errors": []
+      }
+    }
+  }
+}
