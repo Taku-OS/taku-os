@@ -5,14 +5,16 @@ Reads the product out directory produced by image/gsi/build.sh and checks what
 is specific to a public Vanilla GSI: one merged system.img (system_ext and
 product live below /system), device-derived public ro.product.* identity
 (ro.product.property_source_order), uncompressed mountable APEX archives
-(including com.android.tethering), dev-preview and security properties, ADB
-authentication, no OTA feed, no Google or internal-test payload, in-image
-executables/JARs named by Core init .rc files, and (when debugfs is supplied)
-raw ext4 image parity for root symlinks, canonical build.prop files and APEX
-directories. It then runs the shared Core gate (modules, platform signer,
-16 KB ELF alignment, no vendor/odm content) on the same tree.
+(apex_manifest.pb with name + version > 0, stored apex_payload.img with a
+supported filesystem signature, including com.android.tethering), dev-preview
+and security properties, ADB authentication, no OTA feed, no Google or
+internal-test payload, init-readable Core .rc files and in-image executables/
+JARs, and (when debugfs is supplied) raw ext4 image parity for root symlinks,
+property files and resolved APEX digests. It then runs the shared Core gate
+(modules, platform signer, 16 KB ELF alignment, no vendor/odm content).
 """
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -44,9 +46,18 @@ SOURCE_ORDER = 'odm,vendor,product,system_ext,system'
 APEX_DIRS = ('system/apex', 'system/system_ext/apex', 'system/product/apex')
 TETHERING_APEX = 'system/apex/com.android.tethering.apex'
 TETHERING_APEX_PACKAGE = 'com.android.tethering'
+APEX_ZIP_MAGIC = b'PK\x03\x04'
+# Pinned apexd/apex_file.cpp kFsType filesystem signatures inside apex_payload.img.
+APEX_FS_MAGICS = (
+    ('f2fs', 1024, b'\x10\x20\xf5\xf2'),
+    ('ext4', 1024 + 0x38, b'\x53\xef'),
+    ('erofs', 1024, b'\xe2\xe1\xf5\xe0'),
+)
+APEX_FS_PROBE_BYTES = max(off + len(magic) for _, off, magic in APEX_FS_MAGICS)
 # Canonical property files that Android init loads with O_NOFOLLOW and mode checks.
 CANONICAL_PROP_FILES = ('build.prop', 'system_ext/etc/build.prop', 'product/etc/build.prop')
 OPTIONAL_INIT_PROP_FILES = ('default.prop', 'prop.default', 'etc/prop.default')
+INIT_BOOT_PROP_FILES = frozenset(CANONICAL_PROP_FILES + OPTIONAL_INIT_PROP_FILES)
 # Android android-base/properties.h ParseBool exact case-sensitive spellings.
 TRUE_BOOL_PROPS = ('true', '1', 'y', 'yes', 'on')
 FALSE_BOOL_PROPS = ('false', '0', 'n', 'no', 'off')
@@ -99,7 +110,18 @@ def walk_tree(root):
             yield base / name
 
 
-def resolve_in_system_file(system, path, display=None):
+def _map_device_absolute_link(target, label):
+    tparts = pathlib.PurePosixPath(target).parts
+    require(len(tparts) > 2 and tparts[0] == '/',
+            'Symlink points outside merged system tree: %s -> %s' % (label, target))
+    if tparts[1] in ROOT_LINKS:
+        return [tparts[1], *tparts[2:]]
+    if tparts[1] == 'system':
+        return list(tparts[2:])
+    raise GsiViolation('Symlink points outside merged system tree: %s -> %s' % (label, target))
+
+
+def resolve_in_system_file(system, path, display=None, missing_message=None):
     """Resolve a regular file or in-image symlink strictly inside system/."""
     label = display or str(path)
     try:
@@ -121,6 +143,8 @@ def resolve_in_system_file(system, path, display=None):
         try:
             st = os.lstat(candidate)
         except FileNotFoundError:
+            if hops == 0 and missing_message:
+                raise GsiViolation(missing_message)
             raise GsiViolation('Missing or dangling path in merged system tree: ' + label)
         except OSError as err:
             raise GsiViolation('Unreadable path in merged system tree: %s (%s)' % (label, err.strerror))
@@ -132,17 +156,8 @@ def resolve_in_system_file(system, path, display=None):
             except OSError as err:
                 raise GsiViolation('Unreadable symlink in merged system tree: %s (%s)' % (label, err.strerror))
             if target.startswith('/'):
-                tparts = pathlib.PurePosixPath(target).parts
-                require(len(tparts) > 2 and tparts[0] == '/',
-                        'Symlink points outside merged system tree: %s -> %s' % (label, target))
-                if tparts[1] in ROOT_LINKS:
-                    new_parts = [tparts[1], *tparts[2:]]
-                elif tparts[1] == 'system':
-                    new_parts = list(tparts[2:])
-                else:
-                    raise GsiViolation('Symlink points outside merged system tree: %s -> %s' % (label, target))
                 current = []
-                rel_parts = new_parts + rel_parts
+                rel_parts = _map_device_absolute_link(target, label) + rel_parts
             else:
                 rel_parts = list(pathlib.PurePosixPath(target).parts) + rel_parts
         elif rel_parts:
@@ -154,19 +169,20 @@ def resolve_in_system_file(system, path, display=None):
     raise GsiViolation('Not a regular file: ' + label)
 
 
-def check_init_prop_file(path, display):
+def check_init_readable_file(path, display, kind='property file', missing_prefix='Missing build properties: '):
     """Match pinned init/util.cpp ReadFile: O_NOFOLLOW regular file, not group/world-writable."""
     try:
         st = os.lstat(path)
     except FileNotFoundError:
-        raise GsiViolation('Missing build properties: ' + str(path))
+        raise GsiViolation(missing_prefix + str(path))
     except OSError as err:
-        raise GsiViolation('Unreadable build properties %s (%s)' % (display, err.strerror))
-    require(not stat.S_ISLNK(st.st_mode), 'Property file must not be a symlink (init uses O_NOFOLLOW): ' + display)
-    require(stat.S_ISREG(st.st_mode), 'Property file is not a regular file: ' + display)
+        raise GsiViolation('Unreadable %s %s (%s)' % (kind, display, err.strerror))
+    require(not stat.S_ISLNK(st.st_mode),
+            '%s must not be a symlink (init uses O_NOFOLLOW): %s' % (kind.capitalize(), display))
+    require(stat.S_ISREG(st.st_mode), '%s is not a regular file: %s' % (kind.capitalize(), display))
     require((st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)) == 0,
-            'Insecure mode %04o on property file (init skips group/world-writable files): %s'
-            % (stat.S_IMODE(st.st_mode), display))
+            'Insecure mode %04o on %s (init skips group/world-writable files): %s'
+            % (stat.S_IMODE(st.st_mode), kind, display))
     return st
 
 
@@ -205,23 +221,6 @@ def parse_property_file(path, rel):
     return entries
 
 
-def read_properties(path, system=None):
-    """Read a single property file with init's last-value-wins semantics."""
-    if system is not None:
-        rel = path.relative_to(system).as_posix()
-        check_init_prop_file(path, 'system/' + rel)
-    else:
-        check_init_prop_file(path, str(path))
-        rel = path.name
-    values = {}
-    for _, raw_key, _, is_conditional, value in parse_property_file(path, rel):
-        # init rejects '?' as an invalid property-name character, so unresolved ?=
-        # lines are never applied and must not satisfy positive checks.
-        if not is_conditional:
-            values[raw_key] = value
-    return values
-
-
 def iter_property_entries(system):
     """All parsed entries across canonical and discovered property files under system/."""
     entries = []
@@ -230,7 +229,7 @@ def iter_property_entries(system):
 
     for rel in CANONICAL_PROP_FILES:
         path = system / rel
-        st = check_init_prop_file(path, 'system/' + rel)
+        st = check_init_readable_file(path, 'system/' + rel)
         inode_key = (st.st_dev, st.st_ino)
         canonical_inodes.add(inode_key)
         seen_inodes.add(inode_key)
@@ -256,7 +255,7 @@ def iter_property_entries(system):
                 continue
             raise GsiViolation('Unexpected symlinked property file system/%s -> %s'
                                % (rel, resolved.relative_to(system).as_posix()))
-        check_init_prop_file(path, 'system/' + rel)
+        check_init_readable_file(path, 'system/' + rel)
         inode_key = (st.st_dev, st.st_ino)
         if inode_key in seen_inodes:
             continue
@@ -267,7 +266,8 @@ def iter_property_entries(system):
 
 
 def require_literal_value(key, value, rel, number):
-    require('${' not in value, '%s uses property expansion (${...}) in system/%s:%d' % (key, rel, number))
+    # Pinned init ExpandProps expands ${...} and also consumes a terminal '$'.
+    require('$' not in value, '%s uses property expansion ($) in system/%s:%d' % (key, rel, number))
 
 
 def check_required_gsi_properties(system, entries=None):
@@ -301,8 +301,13 @@ def security_properties(system, entries=None):
             require(not is_conditional, '%s uses unresolved ?= in system/%s:%d' % (key, rel, number))
             found.setdefault(key, []).append(rel)
     for key, where in REQUIRED_SECURITY.items():
-        require(key in found and (where is None or where in found[key]),
-                'Missing %s%s' % (key, '' if where is None else ' in system/' + where))
+        files = found.get(key, [])
+        if where is None:
+            # Positive evidence must come from a path pinned init actually loads at boot.
+            require(any(rel in INIT_BOOT_PROP_FILES for rel in files),
+                    'Missing %s in an init-loaded property file' % key)
+        else:
+            require(where in files, 'Missing %s in system/%s' % (key, where))
     return {key: sorted(set(files)) for key, files in sorted(found.items())}
 
 
@@ -345,52 +350,51 @@ def _read_varint(data, pos, display):
     raise GsiViolation('Truncated protobuf varint in APEX manifest: ' + display)
 
 
-def parse_apex_manifest_name(zf, display):
-    """Extract the package name from apex_manifest.pb (field 1) or apex_manifest.json."""
+def parse_apex_manifest_pb(zf, display):
+    """Require apex_manifest.pb with nonempty name (field 1) and positive int64 version (field 2)."""
     names = set(zf.namelist())
-    if 'apex_manifest.pb' in names:
-        data = zf.read('apex_manifest.pb')
-        pos, package_name = 0, None
-        while pos < len(data):
-            tag, pos = _read_varint(data, pos, display)
-            field_num, wire_type = tag >> 3, tag & 0x7
-            require(field_num > 0, 'Invalid protobuf field 0 in APEX manifest: ' + display)
-            if wire_type == 0:
-                _, pos = _read_varint(data, pos, display)
-            elif wire_type == 1:
-                require(pos + 8 <= len(data), 'Truncated APEX manifest: ' + display)
-                pos += 8
-            elif wire_type == 2:
-                length, pos = _read_varint(data, pos, display)
-                require(pos + length <= len(data), 'Truncated APEX manifest field: ' + display)
-                chunk = data[pos:pos + length]
-                pos += length
-                if field_num == 1:
-                    try:
-                        package_name = chunk.decode('utf-8')
-                    except UnicodeDecodeError:
-                        raise GsiViolation('Non-UTF-8 package name in APEX manifest: ' + display)
-            elif wire_type == 5:
-                require(pos + 4 <= len(data), 'Truncated APEX manifest: ' + display)
-                pos += 4
-            else:
-                raise GsiViolation('Unsupported protobuf wire type %d in APEX manifest: %s' % (wire_type, display))
-        require(bool(package_name), 'Missing package name in apex_manifest.pb: ' + display)
-        return package_name
-    if 'apex_manifest.json' in names:
-        try:
-            doc = json.loads(zf.read('apex_manifest.json').decode('utf-8'))
-        except (ValueError, UnicodeDecodeError) as err:
-            raise GsiViolation('Invalid apex_manifest.json in %s: %s' % (display, err))
-        package_name = doc.get('name') if isinstance(doc, dict) else None
-        require(isinstance(package_name, str) and bool(package_name),
-                'Missing package name in apex_manifest.json: ' + display)
-        return package_name
-    raise GsiViolation('APEX missing apex_manifest.pb / apex_manifest.json: ' + display)
+    require('apex_manifest.pb' in names, 'APEX missing apex_manifest.pb: ' + display)
+    data = zf.read('apex_manifest.pb')
+    pos, package_name, version = 0, None, 0
+    while pos < len(data):
+        tag, pos = _read_varint(data, pos, display)
+        field_num, wire_type = tag >> 3, tag & 0x7
+        require(field_num > 0, 'Invalid protobuf field 0 in APEX manifest: ' + display)
+        if wire_type == 0:
+            val, pos = _read_varint(data, pos, display)
+            if field_num == 2:
+                version = val
+        elif wire_type == 1:
+            require(pos + 8 <= len(data), 'Truncated APEX manifest: ' + display)
+            pos += 8
+        elif wire_type == 2:
+            length, pos = _read_varint(data, pos, display)
+            require(pos + length <= len(data), 'Truncated APEX manifest field: ' + display)
+            chunk = data[pos:pos + length]
+            pos += length
+            if field_num == 1:
+                try:
+                    package_name = chunk.decode('utf-8')
+                except UnicodeDecodeError:
+                    raise GsiViolation('Non-UTF-8 package name in APEX manifest: ' + display)
+        elif wire_type == 5:
+            require(pos + 4 <= len(data), 'Truncated APEX manifest: ' + display)
+            pos += 4
+        else:
+            raise GsiViolation('Unsupported protobuf wire type %d in APEX manifest: %s' % (wire_type, display))
+    require(bool(package_name), 'Missing package name in apex_manifest.pb: ' + display)
+    require(0 < version < (1 << 63), 'Missing or invalid version in apex_manifest.pb: ' + display)
+    return package_name, version
 
 
 def validate_apex_archive(resolved, display):
     """Validate an uncompressed APEX archive against pinned apexd/apex_file.cpp rules."""
+    try:
+        with open(resolved, 'rb') as stream:
+            head = stream.read(len(APEX_ZIP_MAGIC))
+    except OSError as err:
+        raise GsiViolation('Unreadable APEX file %s (%s)' % (display, err.strerror))
+    require(head == APEX_ZIP_MAGIC, 'Invalid APEX ZIP archive (expected ZIP header at offset 0): ' + display)
     try:
         with zipfile.ZipFile(resolved, 'r') as zf:
             infos = {info.filename: info for info in zf.infolist()}
@@ -400,8 +404,17 @@ def validate_apex_archive(resolved, display):
             require(payload is not None, 'APEX missing apex_payload.img: ' + display)
             require(payload.compress_type == zipfile.ZIP_STORED,
                     'APEX apex_payload.img must be stored uncompressed: ' + display)
-            require(payload.file_size > 0, 'APEX apex_payload.img is empty: ' + display)
-            return parse_apex_manifest_name(zf, display)
+            require(payload.file_size >= APEX_FS_PROBE_BYTES,
+                    'APEX apex_payload.img too small for filesystem magic: ' + display)
+            with zf.open(payload, 'r') as payload_stream:
+                payload_head = payload_stream.read(APEX_FS_PROBE_BYTES)
+            fs_type = next((kind for kind, off, magic in APEX_FS_MAGICS
+                            if len(payload_head) >= off + len(magic)
+                            and payload_head[off:off + len(magic)] == magic), None)
+            require(fs_type is not None,
+                    'APEX apex_payload.img has no recognized ext4/erofs/f2fs filesystem magic: ' + display)
+            package_name, _ = parse_apex_manifest_pb(zf, display)
+            return package_name
     except (zipfile.BadZipFile, OSError) as err:
         raise GsiViolation('Invalid APEX ZIP archive %s: %s' % (display, err))
 
@@ -469,7 +482,7 @@ def device_path(product, path):
 
 
 def init_references(product):
-    """Executables and CLASSPATH jars named by Taku init files, resolved inside system/."""
+    """Executables and CLASSPATH jars named by init-readable Taku .rc files, resolved inside system/."""
     system = product / 'system'
     found = []
     roots = [system / 'system_ext/etc/init', system / 'etc/init', system / 'product/etc/init']
@@ -483,13 +496,28 @@ def init_references(product):
             raise GsiViolation('Unreadable init directory %s (%s)' % (root.relative_to(product).as_posix(), err.strerror))
         for rc in rc_files:
             rel = rc.relative_to(product).as_posix()
-            resolved_rc, _ = resolve_in_system_file(system, rc, display=rel)
-            try:
-                text = resolved_rc.read_text(errors='replace')
-            except OSError as err:
-                raise GsiViolation('Unreadable init file %s (%s)' % (rel, err.strerror))
-            if 'taku' not in rc.name and 'agentos' not in rc.name and '/system_ext/bin/taku' not in text:
-                continue
+            # Pinned init/parser.cpp enumerates DT_REG and loads via ReadFile (O_NOFOLLOW + mode & 0022 == 0).
+            if 'taku' not in rc.name and 'agentos' not in rc.name:
+                # Non-Taku RC files are only inspected if they are regular files referencing /system_ext/bin/taku.
+                try:
+                    st = os.lstat(rc)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                try:
+                    text = rc.read_text(errors='replace')
+                except OSError:
+                    continue
+                if '/system_ext/bin/taku' not in text:
+                    continue
+                check_init_readable_file(rc, rel, kind='init .rc file', missing_prefix='Missing init file: ')
+            else:
+                check_init_readable_file(rc, rel, kind='init .rc file', missing_prefix='Missing init file: ')
+                try:
+                    text = rc.read_text(errors='replace')
+                except OSError as err:
+                    raise GsiViolation('Unreadable init file %s (%s)' % (rel, err.strerror))
             for number, line in enumerate(text.splitlines(), 1):
                 paths = []
                 match = INIT_EXEC.match(line)
@@ -500,9 +528,11 @@ def init_references(product):
                     paths.extend(p for p in match.group(1).split(':') if p)
                 for path in paths:
                     target = device_path(product, path)
-                    require(target.exists() or target.is_symlink(),
-                            '%s:%d: %s does not exist in the merged GSI layout' % (rel, number, path))
-                    resolve_in_system_file(system, target, display='%s:%d: %s' % (rel, number, path))
+                    resolve_in_system_file(
+                        system, target,
+                        display='%s:%d: %s' % (rel, number, path),
+                        missing_message='%s:%d: %s does not exist in the merged GSI layout' % (rel, number, path),
+                    )
                     found.append({'rc': rel, 'line': number, 'path': path})
     require(found, 'No Taku init services found in the GSI product tree')
     return found
@@ -523,6 +553,17 @@ def _check_ext4_superblock(system_image):
             'Root symlink check needs the raw ext4 system image (see package-dsu.py --keep-raw)')
 
 
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def image_symlinks(system_image, debugfs):
     """Read the root symlinks inside a raw ext4 system.img with debugfs."""
     _check_ext4_superblock(system_image)
@@ -538,19 +579,22 @@ def image_symlinks(system_image, debugfs):
 
 def _debugfs_stat_info(debugfs, system_image, img_path):
     result = _run_debugfs(debugfs, system_image, 'stat ' + img_path)
-    if result.returncode != 0:
-        return None
+    require(result.returncode == 0,
+            'debugfs stat failed for %s: %s' % (img_path, result.stderr.strip() or 'nonzero exit'))
     type_match = re.search(r'Type:\s+(\S+)\s+Mode:\s+0?([0-7]+)', result.stdout)
-    if not type_match:
+    if type_match:
+        size_match = re.search(r'Size:\s+(\d+)', result.stdout)
+        link_match = re.search(r'Fast link dest:\s*"([^"]*)"', result.stdout)
+        return {
+            'type': type_match.group(1),
+            'mode': int(type_match.group(2), 8),
+            'size': int(size_match.group(1)) if size_match else None,
+            'link': link_match.group(1) if link_match else None,
+        }
+    if 'not found' in result.stderr.lower():
         return None
-    size_match = re.search(r'Size:\s+(\d+)', result.stdout)
-    link_match = re.search(r'Fast link dest:\s*"([^"]*)"', result.stdout)
-    return {
-        'type': type_match.group(1),
-        'mode': int(type_match.group(2), 8),
-        'size': int(size_match.group(1)) if size_match else None,
-        'link': link_match.group(1) if link_match else None,
-    }
+    raise GsiViolation('Unparseable debugfs stat output for %s: %s'
+                       % (img_path, (result.stdout + result.stderr).strip()))
 
 
 def _debugfs_dump_bytes(debugfs, system_image, img_path):
@@ -562,8 +606,101 @@ def _debugfs_dump_bytes(debugfs, system_image, img_path):
         return out.read_bytes()
 
 
+def _debugfs_sha256(debugfs, system_image, img_path):
+    with tempfile.TemporaryDirectory() as td:
+        out = pathlib.Path(td) / 'dumped'
+        result = _run_debugfs(debugfs, system_image, 'dump %s %s' % (img_path, out))
+        require(result.returncode == 0 and out.is_file(),
+                'Failed to read %s from raw system image' % img_path)
+        return _file_sha256(out)
+
+
+def _debugfs_readlink(debugfs, system_image, img_path, info):
+    if info['link'] is not None:
+        return info['link']
+    return _debugfs_dump_bytes(debugfs, system_image, img_path).decode('utf-8', errors='replace')
+
+
+def _debugfs_list_dir(debugfs, system_image, img_dir):
+    result = _run_debugfs(debugfs, system_image, 'ls -p ' + img_dir)
+    require(result.returncode == 0,
+            'debugfs ls failed for %s: %s' % (img_dir, result.stderr.strip() or 'nonzero exit'))
+    entries = []
+    nonempty = 0
+    for line in result.stdout.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        nonempty += 1
+        parts = text.split('/')
+        # debugfs ls -p emits: /inode/mode/uid/gid/name/size/ (or // for dirs).
+        if len(parts) >= 7 and parts[0] == '' and parts[1].isdigit():
+            mode = int(parts[2], 8)
+            name = parts[5]
+            size = int(parts[6]) if parts[6].isdigit() else None
+            if name not in ('.', '..'):
+                entries.append((name, mode, size))
+    if nonempty == 0 and 'not found' in result.stderr.lower():
+        return None
+    if nonempty > 0 and not entries and '/.' not in result.stdout:
+        raise GsiViolation('Unparseable debugfs ls output for %s: %s' % (img_dir, result.stdout.strip()))
+    return entries
+
+
+def _debugfs_find_capex(debugfs, system_image, img_dir):
+    entries = _debugfs_list_dir(debugfs, system_image, img_dir)
+    if entries is None:
+        return []
+    found = []
+    for name, mode, _ in entries:
+        child = img_dir.rstrip('/') + '/' + name
+        if name.endswith('.capex'):
+            found.append(child.lstrip('/'))
+        elif stat.S_IFMT(mode) == stat.S_IFDIR:
+            found.extend(_debugfs_find_capex(debugfs, system_image, child))
+    return found
+
+
+def _resolve_debugfs_file(debugfs, system_image, img_path):
+    """Resolve a regular file or in-image symlink strictly inside /system in raw system.img."""
+    label = img_path.lstrip('/')
+    parts = pathlib.PurePosixPath(img_path).parts
+    require(len(parts) > 2 and parts[0] == '/' and parts[1] == 'system',
+            'Raw system.img path outside /system: ' + img_path)
+    rel_parts = list(parts[2:])
+    current = []
+    hops = 0
+    while rel_parts:
+        seg = rel_parts.pop(0)
+        if seg in ('', '.'):
+            continue
+        if seg == '..':
+            require(bool(current), 'Raw system.img symlink escapes /system: ' + label)
+            current.pop()
+            continue
+        cand = '/system/' + '/'.join([*current, seg])
+        info = _debugfs_stat_info(debugfs, system_image, cand)
+        require(info is not None, 'Raw system.img missing or dangling path: ' + label)
+        if info['type'] == 'symlink':
+            hops += 1
+            require(hops <= MAX_SYMLINK_HOPS, 'Raw system.img symlink loop: ' + label)
+            target = _debugfs_readlink(debugfs, system_image, cand, info)
+            if target.startswith('/'):
+                current = []
+                rel_parts = _map_device_absolute_link(target, label) + rel_parts
+            else:
+                rel_parts = list(pathlib.PurePosixPath(target).parts) + rel_parts
+        elif rel_parts:
+            require(info['type'] == 'directory', 'Raw system.img non-directory component: ' + label)
+            current.append(seg)
+        else:
+            require(info['type'] == 'regular', 'Raw system.img not a regular file: ' + label)
+            return cand, info
+    raise GsiViolation('Raw system.img not a regular file: ' + label)
+
+
 def verify_raw_image(product, system_image, debugfs, expected_apexes):
-    """Verify root symlinks, canonical build.prop files and APEX inventory inside raw system.img."""
+    """Verify root symlinks, property files and resolved APEX digests inside raw system.img."""
     links = image_symlinks(system_image, debugfs)
     system = product / 'system'
 
@@ -581,71 +718,73 @@ def verify_raw_image(product, system_image, debugfs, expected_apexes):
         require(raw_bytes == staged_bytes,
                 'Raw system.img property file %s differs from staged tree' % img_path)
 
-    # Optional init-loaded property files in raw image must not diverge from staging.
+    # Optional init-loaded property files must match bidirectionally between staging and raw image.
     for rel in OPTIONAL_INIT_PROP_FILES:
         img_path = '/system/' + rel
-        info = _debugfs_stat_info(debugfs, system_image, img_path)
-        if info is None or info['type'] == 'symlink':
-            continue
-        require(info['type'] == 'regular',
-                'Raw system.img property file %s must be regular, found %s' % (img_path, info['type']))
-        require((info['mode'] & (stat.S_IWGRP | stat.S_IWOTH)) == 0,
-                'Raw system.img property file %s has insecure mode %04o' % (img_path, info['mode'] & 0o7777))
         staged = system / rel
-        require(staged.is_file() and not staged.is_symlink(),
-                'Raw system.img contains extra property file %s absent from staging' % img_path)
-        require(_debugfs_dump_bytes(debugfs, system_image, img_path) == staged.read_bytes(),
-                'Raw system.img property file %s differs from staged tree' % img_path)
+        staged_exists = staged.exists() or staged.is_symlink()
+        staged_regular = staged_exists and not staged.is_symlink() and staged.is_file()
+        info = _debugfs_stat_info(debugfs, system_image, img_path)
+        if staged_regular:
+            require(info is not None,
+                    'Raw system.img missing staged property file ' + img_path)
+            require(info['type'] == 'regular',
+                    'Raw system.img property file %s must be regular, found %s' % (img_path, info['type']))
+            require((info['mode'] & (stat.S_IWGRP | stat.S_IWOTH)) == 0,
+                    'Raw system.img property file %s has insecure mode %04o' % (img_path, info['mode'] & 0o7777))
+            require(_debugfs_dump_bytes(debugfs, system_image, img_path) == staged.read_bytes(),
+                    'Raw system.img property file %s differs from staged tree' % img_path)
+        elif info is not None and info['type'] != 'symlink':
+            raise GsiViolation('Raw system.img contains extra property file %s absent from staging' % img_path)
 
-    # APEX directories in raw image must have zero .capex and match staged .apex files.
+    # APEX directories in raw image: zero .capex at any depth, exact inventory, and streaming SHA-256
+    # parity on every distinct resolved APEX target (including symlinked versioned targets).
     raw_apexes = []
+    verified_targets = {}
     for rel in APEX_DIRS:
         img_dir = '/' + rel
-        result = _run_debugfs(debugfs, system_image, 'ls -p ' + img_dir)
-        entries = []
-        for line in result.stdout.splitlines():
-            parts = line.strip().split('/')
-            # debugfs ls -p emits: /inode/mode/uid/gid/name/size/
-            if len(parts) >= 7 and parts[0] == '' and parts[1].isdigit():
-                mode = int(parts[2], 8)
-                name = parts[5]
-                size = int(parts[6]) if parts[6].isdigit() else None
-                if name not in ('.', '..'):
-                    entries.append((name, mode, size))
+        raw_capex = _debugfs_find_capex(debugfs, system_image, img_dir)
+        require(not raw_capex, 'Raw system.img ships compressed APEX: ' + ', '.join(raw_capex[:10]))
+        entries = _debugfs_list_dir(debugfs, system_image, img_dir)
         staged_dir = product / rel
         if staged_dir.is_dir():
-            require(result.returncode == 0 and (entries or _debugfs_stat_info(debugfs, system_image, img_dir) is not None),
-                    'Raw system.img missing APEX directory ' + img_dir)
-        for name, mode, size in entries:
+            require(entries is not None, 'Raw system.img missing APEX directory ' + img_dir)
+        for name, mode, size in (entries or ()):
             entry_rel = rel + '/' + name
-            require(not name.endswith('.capex'),
-                    'Raw system.img ships compressed APEX: ' + entry_rel)
-            if name.endswith('.apex'):
-                ftype = stat.S_IFMT(mode)
-                staged_entry = product / entry_rel
-                require(staged_entry.exists() or staged_entry.is_symlink(),
-                        'Raw system.img contains unexpected APEX not in staging: ' + entry_rel)
-                if ftype == stat.S_IFREG:
-                    require(not staged_entry.is_symlink() and staged_entry.is_file(),
-                            'Raw system.img APEX type mismatch for ' + entry_rel)
-                    require(size == staged_entry.lstat().st_size,
-                            'Raw system.img APEX size mismatch for %s (image=%s, staged=%s)'
-                            % (entry_rel, size, staged_entry.lstat().st_size))
-                    if entry_rel == TETHERING_APEX:
-                        require(_debugfs_dump_bytes(debugfs, system_image, '/' + entry_rel) == staged_entry.read_bytes(),
-                                'Raw system.img %s bytes differ from staged tree' % entry_rel)
-                elif ftype == stat.S_IFLNK:
-                    require(staged_entry.is_symlink(), 'Raw system.img APEX type mismatch for ' + entry_rel)
-                    sinfo = _debugfs_stat_info(debugfs, system_image, '/' + entry_rel)
-                    raw_target = sinfo['link'] if sinfo is not None else None
-                    if raw_target is None:
-                        raw_target = _debugfs_dump_bytes(debugfs, system_image, '/' + entry_rel).decode(
-                            'utf-8', errors='replace')
-                    require(raw_target == os.readlink(staged_entry),
-                            'Raw system.img APEX symlink mismatch for ' + entry_rel)
-                else:
-                    raise GsiViolation('Raw system.img invalid APEX entry type for ' + entry_rel)
-                raw_apexes.append(entry_rel)
+            if not name.endswith('.apex'):
+                continue
+            ftype = stat.S_IFMT(mode)
+            staged_entry = product / entry_rel
+            require(staged_entry.exists() or staged_entry.is_symlink(),
+                    'Raw system.img contains unexpected APEX not in staging: ' + entry_rel)
+            if ftype == stat.S_IFREG:
+                require(not staged_entry.is_symlink() and staged_entry.is_file(),
+                        'Raw system.img APEX type mismatch for ' + entry_rel)
+                require(size == staged_entry.lstat().st_size,
+                        'Raw system.img APEX size mismatch for %s (image=%s, staged=%s)'
+                        % (entry_rel, size, staged_entry.lstat().st_size))
+            elif ftype == stat.S_IFLNK:
+                require(staged_entry.is_symlink(), 'Raw system.img APEX type mismatch for ' + entry_rel)
+                sinfo = _debugfs_stat_info(debugfs, system_image, '/' + entry_rel)
+                require(sinfo is not None, 'Raw system.img missing symlink ' + entry_rel)
+                require(_debugfs_readlink(debugfs, system_image, '/' + entry_rel, sinfo) == os.readlink(staged_entry),
+                        'Raw system.img APEX symlink mismatch for ' + entry_rel)
+            else:
+                raise GsiViolation('Raw system.img invalid APEX entry type for ' + entry_rel)
+            raw_resolved, _ = _resolve_debugfs_file(debugfs, system_image, '/' + entry_rel)
+            staged_resolved, _ = resolve_in_system_file(system, staged_entry, display=entry_rel)
+            expected_resolved = '/' + staged_resolved.relative_to(product).as_posix()
+            require(raw_resolved == expected_resolved,
+                    'Raw system.img APEX target mismatch for %s (image=%s, staged=%s)'
+                    % (entry_rel, raw_resolved, expected_resolved))
+            if raw_resolved not in verified_targets:
+                raw_digest = _debugfs_sha256(debugfs, system_image, raw_resolved)
+                staged_digest = _file_sha256(staged_resolved)
+                require(raw_digest == staged_digest,
+                        'Raw system.img APEX digest differs from staged tree for %s (target %s)'
+                        % (entry_rel, raw_resolved))
+                verified_targets[raw_resolved] = raw_digest
+            raw_apexes.append(entry_rel)
     require(sorted(raw_apexes) == sorted(expected_apexes),
             'Raw system.img APEX inventory differs from staging (image=%s, staged=%s)'
             % (sorted(raw_apexes), sorted(expected_apexes)))
