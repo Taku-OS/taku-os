@@ -89,10 +89,14 @@ final class Privacy {
   JSONArray me=new JSONArray(),people=new JSONArray(),srcMe=p.optJSONArray("me"),srcPeople=p.optJSONArray("people");
   for(int i=0;srcMe!=null&&i<srcMe.length();i++){JSONObject x=srcMe.getJSONObject(i);String item=x.optString("item");
    if(item.isEmpty()||selfSensitive(item)||instruction(item)||instruction(x.optString("applies"))||stale(x,today,cutoff))continue;
-   me.put(new JSONObject(x.toString()).put("item",mask(item,CARD_NUMBER)));}
+   JSONObject y=new JSONObject(x.toString()).put("item",mask(item,CARD_NUMBER));
+   // The card prints applies beside the item: it passes the same language and topic rules, or is left out.
+   if(!x.optString("applies").isEmpty()&&selfSensitive(x.optString("applies")))y.remove("applies");
+   me.put(y);}
   for(int i=0;srcPeople!=null&&i<srcPeople.length();i++){JSONObject x=srcPeople.getJSONObject(i);
-   if(x.optString("name").isEmpty()||instruction(x.optString("name"))||instruction(x.optString("relation"))||stale(x,today,cutoff))continue;
+   if(x.optString("name").isEmpty()||!Lang.covered(x.optString("name"))||instruction(x.optString("name"))||instruction(x.optString("relation"))||stale(x,today,cutoff))continue;
    JSONObject y=new JSONObject(x.toString());
+   if(!x.optString("relation").isEmpty()&&thirdPartySensitive(x.optString("relation")))y.remove("relation");
    y.put("notes",clean(x.optJSONArray("notes"),true));y.put("dates",clean(x.optJSONArray("dates"),true));
    people.put(y);}
   JSONObject out=new JSONObject().put("me",me).put("people",people);if(p.has("through"))out.put("through",p.optLong("through"));return out;

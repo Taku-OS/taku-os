@@ -79,7 +79,7 @@ final class Proactive {
  }
  static final Pattern DAYWORD=Pattern.compile("今天|今晚|今早|明天|明晚|明早|明儿|后天|(下|这|本)?(周|星期|礼拜)([一二三四五六日天])|(\\d{1,2})\\s?[号日]");
  static final Pattern REQUEST=Pattern.compile("？|\\?|吗|啥|什么|哪|几点|能不能|可不可以|要不要|有空|来不来|一起|帮我|帮忙|麻烦|记得|别忘|请你|你看|行不|怎么样|好不好");
- static final Pattern DAYWORD_EN=Pattern.compile("(?i)\\b(?:(the\\s+day\\s+after\\s+tomorrow|day\\s+after\\s+tomorrow)|(today|tonight|this\\s+(?:morning|afternoon|evening))|(tomorrow|tmrw?|tomo)|(?:(this|next)\\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues?|thu(?:rs?)?|fri)|(?:on\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th))\\b");
+ static final Pattern DAYWORD_EN=Pattern.compile("(?i)\\b(?:(the\\s+day\\s+after\\s+tomorrow|day\\s+after\\s+tomorrow)|(today|tonight|this\\s+(?:morning|afternoon|evening))|(tomorrow|tmrw?|tomo)|(?:(this|next)\\s+)?(?<!['’])(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues?|thu(?:rs?)?|fri)|(?:on\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th))\\b");
  static final Pattern REQUEST_EN=Pattern.compile("(?i)\\?|\\b(can|could|would|will)\\s+(you|u|we)\\b|\\b(are|r)\\s+(you|u)\\s+(free|around|available|coming|in|up\\s+for|down)\\b|\\blet'?s\\b|\\bwanna\\b|\\bwant\\s+to\\b|\\bjoin\\s+(us|me)\\b|\\bcome\\s+(over|with|to|along)\\b|\\b(please|pls|plz)\\b|\\bremind\\b|\\bremember\\s+to\\b|\\bdon'?t\\s+forget\\b|\\bhelp\\s+me\\b|\\b(how|what)\\s+about\\b|\\bstill\\s+on\\b|\\brsvp\\b");
  /** Which days, and whether it asks something, per language. StoreTests keeps the keys equal to Lang.SUPPORTED. */
  static final Map<String,Pattern> DAYWORDS=Map.of("zh",DAYWORD,"en",DAYWORD_EN),REQUESTS=Map.of("zh",REQUEST,"en",REQUEST_EN);
@@ -165,9 +165,12 @@ final class Proactive {
  /** The time of day a message asks about, as [from, to] minutes; an explicit time gets 90 minutes before and two hours after, words a broad slot. Null when it names none. */
  static int[] slot(String msg){
   boolean late=msg.matches(".*(晚|下午).*")||LATE_EN.matcher(msg).find();
-  // An English time with am/pm or a named hour is explicit and wins; "7:30" alone is read by the Chinese rule.
+  // A bare hour moves to the evening only when the message speaks of the evening and not of the morning.
+  boolean morning=msg.matches(".*(上午|早上|早饭|早餐).*")||MORNING_EN.matcher(msg).find();
+  // An English time with am/pm or a named hour is explicit and wins wherever it is ("Leave at 6, dinner 7pm"); "7:30" alone is read by the Chinese rule.
   Matcher e=CLOCK_EN.matcher(msg);
-  if(e.find()&&(e.group(1)!=null||e.group(6)!=null)){
+  boolean explicit=false;while(e.find())if(e.group(1)!=null||e.group(6)!=null){explicit=true;break;}
+  if(explicit){
    int h,min;
    if(e.group(6)!=null){h=e.group(6).equalsIgnoreCase("midnight")?0:12;min=0;}
    else{h=Integer.parseInt(e.group(1));min=e.group(2)!=null?Integer.parseInt(e.group(2)):0;boolean pm=Character.toLowerCase(e.group(3).charAt(0))=='p';if(h==12)h=pm?12:0;else if(pm)h+=12;}
@@ -175,10 +178,10 @@ final class Proactive {
   }
   Matcher m=CLOCK.matcher(msg);
   if(m.find()){int h=Integer.parseInt(m.group(2)),min=m.group(3)!=null?Integer.parseInt(m.group(3)):m.group(4)!=null?30:0;String pre=m.group(1)==null?"":m.group(1);
-   if(h<=12&&(pre.equals("下午")||pre.endsWith("晚")||pre.equals("晚上")||pre.equals("夜里")||(pre.isEmpty()&&h<=7&&late)))h+=h==12?0:12;
+   if(h<=12&&(pre.equals("下午")||pre.endsWith("晚")||pre.equals("晚上")||pre.equals("夜里")||(pre.isEmpty()&&h<=11&&late&&!morning)))h+=h==12?0:12;
    if(h<24){int t=h*60+min;return new int[]{t-90,t+120};}}
   e.reset();
-  if(e.find()&&e.group(4)!=null){int h=Integer.parseInt(e.group(4)),min=e.group(5)!=null?Integer.parseInt(e.group(5)):0;if(h>=1&&h<=7&&late)h+=12;if(h<24){int t=h*60+min;return new int[]{t-90,t+120};}}
+  if(e.find()&&e.group(4)!=null){int h=Integer.parseInt(e.group(4)),min=e.group(5)!=null?Integer.parseInt(e.group(5)):0;if(h>=1&&h<=11&&late&&!morning)h+=12;if(h<24){int t=h*60+min;return new int[]{t-90,t+120};}}
   if(msg.matches(".*(今晚|明晚|晚上|晚饭|夜里|晚餐).*")||EVENING_EN.matcher(msg).find())return new int[]{17*60+30,23*60};
   if(msg.matches(".*(中午|午饭|午餐).*")||NOON_EN.matcher(msg).find())return new int[]{11*60+30,14*60};
   if(msg.matches(".*下午.*")||AFTERNOON_EN.matcher(msg).find())return new int[]{13*60,18*60};
@@ -208,13 +211,28 @@ final class Proactive {
  static final Pattern WORD=Pattern.compile("(?:(?![\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}])\\p{L})(?:(?![\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}])[\\p{L}\\p{M}]|['’-](?=\\p{L}))*");
  // English words a chat message is full of that say nothing about its topic.
  static final Set<String> STOP_EN=Set.of("yeah","yes","yep","okay","sure","thanks","thank","lol","haha","hey","hello","hi","sounds","good","great","cool","nice","see","talk","later","soon","going","gonna","really","also","well","know","think","maybe","one","some","any","all","here","still","morning","afternoon","evening","night","week","weekend","day","time");
- static int overlap(Set<String> grams,String line){String low=line.toLowerCase(Locale.ROOT);int n=0;for(String g:grams)if(low.contains(g))n++;return n;}
+ /** How many of grams a line holds: Chinese pieces anywhere, words of other scripts only as whole words ("art" is not in "start"). */
+ static int overlap(Set<String> grams,String line){
+  String low=line.toLowerCase(Locale.ROOT);Set<String> words=null;int n=0;
+  for(String g:grams){
+   if(g.codePoints().anyMatch(c->Character.UnicodeScript.of(c)==Character.UnicodeScript.HAN)){if(low.contains(g))n++;continue;}
+   if(words==null){words=new HashSet<>();Matcher w=WORD.matcher(low);while(w.find())words.add(w.group());}
+   if(words.contains(g))n++;
+  }
+  return n;
+ }
+ static final Pattern ORDINAL_BEFORE=Pattern.compile("(?i)\\b(?:on|by|until|till|before|after|from|the)\\s+(?:the\\s+)?$");
+ static final Pattern ORDINAL_AFTER=Pattern.compile("(?i)^\\s*(?:$|[,.!?;:)]|(?:at|by|for|or|and|then|is|works|instead|morning|afternoon|evening|night|of\\s+(?:this|next)\\s+month)\\b)");
+ /** A bare ordinal ("the 5th") is a day of the month only with a date-like word before it and nothing like "floor" after it. */
+ static boolean ordinalDate(String msg,int start,int end){
+  return ORDINAL_BEFORE.matcher(msg.substring(Math.max(0,start-16),start)).find()&&ORDINAL_AFTER.matcher(msg.substring(end)).find();
+ }
  static final Pattern LINE_DAY=Pattern.compile("^(\\d{1,2})(?:月|-)(\\d{1,2})(?:日|(?= ))");
  static LocalDate lineDay(String line,LocalDate today){Matcher m=LINE_DAY.matcher(line);if(!m.find())return null;try{return Recall.near(Integer.parseInt(m.group(1)),Integer.parseInt(m.group(2)),today);}catch(RuntimeException e){return null;}}
  static Set<LocalDate> mentionedDays(String msg,LocalDate today){
   Set<LocalDate> out=new HashSet<>();List<int[]> dated=new ArrayList<>();
   Matcher md=Recall.DATE_EN.matcher(msg);   // "Dec 5", "5th of December"
-  while(md.find())try{dated.add(new int[]{md.start(),md.end()});out.add(md.group(1)!=null?Recall.near(Recall.month(md.group(1)),Integer.parseInt(md.group(2)),today):Recall.near(Recall.month(md.group(4)),Integer.parseInt(md.group(3)),today));}catch(RuntimeException ignored){}
+  while(md.find())try{if(!Recall.dateEn(md,msg))continue;dated.add(new int[]{md.start(),md.end()});out.add(md.group(1)!=null?Recall.near(Recall.month(md.group(1)),Integer.parseInt(md.group(2)),today):Recall.near(Recall.month(md.group(4)),Integer.parseInt(md.group(3)),today));}catch(RuntimeException ignored){}
   Matcher e=DAYWORD_EN.matcher(msg);
   while(e.find()){
    boolean inDate=false;for(int[] d:dated)if(e.start()<d[1]&&e.end()>d[0])inDate=true;if(inDate)continue;
@@ -224,7 +242,7 @@ final class Proactive {
    else if(e.group(5)!=null){String d=e.group(5).toLowerCase(Locale.ROOT);int dow=-1;String[] days={"mon","tue","wed","thu","fri","sat","sun"};for(int i=0;i<7;i++)if(d.startsWith(days[i]))dow=i+1;
     LocalDate monday=today.minusDays(today.getDayOfWeek().getValue()-1);boolean next="next".equalsIgnoreCase(e.group(4));
     LocalDate x=next?monday.plusDays(7+dow-1):monday.plusDays(dow-1);if(!next&&x.isBefore(today))x=x.plusDays(7);out.add(x);}
-   else if(e.group(6)!=null){int dom=Integer.parseInt(e.group(6));if(dom>=1&&dom<=31)try{LocalDate x=today.withDayOfMonth(Math.min(dom,today.lengthOfMonth()));if(x.isBefore(today))x=x.plusMonths(1);out.add(x);}catch(RuntimeException ignored){}}
+   else if(e.group(6)!=null){if(!ordinalDate(msg,e.start(6),e.end()))continue;int dom=Integer.parseInt(e.group(6));if(dom>=1&&dom<=31)try{LocalDate x=today.withDayOfMonth(Math.min(dom,today.lengthOfMonth()));if(x.isBefore(today))x=x.plusMonths(1);out.add(x);}catch(RuntimeException ignored){}}
   }
   Matcher m=DAYWORD.matcher(msg);
   while(m.find()){String w=m.group();

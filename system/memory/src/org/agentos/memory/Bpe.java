@@ -23,6 +23,10 @@ final class Bpe {
  final int[] charCps,charIds;
  final ByteBuffer table;final int merges,keysAt,ranksAt,idsAt;
 
+ /** The table mapped straight out of the APK (stored uncompressed, aapt2 -0 bin): no second copy on disk. */
+ static Bpe open(android.content.res.AssetFileDescriptor fd)throws IOException{
+  try(FileInputStream in=fd.createInputStream();FileChannel ch=in.getChannel()){return new Bpe(ch.map(FileChannel.MapMode.READ_ONLY,fd.getStartOffset(),fd.getLength()));}
+ }
  static Bpe open(File f)throws IOException{
   try(FileInputStream in=new FileInputStream(f);FileChannel ch=in.getChannel()){return new Bpe(ch.map(FileChannel.MapMode.READ_ONLY,0,ch.size()));}
  }

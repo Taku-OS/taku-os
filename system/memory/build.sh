@@ -9,7 +9,8 @@ mkdir -p out/generated out/classes out/dex out/assets/embed out/lib/arm64-v8a
 # On-device vectors: ONNX Runtime Android (official Maven AAR, SHA1 checked) and multilingual bekko-embedding-v1-a8m (~130MB), packaged only at build time.
 # Default downloads/ is shared with Android.bp. First build downloads/verifies vector-dependencies.json inputs (~220MB); later builds verify only.
 # TAKU_ORT_AAR / TAKU_EMBED_DIR can select alternate inputs without downloads.
-if [ -z "${TAKU_ORT_AAR:-}" ] && [ -z "${TAKU_EMBED_DIR:-}" ]; then python3 ../../scripts/prepare-memory-vectors.py >/dev/null; fi
+PREPARED=0
+if [ -z "${TAKU_ORT_AAR:-}" ] && [ -z "${TAKU_EMBED_DIR:-}" ]; then python3 ../../scripts/prepare-memory-vectors.py >/dev/null; PREPARED=1; fi
 ORT_AAR=${TAKU_ORT_AAR:-downloads/onnxruntime-android-1.29.0.aar}
 EMBED_DIR=${TAKU_EMBED_DIR:-downloads/bekko-embedding-v1-a8m}
 [ -f "$ORT_AAR" ] && [ -f "$EMBED_DIR/tokenizer.json" ] || { echo 'Vector dependencies missing: run scripts/prepare-memory-vectors.py (or set TAKU_ORT_AAR / TAKU_EMBED_DIR)' >&2; exit 1; }
@@ -17,7 +18,8 @@ EMBED_DIR=${TAKU_EMBED_DIR:-downloads/bekko-embedding-v1-a8m}
 unzip -q -o -j "$ORT_AAR" classes.jar -d out/ort
 unzip -q -o -j "$ORT_AAR" 'jni/arm64-v8a/*' -d out/lib/arm64-v8a
 [ "${TAKU_DEV_NO_MODEL:-0}" = 1 ] || cp "$EMBED_DIR/onnx/model.onnx" out/assets/embed/model.onnx   # Development debugging may omit the model and reuse the same extracted device file.
-python3 tools/tokenizer_bin.py "$EMBED_DIR/tokenizer.json" out/assets/embed/tokenizer.bin
+# The prepare step keeps downloads/assets/embed/tokenizer.bin current (converted only when its inputs change): copy it; alternate inputs are converted here.
+if [ "$PREPARED" = 1 ]; then cp downloads/assets/embed/tokenizer.bin out/assets/embed/tokenizer.bin; else python3 tools/tokenizer_bin.py "$EMBED_DIR/tokenizer.json" out/assets/embed/tokenizer.bin; fi
 # Release builds omit test hooks (simulated time, timed organization, isolated card rebuilding); replay evaluation uses TAKU_DEBUG_HOOKS=1.
 DEBUG_HOOKS=false; [ "${TAKU_DEBUG_HOOKS:-0}" = 1 ] && DEBUG_HOOKS=true
 mkdir -p out/generated/org/agentos/memory

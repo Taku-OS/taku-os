@@ -20,7 +20,7 @@ public class RecallBench {
   OldRecall.vecIds.clear();OldRecall.vecSeen.clear();OldRecall.vecs.clear();OldRecall.vecSet.clear();OldRecall.vecLoaded=true;
   Recall.resetVectors();long maxSeen=0;
   for(int i=0;i<n;i++){long seen=bb.getLong();float[] v=new float[512];for(int j=0;j<512;j++)v[j]=bb.getFloat();String id=String.format("m%07d",i);
-   OldRecall.vecIds.add(id);OldRecall.vecSet.add(id);OldRecall.vecSeen.add(seen);OldRecall.vecs.add(v);Recall.append(id,seen,v);maxSeen=Math.max(maxSeen,seen);}
+   OldRecall.vecIds.add(id);OldRecall.vecSet.add(id);OldRecall.vecSeen.add(seen);OldRecall.vecs.add(v);BenchRecall.append(id,seen,v);maxSeen=Math.max(maxSeen,seen);}
   Recall.vecLoaded=true;
   // nodes
   Map<String,List<JSONObject>> nodes=new LinkedHashMap<>();Map<String,List<float[]>> nvs=new HashMap<>();Map<String,List<Recall.NodeVer>> vers=new LinkedHashMap<>();
@@ -44,7 +44,7 @@ public class RecallBench {
   for(int i=0;i<3;i++)for(Object[] w:work){oldRank(castL(w[1]),(float[])w[2],castL(w[3]),now);newRank(castL(w[1]),(float[])w[2],castL(w[3]),now);}
   long[][] t=new long[8][work.size()*reps];int c=0;
   for(int r=0;r<reps;r++)for(Object[] w:work){List<String> ts=castL(w[1]);float[] qv=(float[])w[2];
-   long a0=System.nanoTime();OldRecall.topK(qv,now);long a1=System.nanoTime();Recall.topK(qv,now);long a2=System.nanoTime();
+   long a0=System.nanoTime();OldRecall.topK(qv,now);long a1=System.nanoTime();BenchRecall.topK(qv,now);long a2=System.nanoTime();
    oldNodes(ts,qv,now);long a3=System.nanoTime();newNodes(ts,qv,now);long a4=System.nanoTime();
    oldRank(ts,qv,castL(w[3]),now);long a5=System.nanoTime();newRank(ts,qv,castL(w[3]),now);long a6=System.nanoTime();
    t[0][c]=a1-a0;t[1][c]=a2-a1;t[2][c]=a3-a2;t[3][c]=a4-a3;t[4][c]=a5-a4;t[5][c]=a6-a5;c++;}
@@ -84,7 +84,7 @@ public class RecallBench {
  }
  /** The new Recall.search after the keyword SQL, in the same order of lists. */
  static List<String> newRank(List<String> ts,float[] qv,List<String> kw,long now){
-  List<List<String>> lists=new ArrayList<>();lists.add(kw);lists.add(Recall.topK(qv,now));
+  List<List<String>> lists=new ArrayList<>();lists.add(kw);lists.add(BenchRecall.topK(qv,now));
   List<Recall.NodeVer> nv=Recall.view(now);Map<String,Recall.NodeVer> byId=new HashMap<>();for(Recall.NodeVer x:nv)byId.put(x.nid,x);
   if(!nv.isEmpty()){lists.add(Recall.nodeKeyword(nv,ts));if(qv!=null)lists.add(Recall.nodeVector(nv,qv));}
   Map<String,Double> score=new LinkedHashMap<>();

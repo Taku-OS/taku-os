@@ -35,6 +35,9 @@ for item in assets:
     pathlib.Path(temporary.name).replace(dest)
 
 import importlib.util
+import shutil
+# Android.bp packages all of downloads/assets: the bge-small model an older version of this script laid out there would ship too.
+shutil.rmtree(MEMORY / 'downloads/assets/bge', ignore_errors=True)
 src = MEMORY / 'downloads/bekko-embedding-v1-a8m'
 out = MEMORY / 'downloads/assets/embed'
 out.mkdir(parents=True, exist_ok=True)
@@ -42,8 +45,13 @@ model = out / 'model.onnx'
 if not model.exists() or not os.path.samefile(model, src / 'onnx/model.onnx'):
     model.unlink(missing_ok=True)
     os.link(src / 'onnx/model.onnx', model)
-spec = importlib.util.spec_from_file_location('tokenizer_bin', MEMORY / 'tools/tokenizer_bin.py')
-tokenizer_bin = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(tokenizer_bin)
-tokenizer_bin.convert(src / 'tokenizer.json', out / 'tokenizer.bin')
+# The table is converted again only when tokenizer.json or the converter changed (the stamp holds both hashes).
+table, stamp = out / 'tokenizer.bin', out / 'tokenizer.bin.stamp'
+want = sha256(src / 'tokenizer.json') + ' ' + sha256(MEMORY / 'tools/tokenizer_bin.py')
+if not table.exists() or not stamp.exists() or stamp.read_text().strip() != want:
+    spec = importlib.util.spec_from_file_location('tokenizer_bin', MEMORY / 'tools/tokenizer_bin.py')
+    tokenizer_bin = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tokenizer_bin)
+    tokenizer_bin.convert(src / 'tokenizer.json', table)
+    stamp.write_text(want + '\n')
 print(MEMORY / 'downloads')

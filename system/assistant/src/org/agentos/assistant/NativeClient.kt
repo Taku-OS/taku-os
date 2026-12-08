@@ -83,6 +83,11 @@ internal object NativeClient {
     @Throws(Exception::class)
     fun rpcSync(method: String?, params: JSONObject?): JSONObject = exchange(rpcRequest(method, params))
 
+    /** A request carrying what the user typed or spoke (a steer into the running turn), which Taku Memory may keep as theirs. */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun rpcUserWords(method: String?, params: JSONObject?): JSONObject = exchange(rpcRequest(method, params).put("userWords", true))
+
     @JvmStatic
     fun async(request: JSONObject, callback: Callback) {
         io.execute {

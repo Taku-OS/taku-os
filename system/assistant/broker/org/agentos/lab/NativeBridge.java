@@ -25,8 +25,11 @@ final class NativeBridge {
   volatile boolean nativeSent,responseReceived;
   Guard workspaceGuard;
   boolean cleanup, workspaceHandback;
-  /** Sent by a bridge client (the Taku app) rather than made by the Broker itself. */
-  boolean fromClient;
+  /**
+   * A message the user typed or spoke, steered into a running turn by the Taku app (its composer or gateway): the app marks
+   * the request, and only a system-uid caller can, so agents, ADB and Permission Center apps never count (TakuChatMemory).
+   */
+  boolean userWords;
   Call(String m,JSONObject p){method=m;params=p;}
  }
  static final ScheduledExecutorService streamExpiry=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"session-stream-expiry");t.setDaemon(true);return t;});
@@ -244,7 +247,7 @@ final class NativeBridge {
      if(params==null)params=new JSONObject();
      if(params.isNull("marketplaceKinds"))params.put("marketplaceKinds",new JSONArray().put("local"));
     }
-    Call call=new Call(method,params);call.fromClient=true;
+    Call call=new Call(method,params);call.userWords=uid==1000&&input.optBoolean("userWords");
     if(!enqueue(call))throw new IOException("Runtime is busy. Please retry later");
     answer=call.result.get(40,TimeUnit.SECONDS);
     break;

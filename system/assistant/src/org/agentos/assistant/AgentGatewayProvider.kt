@@ -296,7 +296,7 @@ class AgentGatewayProvider : ContentProvider() {
                 val state = NativeClient.state(thread)
                 if (input.getString("expectedTurnId") != state.optString("activeTurnId")) throw IOException("TURN_CHANGED")
             }, {
-                NativeClient.rpcSync("turn/steer", JSONObject().put("threadId", thread)
+                NativeClient.rpcUserWords("turn/steer", JSONObject().put("threadId", thread)
                     .put("expectedTurnId", input.getString("expectedTurnId")).put("input", textInput(input.getString("text"))))
             }, object : AgentGatewaySubmissions.Fallback {
                 @Throws(Exception::class)
