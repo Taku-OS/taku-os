@@ -101,7 +101,7 @@
     "system/audio-engine/src/org/agentos/audio/MediaTranslationOverlay.kt": "fb9606297a28c99dc28945cce646553fc90fb62f63c3c3be15c396ebc3bd2983",
     "system/audio-engine/src/org/agentos/audio/ModelResources.kt": "7d9ddc79cfc5c16031ac42263f5dc22706f9fd75c3eeeb407f5b684ff5f1bba1",
     "system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt": "3fb0d3d8fcd611a4a33eed44334cdffdf82ef76a3f45892006d3a99003c8a36f",
-    "system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt": "dbd509c67712b6278f8ecf55331ae0c383e3e47bc348f8e07fb9e7d088382799",
+    "system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt": "3dc49810871698f574fe255a8be520afd3ddab18b78e2ddcdfd497d1c0aa81d9",
     "system/audio-engine/src/org/agentos/audio/OverlayHost.kt": "1e7f6c2f5d1827bd33c5fe2899dc1a1bde3e4e09ce2c60a832b7e71d7aa805ce",
     "system/audio-engine/src/org/agentos/audio/OverlayPreference.kt": "a8ca6575d483778373f17110861101b1f4399bb03706a0d8dd68d770c968b6e1",
     "system/audio-engine/src/org/agentos/audio/PcmLevelMeter.kt": "6d0c9898fd8686da2d130d6cca60ca0d1d77b711023be97a5796c6fcca62eefe",
@@ -137,13 +137,13 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "d1f8135a06e698852074c56ed5f1d6cf4ad18519c49c88482c456479dc644086",
+      "sha256": "818f36c5f4df563f7563d7db6779fff01d81d953ae3cbea95342fbfda7cc6d85",
       "bytes": 34977772
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "2cc3a0d9991b35d5c9706828569ddbe1f0d2168cdb3e060be32ff8685f5361a5",
-      "bytes": 1814770
+      "sha256": "7483f044bc65f9263d0cf76cda5a176ea81b94c308642bdebd12450f90aa7f1a",
+      "bytes": 1814788
     },
     {
       "path": "system/audio-engine/prebuilt/models/asr/README.md",
@@ -2130,7 +2130,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "33f8f9ac4eec113a73ececab7caf4701e484009e8da09f4fe026f1159df4f9ab",
+    "classes.dex": "427a135a51d44cd139f4640ce07bbb893cee6650aad2d861a974676ff1d3a64a",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",

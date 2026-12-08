@@ -1511,6 +1511,12 @@ public final class DedicatedScreensTest {
         awaitWaiting(rig, "com.x", 1);
         new Call(rig, 3, "c", "com.x", "com.z");
         awaitWaiting(rig, "com.x", 2);
+        // Ticket publication precedes allocation of its screen; await that separate transition.
+        long screenDeadline = System.nanoTime() + 5_000_000_000L;
+        while (rig.screens.status(session(2)).getJSONArray("screens").length() < 3) {
+            if (System.nanoTime() > screenDeadline) throw new AssertionError("Waiting requests never acquired their screens");
+            Thread.sleep(5);
+        }
         JSONObject s = rig.screens.status(session(2));
         check(
                 s.getString("you").equals(session(2))

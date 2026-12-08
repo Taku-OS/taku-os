@@ -185,6 +185,10 @@ final class ProactiveEvents {
 
     /** One agent tool call. The conversation comes from the native call, never from the arguments. */
     JSONObject tool(String threadId, JSONObject arguments) throws Exception {
+        return tool(threadId, "", arguments);
+    }
+
+    JSONObject tool(String threadId, String turnId, JSONObject arguments) throws Exception {
         ProactiveEventBus.Caller caller = ProactiveEventBus.Caller.agent(threadId);
         JSONObject args = arguments == null ? new JSONObject() : arguments;
         String action = args.optString("action");
@@ -208,8 +212,13 @@ final class ProactiveEvents {
                         args.optString("dedupeKey"), args.opt("payload"));
             default:
                 return new JSONObject().put("wait", bus.waitFor(caller, args.optString("source"), args.optString("matchKey"),
-                        args.optLong("timeoutSeconds") * 1000, args.optString("note")));
+                        args.optLong("timeoutSeconds") * 1000, args.optString("note"), turnId));
         }
+    }
+
+    static JSONObject liveContinuation(String thread, String turn) throws Exception {
+        ProactiveEvents value = shared;
+        return value == null ? null : value.bus.continuation(thread, turn);
     }
 
     // ---------------------------------------------------------------- user surface

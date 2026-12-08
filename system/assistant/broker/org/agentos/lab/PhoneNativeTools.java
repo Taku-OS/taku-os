@@ -296,7 +296,7 @@ final class PhoneNativeTools {
   if(name.equals("memory_get"))return text(MemoryBridge.provider("get",new JSONObject().put("id",args.getString("id"))).toString());
   if(name.equals("matter"))return text(MatterBridge.control(new JSONObject(args.toString()).put("threadId",p.getString("threadId"))).toString());
   if(name.equals("events")){
-   try{return text(ProactiveEvents.shared().tool(p.getString("threadId"),args).toString());}
+   try{return text(ProactiveEvents.shared().tool(p.getString("threadId"),p.optString("turnId"),args).toString());}
    catch(IllegalArgumentException|IllegalStateException|SecurityException|IOException refused){return failure(refused.getMessage()==null?"EVENT_REQUEST_REJECTED":refused.getMessage());}
   }
   if(name.equals("audio"))return text(AudioBridge.control(new JSONObject(args.toString()).put("threadId",p.getString("threadId"))).toString());

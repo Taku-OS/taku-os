@@ -496,8 +496,14 @@ final class ProactiveEventBus {
      * event). One wait per conversation; it may not shadow a standing binding on the same source and key.
      */
     synchronized JSONObject waitFor(Caller caller, String rawSource, String rawKey, long timeoutMs, String note) throws Exception {
+        return waitFor(caller, rawSource, rawKey, timeoutMs, note, "");
+    }
+
+    // originTurn comes from the native tool envelope, never from model-supplied arguments.
+    synchronized JSONObject waitFor(Caller caller, String rawSource, String rawKey, long timeoutMs, String note, String originTurn) throws Exception {
         String thread = caller.isUser() ? null : caller.threadId();
         requireThread(thread);
+        if (originTurn == null || originTurn.length() > 160) throw new IllegalArgumentException("INVALID_TURN");
         String source = source(rawSource);
         if (SOURCE_CRON.equals(source) || SOURCE_TIMER.equals(source)) throw new IllegalArgumentException("EVENT_SOURCE_RESERVED");
         if (!caller.isUser() && ProactiveEventSources.userGrantOnly(source)) throw new SecurityException("EVENT_SOURCE_USER_GRANT_REQUIRED");
@@ -521,9 +527,29 @@ final class ProactiveEventBus {
                     .put("authorization", "wait").put("permissionMode", "readOnly").put("label", text).put("instructions", "")
                     .put("enabled", true).put("once", true).put("consumed", false).put("expiresAt", now + timeoutMs)
                     .put("createdBy", caller.isUser() ? "user" : "agent").put("createdAt", now).put("updatedAt", now).put("revision", 1);
+            if (!originTurn.isBlank()) binding.put("originTurnId", originTurn);
             bindings.put(id, binding);
             return new JSONObject(binding.toString());
         });
+    }
+
+    /** Read only: a one-shot wait created by this exact turn, or the job it actually woke. */
+    synchronized JSONObject continuation(String thread, String turn) throws Exception {
+        if (turn == null || turn.isBlank()) return null;
+        JSONObject bindings = state.getJSONObject("bindings");
+        for (Iterator<String> ids = bindings.keys(); ids.hasNext(); ) {
+            String id = ids.next();
+            JSONObject b = bindings.getJSONObject(id);
+            if (b.optBoolean("once") && b.optBoolean("enabled") && thread.equals(b.optString("threadId")) && turn.equals(b.optString("originTurnId")))
+                return new JSONObject().put("bindingId", id).put("waiting", true);
+        }
+        JSONArray wakes = state.getJSONArray("wakes");
+        for (int i = wakes.length() - 1; i >= 0; i--) {
+            JSONObject wake = wakes.getJSONObject(i), b = wake.getJSONObject("binding");
+            if (b.optBoolean("once") && thread.equals(wake.optString("threadId")) && turn.equals(b.optString("originTurnId")))
+                return new JSONObject().put("bindingId", b.getString("id")).put("taskId", wake.getString("taskId"));
+        }
+        return null;
     }
 
     // ---------------------------------------------------------------- timers and wakes

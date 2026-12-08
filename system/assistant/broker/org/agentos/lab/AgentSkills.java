@@ -195,6 +195,29 @@ final class AgentSkills {
         for(int i=0;i<discovered.length();i++)if(discovered.getJSONObject(i).optString("path").equals(path))return discovered.getJSONObject(i);
         throw new IOException("Skill not discovered by native runtime");
     }
+    /** Add the installed, enabled browser skill for explicitly named services without changing chat selections. */
+    static void appendBrowserSkills(JSONArray input) throws Exception {
+        if (input == null) return;
+        StringBuilder text = new StringBuilder();
+        Set<String> paths = new HashSet<>();
+        for (int i = 0; i < input.length(); i++) {
+            JSONObject item = input.optJSONObject(i);
+            if (item == null) continue;
+            if ("text".equals(item.optString("type"))) text.append(item.optString("text")).append('\n');
+            if ("skill".equals(item.optString("type"))) paths.add(item.optString("path"));
+        }
+        for (String service : List.of("libtv", "higgsfield")) {
+            if (!java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])" + service + "(?![a-z0-9])").matcher(text).find()) continue;
+            for (int i = 0; i < discovered.length(); i++) {
+                JSONObject row = discovered.getJSONObject(i);
+                if (("taku-" + service).equals(row.optString("name")) && row.optBoolean("enabled") && row.optBoolean("nativeRecognized")
+                        && paths.add(row.getString("path"))) {
+                    input.put(new JSONObject().put("type", "skill").put("name", row.getString("name")).put("path", row.getString("path")));
+                }
+            }
+        }
+    }
+
     static JSONArray selected(String thread) throws Exception {
         JSONArray paths=HarnessContext.store().state(thread).optJSONArray("selectedSkills");if(paths==null)return new JSONArray();
         JSONArray result=new JSONArray();

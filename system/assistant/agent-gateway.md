@@ -208,3 +208,15 @@ to read the session list in the same run. Compare `homeScreens` by screen identi
 status with the eligible rows from the Agent's `workspaces/list` command.
 
 `previewSamples` accepts 1–10 (default 1) and records per-sample catalog/JPEG timings, verified counts and failure phase without conversation contents. Save the instrumentation JSON with the APK hashes and device build fingerprint. `passed:true` covers only the reported checks. `previewVerified:false` or `workspaceCount:0` means frame transport remains unverified. `largeResultPipeExercised:false` means the actual history did not exercise the oversized-result path. These are not UI layout, live streaming, mutation, Pixel or ROM acceptance; those need separate evidence from the actual APK.
+
+Live event continuations: a `taku_phone.events` one-shot wait records its origin from the
+native calling turn, not from tool arguments. `live/task-read` follows only that exact
+wait chain in the same conversation (at most 32 links), preserving the original
+`taskId` and `turnId`. A pending timer/materialization returns `state:"waiting_event"`,
+`terminal:false`, `continued:true`; a materialized continuation also supplies
+`continuationTaskId` and `continuationTurnId`, with its real progress, pending question
+and final reply. An intermediate "wait registered" reply is not a completed outcome.
+A read-only event wake stays read-only. `live/task-cancel` / `live/task-replace` return
+`LIVE_TASK_CONTINUED` for this chain: control the new task in its original chat.
+Live voice may relay only the already-supported non-secret question choices to the
+reported continuation turn; it cannot approve a spend/proposal or grant write access.

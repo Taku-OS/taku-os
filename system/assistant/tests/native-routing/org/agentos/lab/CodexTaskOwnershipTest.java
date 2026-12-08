@@ -750,8 +750,71 @@ public final class CodexTaskOwnershipTest {
         }
     }
 
+    private static void liveEventContinuation() throws Exception {
+        TaskBroker.ROOT = Files.createTempDirectory("live-event-chain-").toFile();
+        NativeBridge.state.clear(); NativeBridge.requests.clear();
+        java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong(1_800_000_000_000L);
+        ProactiveEvents events = new ProactiveEvents(new ProactiveEventBus(
+                new ProactiveEventStore(new File(TaskBroker.ROOT, "events")), clock::get, java.time.ZoneId.of("UTC")),
+                new ProactiveEventJobs(new File(TaskBroker.ROOT, "tasks"), ignored -> {}), clock::get);
+        java.lang.reflect.Field singleton = ProactiveEvents.class.getDeclaredField("shared");
+        singleton.setAccessible(true); Object before = singleton.get(null); singleton.set(null, events);
+        try {
+            File original = publish("901", "Create a Higgsfield video", "readOnly");
+            TaskBroker.write(new File(original, "runtime-info.json"), new JSONObject().put("taskId", "901").put("threadId", THREAD).put("turnId", "origin").toString());
+            TaskBroker.state(original, new JSONObject().put("id", "901"), "completed", "");
+            TaskBroker.write(new File(original, "done"), "completed");
+            TaskBroker.write(new File(original, "result.txt"), "Registered a wait, generation still pending");
+            JSONObject wait = new JSONObject().put("action", "wait").put("source", "higgsfield_completion").put("matchKey", "job-7").put("timeoutSeconds", 60);
+            events.tool(THREAD, "origin", wait);
+            JSONObject query = liveInput("901", "Create a Higgsfield video", "read");
+            JSONObject pending = CodexAppServer.liveTask(query);
+            check(!pending.getBoolean("terminal") && pending.getString("state").equals("waiting_event") && !pending.has("reply"), "Wait registration was mistaken for creative completion");
+            check(events.bus.continuation(THREAD, "other-turn") == null, "Unrelated turn inherited a wait");
+            check(events.bus.continuation("aaaaaaaa-0000-4000-8000-000000000001", "origin") == null, "Unrelated conversation inherited a wait");
+            // Reload the durable bus before the timer fires; the original linkage must survive.
+            events = new ProactiveEvents(new ProactiveEventBus(new ProactiveEventStore(new File(TaskBroker.ROOT, "events")), clock::get, java.time.ZoneId.of("UTC")), events.jobs, clock::get);
+            singleton.set(null, events);
+            clock.addAndGet(61_000); events.tick();
+            JSONObject link = events.bus.continuation(THREAD, "origin");
+            String next = link.getString("taskId"); File child = new File(new File(TaskBroker.ROOT, "tasks"), next);
+            JSONObject childRequest = new JSONObject(TaskBroker.read(new File(child, "request.json")));
+            check(childRequest.getString("permissionMode").equals("readOnly"), "Live tracking broadened wake permissions");
+            JSONObject queued = CodexAppServer.liveTask(query);
+            check(queued.getString("taskId").equals("901") && queued.getString("continuationTaskId").equals(next) && !queued.getBoolean("terminal"), "Wake lost original receipt identity");
+            rejects("LIVE_TASK_CONTINUED", () -> CodexAppServer.liveTask(liveInput("901", "Create a Higgsfield video", "cancel")));
+            check(!new File(child, "cancel").exists(), "Original receipt mutated the continuation");
+            TaskBroker.write(new File(child, "runtime-info.json"), new JSONObject().put("taskId", next).put("threadId", THREAD).put("turnId", "wake-turn").toString());
+            TaskBroker.state(child, childRequest, "running", "");
+            NativeBridge.requests.put("quote", new JSONObject().put("key", "quote").put("params", new JSONObject().put("threadId", THREAD).put("turnId", "wake-turn")
+                    .put("arguments", new JSONObject().put("question", "Confirm quoted credits on screen"))));
+            JSONObject question = CodexAppServer.liveTask(query);
+            check(question.getBoolean("needsUser") && question.getString("pendingKey").equals("quote") && question.getString("continuationTurnId").equals("wake-turn"), "Continuation question disappeared");
+            NativeBridge.requests.clear();
+            // A second wait continues the same provider job; no new paid generation or new Live submit.
+            events.tool(THREAD, "wake-turn", wait);
+            TaskBroker.state(child, childRequest, "completed", ""); TaskBroker.write(new File(child, "done"), "completed");
+            JSONObject secondWait = CodexAppServer.liveTask(query);
+            check(secondWait.getString("state").equals("waiting_event") && secondWait.getString("continuationTaskId").equals(next), "Second wait lost progress or history identity");
+            clock.addAndGet(61_000); events.tick();
+            String last = events.bus.continuation(THREAD, "wake-turn").getString("taskId");
+            File resultTask = new File(new File(TaskBroker.ROOT, "tasks"), last);
+            TaskBroker.write(new File(resultTask, "runtime-info.json"), new JSONObject().put("taskId", last).put("threadId", THREAD).put("turnId", "result-turn").toString());
+            TaskBroker.state(resultTask, new JSONObject().put("id", last), "completed", "");
+            TaskBroker.write(new File(resultTask, "done"), "completed");
+            TaskBroker.write(new File(resultTask, "result.txt"), "job-7 saved at Movies/Taku/product.mp4; content://media/external/video/media/7");
+            JSONObject finalResult = CodexAppServer.liveTask(query);
+            check(finalResult.getBoolean("terminal") && finalResult.getString("reply").contains("Movies/Taku/product.mp4") && finalResult.getString("turnId").equals("origin"), "Final receipt lost across event waits");
+            // A persisted job with a mismatched origin is not followed even in the same conversation.
+            childRequest.getJSONObject("eventWake").put("originTurnId", "foreign");
+            TaskBroker.write(new File(child, "request.json"), childRequest.toString());
+            rejects("LIVE_TASK_MISMATCH", () -> CodexAppServer.liveTask(query));
+        } finally { singleton.set(null, before); NativeBridge.requests.clear(); }
+    }
+
     public static void main(String[] args) throws Exception {
         if(args.length>0&&args[0].equals("runtime")){runtime();return;}
+        liveEventContinuation();
         PhoneQuestionNotices.send=()->new java.util.TreeSet<>();
         ownership("success");ownership("conflict");ownership("reject");
         liveTaskControl("replace");

@@ -112,6 +112,39 @@ public final class CodexAppServer implements AutoCloseable {
             }
         }
 
+        JSONObject continuedSnapshot(JSONObject current) throws Exception {
+            LiveTask cursor = this;
+            Set<String> seen = new HashSet<>();
+            JSONObject result = snapshot(current);
+            for (int hop = 0; hop < 32; hop++) {
+                if (!cursor.terminal || !cursor.state.equals("completed")) break;
+                JSONObject link = ProactiveEvents.liveContinuation(thread, cursor.turn);
+                if (link == null) break;
+                if (!seen.add(cursor.id)) throw new IOException("LIVE_TASK_MISMATCH");
+                result = new JSONObject().put("taskId", id).put("turnId", turn).put("continued", true)
+                        .put("state", "waiting_event").put("terminal", false).put("needsUser", false)
+                        .put("progress", "Waiting for the existing job; do not submit it again.");
+                if (cursor != this) result.put("continuationTaskId", cursor.id).put("continuationTurnId", cursor.turn);
+                if (link.optBoolean("waiting")) return result;
+                String nextId = link.getString("taskId");
+                if (!LIVE_TASK_ID.matcher(nextId).matches()) throw new IOException("LIVE_TASK_MISMATCH");
+                File nextDir = new File(new File(TaskBroker.ROOT, "tasks"), nextId);
+                // A committed wake may not yet have published its ready marker. Keep waiting.
+                if (!new File(nextDir, "ready").isFile()) return result;
+                JSONObject nextRequest = new JSONObject(TaskBroker.read(new File(nextDir, "request.json")));
+                JSONObject event = nextRequest.optJSONObject("eventWake");
+                if (event == null || !link.getString("bindingId").equals(event.optString("bindingId"))
+                        || !cursor.turn.equals(event.optString("originTurnId"))) throw new IOException("LIVE_TASK_MISMATCH");
+                cursor = new LiveTask(new JSONObject().put("taskId", nextId).put("threadId", thread)
+                        .put("text", nextRequest.getString("prompt")));
+                result = cursor.snapshot(current).put("taskId", id).put("turnId", turn).put("continued", true)
+                        .put("continuationTaskId", cursor.id).put("continuationTurnId", cursor.turn);
+                if (hop == 31 && cursor.terminal && ProactiveEvents.liveContinuation(thread, cursor.turn) != null)
+                    throw new IOException("LIVE_CONTINUATION_LIMIT");
+            }
+            return result;
+        }
+
         private JSONObject record(String name) throws Exception {
             File file = new File(directory, name);
             if (!file.isFile()) throw new IOException("LIVE_TASK_UNCONFIRMED");
@@ -210,7 +243,9 @@ public final class CodexAppServer implements AutoCloseable {
                         || !activeThread.isEmpty() && !task.thread.equals(activeThread)
                         || !activeTurn.isEmpty() && !task.turn.equals(activeTurn))) throw new IOException("LIVE_TASK_MISMATCH");
             if (replace && !task.request.optString("permissionMode").equals("readOnly")) throw new IOException("LIVE_TASK_NOT_READ_ONLY");
-            JSONObject result = task.snapshot(current);
+            JSONObject result = task.continuedSnapshot(current);
+            // The original submission authorizes observation of its wait chain, not mutation of a new turn.
+            if (cancel && result.optBoolean("continued")) throw new IOException("LIVE_TASK_CONTINUED");
             if (!cancel || task.terminal || !task.state.equals("queued") && !task.state.equals("running")) return result;
             if (server != shared || server.closed) throw new IOException("RUNTIME_UNAVAILABLE");
             JSONObject detail = goal.optJSONObject("goal");
@@ -417,6 +452,8 @@ public final class CodexAppServer implements AutoCloseable {
         }
         if (call.params != null && (call.method.equals("turn/start") || call.method.equals("thread/realtime/start")) && MemoryGen.owns(call.params.optString("threadId")))
             AgentViews.prepareReply(call.params.getString("threadId"), null, false);
+        if (call.method.equals("turn/start") && call.params != null && !MemoryGen.owns(call.params.optString("threadId")))
+            AgentSkills.appendBrowserSkills(call.params.optJSONArray("input"));
         NativeBridge.admissions.requireCurrent(call.admission);
         prepareExecution(call.method, call.params);
         if (call.workspaceGuard != null) call.workspaceGuard.check();
@@ -977,6 +1014,7 @@ public final class CodexAppServer implements AutoCloseable {
                     content.put(new JSONObject().put("type", "skill").put("name", skill.getString("name")).put("path", skill.getString("path")));
                 }
             }
+            AgentSkills.appendBrowserSkills(content);
             if (cancelledBeforeTurn(directory, request)) return;
             JSONObject params = ComposerInput.turnParams(TaskBroker.ROOT, activeThread,
                     request.getString("prompt"), content, request.optJSONArray("attachments"));

@@ -237,6 +237,28 @@ public final class NativeTurnSkillsTest {
                     "already-running session keeps its confirmed context snapshot");
         }
     }
+    private static void browserDelegation() throws Exception {
+        try (Rig rig = new Rig(true, "")) {
+            String text = "Turn /storage/emulated/0/Download/Launch/script.md into a storyboard in LibTV, use refs/*.jpg, preserve projectId=p7/editorUrl. "
+                    + "Create a 15-second product video in Higgsfield using 10 photos, slow push-in, soft side lighting, clean background, consistent shape and label.";
+            NativeBridge.Call call = rig.call("turn/start", rig.thread);
+            call.params.getJSONArray("input").getJSONObject(0).put("text", text);
+            rig.server.nativeRequest(call); rig.await(call);
+            JSONArray input = rig.requests("turn/start").get(0).getJSONObject("params").getJSONArray("input");
+            check(input.getJSONObject(0).getString("text").equals(text), "Delegation must preserve all paths, IDs and creative constraints verbatim");
+            check(input.length() == 3 && input.getJSONObject(1).getString("name").equals(LIBTV) && input.getJSONObject(2).getString("name").equals(HIGGSFIELD), "Named services must route to actual discovered native skills");
+            AgentSkills.appendBrowserSkills(input);
+            check(input.length() == 3, "Skill routing must not duplicate selected native skills");
+            JSONArray catalog = AgentSkills.manifest();
+            // Disabled skills and unrelated text do not receive an automatic attachment.
+            JSONArray rows = scan(rig.home);
+            for (int i = 0; i < rows.length(); i++) rows.getJSONObject(i).put("nativeRecognized", true).put("enabled", false);
+            field(AgentSkills.class, "discovered", rows);
+            JSONArray disabled = new JSONArray().put(new JSONObject().put("type", "text").put("text", text));
+            AgentSkills.appendBrowserSkills(disabled); check(disabled.length() == 1, "Disabled skills were re-enabled by routing");
+        }
+    }
+
     private static void legacyEntrypoints() throws Exception {
         try (Rig rig = new Rig(false, "")) {
             CodexAppServer.control(rig.root, new JSONObject().put("method", "thread/start"));
@@ -323,6 +345,7 @@ public final class NativeTurnSkillsTest {
                 exclusionsAndFailure(method);
             }
             concurrentPreparation();
+            browserDelegation();
             legacyEntrypoints();
             System.out.println("NativeTurnSkillsTest: " + checks + " checks passed (real native/context/skill code; device and RPC fixtures)");
         } finally { skillsHome(original); }

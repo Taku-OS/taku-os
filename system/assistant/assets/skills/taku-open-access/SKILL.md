@@ -2077,3 +2077,19 @@ normal Live controls for manual conversations. If Taku Agent cannot attach, the 
 runs and task requests are answered as unavailable. Lock-screen D3 restrictions still apply. A bounded local buffer preserves speech during connection; `WAKE_CAPTURE_EXPIRED` means it was interrupted or exceeded its bound, so say the wake word again.
 Wake front-end counters (no audio or words) are readable with
 `content call --uri content://org.agentos.audio.open-access --method live --arg ear`.
+
+### Browser work delegated from Live Talk
+
+Named LibTV and Higgsfield requests attach the corresponding installed, enabled
+`taku-libtv` / `taku-higgsfield` native skill without changing the conversation's
+saved skill selection. Original text, local paths and creative constraints remain intact.
+Live's Android identity and browser delegation instructions do not grant permissions.
+For `taku_phone.events` one-shot waits, Live reads the continuation belonging to the
+calling turn, keeps the original receipt, and reports `waiting_event` until a wake
+starts. Reconnects and the voice provider's async timeout do not submit another job.
+Continuation progress, questions and final output are projected from the same task
+records used by the chat. The continuation keeps its read-only/approval restrictions;
+changes or cancellation use the original chat (`LIVE_TASK_CONTINUED` from Live control).
+Put verified project/job IDs and output links/paths first in a completion reply; Live
+status is bounded, and `history scope=task` reads the complete original task record.
+For a continued result, use its `continuationTaskId` when reading that task's history.

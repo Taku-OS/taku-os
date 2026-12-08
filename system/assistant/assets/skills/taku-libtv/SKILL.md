@@ -7,6 +7,10 @@ description: Use LibTV (LibTV/Liblib TV/哩布哩布) on this phone to turn a lo
 
 Carry the user's request through in one turn. Keep track of the exact source script, the reference assigned to each shot, the saved project, each generation submission and its state, and the local export. For a new storyboard or a full production request, use the official LibTV MCP for canvas construction and generation, then keep the real LibTV editing and export steps in background Chrome. Use the direct browser instructions for explicitly browser-only requests and individual GUI edits. Use ordinary Android file access only for the authorized inputs and output verification.
 
+## Live voice handoff
+
+Preserve the exact script/folder paths, reference-photo descriptions and count, shot order and export requirements. Use the same `projectId` and `editorUrl` through MCP and background Chrome; include those identifiers first in the final reply, followed by the export path when requested. A voice timeout or reconnect does not cancel the original project or authorize creating another. Report the current stage and any login/quote question in the same conversation and resume the existing canvas after the user answers. On Taku OS Android, use observed native tools and the real browser; never invent an iPhone screen, coordinates or missing file paths.
+
 ## Read the local inputs
 
 - Read the script before opening the canvas. Use the local path for a text file selected in the chat, or locate the user-named script in the project folder they identified. For a named folder in shared storage, list its immediate files and read the matching `.txt` or `.md` with the on-device shell, such as `find "$project_dir" -maxdepth 1 -type f -print` and `sed -n '1,240p' "$script_path"`. Quote paths and keep the search to the files relevant to this request. Confirm the content and the names of the intended image files before upload. Read enough of the script to cover all requested scenes.

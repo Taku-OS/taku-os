@@ -57,6 +57,7 @@ final class ProactiveEventJobs {
                 .put("foreground", FOREGROUND).put("screenshot", "").put("createdAt", now)
                 .put("conversationId", wake.getString("threadId")).put("permissionMode", permission)
                 .put("eventWake", new JSONObject().put("taskId", wake.getString("taskId")).put("kind", wake.getString("kind"))
+                        .put("originTurnId", binding.optString("originTurnId"))
                         .put("bindingId", binding.getString("id")).put("source", binding.getString("source"))
                         .put("matchKey", binding.getString("matchKey")).put("cadence", binding.getString("cadence"))
                         .put("eventIds", wake.getJSONArray("eventIds")));

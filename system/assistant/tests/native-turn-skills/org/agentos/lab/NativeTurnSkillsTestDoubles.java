@@ -71,6 +71,9 @@ final class NativeBridge {
     static final Map<Integer, Call> calls = new HashMap<>();
     static final Map<String, JSONObject> state = new HashMap<>();
     static final Map<String, JSONObject> requests = new HashMap<>();
+    static void expireQuestions(java.util.function.Predicate<JSONObject> owned) {}
+    static List<JSONObject> pendingQuestions() { return List.of(); }
+    static void reject(String key) { throw new AssertionError("No question in skill fixture"); }
     static final Map<String, String> phonePermissions = new HashMap<>();
     static final Queue<Call> inbox = new ArrayDeque<>();
     static CleanupWork.Held lock() { return new CleanupWork.Held(); }
@@ -192,4 +195,11 @@ final class ThreadActivity {
     static JSONObject markRead(String thread, long now) {
         throw new AssertionError("Thread activity is outside this fixture");
     }
+}
+
+final class PhoneQuestionNotices { static void check() {} }
+
+final class PhoneSubAgents {
+    interface Rpc { JSONObject call(String method, JSONObject params) throws Exception; }
+    static List<String> ancestors(Rpc rpc, String thread) { throw new AssertionError("No subagents in skill fixture"); }
 }

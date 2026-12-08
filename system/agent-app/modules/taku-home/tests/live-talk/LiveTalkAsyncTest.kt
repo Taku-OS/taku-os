@@ -243,4 +243,34 @@ fun main() = runBlocking {
     check(replies("async-a").isEmpty() && results().size == 1) { "a call closed by cold standby was answered" }
     println("PASS CON-518: cold standby ends the async call; the outcome is announced")
   } finally { cold.close() }
+  // A browser generation lasts five minutes, crosses a wait and a reconnect, then asks for a quote.
+  val browser = AsyncFixture()
+  try {
+    val brief = "Create a 15-second Higgsfield video using 10 photos from /storage/emulated/0/DCIM/Product; slow push-in, soft side lighting, clean background, preserve shape and label."
+    browser.revision("browser-call", "browser-input", brief, "provider-browser", 1)
+    check(browser.delivery.submitted.single().text == brief)
+    browser.states["t-1"] = status("t-1").put("state", "waiting_event").put("progress", "Waiting for job-7; do not regenerate")
+    android.os.SystemClock.now += 300_000
+    event(JSONObject().put("kind", "ToolCancelled").put("callId", "browser-call").put("reason", "timed out"))
+    event(JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
+    event(JSONObject().put("kind", "Connection").put("phase", "connected"))
+    browser.talk.step("observe")
+    check(browser.delivery.submitted.size == 1 && results().isEmpty()) { "A five-minute wait resubmitted or announced completion" }
+    check(AudioClient.latest.calls.any { it.method == "audio.live.context" && it.params.optString("text").contains("Waiting for job-7") })
+    browser.states["t-1"] = status("t-1", "needs_user").put("pendingKey", "quote-7")
+      .put("continued", true).put("continuationTaskId", "t-2").put("continuationTurnId", "event-turn").put("progress", "Confirm quoted credits on screen")
+    browser.talk.step("observe")
+    check(results().single().params.getString("text").contains("Confirm quoted credits"))
+    check(browser.talk.snapshot!!.task!!.continuationTaskId == "t-2")
+    val notice = results().single()
+    event(JSONObject().put("kind", "TaskResult").put("offerId", notice.params.getString("offerId")).put("sent", true))
+    browser.states["t-1"] = status("t-1", "running")
+    browser.talk.step("observe")
+    browser.states["t-1"] = status("t-1", "completed").put("reply", "job-7 saved: Movies/Taku/product.mp4; content://media/external/video/media/7")
+    browser.talk.step("observe")
+    check(browser.delivery.submitted.size == 1)
+    check(results().last().params.getString("text").contains("Movies/Taku/product.mp4")) { "Video receipt lost after a question: ${results().map { it.params }}; ${browser.talk.snapshot}; announcement=${browser.talk.session().field("announcement")}" }
+    println("PASS browser generation: five-minute wait, reconnect, quote and gallery receipt without duplicate submit")
+  } finally { browser.close() }
+
 }

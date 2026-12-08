@@ -9,6 +9,8 @@ if [ ! -f "$task_json" ]; then bash system/assistant/test-confirmation-host.sh; 
 mkdir -p "$task_out/classes"
 "$JDK/bin/javac" --release 17 -cp "$task_json" -d "$task_out/classes" \
  system/assistant/broker/org/agentos/lab/CodexAppServer.java \
+ system/assistant/broker/org/agentos/lab/TaskBudget.java \
+ system/assistant/broker/org/agentos/lab/QuestionClock.java \
  system/assistant/broker/org/agentos/lab/MagpieGatewayAuth.java \
  system/assistant/broker/org/agentos/lab/MagpieWorkerRelay.java \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
@@ -28,6 +30,7 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/AgentSkills.java \
  system/assistant/broker/org/agentos/lab/BuiltinSkillUpdate.java \
  system/assistant/tests/native-turn-skills/android/system/Os.java \
+ system/assistant/tests/native-turn-skills/android/os/SystemClock.java \
  system/assistant/tests/native-turn-skills/org/agentos/lab/*.java
 # The fixture redirects the final AgentSkills.HOME for each rig. Keep those reads interpreted
 # so the JVM cannot fold the path from an earlier rig into compiled code.

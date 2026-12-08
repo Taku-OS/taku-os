@@ -19,10 +19,10 @@ internal data class LiveCaption(val id: String, val text: String, val final: Boo
   fun json(idKey: String) = JSONObject().put(idKey, id).put("text", text).put("final", final)
 }
 
-internal data class LiveTaskView(val requestId: String?, val taskId: String?, val turnId: String?, val state: String, val version: Long, val error: String? = null, val progress: String? = null) {
+internal data class LiveTaskView(val requestId: String?, val taskId: String?, val turnId: String?, val state: String, val version: Long, val error: String? = null, val progress: String? = null, val continuationTaskId: String? = null) {
   fun json() = JSONObject().put("requestId", requestId ?: JSONObject.NULL).put("taskId", taskId ?: JSONObject.NULL)
     .put("turnId", turnId ?: JSONObject.NULL).put("state", state).put("version", version).put("error", error ?: JSONObject.NULL)
-    .put("progress", progress ?: JSONObject.NULL)
+    .put("progress", progress ?: JSONObject.NULL).put("continuationTaskId", continuationTaskId ?: JSONObject.NULL)
 }
 
 /** Shared screen or camera state reported by the Audio Engine; `masked` means frames are withheld for privacy. */
@@ -150,6 +150,8 @@ internal class LiveTalk(
   private class Task(val request: LiveRequest) {
     var receipt: LiveReceipt? = null
     var turnId: String? = null
+    var questionTurnId: String? = null
+    var continuationTaskId: String? = null
     var state = "submitting"
     var terminal = false
     var replacementRequested = false
@@ -1376,6 +1378,8 @@ internal class LiveTalk(
       val state = if (status.optBoolean("needsUser")) "needs_user" else status.optString("state")
       val progress = (status.opt("progress") as? String)?.trim()?.take(400)?.takeIf(String::isNotBlank)
       task.turnId = turn
+      task.questionTurnId = status.optString("continuationTurnId").takeIf(String::isNotBlank) ?: turn
+      task.continuationTaskId = status.optString("continuationTaskId").takeIf(String::isNotBlank)
       task.terminal = status.optBoolean("terminal")
       task.state = state
       task.progress = if (task.terminal) null else progress
@@ -1558,7 +1562,7 @@ internal class LiveTalk(
     if (!stateChanged && !progressChanged) return
     if (stateChanged) task.notedState = task.state
     val idLabel = if (locked) "" else " (${task.receipt?.taskId ?: "current"})"
-    val note = if (!locked && progress != null && (progressChanged || task.state == "running" || task.state == "needs_user")) {
+    val note = if (!locked && progress != null && (progressChanged || task.state == "running" || task.state == "waiting_event" || task.state == "needs_user")) {
       task.notedProgress = progress
       task.lastProgressNotedAt = now
       if (task.state == "needs_user") "Delegated Taku Agent task$idLabel needs user input: $progress"
@@ -1568,6 +1572,7 @@ internal class LiveTalk(
       val label = when (task.state) {
         "queued", "submitting" -> "is queued"
         "running" -> "is running"
+        "waiting_event" -> "is waiting for the existing job; do not resubmit it"
         "needs_user" -> "is waiting for the user in the original chat"
         "completed" -> "has finished; its result will be reported separately"
         "failed" -> "has failed"
@@ -1582,12 +1587,12 @@ internal class LiveTalk(
 
   private fun showTask(s: Session, task: Task?, state: String, error: String? = null) {
     if (session !== s || !s.view.open) return
-    val next = LiveTaskView(task?.request?.requestId, task?.receipt?.taskId, task?.turnId, state, s.version, error, task?.progress)
+    val next = LiveTaskView(task?.request?.requestId, task?.receipt?.taskId, task?.turnId, state, s.version, error, task?.progress, task?.continuationTaskId)
     val tasks = s.background.map { it.view() } + listOfNotNull(next.takeIf { task != null || state != "submitting" })
     if (s.view.task != next || s.view.tasks != tasks) update(s) { it.copy(task = next, tasks = tasks) }
   }
 
-  private fun Task.view() = LiveTaskView(request.requestId, receipt?.taskId, turnId, state, request.version, progress = progress)
+  private fun Task.view() = LiveTaskView(request.requestId, receipt?.taskId, turnId, state, request.version, progress = progress, continuationTaskId = continuationTaskId)
 
   private fun publishTasks(s: Session) {
     if (session !== s || !s.view.open) return
@@ -1835,6 +1840,8 @@ internal class LiveTalk(
     val state = if (status.optBoolean("needsUser")) "needs_user" else status.optString("state")
     val progress = (status.opt("progress") as? String)?.trim()?.take(400)?.takeIf(String::isNotBlank)
     task.turnId = turn ?: task.turnId
+    task.questionTurnId = status.optString("continuationTurnId").takeIf(String::isNotBlank) ?: task.turnId
+    task.continuationTaskId = status.optString("continuationTaskId").takeIf(String::isNotBlank)
     task.terminal = status.optBoolean("terminal")
     task.state = state
     task.progress = if (task.terminal) null else progress
@@ -1873,7 +1880,8 @@ internal class LiveTalk(
         task.terminal && !task.result.isNullOrBlank() -> " — result: ${task.result!!.take(perTaskLimit)}"
         else -> ""
       }
-      "$id is $state$detail"
+      val continuation = task.continuationTaskId?.let { " (continued as task $it; history scope=task with that ID has its details)" }.orEmpty()
+      "$id is $state$continuation$detail"
     }.take(3_600) + ". Report only these observed states, progress, and results." + earlier
   }
 
@@ -1910,6 +1918,7 @@ internal class LiveTalk(
       toolReply(s, command.callId, "unchanged", "The Agent task already finished (${status.optString("state")}). Report only its actual outcome; submit a new task if needed.")
       return true
     }
+    if (status.optBoolean("continued")) throw GatewayException("LIVE_TASK_CONTINUED", "Continue the event-woken task in its original chat")
     val turn = (status.opt("turnId") as? String)?.takeIf(String::isNotBlank) ?: return false
     val text = command.inputs.joinToString("\n", transform = LiveInput::text)
     val permit = s.permit
@@ -1946,7 +1955,7 @@ internal class LiveTalk(
    * confirmation, approval or secret answer must be given on screen.
    */
   private suspend fun confirm(s: Session, command: Command, task: Task) {
-    val request = delivery.pendingRequest(task.request.threadId, task.turnId)
+    val request = delivery.pendingRequest(task.request.threadId, task.questionTurnId ?: task.turnId)
     if (!current(s, command)) return
     val permit = s.permit
     // The command stays owned until the answer has gone through: a lock in between makes

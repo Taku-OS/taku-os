@@ -248,6 +248,7 @@ final class AgentAccount {
     static void failed() {}
 }
 final class AgentSkills {
+    static void appendBrowserSkills(JSONArray input) {}
     static void refresh(CodexAppServer server,boolean force) {}
     static JSONObject readWhileRunning(String thread) {return new JSONObject();}
     static JSONObject control(CodexAppServer server,String method,JSONObject params) {return new JSONObject();}
