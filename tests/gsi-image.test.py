@@ -810,6 +810,21 @@ class VerifierTest(unittest.TestCase):
             )
             bad_ls_row_stub.chmod(0o755)
             self.fails('Malformed debugfs ls line', debugfs=bad_ls_row_stub, raw_image=raw)
+            bad_ls_partial_stub = temp_path / 'bad_ls_partial_debugfs'
+            bad_ls_partial_stub.write_text(
+                '#!%s\n'
+                'import subprocess, sys\n'
+                'if sys.argv[2] == "ls -p /system/apex":\n'
+                '    sys.stderr.write("debugfs 1.47.0 (5-Feb-2023)\\n")\n'
+                '    sys.stderr.write("ls: Directory block checksum failed\\n")\n'
+                '    print("/1/040755/0/0/.//")\n'
+                '    print("/2/040755/0/0/..//")\n'
+                '    sys.exit(0)\n'
+                'sys.exit(subprocess.call([%r, *sys.argv[1:]]))\n'
+                % (sys.executable, str(stub))
+            )
+            bad_ls_partial_stub.chmod(0o755)
+            self.fails('debugfs ls reported errors', debugfs=bad_ls_partial_stub, raw_image=raw)
             self.verify(debugfs=stub, raw_image=raw)
 
     def test_google_and_internal_payload_fail(self):

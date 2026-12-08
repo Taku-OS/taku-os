@@ -626,10 +626,17 @@ def _debugfs_readlink(debugfs, system_image, img_path, info):
     return _debugfs_dump_bytes(debugfs, system_image, img_path).decode('utf-8', errors='replace')
 
 
+def _debugfs_stderr_errors(stderr):
+    """Return non-banner diagnostic lines from debugfs stderr."""
+    return [line.strip() for line in stderr.splitlines()
+            if line.strip() and not re.match(r'^debugfs\s+\d', line.strip())]
+
+
 def _debugfs_list_dir(debugfs, system_image, img_dir):
     result = _run_debugfs(debugfs, system_image, 'ls -p ' + img_dir)
     require(result.returncode == 0,
             'debugfs ls failed for %s: %s' % (img_dir, result.stderr.strip() or 'nonzero exit'))
+    stderr_lines = _debugfs_stderr_errors(result.stderr)
     entries = []
     saw_dot = False
     nonempty = 0
@@ -654,9 +661,12 @@ def _debugfs_list_dir(debugfs, system_image, img_dir):
         elif name != '..':
             entries.append((name, mode, size))
     if nonempty == 0:
-        if 'file not found' in result.stderr.lower() or 'ext2_lookup' in result.stderr.lower():
+        if stderr_lines and all('file not found' in line.lower() or 'ext2_lookup' in line.lower()
+                                for line in stderr_lines):
             return None
-        raise GsiViolation('Empty or failed debugfs ls output for %s: %s' % (img_dir, result.stderr.strip()))
+        raise GsiViolation('Empty or failed debugfs ls output for %s: %s' % (img_dir, '; '.join(stderr_lines)))
+    require(not stderr_lines,
+            'debugfs ls reported errors for %s: %s' % (img_dir, '; '.join(stderr_lines)))
     require(saw_dot, 'Incomplete debugfs ls output for %s (missing "." entry)' % img_dir)
     return entries
 
