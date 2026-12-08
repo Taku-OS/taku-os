@@ -63,8 +63,8 @@ class CoreIntegration(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.source = Path(tmp.name) / 'src'
-        self.results = Path(tmp.name) / 'results'
+        self.source = Path(tmp.name).resolve() / 'src'
+        self.results = Path(tmp.name).resolve() / 'results'
         for name, raw in self.files.items():
             p = self.source / name
             p.parent.mkdir(parents=True, exist_ok=True)
