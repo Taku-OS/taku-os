@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {registerHooks} from 'node:module';
+import {replaceModules} from '../testing/replaceModules.mjs';
 
 // The card hook with React's effect host and the native bridge replaced; everything else is real.
 const runtime = {current: null, sequence: 0, calls: [], callAgent: null, subscribeMatter: () => ({remove() {}})};
 globalThis[Symbol.for('taku.genui.hook-test')] = runtime;
 const access = "const runtime = globalThis[Symbol.for('taku.genui.hook-test')];";
 const mock = source => `data:text/javascript,${encodeURIComponent(`${access}\n${source}`)}`;
-const mocks = new Map([
+await replaceModules(import.meta.url, [
   ['react', mock(`export const useMemo = compute => compute();
     export const useEffect = (effect, dependencies) => runtime.current.effect(effect, dependencies);
-    export const useLayoutEffect = useEffect;`)],
-  ['zustand', mock('export const useStore = (store, select) => select(store.getState());')],
+    export const useLayoutEffect = useEffect;`), {overlay: true}],
+  ['zustand', mock('export const useStore = (store, select) => select(store.getState());'), {overlay: true}],
   ['react-native', mock(`export const AppState = {currentState: 'active', addEventListener() { return {remove() {}}; }};`)],
   ['@react-native-async-storage/async-storage', mock(`export default {getItem: async () => null, setItem: async () => {},
     removeItem: async () => {}, getAllKeys: async () => [], multiRemove: async () => {}};`)],
@@ -20,14 +20,6 @@ const mocks = new Map([
     export const subscribeMatter = (...args) => runtime.subscribeMatter(...args);
     export class AgentGatewayError extends Error { constructor(message, code = 'GATEWAY_UNAVAILABLE') { super(message); this.code = code; } }`)],
 ]);
-const hookOnly = new Set(['react', 'zustand']);
-const hookUrl = new URL('./useGenUi.ts', import.meta.url).href;
-registerHooks({resolve(specifier, context, nextResolve) {
-  if (mocks.has(specifier) && (!hookOnly.has(specifier) || context.parentURL === hookUrl))
-    return {url: mocks.get(specifier), shortCircuit: true};
-  if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) return nextResolve(`${specifier}.ts`, context);
-  return nextResolve(specifier, context);
-}});
 
 const {useGenUiCard, needsJevSetup} = await import('./useGenUi.ts');
 const {getCard, applyMatterSnapshot} = await import('../model/genuiStore.ts');
