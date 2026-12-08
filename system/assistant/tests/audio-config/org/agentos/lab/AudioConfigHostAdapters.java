@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.lab;
+
+import java.io.File;
+import java.nio.file.Files;
+import org.json.JSONObject;
+
+/** Minimal host doubles for AudioConfigBridge subscription tests. */
+final class SystemAi {
+  static final File ROOT;
+  static { try { ROOT = Files.createTempDirectory("audio-config-host-").toFile(); }
+    catch (Exception e) { throw new ExceptionInInitializerError(e); } }
+  static int configReads;
+  /** Settings.Global as an external `settings put` leaves it. */
+  static boolean audioEnabled = true;
+  static JSONObject config() { configReads++; return new JSONObject().put("enabled", true).put("audioEnabled", audioEnabled)
+    .put("revision", 1).put("apps", new JSONObject()); }
+  static void save(File file, JSONObject value) throws Exception { Files.writeString(file.toPath(), value.toString()); }
+  static void control(JSONObject request) { throw new AssertionError("unrelated policy write"); }
+}
+final class TaskBroker { static String read(File file) throws Exception { return Files.readString(file.toPath()); } }
+final class NativeBridge { static final ByokProviders byok = new ByokProviders(); }
+final class ByokProviders {
+  static final String GEMINI_FILE = "gemini-live.json";
+  static final String MOSS_FILE = "moss.json";
+  boolean hasKeyFile(String name) { return false; }
+  JSONObject falSettings() { return new JSONObject().put("configured", false); }
+  JSONObject geminiSettings() { return falSettings(); }
+  JSONObject mossSettings() { return falSettings(); }
+  void mossControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
+  JSONObject mossCredential() { throw new AssertionError("credential read"); }
+  JSONObject falControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
+  void liveControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
+  JSONObject falCredential() { throw new AssertionError("credential read"); }
+  JSONObject liveCredential() { throw new AssertionError("credential read"); }
+}
+final class MagpieSettings {
+  static String binding(String app, String type) { return ""; }
+}
+final class AudioTextTranslation {
+  static JSONObject prepare() { throw new AssertionError("translation"); }
+  static JSONObject translate(JSONObject request) { throw new AssertionError("translation"); }
+}

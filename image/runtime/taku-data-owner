@@ -14,8 +14,9 @@ root=/data/local/agentos
 [ -d "$root" ] && [ ! -L "$root" ] || exit 0
 count=$(find "$root" -xdev \( -user 0 -o -group 0 \) 2>/dev/null | wc -l)
 [ $((count)) -gt 0 ] || exit 0
-# One process per entry so each directory changes owner before find opens it.
-find "$root" -xdev -user 0 -exec chown -h 1000 {} \; 2>/dev/null
+# Change directory owners before find opens them; batch all remaining entries.
+find "$root" -xdev -type d -user 0 -exec chown -h 1000 {} \; 2>/dev/null
+find "$root" -xdev -user 0 -exec chown -h 1000 {} + 2>/dev/null
 find "$root" -xdev -group 0 -exec chgrp -h 1000 {} + 2>/dev/null
 left=$(find "$root" -xdev \( -user 0 -o -group 0 \) 2>/dev/null | wc -l)
 log -t TakuDataOwner "Moved root-owned runtime files to system: found=$count left=$left" 2>/dev/null

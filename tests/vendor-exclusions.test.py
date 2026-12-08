@@ -27,7 +27,7 @@ PRODUCT_PACKAGES += \\
 
 
 class VendorExclusionTests(unittest.TestCase):
-    def run_script(self, text):
+    def run_script(self, text, *args):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             target = root / 'src' / exclusions.TARGET
@@ -35,7 +35,7 @@ class VendorExclusionTests(unittest.TestCase):
             target.write_text(text, encoding='utf-8')
             results = root / 'results'
             result = subprocess.run([sys.executable, str(SCRIPT), '--source-root', str(root / 'src'),
-                                     '--results-dir', str(results)], capture_output=True, text=True)
+                                     '--results-dir', str(results), *args], capture_output=True, text=True)
             report = (results / exclusions.REPORT_NAME)
             return (result, target.read_text(encoding='utf-8'),
                     json.loads(report.read_text(encoding='utf-8')) if report.exists() else None)
@@ -62,10 +62,26 @@ class VendorExclusionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(patched, text)
 
+    def test_verify_only_rejects_unpatched_makefile_without_modifying_it(self):
+        result, patched, report = self.run_script(VENDOR_MK, '--verify-only')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('MoseyApp', result.stderr)
+        self.assertEqual(patched, VENDOR_MK)
+        self.assertIsNone(report)
+
+    def test_verify_only_accepts_patched_makefile_without_writing_report(self):
+        once, _ = exclusions.exclude(VENDOR_MK)
+        result, patched, report = self.run_script(once, '--verify-only')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(patched, once)
+        self.assertIsNone(report)
+
     def test_build_runs_it_and_artifact_check_rejects_the_app(self):
         build = (ROOT / 'image/build.sh').read_text(encoding='utf-8')
         integrate = build.split('integrate_taku() {', 1)[1].split('\n}\n', 1)[0]
         self.assertIn('python3 /taku/image/apply-vendor-exclusions.py --source-root /src --results-dir /results', integrate)
+        resume = build.split('phase resume-check', 1)[1].split('\nelse\n', 1)[0]
+        self.assertIn('python3 /taku/image/apply-vendor-exclusions.py --source-root /src --results-dir /results --verify-only', resume)
         verify = (ROOT / 'image/verify-artifacts.py').read_text(encoding='utf-8')
         self.assertIn("n.startswith('SYSTEM_EXT/priv-app/MoseyApp/')", verify)
 
