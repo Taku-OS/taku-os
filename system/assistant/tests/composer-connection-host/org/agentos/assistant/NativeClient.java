@@ -13,4 +13,7 @@ public final class NativeClient {
     public static JSONObject rpcSync(String method, JSONObject params) throws Exception {
         return transport.call(new JSONObject().put("op", "rpc").put("method", method).put("params", params));
     }
+    public static JSONObject rpcSyncUserWords(String method, JSONObject params) throws Exception {
+        return transport.call(new JSONObject().put("op", "rpc").put("method", method).put("params", params).put("userWords", true));
+    }
 }

@@ -48,20 +48,27 @@ final class Recall {
  }
 
  /**
-  * An asset copied once into app storage (ONNX Runtime and the mapped tokenizer table need a real file), recopied when the
-  * packaged size changes. Without the asset (a development build that skips the model) the last copy is reused.
+  * An asset copied into app storage (ONNX Runtime and the mapped tokenizer table need a real file). It is copied again
+  * whenever the app was installed or updated since the last copy (the package's lastUpdateTime, kept beside the copy), so
+  * an update that ships a same-size model or table replaces the stale one. Without the asset (a development build that
+  * skips the model) the last copy is reused.
   */
  static File copied(Context c,String asset,String name)throws IOException{
-  File f=new File(c.getFilesDir(),name);
+  File f=new File(c.getFilesDir(),name),stamp=new File(c.getFilesDir(),name+".stamp");
   long size=-1;try(android.content.res.AssetFileDescriptor fd=c.getAssets().openFd(asset)){size=fd.getLength();}catch(IOException devBuildWithoutModel){}
   if(size<0&&!f.isFile())throw new IOException(c.getString(R.string.error_vector_model_missing));
-  if(size>=0&&(!f.isFile()||f.length()!=size)){
+  String want=size+":"+installedAt(c),had="";
+  try{had=new String(java.nio.file.Files.readAllBytes(stamp.toPath()),java.nio.charset.StandardCharsets.UTF_8).trim();}catch(IOException noStamp){}
+  if(size>=0&&(!f.isFile()||f.length()!=size||!want.equals(had))){
    File tmp=new File(c.getFilesDir(),name+".tmp");
    try(InputStream in=c.getAssets().open(asset);OutputStream out=new FileOutputStream(tmp)){byte[] b=new byte[1<<16];int n;while((n=in.read(b))>0)out.write(b,0,n);}
    if(!tmp.renameTo(f))throw new IOException(c.getString(R.string.error_vector_model_copy));
+   java.nio.file.Files.write(stamp.toPath(),want.getBytes(java.nio.charset.StandardCharsets.UTF_8));
   }
   return f;
  }
+ /** When this package was installed or last updated; 0 when unknown (then only the size decides). */
+ static long installedAt(Context c){try{return c.getPackageManager().getPackageInfo(c.getPackageName(),0).lastUpdateTime;}catch(Exception unknown){return 0;}}
  /**
   * Opens the embedder, or returns null so memory falls back to keyword-only recall. A missing ONNX Runtime native library
   * (UnsatisfiedLinkError on first use, NoClassDefFoundError after) is a LinkageError, not an Exception: it must degrade the
@@ -124,12 +131,16 @@ final class Recall {
   for(List<NodeVer> vs:nodeVers.values()){NodeVer v=null;for(NodeVer x:vs)if(x.t<=t)v=x;if(v!=null)out.add(v);}
   return out;
  }
- /** Query vectors of recent searches: an agent often asks the same thing again, and the model is the slowest step. */
- static final Map<String,float[]> queryVecs=new LinkedHashMap<>(64,0.75f,true){protected boolean removeEldestEntry(Map.Entry<String,float[]> e){return size()>64;}};
+ /**
+  * Vectors by text, for recent search questions (an agent often asks the same thing again) and card items (they change
+  * nightly, not per message). The model encodes both alike and is the slowest step.
+  */
+ static final Map<String,float[]> textVecs=new LinkedHashMap<>(256,0.75f,true){protected boolean removeEldestEntry(Map.Entry<String,float[]> e){return size()>576;}};
+ static float[] cached(String text){synchronized(textVecs){return textVecs.get(text);}}
+ static float[] vector(Embedder e,String text)throws Exception{float[] v=cached(text);if(v!=null)return v;v=e.encode(text);synchronized(textVecs){textVecs.put(text,v);}return v;}
  static float[] queryVector(Context c,String query)throws Exception{
-  synchronized(queryVecs){float[] v=queryVecs.get(query);if(v!=null)return v;}
-  Embedder e=embedder(c);if(e==null)return null;float[] v=e.encode(query,true);
-  synchronized(queryVecs){queryVecs.put(query,v);}return v;
+  float[] v=cached(query);if(v!=null)return v;
+  Embedder e=embedder(c);return e==null?null:vector(e,query);
  }
  /** Runs the query vector and the evidence vector ranking while the caller scans the database for keywords. */
  static final java.util.concurrent.ExecutorService QUERY=java.util.concurrent.Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"memory-query");t.setDaemon(true);return t;});
@@ -145,8 +156,6 @@ final class Recall {
   Scope(Boolean taku,long from,long to){this.taku=taku;this.from=from;this.to=to;}
   boolean bounded(){return from>0||to<Long.MAX_VALUE;}
  }
- static JSONArray search(MemoryStore s,String query,int k)throws Exception{return search(s,query,k,Scope.AUTO,null);}
- static JSONArray search(MemoryStore s,String query,int k,long[] times)throws Exception{return search(s,query,k,Scope.AUTO,times);}
  /**
   * @param times when not null, filled with stage times in nanoseconds: keyword SQL, waiting for the vectors, nodes (load
   * and view), node keyword, node vectors, fuse and hop, result items, total. The vector work (query vector and evidence
@@ -172,7 +181,14 @@ final class Recall {
   List<String> words=sentenceWords(query);if(words!=null)ts=words;
   StringBuilder where=new StringBuilder("first_seen<=? AND first_seen>=?");List<String> args=new ArrayList<>();args.add(""+until);args.add(""+from);
   for(String t:ts)keyword(where,args,t);
-  List<String> kw=keywordList(d,where,args,false,size),kt=taku?keywordList(d,where,args,true,size):null;
+  List<String> kw=keywordList(d,where,args,false,size),kt=null;
+  if(taku){
+   // Taku's replies are matched on the subject words only: "recommended" or "name" asks about Taku's answer and is
+   // rarely in it ("Try Pizzarium on Via della Meloria"). With no subject word left, only the vector list reads them.
+   StringBuilder tw=new StringBuilder("first_seen<=? AND first_seen>=?");List<String> ta=new ArrayList<>();ta.add(""+until);ta.add(""+from);int subject=0;
+   for(String t:ts)if(!askWord(t)){keyword(tw,ta,t);subject++;}
+   if(subject>0)kt=keywordList(d,tw,ta,true,size);
+  }
   lists.add(kw);mark=lap(times,0,mark);
   // 3. graph nodes: keyword now, vectors once the query vector is there; a date-bounded search reads evidence only
   List<NodeVer> nv=new ArrayList<>();
@@ -213,6 +229,15 @@ final class Recall {
   "zh",java.util.regex.Pattern.compile("(你|Taku)(之前|上次|刚才|以前|那次|曾经|当时)?(说过|说的|讲过|讲的|提到|提过|推荐|建议|告诉我|给我的|给我推荐|列的|列过|写的|回答|答复|解释)|(我们|咱们|我和你|我跟你)(之前|上次|以前|那次|刚才)?(聊|谈|讨论|说)(过|的|到)|(上次|之前|以前|那次)的?(对话|聊天|讨论)"),
   "en",java.util.regex.Pattern.compile("(?i)\\b(you|taku)\\s+(?:had\\s+|have\\s+|once\\s+|previously\\s+|earlier\\s+|just\\s+|also\\s+)?(said|told|recommended|suggested|mentioned|gave|provided|listed|explained|wrote|answered|replied|proposed|shared|advised|named|picked|chose|came\\s+up\\s+with|helped\\s+me|walked\\s+me|described|offered)\\b|\\bdid\\s+(you|taku)\\s+(say|tell|recommend|suggest|mention|give|list|explain|write|answer|propose|share|advise|name|pick|choose|describe|offer)\\b|\\b(our|previous|last|earlier|past|recent)\\s+(chats?|conversations?|discussions?)\\b|\\b(chat|conversation|discussion)\\s+(we|you\\s+and\\s+i)\\b|\\bwe\\s+(?:had\\s+|have\\s+)?(talked|discussed|chatted|spoke|went\\s+over|covered)\\b|\\b(your|taku's)\\s+(answer|reply|response|recommendations?|suggestions?|advice|list|explanation|tips?)\\b"));
  static boolean asksTaku(String query){for(java.util.regex.Pattern p:ASKS_TAKU.values())if(p.matcher(query).find())return true;return false;}
+ /** Words that ask about Taku's earlier answer rather than name its subject, per language like ASKS_TAKU. */
+ static final Map<String,java.util.regex.Pattern> TAKU_ASK_WORDS=Map.of(
+  "zh",java.util.regex.Pattern.compile("你|您|说过|说的|讲过|讲的|提到|提过|推荐|建议|告诉|回答|答复|解释|聊过|聊的|讨论|对话|聊天|名字|叫什么|上次|之前|以前|刚才"),
+  "en",java.util.regex.Pattern.compile("(?i)you|your|taku|said|told|tell|recommend(?:ed)?|suggest(?:ed)?|mention(?:ed)?|gave|give|provided|listed|explained|wrote|answered|replied|proposed|shared|advised|named?|names|called|picked|chose|described|offered|earlier|previous(?:ly)?|last|before|chats?|conversations?|discussions?"));
+ /** A search term that is one of those words: a Chinese term short enough to be little more than one, an English word exactly. */
+ static boolean askWord(String t){
+  if(t.codePoints().anyMatch(c->Character.UnicodeScript.of(c)==Character.UnicodeScript.HAN))return t.codePointCount(0,t.length())<=4&&TAKU_ASK_WORDS.get("zh").matcher(t).find();
+  return TAKU_ASK_WORDS.get("en").matcher(bare(t)).matches();
+ }
  /**
   * One term of the evidence keyword filter. Terms hold no whitespace, so they never span the separators. A term with no
   * cased letters (Chinese, digits, symbols) matches the same rows with instr() as with LIKE, whose case folding has
@@ -312,9 +337,6 @@ final class Recall {
   int p=n==best.length?n-1:n;while(p>0&&bs[p-1]<sc){if(p<best.length){best[p]=best[p-1];bs[p]=bs[p-1];}p--;}
   best[p]=i;bs[p]=sc;return Math.min(n+1,best.length);
  }
- /** Before 0.18 (kept for the 0.16 review benches): everything seen by now except Taku's replies, LIST rows. */
- static List<String> topK(float[] qv,long now){return topK(qv,0,now,false,LIST);}
- static void append(String id,long seen,float[] v){append(id,seen,v,false);}
  /** The size rows closest to the query vector among those first seen in [from, until]: Taku's replies only, or the rest. */
  static List<String> topK(float[] qv,long from,long until,boolean taku,int size){
   int[] best=new int[size];float[] bs=new float[size];int n=0;
@@ -344,9 +366,16 @@ final class Recall {
   for(Object[] n:all.subList(0,Math.min(k,all.size())))out.put(s.nodeItem((String)n[0],(JSONObject)n[1]));
   return out;
  }
- static final String MONTHS="jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
- /** English month and day ("Dec 5", "December 5th", "5 Dec"); the month is group 1 or 4. */
- static final java.util.regex.Pattern DATE_EN=java.util.regex.Pattern.compile("(?i)\\b(?:("+MONTHS+")\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?|(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?("+MONTHS+"))\\b");
+ /**
+  * Month names in English dates. Names that are also ordinary words or names ("may", "jan", "mar", "march", "june") count
+  * only capitalised ("May 4", not "for 4 may be"); the others in any case.
+  */
+ static final String MONTHS="(?i:january|feb(?:ruary)?|apr(?:il)?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)|Jan|JAN|Mar(?:ch)?|MAR(?:CH)?|May|MAY|June?|JUNE?";
+ /**
+  * English month and day ("Dec 5", "December 5th", "5 Dec"); the month is group 1 or 4. A number followed by a count of
+  * people is not a day ("Jan 5 of us").
+  */
+ static final java.util.regex.Pattern DATE_EN=java.util.regex.Pattern.compile("\\b(?:("+MONTHS+")\\.?\\s+(\\d{1,2})(?i:st|nd|rd|th)?(?!\\d)(?!\\s*(?i:of\\s+(?:us|them|you)|people|ppl|persons|guests|pax)\\b)|(\\d{1,2})(?i:st|nd|rd|th)?\\s+(?i:of\\s+)?("+MONTHS+"))\\b");
  static int month(String name){return "janfebmaraprmayjunjulaugsepoctnovdec".indexOf(name.substring(0,3).toLowerCase(Locale.ROOT))/3+1;}
  /** User card v2 selects habits and core contacts, near-term commitments, message-relevant people/habits, and today's relevant quotations not yet organized into the card. */
  static final java.util.regex.Pattern DATE=java.util.regex.Pattern.compile("(?:(\\d{1,2})月(\\d{1,2})[日号]?|(?<!\\d)(\\d{1,2})-(\\d{1,2})(?!\\d)|(?<![\\d月])(\\d{1,2})\\s?[号日](?!\\d))");
@@ -387,13 +416,11 @@ final class Recall {
   * (0.45 was set for bge-small-zh, whose scores sit higher: there it let 43% of unrelated pairs through.)
   */
  static final float CARD_MIN=0.30f;
- // Cache card-item vectors by text; nightly card changes need no recomputation per message.
- static final Map<String,float[]> cardVecs=new LinkedHashMap<>(256,0.75f,true){protected boolean removeEldestEntry(Map.Entry<String,float[]> e){return size()>512;}};
- static float[] cardVec(Embedder e,String text)throws Exception{synchronized(cardVecs){float[] v=cardVecs.get(text);if(v!=null)return v;}float[] v=e.encode(text,false);synchronized(cardVecs){cardVecs.put(text,v);}return v;}
- static void clearProfileCache(){synchronized(cardVecs){cardVecs.clear();}}
+ static float[] cardVec(Embedder e,String text)throws Exception{return vector(e,text);}
+ static void clearProfileCache(){synchronized(textVecs){textVecs.clear();}}
  static String profileFor(MemoryStore s,JSONObject p,String text,long builtAt,long now)throws Exception{
   JSONArray me=p.optJSONArray("me"),ps=p.optJSONArray("people");if(me==null)me=new JSONArray();if(ps==null)ps=new JSONArray();
-  Embedder e=embedder(s.context);float[] qv=null;if(e!=null&&!text.isEmpty())try{qv=e.encode(text,true);}catch(Exception ignored){}
+  Embedder e=embedder(s.context);float[] qv=null;if(e!=null&&!text.isEmpty())try{qv=vector(e,text);}catch(Exception ignored){}
   java.time.LocalDate today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
   StringBuilder out=new StringBuilder("About you: ");List<Object[]> scored=new ArrayList<>();
   for(int i=0;i<me.length();i++){JSONObject x=me.getJSONObject(i);out.append("\n· ").append(x.optString("item"));float sc=-1;if(qv!=null)sc=Embedder.dot(cardVec(e,x.optString("applies")+"："+x.optString("item")),qv);scored.add(new Object[]{"me",x,sc});}

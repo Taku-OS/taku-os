@@ -140,7 +140,7 @@ internal object ComposerDelivery {
             params = turnParams()
             services.appendScreenshot(request, params.getJSONArray("input"))
         }, {
-            NativeClient.rpcSync("turn/steer", params)
+            NativeClient.rpcSyncUserWords("turn/steer", params)
         }, object : AgentGatewaySubmissions.Fallback {
             override fun check() {
                 turnParams()

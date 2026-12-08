@@ -17,7 +17,9 @@ EMBED_DIR=${TAKU_EMBED_DIR:-downloads/bekko-embedding-v1-a8m}
 unzip -q -o -j "$ORT_AAR" classes.jar -d out/ort
 unzip -q -o -j "$ORT_AAR" 'jni/arm64-v8a/*' -d out/lib/arm64-v8a
 [ "${TAKU_DEV_NO_MODEL:-0}" = 1 ] || cp "$EMBED_DIR/onnx/model.onnx" out/assets/embed/model.onnx   # Development debugging may omit the model and reuse the same extracted device file.
-python3 tools/tokenizer_bin.py "$EMBED_DIR/tokenizer.json" out/assets/embed/tokenizer.bin
+# The tokenizer table prepared above (converted only when its source changes) is copied; alternate inputs are converted here.
+if [ -z "${TAKU_EMBED_DIR:-}" ] && [ -f downloads/assets/embed/tokenizer.bin ]; then cp downloads/assets/embed/tokenizer.bin out/assets/embed/tokenizer.bin
+else python3 tools/tokenizer_bin.py "$EMBED_DIR/tokenizer.json" out/assets/embed/tokenizer.bin; fi
 # Release builds omit test hooks (simulated time, timed organization, isolated card rebuilding); replay evaluation uses TAKU_DEBUG_HOOKS=1.
 DEBUG_HOOKS=false; [ "${TAKU_DEBUG_HOOKS:-0}" = 1 ] && DEBUG_HOOKS=true
 mkdir -p out/generated/org/agentos/memory

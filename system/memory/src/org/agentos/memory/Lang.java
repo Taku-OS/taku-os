@@ -15,13 +15,18 @@ import java.util.regex.*;
  *
  * Detection is by script, and for Latin script by telltale words and letters, since English rules cannot read Spanish or
  * German. Han without kana is Chinese; kana means Japanese. Digits, punctuation and symbols belong to no language.
+ *
+ * A script without rules counts only when it makes up a real share of the text: a third of its letters, in a run of at
+ * least two letters. A name ("Call Владимир tomorrow about the contract") or a symbol written with a letter ("β版", "10μg")
+ * does not make the whole text unreadable. Kana counts when there are two or more, or a quarter of the Han and kana
+ * letters, so one "の" in Chinese text stays Chinese while "猫の写真" is Japanese.
  */
 final class Lang {
  static final Set<String> SUPPORTED=Privacy.RULES.keySet();
  static final Pattern LATIN_WORD=Pattern.compile("\\p{IsLatin}[\\p{IsLatin}'’]*");
- // Common words that are not English words (or are rare in English text), per language. Two of them mark the text.
  // Common words that are not English words (or are rare in English text), per language. Two of them, or one in a text with
- // no English function word, mark the text as that language.
+ // no English function word, mark the text as that language. Words that are also English words, names, abbreviations or
+ // time marks (COLLIDE: "am", "die", "Mi", "La", "de") never vote.
  static final Map<String,Set<String>> LATIN_WORDS=Map.of(
   "es",Set.of("el","la","los","las","de","del","al","que","por","para","con","una","está","estás","es","muy","pero","como","cómo","qué","mañana","hoy","gracias","hola","sí","también","porque","mi","tu","su","sus","yo","nos","tiene","tengo","tienes","siempre","nosotros","ustedes","ayer","cuando","dónde"),
   "fr",Set.of("le","la","les","de","des","du","au","aux","et","est","une","pour","avec","dans","pas","ne","que","qui","je","il","elle","nous","vous","mon","ma","sur","demain","aujourd'hui","merci","bonjour","oui","très","mais","ce","cette","sont","avez","j'ai"),
@@ -31,43 +36,52 @@ final class Lang {
   "nl",Set.of("de","het","een","en","van","niet","met","ik","jij","wij","morgen","vandaag","dank","bedankt","ook","maar","zijn","heb","hebt","wat","waar"),
   "id",Set.of("yang","dan","ini","itu","untuk","dengan","tidak","saya","kamu","kami","besok","hari","terima","kasih","juga","ada","sudah","akan","bisa"));
  static final Set<String> ENGLISH=Set.of("the","a","an","and","or","to","of","in","on","at","for","with","is","are","was","were","be","been","it","this","that","you","your","i","me","my","we","our","he","she","they","them","his","her","their","do","does","did","have","has","had","will","can","could","would","should","not","no","yes","what","when","where","who","how","why","from","by","about","tomorrow","today","tonight","please","thanks","let's","lets","just","so","if","but","up","out","get","got");
+ static final Set<String> COLLIDE=Set.of("am","die","mi","la","de","do","no","um","per","con","non","est","et","van","met","dan","ada","hari","bin","ma","da","na","em","eu","en","ja","es","tu","su","ne","ce","al","el","mit","le","les","des","du","au","il","di","che","io","yo","pour","pas","mon","elle","sim","os","com","del","mia","ciao","dank","yang","ini","danke","im","von","una");
  // Accented letters English borrows (café, naïve, façade, über); any other accented Latin letter, or ¿ ¡, points elsewhere.
+ // Letters in capitalised words are left out: they are mostly names ("Nguyễn Văn Anh birthday Dec 5").
  static final String ENGLISH_ACCENTS="éèêëïîôûçàâäöü";
 
  /** The languages a text is written in: "zh", "en", another code, or "other" for a script without rules. */
  static Set<String> of(String s){
   Set<String> out=new TreeSet<>();if(s==null||s.isEmpty())return out;
-  boolean han=false,kana=false,latin=false;
+  int han=0,kana=0,latin=0,letters=0,run=0;Character.UnicodeScript last=null;
+  Map<String,Integer> others=new HashMap<>(),longest=new HashMap<>();   // scripts without rules: letters, and their longest run
   for(int i=0;i<s.length();){
    int cp=s.codePointAt(i);i+=Character.charCount(cp);
-   if(!Character.isLetter(cp))continue;
+   if(!Character.isLetter(cp)){last=null;run=0;continue;}
    Character.UnicodeScript sc=Character.UnicodeScript.of(cp);
+   if(sc==Character.UnicodeScript.COMMON||sc==Character.UnicodeScript.INHERITED)continue;   // e.g. the prolonged sound mark
+   letters++;run=sc==last?run+1:1;last=sc;
    switch(sc){
-    case HAN:han=true;break;
-    case HIRAGANA:case KATAKANA:kana=true;break;
-    case LATIN:latin=true;break;
-    case COMMON:case INHERITED:break;   // e.g. the prolonged sound mark, fullwidth forms counted elsewhere
-    case HANGUL:out.add("ko");break;
-    default:out.add(sc.name().toLowerCase(Locale.ROOT));
+    case HAN:han++;break;
+    case HIRAGANA:case KATAKANA:kana++;break;
+    case LATIN:latin++;break;
+    default:String name=sc==Character.UnicodeScript.HANGUL?"ko":sc.name().toLowerCase(Locale.ROOT);
+     others.merge(name,1,Integer::sum);longest.merge(name,run,Math::max);
    }
   }
-  if(kana)out.add("ja");else if(han)out.add("zh");
-  if(latin)out.add(latin(s));
+  if(kana>=2||(kana>0&&kana*4>=han+kana))out.add("ja");else if(han>0)out.add("zh");
+  for(Map.Entry<String,Integer> e:others.entrySet())if(e.getValue()*3>=letters&&longest.get(e.getKey())>=2)out.add(e.getKey());
+  if(latin>0)out.add(latin(s));
   return out;
  }
- /** English unless another Latin-script language has more telltale words (two, or one with no English word beside it), or accents English does not use. */
+ /**
+  * English unless another Latin-script language has more telltale words than English has function words (two, or one
+  * with no English word beside it), or the text uses accents English does not, outside capitalised words (one with no
+  * English word, two otherwise).
+  */
  static String latin(String s){
-  Map<String,Integer> votes=new HashMap<>();int english=0;
+  Map<String,Integer> votes=new HashMap<>();int english=0,accents=0;
   Matcher m=LATIN_WORD.matcher(s);
-  while(m.find()){String w=m.group().toLowerCase(Locale.ROOT).replace('’','\'');if(ENGLISH.contains(w))english++;
-   for(Map.Entry<String,Set<String>> e:LATIN_WORDS.entrySet())if(e.getValue().contains(w))votes.merge(e.getKey(),1,Integer::sum);}
-  int letters=0;
-  for(int i=0;i<s.length();){int cp=s.codePointAt(i);i+=Character.charCount(cp);
-   if(cp=='¿'||cp=='¡')letters++;
-   else if(cp>0x7F&&Character.isLetter(cp)&&Character.UnicodeScript.of(cp)==Character.UnicodeScript.LATIN&&cp<0xFF00&&ENGLISH_ACCENTS.indexOf(Character.toLowerCase(cp))<0)letters++;}
+  while(m.find()){String raw=m.group(),w=raw.toLowerCase(Locale.ROOT).replace('’','\'');if(ENGLISH.contains(w))english++;
+   if(!COLLIDE.contains(w))for(Map.Entry<String,Set<String>> e:LATIN_WORDS.entrySet())if(e.getValue().contains(w))votes.merge(e.getKey(),1,Integer::sum);
+   if(Character.isUpperCase(raw.codePointAt(0)))continue;
+   for(int i=0;i<raw.length();){int cp=raw.codePointAt(i);i+=Character.charCount(cp);
+    if(cp>0x7F&&cp<0xFF00&&Character.UnicodeScript.of(cp)==Character.UnicodeScript.LATIN&&ENGLISH_ACCENTS.indexOf(Character.toLowerCase(cp))<0)accents++;}}
+  for(int i=0;i<s.length();i++)if(s.charAt(i)=='¿'||s.charAt(i)=='¡')accents++;
   String best=null;int top=0;for(Map.Entry<String,Integer> e:votes.entrySet())if(e.getValue()>top){top=e.getValue();best=e.getKey();}
-  if(best!=null&&top>english&&(top>=2||letters>=2||english==0))return best;
-  if(letters>=2&&english==0)return best!=null?best:"latin";
+  if(best!=null&&top>english&&(top>=2||accents>=1||english==0))return best;
+  if(accents>=(english==0?1:2))return best!=null?best:"latin";
   return "en";
  }
  /** Whether the privacy rules can read every language in the text. Text with no letters is covered. */

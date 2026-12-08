@@ -88,10 +88,12 @@ final class Privacy {
  static JSONObject cleanProfile(JSONObject p,java.time.LocalDate today,java.time.LocalDate cutoff)throws Exception{
   JSONArray me=new JSONArray(),people=new JSONArray(),srcMe=p.optJSONArray("me"),srcPeople=p.optJSONArray("people");
   for(int i=0;srcMe!=null&&i<srcMe.length();i++){JSONObject x=srcMe.getJSONObject(i);String item=x.optString("item");
-   if(item.isEmpty()||selfSensitive(item)||instruction(item)||instruction(x.optString("applies"))||stale(x,today,cutoff))continue;
+   // The context is written into the card beside the item ("(context: ...)"), so it must be readable by the rules too.
+   if(item.isEmpty()||selfSensitive(item)||instruction(item)||instruction(x.optString("applies"))||!Lang.covered(x.optString("applies"))||stale(x,today,cutoff))continue;
    me.put(new JSONObject(x.toString()).put("item",mask(item,CARD_NUMBER)));}
   for(int i=0;srcPeople!=null&&i<srcPeople.length();i++){JSONObject x=srcPeople.getJSONObject(i);
-   if(x.optString("name").isEmpty()||instruction(x.optString("name"))||instruction(x.optString("relation"))||stale(x,today,cutoff))continue;
+   // The relation is text the card shows; the name is a label in whatever script the person writes it, not text the rules read.
+   if(x.optString("name").isEmpty()||instruction(x.optString("name"))||instruction(x.optString("relation"))||!Lang.covered(x.optString("relation"))||stale(x,today,cutoff))continue;
    JSONObject y=new JSONObject(x.toString());
    y.put("notes",clean(x.optJSONArray("notes"),true));y.put("dates",clean(x.optJSONArray("dates"),true));
    people.put(y);}

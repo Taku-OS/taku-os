@@ -12,15 +12,18 @@ import java.util.concurrent.*;
  * The user's words reach the runtime two ways, and only these are sent:
  * <ul>
  * <li>A new message (typed in the composer, or spoken in Live Talk) becomes a chat task: {@link #taskTurn} reads its
- * prompt before the Broker starts the turn, and it is sent when the runtime names the turn. Chat tasks the app composes
- * itself (dining ride and booking steps) and tasks on threads started with their own developer instructions (background
- * screen suggestions) are not the user's words and are not sent.</li>
+ * prompt before the Broker starts the turn, and it is sent when the runtime names the turn. Chat tasks that are not the
+ * user's words ({@link #userWords}) and tasks on threads started with their own developer instructions are not sent.</li>
  * <li>A message sent while Taku is still replying is steered into that turn by the app; {@link #request} sends it once
- * the runtime accepts the steer. The Broker steers its own notes the same way, so only steers from a bridge client count.</li>
+ * the runtime accepts the steer, and only into a turn whose message was sent. Only a steer the Taku app marks as the
+ * user's words counts: the Broker steers its own notes the same way, and other bridge callers (agents, ADB) may too.</li>
  * </ul>
  * Native turns started directly (organizer threads, structured tasks, screen interactions, other apps through the
  * management interface) are never sent. Taku's reply is the readable text of the turn's final message, sent once the
  * turn completes, and only for a turn whose message was sent.
+ *
+ * Whether conversation memory is on is told by Taku Memory when it changes, and again by its maintenance job
+ * ({@link #switched}); until then, a send that memory answers "off" says so.
  */
 final class TakuChatMemory {
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(r -> {
@@ -31,9 +34,10 @@ final class TakuChatMemory {
     private static final int MAX_TEXT = 8000;
     /** A message whose turn has not started this long after the request is not attached to a later turn. */
     static final long STALE_MS = 60_000;
-    /** After memory answers "off" (or cannot be reached), turns are not sent for this long: each send starts a process. */
-    static final long OFF_MS = 60_000;
+    /** After memory could not be reached, turns are not sent for this long: each send starts a process. */
+    static final long UNREACHABLE_MS = 60_000;
     private static final int MAX_OPEN_TURNS = 64;
+    static final int UNKNOWN = 0, ON = 1, OFF = 2;
 
     private static final class Pending {
         final String text;
@@ -51,7 +55,9 @@ final class TakuChatMemory {
     private static final Map<String, String> replies = bounded(MAX_OPEN_TURNS);
     /** Threads started with their own developer instructions: not the Taku chat. */
     private static final Map<String, String> ownThreads = bounded(256);
-    private static volatile long offUntil;
+    /** Conversation memory as Taku Memory last said: UNKNOWN until it tells or answers. */
+    static volatile int state = UNKNOWN;
+    private static volatile long unreachableUntil;
     /** The clock; tests move it. */
     static java.util.function.LongSupplier clock = System::currentTimeMillis;
 
@@ -66,6 +72,27 @@ final class TakuChatMemory {
         });
     }
 
+    /** Taku Memory says conversation memory changed (MemoryBridge "chatsSwitch"): turns are sent, or not, from now on. */
+    static void switched(boolean on) {
+        state = on ? ON : OFF;
+        if (on) unreachableUntil = 0;
+    }
+
+    private static boolean idle() {
+        return state == OFF || clock.getAsLong() < unreachableUntil;
+    }
+
+    /**
+     * Whether a chat task carries the user's own words: not a step the app composes itself (the dining ride and booking),
+     * not a task Taku Memory started (a reminder handed to the Agent, an accepted suggestion), and not a background screen
+     * suggestion, which attaches the screen without a composer request (the composer's own screenshot always comes with one).
+     */
+    static boolean userWords(JSONObject task) {
+        if (!task.has("conversationId")) return false;
+        for (String key : new String[]{"diningRideKey", "diningBookingKey", "memoryNudge", "memoryId"}) if (task.has(key)) return false;
+        return !(task.optBoolean("includeScreenshot") && !task.has("composerRequestId"));
+    }
+
     /** Before the Broker starts a chat task's turn: remember the user's message (the task's prompt). */
     static void taskTurn(JSONObject task, JSONObject params) {
         String thread = params.optString("threadId");
@@ -73,14 +100,16 @@ final class TakuChatMemory {
         pending.values().removeIf(p -> now - p.at > STALE_MS);
         if (thread.isEmpty()) return;
         pending.remove(thread);
-        if (!task.has("conversationId") || params.has("outputSchema") || task.has("diningRideKey") || task.has("diningBookingKey")
-                || MemoryGen.owns(thread) || ownThreads.containsKey(thread) || now < offUntil) return;
+        if (!userWords(task) || params.has("outputSchema") || MemoryGen.owns(thread) || ownThreads.containsKey(thread) || idle()) return;
         String text = task.optString("prompt").trim();
         if (!text.isEmpty()) pending.put(thread, new Pending(text, now));
     }
 
-    /** Before a native request is sent: notes threads that are not the chat, and sends a message the user steered into a turn. */
-    static void request(String method, JSONObject params, boolean fromClient, CompletableFuture<JSONObject> result) {
+    /**
+     * Before a native request is sent: notes threads that are not the chat, and sends a message the user steered into a turn.
+     * @param userWords the Taku app marked the request as the user's own words (NativeClient's composer and gateway steers)
+     */
+    static void request(String method, JSONObject params, boolean userWords, CompletableFuture<JSONObject> result) {
         if (params == null) return;
         if ("thread/start".equals(method) && params.has("developerInstructions")) {
             result.thenAccept(started -> {
@@ -89,15 +118,15 @@ final class TakuChatMemory {
             });
             return;
         }
-        if (!"turn/steer".equals(method) || !fromClient) return;
+        if (!"turn/steer".equals(method) || !userWords) return;
         String thread = params.optString("threadId"), turn = params.optString("expectedTurnId");
-        if (thread.isEmpty() || turn.isEmpty() || MemoryGen.owns(thread) || ownThreads.containsKey(thread) || clock.getAsLong() < offUntil) return;
+        if (thread.isEmpty() || turn.isEmpty() || MemoryGen.owns(thread) || ownThreads.containsKey(thread) || idle()) return;
         String text = typed(params.optJSONArray("input"));
         if (text == null) return;
-        // Only once the runtime took it: a refused steer is sent again as a new chat task, which is recorded then.
+        // Only once the runtime took it (a refused steer is sent again as a new chat task, recorded then), and only into a
+        // turn whose own message was sent: a turn left out (a dining step, memory's own task) keeps its reply out too.
         result.thenAccept(accepted -> {
-            replies.putIfAbsent(thread + "\n" + turn, "");
-            send(thread, turn, "user", text);
+            if (replies.containsKey(thread + "\n" + turn)) send(thread, turn, "user", text);
         });
     }
 
@@ -129,10 +158,13 @@ final class TakuChatMemory {
         } else if (method.equals("turn/completed")) {
             JSONObject turn = p.optJSONObject("turn");
             if (turn == null) return;
-            String text = replies.remove(thread + "\n" + turn.optString("id"));
-            if (text == null || text.isEmpty() || !"completed".equals(turn.optString("status")) || clock.getAsLong() < offUntil) return;
-            String readable = readable(thread, turn.optString("id"), text);
-            if (!readable.isBlank()) send(thread, turn.optString("id"), "assistant", readable);
+            String id = turn.optString("id"), text = replies.remove(thread + "\n" + id);
+            if (text == null || text.isEmpty() || !"completed".equals(turn.optString("status")) || idle()) return;
+            // Parsing a long framed reply is left to the recorder's thread, not the runtime's event thread.
+            WORKER.execute(() -> {
+                String readable = readable(thread, id, text);
+                if (!readable.isBlank()) store(thread, id, "assistant", readable);
+            });
         }
     }
 
@@ -154,15 +186,17 @@ final class TakuChatMemory {
     }
 
     private static void send(String thread, String turn, String speaker, String text) {
+        WORKER.execute(() -> store(thread, turn, speaker, text));
+    }
+
+    /** On the recorder's thread: one turn to memory; its answer says whether conversation memory is on. */
+    private static void store(String thread, String turn, String speaker, String text) {
         int cut = text.length() > MAX_TEXT ? (Character.isHighSurrogate(text.charAt(MAX_TEXT - 1)) ? MAX_TEXT - 1 : MAX_TEXT) : text.length();
-        String bounded = text.substring(0, cut);
-        WORKER.execute(() -> {
-            try {
-                JSONObject r = MemoryBridge.provider("chat", new JSONObject().put("thread", thread).put("turn", turn).put("speaker", speaker).put("text", bounded));
-                if ("off".equals(r.optString("reason"))) offUntil = clock.getAsLong() + OFF_MS;
-            } catch (Exception notKept) {
-                offUntil = clock.getAsLong() + OFF_MS;
-            }
-        });
+        try {
+            JSONObject r = MemoryBridge.provider("chat", new JSONObject().put("thread", thread).put("turn", turn).put("speaker", speaker).put("text", text.substring(0, cut)));
+            state = "off".equals(r.optString("reason")) ? OFF : ON;
+        } catch (Exception notKept) {
+            unreachableUntil = clock.getAsLong() + UNREACHABLE_MS;
+        }
     }
 }

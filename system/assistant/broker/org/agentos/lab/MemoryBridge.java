@@ -41,6 +41,7 @@ final class MemoryBridge {
     String override=data.optBoolean("followsSystem")?"":data.getString("modelOverride");JSONObject selected=SystemAi.resolve("memory","text",override);if(!selected.getString("id").equals(p.getString("model")))throw new IOException("The system model changed. Memory will be queued again");
     return SystemAi.memory(override,state.toString(),p.getJSONObject("questions"));
    }
+   case "chatsSwitch":TakuChatMemory.switched(p.getBoolean("on"));return new JSONObject();   // Taku Memory's conversation switch, told on change and by maintenance.
    case "generate":{
     // Graph/board organization accepts only reserved-batch tokens. Broker reads evidence; work is asynchronous and returns to Memory's root interface.
     String token=p.getString("token"),kind=p.getString("kind");

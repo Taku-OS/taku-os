@@ -83,6 +83,14 @@ internal object NativeClient {
     @Throws(Exception::class)
     fun rpcSync(method: String?, params: JSONObject?): JSONObject = exchange(rpcRequest(method, params))
 
+    /**
+     * An rpc whose text the user wrote (a message steered into a running turn from the composer or the Agent UI): the
+     * Broker records it as the user's words in Taku Memory, which it does for no other caller.
+     */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun rpcSyncUserWords(method: String?, params: JSONObject?): JSONObject = exchange(rpcRequest(method, params).put("userWords", true))
+
     @JvmStatic
     fun async(request: JSONObject, callback: Callback) {
         io.execute {

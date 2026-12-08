@@ -243,7 +243,8 @@ public final class StoreTests extends Instrumentation {
  }
  /** 0.18: Taku conversations. What the user tells Taku is evidence; Taku's replies are kept for questions about them only. */
  void chats(MemoryStore s)throws Exception{
-  check(Recall.ASKS_TAKU.keySet().equals(Lang.SUPPORTED),"the Taku-reply rule covers exactly the supported languages");
+  check(Recall.ASKS_TAKU.keySet().equals(Lang.SUPPORTED)&&Recall.TAKU_ASK_WORDS.keySet().equals(Lang.SUPPORTED),"the Taku-reply rules cover exactly the supported languages");
+  check(Recall.askWord("recommended")&&Recall.askWord("name")&&Recall.askWord("推荐")&&!Recall.askWord("deli")&&!Recall.askWord("Vatican")&&!Recall.askWord("火锅店"),"the words that ask about Taku's answer are told apart from its subject");
   check(Recall.asksTaku("What was the name of the deli you recommended near the Vatican?")&&Recall.asksTaku("Can you remind me of our previous conversation about the chess opening?")&&Recall.asksTaku("你上次推荐的那家火锅店叫什么")&&Recall.asksTaku("我们之前聊过的那个方案是什么")
    &&!Recall.asksTaku("When is my dental cleaning")&&!Recall.asksTaku("婷婷明晚在哪吃饭"),"questions about what Taku said are recognised in both languages");
   java.util.function.Function<String[],JSONObject> turn=a->{try{return s.chat(new JSONObject().put("thread","5f0c2e7a-0000-4000-8000-000000000018").put("turn",a[0]).put("speaker",a[1]).put("text",a[2]));}catch(Exception e){throw new IllegalStateException(e);}};
@@ -257,6 +258,10 @@ public final class StoreTests extends Instrumentation {
   check(!turn.apply(new String[]{"u1","user","My bike tune-up on April 20th cost $25 for the new chain"}).getBoolean("stored"),"a turn is kept once");
   JSONObject steered=turn.apply(new String[]{"u1","user","Also the brake pads were $40 at the same shop"});
   check(steered.getBoolean("stored")&&s.search("brake pads shop",10).toString().contains("$40"),"a message sent while Taku was still replying is kept in the same turn");
+  check(turn.apply(new String[]{"s1","user","我对花生过敏"}).getBoolean("stored")&&s.search("花生过敏",10).toString().contains("我对花生过敏"),"a short Chinese statement is kept: Chinese characters weigh more than Latin letters");
+  check(turn.apply(new String[]{"s2","user","好的"}).getString("reason").equals("short"),"an acknowledgement too short to say anything is not kept");
+  check(turn.apply(new String[]{"s3","user","Where can I get lunch near the Vatican tomorrow"}).getBoolean("stored")&&turn.apply(new String[]{"s3","assistant","Pizzarium near the Vatican is a small deli selling pizza by the slice"}).getBoolean("stored"),"a question and Taku's answer are kept");
+  check(s.search("What was the name of the deli you recommended near the Vatican?",10).toString().contains("Pizzarium"),"a question about what Taku said finds a reply that does not repeat the question's own words (name, recommended)");
   check(s.search("bike tune-up chain",10).toString().contains("$25"),"what the user said is found like other memories");
   check(s.search("bike tune-up chain",10).getJSONObject(0).optString("speaker").equals("user"),"search says who said it");
   JSONObject first=s.search("bike tune-up chain",10).getJSONObject(0);check(!first.has("cut")&&first.has("seenAt"),"a whole short message is not marked cut, and carries its local time");

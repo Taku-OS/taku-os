@@ -38,6 +38,7 @@ public final class ComposerDeliveryTest {
         JSONObject input = new JSONObject().put("action", "steer").put("threadId", thread).put("expectedTurnId", "turn-a")
                 .put("requestId", UUID.randomUUID().toString()).put("revision", revision).put("attachmentIds", new JSONArray().put("menu.jpg"));
         var steerParams = new AtomicReference<JSONObject>();
+        var steerUserWords = new AtomicReference<Boolean>();
         NativeClient.transport = request -> {
             if ("state".equals(request.getString("op")))
                 return new JSONObject().put("ready", true).put("activeTurnId", active ? "turn-a" : "");
@@ -47,6 +48,7 @@ public final class ComposerDeliveryTest {
                 case "thread/read" -> new JSONObject().put("thread", new JSONObject().put("id", params.getString("threadId")));
                 case "turn/steer" -> {
                     steerParams.set(params);
+                    steerUserWords.set(request.optBoolean("userWords"));
                     yield new JSONObject().put("turnId", "turn-a");
                 }
                 default -> throw new AssertionError(request);
@@ -66,6 +68,7 @@ public final class ComposerDeliveryTest {
         if (active) {
             JSONObject params = steerParams.get();
             check(params.getString("expectedTurnId").equals("turn-a") && TaskRequests.publishedOptions == null, "steer the active turn");
+            check(Boolean.TRUE.equals(steerUserWords.get()), "the composer's steer is marked as the user's words for Taku Memory");
             JSONArray content = params.getJSONArray("input");
             check(content.getJSONObject(0).getString("text").equals(text)
                     && content.getJSONObject(1).getString("path").equals(image.toFile().getCanonicalPath()), "steer carries speech and photo");

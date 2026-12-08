@@ -124,7 +124,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   }
  }
  synchronized JSONObject configure(JSONObject input)throws Exception{
-  SharedPreferences.Editor e=prefs.edit();boolean feedWas=feedOn();lastPrune=0;   // Retention may have changed: prune before the next search.
+  SharedPreferences.Editor e=prefs.edit();boolean feedWas=feedOn(),chatsWere=chatsOn();lastPrune=0;   // Retention may have changed: prune before the next search.
   for(String key:new String[]{"enabled","takuChats","analysisEnabled","queryEnabled","proactive","nudges","feedCards","feedDescribe"})if(input.has(key))e.putBoolean(key,input.getBoolean(key));
   if(input.has("model")){String m=input.getString("model");if(m.length()>512)throw new IllegalArgumentException(context.getString(R.string.error_model_id_too_long));e.putString("model",m);if(!input.has("followSystem"))e.putBoolean("followSystem",m.isEmpty());}
   if(input.has("followSystem"))e.putBoolean("followSystem",input.getBoolean("followSystem"));
@@ -141,6 +141,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(revoke)e.putLong("analysisGeneration",prefs.getLong("analysisGeneration",0)+1);
   e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
   if(feedWas&&!feedOn())ProactiveNotice.withdrawLater(context,this);   // Home cards or proactive speech disabled: retract Memory's Home cards.
+  if(chatsWere!=chatsOn())tellBroker();
   return config();
  }
  /** Reminders go to the home feed: speaking up first and the feed cards are both on. */
@@ -237,18 +238,31 @@ final class MemoryStore extends SQLiteOpenHelper {
   * with their replies. Neither turn enters the analysis queue. A message the user sends while Taku is still replying shares
   * that turn, so a turn can hold several of the user's messages; the same text in the same turn is kept once.
   */
- synchronized JSONObject chat(JSONObject p)throws Exception{
+ JSONObject chat(JSONObject p)throws Exception{
+  // The hand-off check scans a week of reminders: done before taking the store's lock, which search and ingest wait on.
+  boolean handedOff=p.optString("speaker").equals("user")&&chatsOn()&&handoff(chatText(p));
+  return chat(p,handedOff);
+ }
+ static String chatText(JSONObject p){return bounded(p.optString("text").replaceAll("[ \\t]+"," ").trim(),8000);}
+ /** Conversation memory is on: "Remember Taku conversations" and capture. The Broker is told when this changes (tellBroker). */
+ boolean chatsOn(){return prefs.getBoolean("enabled",false)&&prefs.getBoolean("takuChats",false);}
+ /**
+  * Tells the Broker whether conversation memory is on, so it neither sends turns while it is off nor misses the first ones
+  * after it is turned on. On every change and from the maintenance job, in case the Broker restarted or missed one.
+  */
+ void tellBroker(){boolean on=chatsOn();new Thread(()->{try{BrokerClient.call("chatsSwitch",new JSONObject().put("on",on));}catch(Exception brokerUnavailable){android.util.Log.w("TakuMemory","Broker not told about conversation memory",brokerUnavailable);}},"memory-chats-switch").start();}
+ synchronized JSONObject chat(JSONObject p,boolean handedOff)throws Exception{
   String thread=p.getString("thread"),turn=p.getString("turn"),speaker=p.getString("speaker");
   if(thread.isEmpty()||turn.isEmpty()||(thread+turn).length()>256||(thread+turn).chars().anyMatch(Character::isISOControl)||!Set.of("user","assistant").contains(speaker))throw new IllegalArgumentException(context.getString(R.string.error_invalid_content));
   JSONObject no=new JSONObject().put("stored",false);
-  String key=digest(thread+"\n"+turn).substring(0,24),text=bounded(p.optString("text").replaceAll("[ \\t]+"," ").trim(),8000);
+  String key=digest(thread+"\n"+turn).substring(0,24),text=chatText(p);
   // A reply is dropped with its message when that message was dropped as a hand-off, for a secret, or while the switch
   // was off: the reply may repeat what was not to be kept ("noted, the garage code is 4821").
   if(speaker.equals("assistant")){JSONArray skipped=new JSONArray(kvGet("chatSkipped","[]"));for(int i=0;i<skipped.length();i++)if(skipped.optString(i).equals(key))return no.put("reason","withMessage");}
-  String why=!prefs.getBoolean("enabled",false)||!prefs.getBoolean("takuChats",false)?"off":speaker.equals("user")&&handoff(text)?"handoff"
+  String why=!chatsOn()?"off":handedOff?"handoff"
    :Privacy.SECRET.matcher(text).find()||CHAT_SECRET.matcher(text).find()?"secret":null;
   if(why!=null){if(speaker.equals("user"))skipChatTurn(key);return no.put("reason",why);}
-  if(text.length()<8)return no.put("reason","short");
+  if(weight(text)<8)return no.put("reason","short");
   text=Privacy.mask(text,Privacy.CARD_NUMBER);
   prune();SQLiteDatabase d=getWritableDatabase();String page="taku-chat:"+key+":"+speaker,hash=digest(CHAT_SOURCE+"\n"+page+"\n"+text);
   try(Cursor c=d.rawQuery("SELECT 1 FROM forgotten WHERE digest=? UNION ALL SELECT 1 FROM memories WHERE digest=?",new String[]{hash,hash})){if(c.moveToFirst())return no.put("reason","known");}
@@ -269,22 +283,40 @@ final class MemoryStore extends SQLiteOpenHelper {
  }
  /** A message memory wrote itself and handed to Taku: a home-feed prompt (either language) or a reminder from the last week. */
  boolean handoff(String text)throws Exception{
+  for(String part:feedPrompts())if(text.contains(part))return true;
+  try(Cursor c=getReadableDatabase().rawQuery("SELECT body FROM nudges WHERE at>=?",new String[]{""+(System.currentTimeMillis()-7*86400000L)})){
+   while(c.moveToNext())for(String line:c.getString(0).split("\n")){String l=line.trim();if(weight(l)>=12&&text.contains(l))return true;}
+  }
+  return false;
+ }
+ private volatile List<String> feedPrompts;
+ /** The fixed text of the home-feed prompts in both languages: the longest piece of each, read once. */
+ List<String> feedPrompts(){
+  List<String> out=feedPrompts;if(out!=null)return out;out=new ArrayList<>();
   for(String tag:new String[]{"en","zh"}){
    android.content.res.Configuration conf=new android.content.res.Configuration(context.getResources().getConfiguration());conf.setLocale(Locale.forLanguageTag(tag));
    Context c=context.createConfigurationContext(conf);
    for(int res:new int[]{R.string.feed_plan_prompt,R.string.feed_reply_prompt,R.string.feed_ask_prompt}){
     String longest="";for(String part:c.getString(res).split("%\\d\\$s"))if(part.trim().length()>longest.length())longest=part.trim();
-    if(longest.length()>=8&&text.contains(longest))return true;
+    if(longest.length()>=8)out.add(longest);
    }
   }
-  try(Cursor c=getReadableDatabase().rawQuery("SELECT body FROM nudges WHERE at>=?",new String[]{""+(System.currentTimeMillis()-7*86400000L)})){
-   while(c.moveToNext())for(String line:c.getString(0).split("\n")){String l=line.trim();if(l.length()>=12&&text.contains(l))return true;}
-  }
-  return false;
+  return feedPrompts=Collections.unmodifiableList(out);
+ }
+ /**
+  * How much a message says, for the minimum length: a Han, kana or Hangul character counts two, another letter or digit
+  * one. "我住在杭州" (10) and "I live in Hangzhou" (15) are kept; "好的" (4) and "ok" (2) are not.
+  */
+ static int weight(String s){
+  int n=0;for(int i=0;i<s.length();){int cp=s.codePointAt(i);i+=Character.charCount(cp);
+   Character.UnicodeScript sc=Character.UnicodeScript.of(cp);
+   if(sc==Character.UnicodeScript.HAN||sc==Character.UnicodeScript.HIRAGANA||sc==Character.UnicodeScript.KATAKANA||sc==Character.UnicodeScript.HANGUL)n+=2;
+   else if(Character.isLetterOrDigit(cp))n++;}
+  return n;
  }
  void embedLater(String id,String text,long seen){embedWorker.execute(()->{try{embedNow(id,text,seen);}catch(Exception ignored){}});}
  void embedNow(String id,String text,long seen)throws Exception{
-  Embedder e=Recall.embedder(context);if(e==null)return;float[] v=e.encode(bounded(text,600),false);boolean taku;
+  Embedder e=Recall.embedder(context);if(e==null)return;float[] v=e.encode(bounded(text,600));boolean taku;
   synchronized(this){try(Cursor c=getReadableDatabase().rawQuery("SELECT speaker FROM memories WHERE id=?",new String[]{id})){if(!c.moveToFirst())return;taku=c.getString(0).equals("assistant");}ContentValues c=new ContentValues();c.put("id",id);c.put("v",Embedder.pack(v));getWritableDatabase().insertWithOnConflict("vectors",null,c,SQLiteDatabase.CONFLICT_REPLACE);}
   Recall.removeVector(id);Recall.addVector(id,seen,v,taku);
  }
@@ -295,7 +327,7 @@ final class MemoryStore extends SQLiteOpenHelper {
    Embedder e=Recall.embedder(context);if(e==null)return 0;List<Object[]> nodesTodo=new ArrayList<>();
    synchronized(this){getWritableDatabase().execSQL("DELETE FROM vectors");try(Cursor c=getReadableDatabase().rawQuery("SELECT nid,ver,data FROM nodes",null)){while(c.moveToNext())nodesTodo.add(new Object[]{c.getString(0),c.getInt(1),c.getString(2)});}}
    Recall.resetVectors();
-   for(Object[] x:nodesTodo){byte[] v=Embedder.pack(e.encode(Recall.ntext(new JSONObject((String)x[2])),false));synchronized(this){ContentValues cv=new ContentValues();cv.put("v",v);getWritableDatabase().update("nodes",cv,"nid=? AND ver=?",new String[]{(String)x[0],""+x[1]});}}
+   for(Object[] x:nodesTodo){byte[] v=Embedder.pack(e.encode(Recall.ntext(new JSONObject((String)x[2]))));synchronized(this){ContentValues cv=new ContentValues();cv.put("v",v);getWritableDatabase().update("nodes",cv,"nid=? AND ver=?",new String[]{(String)x[0],""+x[1]});}}
    Recall.invalidateNodes();kvSet("vectorModel",Embedder.MODEL_ID);
   }
   List<String[]> todo=new ArrayList<>();
@@ -396,7 +428,7 @@ final class MemoryStore extends SQLiteOpenHelper {
    }
   }
   Embedder e=Recall.embedder(context);Map<String,byte[]> vec=new HashMap<>();
-  for(Map.Entry<String,JSONObject> x:plan.entrySet())if(e!=null)try{vec.put(x.getKey(),Embedder.pack(e.encode(Recall.ntext(x.getValue()),false)));}catch(Exception ignored){}
+  for(Map.Entry<String,JSONObject> x:plan.entrySet())if(e!=null)try{vec.put(x.getKey(),Embedder.pack(e.encode(Recall.ntext(x.getValue()))));}catch(Exception ignored){}
   synchronized(this){
    if(gen>=0&&gen!=derivedGen())throw new IllegalStateException(context.getString(R.string.error_records_changed_while_organizing));
    SQLiteDatabase d=getWritableDatabase();d.beginTransaction();try{
