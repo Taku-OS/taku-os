@@ -502,14 +502,19 @@ authenticated, the island card also while locked.
   takes over; a lower release springs the layer back. The release rules, falsing and the keyguard exit
   are SystemUI's.
 - Progress is the stock swipe, the shade panel collapsing on the keyguard
-  (`ShadeRepository.legacyShadeExpansion`, 1 at rest, 0 swiped away). `TakuUnlockSlideSection` moves
-  `keyguard_root_view` and its sibling `SharedNotificationContainer` by `-(1 - expansion) × height`.
-  While the keyguard is hidden it leaves them where they are, so the layer cannot flash back in a last
-  frame; they return to rest with the panel when the keyguard shows again.
+  (`ShadeRepository.legacyShadeExpansion`, 1 at rest, 0 swiped away). The slide arms when expansion
+  reaches 1 on a showing, dismissible, unoccluded `KEYGUARD` with the primary bouncer hidden and
+  quick settings fully closed. Leaving these conditions disarms it. Returning from Home, a covering
+  activity, the bouncer, or the locked shade waits for a fully expanded lock screen before the next
+  swipe can reveal Home. `TakuUnlockSlideSection` moves
+  `keyguard_root_view`, including the lock-screen cards, by `-(1 - expansion) × height`.
+  The shade retains control of its notification stack. On dismissal the root holds its last position
+  through the exit fade. The Home underlay hides, the wallpaper offset returns to zero, and
+  `unlockSlide` reports `enabled: false` and `progress: 0`.
 - Hooks in `KeyguardInteractor`: `dismissAlpha` stays 1 (`TakuLockscreenPolicy.swipeAlpha`; stock
   fades the lock screen out by 18 %), and `keyguardTranslationY` is 0 (`swipeTranslationY`; stock
-  shifts the children up to −180 dp). Both apply only while `slideToUnlock`, which is
-  `KeyguardStateController.canDismissLockScreen()` on a showing keyguard.
+  shifts the children up to −180 dp). Both use `TakuLockscreenPolicy.slideToUnlock`, the same
+  armed state reported by `unlockSlide.enabled`.
 - Hooks in `KeyguardUnlockAnimationController`: the live Home window is requested at 0.95
   (`SHOW_HOME_SURFACE_AT`, stock 0.15) and the keyguard exits at 1 (`EXIT_TO_HOME_AT`, stock 0.3).
   Requesting the window starts "keyguard going away", whose LOCKSCREEN→GONE transition fades the lock

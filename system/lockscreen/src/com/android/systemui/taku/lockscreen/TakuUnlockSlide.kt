@@ -18,20 +18,19 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.LifecycleOwner
 import com.android.systemui.dagger.SysUISingleton
 import com.android.systemui.dagger.qualifiers.Background
 import com.android.systemui.keyguard.domain.interactor.KeyguardInteractor
 import com.android.systemui.keyguard.shared.model.KeyguardSection
+import com.android.systemui.keyguard.shared.model.StatusBarState
 import com.android.systemui.lifecycle.repeatWhenAttached
 import com.android.systemui.shade.data.repository.ShadeRepository
-import com.android.systemui.statusbar.notification.stack.ui.view.SharedNotificationContainer
-import com.android.systemui.statusbar.policy.KeyguardStateController
 import java.util.concurrent.Executor
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.DisposableHandle
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.merge
 import org.json.JSONObject
 
 /**
@@ -43,7 +42,7 @@ import org.json.JSONObject
  * - Progress is SystemUI's own swipe: the shade panel collapsing on the keyguard
  *   (`ShadeRepository.legacyShadeExpansion`, 1 at rest → 0 swiped away). The stock release rules
  *   (fling or past halfway completes, falsing springs back) and the keyguard exit are unchanged.
- * - The keyguard root and the notification container (its sibling) move together. The stock fade of
+ * - The keyguard root moves with its lock-screen cards. The stock fade of
  *   the lock screen and the −180 dp shift of its children are off while the slide is on
  *   ([TakuLockscreenPolicy.slideToUnlock], hooks in KeyguardInteractor).
  * - The live Home window is requested only at the very end ([TakuLockscreenPolicy.SHOW_HOME_SURFACE_AT],
@@ -61,13 +60,14 @@ class TakuUnlockSlideSection
 constructor(
     private val shadeRepository: ShadeRepository,
     private val keyguardInteractor: KeyguardInteractor,
-    private val keyguardStateController: KeyguardStateController,
     private val backgroundSection: TakuBackgroundSection,
     @Background private val backgroundExecutor: Executor,
 ) : KeyguardSection() {
     private var root: ConstraintLayout? = null
     private var beneath: BeneathView? = null
     private var binding: DisposableHandle? = null
+    private var slideOwner: LifecycleOwner? = null
+    private var armed = false
     private var homeBackground: Bitmap? = null
     private val main = Handler(Looper.getMainLooper())
 
@@ -83,10 +83,27 @@ constructor(
         root = constraintLayout
         loadHomeBackground(constraintLayout.context)
         binding?.dispose()
-        binding = constraintLayout.repeatWhenAttached {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(shadeRepository.legacyShadeExpansion, keyguardInteractor.isKeyguardShowing, ::Pair)
-                    .collect { (expansion, showing) -> update(expansion, showing) }
+        binding = constraintLayout.repeatWhenAttached(Dispatchers.Main.immediate) {
+            slideOwner = this
+            armed = false
+            // The shade window can become invisible before the keyguard finishes dismissing.
+            try {
+                updateFromSystemUi()
+                merge(
+                    keyguardInteractor.isKeyguardShowing,
+                    keyguardInteractor.isKeyguardOccluded,
+                    keyguardInteractor.isKeyguardDismissible,
+                    keyguardInteractor.primaryBouncerShowing,
+                    keyguardInteractor.statusBarState,
+                    shadeRepository.qsExpansion,
+                    shadeRepository.legacyShadeExpansion,
+                ).collect { updateFromSystemUi() }
+            } finally {
+                // A disposed binding may finish after this layout has already been rebound.
+                if (slideOwner === this) {
+                    slideOwner = null
+                    clearSlide()
+                }
             }
         }
     }
@@ -96,31 +113,42 @@ constructor(
     override fun removeViews(constraintLayout: ConstraintLayout) {
         binding?.dispose()
         binding = null
-        apply(0f)
-        TakuLockscreenPolicy.slideToUnlock = false
+        clearSlide()
+        constraintLayout.translationY = 0f
         beneath?.let { (it.parent as? ViewGroup)?.removeView(it) }
         beneath = null
         root = null
     }
 
-    private fun update(expansion: Float, showing: Boolean) {
-        // Hidden (unlocked): leave the layer where the swipe left it, off screen, so it cannot flash back
-        // in a last frame. It returns to rest when the keyguard shows again (expansion back at 1).
-        if (!showing) return
-        val dismissible = keyguardStateController.canDismissLockScreen()
-        TakuLockscreenPolicy.slideToUnlock = dismissible
-        apply(if (dismissible) (1f - expansion).coerceIn(0f, 1f) else 0f)
+    private fun clearSlide() =
+        update(expansion = 1f, showing = keyguardInteractor.isKeyguardShowing.value, canSlide = false)
+
+    private fun updateFromSystemUi() {
+        // Expansion also drives shade and QS gestures. Sample the current guard on every change.
+        val showing = keyguardInteractor.isKeyguardShowing.value
+        val canSlide = showing &&
+            !keyguardInteractor.isKeyguardOccluded.value &&
+            keyguardInteractor.isKeyguardDismissible.value &&
+            !keyguardInteractor.primaryBouncerShowing.value &&
+            keyguardInteractor.statusBarState.value == StatusBarState.KEYGUARD &&
+            shadeRepository.qsExpansion.value == 0f
+        update(shadeRepository.legacyShadeExpansion.value, showing, canSlide)
     }
 
-    private fun apply(value: Float) {
+    private fun update(expansion: Float, showing: Boolean, canSlide: Boolean) {
+        // On wake or return from another surface, the panel can still hold its old expansion.
+        when {
+            !canSlide -> armed = false
+            expansion >= 1f -> armed = true
+        }
+        val enabled = canSlide && armed
+        TakuLockscreenPolicy.slideToUnlock = enabled
+        progress = if (enabled) (1f - expansion).coerceIn(0f, 1f) else 0f
         val layer = root ?: return
-        progress = value
-        val offset = value * layer.height
-        val siblings = (layer.parent as? ViewGroup)?.let { parent ->
-            (0 until parent.childCount).map(parent::getChildAt).filterIsInstance<SharedNotificationContainer>()
-        }.orEmpty()
-        layer.translationY = -offset
-        siblings.forEach { it.translationY = -offset }
+        val offset = progress * layer.height
+        // Preserve the root's last position through the stock exit fade. Only it owns lock-screen
+        // content; the sibling notification stack belongs to the shade, including on the next pull.
+        if (showing) layer.translationY = -offset
         val lifted = offset > 0f
         if (lifted) ensureBeneath(layer)
         beneath?.visibility = if (lifted) View.VISIBLE else View.INVISIBLE
@@ -128,7 +156,7 @@ constructor(
             layer.outlineProvider = if (lifted) GLASS_OUTLINE else ViewOutlineProvider.BACKGROUND
             layer.clipToOutline = lifted
         }
-        backgroundSection.setSlide(offset, homeBackground)
+        backgroundSection.setSlide(offset, if (lifted) homeBackground else null)
     }
 
     /** The view under the keyguard root, in the notification shade window, drawn only while lifted. */
@@ -158,7 +186,8 @@ constructor(
             main.post {
                 homeBackground = bitmap
                 beneath?.bitmap = bitmap
-                if (progress > 0f) apply(progress)
+                val layer = root
+                if (layer != null && progress > 0f) backgroundSection.setSlide(-layer.translationY, bitmap)
             }
         }
     }
