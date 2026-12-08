@@ -23,11 +23,18 @@ class ReactCardPool(private val activity: Activity, private val limit: Int = 14)
   fun acquire(cardId: String): View? = acquire(cardId, COMPONENT, Bundle().apply { putString("cardId", cardId) })
 
   /**
-   * The root surface of one desktop Panel page (`TakuPanel`, props `{panelId}`); null when React
-   * Native is unavailable. Each page owns this root and its subscriptions, so pages mount and
-   * release independently.
+   * The root surface of one desktop Panel page (`TakuPanel`, props `{panelId, title, insetTop,
+   * insetBottom}`, insets in dp); null when React Native is unavailable. Each page owns this root
+   * and its subscriptions, so pages mount and release independently. [title] is only shown until
+   * the root has read the panel; the insets are the page's resting scroll padding.
    */
-  fun acquirePanel(panelId: String): View? = acquire(panelKey(panelId), PANEL_COMPONENT, Bundle().apply { putString("panelId", panelId) })
+  fun acquirePanel(panelId: String, title: String, insetTop: Float, insetBottom: Float): View? =
+    acquire(panelKey(panelId), PANEL_COMPONENT, Bundle().apply {
+      putString("panelId", panelId)
+      putString("title", title)
+      putDouble("insetTop", insetTop.toDouble())
+      putDouble("insetBottom", insetBottom.toDouble())
+    })
 
   /** Stops one Panel page's root and nothing else; the page's next mount creates a fresh surface. */
   fun releasePanel(panelId: String) {

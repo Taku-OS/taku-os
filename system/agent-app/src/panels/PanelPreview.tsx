@@ -25,8 +25,8 @@ const WALLPAPER = {uri: imageUri('asset:feed/home/wallpaper.jpg') ?? ''};
 
 /**
  * Where Home puts a Panel page's parts, in dp on a [width] × [height] screen: HomeScreen.kt's insets
- * (status bar or 52 dp, plus 13 dp; 150 dp over the navigation bar), PanelPageUi.kt's Heading/xl
- * title with 16 × 12 dp padding, and PanelRoot.tsx's 16 dp side margins and 16 dp top padding.
+ * (status bar or 52 dp, plus 13 dp; 150 dp over the navigation bar) and PanelRoot.tsx's 16 dp side
+ * margins, Heading/xl title 12 dp below the inset and 28 dp from title to content.
  */
 export function homePanelLayout(width: number, height: number, insets: {top: number; bottom: number}) {
   const top = Math.max(insets.top, 52) + 13;
