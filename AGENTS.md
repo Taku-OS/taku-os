@@ -14,3 +14,7 @@ preinstalled agent documentation. Verify reads and writes against the GUI's
 source of truth on an isolated emulator for every new setting or feature.
 
 Existing component-specific AGENTS.md instructions continue to apply.
+
+Run `npm run hooks` once per clone. It enables `.githooks/pre-push`, which runs the
+structure gate, a secret scan of the outgoing commits and ESLint on changed agent-app files
+in a few seconds, before CI would report the same failures minutes later.

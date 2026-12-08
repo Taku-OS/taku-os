@@ -11,6 +11,7 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "check": "node scripts/check.mjs",
+    "hooks": "git config core.hooksPath .githooks",
     "report": "node sdk/cli/taku.mjs extension device-report",
     "check:inventory": "python3 scripts/validate_capability_inventory.py",
     "check:structure": "python3 scripts/check_structure.py",
