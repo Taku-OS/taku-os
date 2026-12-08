@@ -1,8 +1,14 @@
-"""Check the actual Memory policy installed by Soong beside its privileged APK."""
+"""Check installed Taku privileged APK permissions against the built framework."""
+import argparse
 import hashlib
+import json
+from pathlib import Path
 import re
 import stat
+import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
+import zipfile
 
 SOURCE = 'system/memory/org.agentos.memory.xml'
 TARGET = 'SYSTEM_EXT/etc/permissions/TakuMemory.xml'
@@ -139,3 +145,54 @@ def verify(archive, source_sha, requested_permissions):
             'targetFile': TARGET, 'sourceFile': SOURCE, 'sourceSha256': source_sha,
             'sha256': sha(raw), 'bytes': len(raw), 'grantedPermissions': [PERMISSION],
             'requestedPermissions': requested_permissions, 'apkSha256': sha(archive.read(APK))}
+
+
+def audit_built_archive(archive, aapt2):
+    def inspect(raw, mode, *args):
+        with tempfile.TemporaryDirectory(prefix='taku-privapp-') as folder:
+            apk = Path(folder) / 'component.apk'
+            apk.write_bytes(raw)
+            return subprocess.check_output([str(aapt2), 'dump', mode, str(apk), *args], text=True)
+    definitions = permission_definitions(inspect(archive.read(FRAMEWORK), 'xmltree', '--file', 'AndroidManifest.xml'))
+    return audit(archive, definitions, lambda raw: inspect(raw, 'badging'))
+
+
+def audit_product(product, aapt2):
+    """Emulators have a staged product tree, without a target-files package."""
+    paths = [product / 'system/framework/framework-res.apk']
+    paths += sorted(product.glob('system_ext/etc/permissions/*.xml'))
+    paths += sorted(product.glob('system_ext/priv-app/Taku*/*.apk'))
+    with tempfile.TemporaryFile() as stream, zipfile.ZipFile(stream, 'w') as archive:
+        for path in paths:
+            relative = path.relative_to(product)
+            if any(parent.is_symlink() for parent in (path, *path.parents) if parent != product):
+                raise ValueError('Linked permission audit input: ' + str(relative))
+            archive.write(path, str(Path(relative.parts[0].upper(), *relative.parts[1:])))
+        return audit_built_archive(archive, aapt2)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--product', type=Path, help='Staged emulator product directory')
+    inputs.add_argument('--target-files', type=Path, help='Target-files ZIP or product containing exactly one ZIP')
+    parser.add_argument('--aapt2', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    if args.product is not None:
+        report = audit_product(args.product, args.aapt2)
+    else:
+        target = args.target_files
+        if target.is_dir():
+            targets = list((target / 'obj/PACKAGING/target_files_intermediates').glob('*.zip'))
+            if len(targets) != 1:
+                raise ValueError('Expected one target-files package for the built product')
+            target = targets[0]
+        with zipfile.ZipFile(target) as archive:
+            report = audit_built_archive(archive, args.aapt2)
+    args.output.write_text(json.dumps(report, indent=2) + '\n')
+    print('Verified privileged permission closure for ' + ', '.join(report['applications']))
+
+
+if __name__ == '__main__':
+    main()

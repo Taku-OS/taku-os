@@ -2,9 +2,14 @@
 """Packaging regressions for the observed privileged-permission boot failure."""
 import copy
 import io
+import json
 from pathlib import Path
+import re
 import runpy
 import stat
+import subprocess
+import sys
+import tempfile
 import unittest
 import warnings
 import xml.etree.ElementTree as ET
@@ -22,13 +27,27 @@ class PrivilegedPermissions(unittest.TestCase):
                          'SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk': b'assistant-apk',
                          'SYSTEM_EXT/priv-app/TakuSurfaces/TakuSurfaces.apk': b'surfaces-apk',
                          'META/system_ext_filesystem_config.txt': b'system_ext/etc/permissions/TakuMemory.xml 0 0 0644\n'}
+        self.assistant_policies = {
+            'SYSTEM_EXT/etc/permissions/privapp-permissions-org.agentos.assistant.xml':
+                ROOT / 'system/assistant/privapp-permissions.xml',
+            'SYSTEM_EXT/etc/permissions/privapp-permissions-org.agentos.assistant.audio.xml':
+                ROOT / 'system/audio-engine/permissions/org.agentos.assistant.audio.xml',
+        }
+        self.contents.update({target: source.read_bytes() for target, source in self.assistant_policies.items()})
         self.badging = {b'memory-apk': "package: name='org.agentos.memory'\nuses-permission: name='android.permission.DUMP'\n",
-                        b'assistant-apk': "package: name='org.agentos.assistant'\nuses-permission: name='android.permission.INTERNET'\n",
+                        b'assistant-apk': "package: name='org.agentos.assistant'\nuses-permission: name='android.permission.INTERNET'\n"
+                            "uses-permission: name='android.permission.SCHEDULE_EXACT_ALARM'\n"
+                            "uses-permission: name='android.permission.MODIFY_AUDIO_ROUTING'\n",
                         b'surfaces-apk': "package: name='org.agentos.surfaces'\n"}
         self.tree = ('E: permission (line=1)\n A: android:name(0x01010003)="android.permission.DUMP"\n'
                      ' A: android:protectionLevel(0x01010009)=0x00000032\n'
                      'E: permission (line=2)\n A: android:name(0x01010003)="android.permission.INTERNET"\n'
                      ' A: android:protectionLevel(0x01010009)=0x00001000\n')
+        # Synthetic aapt2 fixture: only the privileged flag matters to this gate.
+        # Production extracts every definition from the built framework-res.apk.
+        for name in ['SCHEDULE_EXACT_ALARM', 'MODIFY_AUDIO_ROUTING']:
+            self.tree += ('E: permission (line=3)\n A: android:name(0x01010003)="android.permission.' + name + '"\n'
+                          ' A: android:protectionLevel(0x01010009)=0x00000012\n')
 
     def archive(self, extra=()):
         data = io.BytesIO()
@@ -101,6 +120,97 @@ class PrivilegedPermissions(unittest.TestCase):
         with self.archive() as z:
             report=G['audit'](z,G['permission_definitions'](self.tree),self.badging.__getitem__)
             self.assertEqual(set(report['applications']),{'org.agentos.assistant','org.agentos.memory'})
+
+    def test_assistant_owns_both_policies_without_the_arm64_audio_engine(self):
+        # Check direct ownership, so no product needs TakuAudioEngine to pull in
+        # the assistant's grants. The image audit below checks actual installation.
+        modules = {}
+        for bp in [ROOT / 'Android.bp', *sorted((ROOT / 'system').rglob('Android.bp'))]:
+            text = re.sub(r'//[^\n]*', '', bp.read_text())
+            for body in re.findall(r'^\w+\s*\{(.*?)^\}', text, re.M | re.S):
+                name = re.search(r'\bname:\s*"([^"]+)"', body)
+                if name:modules[name[1]] = (bp.parent, body)
+        assistant = modules['TakuAssistant'][1]
+        required = re.search(r'\brequired:\s*\[([^\]]*)\]', assistant)[1]
+        policies = {}
+        for name in re.findall(r'"([^"]+)"', required):
+            folder, body = modules[name]
+            if not re.search(r'\bsub_dir:\s*"permissions"', body):continue
+            self.assertRegex(body, r'\bsystem_ext_specific:\s*true')
+            filename = re.search(r'\bfilename:\s*"([^"]+)"', body)[1]
+            source = re.search(r'\bsrc:\s*"([^"]+)"', body)[1]
+            policies['SYSTEM_EXT/etc/permissions/' + filename] = (folder / source).read_bytes()
+        for target, source in self.assistant_policies.items():
+            self.assertEqual(policies.get(target), source.read_bytes(), target)
+        # The actual source requests must remain represented in the regression.
+        manifest = ET.parse(ROOT / 'system/assistant/AndroidManifest.xml')
+        requests = {n.get('{http://schemas.android.com/apk/res/android}name')
+                    for n in manifest.findall('uses-permission')}
+        self.assertTrue({'android.permission.SCHEDULE_EXACT_ALARM',
+                         'android.permission.MODIFY_AUDIO_ROUTING'} <= requests)
+
+    def test_build_entry_points_run_the_same_gate_before_export(self):
+        emulator = (ROOT / 'image/emulator/build.sh').read_text()
+        tokay = (ROOT / 'image/build.sh').read_text()
+        self.assertIn('python3 /taku/image/privapp_permissions.py --product "$product"', emulator)
+        self.assertLess(emulator.index('privapp_permissions.py'), emulator.index('mkdir -p /results/images'))
+        self.assertIn('privapp-permissions.json)', emulator)
+        verification = tokay.split('verify_artifacts() {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('python3 /taku/image/privapp_permissions.py --target-files out/target/product/tokay', verification)
+        self.assertLess(verification.index('privapp_permissions.py'), verification.index("get('runtimeIntegration')"))
+
+    def test_product_and_target_files_cli_reject_missing_or_denied_assistant_grants(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            tool = base / 'aapt2'
+            # Stand-in only for APK extraction; exercise the real CLI, XML merge,
+            # framework-level classification, product collection and audit.
+            payloads = {key.decode(): value for key, value in self.badging.items()}
+            payloads['audio-apk'] = "package: name='org.agentos.audio'\nuses-permission: name='android.permission.MODIFY_AUDIO_ROUTING'\n"
+            tool.write_text('#!' + sys.executable + '\nimport pathlib,sys\n'
+                            'tree=' + repr(self.tree) + '\nbadging=' + repr(payloads) + '\n'
+                            'raw=pathlib.Path(sys.argv[3]).read_text()\n'
+                            'print(tree if sys.argv[2]=="xmltree" and raw=="framework-apk" else badging[raw])\n')
+            tool.chmod(0o755)
+            # x86_64 omits AudioEngine; arm64 has it. Both need assistant grants.
+            for audio in (False, True):
+                for mutation in ('valid', 'missing-exact', 'missing-audio', 'wrong-partition', 'deny'):
+                    contents = dict(self.contents)
+                    exact, routing = self.assistant_policies
+                    if audio:
+                        contents['SYSTEM_EXT/priv-app/TakuAudioEngine/TakuAudioEngine.apk'] = b'audio-apk'
+                        contents['SYSTEM_EXT/etc/permissions/privapp-permissions-org.agentos.audio.xml'] = (
+                            ROOT / 'system/audio-engine/permissions/org.agentos.audio.xml').read_bytes()
+                    if mutation == 'missing-exact':contents.pop(exact)
+                    if mutation == 'missing-audio':contents.pop(routing)
+                    if mutation == 'wrong-partition':contents[exact.replace('SYSTEM_EXT/', 'SYSTEM/')] = contents.pop(exact)
+                    if mutation == 'deny':contents[exact] = contents[exact].replace(b'<permission ', b'<deny-permission ')
+                    for mode in ('--product', '--target-files'):
+                        with self.subTest(audio=audio, mutation=mutation, mode=mode), tempfile.TemporaryDirectory(dir=base) as case:
+                            product = Path(case)
+                            if mode == '--product':
+                                for name, raw in contents.items():
+                                    partition, relative = name.split('/', 1)
+                                    path = product / partition.lower() / relative
+                                    path.parent.mkdir(parents=True, exist_ok=True)
+                                    path.write_bytes(raw)
+                            else:
+                                target = product / 'obj/PACKAGING/target_files_intermediates/target.zip'
+                                target.parent.mkdir(parents=True)
+                                with zipfile.ZipFile(target, 'w') as archive:
+                                    for name, raw in contents.items():archive.writestr(name, raw)
+                            output = product / 'audit.json'
+                            result = subprocess.run([sys.executable, str(ROOT / 'image/privapp_permissions.py'),
+                                mode, str(product), '--aapt2', str(tool), '--output', str(output)], capture_output=True, text=True)
+                            if mutation == 'valid':
+                                self.assertEqual(result.returncode, 0, result.stderr)
+                                report = json.loads(output.read_text())
+                                self.assertEqual(report['applications']['org.agentos.assistant']['requiredPrivilegedPermissions'],
+                                    ['android.permission.MODIFY_AUDIO_ROUTING', 'android.permission.SCHEDULE_EXACT_ALARM'])
+                            else:
+                                self.assertNotEqual(result.returncode, 0)
+                                self.assertIn('not fully allowed: org.agentos.assistant', result.stderr)
+                                self.assertFalse(output.exists())
 
 
 if __name__ == '__main__':unittest.main()

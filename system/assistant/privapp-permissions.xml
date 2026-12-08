@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Privileged permissions TakuAssistant requests itself. A privileged app that requests one
-     without an entry here stops system_server at boot. Its audio routing entry stays with the
-     Audio Engine policy (system/audio-engine/permissions/org.agentos.assistant.audio.xml). -->
+     without an allowlist entry stops system_server at boot. The separate audio routing policy
+     (system/audio-engine/permissions/org.agentos.assistant.audio.xml) is also required by
+     TakuAssistant, including products that omit TakuAudioEngine. -->
 <permissions>
     <privapp-permissions package="org.agentos.assistant">
         <!-- CalendarEventSource: exact wake-up at a calendar event's reminder time. -->

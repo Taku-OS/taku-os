@@ -134,6 +134,8 @@ with zipfile.ZipFile(packages[0]) as archive:
             raise SystemExit('Hardened init rc must not reference u:r:su:s0: '+init_rc)
     for entry in (
         'SYSTEM_EXT/etc/default-permissions/taku-assistant.xml',
+        'SYSTEM_EXT/etc/permissions/privapp-permissions-org.agentos.assistant.xml',
+        'SYSTEM_EXT/etc/permissions/privapp-permissions-org.agentos.assistant.audio.xml',
         'SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk',
         'SYSTEM_EXT/etc/default-permissions/taku-notebook.xml',
     ):

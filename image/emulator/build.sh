@@ -79,6 +79,10 @@ TARGET_PRODUCT="$target_product" TARGET_RELEASE="$aosp_target_release" TARGET_BU
 lunch "${target_product}-${aosp_target_release}-userdebug"
 m -j"${TAKU_EMULATOR_JOBS:-24}" droid apksigner
 product="out/target/product/$target_device"
+test -s "$product/system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.xml"
+test -s "$product/system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.audio.xml"
+python3 /taku/image/privapp_permissions.py --product "$product" \
+    --aapt2 out/host/linux-x86/bin/aapt2 --output /results/privapp-permissions.json
 if [ -f /taku/system/taku-surf/Android.bp ]; then
     test -s "$product/system_ext/app/TakuSurf/TakuSurf.apk"
     test -s "$product/system_ext/overlay/TakuSurfBrowserOverlay.apk"
@@ -90,7 +94,7 @@ python3 /taku/image/verify-island-artifacts.py --product "$product" \
 python3 /taku/system/ai/verify-rom.py --assistant-pair \
     "$product/system_ext/priv-app/TakuAssistant/TakuAssistant.apk" "$product/system_ext/app/TakuAgent/TakuAgent.apk" \
     --aapt2 out/host/linux-x86/bin/aapt2 --output /results/assistant-pair.json
-extra_tar_files=(assistant-pair.json emulator-audio.json)
+extra_tar_files=(assistant-pair.json emulator-audio.json privapp-permissions.json)
 if [ "$include_google_apps" = "true" ]; then
     python3 /taku/image/emulator/verify-default-apps.py --product "$product" \
         --tools out/host/linux-x86/bin --output /results/default-apps.json
