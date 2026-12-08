@@ -50,6 +50,10 @@ def main():
         assets += json.loads((source / name).read_text())['assets']
     ime = json.loads((source / 'system/inputmethod/rom-input-lock.json').read_text())
     assets += [{'path': ime['path'], 'sha256': ime['sha256']}, *ime['jni']]
+    # Android.bp references the staged FlClash JNI, so Soong needs it in every snapshot.
+    flclash = source / 'adapters/network-client/rom-jni-lock.json'
+    if flclash.is_file():
+        assets += json.loads(flclash.read_text())['jni']
     assets = [a for a in assets if a['path'] != 'system/agent-app/out/TakuAgent.apk']
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=output.name + '.', dir=output.parent) as temp:

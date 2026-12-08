@@ -32,7 +32,9 @@ import kotlin.math.max
  * pill shows its text, timer or number in Hanken 12 sp. Another live activity waits as a 32 dp
  * circle on the far left, where the bar has room; the main capsule never moves for it. On a status
  * bar shorter than 32 dp everything scales down rather than clipping. Vertical drags are left to
- * the shade.
+ * the shade. A system status ([IslandLockStatus]) is the disc alone, holding a padlock. On the lock
+ * screen the status takes the disc of an activity's capsule ([statusOverlay]) and the activity
+ * keeps the pill.
  */
 internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
     private val longPress: () -> Unit, private val next: () -> Unit, private val hide: () -> Unit) : View(context) {
@@ -84,6 +86,21 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
     private val iconSpent = mutableSetOf<Drawable>()
     var secondary = false
         private set
+    /** False where the capsule only displays (the lock screen): every touch passes through. */
+    var interactive = true
+        set(value) { field = value; isClickable = value; isLongClickable = value }
+    /**
+     * A status drawn in the disc while the bound activity keeps the pill: the lock screen's padlock
+     * beside a live activity. The activity's own glyph moves into the pill when it has no text.
+     */
+    var statusOverlay: IslandActivity? = null
+    /** Only the activity's glyph may show: no text, timer or number (lock-screen privacy). */
+    var redacted = false
+    /** Padlock shackle: 0 closed, 1 open; null until a status is bound, so the first one does not animate. */
+    private var lockOpen: Float? = null
+    private var lockTarget: Float? = null
+    private var lockAnimation: ValueAnimator? = null
+    private val shackle = Path()
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent) = true
         override fun onSingleTapUp(event: MotionEvent): Boolean {
@@ -106,20 +123,27 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
         isClickable = true
         isFocusable = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-        setOnClickListener { tap() }
-        setOnLongClickListener { longPress(); true }
+        // An activity with a capsule only (Taku AI work) has no card or app: its tap and long press do nothing.
+        setOnClickListener { if (item?.capsuleOnly != true) tap() }
+        setOnLongClickListener { if (item?.capsuleOnly != true) longPress(); true }
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
-        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Expand"))
+        // A status only announces itself; an activity's gestures do not apply.
+        if (displayOnly(item)) return
+        if (item?.capsuleOnly != true) {
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Expand"))
+        }
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, "Next activity"))
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, "Hide"))
     }
 
+    private fun displayOnly(activity: IslandActivity?) = activity?.source == IslandActivity.SOURCE_STATUS
+
     override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean = when (action) {
-        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> { next(); true }
-        AccessibilityNodeInfo.ACTION_DISMISS -> { hide(); true }
+        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> if (displayOnly(item)) false else { next(); true }
+        AccessibilityNodeInfo.ACTION_DISMISS -> if (displayOnly(item)) false else { hide(); true }
         else -> super.performAccessibilityAction(action, arguments)
     }
 
@@ -207,7 +231,15 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
      * What the disc draws for group A: Taku's AI animation, a progress ring or an icon. Without
      * group A it shows the notification's own icon (tinted white), else a plain dot.
      */
-    private fun discSlot(activity: IslandActivity): JSONObject? = glyph(activity.compact?.optJSONObject("a"))
+    private fun discSlot(activity: IslandActivity): JSONObject? = statusOverlay?.let(::statusSlot) ?: ownGlyph(activity)
+
+    private fun statusSlot(status: IslandActivity) = JSONObject().put("type", "lock")
+        .put("open", status.payload.optString("status") == IslandActivity.STATUS_UNLOCKED)
+
+    /** The activity's own glyph, wherever it is drawn. */
+    private fun ownGlyph(activity: IslandActivity): JSONObject? =
+        if (activity.source == IslandActivity.SOURCE_STATUS) statusSlot(activity)
+        else glyph(activity.compact?.optJSONObject("a"))
         ?: if (activity.pics.containsKey(IslandActivity.APP_PIC))
             JSONObject().put("type", "pic").put("pic", IslandActivity.APP_PIC).put("tint", true) else null
 
@@ -224,16 +256,21 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
         else -> null
     }
 
-    /** Group B drawn as a glyph inside the pill (an icon or Taku's AI animation). */
-    private fun pillGlyph(activity: IslandActivity): JSONObject? =
-        activity.compact?.optJSONObject("b")?.takeIf { it.optString("type") in setOf("icon", "animation") }?.let(::glyph)
+    /**
+     * Group B drawn as a glyph inside the pill (an icon or Taku's AI animation). Under a status
+     * overlay the disc is taken, so the pill shows the activity's own glyph instead.
+     */
+    private fun pillGlyph(activity: IslandActivity): JSONObject? {
+        val b = activity.compact?.optJSONObject("b")?.takeIf { !redacted && it.optString("type") in setOf("icon", "animation") }?.let(::glyph)
+        return b ?: if (statusOverlay != null) ownGlyph(activity) ?: JSONObject() else null
+    }
 
     /** The publisher's validated accent colour, else Taku's accent. */
     private fun accent(activity: IslandActivity): Int = activity.accentColor ?: IslandStyle.ACCENT
 
     /** What the pill says: group B's text, number, clock or percentage. */
     private fun pillSlot(activity: IslandActivity): JSONObject? =
-        activity.compact?.optJSONObject("b")?.takeIf { it.optString("type") in setOf("text", "timer", "countdown", "number", "progress") }
+        activity.compact?.optJSONObject("b")?.takeIf { !redacted && it.optString("type") in setOf("text", "timer", "countdown", "number", "progress") }
 
     private fun pillText(slot: JSONObject?): String = when (slot?.optString("type")) {
         "text" -> slot.optString("text")
@@ -308,7 +345,19 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
                 }
             }
         }
-        contentDescription = "${if (stale) "May be outdated. " else ""}${activity.title}. ${activity.body}. " +
+        bindLock(activity)
+        val overlay = statusOverlay
+        // Taps only where there is a card or an app to reach (TalkBack offers no "double tap" otherwise).
+        val tappable = interactive && !activity.capsuleOnly
+        if (isClickable != tappable) isClickable = tappable
+        if (isLongClickable != tappable) isLongClickable = tappable
+        contentDescription = if (activity.source == IslandActivity.SOURCE_STATUS) activity.title
+            else if (activity.capsuleOnly) (if (overlay != null) "${overlay.title}. " else "") +
+                "${activity.title} Swipe left for the next activity; swipe right to hide." +
+                (if (second != null) " ${second?.title} is also live; tap the circle on the left to show it." else "")
+            else if (overlay != null && redacted) "${overlay.title}. An activity is running."
+            else (if (overlay != null) "${overlay.title}. " else "") +
+            "${if (stale) "May be outdated. " else ""}${activity.title}. ${activity.body}. " +
             "Double tap to ${if (activity.tap == "open" && activity.openIntent != null) "open the app" else "expand"}; " +
             "long press to expand; swipe left for the next activity; swipe right to hide." +
             if (second != null) " ${second?.title} is also live; tap the circle on the left to show it." else ""
@@ -327,7 +376,7 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
             }
         }
         startIconAnimations()
-        val moving = listOfNotNull(discSlot(activity), pillGlyph(activity), second?.let(::discSlot))
+        val moving = listOfNotNull(discSlot(activity), pillGlyph(activity), second?.let(::ownGlyph))
             .any { it.has("animated") }
         if (moving && animation == null && ValueAnimator.areAnimatorsEnabled() && isShown && isAttachedToWindow) animation = ValueAnimator.ofFloat(0f, 1f).apply {
             // One repaint clock for both discs. Keep each authored cycle when selection changes:
@@ -350,6 +399,32 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
         invalidate()
     }
 
+    /** The padlock follows the bound status: a change while shown animates the shackle, anything else jumps. */
+    private fun bindLock(activity: IslandActivity) {
+        val status = statusOverlay ?: activity.takeIf { it.source == IslandActivity.SOURCE_STATUS }
+        if (status == null) {
+            lockAnimation?.cancel()
+            lockOpen = null
+            lockTarget = null
+            return
+        }
+        val target = if (status.payload.optString("status") == IslandActivity.STATUS_UNLOCKED) 1f else 0f
+        if (lockTarget == target) return
+        val from = lockOpen
+        lockTarget = target
+        lockAnimation?.cancel()
+        if (from == null || !ValueAnimator.areAnimatorsEnabled() || !isShown) {
+            lockOpen = target
+            return
+        }
+        lockAnimation = ValueAnimator.ofFloat(from, target).apply {
+            duration = LOCK_MS
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener { lockOpen = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         item?.let { bind(it, second) }
@@ -358,6 +433,8 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
     override fun onDetachedFromWindow() {
         animation?.cancel()
         animation = null
+        lockAnimation?.cancel()
+        lockOpen = lockTarget
         stopIconAnimations()
         generation++
         secondaryGeneration++
@@ -373,6 +450,7 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!interactive) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) { downX = event.x; downY = event.y; vertical = false }
         if (event.actionMasked == MotionEvent.ACTION_MOVE && abs(event.y - downY) > abs(event.x - downX) && abs(event.y - downY) > ViewConfiguration.get(context).scaledTouchSlop) {
             vertical = true
@@ -453,6 +531,7 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
         val motion = slot?.optString("animated").orEmpty()
         val icon = slot?.optString("pic")?.let(loaded::get)
         when {
+            slot?.optString("type") == "lock" -> drawLock(canvas, cx, cy, lockOpen ?: if (slot.optBoolean("open")) 1f else 0f)
             motion == "listening" -> {
                 paint.color = IslandStyle.TEXT_PRIMARY
                 val wave = (kotlin.math.sin(listeningPhase * 2 * Math.PI) + 1) / 2
@@ -507,6 +586,30 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
     }
 
     /**
+     * White padlock in the 16 dp glyph area: an 11 × 8 dp body under a 1.7 dp shackle. Opening lifts
+     * the shackle 3 dp, so its right leg clears the body while the left one stays in it.
+     */
+    private fun drawLock(canvas: Canvas, cx: Float, cy: Float, open: Float) {
+        // The lifted shackle makes the glyph taller; shift it down to stay centred in the disc.
+        val bodyTop = cy - dp(.7f) + dp(1.5f) * open
+        val arcY = bodyTop - dp(2.6f) - dp(3f) * open
+        val leg = dp(3.1f)
+        paint.color = Color.WHITE
+        paint.style = Paint.Style.FILL
+        canvas.drawRoundRect(cx - dp(5.5f), bodyTop, cx + dp(5.5f), bodyTop + dp(8f), dp(2.2f), dp(2.2f), paint)
+        shackle.rewind()
+        shackle.moveTo(cx - leg, bodyTop + dp(1f))
+        shackle.lineTo(cx - leg, arcY)
+        shackle.arcTo(cx - leg, arcY - leg, cx + leg, arcY + leg, 180f, 180f, false)
+        shackle.lineTo(cx + leg, bodyTop + dp(1f) - dp(4.2f) * open)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = dp(1.7f)
+        paint.strokeCap = Paint.Cap.ROUND
+        canvas.drawPath(shackle, paint)
+        paint.style = Paint.Style.FILL
+    }
+
+    /**
      * The waiting activity: a 32 dp circle, as tall as the main disc, with the same 16 dp glyph
      * (its own group A, else its notification icon).
      */
@@ -514,7 +617,7 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
         val other = second ?: return
         paint.color = Color.BLACK
         canvas.drawCircle(cx, cy, 16 * unit, paint)
-        drawDisc(canvas, discSlot(other), cx, cy, secondaryIcons)
+        drawDisc(canvas, ownGlyph(other), cx, cy, secondaryIcons)
     }
 
     fun state(): JSONObject = JSONObject().put("text", shownText).put("secondary", secondary)
@@ -543,6 +646,8 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
     companion object {
         /** An app's animated icon loops for at most this long per binding. */
         const val ICON_LOOP_MS = 60_000L
+        /** The padlock's shackle opens or closes over this time. */
+        const val LOCK_MS = 300L
         private const val ELLIPSIS = "\u2026"
         /** Camera centre and pill start from the main capsule's left edge for the 24 dp design camera (dp). */
         const val CAMERA_DP = 52

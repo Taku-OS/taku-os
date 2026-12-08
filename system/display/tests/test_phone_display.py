@@ -7,10 +7,21 @@ import tempfile
 import time
 
 SOURCE = Path(__file__).resolve().parents[1] / 'phone-display'
+# Android mksh implements heredocs/here-strings via temp files in $TMPDIR
+# (defaulting to root-only /data/local when unset). Guard against regressions.
+for _lineno, _line in enumerate(SOURCE.read_text(encoding='utf-8').splitlines(), 1):
+    _code = _line.split('#', 1)[0]
+    assert '<<' not in _code, f'phone-display:{_lineno} uses heredoc/here-string (fails under non-root mksh): {_line}'
+
 with tempfile.TemporaryDirectory(prefix='taku-display-test-') as directory:
     root = Path(directory)
     binary = root / 'bin'
     binary.mkdir()
+    display = root / 'display'
+    (display / 'screens').mkdir(parents=True)
+    launcher = binary / 'taku-display-lock'
+    subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', f'-DDISPLAY_ROOT="{display}"',
+                    str(SOURCE.with_name('display-lock.c')), '-o', str(launcher)], check=True)
     state = root / 'states'
     state.mkdir()
     log = root / 'calls.jsonl'
@@ -22,10 +33,7 @@ args = sys.argv[1:]
 name = pathlib.Path(sys.argv[0]).name
 with open(os.environ['DISPLAY_TEST_LOG'], 'a') as f:
     f.write(json.dumps([name] + args) + '\\n')
-if name == 'flock':
-    try: fcntl.flock(int(args[-1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError: sys.exit(1)
-elif name == 'getprop':
+if name == 'getprop':
     print('running')
 elif name == 'setprop':
     if args == ['ctl.start', 'taku_display']: (state / 'default').write_text(str(uuid.uuid4()))
@@ -65,19 +73,23 @@ elif name == 'app_process':
         elif command == 'id': print('42')
 ''')
     stub.chmod(0o755)
-    for name in ('app_process', 'getprop', 'setprop', 'setsid', 'flock'):
+    for name in ('app_process', 'getprop', 'setprop', 'setsid'):
         (binary / name).symlink_to(stub)
     wrapper = root / 'phone-display'
     wrapper.write_text(SOURCE.read_text().replace('/system/bin/app_process', str(binary / 'app_process'))
-                       .replace('/system/bin/flock', str(binary / 'flock'))
+                       .replace('/system_ext/bin/taku-display-lock', str(launcher))
                        .replace('/system/bin/sh', '/bin/sh')
                        .replace('/data/local/agentos/virtual-display', str(root / 'display')))
+    unwritable_tmp = root / 'unwritable-tmp'
+    unwritable_tmp.mkdir(mode=0o555)
     environment = dict(os.environ, PATH=str(binary) + ':' + os.environ['PATH'],
-                       DISPLAY_TEST_STATE=str(state), DISPLAY_TEST_LOG=str(log))
+                       DISPLAY_TEST_STATE=str(state), DISPLAY_TEST_LOG=str(log),
+                       TMPDIR=str(unwritable_tmp))
+    environment_no_tmp = {k: v for k, v in environment.items() if k != 'TMPDIR'}
     count = 0
-    def run(*args, code=0):
+    def run(*args, code=0, env=None):
         global count
-        result = subprocess.run(['/bin/sh', str(wrapper), *args], env=environment,
+        result = subprocess.run(['/bin/sh', str(wrapper), *args], env=environment if env is None else env,
                                 text=True, capture_output=True, timeout=15)
         assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
         count += 1
@@ -92,6 +104,16 @@ elif name == 'app_process':
             assert calls() == before, 'invalid key reached an Android executable'
     run('list', 'maps', code=2)
     run('start', 'maps', 'unexpected', code=2)
+    sentinel = root / 'sentinel'
+    sentinel.write_text('preserve me')
+    sentinel.chmod(0o600)
+    lock = display / 'lifecycle.lock'
+    lock.symlink_to(sentinel)
+    before = calls()
+    run('start', code=1)
+    assert calls() == before
+    assert sentinel.read_text() == 'preserve me' and sentinel.stat().st_mode & 0o777 == 0o600
+    lock.unlink()
     assert json.loads(run('start'))['screenKey'] == 'default'
     assert ['setprop', 'ctl.start', 'taku_display'] in calls()
     for key in ('xiaohongshu', 'maps', 'meituan'):
@@ -148,4 +170,12 @@ elif name == 'app_process':
         assert (state / key).read_text() == new_generation, 'stale stop killed the replacement host'
         assert not any(call[0] == 'setprop' for call in calls()[before:]), 'stale stop reached init'
         count += 2
+    # BUG-0076 regression: verify invocations also succeed with TMPDIR completely unset
+    # and never touch TMPDIR at all.
+    assert json.loads(run('start', 'no-tmp', env=environment_no_tmp))['screenKey'] == 'no-tmp'
+    assert json.loads(run('status', 'no-tmp', env=environment_no_tmp))['screenKey'] == 'no-tmp'
+    assert run('id', 'no-tmp', env=environment_no_tmp).strip() == '42'
+    run('stop', 'no-tmp', (state / 'no-tmp').read_text(), env=environment_no_tmp)
+    run('--locked', code=2, env=environment_no_tmp)
+    assert list(unwritable_tmp.iterdir()) == [], 'phone-display wrote into TMPDIR'
     print(f'phone-display wrapper: {count} invocations passed (no device)')

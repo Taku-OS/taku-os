@@ -411,10 +411,15 @@ def blueprint_install_paths():
                 if key not in ('name', 'kind'):
                     module.setdefault(key, value)
 
+    custom_types = {m['name']: m['module_type'] for m in modules.values() if m['kind'] == 'soong_config_module_type'}
+
     def join(*parts):
         return '/'.join(part for part in parts if part)
     for name, m in modules.items():
         kind = m['kind']
+        if kind == 'soong_config_module_type':
+            continue
+        kind = custom_types.get(kind, kind)
         if kind in ('android_app', 'android_app_import'):
             yield name, join('priv-app' if m.get('privileged') == 'true' else 'app', name, name + '.apk')
         elif kind == 'runtime_resource_overlay':
@@ -448,7 +453,7 @@ class CoreInventory(unittest.TestCase):
         config = CORE['load_config']()
         paths = list(blueprint_install_paths())
         self.assertGreater(len(paths), 60)
-        device_only = {'TakuPersonalProxy'}
+        device_only = {name for name, _ in paths if name == 'TakuPersonalProxy' or name.startswith('taku-flclash-')}
         missing = [(name, path) for name, path in paths
                    if name not in device_only and not CORE['is_core_entry'](path, config)]
         self.assertEqual(missing, [])
@@ -529,13 +534,32 @@ class TokayLayer(unittest.TestCase):
             TOKAY['verify_ota_metadata']({'pre-device': 'taku_emu64a'})
 
     def test_device_only_prebuilts_are_16kb_checked(self):
+        for entry, payload in (
+            ('SYSTEM_EXT/app/TakuPersonalProxy/TakuPersonalProxy.apk',
+             apk([('lib/arm64-v8a/libclash.so', elf(4096), False)])),
+            ('SYSTEM_EXT/lib64/taku-flclash/libclash.so', elf(4096)),
+            ('SYSTEM_EXT/bin/taku-flclash/libcrashlytics-trampoline.so', elf(4096)),
+        ):
+            with self.subTest(entry=entry):
+                memory = io.BytesIO()
+                with zipfile.ZipFile(memory, 'w') as archive:
+                    archive.writestr(entry, payload)
+                with zipfile.ZipFile(io.BytesIO(memory.getvalue())) as archive:
+                    with self.assertRaisesRegex(SystemExit, 'Device ARM64 ELF is not 16 KB'):
+                        TOKAY['verify_device_prebuilts'](archive, set(archive.namelist()))
+
+    def test_tokay_rejects_excluded_vendor_apps(self):
         memory = io.BytesIO()
         with zipfile.ZipFile(memory, 'w') as archive:
-            archive.writestr('SYSTEM_EXT/app/TakuPersonalProxy/TakuPersonalProxy.apk',
-                             apk([('lib/arm64-v8a/libclash.so', elf(4096), False)]))
+            archive.writestr('SYSTEM/build.prop', 'ro.product.system.device=generic\n')
+            archive.writestr('PRODUCT/etc/build.prop', 'ro.product.product.device=tokay\n')
+            archive.writestr('VENDOR/build.prop', 'ro.product.vendor.device=tokay\n')
+            for name in TOKAY['REQUIRED_IMAGES']:
+                archive.writestr('IMAGES/' + name + '.img', b'img')
+            archive.writestr('SYSTEM_EXT/priv-app/MoseyApp/MoseyApp.apk', b'excluded')
         with zipfile.ZipFile(io.BytesIO(memory.getvalue())) as archive:
-            with self.assertRaisesRegex(SystemExit, 'Device ARM64 ELF is not 16 KB'):
-                TOKAY['verify_device_prebuilts'](archive, set(archive.namelist()))
+            with self.assertRaisesRegex(SystemExit, 'Excluded vendor app'):
+                TOKAY['verify_archive'](archive)
 
 
 class SigningKeyBoundary(unittest.TestCase):

@@ -5,6 +5,12 @@ usage() {
  echo 'Usage: phone-display start|id|status [screenKey] | capture|stop [screenKey [generation]] | removal-read screenKey | removal-status|removal-stop screenKey generation | list' >&2
  exit 2
 }
+locked=0
+if [ "${1:-}" = --locked ]; then
+ locked=1
+ shift
+fi
+
 [ "$#" -ge 1 ] || usage
 action=$1
 shift
@@ -28,28 +34,21 @@ if [ "$action" = removal-stop ] && [ "$screen_key" = default ]; then usage; fi
 D=/data/local/agentos/virtual-display
 if [ "$screen_key" != default ]; then D="$D/screens/$screen_key"; fi
 
+# Hand the lifecycle commands to the lock launcher. Its exec preserves the
+# caller PID and fd 9 through stop and default init cleanup. Re-execing this
+# script avoids mksh heredocs, which require a writable TMPDIR on Android.
+case "$action" in
+ start|stop|removal-stop)
+  if [ "$locked" -eq 0 ]; then
+   exec /system_ext/bin/taku-display-lock "$screen_key" /system/bin/sh -- "$0" --locked "$action" "$@"
+  fi;;
+esac
+
+umask 0007
+
 control() {
  CLASSPATH=/system_ext/framework/agentos-virtual-display.jar /system/bin/app_process /system/bin org.agentos.lab.DisplayControl "$@"
 }
-
-# Serialize the entire lifecycle, including default init cleanup after the old host
-# exits. Otherwise an overlapping start could create a new host before ctl.stop.
-# The kernel releases this lock on exit; it is separate from the host's lifetime lock.
-umask 0007
-case "$action" in
- start|stop|removal-stop)
-  mkdir -p "$D"
-  exec 9>"$D/lifecycle.lock"
-  chmod 0660 "$D/lifecycle.lock" 2>/dev/null || true
-  attempts=0
-  # Android mksh marks persistent exec descriptors CLOEXEC. The explicit
-  # self-duplication makes fd 9 available to flock while the shell retains it.
-  until /system/bin/flock -x -n 9 9>&9; do
-   attempts=$((attempts+1))
-   [ "$attempts" -lt 200 ] || { echo "Screen $screen_key lifecycle is busy" >&2; exit 1; }
-   sleep 0.1
-  done;;
-esac
 
 case "$action" in
  removal-read|removal-status|removal-stop)
@@ -63,7 +62,6 @@ case "$action" in
  start)
   if control status "$screen_key" 2>/dev/null; then exit 0; fi
   # Host owns cleanup under its per-slot file lock. Never clear another owner's requests.
-  mkdir -p "$D"
   if [ "$screen_key" = default ] && [ -n "$(getprop init.svc.taku_display)" ]; then
    setprop ctl.start taku_display
   else

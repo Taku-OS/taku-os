@@ -8,6 +8,25 @@ android_app_import {
     preprocessed: true,
     // Upstream sets extractNativeLibs=true and ships compressed JNI libraries.
     skip_preprocessed_apk_checks: true,
+    // System apps are never extracted, and Android 17 refuses Flutter's writable
+    // app_lib fallback, so ship the JNI read-only. See adapters/network-client.
+    required: [
+        "taku-flclash-libapp",
+        "taku-flclash-libbarhopper_v3",
+        "taku-flclash-libclash",
+        "taku-flclash-libcrashlytics",
+        "taku-flclash-libcrashlytics-common",
+        "taku-flclash-libcrashlytics-handler",
+        "taku-flclash-libcrashlytics-trampoline-link",
+        "taku-flclash-libdartjni",
+        "taku-flclash-libdatastore_shared_counter",
+        "taku-flclash-libflutter",
+        "taku-flclash-libimage_processing_util_jni",
+        "taku-flclash-librust_api",
+        "taku-flclash-libsqlite3",
+        "taku-flclash-libsurface_util_jni",
+        "taku-flclash-native-dir-link",
+    ],
     // Match the signed APK manifest; unavailable optional libraries stay optional.
     optional_uses_libs: [
         "androidx.window.extensions",
@@ -196,6 +215,19 @@ sh_binary {
     system_ext_specific: true,
 }
 
+cc_binary {
+    name: "taku-display-lock",
+    srcs: ["system/display/display-lock.c"],
+    system_ext_specific: true,
+}
+
+cc_binary {
+    name: "taku-display-migrate",
+    srcs: ["system/display/display-lock.c"],
+    cflags: ["-DDISPLAY_MIGRATION"],
+    system_ext_specific: true,
+}
+
 java_library {
     name: "agentos-resolver-bridge",
     srcs: ["image/runtime/src/**/*.java"],
@@ -227,6 +259,12 @@ sh_binary {
 sh_binary {
     name: "taku-netguard",
     src: "image/runtime/taku-netguard",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "taku-data-owner",
+    src: "image/runtime/taku-data-owner",
     system_ext_specific: true,
 }
 

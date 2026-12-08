@@ -17,10 +17,13 @@
     "/agentos-virtual-display.jar",
     "/agentos-resolver-bridge.jar",
     "/phone-display",
+    "/bin/taku-display-lock",
+    "/bin/taku-display-migrate",
     "/taku-device",
     "/device-probe.sh",
     "/taku-runtime-start",
     "/bin/taku-netguard",
+    "/bin/taku-data-owner",
     "/bin/codex-aarch64-unknown-linux-musl",
     "/bin/codex-code-mode-host",
     "/bin/magpie",
@@ -71,7 +74,9 @@
     "overlay/AgentOSLab*"
   ],
   "coreEntryExcludes": [
-    "app/TakuPersonalProxy/*"
+    "app/TakuPersonalProxy/*",
+    "lib64/taku-flclash/*",
+    "bin/taku-flclash/*"
   ],
   "platformSignedModules": [
     "TakuAssistant",
@@ -84,6 +89,7 @@
     "TakuWeather",
     "TakuNotebook",
     "TakuProactivity",
+    "TakuTryOn",
     "TakuSurf",
     "TakuSurfBrowserOverlay",
     "TakuGestureOverlay",

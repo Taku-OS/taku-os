@@ -1,5 +1,7 @@
 # Open-source readiness remediation (updated 2026-11-13)
 
+> **Archived 2026-11-13 snapshot.** The repository became public on 2026-11-19, and the Taku-hosted runtime inputs in [`runtime-assets.lock.json`](../../image/runtime-assets.lock.json) are now served from public GitHub Releases without credentials. Statements below about private-repository access describe the state before publication. Check current reachability with `python3 scripts/doctor.py --rom --network`.
+
 This round preserves all Git history. New commits fix only current source and documentation, without rewriting historical evidence or released artifacts. Original code, SDK, examples, and documentation use Apache-2.0 as confirmed by the project owner; third-party components retain their original licenses.
 
 | Work item | Delivered this round | Still to verify or decide |

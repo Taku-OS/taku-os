@@ -21,6 +21,7 @@ DOUBLES = {
 annotation class SysUISingleton
 ''',
     'Qualifiers.kt': '''package com.android.systemui.dagger.qualifiers
+annotation class Application
 annotation class Background
 annotation class Main
 ''',
@@ -49,14 +50,40 @@ abstract class KeyguardInteractor {
  abstract val dozeAmount: kotlinx.coroutines.flow.Flow<Float>
  abstract val isDozing: kotlinx.coroutines.flow.StateFlow<Boolean>
  abstract val isKeyguardShowing: kotlinx.coroutines.flow.StateFlow<Boolean>
+ abstract val isKeyguardOccluded: kotlinx.coroutines.flow.StateFlow<Boolean>
  abstract val isKeyguardDismissible: kotlinx.coroutines.flow.StateFlow<Boolean>
+ @JvmField val primaryBouncerShowing: kotlinx.coroutines.flow.StateFlow<Boolean> = TODO()
  abstract val statusBarState: kotlinx.coroutines.flow.StateFlow<com.android.systemui.keyguard.shared.model.StatusBarState>
 }
 abstract class KeyguardClockInteractor { abstract fun setClockSize(size: com.android.systemui.keyguard.shared.model.ClockSize); abstract val clockSize: kotlinx.coroutines.flow.StateFlow<com.android.systemui.keyguard.shared.model.ClockSize>; abstract val currentClock: kotlinx.coroutines.flow.StateFlow<com.android.systemui.plugins.keyguard.ui.clocks.ClockController?> }
 ''',
     'KeyguardModelsShared.kt': '''package com.android.systemui.keyguard.shared.model
 enum class ClockSize { LARGE, SMALL }
+class BurnInModel { companion object { const val MAX_LARGE_CLOCK_SCALE = 0.9f } }
 enum class StatusBarState { SHADE, KEYGUARD, SHADE_LOCKED }
+enum class KeyguardState { OFF, DOZING, DREAMING, AOD, ALTERNATE_BOUNCER, PRIMARY_BOUNCER, LOCKSCREEN, GLANCEABLE_HUB, GONE,
+ UNDEFINED, OCCLUDED }
+''',
+    'Power.kt': '''package com.android.systemui.power.domain.interactor
+abstract class PowerInteractor { abstract val isAwake: kotlinx.coroutines.flow.Flow<Boolean> }
+''',
+    'ShadeRepository.kt': '''package com.android.systemui.shade.data.repository
+interface ShadeRepository {
+ val legacyShadeExpansion: kotlinx.coroutines.flow.StateFlow<Float>
+ val qsExpansion: kotlinx.coroutines.flow.StateFlow<Float>
+}
+''',
+    'KeyguardStateController.java': '''package com.android.systemui.statusbar.policy;
+public interface KeyguardStateController {
+ boolean canDismissLockScreen(); boolean isShowing(); void addCallback(Callback callback);
+ interface Callback { default void onKeyguardShowingChanged() {} default void onUnlockedChanged() {} }
+}
+''',
+    'InternalR.kt': '''package com.android.internal
+object R { object string { const val expand_button_content_description_expanded = 301 } }
+''',
+    'ShadeWindow.kt': '''package com.android.systemui.statusbar
+interface NotificationShadeWindowController { fun setKeyguardNeedsInput(needsInput: Boolean) }
 ''',
     'Dagger2.kt': '''package dagger
 interface Lazy<T> { fun get(): T }
@@ -66,10 +93,70 @@ object R { object id { const val date_smartspace_view = 201; const val date_smar
  const val weather_smartspace_view = 203; const val weather_smartspace_view_large = 204 } }
 ''',
     'SysuiR.kt': '''package com.android.systemui.res
-object R { object id { const val start_button = 101 }; object string { const val controls_open_app = 102 }; object drawable { const val ic_apps_expressive = 103 } }
+object R { object id { const val start_button = 101; const val device_entry_icon_fg = 104; const val keyguard_carrier_text = 105; const val keyguard_slice_view = 106; const val system_icons_container = 107; const val keyguard_bouncer_container = 108; const val digit_text = 109; const val klondike_text = 110; const val key_enter = 111; const val delete_button = 112; const val notification_panel = 113 }; object string { const val controls_open_app = 102 }; object drawable { const val ic_apps_expressive = 103 } }
+''',
+    'DeviceEntry.kt': '''package com.android.systemui.keyguard.ui.view
+class DeviceEntryIconView { enum class IconType { LOCK, UNLOCK, FINGERPRINT, NONE } }
+''',
+    'DeviceEntryViewModel.kt': '''package com.android.systemui.keyguard.ui.viewmodel
+abstract class DeviceEntryIconViewModel { abstract val iconType: kotlinx.coroutines.flow.Flow<com.android.systemui.keyguard.ui.view.DeviceEntryIconView.IconType> }
+''',
+    # system/island, applied to SystemUI before this patch (image/build.sh): only what the lock screen calls.
+    'Bouncer.kt': '''package com.android.keyguard
+abstract class NumPadKey(context: android.content.Context) : android.view.ViewGroup(context)
+abstract class NumPadButton(context: android.content.Context) : android.widget.ImageButton(context)
+abstract class PasswordTextView(context: android.content.Context) : android.widget.FrameLayout(context) { abstract fun getText(): String }
+interface PinShapeInput
+abstract class EmergencyButton(context: android.content.Context) : android.widget.Button(context)
+''',
+    'LockPattern.kt': '''package com.android.internal.widget
+abstract class LockPatternView(context: android.content.Context) : android.view.View(context) {
+ fun setDotColors(dotColor: Int, dotActivatedColor: Int) {}
+ fun setColors(regularColor: Int, successColor: Int, errorColor: Int) {}
+}
+abstract class LockPatternUtils { abstract fun getPinLength(userId: Int): Int
+ companion object { const val PIN_LENGTH_UNAVAILABLE = -1 } }
+''',
+    'Island.kt': '''package com.android.systemui.taku.island
+class IslandActivity(val key: String, val packageName: String, val uid: Int, val userId: Int,
+ val payload: org.json.JSONObject, val pics: Map<String, android.graphics.drawable.Icon>,
+ val actions: Map<String, android.app.Notification.Action>, val openIntent: android.app.PendingIntent?,
+ val contentService: android.content.ComponentName?, val fallback: String?, val source: String = "custom") {
+ val title: String get() = TODO()
+}
+abstract class IslandTakuAi {
+ abstract val label: String?
+ abstract fun update(text: String?)
+ companion object { const val KEY = "taku:ai:working" }
+}
+abstract class IslandLockStatus {
+ enum class State(val wire: String?) { NONE(null), LOCKED("locked"), UNLOCKED("unlocked") }
+ abstract val state: kotlinx.coroutines.flow.StateFlow<State>
+ abstract fun activity(): IslandActivity?
+}
+abstract class IslandPresenter {
+ data class LockScreen(val activity: IslandActivity? = null, val redacted: Boolean = false, val card: IslandActivity? = null)
+ abstract val lockScreen: kotlinx.coroutines.flow.StateFlow<LockScreen>
+ abstract fun foldLockScreenCard()
+}
+class IslandEngine { companion object { const val LOCKED = "locked" } }
+object IslandRuntime { fun call(method: String, arg: String?, extra: String?, scope: Int = -1): org.json.JSONObject = TODO() }
+class IslandStatusView(context: android.content.Context) : android.view.ViewGroup(context) {
+ interface Gestures { fun tap(key: String); fun longPress(key: String); fun next(); fun hide(key: String) }
+ var gestures: Gestures? = null
+ var endLimitOnScreen: Int? = null
+ fun show(status: IslandActivity?, activity: IslandActivity?, redacted: Boolean) {}
+ fun capsuleLeftOnScreen(): Int? = TODO()
+ fun state(): org.json.JSONObject = TODO()
+ override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {}
+}
+class IslandLockScreenCard(context: android.content.Context, command: (String, String?, String?) -> Unit, fold: () -> Unit) : android.widget.FrameLayout(context) {
+ fun show(next: IslandActivity?) {}
+ fun state(): org.json.JSONObject = TODO()
+}
 ''',
     'Falsing.kt': '''package com.android.systemui.plugins
-interface FalsingManager { fun isFalseTap(penalty: Int): Boolean; companion object { const val LOW_PENALTY = 1 } }
+interface FalsingManager { fun isFalseTap(penalty: Int): Boolean; fun isFalseLongTap(penalty: Int): Boolean; companion object { const val LOW_PENALTY = 1 } }
 interface ActivityStarter {
  fun startPendingIntentDismissingKeyguard(intent: android.app.PendingIntent)
  fun dismissKeyguardThenExecute(action: OnDismissAction, cancel: Runnable?, afterKeyguardGone: Boolean)
@@ -213,7 +300,8 @@ object PathParser { @JvmStatic fun createPathFromPathData(pathData: String): and
 ''',
     'HiddenApi.kt': '''package com.android.systemui.taku.lockscreen
 // Hidden in android.jar, public to platform SystemUI; a member in the real build shadows this extension.
-fun android.app.WallpaperManager.getBitmapAsUser(userId: Int, hardware: Boolean, which: Int): android.graphics.Bitmap? = TODO()
+fun android.app.WallpaperManager.getWallpaperFile(which: Int, userId: Int): android.os.ParcelFileDescriptor? = TODO()
+fun android.app.WallpaperManager.getWallpaperInfo(which: Int, userId: Int): android.app.WallpaperInfo? = TODO()
 fun android.content.Context.startActivityAsUser(intent: android.content.Intent, user: android.os.UserHandle): Unit = TODO()
 ''',
     'KeyguardModels.kt': '''package com.android.systemui.plugins.keyguard

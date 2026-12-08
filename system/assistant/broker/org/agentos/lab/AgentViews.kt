@@ -331,8 +331,33 @@ internal class AgentViews {
 
         @JvmStatic
         fun readableTurn(id: String, turnId: String): String? {
+            synchronized(AgentViews::class.java) { return readableTurnOf(threads[id] ?: return null, turnId) }
+        }
+
+        /**
+         * The readable text of [id]'s latest answered turn, from its view or, when it is not loaded,
+         * its saved projection: what the conversation list shows as the Task's reply (ThreadActivity).
+         */
+        @JvmStatic
+        fun latestReadable(id: String): String? {
             synchronized(AgentViews::class.java) {
-                val turn = MainReplyStream.find(threads[id]?.optJSONArray("turns") ?: return null, turnId) ?: return null
+                var thread = threads[id]
+                if (thread?.optJSONArray("turns") == null && id.matches(Regex("[a-f0-9-]{36}"))) {
+                    val file = File(ROOT, "$id.json")
+                    thread = if (file.isFile) try { MainReplySession.restored(JSONObject(TaskBroker.read(file))) } catch (_: Exception) { null } else null
+                }
+                val turns = thread?.optJSONArray("turns") ?: return null
+                for (i in turns.length() - 1 downTo 0) {
+                    val text = readableTurnOf(thread, turns.getJSONObject(i).optString("id"))
+                    if (!text.isNullOrBlank()) return text
+                }
+                return null
+            }
+        }
+
+        private fun readableTurnOf(thread: JSONObject, turnId: String): String? {
+            run {
+                val turn = MainReplyStream.find(thread.optJSONArray("turns") ?: return null, turnId) ?: return null
                 val items = turn.optJSONArray("items") ?: return ""
                 val anchor = (0 until items.length()).count { items.getJSONObject(it).optString("type") == "userMessage" } - 1
                 val mainReplies = turn.optJSONObject("mainReplies")
@@ -366,7 +391,22 @@ internal class AgentViews {
                 replies.remove(id)
                 liveThreads.remove(id)
                 events.publish(id, "session/resync", JSONObject().put("reason", "thread-unavailable"))
+                ThreadActivity.forget(id)
                 index()
+            }
+        }
+
+        /** A title written for [id] outside the app server's own rename path (a generated title). */
+        @JvmStatic
+        fun rename(id: String, name: String) {
+            synchronized(AgentViews::class.java) {
+                if (!threads.containsKey(id)) return
+                try {
+                    saveMetadata(JSONObject().put("id", id).put("name", name))
+                    index()
+                } catch (_: Exception) {
+                    // The list still reads the title from ThreadActivity.
+                }
             }
         }
 
@@ -398,6 +438,11 @@ internal class AgentViews {
                     for (key in arrayOf("id", "name", "preview", "createdAt", "updatedAt", "status")) {
                         if (view.has(key)) row.put(key, view.get(key))
                     }
+                    // Latest user message, reply and read times, unread, and a generated title. A reply
+                    // record dropped as unreadable (saved before the reply protocol was read) is rebuilt here.
+                    val id = view.getString("id")
+                    if (ThreadActivity.replyPending(id)) ThreadActivity.restoreReply(id, latestReadable(id))
+                    ThreadActivity.fields(id, row)
                     rows.put(row)
                 }
                 TaskBroker.write(File(ROOT, "threads.json"), JSONObject().put("data", ThreadListOrder.sorted(rows)).put("source", "app-server").toString())
@@ -415,6 +460,11 @@ internal class AgentViews {
                     return
                 }
                 val id = params.optString("threadId")
+                threads[id]?.let {
+                    // A finished turn's reply as the chat reads it (the reply protocol's readable text), never the raw item.
+                    val reply = if (method == "turn/completed") params.optJSONObject("turn")?.optString("id")?.takeIf(String::isNotEmpty)?.let { turn -> readableTurn(id, turn) } else null
+                    ThreadActivity.event(method, params, ThreadActivity.hasName(it), System.currentTimeMillis(), reply)
+                }
                 val raw = rawThreads[id] ?: return
                 val view = threads[id] ?: return
                 val session = replies[id] ?: return

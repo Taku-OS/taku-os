@@ -41,6 +41,11 @@ with zipfile.ZipFile(packages[0]) as archive:
             raise SystemExit('Audio release lock differs from build input')
         audio=runpy.run_path(str(audio_root/'verify-rom.py'))
         audio['verify'](archive.read,archive.namelist(),json.loads((audio_root/'rom-input-lock.json').read_text()))
+    flclash_root=pathlib.Path(__file__).resolve().parents[1]/'adapters/network-client'
+    if 'SYSTEM_EXT/app/TakuPersonalProxy/TakuPersonalProxy.apk' in names:
+        # A system app is never extracted; without these Android 17 crashes FlClash on launch.
+        flclash=runpy.run_path(str(flclash_root/'prepare-rom.py'))
+        flclash['verify_target_files'](archive,json.loads((flclash_root/'rom-jni-lock.json').read_text()))
     if not run_input.get('googleApps') and any('/TakuInternal' in name for name in names):
         raise SystemExit('Undeclared internal Google app content in an unscoped image')
     if archive.testzip():raise SystemExit('target-files archive failed CRC')

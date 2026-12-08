@@ -1,0 +1,2 @@
+sys.taku.camera.ai       u:object_r:taku_camera_ai_prop:s0       exact bool
+ro.taku.camera.bridge    u:object_r:taku_camera_bridge_prop:s0   exact enum pixel9-framework-v1

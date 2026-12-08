@@ -11,6 +11,8 @@ cp="$PWD/out/ime-replies-host/json-20240303.jar"
 compile_jvm "$out/classes" "$cp" \
  system/assistant/broker/org/agentos/lab/AiPolicy.java \
  system/assistant/broker/org/agentos/lab/SystemAiSettings.java \
+ system/assistant/broker/org/agentos/lab/SystemAiConfigCache.java \
+ system/assistant/tests/org/agentos/lab/SystemAiConfigCacheTest.java \
  system/assistant/broker/org/agentos/lab/MagpieProviderSecrets.java \
  system/assistant/tests/org/agentos/lab/MagpieProviderSecretsTest.java \
  system/assistant/broker/org/agentos/lab/MemoryDecisionJson.java \
@@ -21,6 +23,7 @@ compile_jvm "$out/classes" "$cp" \
 "$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.SystemAiTest | tee "$out/result.txt"
 "$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.UiSseStreamTest | tee "$out/ui-sse-result.txt"
 "$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.SystemAiSettingsTest
+"$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.SystemAiConfigCacheTest
 "$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.MagpieProviderSecretsTest
 
 "$JDK/bin/javac" --release 17 -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" -d "$out/classes" \
@@ -49,9 +52,14 @@ compile_jvm "$perm_out" "$cp:$ANDROID_JAR" \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
+ system/assistant/src/org/agentos/assistant/AgentActionPolicy.java \
  system/assistant/tests/org/agentos/lab/AppPermissionPolicyTest.java \
+ system/assistant/tests/org/agentos/lab/AgentInvokeScopeTest.java \
+ system/assistant/tests/org/agentos/assistant/AgentActionPolicyTest.java \
  system/assistant/tests/org/agentos/lab/NotebookSourceReviewTest.java \
  system/assistant/tests/org/agentos/ai/AiClientErrorTest.java
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AppPermissionPolicyTest
+"$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AgentInvokeScopeTest
+"$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AgentActionPolicyTest
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NotebookSourceReviewTest
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.ai.AiClientErrorTest

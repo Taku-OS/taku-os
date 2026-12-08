@@ -95,7 +95,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         boolean composer = method.startsWith("composer/") && !AgentGatewayProtocol.COMPOSER_IMPORT.equals(method);
         Context context = getContext();
         if (composer || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
-                method.startsWith("taku_account/") || method.startsWith("taku_account_") ||
+                method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
                 method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
                 method.equals("manageAssistant") || method.equals("sessions/removals") || diningPoll && !diningCallback) {
             String code = ComposerState.userError(context, caller);
@@ -135,6 +135,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     case AgentGatewayProtocol.COMPOSER_REMOVE: result = ComposerState.removeAttachment(prefs, thread, input.getString("expectedRevision"), input.getString("attachmentId")); break;
                     case AgentGatewayProtocol.COMPOSER_PLUGIN_ADD: result = ComposerDelivery.addPlugin(context, input); break;
                     case AgentGatewayProtocol.COMPOSER_PLUGIN_REMOVE: result = ComposerState.removePlugin(prefs, thread, input.getString("expectedRevision"), input.getString("pluginId")); break;
+                    case AgentGatewayProtocol.COMPOSER_QUOTE_SET: result = ComposerDelivery.setQuote(context, input); break;
+                    case AgentGatewayProtocol.COMPOSER_QUOTE_CLEAR: result = ComposerState.clearQuote(prefs, thread, input.getString("expectedRevision")); break;
                     case AgentGatewayProtocol.COMPOSER_HANDOFF: result = ComposerState.handoff(prefs, thread, input.getString("handoffId"), input.getString("text")); break;
                     case AgentGatewayProtocol.COMPOSER_RESTORE: result = ComposerState.restore(prefs, thread, input.getString("expectedRevision"), input.getString("recoveryId")); break;
                     case AgentGatewayProtocol.COMPOSER_RESTORE_TASK: result = ComposerDelivery.restoreTask(context, input); break;
@@ -146,6 +148,13 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             }
             if (arg != null && arg.length() > AgentGatewayProtocol.MAX_REQUEST) throw new IOException("INVALID_ARGUMENT");
             JSONObject input = arg == null || arg.isEmpty() ? new JSONObject() : new JSONObject(arg);
+            if (method.startsWith("taku_relay/")) {
+                JSONObject result = TakuRelayControl.openAccess(context, method, input);
+                JSONObject relayEnvelope = new JSONObject().put("ok", !result.has("error"));
+                if (result.has("error")) relayEnvelope.put("code", result.getString("error")).put("details", result);
+                else relayEnvelope.put("result", result);
+                return transport(out, relayEnvelope, caller);
+            }
             if (diningCallback) return transport(out, DiningPollAccess.brokerCallback(context, input), caller);
             JSONObject result;
             if (diningPoll) result = DiningPollAccess.execute(context, method, input);
@@ -195,6 +204,15 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 AgentGatewayProtocol.requireId(input, "threadId");
                 JSONObject usage = NativeClient.state(input.getString("threadId")).optJSONObject("usage");
                 result = new JSONObject().put("threadId", input.getString("threadId")).put("usage", usage == null ? JSONObject.NULL : usage);
+            }
+            else if (method.equals("thread/step")) {
+                // The same `native.step` the chat's pinned Task capsules read (broker TurnStep).
+                AgentGatewayProtocol.requireId(input, "threadId");
+                JSONObject state = NativeClient.state(input.getString("threadId"));
+                JSONObject step = state.optJSONObject("step");
+                String turn = state.optString("activeTurnId");
+                result = new JSONObject().put("threadId", input.getString("threadId")).put("working", !turn.isEmpty())
+                        .put("activeTurnId", turn).put("step", step == null ? JSONObject.NULL : step);
             }
             else if (method.equals("account/status")) result = AccountStatus.read();
             else if (method.equals("account/login/start")) {

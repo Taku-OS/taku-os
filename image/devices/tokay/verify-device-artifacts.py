@@ -17,8 +17,12 @@ DEVICE = 'tokay'
 CORE = pathlib.Path(__file__).resolve().parents[3] / 'image/core/verify-core-artifacts.py'
 REQUIRED_IMAGES = ('boot', 'init_boot', 'vendor_boot', 'vendor_kernel_boot', 'dtbo', 'system', 'system_ext',
                    'product', 'vendor', 'vendor_dlkm', 'system_dlkm', 'vbmeta')
-# Device-only Taku prebuilts (TAKU_PREINSTALL_PERSONAL_PROXY in image/taku.mk).
-DEVICE_PREBUILT_PATTERNS = ('SYSTEM_EXT/app/TakuPersonalProxy/*',)
+# Device-only Taku prebuilts (TAKU_PREINSTALL_PERSONAL_PROXY in image/devices/tokay/product.mk).
+DEVICE_PREBUILT_PATTERNS = (
+    'SYSTEM_EXT/app/TakuPersonalProxy/*',
+    'SYSTEM_EXT/lib64/taku-flclash/*',
+    'SYSTEM_EXT/bin/taku-flclash/*',
+)
 
 
 def verify_identity(system, product_props, vendor):
@@ -60,6 +64,10 @@ def verify_archive(archive):
     verify_identity(properties('SYSTEM/build.prop'), properties('PRODUCT/etc/build.prop'),
                     properties('VENDOR/build.prop'))
     verify_images(names)
+    # image/apply-vendor-exclusions.py: Pixel's Quick Share extension crash-loops without certified Play services.
+    excluded_vendor_apps = sorted(n for n in names if n.startswith('SYSTEM_EXT/priv-app/MoseyApp/'))
+    if excluded_vendor_apps:
+        raise SystemExit('Excluded vendor app is still installed: ' + str(excluded_vendor_apps))
     return {'schema': 'taku.device-verification/1', 'device': DEVICE,
             'devicePrebuilts': verify_device_prebuilts(archive, names)}
 
