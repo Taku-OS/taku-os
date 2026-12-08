@@ -167,6 +167,14 @@ def init_paths():
 
 
 SOURCE_ORDER_LINE = 'ro.product.property_source_order=odm,vendor,product,system_ext,system\n'
+FAKE_APEX_BYTES = b'PK\x03\x04' + b'\0' * 26
+
+
+def write_apex(root, relative, payload=FAKE_APEX_BYTES):
+    path = Path(root) / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(payload)
+    return path
 
 
 def make_product(root, image=True):
@@ -176,9 +184,9 @@ def make_product(root, image=True):
              'lineage.updater.uri=http://127.0.0.1:9/gsi-no-ota\n')
     tree.put('system/product/etc/build.prop', 'ro.product.product.name=lineage_taku_gsi_arm64\n'
              'ro.product.product.device=generic_arm64\n' + SOURCE_ORDER_LINE)
-    tree.put('system/apex/com.android.tethering.apex')
-    tree.put('system/apex/com.android.art.apex')
-    tree.put('system/system_ext/apex/com.android.vndk.v34.apex')
+    write_apex(root, 'system/apex/com.android.tethering.apex')
+    write_apex(root, 'system/apex/com.android.art.apex')
+    write_apex(root, 'system/system_ext/apex/com.android.vndk.v34.apex')
     for name in INIT_FILES:
         tree.put('system/system_ext/etc/init/' + Path(name).name, (ROOT / name).read_text())
     for path in init_paths():
@@ -297,12 +305,27 @@ class VerifierTest(unittest.TestCase):
             ('system/system_ext/etc/build.prop', 'ro.taku.image.target=gsi\nro.adb.secure=1\n'
              'lineage.updater.uri=http://127.0.0.1:9/gsi-no-ota\nro.product.brand?=Taku\n',
              'ro.product.brand is set explicitly'),
+            (product_prop, base + 'ro.product.property_source_order?=odm,vendor,product,system_ext,system\n',
+             'unresolved \\?='),
+            ('system/build.prop', 'ro.secure=1\nro.debuggable=1\nimport /system/etc/extra.prop\n',
+             'Unsupported property import'),
+            (product_prop, base + SOURCE_ORDER_LINE + '  import\t/product/etc/extra.prop\n',
+             'Unsupported property import'),
         ):
             with self.subTest(path=path, message=message):
                 original = (self.root / path).read_text()
                 self.tree.put(path, text)
                 self.fails(message)
                 self.tree.put(path, original)
+        prop_default = self.tree.put('system/etc/prop.default', 'import /system/etc/extra.prop\n')
+        self.fails('Unsupported property import')
+        prop_default.unlink()
+        # Unresolved ?= must not satisfy required security properties either.
+        original_ext = (self.root / 'system/system_ext/etc/build.prop').read_text()
+        self.tree.put('system/system_ext/etc/build.prop', 'ro.taku.image.target=gsi\nro.adb.secure?=1\n'
+                      'lineage.updater.uri=http://127.0.0.1:9/gsi-no-ota\n')
+        self.fails('unresolved \\?=')
+        self.tree.put('system/system_ext/etc/build.prop', original_ext)
         self.verify()
 
     def test_compressed_apexes_fail(self):
@@ -319,9 +342,49 @@ class VerifierTest(unittest.TestCase):
         self.tree.put('system/build.prop', 'ro.secure=1\nro.debuggable=1\napexd.config.compressed_apex=false\n')
         self.verify()
 
-    def test_missing_tethering_apex_fails(self):
-        (self.root / 'system/apex/com.android.tethering.apex').unlink()
+    def test_missing_or_invalid_tethering_apex_fails(self):
+        tethering = self.root / 'system/apex/com.android.tethering.apex'
+        tethering.unlink()
         self.fails('com.android.tethering.apex')
+        # Directory masquerading as an APEX must be rejected.
+        tethering.mkdir()
+        self.fails('Not a regular file.*com.android.tethering.apex')
+        tethering.rmdir()
+        # Empty file and non-ZIP placeholder must be rejected.
+        tethering.write_bytes(b'')
+        self.fails('Empty APEX file.*com.android.tethering.apex')
+        tethering.write_bytes(b'not-a-zip')
+        self.fails('Invalid APEX payload.*com.android.tethering.apex')
+        tethering.unlink()
+        # Dangling, escaping, cyclic, and .capex-targeted symlinks must be rejected.
+        tethering.symlink_to('missing.apex')
+        self.fails('Missing or dangling.*com.android.tethering.apex')
+        tethering.unlink()
+        tethering.symlink_to('../../../outside.apex')
+        self.fails('escapes merged system tree.*com.android.tethering.apex')
+        tethering.unlink()
+        tethering.symlink_to('/vendor/apex/com.android.tethering.apex')
+        self.fails('points outside merged system tree.*com.android.tethering.apex')
+        tethering.unlink()
+        tethering.symlink_to('com.android.tethering.apex')
+        self.fails('Symlink loop.*com.android.tethering.apex')
+        tethering.unlink()
+        hidden_capex = write_apex(self.root, 'system/etc/hidden.capex')
+        tethering.symlink_to('../etc/hidden.capex')
+        self.fails('targets compressed APEX')
+        tethering.unlink()
+        hidden_capex.unlink()
+        # Valid in-image relative and device-absolute symlinks to a real APEX pass.
+        real = write_apex(self.root, 'system/apex/com.android.tethering@37.apex')
+        tethering.symlink_to('com.android.tethering@37.apex')
+        self.verify()
+        tethering.unlink()
+        tethering.symlink_to('/system/apex/com.android.tethering@37.apex')
+        self.verify()
+        tethering.unlink()
+        real.unlink()
+        write_apex(self.root, 'system/apex/com.android.tethering.apex')
+        self.verify()
 
     def test_google_and_internal_payload_fail(self):
         self.tree.put('system/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk')

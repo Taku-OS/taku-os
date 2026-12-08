@@ -11,9 +11,11 @@ vendor/odm content) on the same tree.
 """
 import argparse
 import json
+import os
 import pathlib
 import re
 import runpy
+import stat
 import subprocess
 import sys
 
@@ -35,6 +37,10 @@ SOURCE_ORDER_KEY = 'ro.product.property_source_order'
 SOURCE_ORDER = 'odm,vendor,product,system_ext,system'
 # APEX directories inside the merged system tree; a GSI must not ship .capex files.
 APEX_DIRS = ('system/apex', 'system/system_ext/apex', 'system/product/apex')
+APEX_ZIP_MAGIC = b'PK\x03\x04'
+IMPORT_LINE = re.compile(r'^import(?:\s|$)')
+TRUTHY_BOOL_PROPS = ('true', '1', 'y', 'yes', 'on')
+MAX_SYMLINK_HOPS = 40
 
 
 class GsiViolation(Exception):
@@ -46,14 +52,90 @@ def require(condition, message):
         raise GsiViolation(message)
 
 
-def read_properties(path):
-    require(path.is_file(), 'Missing build properties: ' + str(path))
+def resolve_in_system_file(system, path, display=None):
+    """Resolve a regular file or in-image symlink strictly inside system/."""
+    label = display or str(path)
+    try:
+        rel_parts = list(path.relative_to(system).parts)
+    except ValueError:
+        raise GsiViolation('Path is outside merged system tree: ' + label)
+    require(bool(rel_parts), 'Not a regular file: ' + label)
+    current = []
+    hops = 0
+    while rel_parts:
+        seg = rel_parts.pop(0)
+        if seg in ('', '.'):
+            continue
+        if seg == '..':
+            require(bool(current), 'Symlink escapes merged system tree: ' + label)
+            current.pop()
+            continue
+        candidate = system.joinpath(*current, seg)
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            raise GsiViolation('Missing or dangling path in merged system tree: ' + label)
+        if stat.S_ISLNK(st.st_mode):
+            hops += 1
+            require(hops <= MAX_SYMLINK_HOPS, 'Symlink loop in merged system tree: ' + label)
+            target = os.readlink(candidate)
+            if target.startswith('/'):
+                tparts = pathlib.PurePosixPath(target).parts
+                require(len(tparts) > 2 and tparts[0] == '/',
+                        'Symlink points outside merged system tree: %s -> %s' % (label, target))
+                if tparts[1] in ROOT_LINKS:
+                    new_parts = [tparts[1], *tparts[2:]]
+                elif tparts[1] == 'system':
+                    new_parts = list(tparts[2:])
+                else:
+                    raise GsiViolation('Symlink points outside merged system tree: %s -> %s' % (label, target))
+                current = []
+                rel_parts = new_parts + rel_parts
+            else:
+                rel_parts = list(pathlib.PurePosixPath(target).parts) + rel_parts
+        elif rel_parts:
+            require(stat.S_ISDIR(st.st_mode), 'Non-directory component in path: ' + label)
+            current.append(seg)
+        else:
+            require(stat.S_ISREG(st.st_mode), 'Not a regular file: ' + label)
+            return candidate, st
+    raise GsiViolation('Not a regular file: ' + label)
+
+
+def parse_property_file(path, rel):
+    """Yield (line_no, raw_key, normalized_key, is_conditional, value) and reject imports."""
+    entries = []
+    for number, line in enumerate(path.read_text(errors='replace').splitlines(), 1):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        if IMPORT_LINE.match(stripped):
+            raise GsiViolation('Unsupported property import in system/%s:%d: %s' % (rel, number, stripped))
+        if '=' not in stripped:
+            continue
+        raw_key, value = (part.strip() for part in stripped.split('=', 1))
+        is_conditional = raw_key.endswith('?')
+        normalized_key = raw_key.rstrip('?').strip()
+        entries.append((number, raw_key, normalized_key, is_conditional, value))
+    return entries
+
+
+def read_properties(path, system=None):
+    require(path.exists() or path.is_symlink(), 'Missing build properties: ' + str(path))
+    if system is not None:
+        rel = path.relative_to(system).as_posix()
+        resolved, _ = resolve_in_system_file(system, path, display='system/' + rel)
+    else:
+        require(path.is_file(), 'Missing build properties: ' + str(path))
+        rel = path.name
+        resolved = path
     values = {}
-    for line in path.read_text(errors='replace').splitlines():
-        if '=' in line and not line.lstrip().startswith('#'):
-            key, value = line.split('=', 1)
+    for _, raw_key, _, is_conditional, value in parse_property_file(resolved, rel):
+        # init treats key?=value as property name "key?", not "key": unresolved ?=
+        # must never satisfy required positive property checks.
+        if not is_conditional:
             # init keeps the first value of a read-only property.
-            values.setdefault(key.strip().removesuffix('?').strip(), value.strip())
+            values.setdefault(raw_key, value)
     return values
 
 
@@ -65,63 +147,89 @@ REQUIRED_SECURITY = {'ro.debuggable': 'build.prop', 'ro.secure': None, 'ro.adb.s
 PROPERTY_FILE = re.compile(r'(^|/)(build\.prop|default\.prop|prop\.default)$')
 
 
-def security_properties(system):
-    """Check each managed security property in every property file under system/."""
-    found = {}
-    for path in sorted(p for p in system.rglob('*') if p.is_file() and PROPERTY_FILE.search(p.name)):
+def iter_property_entries(system):
+    """All parsed entries across every property file under system/."""
+    entries = []
+    for path in sorted(p for p in system.rglob('*') if PROPERTY_FILE.search(p.name)):
         rel = path.relative_to(system).as_posix()
-        for number, line in enumerate(path.read_text(errors='replace').splitlines(), 1):
-            if '=' not in line or line.lstrip().startswith('#'):
-                continue
-            key, value = (part.strip() for part in line.split('=', 1))
-            key = key.removesuffix('?').strip()
-            if key in SECURITY_PROPERTIES:
-                require(value == SECURITY_PROPERTIES[key], '%s=%s in system/%s:%d (expected %s)'
-                        % (key, value, rel, number, SECURITY_PROPERTIES[key]))
-                found.setdefault(key, []).append(rel)
+        resolved, _ = resolve_in_system_file(system, path, display='system/' + rel)
+        for number, raw_key, normalized_key, is_conditional, value in parse_property_file(resolved, rel):
+            entries.append((rel, number, raw_key, normalized_key, is_conditional, value))
+    return entries
+
+
+def security_properties(system, entries=None):
+    """Check each managed security property in every property file under system/."""
+    if entries is None:
+        entries = iter_property_entries(system)
+    found = {}
+    for rel, number, _, key, is_conditional, value in entries:
+        if key in SECURITY_PROPERTIES:
+            require(value == SECURITY_PROPERTIES[key], '%s=%s in system/%s:%d (expected %s)'
+                    % (key, value, rel, number, SECURITY_PROPERTIES[key]))
+            require(not is_conditional, '%s uses unresolved ?= in system/%s:%d' % (key, rel, number))
+            found.setdefault(key, []).append(rel)
     for key, where in REQUIRED_SECURITY.items():
         require(key in found and (where is None or where in found[key]),
                 'Missing %s%s' % (key, '' if where is None else ' in system/' + where))
     return {key: sorted(set(files)) for key, files in sorted(found.items())}
 
 
-def property_values(system, key):
+def property_values(system, key, entries=None):
     """Every value of key across the property files under system/, as (file, value)."""
-    found = []
-    for path in sorted(p for p in system.rglob('*') if p.is_file() and PROPERTY_FILE.search(p.name)):
-        for line in path.read_text(errors='replace').splitlines():
-            if '=' in line and not line.lstrip().startswith('#'):
-                name, value = (part.strip() for part in line.split('=', 1))
-                if name.removesuffix('?').strip() == key:
-                    found.append((path.relative_to(system).as_posix(), value))
-    return found
+    if entries is None:
+        entries = iter_property_entries(system)
+    return [(rel, value) for rel, _, _, norm, _, value in entries if norm == key]
 
 
-def product_identity_source(system):
+def product_identity_source(system, entries=None):
     """ro.product.* derives from odm/vendor first, set once in the product partition."""
-    values = property_values(system, SOURCE_ORDER_KEY)
+    if entries is None:
+        entries = iter_property_entries(system)
+    source_entries = [item for item in entries if item[3] == SOURCE_ORDER_KEY]
+    for rel, number, _, _, is_conditional, _ in source_entries:
+        require(not is_conditional, '%s uses unresolved ?= in system/%s:%d' % (SOURCE_ORDER_KEY, rel, number))
+    values = [(rel, value) for rel, _, _, _, _, value in source_entries]
     require(values == [('product/etc/build.prop', SOURCE_ORDER)],
             '%s must be set once to %s in system/product/etc/build.prop, found %s'
             % (SOURCE_ORDER_KEY, SOURCE_ORDER, values or 'nothing'))
     for name in ('brand', 'device', 'manufacturer', 'model', 'name'):
-        explicit = property_values(system, 'ro.product.' + name)
+        explicit = property_values(system, 'ro.product.' + name, entries)
         require(not explicit, 'ro.product.%s is set explicitly in %s; it must derive from the device'
                 % (name, ', '.join(sorted({f for f, _ in explicit}))))
     return SOURCE_ORDER
 
 
-def uncompressed_apexes(product):
+def uncompressed_apexes(product, entries=None):
     """Every APEX must mount before /data is usable: no .capex, no compressed_apex flag."""
+    system = product / 'system'
     apexes, compressed = [], []
     for rel in APEX_DIRS:
         root = product / rel
-        for path in sorted(root.iterdir()) if root.is_dir() else ():
+        if root.is_symlink():
+            raise GsiViolation('APEX directory must not be a symlink: ' + rel)
+        if not root.exists():
+            continue
+        require(root.is_dir(), 'APEX directory is not a directory: ' + rel)
+        for capex in sorted(root.rglob('*.capex')):
+            compressed.append(capex.relative_to(product).as_posix())
+        for path in sorted(root.iterdir()):
             if path.suffix == '.capex':
                 compressed.append(path.relative_to(product).as_posix())
             elif path.suffix == '.apex':
-                apexes.append(path.relative_to(product).as_posix())
-    require(not compressed, 'GSI ships compressed APEXes (need /data to mount): ' + ', '.join(compressed[:10]))
-    flags = [f for f, v in property_values(product / 'system', 'apexd.config.compressed_apex') if v.lower() in ('true', '1')]
+                display = path.relative_to(product).as_posix()
+                resolved, st = resolve_in_system_file(system, path, display=display)
+                require(resolved.suffix != '.capex', 'APEX symlink targets compressed APEX: %s -> %s'
+                        % (display, resolved.relative_to(product).as_posix()))
+                require(st.st_size > 0, 'Empty APEX file: ' + display)
+                with open(resolved, 'rb') as stream:
+                    head = stream.read(len(APEX_ZIP_MAGIC))
+                require(head == APEX_ZIP_MAGIC, 'Invalid APEX payload (expected ZIP header): ' + display)
+                apexes.append(display)
+    require(not compressed, 'GSI ships compressed APEXes (need /data to mount): '
+            + ', '.join(sorted(set(compressed))[:10]))
+    flags = sorted({f for f, v in property_values(system, 'apexd.config.compressed_apex', entries)
+                    if v.lower() in TRUTHY_BOOL_PROPS})
     require(not flags, 'apexd.config.compressed_apex=true in system/' + ', system/'.join(flags))
     require('system/apex/com.android.tethering.apex' in apexes,
             'Missing system/apex/com.android.tethering.apex (provides netbpfload)')
@@ -196,22 +304,24 @@ def verify_product(product, debugfs=None, raw_image=None, with_core=True, core_c
     present = [name for name in FORBIDDEN_IMAGES if (product / name).is_file()]
     require(not present, 'GSI must ship system.img only, found: ' + ', '.join(present))
 
-    system_props = read_properties(system / 'build.prop')
-    ext_props = read_properties(system / 'system_ext/etc/build.prop')
-    product_props = read_properties(system / 'product/etc/build.prop')
+    system_props = read_properties(system / 'build.prop', system)
+    ext_props = read_properties(system / 'system_ext/etc/build.prop', system)
+    product_props = read_properties(system / 'product/etc/build.prop', system)
     require(product_props.get('ro.product.product.name') == PRODUCT_NAME, 'Wrong GSI product name')
     require(product_props.get('ro.product.product.device') == DEVICE, 'Wrong GSI device')
     require(ext_props.get('ro.taku.image.target') == 'gsi', 'GSI is not marked ro.taku.image.target=gsi')
     require(ext_props.get('lineage.updater.uri') == NO_OTA_URI, 'GSI must not consume a real OTA feed')
-    security = security_properties(system)
-    for props in (system_props, ext_props, product_props):
-        require(props.get('ro.taku.image.distribution') != 'internal-test-only',
-                'Vanilla GSI carries the internal-test-only distribution marker')
+    entries = iter_property_entries(system)
+    security = security_properties(system, entries)
+    for _, _, _, norm, _, val in entries:
+        if norm == 'ro.taku.image.distribution':
+            require(val != 'internal-test-only',
+                    'Vanilla GSI carries the internal-test-only distribution marker')
     google = sorted(p.relative_to(product).as_posix() for p in system.rglob('*')
                     if any(marker in p.name for marker in GOOGLE_MARKERS))
     require(not google, 'Vanilla GSI contains Google/internal payload: ' + ', '.join(google[:10]))
-    identity_source = product_identity_source(system)
-    apexes = uncompressed_apexes(product)
+    identity_source = product_identity_source(system, entries)
+    apexes = uncompressed_apexes(product, entries)
 
     report = {'schema': 'taku.gsi-verification/1', 'product': PRODUCT_NAME, 'device': DEVICE,
               'layout': 'merged-system', 'systemImageBytes': system_image.stat().st_size,
