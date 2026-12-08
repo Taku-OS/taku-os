@@ -41,6 +41,10 @@ class SecretScanAllowlist(unittest.TestCase):
             with self.subTest(digest=digest):
                 self.assert_path_bound_allowlist('system/audio-engine/rom-input-lock.json', digest)
 
+    def test_audio_live_test_request_key_exception_is_exact_and_path_bound(self):
+        self.assert_path_bound_allowlist('system/audio-engine/tests/AudioParametersLiveTest.kt',
+                                         '0f8fad5b-d9cb-469f-a165-70867728950e')
+
     def test_lock_file_digest_of_a_source_path_is_not_a_key(self):
         # A regenerated lock maps credential-named sources to fresh content digests.
         fresh = hashlib.sha256(b'regenerated lock entry').hexdigest()

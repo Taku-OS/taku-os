@@ -263,3 +263,13 @@ paths = ['''^tests/image\-derived\-snapshot\.test\.py$''']
 regexes = [
     '''^taku\-branding\-v1$''',
 ]
+
+[[rules.allowlists]]
+description = "Reviewed digest, public identifier, synthetic fixture, or function-call false positive"
+# The widely published example UUID, used as a test request key (commit 30c4d5579).
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^system/audio\-engine/tests/AudioParametersLiveTest\.kt$''']
+regexes = [
+    '''^0f8fad5b\-d9cb\-469f\-a165\-70867728950e$''',
+]
