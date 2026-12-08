@@ -487,6 +487,7 @@ class EmulatorLayer(unittest.TestCase):
         put('product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk', b'overlay')
         for entry in config['requiredEntries']:
             put('system_ext/' + entry.split('/', 1)[1], b'module')
+        put('system_ext/etc/resolv.conf', 'nameserver 127.0.0.1\n')
         put('system_ext/priv-app/TakuAssistant/TakuAssistant.apk', apk_signing_fixture.sign(b'a', TEST_CERTIFICATE))
         put('system_ext/app/TakuNotebook/TakuNotebook.apk', apk_signing_fixture.sign(b'n', TEST_CERTIFICATE))
         put('system_ext/overlay/TakuGestureOverlay/TakuGestureOverlay.apk', apk_signing_fixture.sign(b'g', TEST_CERTIFICATE))
@@ -521,6 +522,17 @@ class EmulatorLayer(unittest.TestCase):
             EMU['verify_product'](self.product(vendor_leak=True))
         with self.assertRaisesRegex(SystemExit, '16 KB'):
             EMU['verify_product'](self.product(unaligned=True))
+
+    def test_shared_core_gate_enforces_resolver_placement_and_content(self):
+        stale = self.product()
+        (stale / 'system/etc').mkdir(parents=True)
+        (stale / 'system/etc/resolv.conf').write_text('nameserver 192.0.2.1\n')
+        with self.assertRaisesRegex(SystemExit, 'must not be installed in system'):
+            EMU['verify_product'](stale)
+        missing = self.product()
+        (missing / 'system_ext/etc/resolv.conf').unlink()
+        with self.assertRaisesRegex(SystemExit, 'Missing loopback resolver configuration'):
+            EMU['verify_product'](missing)
 
 
 class TokayLayer(unittest.TestCase):

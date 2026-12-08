@@ -334,18 +334,24 @@ class ProductTree:
         def __init__(self, size):
             self.file_size = size
 
-    def __init__(self, product):
+    def __init__(self, product, merged_system=False):
         self.product = pathlib.Path(product)
         self.paths = {}
         for partition, directory in self.PARTITIONS.items():
-            base = self.product / directory
-            if partition in ('SYSTEM_EXT', 'PRODUCT') and not base.is_dir():
-                # Merged layouts (GSI) nest these partitions under system/.
+            if merged_system and partition in ('SYSTEM_EXT', 'PRODUCT'):
                 base = self.product / 'system' / directory
+            else:
+                base = self.product / directory
+                if partition in ('SYSTEM_EXT', 'PRODUCT') and not base.is_dir():
+                    # Merged layouts (GSI) nest these partitions under system/.
+                    base = self.product / 'system' / directory
             if base.is_dir():
                 for path in base.rglob('*'):
                     if path.is_file() and not path.is_symlink():
-                        self.paths[partition + '/' + path.relative_to(base).as_posix()] = path
+                        rel = path.relative_to(base).as_posix()
+                        if merged_system and partition == 'SYSTEM' and rel.split('/', 1)[0] in ('system_ext', 'product'):
+                            continue
+                        self.paths[partition + '/' + rel] = path
         for path in self.product.glob('*.img'):
             self.paths['IMAGES/' + path.name] = path
 
@@ -370,16 +376,26 @@ def image_sizes(archive, names):
     return {'images': sizes, 'totalBytes': sum(sizes.values())}
 
 
-def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROOT):
+def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROOT, tryon_preinstall=False):
     """Run every Core gate on an open target-files ZipFile; raise CoreViolation."""
     config = config or load_config()
     names = set(archive.namelist())
+    installed_names = {n for n in names if n.split('/', 1)[0] in config['corePartitions']}
     for suffix in config['requiredSuffixes']:
-        if not any(n.endswith(suffix) for n in names):
+        if not any(n.endswith(suffix) for n in installed_names):
             raise CoreViolation('Missing Taku integration: ' + suffix)
     for entry in config['requiredEntries']:
         if entry not in names:
             raise CoreViolation('Missing Taku integration: ' + entry)
+    if tryon_preinstall:
+        tryon_entry = 'SYSTEM_EXT/app/TakuTryOn/TakuTryOn.apk'
+        if tryon_entry not in names or not archive.getinfo(tryon_entry).file_size:
+            raise CoreViolation('Missing requested TryOn integration: ' + tryon_entry)
+    if 'SYSTEM/etc/resolv.conf' in names:
+        raise CoreViolation('Core resolver configuration must not be installed in system')
+    if ('SYSTEM_EXT/etc/resolv.conf' not in names
+            or b'nameserver 127.0.0.1' not in archive.read('SYSTEM_EXT/etc/resolv.conf')):
+        raise CoreViolation('Missing loopback resolver configuration')
     product_props = properties(archive, 'PRODUCT/etc/build.prop') if 'PRODUCT/etc/build.prop' in names else {}
     for key, token in config['requiredProductProperties'].items():
         if token not in product_props.get(key, '').split(';'):
@@ -387,7 +403,7 @@ def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROO
             raise CoreViolation('Gesture navigation is not the default navigation mode' if key.endswith('overlay.theme')
                                 else 'Missing Core product property: ' + key + '=' + token)
     for suffix in config['navigationSuffixes']:
-        if not any(n.endswith(suffix) for n in names):
+        if not any(n.endswith(suffix) for n in installed_names):
             raise CoreViolation('Missing navigation integration: ' + suffix)
     leaks = source_leaks(config, root) + artifact_leaks(names, config)
     if leaks:

@@ -36,7 +36,17 @@ FORBIDDEN_IMAGES = ('system_ext.img', 'product.img', 'vendor.img', 'odm.img', 'b
 ROOT_LINKS = {'system_ext': '/system/system_ext', 'product': '/system/product'}
 GOOGLE_MARKERS = ('GmsCore', 'Phonesky', 'GoogleServicesFramework', 'TakuGoogleAssistantOverlay',
                   'PrebuiltGmsCore', 'GoogleRestore', 'TakuInternal')
+PIXEL_ONLY_PREFIXES = (
+    'system/system_ext/priv-app/MoseyApp/',
+    'system/system_ext/app/TakuPersonalProxy/',
+    'system/system_ext/lib64/taku-flclash/',
+    'system/system_ext/bin/taku-flclash/',
+    'system/system_ext/priv-app/TakuCameraEffect/',
+    'system/system_ext/bin/taku-camera-effect',
+    'system/system_ext/etc/init/taku-camera-effect.rc',
+)
 INIT_EXEC = re.compile(r'^\s*service\s+\S+\s+(/\S+)')
+INIT_RUN = re.compile(r'^\s*exec(?:_[a-z]+)?\b.*?--\s+(/\S+)')
 INIT_CLASSPATH = re.compile(r'^\s*setenv\s+CLASSPATH\s+(\S+)')
 # Public ro.product.* identity must come from the device: vendor TEEs such
 # as TrustKernel license the device by brand/model and refuse a generic GSI name.
@@ -528,6 +538,9 @@ def init_references(product):
                 match = INIT_EXEC.match(line)
                 if match:
                     paths.append(match.group(1))
+                match = INIT_RUN.match(line)
+                if match:
+                    paths.append(match.group(1))
                 match = INIT_CLASSPATH.match(line)
                 if match:
                     paths.extend(p for p in match.group(1).split(':') if p)
@@ -723,8 +736,20 @@ def _resolve_debugfs_file(debugfs, system_image, img_path):
     raise GsiViolation('Raw system.img not a regular file: ' + label)
 
 
-def verify_raw_image(product, system_image, debugfs, expected_apexes):
-    """Verify root symlinks, property files and resolved APEX digests inside raw system.img."""
+def _core_entry_to_merged_rel(entry):
+    partition, rel = entry.split('/', 1)
+    if partition == 'SYSTEM':
+        return 'system/' + rel
+    if partition == 'SYSTEM_EXT':
+        return 'system/system_ext/' + rel
+    if partition == 'PRODUCT':
+        return 'system/product/' + rel
+    raise GsiViolation('Unexpected Core partition entry: ' + entry)
+
+
+def verify_raw_image(product, system_image, debugfs, expected_apexes,
+                     init_refs=(), core_entries=()):
+    """Verify root symlinks, property files, APEX digests, and required files inside raw system.img."""
     links = image_symlinks(system_image, debugfs)
     system = product / 'system'
 
@@ -812,10 +837,56 @@ def verify_raw_image(product, system_image, debugfs, expected_apexes):
     require(sorted(raw_apexes) == sorted(expected_apexes),
             'Raw system.img APEX inventory differs from staging (image=%s, staged=%s)'
             % (sorted(raw_apexes), sorted(expected_apexes)))
+
+    # Raw image must neither ship /system/etc/resolv.conf nor Pixel-only paths.
+    require(_debugfs_stat_info(debugfs, system_image, '/system/etc/resolv.conf') is None,
+            'Raw system.img must not contain /system/etc/resolv.conf')
+    for prefix in PIXEL_ONLY_PREFIXES:
+        raw_forbidden = '/' + prefix.rstrip('/')
+        require(_debugfs_stat_info(debugfs, system_image, raw_forbidden) is None,
+                'Raw system.img contains Pixel-only payload: ' + raw_forbidden)
+
+    # Verify required installed files (init .rc files, init references, and Core gate entries) match staged bytes.
+    for rel in sorted({ref['rc'] for ref in init_refs}):
+        staged = product / rel
+        img_path = '/' + rel
+        info = _debugfs_stat_info(debugfs, system_image, img_path)
+        require(info is not None, 'Raw system.img missing init .rc file ' + img_path)
+        require(info['type'] == 'regular',
+                'Raw system.img init .rc file %s must be regular, found %s' % (img_path, info['type']))
+        require((info['mode'] & (stat.S_IWGRP | stat.S_IWOTH)) == 0,
+                'Raw system.img init .rc file %s has insecure mode %04o' % (img_path, info['mode'] & 0o7777))
+        require(_debugfs_dump_bytes(debugfs, system_image, img_path) == staged.read_bytes(),
+                'Raw system.img init .rc file %s differs from staged tree' % img_path)
+
+    required_rels = set()
+    for ref in init_refs:
+        staged = device_path(product, ref['path'])
+        required_rels.add(staged.relative_to(product).as_posix())
+    for entry in core_entries:
+        required_rels.add(_core_entry_to_merged_rel(entry))
+    verified_files = {}
+    for rel in sorted(required_rels):
+        staged = product / rel
+        staged_resolved, _ = resolve_in_system_file(system, staged, display='/' + rel)
+        expected_resolved = '/' + staged_resolved.relative_to(product).as_posix()
+        raw_resolved, info = _resolve_debugfs_file(debugfs, system_image, '/' + rel)
+        require(raw_resolved == expected_resolved,
+                'Raw system.img file target mismatch for /%s (image=%s, staged=%s)'
+                % (rel, raw_resolved, expected_resolved))
+        require(info['size'] == staged_resolved.lstat().st_size,
+                'Raw system.img file size mismatch for /%s (image=%s, staged=%s)'
+                % (rel, info['size'], staged_resolved.lstat().st_size))
+        if raw_resolved not in verified_files:
+            raw_digest = _debugfs_sha256(debugfs, system_image, raw_resolved)
+            staged_digest = _file_sha256(staged_resolved)
+            require(raw_digest == staged_digest,
+                    'Raw system.img file digest differs from staged tree for /' + rel)
+            verified_files[raw_resolved] = raw_digest
     return links
 
 
-def verify_product(product, debugfs=None, raw_image=None, with_core=True, core_config=None):
+def verify_product(product, debugfs=None, raw_image=None, with_core=True, core_config=None, tryon_preinstall=False):
     product = pathlib.Path(product)
     system = product / 'system'
     require((system / 'system_ext').is_dir() and not (system / 'system_ext').is_symlink(),
@@ -841,23 +912,48 @@ def verify_product(product, debugfs=None, raw_image=None, with_core=True, core_c
     google = sorted(p.relative_to(product).as_posix() for p in walk_tree(system)
                     if any(marker in p.name for marker in GOOGLE_MARKERS))
     require(not google, 'Vanilla GSI contains Google/internal payload: ' + ', '.join(google[:10]))
+    pixel_only = sorted(
+        p.relative_to(product).as_posix() for p in walk_tree(system)
+        if any(
+            p.relative_to(product).as_posix() == prefix.rstrip('/')
+            or p.relative_to(product).as_posix().startswith(prefix.rstrip('/') + '/')
+            for prefix in PIXEL_ONLY_PREFIXES
+        )
+    )
+    require(not pixel_only, 'Vanilla GSI contains Pixel-only payload: ' + ', '.join(pixel_only[:10]))
     identity_source = product_identity_source(system, entries)
     apexes = uncompressed_apexes(product, entries)
+    init_refs = init_references(product)
 
     report = {'schema': 'taku.gsi-verification/1', 'product': PRODUCT_NAME, 'device': DEVICE,
               'layout': 'merged-system', 'systemImageBytes': system_image.stat().st_size,
               'properties': {'ro.debuggable': '1', 'ro.adb.secure': '1', 'lineage.updater.uri': NO_OTA_URI},
               'securityProperties': security,
               'productPropertySourceOrder': identity_source, 'apexCount': len(apexes),
-              'initReferences': init_references(product), 'deviceVerified': False}
-    if debugfs:
-        report['rootSymlinks'] = verify_raw_image(product, raw_image or system_image, debugfs, apexes)
+              'initReferences': init_refs, 'deviceVerified': False}
+    core_required_entries = ()
     if with_core:
         core = runpy.run_path(str(CORE), run_name='gsi_device_core')
+        cfg = core_config or core['load_config']()
+        tree = core['ProductTree'](product, merged_system=True)
         try:
-            report['core'] = core['verify_archive'](core['ProductTree'](product), core_config)
+            report['core'] = core['verify_archive'](tree, cfg, tryon_preinstall=tryon_preinstall)
         except core['CoreViolation'] as error:
             raise GsiViolation(str(error))
+        names = set(tree.namelist())
+        installed_names = {n for n in names if n.split('/', 1)[0] in cfg['corePartitions']}
+        matched_suffixes = [
+            n for suffix in (*cfg['requiredSuffixes'], *cfg['navigationSuffixes'])
+            for n in sorted(installed_names) if n.endswith(suffix)
+        ]
+        extra_core = ['SYSTEM_EXT/app/TakuTryOn/TakuTryOn.apk'] if tryon_preinstall else []
+        core_required_entries = tuple(dict.fromkeys([
+            *cfg['requiredEntries'], 'SYSTEM_EXT/etc/resolv.conf', *extra_core, *matched_suffixes,
+        ]))
+    if debugfs:
+        report['rootSymlinks'] = verify_raw_image(
+            product, raw_image or system_image, debugfs, apexes,
+            init_refs=init_refs, core_entries=core_required_entries)
     return report
 
 
@@ -867,10 +963,12 @@ def main(argv=None):
     parser.add_argument('--debugfs', type=pathlib.Path, help='debugfs binary to read root symlinks and verify raw system.img')
     parser.add_argument('--raw-system-image', type=pathlib.Path,
                         help='raw system image for the symlink and parity checks (default: <product>/system.img)')
+    parser.add_argument('--tryon-preinstall', action='store_true')
     parser.add_argument('--output', type=pathlib.Path)
     args = parser.parse_args(argv)
     try:
-        report = verify_product(args.product, args.debugfs, args.raw_system_image)
+        report = verify_product(args.product, args.debugfs, args.raw_system_image,
+                                tryon_preinstall=args.tryon_preinstall)
     except GsiViolation as error:
         raise SystemExit(str(error))
     text = json.dumps(report, indent=2) + '\n'

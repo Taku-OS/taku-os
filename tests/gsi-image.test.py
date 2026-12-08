@@ -166,7 +166,10 @@ class ProductTree:
     def put(self, relative, text='', mode=None):
         path = self.root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        if isinstance(text, bytes):
+            path.write_bytes(text)
+        else:
+            path.write_text(text)
         path.chmod(0o644 if mode is None else mode)
         return path
 
@@ -175,7 +178,7 @@ def init_paths():
     paths = []
     for name in INIT_FILES:
         for line in (ROOT / name).read_text().splitlines():
-            for regex in (VERIFY['INIT_EXEC'], VERIFY['INIT_CLASSPATH']):
+            for regex in (VERIFY['INIT_EXEC'], VERIFY['INIT_RUN'], VERIFY['INIT_CLASSPATH']):
                 match = regex.match(line)
                 if match:
                     paths.extend(p for p in match.group(1).split(':') if p)
@@ -234,6 +237,49 @@ def write_apex(root, relative, package=None, version=370000000, payload=FAKE_APE
             zf.writestr(_info(name, zipfile.ZIP_STORED), data)
     path.chmod(0o644)
     return path
+
+
+def make_fake_debugfs(temp_path, img_root):
+    # Stub debugfs backed by img_root (supports stat, dump, ls -p; matches e2fsprogs stderr).
+    stub = temp_path / 'debugfs'
+    stub.write_text(
+        '#!%s\n'
+        'import os, pathlib, stat, sys\n'
+        'root = pathlib.Path(%r)\n'
+        'cmd = sys.argv[2]\n'
+        'parts = cmd.split()\n'
+        'def resolve(p): return root / p.lstrip("/")\n'
+        'if parts[0] == "stat":\n'
+        '    p = resolve(parts[1])\n'
+        '    if not (p.exists() or p.is_symlink()):\n'
+        '        sys.stderr.write(f"stat: File not found by ext2_lookup while trying to resolve {parts[1]}\\n")\n'
+        '        sys.exit(0)\n'
+        '    st = os.lstat(p)\n'
+        '    t = "symlink" if stat.S_ISLNK(st.st_mode) else ("directory" if stat.S_ISDIR(st.st_mode) else "regular")\n'
+        '    print(f"Inode: {st.st_ino}   Type: {t}    Mode:  {stat.S_IMODE(st.st_mode):04o}")\n'
+        '    print(f"Size: {st.st_size}")\n'
+        '    if stat.S_ISLNK(st.st_mode): print(f\'Fast link dest: "{os.readlink(p)}"\')\n'
+        'elif parts[0] == "dump":\n'
+        '    p = resolve(parts[1])\n'
+        '    if p.exists() or p.is_symlink():\n'
+        '        pathlib.Path(parts[2]).write_bytes(os.readlink(p).encode() if p.is_symlink() else p.read_bytes())\n'
+        '    else:\n'
+        '        sys.stderr.write(f"dump: File not found by ext2_lookup\\n")\n'
+        'elif parts[0] == "ls" and parts[1] == "-p":\n'
+        '    d = resolve(parts[2])\n'
+        '    if not d.is_dir():\n'
+        '        sys.stderr.write(f"ls: File not found by ext2_lookup\\n")\n'
+        '        sys.exit(0)\n'
+        '    print(f"/1/040755/0/0/.//")\n'
+        '    print(f"/2/040755/0/0/..//")\n'
+        '    for n in sorted(os.listdir(d)):\n'
+        '        st = os.lstat(d / n)\n'
+        '        sz = "" if stat.S_ISDIR(st.st_mode) else str(st.st_size)\n'
+        '        print(f"/{st.st_ino}/{st.st_mode:06o}/0/0/{n}/{sz}/")\n'
+        % (sys.executable, str(img_root))
+    )
+    stub.chmod(0o755)
+    return stub
 
 
 def make_product(root, image=True):
@@ -646,45 +692,7 @@ class VerifierTest(unittest.TestCase):
             (img_root / 'system_ext').symlink_to('/system/system_ext')
             (img_root / 'product').symlink_to('/system/product')
             raw = fake_ext4(temp_path / 'raw.img')
-            # Stub debugfs backed by img_root (supports stat, dump, ls -p; matches e2fsprogs stderr).
-            stub = temp_path / 'debugfs'
-            stub.write_text(
-                '#!%s\n'
-                'import os, pathlib, stat, sys\n'
-                'root = pathlib.Path(%r)\n'
-                'cmd = sys.argv[2]\n'
-                'parts = cmd.split()\n'
-                'def resolve(p): return root / p.lstrip("/")\n'
-                'if parts[0] == "stat":\n'
-                '    p = resolve(parts[1])\n'
-                '    if not (p.exists() or p.is_symlink()):\n'
-                '        sys.stderr.write(f"stat: File not found by ext2_lookup while trying to resolve {parts[1]}\\n")\n'
-                '        sys.exit(0)\n'
-                '    st = os.lstat(p)\n'
-                '    t = "symlink" if stat.S_ISLNK(st.st_mode) else ("directory" if stat.S_ISDIR(st.st_mode) else "regular")\n'
-                '    print(f"Inode: {st.st_ino}   Type: {t}    Mode:  {stat.S_IMODE(st.st_mode):04o}")\n'
-                '    print(f"Size: {st.st_size}")\n'
-                '    if stat.S_ISLNK(st.st_mode): print(f\'Fast link dest: "{os.readlink(p)}"\')\n'
-                'elif parts[0] == "dump":\n'
-                '    p = resolve(parts[1])\n'
-                '    if p.exists() or p.is_symlink():\n'
-                '        pathlib.Path(parts[2]).write_bytes(os.readlink(p).encode() if p.is_symlink() else p.read_bytes())\n'
-                '    else:\n'
-                '        sys.stderr.write(f"dump: File not found by ext2_lookup\\n")\n'
-                'elif parts[0] == "ls" and parts[1] == "-p":\n'
-                '    d = resolve(parts[2])\n'
-                '    if not d.is_dir():\n'
-                '        sys.stderr.write(f"ls: File not found by ext2_lookup\\n")\n'
-                '        sys.exit(0)\n'
-                '    print(f"/1/040755/0/0/.//")\n'
-                '    print(f"/2/040755/0/0/..//")\n'
-                '    for n in sorted(os.listdir(d)):\n'
-                '        st = os.lstat(d / n)\n'
-                '        sz = "" if stat.S_ISDIR(st.st_mode) else str(st.st_size)\n'
-                '        print(f"/{st.st_ino}/{st.st_mode:06o}/0/0/{n}/{sz}/")\n'
-                % (sys.executable, str(img_root))
-            )
-            stub.chmod(0o755)
+            stub = make_fake_debugfs(temp_path, img_root)
             report = self.verify(debugfs=stub, raw_image=raw)
             self.assertEqual(report['rootSymlinks'], {'/system_ext': '/system/system_ext', '/product': '/system/product'})
             # Stale product build.prop inside raw image fails even when staging is clean.
@@ -835,6 +843,88 @@ class VerifierTest(unittest.TestCase):
                       'ro.product.product.device=generic_arm64\nro.taku.image.distribution=internal-test-only\n')
         self.fails('internal-test-only')
 
+    def test_pixel_only_payload_rejected_in_public_gsi(self):
+        for rel in (
+            'system/system_ext/priv-app/MoseyApp/MoseyApp.apk',
+            'system/system_ext/app/TakuPersonalProxy/TakuPersonalProxy.apk',
+            'system/system_ext/lib64/taku-flclash/unwanted.so',
+            'system/system_ext/priv-app/TakuCameraEffect/TakuCameraEffect.apk',
+        ):
+            with self.subTest(rel=rel):
+                path = self.tree.put(rel, b'pixel-only')
+                self.fails('Pixel-only payload')
+                path.unlink()
+
+    def test_combined_gsi_and_core_gate_with_empty_dirs_resolver_and_raw_parity(self):
+        sys.path.insert(0, str(ROOT / 'tests'))
+        import apk_signing_fixture
+        core = runpy.run_path(str(ROOT / 'image/core/verify-core-artifacts.py'), run_name='gsi_test_core')
+        artifact_tests = runpy.run_path(str(ROOT / 'tests/image-artifacts.test.py'), run_name='gsi_test_art')
+        cert = artifact_tests['AOSP_TEST_CERTIFICATE']
+        cfg = core['load_config']()
+        # Populate the merged product/system_ext tree so with_core=True succeeds.
+        prod_prop = self.root / 'system/product/etc/build.prop'
+        prod_prop.write_text(prod_prop.read_text() + 'ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n')
+        self.tree.put('system/product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk', b'overlay')
+        self.tree.put('system/system_ext/overlay/TakuGestureOverlay/TakuGestureOverlay.apk',
+                      apk_signing_fixture.sign(b'gesture', cert))
+        for entry in cfg['requiredEntries']:
+            rel = 'system/' + entry.replace('SYSTEM_EXT/', 'system_ext/').replace('PRODUCT/', 'product/').replace('SYSTEM/', '')
+            if entry.endswith('.apk'):
+                self.tree.put(rel, apk_signing_fixture.sign(entry.encode(), cert))
+            else:
+                self.tree.put(rel, b'#!/system/bin/sh\n')
+        self.tree.put('system/system_ext/etc/resolv.conf', 'nameserver 127.0.0.1\n')
+        # M5: Empty top-level product/ and system_ext/ directories must not break merged Core verification.
+        (self.root / 'product').mkdir(exist_ok=True)
+        (self.root / 'system_ext').mkdir(exist_ok=True)
+        report = VERIFY['verify_product'](self.root, with_core=True)
+        self.assertEqual(report['core']['sourceLeakGate'], 'passed')
+        # m6: Stale system/etc/resolv.conf or missing system_ext/etc/resolv.conf fails combined GSI+Core gate.
+        stale = self.tree.put('system/etc/resolv.conf', 'nameserver 192.0.2.1\n')
+        with self.assertRaisesRegex(VERIFY['GsiViolation'], 'must not be installed in system'):
+            VERIFY['verify_product'](self.root, with_core=True)
+        stale.unlink()
+        resolv = self.root / 'system/system_ext/etc/resolv.conf'
+        resolv.unlink()
+        with self.assertRaisesRegex(VERIFY['GsiViolation'], 'Missing loopback resolver'):
+            VERIFY['verify_product'](self.root, with_core=True)
+        self.tree.put('system/system_ext/etc/resolv.conf', 'nameserver 127.0.0.1\n')
+        # M8: Raw system.img parity covers required Core helpers (including taku-display-migrate) and resolv.conf.
+        with tempfile.TemporaryDirectory() as temp:
+            temp_path = Path(temp)
+            img_root = temp_path / 'img_root'
+            shutil.copytree(self.root / 'system', img_root / 'system', symlinks=True)
+            (img_root / 'system_ext').symlink_to('/system/system_ext')
+            (img_root / 'product').symlink_to('/system/product')
+            raw = fake_ext4(temp_path / 'raw.img')
+            stub = make_fake_debugfs(temp_path, img_root)
+            ok = VERIFY['verify_product'](self.root, debugfs=stub, raw_image=raw, with_core=True)
+            self.assertEqual(ok['rootSymlinks'], {'/system_ext': '/system/system_ext', '/product': '/system/product'})
+            # Removing taku-display-migrate ONLY from raw system.img must fail closed.
+            raw_migrate = img_root / 'system/system_ext/bin/taku-display-migrate'
+            saved = raw_migrate.read_bytes()
+            raw_migrate.unlink()
+            with self.assertRaisesRegex(VERIFY['GsiViolation'], 'taku-display-migrate'):
+                VERIFY['verify_product'](self.root, debugfs=stub, raw_image=raw, with_core=True)
+            # Mutating taku-display-migrate bytes ONLY in raw system.img must fail closed.
+            raw_migrate.write_bytes(saved + b'# drift')
+            with self.assertRaisesRegex(VERIFY['GsiViolation'], 'size mismatch|digest differs'):
+                VERIFY['verify_product'](self.root, debugfs=stub, raw_image=raw, with_core=True)
+            raw_migrate.write_bytes(saved)
+            # Injecting /system/etc/resolv.conf ONLY in raw system.img must fail closed.
+            (img_root / 'system/etc').mkdir(parents=True, exist_ok=True)
+            (img_root / 'system/etc/resolv.conf').write_text('nameserver 192.0.2.1\n')
+            with self.assertRaisesRegex(VERIFY['GsiViolation'], 'must not contain /system/etc/resolv.conf'):
+                VERIFY['verify_product'](self.root, debugfs=stub, raw_image=raw, with_core=True)
+            (img_root / 'system/etc/resolv.conf').unlink()
+            # Injecting Pixel-only MoseyApp ONLY in raw system.img must fail closed.
+            mosey = img_root / 'system/system_ext/priv-app/MoseyApp/MoseyApp.apk'
+            mosey.parent.mkdir(parents=True, exist_ok=True)
+            mosey.write_bytes(b'apk')
+            with self.assertRaisesRegex(VERIFY['GsiViolation'], 'Pixel-only payload'):
+                VERIFY['verify_product'](self.root, debugfs=stub, raw_image=raw, with_core=True)
+
     def test_symlink_check_rejects_non_ext4(self):
         (self.root / 'system.img').write_bytes(b'\0' * 4096)
         self.fails('raw ext4', debugfs='debugfs')
@@ -863,6 +953,13 @@ class VerifierTest(unittest.TestCase):
                     self.tree.put('system/build.prop', orig + '# drift\n')
                     self.fails('differs from staged tree', debugfs=shutil.which('debugfs'), raw_image=image)
                     self.tree.put('system/build.prop', orig)
+                    # Removing a required helper (taku-display-migrate) only from raw ext4 image must fail.
+                    missing_dir = Path(temp) / 'root_missing_migrate'
+                    shutil.copytree(content, missing_dir, symlinks=True)
+                    (missing_dir / 'system/system_ext/bin/taku-display-migrate').unlink()
+                    missing_img = Path(temp) / 'missing_migrate.img'
+                    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(missing_dir), str(missing_img), '8M'], check=True)
+                    self.fails('taku-display-migrate', debugfs=shutil.which('debugfs'), raw_image=missing_img)
 
 
 class DsuPackageTest(unittest.TestCase):

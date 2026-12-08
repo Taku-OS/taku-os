@@ -312,10 +312,52 @@ class ArtifactBoundary(unittest.TestCase):
         self.assertNotEqual(p.returncode,0);self.assertIn('dev/RE artifacts',p.stderr)
         p,_=self.invoke(extra_entries={'SYSTEM_EXT/bin/taku-rea-mcp':b'leak'})
         self.assertNotEqual(p.returncode,0);self.assertIn('dev/RE artifacts',p.stderr)
+        p,_=self.invoke(extra_entries={'SYSTEM_EXT/priv-app/TakuCameraEffect/TakuCameraEffect.apk':b'leak'})
+        self.assertNotEqual(p.returncode,0);self.assertIn('dev/RE artifacts',p.stderr)
         p,_=self.invoke(init_rc_text='service taku_magpie /system_ext/bin/magpie\n    seclabel u:r:su:s0\n')
         self.assertNotEqual(p.returncode,0);self.assertIn('u:r:su:s0',p.stderr)
         p,_=self.invoke(assistant_manifest=b'<manifest><receiver android:name=".JevTestTrigger"/></manifest>')
         self.assertNotEqual(p.returncode,0);self.assertIn('JevTestTrigger',p.stderr)
+
+    def test_required_core_helper_moved_to_meta_is_rejected(self):
+        for helper in ('SYSTEM_EXT/bin/taku-display-lock', 'SYSTEM_EXT/bin/taku-display-migrate', 'SYSTEM_EXT/bin/taku-data-owner'):
+            with self.subTest(helper=helper):
+                product, results = self.fixture()
+                target = next((product / 'obj/PACKAGING/target_files_intermediates').glob('*.zip'))
+                with zipfile.ZipFile(target) as archive:
+                    contents = {name: archive.read(name) for name in archive.namelist()}
+                data = contents.pop(helper)
+                contents['META/old/' + helper.split('/', 1)[1]] = data
+                with zipfile.ZipFile(target, 'w') as archive:
+                    for name, raw in contents.items():
+                        archive.writestr(name, raw)
+                result = subprocess.run([sys.executable, str(ROOT / 'image/verify-artifacts.py'),
+                                         str(product), str(results)], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Missing Taku integration: ' + helper, result.stderr)
+
+    def test_tryon_preinstall_requires_signed_apk_when_requested(self):
+        product, results = self.fixture(variant='userdebug')
+        path = results / 'run-input.json'
+        inputs = json.loads(path.read_text()); inputs['tryonPreinstall'] = True
+        path.write_text(json.dumps(inputs))
+        missing = subprocess.run([sys.executable, str(ROOT / 'image/verify-artifacts.py'),
+                                  str(product), str(results)], capture_output=True, text=True)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('Missing requested TryOn integration', missing.stderr)
+        target = next((product / 'obj/PACKAGING/target_files_intermediates').glob('*.zip'))
+        with zipfile.ZipFile(target, 'a') as archive:
+            archive.writestr('SYSTEM_EXT/app/TakuTryOn/TakuTryOn.apk', b'tryon apk')
+        apk_signing_fixture.sign_archive_apks(target, {'TakuTryOn': AOSP_TEST_CERTIFICATE})
+        with zipfile.ZipFile(target) as archive:
+            contents = {name: archive.read(name) for name in archive.namelist()}
+        contents['META/apkcerts.txt'] += b'name="TakuTryOn.apk" certificate="platform.x509.pem"\n'
+        with zipfile.ZipFile(target, 'w') as archive:
+            for name, raw in contents.items():
+                archive.writestr(name, raw)
+        ok = subprocess.run([sys.executable, str(ROOT / 'image/verify-artifacts.py'),
+                             str(product), str(results)], capture_output=True, text=True)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
     def test_android_16_and_inconsistent_platform_versions_are_rejected(self):
         for release,sdk in [('16','36'),('17','36'),('16','37'),(None,'37'),('17',None)]:
             with self.subTest(release=release,sdk=sdk):

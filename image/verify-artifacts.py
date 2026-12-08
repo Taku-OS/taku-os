@@ -140,7 +140,7 @@ with zipfile.ZipFile(packages[0]) as archive:
         except ValueError as error:
             raise SystemExit(str(error))
     if is_hardened:
-        forbidden_dev_tokens=('TakuGodMode','taku-godmode','taku-adb','taku-rea','rea-provider','rea-pack.conf','codex.tar.gz','code-mode-host.tar.gz')
+        forbidden_dev_tokens=('TakuGodMode','taku-godmode','taku-adb','taku-rea','rea-provider','rea-pack.conf','codex.tar.gz','code-mode-host.tar.gz','TakuCameraEffect','taku-camera-effect')
         dev_leaks=[n for n in names if any(tok in n for tok in forbidden_dev_tokens)]
         if dev_leaks:raise SystemExit('Hardened build must not include dev/RE artifacts: '+str(dev_leaks))
     for init_rc in sorted(n for n in names if n.startswith('SYSTEM_EXT/etc/init/') and n.endswith('.rc')):
@@ -158,7 +158,9 @@ with zipfile.ZipFile(packages[0]) as archive:
     if platform_certificate.is_file():
         expected_platform=hashlib.sha256(ssl.PEM_cert_to_DER_cert(platform_certificate.read_text())).hexdigest()
     try:
-        core_integration=core_gate['verify_archive'](archive,expected_platform_sha256=expected_platform)
+        core_integration=core_gate['verify_archive'](
+            archive,expected_platform_sha256=expected_platform,
+            tryon_preinstall=bool(run_input.get('tryonPreinstall')))
     except core_gate['CoreViolation'] as error:
         raise SystemExit(str(error))
     # Package presence alone does not prove that this source snapshot's Agent was built.
