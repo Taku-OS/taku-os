@@ -74,8 +74,7 @@ case "${1:-}" in
             fi
         fi
         rm -f "$directory/display.id" "$directory/stop.request" "$directory/capture.request"
-        export CLASSPATH=/system_ext/framework/agentos-virtual-display.jar
-        exec /system/bin/app_process /system/bin org.agentos.lab.VirtualDisplayHost
+        exec /system_ext/bin/taku-display-host
         ;;
     *) echo 'Usage: taku-runtime-start broker|broker-setup|display|resolver' >&2; exit 2 ;;
 esac

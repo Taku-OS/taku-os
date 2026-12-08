@@ -63,6 +63,7 @@ shell('mkdir','-p','/system_ext/bin','/system_ext/etc/codex','/system_ext/etc/ag
 for local,remote in [
  (ROOT/'adapters/codex-runtime/codex','/system_ext/bin/codex'),
  (ROOT/'system/display/phone-display','/system_ext/bin/phone-display'),
+ (ROOT/'system/display/taku-display-host','/system_ext/bin/taku-display-host'),
  (ROOT/'out/device-qa/virtual-display.jar','/system_ext/framework/agentos-virtual-display.jar'),
  (ROOT/'adapters/magpie-runtime/magpie','/system_ext/bin/magpie'),
  (sources['adapters/magpie-runtime/downloads/magpie-arm64'],'/system_ext/bin/magpie-runtime'),
@@ -73,7 +74,7 @@ for local,remote in [
  (ROOT/'system/assistant/task-result.schema.json','/system_ext/etc/agentos/task-result.schema.json'),
  (ROOT/'out/jev-magpie-device-tests/test.jar','/data/local/tmp/taku-jev-qa.jar')]:
  push(local,remote)
-shell('chmod','755','/system_ext/bin/codex','/system_ext/bin/magpie','/system_ext/bin/magpie-runtime','/system_ext/bin/phone-display')
+shell('chmod','755','/system_ext/bin/codex','/system_ext/bin/magpie','/system_ext/bin/magpie-runtime','/system_ext/bin/phone-display','/system_ext/bin/taku-display-host')
 shell('restorecon','-R','/system_ext/bin','/system_ext/etc/codex','/system_ext/framework')
 shell('cmd','role','add-role-holder','--user','0','android.app.role.ASSISTANT','org.agentos.agent')
 shell('settings','put','secure','assistant','org.agentos.agent/.home.assistant.SystemAssistantService')
