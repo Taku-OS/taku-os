@@ -2,14 +2,30 @@ package org.agentos.lab;
 
 import org.json.*;
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.DateTimeException;
 
-/** Explicit public environment facts only; no serial numbers, auth files, config or home scans. */
+/**
+ * Explicit public environment facts only; no serial numbers, auth files, config or home scans.
+ * Every probe is informational: a denied or failing probe reports an empty or "unknown" value
+ * and never stops a thread or turn from starting.
+ */
 final class HarnessEnvironment {
-    private static String property(String key) throws Exception {
-        return TaskBroker.command("/system/bin/getprop",key).trim();
+    /** Read in process; forking getenforce costs a process and is denied by policy on some builds. */
+    static File enforceFile=new File("/sys/fs/selinux/enforce");
+    private static String property(String key) throws InterruptedException {
+        try { return TaskBroker.command("/system/bin/getprop",key).trim(); }
+        catch(InterruptedException cancelled){Thread.currentThread().interrupt();throw cancelled;}
+        catch(Exception unavailable){ return ""; }
+    }
+    static String enforcement() {
+        try {
+            String value=new String(Files.readAllBytes(enforceFile.toPath()),StandardCharsets.US_ASCII).trim();
+            return "1".equals(value)?"Enforcing":"0".equals(value)?"Permissive":"unknown";
+        } catch(Exception unavailable) { return "unknown"; }
     }
     private static ZoneId deviceTimeZone() throws Exception {
         String id=property("persist.sys.timezone");
@@ -24,7 +40,7 @@ final class HarnessEnvironment {
                 .put("device",property("ro.product.device")).put("buildType",property("ro.build.type"))
                 .put("imageChannel",property("ro.taku.image.channel")).put("emulator","1".equals(property("ro.kernel.qemu")));
         JSONObject capabilities=new JSONObject().put("runtimeUid",android.os.Process.myUid())
-                .put("globalSelinux",TaskBroker.command("/system/bin/getenforce").trim())
+                .put("globalSelinux",enforcement())
                 .put("backgroundDisplayTool",new File("/system_ext/bin/phone-display").canExecute())
                 .put("nativeCompilerPrepared",new File("/data/local/agentos/light-app-lab/toolchain/ecj.jar").isFile()
                         &&new File("/system_ext/etc/taku/app-kit/build-native.sh").isFile())

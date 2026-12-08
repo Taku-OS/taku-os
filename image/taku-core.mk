@@ -40,6 +40,7 @@ _taku_core_packages := \
     taku-display-migrate \
     taku-runtime-start \
     taku-netguard \
+    taku-data-owner \
     taku-codex-launcher \
     taku-codex-runtime \
     taku-code-mode-host \

@@ -11,6 +11,8 @@ cp="$PWD/out/ime-replies-host/json-20240303.jar"
 compile_jvm "$out/classes" "$cp" \
  system/assistant/broker/org/agentos/lab/AiPolicy.java \
  system/assistant/broker/org/agentos/lab/SystemAiSettings.java \
+ system/assistant/broker/org/agentos/lab/SystemAiConfigCache.java \
+ system/assistant/tests/org/agentos/lab/SystemAiConfigCacheTest.java \
  system/assistant/broker/org/agentos/lab/MagpieProviderSecrets.java \
  system/assistant/tests/org/agentos/lab/MagpieProviderSecretsTest.java \
  system/assistant/broker/org/agentos/lab/MemoryDecisionJson.java \
@@ -21,6 +23,7 @@ compile_jvm "$out/classes" "$cp" \
 "$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.SystemAiTest | tee "$out/result.txt"
 "$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.UiSseStreamTest | tee "$out/ui-sse-result.txt"
 "$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.SystemAiSettingsTest
+"$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.SystemAiConfigCacheTest
 "$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.MagpieProviderSecretsTest
 
 "$JDK/bin/javac" --release 17 -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" -d "$out/classes" \
