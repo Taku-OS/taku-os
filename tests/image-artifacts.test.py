@@ -89,6 +89,10 @@ class ArtifactBoundary(unittest.TestCase):
                         nested.writestr('classes.dex',b'fixture strings only\n'+b'\n'.join(('Lorg/agentos/lab/'+c+';').encode() for c in ['TurnProcesses','HarnessContext','SkillCommunity','NativeBridge','PhoneNativeTools','ModelConnection']))
                     content=memory.getvalue()
                 z.writestr('SYSTEM_EXT/'+name,content)
+            if omit != 'SYSTEM_EXT/bin/taku-display-host':
+                z.write(ROOT/'system/display/taku-display-host','SYSTEM_EXT/bin/taku-display-host')
+            if omit != 'display-host-mode':
+                z.writestr('META/system_ext_filesystem_config.txt', 'system_ext/bin/taku-display-host 0 2000 755 capabilities=0x0\n')
             for entry_path,entry_data in (extra_entries or {}).items():
                 z.writestr(entry_path,entry_data)
             assistant_permissions='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
@@ -117,6 +121,16 @@ class ArtifactBoundary(unittest.TestCase):
         product,results=self.fixture(**kw)
         p=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
         return p,results
+    def test_display_host_requires_system_ext_executable(self):
+        p, _ = self.invoke()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p, _ = self.invoke(omit='SYSTEM_EXT/bin/taku-display-host')
+        self.assertIn('Missing Taku integration: SYSTEM_EXT/bin/taku-display-host', p.stderr)
+        p, _ = self.invoke(omit='display-host-mode', extra_entries={
+            'META/system_ext_filesystem_config.txt': 'system_ext/bin/taku-display-host 0 2000 644 capabilities=0x0\n',
+        })
+        self.assertIn('Expected mode 0755 for system_ext/bin/taku-display-host', p.stderr)
+
     def test_gesture_navigation_is_part_of_the_image(self):
         for omit,message in [('gesture-default','Gesture navigation is not the default'),
                              ('NavigationBarModeGesturalOverlay.apk','Missing navigation integration'),

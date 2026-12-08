@@ -33,111 +33,23 @@ public final class PhoneDraftHandoff {
         PhoneDraftTarget.validateRequest(packageName, conversationTitle, text);
         if (Thread.currentThread().isInterrupted()) throw PhoneDraftTarget.failure("DRAFT_STATE_UNVERIFIED_INTERRUPTED");
         if (!DRAFT_LOCK.tryLock()) throw PhoneDraftTarget.failure("DRAFT_HELPER_BUSY");
-        try { return runHelper(packageName, conversationTitle, text); }
+        try {
+            PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();
+            try {
+                boolean present = prepareWindow(packageName, conversationTitle, text);
+                return new JSONObject().put("draftPrepared", true).put("sent", false)
+                        .put("displayId", 0).put("packageName", packageName)
+                        .put("characterCount", text.codePointCount(0, text.length()))
+                        .put("alreadyPrepared", present);
+            } finally { PhoneTextInput.AUTOMATION_LOCK.unlock(); }
+        }
         finally { DRAFT_LOCK.unlock(); }
     }
 
-    private static JSONObject runHelper(String packageName, String conversationTitle, String text) throws Exception {
-        byte[] request = new JSONObject().put("packageName", packageName)
-                .put("conversationTitle", conversationTitle).put("text", text)
-                .toString().getBytes(StandardCharsets.UTF_8);
-        if (request.length > INPUT_LIMIT) throw PhoneDraftTarget.failure("INVALID_DRAFT_TEXT");
-        ProcessBuilder builder = new ProcessBuilder("/system/bin/app_process", "/system/bin", PhoneDraftHandoff.class.getName());
-        builder.environment().put("CLASSPATH", System.getProperty("java.class.path"));
-        Process helper = builder.redirectErrorStream(true).start();
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        // Both pipes are drained off the broker thread so a stuck framework cannot defeat the deadline.
-        Thread writer = new Thread(() -> {
-            try (OutputStream input = helper.getOutputStream()) { input.write(request); }
-            catch (IOException ignored) {}
-        }, "foreground-draft-request");
-        Thread reader = new Thread(() -> {
-            try (InputStream input = helper.getInputStream()) {
-                byte[] chunk = new byte[1024];
-                int read;
-                while ((read = input.read(chunk)) != -1) {
-                    synchronized (output) {
-                        if (output.size() < OUTPUT_LIMIT + 1)
-                            output.write(chunk, 0, Math.min(read, OUTPUT_LIMIT + 1 - output.size()));
-                    }
-                }
-            } catch (IOException ignored) {}
-        }, "foreground-draft-result");
-        writer.setDaemon(true); reader.setDaemon(true);
-        try {
-            writer.start(); reader.start();
-            if (!helper.waitFor(12, TimeUnit.SECONDS)) throw PhoneDraftTarget.failure("DRAFT_STATE_UNVERIFIED_TIMEOUT");
-            reader.join(1000);
-            String result;
-            synchronized (output) { result = output.toString(StandardCharsets.UTF_8).trim(); }
-            if (reader.isAlive() || helper.exitValue() != 0
-                    || !(result.equals("OK_WRITTEN") || result.equals("OK_PRESENT"))) {
-                String code = result.matches("ERROR: [A-Z_]+") ? result.substring(7) : "DRAFT_STATE_UNVERIFIED";
-                throw PhoneDraftTarget.failure(code);
-            }
-            return new JSONObject().put("draftPrepared", true).put("sent", false)
-                    .put("displayId", 0).put("packageName", packageName)
-                    .put("characterCount", text.codePointCount(0, text.length()))
-                    .put("alreadyPrepared", result.equals("OK_PRESENT"));
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw PhoneDraftTarget.failure("DRAFT_STATE_UNVERIFIED_INTERRUPTED");
-        } finally {
-            boolean interrupted = Thread.interrupted();
-            try {
-                if (helper.isAlive()) {
-                    helper.destroyForcibly();
-                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-                    while (helper.isAlive() && System.nanoTime() < deadline) {
-                        try { helper.waitFor(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS); }
-                        catch (InterruptedException ignored) { interrupted = true; }
-                    }
-                }
-                try { helper.getOutputStream().close(); } catch (IOException ignored) {}
-                try { helper.getInputStream().close(); } catch (IOException ignored) {}
-                try { helper.getErrorStream().close(); } catch (IOException ignored) {}
-                if (helper.isAlive()) throw PhoneDraftTarget.failure("DRAFT_HELPER_EXIT_UNVERIFIED");
-            } finally {
-                if (interrupted) Thread.currentThread().interrupt();
-            }
-        }
-    }
-
-    public static void main(String[] args) {
-        int exit = 1;
-        try {
-            Looper.prepareMainLooper();
-            byte[] bytes = System.in.readNBytes(INPUT_LIMIT + 1);
-            if (bytes.length > INPUT_LIMIT) throw PhoneDraftTarget.failure("INVALID_REQUEST");
-            JSONObject request = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
-            String packageName = request.getString("packageName");
-            String title = request.getString("conversationTitle");
-            String text = request.getString("text");
-            PhoneDraftTarget.validateRequest(packageName, title, text);
-            boolean alreadyPrepared = prepareWindow(packageName, title, text);
-            System.out.println(alreadyPrepared ? "OK_PRESENT" : "OK_WRITTEN");
-            exit = 0;
-        } catch (Exception error) {
-            String code = error.getMessage();
-            System.out.println("ERROR: " + (code != null && code.matches("[A-Z_]+") ? code : "DRAFT_STATE_UNVERIFIED"));
-        }
-        System.exit(exit);
-    }
-
     private static boolean prepareWindow(String packageName, String title, String text) throws Exception {
-        HandlerThread callbacks = new HandlerThread("foreground-draft-accessibility");
-        callbacks.start();
-        UiAutomation automation = null;
-        try {
-            Class<?> binder = Class.forName("android.app.IUiAutomationConnection");
-            Object connection = Class.forName("android.app.UiAutomationConnection").getConstructor().newInstance();
-            var constructor = UiAutomation.class.getDeclaredConstructor(Looper.class, binder);
-            constructor.setAccessible(true);
-            automation = constructor.newInstance(callbacks.getLooper(), connection);
-            UiAutomation.class.getMethod("connect", int.class).invoke(automation, 1);
-            AccessibilityServiceInfo service = automation.getServiceInfo();
-            service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
-            automation.setServiceInfo(service);
+        JSONObject protection=ForegroundPlatform.read("state");
+        UiAutomation automation = BrokerUiAutomation.get();
+        {
             try { automation.waitForIdle(100, 1500); } catch (java.util.concurrent.TimeoutException ignored) {}
             try (Snapshot initial = inspect(automation, packageName, title, text);
                  Snapshot before = inspect(automation, packageName, title, text)) {
@@ -155,6 +67,7 @@ public final class PhoneDraftHandoff {
                 // ACTION_SET_TEXT is the only action in this helper. Newlines remain literal draft text.
                 Bundle values = new Bundle();
                 values.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                ForegroundPlatform.unchanged(protection);
                 if (!before.editor().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, values))
                     throw PhoneDraftTarget.failure("DRAFT_ACTION_REJECTED");
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
@@ -170,9 +83,6 @@ public final class PhoneDraftHandoff {
                 // No rollback or retries: either could overwrite a concurrent user edit.
                 throw PhoneDraftTarget.failure("DRAFT_READBACK_UNVERIFIED");
             }
-        } finally {
-            if (automation != null) try { UiAutomation.class.getMethod("disconnect").invoke(automation); } catch (Exception ignored) {}
-            callbacks.quitSafely();
         }
     }
 
@@ -183,6 +93,8 @@ public final class PhoneDraftHandoff {
     }
 
     private static Snapshot inspect(UiAutomation automation, String packageName, String title, String text) throws Exception {
+        JSONObject protection=ForegroundPlatform.read("state");
+        if(!packageName.equals(protection.getString("packageName")))throw new IOException("FOREGROUND_TARGET_CHANGED");
         try { UiAutomation.class.getMethod("clearCache").invoke(automation); } catch (Exception ignored) {}
         Snapshot snapshot = new Snapshot();
         try {
@@ -247,6 +159,7 @@ public final class PhoneDraftHandoff {
                     snapshot.window,
                     nodes.get(snapshot.selection.titleKey()).bounds(),
                     nodes.get(snapshot.selection.editorKey()).bounds());
+            ForegroundPlatform.unchanged(protection);
             return snapshot;
         } catch (Exception error) { snapshot.close(); throw error; }
     }

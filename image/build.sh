@@ -125,6 +125,7 @@ PY
     python3 /taku/image/apply-vendor-exclusions.py --source-root /src --results-dir /results
     if [ -f /taku/image/apply-system-uid-cli-patch.py ]; then
         python3 /taku/image/apply-system-uid-cli-patch.py --source-root /src --results-dir /results
+        python3 /taku/image/apply-foreground-patch.py --source-root /src --results-dir /results
     fi
     integrate_home_policy
     # Complete snapshots contain the pinned island implementation; historical narrow snapshots do not.
@@ -159,6 +160,7 @@ elif [[ "${1:-}" = "--resume" || "${1:-}" = "--verify-only" ]]; then
     python3 /taku/image/apply-vendor-exclusions.py --source-root /src --results-dir /results --verify-only
     if [ -f /taku/image/apply-system-uid-cli-patch.py ]; then
         python3 /taku/image/apply-system-uid-cli-patch.py --source-root /src --results-dir /results --verify-only
+        python3 /taku/image/apply-foreground-patch.py --source-root /src --results-dir /results --verify-only
     fi
     python3 /taku/image/apply-launcher-patches.py --source-root /src --results-dir /results --verify-only
     if [ -f /taku/image/island/manifest.json ]; then

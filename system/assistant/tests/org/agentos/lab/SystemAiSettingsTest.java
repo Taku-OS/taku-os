@@ -40,11 +40,23 @@ public final class SystemAiSettingsTest {
   uiScenes.remove("agent-ui.text");existingUi.put(SystemAiSettings.SCENES,uiScenes.toString());SystemAiSettings.ensurePresentationRoutes(existingUi);check(!new JSONObject(existingUi.get(SystemAiSettings.SCENES)).has("agent-ui.text"));
   JSONObject uiOff=AiPolicy.update(AiPolicy.defaults(),new JSONObject().put("apps",new JSONObject().put("agent-ui",false)),new JSONArray());SystemAiSettings.writePatch(presentation,new JSONObject().put("apps",uiOff.getJSONObject("apps")));check(!SystemAiSettings.read(presentation).getJSONObject("apps").getBoolean("agent-ui"));
   notebookPolicy();
+  assistantPolicy();
   assistantTextRoute();
-  System.out.println("PASS SystemAiSettingsTest: slot migration, Notebook AI defaults, assistant text route");
+  System.out.println("PASS SystemAiSettingsTest: slot migration, Notebook and assistant AI defaults, assistant text route");
  }
 
- /** The assistant text scene needs a route after upgrade or first boot even if its app toggle was never persisted. */
+ /** SystemAi's register writes "0" only for a consumer the settings do not know; the assistant is known by default. */
+ static void assistantPolicy()throws Exception{
+  String assistant="org.agentos.assistant";
+  Store store=new Store();
+  if(!SystemAiSettings.read(store).getJSONObject("apps").has(assistant))SystemAiSettings.putMissing(store,SystemAiSettings.APP+assistant,"0");
+  check(store.get(SystemAiSettings.APP+assistant)==null);
+  AiPolicy.allowed(SystemAiSettings.read(store),assistant);
+  SystemAiSettings.writePatch(store,new JSONObject().put("apps",new JSONObject().put(assistant,false)));
+  try{AiPolicy.allowed(SystemAiSettings.read(store),assistant);throw new AssertionError("assistant AI should be paused");}catch(SecurityException expected){}
+ }
+
+ /** The default-on assistant has no persisted toggle; its text scene still needs a route after upgrade or first boot. */
  static void assistantTextRoute()throws Exception{
   String scene="org.agentos.assistant.text";
   // Upgrade: slots already migrated, main assistant route chosen, text scene never bound.

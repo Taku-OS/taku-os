@@ -70,6 +70,11 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error("SOURCE_UNAVAILABLE").toString());
             return out;
         }
+        boolean foreground = method.startsWith("foreground/");
+        if (foreground && !ForegroundAccess.allowed(ctx, caller)) {
+            out.putString("result", error("PERMISSION_DENIED").toString());
+            return out;
+        }
         boolean diningPoll = method.startsWith("dining/poll/");
         boolean diningCallback = method.equals("dining/poll/send-native-v1");
         if (diningCallback && caller != 0 && caller != android.os.Process.SYSTEM_UID) {
@@ -81,7 +86,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 out.putString("result", error("WORKSPACE_PERMISSION_DENIED").toString());
                 return out;
             }
-        } else {
+        } else if (!foreground) {
             String denied = AgentOpenAccessPolicy.denial(method,
                     scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
             if (denied != null) {
@@ -157,7 +162,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             }
             if (diningCallback) return transport(out, DiningPollAccess.brokerCallback(context, input), caller);
             JSONObject result;
-            if (diningPoll) result = DiningPollAccess.execute(context, method, input);
+            if (foreground) result = NativeClient.exchange(new JSONObject().put("op","foreground")
+                    .put("callerUid",caller).put("action",method.substring(11)).put("params",input));
+            else if (diningPoll) result = DiningPollAccess.execute(context, method, input);
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
             else if (method.startsWith("events/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
@@ -223,6 +230,13 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.equals("jev/enable")) { only(input); result = AiConnections.enableJev(getContext()); }
             else if (method.equals("jev/connect")) { only(input, "key"); result = AiConnections.connectJev(getContext(), input.getString("key")); }
             else if (method.equals("sessions/removals")) result = NativeClient.exchange(input.put("op", "sessionRemovals"));
+            else if (method.equals("attention/list")) {
+                // Every conversation's unanswered ask_user / confirm_action cards, oldest first;
+                // answer one with requests/respond using its threadId and key.
+                only(input);
+                org.json.JSONArray pending = NativeClient.exchange(new JSONObject().put("op", "pendingPhoneQuestions")).optJSONArray("requests");
+                result = new JSONObject().put("requests", pending == null ? new org.json.JSONArray() : pending);
+            }
             else if (method.startsWith("workspaces/")) result = WorkspaceCommands.call(context, method, input, caller);
             else if (method.startsWith("capture/")) result = AssistantCaptureBackend.execute(context, method, input);
             else if (method.startsWith("accounts/")) {
@@ -232,7 +246,11 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, agent);
             else if (method.equals("manageAssistant")) result = AssistantManagement.execute(context, AssistantManagement.parse(arg), extras);
             else if (method.equals("readTaskDetail")) {
-                result = TaskDetails.read(context.getFilesDir(), AgentGatewayProtocol.request(method, arg).getString("taskId"));
+                // Result text and turn binding stay with trusted Taku callers; a granted third-party
+                // app keeps the public summary it always had.
+                String taskId = AgentGatewayProtocol.request(method, arg).getString("taskId");
+                result = AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL)
+                        ? TaskDetails.read(context.getFilesDir(), taskId) : TaskDetails.readSummary(context.getFilesDir(), taskId);
             } else if (TURN_CONTROL.contains(method)) {
                 JSONObject validated = AgentGatewayProtocol.request(method, arg);
                 String thread = validated.getString("threadId");

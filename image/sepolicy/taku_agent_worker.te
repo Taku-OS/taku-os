@@ -88,6 +88,10 @@ allow taku_agent_worker taku_data_file:{ file lnk_file sock_file } create_file_p
 allow taku_agent_worker self:unix_stream_socket { create_stream_socket_perms connectto };
 allow taku_agent_worker taku_broker:unix_stream_socket connectto;
 allow taku_agent_worker taku_display:unix_stream_socket connectto;
+# Read-only pipe ends that platform apps return from ContentProvider.openFile (camera frames from
+# org.agentos.hardware, `content read` results). App domains already read each other's pipes; the worker
+# is not an app domain. Binder delivery (`fd use`) comes from binder_call above.
+allow taku_agent_worker platform_app_all:fifo_file { read getattr };
 
 # Compile-time guarantees enforced by secilc:
 # 1. Worker and app domains must never read or write plaintext credential storage.
@@ -97,3 +101,8 @@ neverallow taku_agent_worker taku_system_app:unix_stream_socket connectto;
 # 3. ADB shell must never access plaintext credentials or taku_system_app's token socket.
 neverallow shell taku_secret_file:{ dir file lnk_file sock_file fifo_file } *;
 neverallow shell taku_system_app:unix_stream_socket connectto;
+# 4. Hardware stays behind the hardware broker (org.agentos.hardware): the worker reaches the camera and
+#    connected devices only through its provider and the pipes it returns, never the services or nodes.
+neverallow taku_agent_worker { cameraserver_service usb_service bluetooth_manager_service }:service_manager find;
+neverallow taku_agent_worker { usb_device camera_device }:chr_file *;
+neverallow taku_agent_worker { usb_device camera_device }:dir *;

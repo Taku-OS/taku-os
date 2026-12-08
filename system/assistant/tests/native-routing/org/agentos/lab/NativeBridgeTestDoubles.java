@@ -13,6 +13,11 @@ import org.json.JSONObject;
 
 /** Host-only endpoints. NativeBridge and its confirmation validation are production sources. */
 final class PhoneNativeTools {
+    static String toolName(JSONObject call) {
+        String name=call.optString("tool");
+        name=name.substring(Math.max(name.lastIndexOf('.'),name.lastIndexOf('/'))+1);
+        return name.startsWith("taku_phone__")?name.substring(12):name;
+    }
     @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
     static boolean observedAction(JSONObject call){return false;}
     static JSONObject bindActionTarget(JSONObject call){return call;}
@@ -269,4 +274,14 @@ final class ThreadActivity {
     static JSONObject markRead(String thread, long now) {
         throw new AssertionError("Thread activity is outside this fixture");
     }
+}
+
+/** No Android controller runs in routing tests; frame/approval logic has its own executable tests. */
+final class ForegroundControl {
+    static boolean tool(String name){return name.startsWith("foreground_")||name.equals("open_foreground_app");}
+    static JSONObject access(int uid,JSONObject input)throws IOException{throw new IOException("NO_ANDROID_IN_HOST_TEST");}
+    static void stopTurn(String thread,String turn){}
+    static void stopAll(){}
+    static void bindConfirmation(JSONObject params){}
+    static void answered(JSONObject params,JSONObject answer,String receipt){}
 }

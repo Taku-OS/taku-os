@@ -14,12 +14,16 @@ for notice in LICENSE.txt COPYRIGHT.txt NOTICE.txt; do
 done
 mkdir -p "$MODULE/out/dex"
 python3 scripts/aosp-test-keys.py out/development-signing
-"$KOTLINC" "$MODULE"/contract/org/agentos/audio/*.kt "$MODULE"/client/org/agentos/audio/*.kt "$MODULE"/src/org/agentos/audio/*.kt -jvm-target 17 -include-runtime -classpath "$ANDROID_JAR:$MODULE/out/sdk/classes.jar:$NETWORK_CP" -d "$MODULE/out/classes.jar"
+# Live Talk's camera comes from the hardware broker through its client library.
+rm -rf "$MODULE/out/hardware-client" && mkdir -p "$MODULE/out/hardware-client"
+"$JDK/bin/javac" -Xlint:all -Werror --release 17 -cp "$ANDROID_JAR" -d "$MODULE/out/hardware-client" system/hardware/client/org/agentos/hardware/client/*.java
+"$JDK/bin/jar" --create --file "$MODULE/out/hardware-client.jar" -C "$MODULE/out/hardware-client" .
+"$KOTLINC" "$MODULE"/contract/org/agentos/audio/*.kt "$MODULE"/client/org/agentos/audio/*.kt "$MODULE"/src/org/agentos/audio/*.kt -jvm-target 17 -include-runtime -classpath "$ANDROID_JAR:$MODULE/out/sdk/classes.jar:$NETWORK_CP:$MODULE/out/hardware-client.jar" -d "$MODULE/out/classes.jar"
 "$KOTLINC" "$MODULE"/contract/org/agentos/audio/AudioContract.kt "$MODULE"/client/org/agentos/audio/*.kt -jvm-target 17 -include-runtime -classpath "$ANDROID_JAR" -d "$MODULE/out/audio-client.jar"
 mkdir -p "$MODULE/out/bridge-dex"
 "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$MODULE/out/bridge-dex" "$MODULE/out/audio-client.jar"
 "$JDK/bin/jar" --create --file "$MODULE/out/audio-bridge.jar" -C "$MODULE/out/bridge-dex" classes.dex
-"$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$MODULE/out/dex" "$MODULE/out/classes.jar" "$MODULE/out/sdk/classes.jar" "$MODULE/out/network/okhttp-4.12.0.jar" "$MODULE/out/network/okio-jvm-3.6.0.jar" "$MODULE/out/network/msgpack-core-0.9.10.jar"
+"$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$MODULE/out/dex" "$MODULE/out/classes.jar" "$MODULE/out/hardware-client.jar" "$MODULE/out/sdk/classes.jar" "$MODULE/out/network/okhttp-4.12.0.jar" "$MODULE/out/network/okio-jvm-3.6.0.jar" "$MODULE/out/network/msgpack-core-0.9.10.jar"
 "$TOOLS/aapt2" compile --dir "$MODULE/res" -o "$MODULE/out/resources.zip"
 "$TOOLS/aapt2" link -o "$MODULE/out/unsigned.apk" -I "$ANDROID_JAR" --manifest "$MODULE/AndroidManifest.xml" -A "$MODULE/out/assets" "$MODULE/out/resources.zip"
 python3 - "$MODULE" <<'PY'

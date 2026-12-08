@@ -33,8 +33,8 @@ class SepolicyContractTests(unittest.TestCase):
     def test_display_can_use_thermal_service_and_surfaceflinger_vsync_channel(self):
         display = self.read_te('taku_display.te')
         self.assertIn('thermal_service', display)
-        self.assertIn('allow taku_display surfaceflinger:unix_stream_socket { read write };', display)
-        self.assertNotRegex(display, r'allow taku_display surfaceflinger:unix_stream_socket[^;]*(?:connectto|create)')
+        self.assertIn('allow taku_display surfaceflinger:unix_stream_socket { read write getattr getopt shutdown };', display)
+        self.assertNotRegex(display, r'allow taku_display surfaceflinger:unix_stream_socket[^;]*(?:connectto|create|setopt|bind|listen|accept)')
 
     def read_te(self, name):
         return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
@@ -81,6 +81,23 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertRegex(runtime_rc, r'service taku_netguard\b[\s\S]*?\bgroup root system shell\b')
         self.assertRegex(runtime_rc, r'service taku_broker\b[\s\S]*?\bgroup system shell inet input graphics\b')
         self.assertRegex(runtime_rc, r'service taku_display\b[\s\S]*?\bgroup system shell inet input graphics\b')
+
+    def test_broker_transitions_only_at_the_dedicated_display_entry(self):
+        contexts = self.read_te('file_contexts')
+        prefix = re.escape('/(system_ext|system/system_ext)/bin/')
+        self.assertRegex(contexts, rf'(?m)^{prefix}taku-display-host\s+u:object_r:taku_display_exec:s0$')
+        self.assertRegex(contexts, rf'(?m)^{prefix}taku-runtime-start\s+u:object_r:taku_runtime_exec:s0$')
+        policy = '\n'.join(re.sub(r'#[^\n]*', '', p.read_text()) for p in SEPOLICY_DIR.glob('*.te'))
+        self.assertIn('domain_auto_trans(taku_broker, taku_display_exec, taku_display)', policy)
+        self.assertIn('allow taku_display taku_broker:fd use;', policy)
+        self.assertRegex(policy, r'allow\s+\{[^}]*\bshell\b[^}]*\}\s+taku_display_exec:file[^;]*execute_no_trans')
+        self.assertNotRegex(policy, r'domain_auto_trans\([^,]*(?:\bshell\b|taku_agent_worker)[^,]*,\s*taku_display_exec\b')
+        # broker-setup execs the shared launcher again after unlock.
+        self.assertRegex(policy, r'allow taku_broker\s+[^;]*\btaku_runtime_exec\b[^;]*:file[^;]*execute_no_trans')
+        self.assertNotRegex(policy, r'domain_auto_trans\(\s*taku_broker\s*,\s*taku_runtime_exec\s*,')
+        self.assertNotRegex(policy, r'type_transition\s+taku_broker\s+taku_runtime_exec:process')
+        self.assertNotRegex(policy, r'(?:hal_client_domain\(taku_broker,\s*hal_graphics_allocator|gpu_sphal_use\(taku_broker\))')
+        self.assertNotRegex(policy, r'allow taku_broker\s+[^;]*(?:dmabuf_system_heap_device|gpu_device|hal_graphics_composer:fd|surfaceflinger:unix_stream_socket)')
 
     def test_generic_system_app_and_untrusted_app_have_no_broker_or_data_access(self):
         """C2 (P1-5b) & C3 (P1-6): scope system_app to taku_system_app and block untrusted_app_all."""
@@ -244,10 +261,17 @@ class SepolicyContractTests(unittest.TestCase):
             am = root / 'am'
             am.write_text('#!/bin/sh\necho RUNNING_UNLOCKED\n', encoding='utf-8')
             am.chmod(0o755)
+            host = root / 'taku-display-host'
+            host.write_text((ROOT / 'system/display/taku-display-host').read_text()
+                            .replace('/system/bin/sh', '/bin/sh')
+                            .replace('/data/local/agentos/tmp', str(root / 'tmp'))
+                            .replace('/system/bin/app_process', str(app_process)))
+            host.chmod(0o755)
             launcher = root / 'start'
             launcher.write_text(
                 (ROOT / 'image/runtime/start').read_text(encoding='utf-8')
                 .replace('/system/bin/app_process', str(app_process))
+                .replace('/system_ext/bin/taku-display-host', str(host))
                 .replace('/system/bin/am', str(am))
                 .replace('/data/local/agentos', str(root)),
                 encoding='utf-8',

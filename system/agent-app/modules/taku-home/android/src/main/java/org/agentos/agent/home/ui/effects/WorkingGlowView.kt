@@ -21,6 +21,8 @@ internal class WorkingGlowView(
 ) : View(context), Choreographer.FrameCallback {
   private val glow = ScreenEdgeGlow()
   private val paint = Paint()
+  private var foregroundControl = false
+  fun setForegroundControl(active: Boolean) { foregroundControl = active; invalidate() }
   private var previousFrame = 0L
   private var scheduled = false
   private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -78,7 +80,7 @@ internal class WorkingGlowView(
     val density = resources.displayMetrics.density
     val radius = rootWindowInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat() ?: (48f * density)
     glow.update(width.toFloat(), height.toFloat(), radius, density, clock.timeSeconds, clock.level,
-      still = !ValueAnimator.areAnimatorsEnabled(), windowAlpha = windowAlpha)
+      still = !ValueAnimator.areAnimatorsEnabled(), windowAlpha = windowAlpha, intensity = if (foregroundControl) 2.4f else 1f)
     paint.shader = glow.shader
     canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
   }
