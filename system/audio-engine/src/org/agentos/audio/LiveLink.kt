@@ -85,12 +85,20 @@ internal object LiveLink {
     fun attemptDeadline(state: State, now: Long, timeoutMs: Long): Long =
         if(state is State.Reconnecting) minOf(now + timeoutMs, state.budgetEnd) else now + timeoutMs
 
+    /**
+     * Whether a connect attempt whose [deadline] (0 = none) has passed at [now]. A handshake that
+     * completes at or after it is not accepted: the attempt counts as a CONNECT_TIMEOUT instead, so a
+     * late connection never stretches the outage past its budget.
+     */
+    fun expired(deadline: Long, now: Long): Boolean = deadline != 0L && now >= deadline
+
     fun reduce(state: State, input: Input): Pair<State, List<Effect>> {
         if(state is State.Ended) return state to emptyList()
         return when(input) {
             is Input.Ready -> when(state) {
                 is State.Connecting -> State.Connected() to emptyList()
-                is State.Reconnecting -> State.Connected(state.hotSince) to emptyList()
+                // A replacement that became ready only after its outage's budget ran out is not accepted.
+                is State.Reconnecting -> if(input.now < state.budgetEnd) State.Connected(state.hotSince) to emptyList() else same(state)
                 else -> same(state)
             }
             is Input.Hot -> withHot(state, input.now)

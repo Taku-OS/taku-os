@@ -78,6 +78,11 @@ fun main() {
     step(State.Reconnecting(1, 70_000), Input.Lost("CONNECT_TIMEOUT", 31_000, true), State.Retrying(2, 33_000, 70_000), Effect.Reconnecting(2))
     step(State.Reconnecting(1, 70_000), Input.Lost("PROVIDER_AUTH_FAILED", 31_000, true), State.Ended("PROVIDER_AUTH_FAILED"), Effect.End("PROVIDER_AUTH_FAILED"))
     step(State.Reconnecting(1, 70_000), Input.Ready(12_000), State.Connected())
+    // R16-m1: a replacement ready at or after its outage's budget end is not accepted (the driver reports it as a timeout).
+    step(State.Reconnecting(1, 70_000), Input.Ready(70_000), State.Reconnecting(1, 70_000))
+    step(State.Reconnecting(1, 70_000, 300), Input.Ready(70_001), State.Reconnecting(1, 70_000, 300))
+    step(State.Reconnecting(1, 70_000), Input.Lost("CONNECT_TIMEOUT", 70_000, true), State.Cold, Effect.GoCold(LiveLink.NETWORK_LOST))
+    check(!LiveLink.expired(0, 999_999) && !LiveLink.expired(70_000, 69_999) && LiveLink.expired(70_000, 70_000) && LiveLink.expired(70_000, 70_001))
     // Out of budget: the next backoff would end past budgetEnd.
     step(State.Reconnecting(5, 70_000), Input.Lost("NETWORK_FAILED", 50_000, true), State.Cold, Effect.GoCold(LiveLink.NETWORK_LOST))
     step(State.Reconnecting(5, 70_000), Input.Lost("NETWORK_FAILED", 50_000, false), State.Ended("NETWORK_FAILED"), Effect.End("NETWORK_FAILED"))

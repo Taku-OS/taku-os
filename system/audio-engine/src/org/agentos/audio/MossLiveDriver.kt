@@ -89,6 +89,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
      * session), but a pause is the user's stop: requests queued before it never run after it.
      */
     private val pauseEpoch = AtomicLong()
+    /** Worker only: the [pauseEpoch] the last handled MuteChanged applied. */
+    private var mutesApplied = 0L
     private val failure = AtomicReference<String?>()
     /** A socket of connection generation `first` reported a retryable loss (`second`); the worker feeds it to [link]. */
     private val lost = AtomicReference<Pair<Long, String>?>()
@@ -723,6 +725,12 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 stopVideo(item.reason)
             }
             Work.MuteChanged -> {
+                // Epoch first, then the flag: live() sets the flag before bumping the epoch. A pause and a
+                // resume both queued before this runs are applied here together; the second item finds
+                // nothing new and must not tear down the connection this one opens.
+                val epoch = pauseEpoch.get()
+                if(epoch == mutesApplied) return
+                mutesApplied = epoch
                 cue(cuePolicy.idle("muted", SystemClock.elapsedRealtime()))
                 heldSpeech = null
                 if(muted.get()) robot?.disconnected("mute")
@@ -740,7 +748,10 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 }
                 io = null
                 input = null; output = null; audioContext = null; turns.clear(); retired.clear(); calls.clear(); seenCalls.clear(); asyncReplyUntil = 0L
-                link(if(muted.get()) LiveLink.Input.Mute else LiveLink.Input.Unmute)
+                // Every handled change revoked the connection: the link always passes through Paused, so
+                // retry, rotation and outage budget of the old connection never carry into the new one.
+                link(LiveLink.Input.Mute)
+                if(!muted.get()) link(LiveLink.Input.Unmute)
                 if(muted.get()) {
                     if(!announced) { announced = true; sink.ready() }
                     sink.live(LiveAudioEvent.Mic(true))
@@ -902,7 +913,14 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(!audio.capturing) audio.startCapture()
     }
 
+    /** A handshake that completes at or after this attempt's deadline times it out instead of connecting. */
+    private fun checkConnectDeadline() {
+        if(LiveLink.expired(connectDeadline, SystemClock.elapsedRealtime()))
+            throw AudioFailure("CONNECT_TIMEOUT", "Live Talk did not become ready")
+    }
+
     private fun ready() {
+        checkConnectDeadline()
         // The dialing pulse stops before anything below can start the microphone or send preroll.
         cue(cuePolicy.beforeCapture(SystemClock.elapsedRealtime()))
         // Handoff keeps post-keyword speech locally while the socket negotiates. Release before AEC.
@@ -922,6 +940,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         tracker?.put("audioWaitMs", audioDone - waitStart)
         tracker?.put("audioIoStartMs", ((tracker.value("audioPrepareMs") as? Long) ?: 0L) + (audioDone - captureStart))
         if(!captureAllowed()) return
+        // Preparing the audio route can block; the attempt may have run out meanwhile.
+        checkConnectDeadline()
         send(MossWireProtocol.micState(true))
         connected = true; connectDeadline = 0
         lastActivity = SystemClock.elapsedRealtime()
