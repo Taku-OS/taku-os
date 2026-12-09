@@ -39,9 +39,9 @@ export default function ComponentsPage() {
   return <ComponentGallery assetBase={assetBase}/>;
 }
 
-/** `?connectors=connected|signed-out|new`: the Connector page on a deterministic fixture (never on-device). */
+/** `?connectors=connected|signed-out|new|unavailable`: the Connector page on a deterministic fixture (never on-device). */
 function ConnectorsShot({variant}: {variant: string}) {
-  const [gateway] = useState(() => createFixtureConnectorGateway(variant === 'signed-out' || variant === 'new' ? variant : 'connected'));
+  const [gateway] = useState(() => createFixtureConnectorGateway(variant === 'signed-out' || variant === 'new' || variant === 'unavailable' ? variant : 'connected'));
   // On a device the page sits on the chat's blurred window; the catalog stands in its dark fallback.
   return <View style={styles.dark}><ConnectorsScreen gateway={gateway}/></View>;
 }

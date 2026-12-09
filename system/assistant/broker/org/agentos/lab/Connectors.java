@@ -102,10 +102,22 @@ final class Connectors {
     /** A failure with a stable code for the page, the open-access caller and the model. */
     static final class Failure extends IOException {
         final String code;
+        /** For a gateway answer: its HTTP status, its own error code and Cloudflare's request id, to find it in the gateway's logs. */
+        int status;
+        String gatewayCode = "", ray = "";
 
         Failure(String code, String message) {
             super(message);
             this.code = code;
+        }
+
+        /** {@code {status, code, ray}} of the gateway answer behind this failure; empty when there was none. */
+        JSONObject gateway() throws org.json.JSONException {
+            JSONObject gateway = new JSONObject();
+            if (status != 0) gateway.put("status", status);
+            if (!gatewayCode.isEmpty()) gateway.put("code", gatewayCode);
+            if (!ray.isEmpty()) gateway.put("ray", ray);
+            return gateway;
         }
     }
 
@@ -173,7 +185,7 @@ final class Connectors {
     JSONObject control(JSONObject input) throws Exception {
         String action = input.optString("action", "list");
         switch (action) {
-            case "list": return list();
+            case "list": return list().result;
             case "connect": return connect(find(input));
             case "disconnect": return disconnect(find(input));
             case "tools": return tools(find(input), input.optString("query"), input.optInt("limit", 20));
@@ -204,20 +216,47 @@ final class Connectors {
         return ((String) value).trim();
     }
 
+    /** A list answer, and the gateway failure behind it when the connections could not be read fresh. */
+    private static final class Listing {
+        final JSONObject result;
+        /** Null when the gateway answered the refresh. */
+        final Failure failure;
+        /** False when no connections could be read at all: every app shows as available, which may be wrong. */
+        final boolean known;
+
+        Listing(JSONObject result, Failure failure, boolean known) {
+            this.result = result; this.failure = failure; this.known = known;
+        }
+    }
+
     /**
      * Every catalog app with its state: {@code connected}, {@code authorizing} (the user started a
      * sign-in that has not finished, or the connection needs signing in again) or {@code available}.
      * Signed out, the list still answers with {@code signedIn: false} and nothing connected.
+     *
+     * A gateway that fails does not take the catalog away either. The answer then carries the
+     * failure's {@code code} and {@code gateway: {status, code, ray}}; the states come from the
+     * gateway's last stored connections ({@code stale: true}) or, when those cannot be read
+     * either, are unknown ({@code statesKnown: false}, every app {@code available}).
      */
-    private JSONObject list() throws Exception {
+    private Listing list() throws Exception {
         JSONObject projection = null;
         String signInCode = null;
+        Failure failed = null;
         String account = account();
         try {
             projection = request("GET", "/v1/projection?refresh=manual", null, READ_TIMEOUT_MS).optJSONObject("projection");
         } catch (Failure failure) {
-            if (!failure.code.equals("SIGN_IN_REQUIRED") && !failure.code.equals("ACCOUNT_SETUP_REQUIRED")) throw failure;
-            signInCode = failure.code;
+            if (failure.code.equals("SIGN_IN_REQUIRED") || failure.code.equals("ACCOUNT_SETUP_REQUIRED")) signInCode = failure.code;
+            else {
+                failed = failure;
+                // The refresh asks Composio; the stored connections may still be readable without it.
+                if (!failure.code.equals("OFFLINE")) try {
+                    projection = request("GET", "/v1/projection", null, READ_TIMEOUT_MS).optJSONObject("projection");
+                } catch (Failure alsoFailed) {
+                    // Nothing is known about the connections right now.
+                }
+            }
         }
         Map<String, JSONObject> connected = new LinkedHashMap<>(), attention = new LinkedHashMap<>();
         JSONArray items = projection == null ? null : projection.optJSONArray("items");
@@ -266,10 +305,15 @@ final class Connectors {
         }
         if (changed) writeState(state);
         }
-        checked = projection == null || account == null ? null : new Checked(account, clock.now(), connectedIds);
-        JSONObject result = new JSONObject().put("signedIn", projection != null).put("apps", apps);
+        checked = projection == null || account == null || failed != null ? null : new Checked(account, clock.now(), connectedIds);
+        JSONObject result = new JSONObject().put("signedIn", signInCode == null).put("apps", apps);
         if (signInCode != null) result.put("code", signInCode);
-        return result;
+        if (failed != null) {
+            result.put("code", failed.code).put("gateway", failed.gateway());
+            if (projection != null) result.put("stale", true);
+            else result.put("statesKnown", false);
+        }
+        return new Listing(result, failed, projection != null || failed == null);
     }
 
     /**
@@ -450,7 +494,10 @@ final class Connectors {
         Checked recent = checked;
         if (recent != null && clock.now() - recent.at < CONNECTED_CHECK_MS && recent.connected.contains(app.id)
                 && recent.account.equals(account())) return;
-        JSONArray apps = list().getJSONArray("apps");
+        Listing listing = list();
+        // Not knowing is not the same as not connected.
+        if (!listing.known) throw listing.failure;
+        JSONArray apps = listing.result.getJSONArray("apps");
         for (int index = 0; index < apps.length(); index++) {
             JSONObject entry = apps.getJSONObject(index);
             if (entry.getString("id").equals(app.id)) {
@@ -559,7 +606,7 @@ final class Connectors {
             HttpURLConnection connection;
             int status = 0;
             boolean sent = false;
-            String text;
+            String text, ray;
             try {
                 connection = (HttpURLConnection) URI.create(base + path).toURL().openConnection();
                 connection.setRequestMethod(method);
@@ -578,6 +625,7 @@ final class Connectors {
                     sent = true;
                 }
                 status = connection.getResponseCode();
+                ray = connection.getHeaderField("cf-ray");
                 text = read(status >= 400 ? connection.getErrorStream() : connection.getInputStream());
             } catch (Failure failure) {
                 // Too much data came back. For a change that the gateway accepted, the change is done.
@@ -601,7 +649,11 @@ final class Connectors {
                 continue;
             }
             if (changes && status >= 500 && status != 501) throw unknownOutcome();
-            throw failure(status, json);
+            Failure failure = failure(status, json);
+            failure.status = status;
+            failure.gatewayCode = bounded(json.optString("code", json.opt("error") instanceof String ? json.optString("error") : ""));
+            failure.ray = bounded(ray == null ? "" : ray);
+            throw failure;
         }
     }
 
@@ -623,7 +675,13 @@ final class Connectors {
         if (status == 402) return new Failure("CREDITS_EXHAUSTED", "This app is unavailable right now");
         if (status == 501) return new Failure("GATEWAY_UNAVAILABLE", "Connectors are not available on this service");
         if (status >= 400 && status < 500) return new Failure("INVALID_ARGUMENT", message.isEmpty() ? "The request was rejected" : message);
-        return new Failure("GATEWAY_ERROR", "The connector service failed. Try again later");
+        return new Failure("GATEWAY_ERROR", "The connector service failed (HTTP " + status + "). Try again later");
+    }
+
+    /** A gateway-supplied identifier, kept short and plain before it is passed on. */
+    private static String bounded(String value) {
+        String plain = value.replaceAll("[^A-Za-z0-9_.:-]", "");
+        return plain.substring(0, Math.min(plain.length(), 80));
     }
 
     private static String read(InputStream stream) throws IOException {

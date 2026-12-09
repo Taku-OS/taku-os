@@ -23,7 +23,7 @@ import {AgentGatewayError} from '../native/agent';
 import {useTakuFonts} from '../theme/useTakuFonts';
 import {SectionTitle} from '../plugins/PluginUi';
 import {ConnectorLogo} from './ConnectorLogo';
-import {connectedApps, connectorDescription, connectorErrorKey, connectorSections, type ConnectorApp} from './model';
+import {connectedApps, connectorDescription, connectorErrorKey, connectorSections, connectorServiceKey, type ConnectorApp} from './model';
 import {connectorErrorCode, connectorGateway, useConnectors, type ConnectorGateway} from './repository';
 
 type Language = 'en' | 'zh';
@@ -108,6 +108,15 @@ export function ConnectorsScreen({gateway = connectorGateway}: {gateway?: Connec
           </Text>
           <View style={[styles.button, styles.buttonStrong]}>
             <Text style={[chatType.bodyMdMedium(language === 'zh'), styles.onStrong]}>{t('connectorSignInAction')}</Text>
+          </View>
+        </Pressable>}
+        {!connectors.loading && !!connectors.serviceCode && <Pressable testID="connectors-unavailable" accessibilityRole="button"
+          onPress={() => { void connectors.refresh(); }} style={({pressed}) => [styles.signIn, pressed && styles.pressed]}>
+          <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.secondary, styles.grow]}>
+            {t(connectorServiceKey(connectors.serviceCode, connectors.statesKnown))}
+          </Text>
+          <View style={[styles.button, styles.buttonPlain]}>
+            <Text style={[chatType.bodyMdMedium(language === 'zh'), styles.primary]}>{t('connectorRetry')}</Text>
           </View>
         </Pressable>}
         {connected.length > 0 && <View style={styles.section}>

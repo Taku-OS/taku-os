@@ -17,9 +17,10 @@ const catalog: [id: string, name: string, category: string, kind?: 'instant'][] 
 
 /**
  * `connected`: Gmail, Google Calendar and Notion connected and Slack waiting to be authorized;
- * `new`: signed in with nothing connected; `signed-out`: no Taku account.
+ * `new`: signed in with nothing connected; `signed-out`: no Taku account; `unavailable`: signed in
+ * while the connector service fails, so nothing is known about the connections.
  */
-export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'signed-out' = 'connected'): ConnectorGateway {
+export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'signed-out' | 'unavailable' = 'connected'): ConnectorGateway {
   const apps: ConnectorApp[] = catalog.map(([id, name, category, kind]) => ({id, name, category, kind: kind ?? 'oauth', state: 'available'}));
   const find = (id: string) => apps.find(app => app.id === id);
   if (variant === 'connected') {
@@ -31,7 +32,8 @@ export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'si
   const signedIn = variant !== 'signed-out';
   return {
     async list(): Promise<ConnectorList> {
-      return {signedIn, ...(signedIn ? {} : {code: 'SIGN_IN_REQUIRED'}), apps: apps.map(app => ({...app}))};
+      return {signedIn, ...(signedIn ? {} : {code: 'SIGN_IN_REQUIRED'}), ...(variant === 'unavailable' ? {code: 'GATEWAY_ERROR', statesKnown: false} : {}),
+        apps: apps.map(app => ({...app}))};
     },
     async connect(id) {
       const app = find(id);

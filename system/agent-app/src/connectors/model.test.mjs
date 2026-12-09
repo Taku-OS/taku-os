@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {connectedApps, connectorDescriptions, connectorErrorKey, connectorSections, parseConnectorList} from './model.ts';
+import {connectedApps, connectorDescriptions, connectorErrorKey, connectorSections, connectorServiceKey, parseConnectorList} from './model.ts';
 import {createFixtureConnectorGateway} from './fixtureGateway.ts';
 
 const app = (id, name, category, state = 'available', extra = {}) => ({id, name, category, kind: 'oauth', state, ...extra});
@@ -44,6 +44,18 @@ test('the list parser keeps valid entries and drops malformed ones', () => {
   assert.equal(list.apps[2].kind, 'instant');
   assert.deepEqual(parseConnectorList({signedIn: false, code: 'SIGN_IN_REQUIRED'}), {signedIn: false, code: 'SIGN_IN_REQUIRED', apps: []});
   assert.deepEqual(parseConnectorList(null), {signedIn: false, apps: []});
+});
+
+test('a service failure keeps the catalog and says what is wrong', async () => {
+  const list = parseConnectorList({signedIn: true, code: 'GATEWAY_ERROR', statesKnown: false, gateway: {status: 500},
+    apps: [{id: 'gmail', name: 'Gmail', category: 'communication', kind: 'oauth', state: 'available'}]});
+  assert.deepEqual([list.signedIn, list.code, list.statesKnown, list.apps.length], [true, 'GATEWAY_ERROR', false, 1]);
+  assert.equal(connectorServiceKey('GATEWAY_ERROR', false), 'connectorUnavailable');
+  assert.equal(connectorServiceKey('GATEWAY_ERROR', true), 'connectorOutOfDate');
+  assert.equal(connectorServiceKey('OFFLINE', false), 'connectorOffline');
+  assert.equal(connectorServiceKey('RATE_LIMITED', true), 'connectorBusy');
+  const unavailable = await createFixtureConnectorGateway('unavailable').list();
+  assert.deepEqual([unavailable.signedIn, unavailable.code, unavailable.statesKnown, unavailable.apps.length], [true, 'GATEWAY_ERROR', false, 22]);
 });
 
 test('failure codes map to their messages', () => {

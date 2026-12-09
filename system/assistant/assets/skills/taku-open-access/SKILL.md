@@ -411,7 +411,7 @@ Connectors link the signed-in Taku account to outside apps and services (Gmail, 
 A=content://org.agentos.assistant.open-access
 # Every app with its state: connected | authorizing | available. Scope taku.control.
 content call --uri $A --method connectors/list
-# {signedIn, code?, apps:[{id,name,category,kind:"oauth"|"instant",state,readOnly?,needsAttention?,accountLabel?}]}
+# {signedIn, code?, gateway?:{status,code?,ray?}, stale?, statesKnown?, apps:[{id,name,category,kind:"oauth"|"instant",state,readOnly?,needsAttention?,accountLabel?}]}
 # Start or resume connecting. Trusted callers only (root, system, shell, platform-signed).
 content call --uri $A --method connectors/connect --arg '{"id":"gmail"}'
 # {id,state:"authorizing",authorizeUrl} for a sign-in app: the user must open authorizeUrl and sign in.
@@ -426,6 +426,7 @@ content call --uri $A --method connectors/execute --arg '{"id":"gmail","tool":"G
 
 App ids: `gmail`, `slack`, `discord`, `zoom`, `google-meet`, `notion`, `google-calendar`, `google-docs`, `google-sheets`, `google-slides`, `google-drive`, `google-tasks`, `instagram`, `reddit`, `youtube`, `figma`, `higgsfield`, `google-photos`, `github`, `google-ads`, `google-maps`, `yelp`.
 
+- `connectors/list` always answers with the catalog. `code` says why it is not a fresh signed-in list: `SIGN_IN_REQUIRED` or `ACCOUNT_SETUP_REQUIRED` with `signedIn:false`, or a service failure (`GATEWAY_ERROR`, `RATE_LIMITED`, `OFFLINE`, `GATEWAY_UNAVAILABLE`) with `signedIn:true`. After a service failure `gateway` carries the failed answer's HTTP `status`, the gateway's own error `code` and the Cloudflare request id `ray` (quote these when reporting the failure), and the states are either the gateway's last stored ones (`stale:true`) or unknown (`statesKnown:false`, every app `available`; do not conclude an app is disconnected). Tool calls then fail with the same code rather than `NOT_CONNECTED`.
 - `authorizing` means a sign-in was started and not finished, or (`needsAttention`) the connection expired and the user must sign in again. `connect` returns the same `authorizeUrl` for 15 minutes; after that the app is `available` again. You cannot finish a sign-in for the user. Show them the Connector page or open the URL: `am start -a android.intent.action.VIEW -d "<authorizeUrl>"`.
 - A tool with risk `write` or `destructive` needs the user's agreement. In a conversation, `taku_connectors` `execute` shows the confirmation card itself and runs the tool only if the user confirms. Over open access, pass `"confirmed":true` only after the user agreed to that exact action; without it the answer is `CONFIRMATION_REQUIRED`. Third-party apps can never pass `confirmed`.
 - The confirmation card shows every argument the tool will run with, in full: a long value continues over several fields and extra arguments are shown as JSON. An action that does not fit the card (8 fields of 500 characters, 7 for a `destructive` tool) answers `TOO_LARGE_TO_CONFIRM` and nothing runs; shorten it or split it into smaller actions.

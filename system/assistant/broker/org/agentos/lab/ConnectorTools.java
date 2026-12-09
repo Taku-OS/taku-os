@@ -100,6 +100,8 @@ final class ConnectorTools {
                 }
                 JSONObject result = new JSONObject().put("connected", connected).put("notConnected", available);
                 if (!list.optBoolean("signedIn")) result.put("note", "The user is not signed in to their Taku account; connectors need it");
+                else if (list.has("gateway")) result.put("note", "The connector service is failing right now (" + list.optString("code") + "), so "
+                        + (list.optBoolean("stale") ? "this list may be out of date" : "which apps are connected is unknown; none is shown as connected") + ". Try again later");
                 return result;
             }
             case "search_tools":

@@ -28,7 +28,7 @@ public final class ConnectorsTest {
         final JSONArray items = new JSONArray();
         int revision = 1, status = 200, staleOnce;
         String expectedToken = "token-1";
-        boolean dropExecute, hugeExecute;
+        boolean dropExecute, hugeExecute, failRefresh;
 
         synchronized int count(String part) {
             int count = 0;
@@ -62,6 +62,8 @@ public final class ConnectorsTest {
                     // The request arrived and the connection dies without an answer.
                     exchange.close();
                     return;
+                } else if (failRefresh && path.contains("refresh=manual")) {
+                    code = 500; answer = new JSONObject().put("error", "failed");
                 } else if (status != 200) {
                     code = status; answer = new JSONObject().put("error", status == 428 ? "REGISTRATION_REQUIRED" : "failed");
                 } else if (path.startsWith("/integrations/composio/v1/projection/mutations")) {
@@ -98,6 +100,7 @@ public final class ConnectorsTest {
                     code = 404; answer = new JSONObject();
                 }
                 byte[] bytes = answer.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("cf-ray", "ray-test");
                 exchange.sendResponseHeaders(code, bytes.length);
                 exchange.getResponseBody().write(bytes);
             } catch (Exception failure) {
@@ -413,15 +416,33 @@ public final class ConnectorsTest {
             gateway.status = 428;
             JSONObject setup = call(connectors, "list", null);
             check(!setup.getBoolean("signedIn") && setup.getString("code").equals("ACCOUNT_SETUP_REQUIRED"), "unfinished registration");
+            // A failing gateway does not take the catalog away: the list says what failed and what it still knows.
+            gateway.connected("notion", "cr_notion", "ada@example.com");
             gateway.status = 429;
-            check(code(() -> call(connectors, "list", null)).equals("RATE_LIMITED"), "rate limit");
+            JSONObject limited = call(connectors, "list", null);
+            check(limited.getBoolean("signedIn") && limited.getString("code").equals("RATE_LIMITED") && limited.getJSONArray("apps").length() == 22, "rate limit keeps the catalog");
             gateway.status = 500;
-            check(code(() -> call(connectors, "list", null)).equals("GATEWAY_ERROR"), "gateway error");
+            JSONObject failing = call(connectors, "list", null);
+            check(failing.getString("code").equals("GATEWAY_ERROR") && !failing.getBoolean("statesKnown") && failing.getJSONArray("apps").length() == 22, "gateway error keeps the catalog");
+            check(failing.getJSONObject("gateway").getInt("status") == 500 && failing.getJSONObject("gateway").getString("code").equals("failed")
+                    && failing.getJSONObject("gateway").getString("ray").equals("ray-test"), "and says which answer failed");
+            check(app(failing, "notion").getString("state").equals("available"), "unknown states show as available");
+            check(code(() -> connectors.control(new JSONObject().put("action", "tools").put("id", "notion"))).equals("GATEWAY_ERROR"), "a tool call reports the failure, not a missing connection");
+            check(ConnectorTools.run(connectors, "list_apps", new JSONObject(), false).getString("note").contains("unknown"), "list_apps says the states are unknown");
+            // Only the refresh fails: the gateway's stored connections still answer.
             gateway.status = 200;
+            gateway.failRefresh = true;
+            JSONObject stale = call(connectors, "list", null);
+            check(stale.getString("code").equals("GATEWAY_ERROR") && stale.getBoolean("stale") && app(stale, "notion").getString("state").equals("connected"), "a failed refresh falls back to the stored connections");
+            check(connectors.control(new JSONObject().put("action", "tools").put("id", "notion")).has("tools"), "and tools still work from them");
+            gateway.failRefresh = false;
+            check(!call(connectors, "list", null).has("code"), "a working gateway reports no failure");
             check(code(() -> call(connectors, "connect", "nope")).equals("UNKNOWN_CONNECTOR"), "unknown app");
             check(code(() -> call(connectors, "frobnicate", null)).equals("UNSUPPORTED_CONNECTOR_ACTION"), "unknown action");
             gateway.server.stop(0);
-            check(code(() -> call(connectors, "list", null)).equals("OFFLINE"), "unreachable gateway");
+            JSONObject unreachable = call(connectors, "list", null);
+            check(unreachable.getString("code").equals("OFFLINE") && unreachable.getBoolean("signedIn") && unreachable.getJSONArray("apps").length() == 22, "unreachable gateway keeps the catalog");
+            check(code(() -> call(connectors, "connect", "gmail")).equals("OFFLINE"), "and connecting says it is unreachable");
         } finally {
             gateway.server.stop(0);
             for (File file : directory.listFiles()) file.delete();

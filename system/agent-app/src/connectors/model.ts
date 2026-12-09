@@ -11,7 +11,12 @@ export type ConnectorApp = {
   readOnly?: boolean; needsAttention?: boolean; accountLabel?: string;
 };
 
-export type ConnectorList = {signedIn: boolean; code?: string; apps: ConnectorApp[]};
+/**
+ * `code` is why the list is not a fresh, signed-in one: a sign-in code with `signedIn: false`, or a
+ * service failure (`GATEWAY_ERROR`, `OFFLINE`, ...) with the catalog still listed. After a failure
+ * the states are the service's last stored ones, or unknown when `statesKnown` is false.
+ */
+export type ConnectorList = {signedIn: boolean; code?: string; statesKnown?: boolean; apps: ConnectorApp[]};
 
 type Language = 'en' | 'zh';
 
@@ -96,7 +101,18 @@ export function parseConnectorList(value: unknown): ConnectorList {
       ...(typeof item.accountLabel === 'string' && item.accountLabel ? {accountLabel: item.accountLabel} : {}),
     }];
   });
-  return {signedIn: record.signedIn === true, ...(typeof record.code === 'string' ? {code: record.code} : {}), apps};
+  return {signedIn: record.signedIn === true, ...(typeof record.code === 'string' ? {code: record.code} : {}),
+    ...(record.statesKnown === false ? {statesKnown: false} : {}), apps};
+}
+
+/**
+ * The banner over the catalog when the list came back with a service failure: what is wrong and,
+ * when the states could not be read at all, that the buttons may not show what is connected.
+ */
+export function connectorServiceKey(code: string, statesKnown: boolean): 'connectorOffline' | 'connectorBusy' | 'connectorUnavailable' | 'connectorOutOfDate' {
+  if (code === 'OFFLINE') return 'connectorOffline';
+  if (code === 'RATE_LIMITED') return 'connectorBusy';
+  return statesKnown ? 'connectorOutOfDate' : 'connectorUnavailable';
 }
 
 /** The message key for a failed connect, disconnect or load. */

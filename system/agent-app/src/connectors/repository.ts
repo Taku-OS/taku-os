@@ -27,7 +27,10 @@ export const connectorGateway: ConnectorGateway = {
 export const connectorErrorCode = (error: unknown): string => error instanceof AgentGatewayError ? error.code : 'GATEWAY_UNAVAILABLE';
 
 export type Connectors = {
-  apps: ConnectorApp[]; signedIn: boolean; accountCode: string; loading: boolean; error: string; refresh: () => Promise<void>;
+  apps: ConnectorApp[]; signedIn: boolean; accountCode: string;
+  /** A service failure the list came back with (the catalog is still listed), and whether the states could be read. */
+  serviceCode: string; statesKnown: boolean;
+  loading: boolean; error: string; refresh: () => Promise<void>;
 };
 
 /**
@@ -35,13 +38,14 @@ export type Connectors = {
  * when the user comes back from authorizing in the browser.
  */
 export function useConnectors(gateway: ConnectorGateway = connectorGateway): Connectors {
-  const [state, setState] = useState({apps: [] as ConnectorApp[], signedIn: true, accountCode: '', loading: true, error: ''});
+  const [state, setState] = useState({apps: [] as ConnectorApp[], signedIn: true, accountCode: '', serviceCode: '', statesKnown: true, loading: true, error: ''});
   const latest = useRef(0);
   const refresh = useCallback(async () => {
     const request = ++latest.current;
     try {
       const list = await gateway.list();
-      if (request === latest.current) setState({apps: list.apps, signedIn: list.signedIn, accountCode: list.code ?? '', loading: false, error: ''});
+      if (request === latest.current) setState({apps: list.apps, signedIn: list.signedIn, accountCode: list.signedIn ? '' : list.code ?? '',
+        serviceCode: list.signedIn ? list.code ?? '' : '', statesKnown: list.statesKnown !== false, loading: false, error: ''});
     } catch (error) {
       if (request === latest.current) setState(current => ({...current, loading: false, error: connectorErrorCode(error)}));
     }
