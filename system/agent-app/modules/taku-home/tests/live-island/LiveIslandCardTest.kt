@@ -132,6 +132,33 @@ fun main() {
   val back = engineRetry.copy(connectionPhase = "connected", standby = "active")
   check(LiveIslandCard.status(back) == "Speaking" && LiveIslandCard.body(back) == "An old caption", "connected again")
   check(LiveIslandCard.payload(back).getJSONObject("compact").getJSONObject("a").getString("type") == "animation", "listening animation after reconnect")
+  // R9-m1: the engine's reconnect goes back-off → socket → handshake → connected; the capsule says
+  // reconnecting through every step and is back to normal only once connected.
+  for (phase in listOf("reconnecting", "connecting", "handshaking")) {
+    val step = engineRetry.copy(connectionPhase = phase)
+    check(LiveIslandCard.status(step) == "Reconnecting" && LiveIslandCard.title(step) == "Taku Live · reconnecting", "engine $phase capsule")
+    check(LiveIslandCard.body(step) == "Reconnecting to Live Talk…" && !LiveIslandCard.payload(step).toString().contains("old caption"), "engine $phase hides the old caption")
+    check(LiveIslandCard.status(step.copy(zh = true)) == "重连中", "engine $phase zh")
+    check(LiveIslandCard.payload(step).getJSONObject("compact").getJSONObject("a").getString("type") == "icon", "engine $phase: no listening animation")
+    check(LiveIslandCard.actions(step) == listOf(LiveIslandCard.OPEN, LiveIslandCard.MUTE, LiveIslandCard.STOP), "engine $phase keeps the actions")
+    check(LiveIslandCard.actions(step.copy(locked = true)) == listOf(LiveIslandCard.STOP) && !LiveIslandCard.payload(step.copy(locked = true)).toString().contains("old caption"), "engine $phase locked stays private")
+    check(LiveIslandCard.status(step.copy(lifecycle = "failed")) == "Disconnected", "engine $phase failed is not reconnecting")
+  }
+  // The session's first connection is still "Connecting", whatever step it is at.
+  for (phase in listOf("connecting", "handshaking")) {
+    check(LiveIslandCard.status(base.copy(lifecycle = "connecting", connectionPhase = phase)) == "Connecting", "first connection $phase")
+  }
+  // Live Talk's own retry is unchanged.
+  check(LiveIslandCard.status(base.copy(lifecycle = "connecting", connectionPhase = "reconnecting")) == "Reconnecting", "Live Talk retry")
+  // Cold standby keeps its wake hint even with a reconnect phase left over.
+  val coldLeft = base.copy(standby = "cold_standby", connectionPhase = "reconnecting", wakeMode = "speech")
+  check(LiveIslandCard.status(coldLeft) == "Standby" && LiveIslandCard.body(coldLeft) == "Standing by. Speak to reconnect.", "cold standby wins over a stale phase")
+  // A full run: connected → back-off → socket → handshake → connected.
+  val run = listOf("connected", "reconnecting", "connecting", "handshaking", "connected").map {
+    LiveIslandCard.status(engineRetry.copy(connectionPhase = it, standby = "active"))
+  }
+  check(run == listOf("Speaking", "Reconnecting", "Reconnecting", "Reconnecting", "Speaking"), "engine reconnect run: $run")
+  println("PASS R9-m1: the capsule shows Reconnecting through back-off, socket and handshake; first connection, Live Talk retry, cold standby, lock and failure unchanged")
   println("PASS R8-m1: engine reconnect shows Reconnecting (en/zh) without the listening animation; lock, failure and reconnected states unchanged")
   println("PASS LiveIslandCardTest cold standby: keyword and speech wake hints in English and Simplified Chinese")
   println("PASS LiveIslandCardTest zh: Simplified Chinese capsule, card and buttons; short labels fit one row")

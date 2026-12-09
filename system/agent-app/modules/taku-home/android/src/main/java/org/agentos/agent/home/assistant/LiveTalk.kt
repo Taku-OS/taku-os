@@ -143,9 +143,15 @@ internal class LiveTalk(
     @Volatile var valid = true
   }
 
-  /** [at] is when the provider's call arrived (elapsed realtime); an async call's wait is counted from it. */
+  /**
+   * [at] is when the provider's call arrived (elapsed realtime); an async call's wait is counted from it.
+   * [generation] and [link] are the conversation and provider connection the call arrived on: the Agent
+   * work it started goes on whatever happens to that connection, but its reply (or async binding) is only
+   * ever sent back to that same connection (see [commandReply], [bindAsync]).
+   */
   private data class Command(val callId: String, val action: String, val inputs: List<LiveInput>, val version: Long, val permit: Permit,
-    val target: Task? = null, val args: JSONObject = JSONObject(), val at: Long = android.os.SystemClock.elapsedRealtime())
+    val target: Task? = null, val args: JSONObject = JSONObject(), val at: Long = android.os.SystemClock.elapsedRealtime(),
+    val generation: Long = -1L, val link: Long = -1L)
   /** What a progress note changed on [task], so a refused note can be undone and sent again. */
   private data class ProgressNote(val task: Task, val state: String?, val progress: String?, val at: Long,
     val sentState: String? = null, val sentProgress: String? = null) {
@@ -193,6 +199,8 @@ internal class LiveTalk(
     /** When [asyncCall] arrived (elapsed realtime) and the Live Talk connection generation it belongs to. */
     var asyncAt = 0L
     var asyncGeneration = -1L
+    /** The provider connection ([Session.link]) [asyncCall] belongs to. */
+    var asyncLink = -1L
     /** The MOSS-Live async task this Taku task carries out, and the latest revision of it applied here. */
     var providerTask: String? = null
     var revision = 0
@@ -248,7 +256,7 @@ internal class LiveTalk(
     /** Typed-text requests waiting for the engine's reply: IPC id to outcome (null on success, else the error code). */
     val textReplies = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<String?>>()
     /** Model standby requests by IPC id, so a refused request still answers its tool call. */
-    val standbyCalls = HashMap<String, String>()
+    val standbyCalls = HashMap<String, Pair<String, Long>>()
     /** Agent (non-model) standby requests by IPC id, so a refusal is still readable as [LiveTalkSnapshot.standbyReason]. */
     val standbyRequests = HashSet<String>()
     /** `status` replies awaiting the provider's confirmation, by IPC id and by tool call id (see [StatusOffer]). */
@@ -701,9 +709,10 @@ internal class LiveTalk(
         in s.textReplies.keys -> s.textReplies.remove(id)?.complete(if (ok) null else code)
         // The engine only queued an accepted reply; the provider's ToolDelivered confirms it reached the model.
         in s.statusReplies.keys -> s.statusReplies.remove(id)?.let { offer -> if (!ok) releaseStatusOffer(s, offer) }
-        in s.standbyCalls.keys -> s.standbyCalls.remove(id)?.let { call ->
-          // The engine answers an accepted request's tool call itself; a refused one is answered here.
-          if (!ok) toolReply(s, call, "failed", "Could not change standby ($code).", code)
+        in s.standbyCalls.keys -> s.standbyCalls.remove(id)?.let { (call, link) ->
+          // The engine answers an accepted request's tool call itself; a refused one is answered here,
+          // unless the connection the call came from has been retired meanwhile.
+          if (!ok) toolReply(s, call, "failed", "Could not change standby ($code).", code, link = link)
         }
         // An Agent request has no tool call to answer; its refusal is kept where live-get reads it.
         in s.standbyRequests -> { s.standbyRequests.remove(id); if (!ok) update(s) { it.copy(standbyReason = code) } }
@@ -1062,12 +1071,13 @@ internal class LiveTalk(
       else -> {
         if (prior != null) {
           prior.permit.valid = false
-          toolReply(s, prior.callId, "notSent", "A newer user request superseded this one.")
+          commandReply(s, prior, "notSent", "A newer user request superseded this one.")
         }
         val version = ++s.version
         val effectiveInput = if (textChecked) LiveInput(input.itemId, delegatedText) else input
         val additions = if (action == "correct" && prior?.action == "correct") prior.inputs + effectiveInput else listOf(effectiveInput)
-        s.command = Command(call, action, additions, version, Permit(), if (action == "submit") null else owned, args)
+        s.command = Command(call, action, additions, version, Permit(), if (action == "submit") null else owned, args,
+          generation = s.view.generation, link = s.link)
         s.awaitingResponse = false
         when (action) {
           "submit" -> if (s.task?.terminal != false) showTask(s, null, "submitting")
@@ -1101,7 +1111,7 @@ internal class LiveTalk(
           else if (command != null && s.command === command && code !in RETRYABLE_REPLACEMENT) {
             s.command = null
             showTask(s, s.task, if (code == "LIVE_TASK_NEEDS_USER") "needs_user" else "blocked", code)
-            if (current(s, command)) toolReply(s, command.callId, "notSent", "Continue in the original chat. ($code)")
+            if (current(s, command)) commandReply(s, command, "notSent", "Continue in the original chat. ($code)")
           } else if (command == null && s.task != null) {
             showTask(s, s.task, "unverified", code)
           }
@@ -1143,10 +1153,10 @@ internal class LiveTalk(
           if (current(s, command)) {
             s.command = null
             if (status.optBoolean("terminal")) {
-              toolReply(s, command.callId, "unchanged", "The Agent task already finished. Report only its actual outcome.")
+              commandReply(s, command, "unchanged", "The Agent task already finished. Report only its actual outcome.")
             } else {
               showTask(s, old, "cancelling")
-              toolReply(s, command.callId, "cancellationRequested", "Wait for task status before saying it was cancelled.")
+              commandReply(s, command, "cancellationRequested", "Wait for task status before saying it was cancelled.")
             }
           }
           return
@@ -1192,7 +1202,7 @@ internal class LiveTalk(
     next.revision = if (next.providerTask != null) maxOf(command.args.optInt("revision", 1), command.target?.revision ?: 0) else 0
     // A replacement keeps answering the async call the replaced task was going to answer.
     command.target?.takeIf { it.asyncCall != null }?.let { old ->
-      next.asyncCall = old.asyncCall; next.asyncAt = old.asyncAt; next.asyncGeneration = old.asyncGeneration
+      next.asyncCall = old.asyncCall; next.asyncAt = old.asyncAt; next.asyncGeneration = old.asyncGeneration; next.asyncLink = old.asyncLink
       old.asyncCall = null
     }
     // A replaced task leaves the list; a still-running task that is not being replaced keeps running beside the new one.
@@ -1222,7 +1232,7 @@ internal class LiveTalk(
     }
     if (receipt.state == "notSent" && locked()) {
       if (session === s && s.view.open && next.request.version == s.version) showTask(s, next, "blocked", "UNLOCK_REQUIRED")
-      toolReply(s, command.callId, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
+      commandReply(s, command, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
       return
     }
     if (session === s && s.view.open && permit.valid && s.connected && !s.view.muted) {
@@ -1232,7 +1242,7 @@ internal class LiveTalk(
         bindAsync(s, next, command)
         return
       }
-      toolReply(s, command.callId, receipt.state, when {
+      commandReply(s, command, receipt.state, when {
         receipt.accepted -> "The Agent accepted the task (taskId ${receipt.taskId})${if (screenshot != null) " with the shared screen attached" else
           if (command.args.optBoolean("attachScreen")) " as text only; the screen could not be attached" else ""}. It has not finished."
         receipt.pending -> "Delivery has not been verified. Do not resubmit it."
@@ -1372,20 +1382,22 @@ internal class LiveTalk(
 
   /** Handles AI self-control `taku_agent(action="video")` through the same authoritative `setVideo` path. */
   private fun handleLiveVideoTool(s: Session, callId: String, videoSource: String?) {
+    val link = s.link
+    fun reply(state: String, message: String, code: String? = null) = toolReply(s, callId, state, message, code, link = link)
     if (videoSource == null || videoSource !in VIDEO_SOURCES) {
-      toolReply(s, callId, "notSent", "Specify videoSource as screen or none.")
+      reply("notSent", "Specify videoSource as screen or none.")
       return
     }
     try {
       setVideo(videoSource)
     } catch (e: AssistantException) {
-      toolReply(s, callId, "failed", e.message ?: "Could not switch video.", e.code)
+      reply("failed", e.message ?: "Could not switch video.", e.code)
       return
     }
     scope.launch {
       // Wait briefly for the engine's authoritative Video event (active / off / masked / error) so the receipt is truthful.
       val deadline = android.os.SystemClock.elapsedRealtime() + 2_200L
-      while (session === s && s.view.open && s.connected && android.os.SystemClock.elapsedRealtime() < deadline) {
+      while (session === s && s.view.open && s.connected && s.link == link && android.os.SystemClock.elapsedRealtime() < deadline) {
         val v = s.view.video
         val settled = when (videoSource) {
           "none" -> v.source == "none" && !v.active && v.phase != "switching"
@@ -1394,14 +1406,15 @@ internal class LiveTalk(
         if (settled) break
         delay(80)
       }
-      if (session !== s || !s.view.open || !s.connected) return@launch
+      // The connection that asked was retired while the video settled: its call ended with it.
+      if (session !== s || !s.view.open || !s.connected || s.link != link) return@launch
       val v = s.view.video
       when {
-        videoSource == "none" && v.source == "none" -> toolReply(s, callId, "applied", "Video sharing is now off.")
-        v.source == videoSource && v.active -> toolReply(s, callId, "applied", "Screen sharing is now active and streaming.")
-        v.masked -> toolReply(s, callId, "masked", "Video is masked (${v.reason ?: "privacy"}).", v.reason)
-        v.phase == "error" -> toolReply(s, callId, "failed", "Video could not start (${v.reason ?: "error"}).", v.reason)
-        else -> toolReply(s, callId, "applied", "Switching video to $videoSource.")
+        videoSource == "none" && v.source == "none" -> reply("applied", "Video sharing is now off.")
+        v.source == videoSource && v.active -> reply("applied", "Screen sharing is now active and streaming.")
+        v.masked -> reply("masked", "Video is masked (${v.reason ?: "privacy"}).", v.reason)
+        v.phase == "error" -> reply("failed", "Video could not start (${v.reason ?: "error"}).", v.reason)
+        else -> reply("applied", "Switching video to $videoSource.")
       }
     }
   }
@@ -1511,7 +1524,7 @@ internal class LiveTalk(
     if (s.command === command) s.command = null
     if (!s.view.lockScreenMode) update(s) { it.copy(lockScreenMode = true) }
     if (command.target === s.task || command.action == "submit") showTask(s, s.task, s.task?.state ?: "blocked", "UNLOCK_REQUIRED")
-    toolReply(s, command.callId, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
+    commandReply(s, command, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
   }
 
   /** The pending request a waiting task asks about (`live/task-read` `pendingKey`); null when not waiting. */
@@ -1714,19 +1727,24 @@ internal class LiveTalk(
     val call = task.asyncCall ?: return false
     // One answer per call: whatever happens next, this call is not tried again.
     task.asyncCall = null
-    if (s.view.generation != task.asyncGeneration || s.view.standby == "cold_standby" ||
+    if (s.view.generation != task.asyncGeneration || s.link != task.asyncLink || s.view.standby == "cold_standby" ||
       android.os.SystemClock.elapsedRealtime() - task.asyncAt >= ASYNC_REPLY_MS) return false
     val key = task.outcomeKey
-    val id = toolReply(s, call, task.state, result) ?: return false
+    val id = toolReply(s, call, task.state, result, link = task.asyncLink) ?: return false
     holdOffer(s, id, StatusOffer(call, listOf(task to key), private))
     return true
   }
 
-  /** [task]'s outcome will answer the async call [command] (see [asyncReply]); it applies that call's revision. */
+  /**
+   * [task]'s outcome will answer the async call [command] (see [asyncReply]); it applies that call's revision.
+   * A call whose connection was retired while the Agent took the request is not bound: it ended with that
+   * connection, and the task's outcome is announced the ordinary way.
+   */
   private fun bindAsync(s: Session, task: Task, command: Command) {
-    task.asyncCall = command.callId; task.asyncAt = command.at; task.asyncGeneration = s.view.generation
     (command.args.opt("asyncTask") as? String)?.takeIf(String::isNotBlank)?.let { task.providerTask = it }
     task.revision = maxOf(task.revision, command.args.optInt("revision", 0))
+    if (command.generation != s.view.generation || command.link != s.link) return
+    task.asyncCall = command.callId; task.asyncAt = command.at; task.asyncGeneration = command.generation; task.asyncLink = command.link
   }
 
   /** Every async call ended with its connection; outcomes are announced as ordinary task updates. */
@@ -1860,7 +1878,7 @@ internal class LiveTalk(
       throw GatewayException("LIVE_TASK_NEEDS_USER", "Review the pending request in chat")
     if (status.optBoolean("terminal")) {
       s.command = null
-      toolReply(s, command.callId, "unchanged", "The Agent task already finished (${status.optString("state")}). Report only its actual outcome; submit a new task if needed.")
+      commandReply(s, command, "unchanged", "The Agent task already finished (${status.optString("state")}). Report only its actual outcome; submit a new task if needed.")
       return true
     }
     val turn = (status.opt("turnId") as? String)?.takeIf(String::isNotBlank) ?: return false
@@ -1880,11 +1898,11 @@ internal class LiveTalk(
       return true
     }
     if (state == "notSent" && receipt.optString("code") == "TURN_CHANGED") {
-      toolReply(s, command.callId, "unchanged", "The task's turn already ended, so the change was not applied. " +
+      commandReply(s, command, "unchanged", "The task's turn already ended, so the change was not applied. " +
         "Report its actual outcome; ask the user before starting a new task.", "TURN_CHANGED")
       return true
     }
-    toolReply(s, command.callId, state, when (state) {
+    commandReply(s, command, state, when (state) {
       "accepted" -> "The running task received the change. It has not finished."
       "queued" -> "The task's turn had ended, so the change was queued as its next request."
       "notSent" -> "The change was not delivered (${receipt.optString("code")})."
@@ -1910,7 +1928,7 @@ internal class LiveTalk(
       answer = { key, response -> delivery.answer(task.request.threadId, key, response) { permit.valid && command.permit.valid && !locked() } },
       settle = { state, message ->
         if (s.command === command) s.command = null
-        if (current(s, command)) toolReply(s, command.callId, state, message)
+        if (current(s, command)) commandReply(s, command, state, message)
       })
   }
 
@@ -1970,12 +1988,21 @@ internal class LiveTalk(
     if (callId == null) update(s) { it.copy(standbyReason = null) }
     val id = send(s, "audio.live.standby", JSONObject().put("sessionId", engine).put("mode", mode).apply { callId?.let { put("callId", it) } })
       ?: throw AssistantException("ENGINE_UNAVAILABLE", "Taku Audio is unavailable")
-    if (callId != null) s.standbyCalls[id] = callId else s.standbyRequests.add(id)
+    if (callId != null) s.standbyCalls[id] = callId to s.link else s.standbyRequests.add(id)
   }
 
-  private fun toolReply(s: Session, callId: String, state: String, message: String, code: String? = null, page: JSONObject? = null): String? {
+  /** Answers [command]'s provider call, on the connection it came from only. */
+  private fun commandReply(s: Session, command: Command, state: String, message: String, code: String? = null): String? =
+    toolReply(s, command.callId, state, message, code, link = command.link)
+
+  /**
+   * Sends a provider call's result. [link] is the provider connection the call arrived on: once that
+   * connection is retired (see [retireLink]) the call is gone and nothing is sent for it.
+   */
+  private fun toolReply(s: Session, callId: String, state: String, message: String, code: String? = null, page: JSONObject? = null,
+    link: Long? = null): String? {
     val engine = s.engineId ?: return null
-    if (!s.connected || s.view.muted) return null
+    if (!s.connected || s.view.muted || link != null && link != s.link) return null
     val result = JSONObject().put("state", state).put("message", message).apply { code?.let { put("code", it) }; page?.let { put("page", it) } }
     return send(s, "audio.live.tool", JSONObject().put("sessionId", engine).put("callId", callId).put("result", result.toString()))
   }

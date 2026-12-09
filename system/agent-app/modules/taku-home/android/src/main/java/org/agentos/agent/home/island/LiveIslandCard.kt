@@ -21,6 +21,8 @@ internal object LiveIslandCard {
   const val OPEN = "live_open"
   const val MUTE = "live_mute"
   const val STOP = "live_stop"
+  /** Connection phases of a reconnect the Audio Engine runs by itself while the conversation stays active. */
+  private val ENGINE_RECONNECT_PHASES = setOf("reconnecting", "connecting", "handshaking")
 
   data class View(
     val lifecycle: String,
@@ -54,10 +56,16 @@ internal object LiveIslandCard {
     /** The screen is being sent right now; the capsule must always say so (D1). */
     val sharing get() = !locked && videoActive && !videoMasked && videoSource != "none"
     /**
-     * The conversation is reconnecting: Live Talk's own retry (`connecting`) or a reconnect inside the
-     * Audio Engine, which keeps the conversation `active` and reports it only as [connectionPhase].
+     * The conversation is reconnecting: Live Talk's own retry (`connecting`, phase `reconnecting`) or a
+     * reconnect inside the Audio Engine, which keeps the conversation `active` and reports it only as
+     * [connectionPhase] — back-off, then the new connection's socket and handshake, until `connected`.
+     * The first connection of a session stays `connecting`; cold standby keeps its wake hint.
      */
-    val reconnecting get() = connectionPhase == "reconnecting" && lifecycle in setOf("connecting", "active")
+    val reconnecting get() = when (lifecycle) {
+      "connecting" -> connectionPhase == "reconnecting"
+      "active" -> connectionPhase in ENGINE_RECONNECT_PHASES && standby != "cold_standby"
+      else -> false
+    }
   }
 
   /** Short capsule text (SystemUI allows 1–16 characters). */
