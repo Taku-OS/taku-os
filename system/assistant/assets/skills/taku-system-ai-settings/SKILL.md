@@ -261,8 +261,8 @@ of the running engine process (reset when it restarts): `source`
 | `configureLiveRobot` | Any one, two or all three of `enabled` (boolean), `endpoint` (string) and `fps` (integer 1–5); a field left out keeps its saved value. An `endpoint` that differs from the saved address is for trusted callers only. See Live Talk camera and robot remote control below. |
 | `saveRobotToken` | `key`, one string containing the robot gateway's bearer token (1–256 printable ASCII characters, no commas, not trimmed). Trusted callers only. |
 | `removeRobotToken` | None. Removes only the robot gateway token. Trusted callers only. |
-| `configureLiveStandby` | `enabled`, `lockScreenWakeEnabled` (booleans), `hotTimeoutSec` (integer 5–120), `coldTimeoutSec` (integer 15–600). |
-| `configureWake` | `alwaysOnWake` (boolean), `wakeMode` (`keyword` or `speech`; `speech` applies to cold standby only) and `keywords` (a unique nonempty subset of `["Hey Taku","嘿 Taku"]`). |
+| `configureLiveStandby` | Any one or more of `enabled`, `lockScreenWakeEnabled` (booleans), `hotTimeoutSec` (integer 5–120) and `coldTimeoutSec` (integer 15–600); a field left out keeps its saved value. |
+| `configureWake` | Any one or more of `alwaysOnWake` (boolean), `wakeMode` (`keyword` or `speech`; `speech` applies to cold standby only) and `keywords` (a unique nonempty subset of `["Hey Taku","嘿 Taku"]`); a field left out keeps its saved value, and `keywords`, when sent, replaces the whole list. |
 | `wakeControl` | `mode`: `pause` or `resume` for an armed always-on listener. |
 | `setAudioEnabled` | `enabled`, a JSON boolean. |
 | `configureReading` | `language`, `voiceId`, and `speed`. |
@@ -277,6 +277,18 @@ narrower shipped VoiceCatalog choices. Use a voice available on that page.
 selected language's override. Missing fields, extra fields, unknown actions,
 wrong JSON types, invalid voices, and invalid values fail before any write.
 The API cannot select arbitrary operations, providers, files, or runtime sessions.
+
+`configureLiveStandby` and `configureWake` are patches, like
+`configureLiveRobot`. Send only the field you are changing; sending back the
+others from an earlier read can undo a change made on the Taku Audio page in
+between. A field left out keeps its saved value, or the default a read reports
+when nothing is saved. The merged value is validated as a whole and saved in one
+step. A command with none of its fields is `INVALID_ARGUMENT`:
+
+```sh
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveStandby","lockScreenWakeEnabled":false}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureWake","alwaysOnWake":false}'
+```
 
 Always-on wake (`configureWake` with `alwaysOnWake:true`) starts microphone
 listening, so it has preconditions the other actions do not. The phone must be

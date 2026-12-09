@@ -500,10 +500,12 @@ taku_call "$V" settings '{"action":"selectLiveProvider","profileId":"moss-live"}
 taku_call "$V" settings '{"action":"saveMossKey","key":"MOSS_API_KEY"}'
 taku_call "$V" settings '{"action":"removeMossKey"}'
 taku_call "$V" settings '{"action":"configureLiveStandby","enabled":true,"hotTimeoutSec":15,"coldTimeoutSec":60,"lockScreenWakeEnabled":true}'
+taku_call "$V" settings '{"action":"configureLiveStandby","lockScreenWakeEnabled":false}'   # only the lock-screen wake
 taku_call "$V" settings '{"action":"configureLiveRobot","enabled":true,"endpoint":"http://192.168.1.20:8785","fps":4}'
 taku_call "$V" settings '{"action":"saveRobotToken","key":"ROBOT_GATEWAY_TOKEN"}'
 taku_call "$V" settings '{"action":"removeRobotToken"}'
 taku_call "$V" settings '{"action":"configureWake","alwaysOnWake":true,"wakeMode":"keyword","keywords":["Hey Taku","嘿 Taku"]}'
+taku_call "$V" settings '{"action":"configureWake","alwaysOnWake":false}'                   # only the always-on switch
 taku_call "$V" settings '{"action":"wakeControl","mode":"pause"}'
 taku_call "$V" settings '{"action":"removeFalKey"}'
 ```
@@ -521,11 +523,18 @@ platform-signed): an app gets `PERMISSION_DENIED` for them whatever it is grante
 | `saveRobotToken` | `key`, the robot gateway's bearer token: 1–256 printable ASCII characters (`0x21`–`0x7E`) without commas, not trimmed |
 | `configureLiveRobot` | boolean `enabled`, string `endpoint` (`http(s)://host[:port]`, at most 200 characters, `""` clears it) and integer `fps` (1–5): any one, two or all three of them, and a field left out keeps its saved value; see [Live Talk camera and robot remote control](#live-talk-camera-and-robot-remote-control) |
 | `selectLiveProvider` | `profileId` (`moss-live`, `fal-grok` or `gemini-live`), effective on next open |
-| `configureLiveStandby` | booleans `enabled` and `lockScreenWakeEnabled`, integers `hotTimeoutSec` (5–120) and `coldTimeoutSec` (15–600) |
-| `configureWake` | boolean `alwaysOnWake`, `wakeMode` (`keyword` or `speech`; `speech` applies to cold standby only) and `keywords`, a unique nonempty subset of `["Hey Taku","嘿 Taku"]` (each preset accepts several common pronunciations); see Always-on wake below |
+| `configureLiveStandby` | booleans `enabled` and `lockScreenWakeEnabled`, integers `hotTimeoutSec` (5–120) and `coldTimeoutSec` (15–600): any one or more of them, and a field left out keeps its saved value |
+| `configureWake` | boolean `alwaysOnWake`, `wakeMode` (`keyword` or `speech`; `speech` applies to cold standby only) and `keywords`, a unique nonempty subset of `["Hey Taku","嘿 Taku"]` (each preset accepts several common pronunciations): any one or more of them, and a field left out keeps its saved value; `keywords`, when sent, replaces the whole list; see Always-on wake below |
 | `wakeControl` | `mode` `pause` or `resume` for an armed always-on listener (`WAKE_NOT_ARMED` otherwise) |
 | `selectFalModel` | `model` from `fal.models`; needs a readable key |
 | `setAudioEnabled` | boolean `enabled`; disabling revokes managed sessions |
+
+`configureLiveStandby` and `configureWake` are patches, like `configureLiveRobot`. Send only the field
+you are changing. Sending back the others from an earlier `read` can undo a change the user made on the
+Taku Audio page in between. A field left out keeps its saved value, or the default a `read` reports
+when nothing is saved. The merged value is validated as a whole and saved in one step, and the result
+is the new settings snapshot. A command with none of its fields, or with any other field, is
+`INVALID_ARGUMENT` and saves nothing.
 | `configureReading`, `resetReading` | `language` (`zh-CN` or `en-US`); configure also needs `voiceId` (shipped choices, `LANG-local-N`) and `speed` (0.5–2.0) |
 | `configureDictation`, `resetDictation` | `scope:"assistant-entry"`; configure also requires `primaryProfileId`, `fallbackProfileId`, `language` |
 
@@ -2126,7 +2135,9 @@ performs the final reservation and any payment in Uber.
 ```sh
 taku_call "$V" settings '{"action":"configureWake","alwaysOnWake":true,"wakeMode":"keyword","keywords":["Hey Taku","嘿 Taku"]}'
 ```
-Use `alwaysOnWake:false` to stop; `{"action":"wakeControl","mode":"pause"}` or `"resume"` controls an armed listener; `wakeMode` is `keyword` or `speech` (cold standby only).
+Use `{"action":"configureWake","alwaysOnWake":false}` to stop; `{"action":"wakeControl","mode":"pause"}` or `"resume"` controls an armed listener; `wakeMode` is `keyword` or `speech` (cold standby only).
+`configureWake` takes any one or more of its three fields and a field left out keeps its saved value,
+so send only the one you are changing; `keywords`, when sent, replaces the whole list.
 Keywords are a unique nonempty subset of the two shown presets (each preset accepts several
 common pronunciations). Read `result.live.standby` and `alwaysOnState` for preference and actual
 state. Enable only unlocked with microphone FGS access. Fresh arming requires visible Taku Audio
