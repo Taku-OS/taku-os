@@ -219,8 +219,9 @@ final class ProactiveEventSources {
         JSONArray conflicts = in.optJSONArray("conflictTitles"), conflictTitles = new JSONArray();
         if (conflicts != null) for (int i = 0; i < conflicts.length() && i < 5; i++)
             conflictTitles.put(clip(conflicts.optString(i), 120, false));
-        payload.put("conflictCount", Math.max(0, Math.min(10000, in.optInt("conflictCount"))))
-                .put("conflictTitles", conflictTitles);
+        if (in.has("conflictCount"))
+            payload.put("conflictCount", Math.max(0, Math.min(10000, in.optInt("conflictCount"))))
+                    .put("conflictTitles", conflictTitles);
         JSONArray attendees = in.optJSONArray("attendees"), shown = new JSONArray();
         int total = attendees == null ? 0 : attendees.length();
         for (int i = 0; i < total && shown.length() < MAX_ATTENDEES; i++) {

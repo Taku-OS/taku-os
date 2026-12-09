@@ -33,7 +33,30 @@ final class CalendarBridge {
     }
     static JSONArray approvalDetails(JSONObject args) throws Exception {
         JSONArray details = new JSONArray();
-        switch (args.optString("action")) {
+        String action = args.optString("action");
+        if (Set.of("update", "delete", "respond").contains(action)) {
+            Object value = args.opt("eventId");
+            if (!(value instanceof Integer || value instanceof Long) || ((Number) value).longValue() <= 0)
+                throw new IOException("CALENDAR_ID_INVALID");
+            JSONObject event;
+            try {
+                event = callProvider("approval_event", new JSONObject().put("eventId", value)).getJSONObject("result");
+            } catch (IOException error) {
+                throw error;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("CALENDAR_PROVIDER_UNAVAILABLE", interrupted);
+            } catch (Exception error) {
+                throw new IOException("CALENDAR_PROVIDER_UNAVAILABLE", error);
+            }
+            StringJoiner current = new StringJoiner("\n");
+            current.add("Current event: " + approvalText(event.optString("title"), 200));
+            current.add("Start (UTC): " + event.getString("startIso"));
+            if (event.has("endIso")) current.add("End (UTC): " + event.getString("endIso"));
+            if (!event.optString("timezone").isBlank()) current.add("Event timezone: " + approvalText(event.getString("timezone"), 100));
+            details.put(current.toString());
+        }
+        switch (action) {
             case "find_free_slots" -> appendAddresses(details, args.optJSONArray("emails"));
             case "respond" -> {
                 String response = args.optString("response").trim().toLowerCase(Locale.ROOT);
@@ -50,6 +73,7 @@ final class CalendarBridge {
                 if (args.has("allDay")) fields.add("All day: " + args.optBoolean("allDay"));
                 if (args.has("location")) fields.add("Location: " + approvalText(args.optString("location"), 500));
                 if (fields.length() > 0) details.put(fields.toString());
+                if (args.has("description")) details.put("Description: " + approvalText(args.optString("description"), 480));
                 if (args.has("attendees")) {
                     details.put("Invite these attendees:");
                     appendAddresses(details, args.optJSONArray("attendees"));
@@ -116,7 +140,7 @@ final class CalendarBridge {
         fields.put("location",new JSONObject().put("type","string").put("maxLength",2000)).put("description",new JSONObject().put("type","string").put("maxLength",8000));
         for(String f:new String[]{"allDay","includeAllDay"})fields.put(f,new JSONObject().put("type","boolean"));
         return new JSONObject().put("type","function").put("name","calendar")
-            .put("description","Read or change real on-device calendars and optional Google Calendar API FreeBusy/RSVP. calendars lists accounts and write eligibility; oauth_status checks Google Calendar API authorization. instances requires windowStart/windowEnd epoch milliseconds (max 366 days), optional calendarIds, offset/limit (max 50), and returns enriched attendees, meeting links and sync state. get requires eventId. conflicts uses windowStart/windowEnd, optional excludeEventId; returns busy instances overlapping that candidate/window. find_free_slots requires durationMinutes and returns maximal free intervals across selected on-device calendars; pass optional emails (max 20) to merge external Google Calendar FreeBusy when OAuth is authorized (reports emailErrors/incomplete if any calendar is inaccessible; fails with CALENDAR_OAUTH_REQUIRED if OAuth is unavailable). Sending emails to Google requires one-time user approval and is blocked in read-only conversations. create requires title,start,end,timezone, optional calendarId and optional attendees (max 20 emails). update requires exact eventId and changed fields; delete requires exact eventId. respond requires exact eventId and response (accepted/declined/tentative), updating the owner's attendee response, requesting account sync, and patching via Google Calendar API when OAuth matches. Recurring-series edits are refused. All-day writes require UTC midnight boundaries. Check conflicts and obtain confirm_action before writes, invitations, or RSVPs.")
+            .put("description","Read or change real on-device calendars and optional Google Calendar API FreeBusy/RSVP. calendars lists accounts and write eligibility; oauth_status checks Google Calendar API authorization. instances requires windowStart/windowEnd epoch milliseconds (max 366 days), optional calendarIds, offset/limit (max 50), and returns enriched attendees, meeting links and sync state. get requires eventId. conflicts uses windowStart/windowEnd, optional excludeEventId; returns busy instances overlapping that candidate/window. find_free_slots requires durationMinutes and returns maximal free intervals across selected on-device calendars; pass optional emails (max 20) to merge external Google Calendar FreeBusy when OAuth is authorized (reports emailErrors/incomplete if any calendar is inaccessible; fails with CALENDAR_OAUTH_REQUIRED if OAuth is unavailable). Sending emails to Google requires one-time user approval and is blocked in read-only conversations. create requires title,start,end,timezone, optional calendarId and optional attendees (max 20 emails). update requires exact eventId and changed fields; delete requires exact eventId. respond requires exact eventId and response (accepted/declined/tentative), updating the owner's attendee response and using verified Google OAuth for a conditional cloud update or requesting Android calendar sync. Recurring-series edits are refused. All-day writes require UTC midnight boundaries. Check conflicts and obtain confirm_action before writes, invitations, or RSVPs.")
             .put("inputSchema",new JSONObject().put("type","object").put("properties",fields).put("required",new JSONArray().put("action")).put("additionalProperties",false));
     }
     private CalendarBridge() {}

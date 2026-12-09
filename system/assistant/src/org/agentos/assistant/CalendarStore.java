@@ -37,6 +37,7 @@ final class CalendarStore {
             case "calendars" -> new JSONObject().put("calendars",calendars(context));
             case "instances" -> instances(context,in);
             case "get" -> event(context,id(in,"eventId"),true);
+            case "approval_event" -> approvalEvent(context,id(in,"eventId"));
             case "create", "update", "delete" -> mutate(context,method,in);
             default -> throw new IllegalArgumentException("CALENDAR_ACTION_UNSUPPORTED");
         };
@@ -44,7 +45,7 @@ final class CalendarStore {
     private static void allowed(String method, JSONObject in) {
         Set<String> keys = switch(method) {
             case "calendars", "oauth_status", "oauth_clear" -> Set.of();
-            case "get", "delete" -> Set.of("eventId");
+            case "get", "delete", "approval_event" -> Set.of("eventId");
             case "instances" -> Set.of("windowStart","windowEnd","calendarIds","offset","limit");
             case "conflicts" -> Set.of("windowStart","windowEnd","calendarIds","excludeEventId","includeAllDay");
             case "find_free_slots" -> Set.of("windowStart","windowEnd","calendarIds","durationMinutes","includeAllDay","emails");
@@ -139,6 +140,10 @@ final class CalendarStore {
         return new JSONObject().put("instances",out).put("total",rows.size()).put("nextOffset",offset+out.length()<rows.size()?offset+out.length():JSONObject.NULL);
     }
     static JSONObject event(Context context,long id,boolean enrich) throws Exception {
+        return event(context, id, enrich, false);
+    }
+
+    private static JSONObject event(Context context, long id, boolean enrich, boolean tolerateAttendeeErrors) throws Exception {
         try(Cursor c=context.getContentResolver().query(ContentUris.withAppendedId(Events.CONTENT_URI,id),EVENT_FIELDS,null,null,null)) {
             if(c==null||!c.moveToFirst()||c.getInt(13)!=0)throw new IllegalArgumentException("CALENDAR_EVENT_NOT_FOUND");
             JSONObject e=new JSONObject().put("eventId",c.getLong(0)).put("calendarId",c.getLong(1)).put("title",text(c,2,enrich?500:Integer.MAX_VALUE))
@@ -153,7 +158,13 @@ final class CalendarStore {
                 JSONArray links=new JSONArray();
                 // Parse the full source before clipping the displayed description.
                 for(var link:CalendarLogic.links(c.getString(7),c.getString(8)))links.put(new JSONObject().put("provider",link.provider()).put("url",link.url()));
-                e.put("meetingLinks",links).put("attendees",attendees(context,id));
+                e.put("meetingLinks", links);
+                try {
+                    e.put("attendees", attendees(context, id));
+                } catch (Exception unavailable) {
+                    if (!tolerateAttendeeErrors) throw unavailable;
+                    e.put("attendeesUnavailable", true);
+                }
                 if(links.length()>0)e.put("meetingLink",links.getJSONObject(0).getString("url"));
             }
             return e;
@@ -169,6 +180,26 @@ final class CalendarStore {
             }
         }
         return out;
+    }
+    static String meetingLink(Context context, long id) throws Exception {
+        try (Cursor row = context.getContentResolver().query(ContentUris.withAppendedId(Events.CONTENT_URI, id),
+                new String[]{Events.EVENT_LOCATION, Events.DESCRIPTION}, Events.DELETED + "=0", null, null)) {
+            if (row == null || !row.moveToFirst()) return "";
+            var links = CalendarLogic.links(row.getString(0), row.getString(1));
+            return links.isEmpty() ? "" : links.get(0).url();
+        }
+    }
+    private static JSONObject approvalEvent(Context context, long id) throws Exception {
+        try (Cursor row = context.getContentResolver().query(ContentUris.withAppendedId(Events.CONTENT_URI, id),
+                new String[]{Events.TITLE, Events.DTSTART, Events.DTEND, Events.EVENT_TIMEZONE, Events.DELETED},
+                null, null, null)) {
+            if (row == null || !row.moveToFirst() || row.getInt(4) != 0)
+                throw new IllegalArgumentException("CALENDAR_EVENT_NOT_FOUND");
+            JSONObject details = new JSONObject().put("title", text(row, 0, 200))
+                    .put("startIso", iso(row.getLong(1))).put("timezone", text(row, 3, 100));
+            if (!row.isNull(2)) details.put("endIso", iso(row.getLong(2)));
+            return details;
+        }
     }
     static JSONObject conflictSummary(Context context,long start,long end,long exclude) throws Exception {
         List<CalendarLogic.Busy> busy=rows(context,start,end,new JSONObject()).stream().map(Instance::busy).toList();
@@ -224,26 +255,27 @@ final class CalendarStore {
         }
         return out;
     }
-    private record LocalRsvp(JSONObject result, String ownerEmail, String syncId, String response) {}
+    private record LocalRsvp(JSONObject result, JSONObject calendar, String ownerEmail, String syncId, String response) {}
 
     private static JSONObject respond(Context context, JSONObject in) throws Exception {
         LocalRsvp local = respondLocal(context, in);
         JSONObject result = local.result.put("cloudVerified", false);
-        if (local.syncId.isEmpty()) return result;
-        try {
-            String token = CalendarOAuthStore.validAccessToken(context, local.ownerEmail);
-            if (token != null) {
-                CalendarGoogleApi.CloudRsvpResult cloud = CalendarGoogleApi.patchRsvp(
-                        token, local.ownerEmail, local.syncId, local.ownerEmail, local.response,
-                        url -> (java.net.HttpURLConnection) url.openConnection());
-                result.put("cloudVerified", cloud.updated());
+        if (!local.syncId.isEmpty()) {
+            try {
+                String token = CalendarOAuthStore.validAccessToken(context, local.ownerEmail);
+                if (token != null) {
+                    CalendarGoogleApi.CloudRsvpResult cloud = CalendarGoogleApi.patchRsvp(
+                            token, "primary", local.syncId, local.ownerEmail, local.response,
+                            url -> (java.net.HttpURLConnection) url.openConnection());
+                    result.put("cloudVerified", cloud.updated());
+                }
+            } catch (CalendarGoogleApi.ApiError error) {
+                result.put("cloudError", error.getMessage());
+            } catch (Exception unavailable) {
+                result.put("cloudError", "CALENDAR_CLOUD_RSVP_UNAVAILABLE");
             }
-        } catch (CalendarGoogleApi.ApiError error) {
-            result.put("cloudError", error.getMessage());
-        } catch (Exception unavailable) {
-            result.put("cloudError", "CALENDAR_CLOUD_RSVP_UNAVAILABLE");
         }
-        return result;
+        return result.put("syncRequested", !result.getBoolean("cloudVerified") && sync(local.calendar));
     }
 
     private static synchronized LocalRsvp respondLocal(Context context, JSONObject in) throws Exception {
@@ -276,12 +308,10 @@ final class CalendarStore {
                 Integer.toString(Attendees.RELATIONSHIP_ATTENDEE)};
         if (resolver.update(Attendees.CONTENT_URI, status, selection, args) != 1)
             throw new IllegalStateException("CALENDAR_RSVP_REJECTED");
-        boolean syncRequested = sync(calendar);
-        JSONObject after = event(context, eventId, true);
+        JSONObject after = event(context, eventId, true, true);
         if (after.getInt("selfAttendeeStatus") != statusCode) throw new IllegalStateException("CALENDAR_READBACK_FAILED");
-        JSONObject result = new JSONObject().put("event", after).put("response", response).put("verified", true)
-                .put("syncRequested", syncRequested);
-        return new LocalRsvp(result, CalendarLogic.email(owner), syncId, response);
+        JSONObject result = new JSONObject().put("event", after).put("response", response).put("verified", true);
+        return new LocalRsvp(result, calendar, CalendarLogic.email(owner), syncId, response);
     }
 
     static String localRsvpOwner(String accountName, String ownerAccount, String organizer) {
@@ -321,36 +351,88 @@ final class CalendarStore {
             }
             return new JSONObject().put("eventId",eventId).put("deleted",true).put("verified",true).put("syncRequested",sync(calendar));
         }
-        JSONObject merged=before==null?new JSONObject():new JSONObject(before.toString());
-        for(String key:new String[]{"title","start","end","timezone","allDay","location","description"})if(in.has(key))merged.put(key,in.get(key));
-        String title=string(merged,"title",500,true), zone=string(merged,"timezone",100,true);
-        String location=merged.has("location")?string(merged,"location",2000,false):"",description=merged.has("description")?string(merged,"description",8000,false):"";
-        long start=number(merged,"start"),end=number(merged,"end");boolean allDay=bool(merged,"allDay",false);
-        CalendarLogic.event(title,start,end,zone,allDay); CalendarLogic.window(start,end);
-        JSONObject conflicts=conflictSummary(context,start,end,eventId);
-        ContentValues values=new ContentValues();
-        values.put(Events.TITLE,title);values.put(Events.DTSTART,start);values.put(Events.DTEND,end);values.put(Events.EVENT_TIMEZONE,zone);
-        values.put(Events.EVENT_END_TIMEZONE,zone);values.put(Events.ALL_DAY,allDay?1:0);values.put(Events.EVENT_LOCATION,location);values.put(Events.DESCRIPTION,description);
-        List<String> invited = (before == null && in.has("attendees")) ? emails(in, "attendees") : List.of();
-        if(before==null) {
-            values.put(Events.CALENDAR_ID,calendar.getLong("id"));
-            target=resolver.insert(Events.CONTENT_URI,values);if(target==null)throw new IllegalStateException("CALENDAR_CREATE_REJECTED");eventId=ContentUris.parseId(target);
-            for (String guest : invited) {
-                ContentValues att = new ContentValues();
-                att.put(Attendees.EVENT_ID, eventId);
-                att.put(Attendees.ATTENDEE_EMAIL, guest);
-                att.put(Attendees.ATTENDEE_RELATIONSHIP, Attendees.RELATIONSHIP_ATTENDEE);
-                att.put(Attendees.ATTENDEE_TYPE, Attendees.TYPE_REQUIRED);
-                att.put(Attendees.ATTENDEE_STATUS, Attendees.ATTENDEE_STATUS_INVITED);
-                if (resolver.insert(Attendees.CONTENT_URI, att) == null) throw new IllegalStateException("CALENDAR_ATTENDEE_INSERT_REJECTED");
-            }
-        } else if(resolver.update(Events.CONTENT_URI,values,Events._ID+"=? AND "+Events.DELETED+"=0",new String[]{Long.toString(eventId)})!=1)throw new IllegalStateException("CALENDAR_UPDATE_REJECTED");
-        JSONObject after=event(context,eventId,true);
-        for(String key:new String[]{"title","start","end","timezone","allDay","location","description"}) {
-            Object expected=switch(key) {case "title"->title;case "start"->start;case "end"->end;case "timezone"->zone;case "allDay"->allDay;case "location"->location;default->description;};
-            if(!String.valueOf(expected).equals(String.valueOf(after.get(key))))throw new IllegalStateException("CALENDAR_READBACK_FAILED");
+        JSONObject changes = mutationFields(in, before);
+        ContentValues values = new ContentValues();
+        if (changes.has("title")) values.put(Events.TITLE, changes.getString("title"));
+        if (changes.has("start")) values.put(Events.DTSTART, changes.getLong("start"));
+        if (changes.has("end")) values.put(Events.DTEND, changes.getLong("end"));
+        if (changes.has("timezone")) {
+            values.put(Events.EVENT_TIMEZONE, changes.getString("timezone"));
+            values.put(Events.EVENT_END_TIMEZONE, changes.getString("timezone"));
+        }
+        if (changes.has("allDay")) values.put(Events.ALL_DAY, changes.getBoolean("allDay") ? 1 : 0);
+        if (changes.has("location")) values.put(Events.EVENT_LOCATION, changes.getString("location"));
+        if (changes.has("description")) values.put(Events.DESCRIPTION, changes.getString("description"));
+        long start = changes.has("start") ? changes.getLong("start") : before.optLong("start");
+        long end = changes.has("end") ? changes.getLong("end") : before.optLong("end");
+        JSONObject conflicts = editConflicts(context, start, end, eventId);
+        if (before == null) {
+            values.put(Events.CALENDAR_ID, calendar.getLong("id"));
+            eventId = createEvent(resolver, values, in.has("attendees") ? emails(in, "attendees") : List.of());
+        } else if (resolver.update(Events.CONTENT_URI, values, Events._ID+"=? AND "+Events.DELETED+"=0",
+                new String[]{Long.toString(eventId)}) != 1) {
+            throw new IllegalStateException("CALENDAR_UPDATE_REJECTED");
+        }
+        JSONObject after = event(context, eventId, true, true);
+        for (Iterator<String> keys = changes.keys(); keys.hasNext();) {
+            String key = keys.next();
+            if (!String.valueOf(changes.get(key)).equals(String.valueOf(after.get(key))))
+                throw new IllegalStateException("CALENDAR_READBACK_FAILED");
         }
         return new JSONObject().put("event",after).put("verified",true).put("conflicts",conflicts).put("syncRequested",sync(calendar));
+    }
+
+    static JSONObject mutationFields(JSONObject in, JSONObject before) throws Exception {
+        boolean creating = before == null;
+        JSONObject changes = new JSONObject();
+        if (creating || in.has("title")) changes.put("title", string(in, "title", 500, true));
+        if (creating || in.has("start")) changes.put("start", number(in, "start"));
+        if (creating || in.has("end")) changes.put("end", number(in, "end"));
+        if (creating || in.has("timezone")) {
+            String zone = string(in, "timezone", 100, true);
+            CalendarLogic.timezone(zone);
+            changes.put("timezone", zone);
+        }
+        if (creating || in.has("allDay")) changes.put("allDay", bool(in, "allDay", false));
+        if (creating || in.has("location")) changes.put("location", in.has("location") ? string(in, "location", 2000, false) : "");
+        if (creating || in.has("description")) changes.put("description", in.has("description") ? string(in, "description", 8000, false) : "");
+        if (changes.has("start") || changes.has("end") || changes.has("timezone") || changes.has("allDay")) {
+            long start = changes.has("start") ? changes.getLong("start") : number(before, "start");
+            long end = changes.has("end") ? changes.getLong("end") : number(before, "end");
+            boolean allDay = changes.has("allDay") ? changes.getBoolean("allDay") : before.getBoolean("allDay");
+            String zone = changes.has("timezone") ? changes.getString("timezone") : before.getString("timezone");
+            CalendarLogic.window(start, end);
+            CalendarLogic.allDay(start, end, zone, allDay);
+        }
+        return changes;
+    }
+
+    private static JSONObject editConflicts(Context context, long start, long end, long eventId) throws Exception {
+        try {
+            CalendarLogic.window(start, end);
+        } catch (IllegalArgumentException invalidExistingTimes) {
+            return new JSONObject().put("unavailable", true).put("conflictCount", 0).put("conflictTitles", new JSONArray());
+        }
+        return conflictSummary(context, start, end, eventId);
+    }
+
+    private static long createEvent(ContentResolver resolver, ContentValues values, List<String> invited) throws Exception {
+        ArrayList<ContentProviderOperation> operations = new ArrayList<>();
+        operations.add(ContentProviderOperation.newInsert(Events.CONTENT_URI).withValues(values).build());
+        for (String guest : invited) {
+            operations.add(ContentProviderOperation.newInsert(Attendees.CONTENT_URI)
+                    .withValueBackReference(Attendees.EVENT_ID, 0)
+                    .withValue(Attendees.ATTENDEE_EMAIL, guest)
+                    .withValue(Attendees.ATTENDEE_RELATIONSHIP, Attendees.RELATIONSHIP_ATTENDEE)
+                    .withValue(Attendees.ATTENDEE_TYPE, Attendees.TYPE_REQUIRED)
+                    .withValue(Attendees.ATTENDEE_STATUS, Attendees.ATTENDEE_STATUS_INVITED)
+                    .build());
+        }
+        try {
+            return ContentUris.parseId(resolver.applyBatch(CalendarContract.AUTHORITY, operations)[0].uri);
+        } catch (OperationApplicationException rejected) {
+            throw new IllegalStateException("CALENDAR_CREATE_REJECTED", rejected);
+        }
     }
     private static boolean sync(JSONObject calendar) {
         try {

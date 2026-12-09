@@ -172,6 +172,11 @@ public final class ProactiveEventSourcesTest {
                 && stored.getJSONArray("conflictTitles").getString(0).length()==120, "Meeting link and bounded conflict context preserved");
         JSONObject bounded=ProactiveEventSources.calendar(new JSONObject(meeting.toString()).put("meetingLink","https://example.com/"+"a".repeat(2048)).put("conflictCount",-1),now()).payload();
         check(!bounded.has("meetingLink")&&bounded.getInt("conflictCount")==0, "Oversize link omitted, negative conflicts bounded");
+        JSONObject unavailable = new JSONObject(meeting.toString());
+        unavailable.remove("conflictCount");
+        unavailable.remove("conflictTitles");
+        check(!ProactiveEventSources.calendar(unavailable, now()).payload().has("conflictCount"),
+                "Unavailable conflict enrichment is not reported as zero conflicts");
         check(stored.getInt("startsInMinutes") == 12, "Minutes until start");
         check(stored.getJSONArray("attendees").length() == ProactiveEventSources.MAX_ATTENDEES && stored.getInt("attendeeCount") == 25, "Attendee summary is capped with a count");
         JSONArray hugeAttendees=new JSONArray(); for(int i=0;i<10;i++)hugeAttendees.put(new JSONObject().put("name","名".repeat(80)).put("email","邮".repeat(120)).put("status","态".repeat(20)));

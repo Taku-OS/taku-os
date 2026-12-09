@@ -368,14 +368,19 @@ public final class NativeBridgeRoutingTest {
         for(String action:new String[]{"create","update","delete","respond"}) {
             int request=id++;
             JSONObject arguments=new JSONObject().put("action",action);
-            if(action.equals("respond"))arguments.put("eventId",25).put("response","declined");
+            if(!action.equals("create"))arguments.put("eventId",25);
+            if(action.equals("respond"))arguments.put("response","declined");
+            if(action.equals("create")||action.equals("update"))arguments.put("description","Agenda notes");
             NativeBridge.request(server,call(request,thread,turn,"taku_phone__calendar",arguments));
             check(!server.replies.containsKey(request)&&NativeBridge.state(thread).getJSONArray("requests").length()==1,"Calendar write asks: "+action);
-            if(action.equals("respond")) {
-                JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
-                check(pending.getString("reason").contains("#25") && pending.getJSONArray("approvalDetails").getString(0).equals("Response: declined"),
-                        "RSVP approval shows the exact event ID and response");
-            }
+            JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+            JSONArray details=pending.getJSONArray("approvalDetails");
+            if(!action.equals("create"))check(pending.getString("reason").contains("#25")
+                    && details.getString(0).contains("Project check-in") && details.getString(0).contains("2026-12-08T08:00:00Z"),
+                    "Calendar approval shows current event and start time: "+action);
+            if(action.equals("respond"))check(details.getString(1).equals("Response: declined"),"RSVP approval shows response");
+            if(action.equals("create")||action.equals("update"))
+                check(details.getString(details.length()-1).equals("Description: Agenda notes"),"Calendar approval previews description: "+action);
             NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));
             check(!server.replies.get(request).getBoolean("success"),"Declined calendar write never executes");
         }

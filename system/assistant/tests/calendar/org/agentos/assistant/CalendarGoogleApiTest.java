@@ -51,6 +51,7 @@ public final class CalendarGoogleApiTest {
         String url = CalendarGoogleApi.buildAuthUrl("123.apps.googleusercontent.com", "http://127.0.0.1:8765/callback", state, verifier);
         check(url.startsWith(CalendarGoogleApi.AUTH_ENDPOINT + "?"), "google auth endpoint");
         check(url.contains("code_challenge_method=S256") && url.contains("access_type=offline"), "pkce offline");
+        check(url.contains("scope=openid%20email"), "account verification scopes");
         rejects("CALENDAR_OAUTH_REDIRECT_INVALID", () -> CalendarGoogleApi.buildAuthUrl("123.apps.googleusercontent.com", "https://evil.example/cb", state, verifier));
         rejects("CALENDAR_OAUTH_CLIENT_ID_INVALID", () -> CalendarGoogleApi.validClientId("bad id with space"));
         rejects("CALENDAR_OAUTH_CLIENT_SECRET_INVALID", () -> CalendarGoogleApi.validClientSecret(" "));
@@ -66,6 +67,14 @@ public final class CalendarGoogleApiTest {
                 });
         check(tokens.accessToken().equals("atk-1") && tokens.refreshToken().equals("rtk-1") && tokens.expiresAtMs() == 4_600_000L, "token exchange");
         check(tokenCalls.get(0).written.toString(StandardCharsets.UTF_8).contains("code_verifier="), "pkce verifier sent");
+        CalendarGoogleApi.Connection profile = u -> {
+            check(u.toString().equals(CalendarGoogleApi.USERINFO_ENDPOINT), "Google UserInfo endpoint");
+            return new StubConn(u, 200, "{\"sub\":\"123\",\"email\":\"Me@Example.com\",\"email_verified\":true}");
+        };
+        check(CalendarGoogleApi.verifiedAccountEmail("atk-1", "me@example.com", profile).equals("me@example.com"), "verified account");
+        rejects("CALENDAR_OAUTH_ACCOUNT_MISMATCH", () -> CalendarGoogleApi.verifiedAccountEmail("atk-1", "other@example.com", profile));
+        rejects("CALENDAR_OAUTH_ACCOUNT_UNVERIFIED", () -> CalendarGoogleApi.verifiedAccountEmail("atk-1", "",
+                u -> new StubConn(u, 200, "{\"sub\":\"123\",\"email\":\"me@example.com\",\"email_verified\":false}")));
 
         CalendarGoogleApi.TokenSet refreshed = CalendarGoogleApi.refreshAccessToken(
                 "cid.apps.googleusercontent.com", "secret-val", "rtk-1", 5_000_000L,
@@ -124,11 +133,22 @@ public final class CalendarGoogleApiTest {
         rsvpCalls.clear();
         rejects("CALENDAR_CLOUD_RSVP_CONFLICT", () -> CalendarGoogleApi.patchRsvp(
                 "atk-2", "me@example.com", "evt123", "me@example.com", "accepted", u -> {
-                    StubConn c = rsvpCalls.isEmpty() ? new StubConn(u, 200, getEventBody) : new StubConn(u, 412, "{}");
+                    StubConn c = rsvpCalls.size() == 1 ? new StubConn(u, 412, "{}") : new StubConn(u, 200, getEventBody);
                     rsvpCalls.add(c);
                     return c;
                 }));
-        check(rsvpCalls.size() == 2 && etag.equals(rsvpCalls.get(1).ifMatch), "conflict never triggers an unconditional retry");
+        check(rsvpCalls.size() == 3 && etag.equals(rsvpCalls.get(1).ifMatch) && "GET".equals(rsvpCalls.get(2).getRequestMethod()),
+                "conflict only triggers readback");
+        rsvpCalls.clear();
+        check(CalendarGoogleApi.patchRsvp("atk-2", "primary", "evt123", "me@example.com", "accepted", u -> {
+            StubConn c = switch (rsvpCalls.size()) {
+                case 0 -> new StubConn(u, 200, getEventBody);
+                case 1 -> new StubConn(u, 412, "{}");
+                default -> new StubConn(u, 200, patchEventBody);
+            };
+            rsvpCalls.add(c);
+            return c;
+        }).updated(), "already-synced RSVP is verified after ETag conflict");
 
         for (Object invalidTag : List.of(JSONObject.NULL, "*", "W/\"version\"", "unquoted", "\"one\", \"two\"")) {
             getEvent.put("etag", invalidTag);

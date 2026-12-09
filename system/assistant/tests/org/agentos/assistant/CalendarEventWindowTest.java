@@ -18,12 +18,13 @@ public final class CalendarEventWindowTest {
         check(!CalendarEventWindow.due(new CalendarEventWindow.Instance(1, NOW + 5 * MIN, true, false), NOW), "All-day entries are not meetings");
         check(!CalendarEventWindow.due(new CalendarEventWindow.Instance(1, NOW + 5 * MIN, false, true), NOW), "Declined meetings are skipped");
         // The next scan lands when the next meeting enters the 15-minute window.
-        check(CalendarEventWindow.nextScan(List.of(at(40)), NOW) == NOW + 25 * MIN, "Scan exactly 15 minutes before the next meeting");
-        check(CalendarEventWindow.nextScan(List.of(at(5), at(20), at(90)), NOW) == NOW + MIN, "Meetings inside the window retry each minute until their start");
-        check(CalendarEventWindow.nextScan(List.of(), NOW) == NOW + 30 * MIN, "Idle calendars are rescanned every 30 minutes for new meetings");
-        check(CalendarEventWindow.nextScan(List.of(at(300)), NOW) == NOW + 30 * MIN, "Far meetings still allow the 30-minute rescan");
-        check(CalendarEventWindow.nextScan(List.of(new CalendarEventWindow.Instance(1, NOW + 15 * MIN + 10_000, false, false)), NOW) == NOW + MIN, "Never sooner than one minute");
-        check(CalendarEventWindow.nextScan(List.of(new CalendarEventWindow.Instance(1, NOW + 40 * MIN, true, false)), NOW) == NOW + 30 * MIN, "All-day entries do not schedule scans");
+        check(CalendarEventWindow.nextScan(List.of(at(40)), NOW, false) == NOW + 25 * MIN, "Scan exactly 15 minutes before the next meeting");
+        check(CalendarEventWindow.nextScan(List.of(at(5), at(20), at(90)), NOW, true) == NOW + MIN, "Retry a failed publication after one minute");
+        check(CalendarEventWindow.nextScan(List.of(at(5), at(20), at(90)), NOW, false) == NOW + 5 * MIN, "Published meetings do not force a retry");
+        check(CalendarEventWindow.nextScan(List.of(), NOW, false) == NOW + 30 * MIN, "Idle calendars are rescanned every 30 minutes for new meetings");
+        check(CalendarEventWindow.nextScan(List.of(at(300)), NOW, false) == NOW + 30 * MIN, "Far meetings still allow the 30-minute rescan");
+        check(CalendarEventWindow.nextScan(List.of(new CalendarEventWindow.Instance(1, NOW + 15 * MIN + 10_000, false, false)), NOW, false) == NOW + MIN, "Never sooner than one minute");
+        check(CalendarEventWindow.nextScan(List.of(new CalendarEventWindow.Instance(1, NOW + 40 * MIN, true, false)), NOW, false) == NOW + 30 * MIN, "All-day entries do not schedule scans");
         // Every meeting is seen inside its window by some scan: walk a day of scans.
         long[] meetings = {NOW + 17 * MIN, NOW + 31 * MIN, NOW + 32 * MIN, NOW + 200 * MIN, NOW + 1000 * MIN};
         java.util.Set<Long> announced = new java.util.HashSet<>();
@@ -35,7 +36,7 @@ public final class CalendarEventWindowTest {
                 check(i.begin() - t >= 10 * MIN || announced.contains(i.begin()), "First announcement is 10-15 minutes ahead");
                 announced.add(i.begin());
             }
-            t = CalendarEventWindow.nextScan(upcoming, t);
+            t = CalendarEventWindow.nextScan(upcoming, t, false);
         }
         check(announced.size() == meetings.length, "Every meeting was announced");
         System.out.println("CalendarEventWindowTest: " + checks + " checks passed");

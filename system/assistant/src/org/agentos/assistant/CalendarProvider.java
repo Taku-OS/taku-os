@@ -45,7 +45,8 @@ public final class CalendarProvider extends ContentProvider {
             case "find_free_slots" -> !input.has("emails");
             default -> false;
         };
-        if (!localRead && !AppPermissionCatalog.isSystemOrShellUid(callingUid)) {
+        if (!localRead && !AppPermissionCatalog.isSystemOrShellUid(callingUid)
+                && !AppPermissionCatalog.isPlatformSignedUid(context, callingUid)) {
             throw new SecurityException("CALENDAR_PERMISSION_DENIED");
         }
         AppPermissionProvider.enforceLocal(context, callingUid, AppPermissionCatalog.SCOPE_TAKU_CONTROL);

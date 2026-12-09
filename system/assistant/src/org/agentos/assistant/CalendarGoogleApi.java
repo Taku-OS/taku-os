@@ -14,9 +14,10 @@ import org.json.*;
 final class CalendarGoogleApi {
     static final String AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
     static final String TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
+    static final String USERINFO_ENDPOINT = "https://openidconnect.googleapis.com/v1/userinfo";
     static final String FREEBUSY_ENDPOINT = "https://www.googleapis.com/calendar/v3/freeBusy";
     static final String EVENTS_BASE = "https://www.googleapis.com/calendar/v3/calendars/";
-    static final String SCOPES = "https://www.googleapis.com/auth/calendar.freebusy https://www.googleapis.com/auth/calendar.events";
+    static final String SCOPES = "openid email https://www.googleapis.com/auth/calendar.freebusy https://www.googleapis.com/auth/calendar.events";
     static final int MAX_RESPONSE_BYTES = 256 * 1024;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 20_000;
@@ -119,6 +120,21 @@ final class CalendarGoogleApi {
         return new TokenSet(access, nextRefresh.isEmpty() ? refreshToken.trim() : nextRefresh, nowMs + expiresIn * 1000L);
     }
 
+    static String verifiedAccountEmail(String accessToken, String expected, Connection connector) throws Exception {
+        JSONObject account = requestJson("GET", USERINFO_ENDPOINT, accessToken, null, connector);
+        if (!account.optBoolean("email_verified") || account.optString("sub").isBlank())
+            throw new ApiError("CALENDAR_OAUTH_ACCOUNT_UNVERIFIED");
+        String email;
+        try {
+            email = CalendarLogic.email(account.optString("email"));
+        } catch (IllegalArgumentException invalid) {
+            throw new ApiError("CALENDAR_OAUTH_ACCOUNT_UNVERIFIED");
+        }
+        if (!expected.isEmpty() && !email.equalsIgnoreCase(expected))
+            throw new ApiError("CALENDAR_OAUTH_ACCOUNT_MISMATCH");
+        return email;
+    }
+
     static FreeBusyResult queryFreeBusy(String accessToken, long startMs, long endMs,
                                         List<String> emails, Connection connector) throws Exception {
         CalendarLogic.window(startMs, endMs);
@@ -201,8 +217,21 @@ final class CalendarGoogleApi {
         if (!(current.opt("etag") instanceof String etag) || !etag.matches("\"[\\x21\\x23-\\x7e]*\""))
             throw new ApiError("CALENDAR_CLOUD_RSVP_ETAG_REQUIRED");
         String patchUrl = eventUrl + "?sendUpdates=all";
-        JSONObject result = requestJson("PATCH", patchUrl, accessToken,
-                new JSONObject().put("attendees", updated).toString(), etag, connector);
+        JSONObject result;
+        try {
+            result = requestJson("PATCH", patchUrl, accessToken,
+                    new JSONObject().put("attendees", updated).toString(), etag, connector);
+        } catch (ApiError conflict) {
+            if (!"CALENDAR_CLOUD_RSVP_CONFLICT".equals(conflict.getMessage())) throw conflict;
+            JSONObject latest = requestJson("GET", eventUrl, accessToken, null, connector);
+            if (hasResponse(latest, self, status)) return new CloudRsvpResult(true, status);
+            throw conflict;
+        }
+        if (hasResponse(result, self, status)) return new CloudRsvpResult(true, status);
+        throw new ApiError("CALENDAR_CLOUD_RSVP_VERIFY_FAILED");
+    }
+
+    private static boolean hasResponse(JSONObject result, String self, String status) {
         JSONArray returned = result.optJSONArray("attendees");
         if (returned != null) {
             for (int i = 0; i < returned.length(); i++) {
@@ -211,11 +240,11 @@ final class CalendarGoogleApi {
                 String rowEmail = row.optString("email", "").trim().toLowerCase(Locale.ROOT);
                 if (row.optBoolean("self", false) || rowEmail.equals(self)) {
                     String actual = row.optString("responseStatus", "");
-                    if (status.equals(actual)) return new CloudRsvpResult(true, actual);
+                    return !row.optBoolean("organizer", false) && status.equals(actual);
                 }
             }
         }
-        throw new ApiError("CALENDAR_CLOUD_RSVP_VERIFY_FAILED");
+        return false;
     }
 
     private static JSONObject findIgnoreCase(JSONObject object, String key) {

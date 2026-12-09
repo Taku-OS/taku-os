@@ -25,6 +25,16 @@ public final class CalendarInputTest {
         rejected(()->CalendarStore.call(null,"respond",new JSONObject().put("eventId",0).put("response","accepted")));
         rejected(()->CalendarStore.call(null,"find_free_slots",new JSONObject().put("emails",new JSONArray().put("not-an-email"))));
         localInvitation();
+        long start = 1800000000000L;
+        JSONObject legacy = new JSONObject().put("start", start).put("end", start + 1000L)
+                .put("title", "t".repeat(501)).put("description", "d".repeat(8001))
+                .put("location", "l".repeat(2001)).put("timezone", "").put("allDay", false);
+        JSONObject delta = CalendarStore.mutationFields(new JSONObject().put("end", start + 2000L), legacy);
+        if (delta.length() != 1 || delta.getLong("end") != start + 2000L)
+            throw new AssertionError("Edit preserves untouched legacy fields");
+        checks++;
+        rejected(() -> CalendarStore.mutationFields(new JSONObject().put("description", "d".repeat(8001)), legacy));
+        rejected(() -> CalendarStore.mutationFields(new JSONObject().put("start", start + 2000L), legacy));
         System.out.println("CalendarInputTest: "+checks+" checks passed (production input validation; no Android calls)");
     }
 

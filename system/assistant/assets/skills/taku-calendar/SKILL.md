@@ -39,8 +39,10 @@ upstream notification says to add them automatically. Read-only event wakes cann
 - `respond`: exact eventId and `response` (`accepted`, `declined`, `tentative`). Always show the exact
   meeting and chosen response via `confirm_action` first. The device account must own the calendar
   and already have an attendee invitation, otherwise `CALENDAR_RSVP_NOT_INVITED` is returned.
-  A verified local response requests Google Calendar sync and attempts a conditional cloud update
-  when matching OAuth is authorized. `cloudVerified:true` confirms that update. If Google reports
+  A verified local response attempts a conditional cloud update when OAuth identifies the same
+  Google account. `cloudVerified:true` means Google already shows the chosen response. Otherwise
+  the provider requests an expedited Android calendar sync. Android can also sync local writes
+  in the background. If Google reports
   a concurrent modification, `cloudError:CALENDAR_CLOUD_RSVP_CONFLICT` accompanies the verified
   local result. Refresh the exact event before retrying. Recurring-series edits remain refused.
 - A mutation returns verified local readback, conflict summary, and `syncRequested`. Refresh with `get`;
@@ -75,7 +77,8 @@ what to prepare, surface conflicts and show the real meeting link. The bus only 
 the agent interprets the payload. Do not join or open links merely because a wake occurred.
 The producer scans on lifecycle/clock broadcasts and alarms, with at most 30-minute polling;
 there is no persistent content observer. Writes through this provider request an immediate scan;
-due meetings retry each minute until their start. Meetings added less than 30 minutes ahead can be missed.
+failed publications retry each minute while the meeting is due. Missing meeting links or conflict data
+do not prevent the reminder. Meetings added less than 30 minutes ahead can be missed.
 
 ## Any-source schedule extraction and conflict alerts
 
@@ -102,7 +105,8 @@ The same operations are available with:
 `content call --uri content://org.agentos.assistant.calendar --method calendars --arg '{}'`.
 Other method names match the action names above; pass arguments without action as a JSON string.
 All calls use the central `taku.control` permission gate. Calendar writes, RSVP, FreeBusy with
-`emails`, and OAuth administration require the root broker or Android root, system or ADB shell.
+`emails`, and OAuth administration require the root broker, Android root, system, ADB shell or a
+platform-signed component authorized by the App Permission Center.
 The native tool requests one-time approval for writes, RSVPs and external FreeBusy, and blocks them
 in read-only conversations. Responses are `{ok:true,result}` or
 `{ok:false,code}`. Key errors: CALENDAR_PERMISSION_DENIED, CALENDAR_EVENT_NOT_FOUND,
@@ -117,3 +121,28 @@ A finished job returns the usual success or error response. The phone tool polls
 behalf. `CALENDAR_JOB_BUSY` means another job of that type is active and the new request did not
 start. If the phone tool returns `CALENDAR_JOB_TIMEOUT`, check the calendar state before retrying
 an RSVP because the background job may still finish.
+
+## Google Calendar OAuth setup
+
+Use `content call --uri content://org.agentos.assistant.calendar --method <method> --arg '<JSON>'`
+from a privileged device caller. Keep client secrets, authorization codes and state values in the
+local setup flow.
+
+- `oauth_configure` accepts `clientId`, `clientSecret` and optional `accountEmail` as the expected
+  account. Use credentials for the Calendar integration's Google OAuth client.
+- `oauth_start` accepts optional `redirectUri`, which defaults to
+  `http://127.0.0.1:8765/callback`. Only HTTP loopback redirects and `taku-calendar://oauth` are
+  accepted. Open the returned `authUrl` for the user to authorize. The returned `state` expires after
+  10 minutes. A new setup attempt replaces the previous state.
+- `oauth_complete` accepts the callback `state`, `code` and optional expected `accountEmail`. Poll
+  the returned job ID. Google supplies the verified account email. An expected address that
+  differs from it returns `CALENDAR_OAUTH_ACCOUNT_MISMATCH`; an unavailable verified email returns
+  `CALENDAR_OAUTH_ACCOUNT_UNVERIFIED`.
+- `oauth_status` takes `{}` and reports `configured`, `authorized` and `accountVerified`. A
+  previously authorized session without `accountVerified` can still query FreeBusy. Authorize it
+  again to enable direct cloud RSVP. `oauth_clear` takes `{}` and clears local OAuth credentials.
+
+`CALENDAR_OAUTH_NOT_CONFIGURED` means credentials are missing.
+`CALENDAR_OAUTH_STATE_EXPIRED` or `CALENDAR_OAUTH_STATE_INVALID` requires a fresh
+`oauth_start`. If configuration or authorization changes while completion is running, the old job
+returns `CALENDAR_OAUTH_SESSION_CHANGED`.

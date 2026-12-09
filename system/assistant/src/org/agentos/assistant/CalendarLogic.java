@@ -52,8 +52,14 @@ final class CalendarLogic {
     }
     static void event(String title, long start, long end, String zone, boolean allDay) {
         text(title, 500, true); range(start, end);
+        timezone(zone);
+        allDay(start, end, zone, allDay);
+    }
+    static void timezone(String zone) {
         if (!ZoneId.getAvailableZoneIds().contains(zone)) throw new IllegalArgumentException("CALENDAR_TIMEZONE_INVALID");
-        if (allDay && (!zone.equals("UTC") || start % 86400000 != 0 || end % 86400000 != 0))
+    }
+    static void allDay(long start, long end, String zone, boolean allDay) {
+        if (allDay && (!"UTC".equals(zone) || start % 86400000 != 0 || end % 86400000 != 0))
             throw new IllegalArgumentException("CALENDAR_ALL_DAY_REQUIRES_UTC_MIDNIGHT");
     }
     static boolean busy(Busy event, boolean includeAllDay) {

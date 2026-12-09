@@ -80,7 +80,18 @@ final class ModelConnection {
     static JSONObject control(JSONObject input) {return new JSONObject();}
 }
 final class TakuChatMemory { static void request(String method,JSONObject params,boolean fromClient,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} }
-final class MemoryBridge { static String command(String... args){throw new UnsupportedOperationException();} static JSONObject contentResult(String output){throw new UnsupportedOperationException();} static JSONObject control(JSONObject input) { return new JSONObject(); } }
+final class MemoryBridge {
+    static String command(String... args) throws Exception {
+        if (args.length == 10 && args[7].equals("approval_event")) {
+            if (new JSONObject(args[9]).getLong("eventId") != 25) return "{\"ok\":false,\"code\":\"CALENDAR_EVENT_NOT_FOUND\"}";
+            return new JSONObject().put("ok", true).put("result", new JSONObject()
+                    .put("title", "Project check-in").put("startIso", "2026-12-08T08:00:00Z").put("timezone", "UTC")).toString();
+        }
+        throw new UnsupportedOperationException();
+    }
+    static JSONObject contentResult(String output) { return new JSONObject(output); }
+    static JSONObject control(JSONObject input) { return new JSONObject(); }
+}
 final class MemoryGen {
     static final java.util.List<JSONObject> events=new java.util.ArrayList<>();
     static void event(JSONObject event) { events.add(new JSONObject(event.toString())); }

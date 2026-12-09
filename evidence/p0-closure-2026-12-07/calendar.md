@@ -218,3 +218,14 @@ wording to `events/set`; the production CRUD implementation is identical to the 
 - `system/assistant/tests/org/agentos/assistant/CalendarEventWindowTest.java`
 - `system/assistant/tests/org/agentos/lab/BuiltinSkillUpdateTest.java`
 - `system/assistant/tests/org/agentos/lab/ProactiveEventSourcesTest.java`
+
+## December 9 review follow-up
+
+Host validation covers field-level edits of legacy events, invitation identity, conditional
+RSVP readback after an ETag conflict, approval details, and retries after failed reminder
+publication. The Android API's calendar provider remains the source for the event and attendee
+records. The test fixture verifies Google identity and RSVP responses without using a live account.
+
+Isolated API 36 emulator startup was blocked by the host's available disk space. Real
+CalendarContract writes and OAuth setup on that emulator still need device validation. The
+earlier Pixel evidence above belongs to its recorded commit.
