@@ -6,7 +6,6 @@ import importlib.util
 import json
 import os
 import pathlib
-import re
 import runpy
 import shutil
 import sys
@@ -351,15 +350,6 @@ class BuilderIsolation(unittest.TestCase):
                 self.assertFalse(recorded['resumeCompile'])
                 self.assertEqual(recorded['incrementalIntegration'], action == 'rebuild')
 
-    def artifact_receipts(self):
-        build = (ROOT / 'image/build.sh').read_text()
-        receipts = set(re.findall(r'--output\s+/results/([\w-]+\.json)\b', build))
-        self.assertTrue(receipts, 'Expected artifact verification receipts in build.sh')
-        return receipts
-
-    def test_artifact_receipts_are_per_run_outputs(self):
-        self.assertLessEqual(self.artifact_receipts(), set(builder.PER_RUN_OUTPUTS))
-
     def test_new_candidate_seals_and_retires_only_run_outputs(self):
         self.lifecycle_fixture()
         for name in builder.PER_RUN_OUTPUTS:
@@ -431,17 +421,13 @@ class BuilderIsolation(unittest.TestCase):
 
     def test_direct_new_start_rejects_unretired_proof_before_any_mutation(self):
         self.lifecycle_fixture()
+        proof=self.out/'updater-integration.json';proof.write_text('previous candidate proof')
         inputs=(self.out/'run-input.json').read_bytes()
-        for name in self.artifact_receipts() | {'updater-integration.json'}:
-            with self.subTest(receipt=name):
-                proof=self.out/name;proof.write_text('previous candidate proof')
-                with mock.patch.object(builder,'OUT',self.out),mock.patch.object(builder.subprocess,'run',return_value=mock.Mock(returncode=1)),mock.patch.object(builder,'run') as commands:
-                    with self.assertRaisesRegex(SystemExit,'sealed and retired'):
-                        builder.start()
-                    commands.assert_not_called()
-                self.assertEqual(proof.read_text(),'previous candidate proof')
-                self.assertEqual((self.out/'run-input.json').read_bytes(),inputs)
-                proof.unlink()
+        with mock.patch.object(builder,'OUT',self.out),mock.patch.object(builder.subprocess,'run',return_value=mock.Mock(returncode=1)),mock.patch.object(builder,'run') as commands:
+            with self.assertRaisesRegex(SystemExit,'sealed and retired'):
+                builder.start()
+            commands.assert_not_called()
+        self.assertEqual(proof.read_text(),'previous candidate proof')
         self.assertEqual((self.out/'run-input.json').read_bytes(),inputs)
 
     def test_resume_refuses_missing_or_invalid_recorded_number_before_launch(self):

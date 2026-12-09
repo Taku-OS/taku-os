@@ -186,7 +186,7 @@ def verify(root, archive, results, run_input_bytes):
     requested = policy['requested_permissions'](memory_badging)
     report['memoryPrivappAllowlist'] = policy['verify'](archive, entries.get(policy['SOURCE']), requested)
     definitions = policy['permission_definitions'](apk_manifest(archive.read(policy['FRAMEWORK'])))
-    report['privilegedPermissionAudit'] = policy['audit'](archive, definitions, apk_badging)
+    report['privilegedPermissionAudit'] = policy['audit'](archive, definitions, lambda name: apk_badging(archive.read(name)))
     report['permissionExtractionToolSha256'] = checksum((host / 'aapt2').read_bytes())
     report.update(schema='taku.system-ai-rom-verification/1', runtimeIntegration=descriptor,
                   runInputSha256=checksum(run_input_bytes), handoffManifestSha256=checksum(handoff_bytes),

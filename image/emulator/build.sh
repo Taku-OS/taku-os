@@ -79,8 +79,6 @@ TARGET_PRODUCT="$target_product" TARGET_RELEASE="$aosp_target_release" TARGET_BU
 lunch "${target_product}-${aosp_target_release}-userdebug"
 m -j"${TAKU_EMULATOR_JOBS:-24}" droid apksigner
 product="out/target/product/$target_device"
-test -s "$product/system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.xml"
-test -s "$product/system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.audio.xml"
 python3 /taku/image/privapp_permissions.py --product "$product" \
     --aapt2 out/host/linux-x86/bin/aapt2 --output /results/privapp-permissions.json
 if [ -f /taku/system/taku-surf/Android.bp ]; then

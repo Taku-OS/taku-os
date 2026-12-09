@@ -21,9 +21,5 @@ fi
 }
 "$ADB" -s "$SERIAL" install --no-incremental -r out/AgentOSAssistant.apk
 "$ADB" -s "$SERIAL" push out/AgentOSAssistant.apk /system_ext/priv-app/AgentOSAssistant/AgentOSAssistant.apk
-# Same privileged-permission allowlists the ROM installs, even without TakuAudioEngine.
-"$ADB" -s "$SERIAL" shell 'mkdir -p /system_ext/etc/permissions'
-"$ADB" -s "$SERIAL" push privapp-permissions.xml /system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.xml
-"$ADB" -s "$SERIAL" push ../audio-engine/permissions/org.agentos.assistant.audio.xml /system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.audio.xml
-"$ADB" -s "$SERIAL" shell 'chmod 644 /system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.xml /system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.audio.xml && restorecon /system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.xml /system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.audio.xml'
+source install-privapp-permissions.sh
 "$ADB" -s "$SERIAL" shell 'chmod 644 /system_ext/priv-app/AgentOSAssistant/AgentOSAssistant.apk; restorecon /system_ext/priv-app/AgentOSAssistant/AgentOSAssistant.apk; settings delete secure selected_search_engine; settings delete secure search_global_search_activity; cmd package set-home-activity --user 0 org.agentos.agent/org.agentos.agent.home.HomeActivity; cmd role add-role-holder --user 0 android.app.role.ASSISTANT org.agentos.agent; input keyevent KEYCODE_HOME'

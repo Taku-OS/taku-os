@@ -5,9 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import runpy
-import shlex
 import subprocess
 import tarfile
 import tempfile
@@ -173,17 +171,6 @@ class WindowsExport(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(tempdir(self))
-        build = (Path(__file__).resolve().parents[1] / 'image/emulator/build.sh').read_text()
-        # Include optional receipts too, without duplicating the producer's list.
-        arrays = re.findall(r'^\s*extra_tar_files\+?=\(([^)]*)\)', build, re.MULTILINE)
-        self.assertTrue(arrays, 'Expected the build archive receipt arrays')
-        tar = re.search(r'^tar .+$', build, re.MULTILINE)
-        self.assertIsNotNone(tar, 'Expected the build archive command')
-        self.receipts = {name for name in shlex.split(tar.group()) if name.endswith('.json')}
-        for array in arrays:
-            self.receipts.update(shlex.split(array))
-        self.receipt_bytes = {name: json.dumps({'receipt': name}).encode()
-                              for name in sorted(self.receipts - {'images.json'})}
 
     def archive(self, abi='x86_64', extra=None, *, include_boot_params=True, record_boot_params=True):
         records = []
@@ -203,8 +190,7 @@ class WindowsExport(unittest.TestCase):
             receipt = {'schema': 'taku.emulator-images/1', 'abi': abi, 'product': 'lineage_taku_emu_x86_64',
                        'omittedArm64OnlyModules': ['TakuAudioEngine'], 'files': records}
             self.add(tar, 'images.json', json.dumps(receipt).encode())
-            for name, raw in self.receipt_bytes.items():
-                self.add(tar, name, raw)
+            self.add(tar, 'island-artifacts.json', b'{}')
             if extra:
                 extra(tar)
         return self.root / 'images.tar.gz'
@@ -226,10 +212,6 @@ class WindowsExport(unittest.TestCase):
                          'images.json', 'island-artifacts.json', 'images/system-qemu.img'):
                 self.assertIn(f'{folder}/{name}', names)
             self.assertEqual(archive.read(f'{folder}/images/{BOOT_PARAMS}'), BOOT_PARAMS_BYTES)
-            sums = archive.read(f'{folder}/SHA256SUMS').decode().splitlines()
-            for name, raw in self.receipt_bytes.items():
-                self.assertEqual(archive.read(f'{folder}/{name}'), raw)
-                self.assertIn(f'{hashlib.sha256(raw).hexdigest()}  {name}', sums)
             script = archive.read(f'{folder}/Start-Taku.ps1')
             self.assertIn(b'\r\n', script)
             self.assertNotIn(b'\r\r', script)

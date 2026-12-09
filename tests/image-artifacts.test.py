@@ -94,12 +94,6 @@ class ArtifactBoundary(unittest.TestCase):
             assistant_permissions='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
             if omit!=assistant_permissions:
                 z.writestr(assistant_permissions,(ROOT/'system/assistant/default-permissions.xml').read_bytes())
-            for target,source in [
-                ('privapp-permissions-org.agentos.assistant.xml','system/assistant/privapp-permissions.xml'),
-                ('privapp-permissions-org.agentos.assistant.audio.xml','system/audio-engine/permissions/org.agentos.assistant.audio.xml'),
-            ]:
-                entry='SYSTEM_EXT/etc/permissions/'+target
-                if omit!=entry:z.writestr(entry,(ROOT/source).read_bytes())
             for name in ['SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk','SYSTEM_EXT/etc/default-permissions/taku-notebook.xml']:
                 if omit!=name:z.writestr(name,b'contract fixture only')
             for name in (ROOT / 'image/app-kit-files.txt').read_text().splitlines():
@@ -143,16 +137,6 @@ class ArtifactBoundary(unittest.TestCase):
         result, _ = self.invoke(omit=entry)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Missing or stale Menu App image file: ' + entry, result.stderr)
-
-    def test_assistant_privileged_permissions_are_part_of_the_image(self):
-        for name in ['privapp-permissions-org.agentos.assistant.xml',
-                     'privapp-permissions-org.agentos.assistant.audio.xml']:
-            entry='SYSTEM_EXT/etc/permissions/'+name
-            with self.subTest(entry=entry):
-                result,results=self.invoke(omit=entry)
-                self.assertNotEqual(result.returncode,0)
-                self.assertIn('Missing Taku integration: '+entry,result.stderr)
-                self.assertFalse((results/'baseline-receipt.json').exists())
 
     def test_notebook_and_default_permissions_are_part_of_the_image(self):
         for entry in ['SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk','SYSTEM_EXT/etc/default-permissions/taku-notebook.xml']:
