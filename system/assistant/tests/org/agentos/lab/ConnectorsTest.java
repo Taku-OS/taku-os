@@ -94,7 +94,8 @@ public final class ConnectorsTest {
                     answer = tool(slug);
                     if (answer == null) { code = 404; answer = new JSONObject().put("error", "not found"); }
                 } else if (path.startsWith("/integrations/composio/v3/tools?")) {
-                    answer = new JSONObject().put("items", new JSONArray().put(tool("GMAIL_FETCH_EMAILS")).put(tool("GMAIL_SEND_EMAIL"))
+                    answer = path.contains("toolkit_slug=notion") ? new JSONObject().put("items", new JSONArray().put(tool("NOTION_SEARCH")))
+                            : new JSONObject().put("items", new JSONArray().put(tool("GMAIL_FETCH_EMAILS")).put(tool("GMAIL_SEND_EMAIL"))
                             .put(tool("SLACK_SEND_MESSAGE")));
                 } else {
                     code = 404; answer = new JSONObject();
@@ -120,6 +121,7 @@ public final class ConnectorsTest {
                 case "GOOGLEADS_CREATE_CAMPAIGN": return make(slug, "googleads", "createHint");
                 case "GOOGLEADS_LIST_CAMPAIGNS": return make(slug, "googleads", "readOnlyHint");
                 case "YELP_SEARCH_BUSINESSES": return make(slug, "yelp", "readOnlyHint");
+                case "NOTION_SEARCH": { JSONObject bare = make(slug, "notion", "readOnlyHint"); bare.remove("toolkit"); return bare; }
                 default: return null;
             }
         }
@@ -393,6 +395,28 @@ public final class ConnectorsTest {
                 accountDirectory.delete();
             }
 
+            // A value of characters outside the basic plane is measured as the card's validator measures it.
+            for (int count : new int[] {250, 251, 500, 501}) {
+                JSONObject emoji = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("body", "\uD83D\uDE00".repeat(count))));
+                StringBuilder whole = new StringBuilder();
+                for (int index = 0; index < emoji.getJSONArray("fields").length(); index++) whole.append(emoji.getJSONArray("fields").getJSONObject(index).getString("value"));
+                check(whole.toString().equals("\uD83D\uDE00".repeat(count)), count + " emoji fit a card whole");
+            }
+            check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("\uD83D\uDE00".repeat(60), "x"))).getJSONArray("fields").length() == 1, "a long emoji label fits too");
+            check(ConnectorTools.handedOver("The user declined", null).equals("The user declined")
+                    && ConnectorTools.handedOver("The user declined", new JSONObject().put("returnTo", "chat")).contains("handedOver: {\"returnTo\":\"chat\"}"), "a hand-over note goes back with the answer");
+
+            // A tool the search returned can run, even when the list entry names no toolkit; ownership still holds.
+            gateway.connected("notion", "cr_notion_tools", "ada@example.com");
+            JSONObject found = connectors.control(new JSONObject().put("action", "tools").put("id", "notion"));
+            check(found.getJSONArray("tools").length() == 1, "an entry without a toolkit belongs to the app searched");
+            check(connectors.riskOf("notion", "NOTION_SEARCH").equals("read")
+                    && connectors.control(new JSONObject().put("action", "execute").put("id", "notion").put("tool", "NOTION_SEARCH")).getBoolean("successful"), "and runs");
+            check(code(() -> connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "NOTION_SEARCH"))).equals("TOOL_NOT_FOUND"), "but not as another app's tool");
+            now[0] += 11 * 60_000L;
+            check(code(() -> connectors.riskOf("notion", "NOTION_SEARCH")).equals("TOOL_NOT_FOUND"), "fetched by name, a tool that names no toolkit is refused");
+            connectors.control(new JSONObject().put("action", "tools").put("id", "notion"));
+
             // An expired access token is refreshed once and the request retried.
             gateway.expectedToken = "token-2";
             TakuProxyRelay.TokenSupplier rotating = force -> TakuProxyRelay.TokenResult.ok(force ? "token-2" : "token-1");
@@ -409,6 +433,8 @@ public final class ConnectorsTest {
                 if (item.getString("connectionRef").equals("cr_gmail")) inactive = item.getString("authorityStatus").equals("INACTIVE");
             }
             check(inactive, "the gateway connection is removed after the stale retry");
+            JSONObject afterDisconnect = app(call(connectors, "list", null), "gmail");
+            check(afterDisconnect.getString("state").equals("available") && !afterDisconnect.has("needsAttention"), "a disconnected app offers Connect, not Authorize");
             check(call(connectors, "disconnect", "yelp").getString("state").equals("available")
                     && app(call(connectors, "list", null), "yelp").getString("state").equals("available"), "Yelp switches off");
 

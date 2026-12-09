@@ -603,9 +603,15 @@ final class NativeBridge {
  }
  /** The user confirmed a connector card: run exactly the tool and arguments the card showed. */
  static void connectorConfirmed(CodexAppServer server,Object id,JSONObject params,JSONObject connector) {
-  connectorWorker(server,id,params,()->PhoneNativeTools.text(Connectors.shared().control(new JSONObject().put("action","execute")
-    .put("id",connector.getString("app")).put("tool",connector.getString("tool"))
-    .put("arguments",connector.getJSONObject("arguments")).put("confirmed",true)).toString()));
+  JSONObject note=connector.optJSONObject("handedOver");
+  connectorWorker(server,id,params,()->{
+   try{
+    JSONObject result=Connectors.shared().control(new JSONObject().put("action","execute")
+      .put("id",connector.getString("app")).put("tool",connector.getString("tool"))
+      .put("arguments",connector.getJSONObject("arguments")).put("confirmed",true));
+    return PhoneNativeTools.text((note==null?result:result.put("handedOver",note)).toString());
+   }catch(Exception error){return PhoneNativeTools.failure(ConnectorTools.handedOver(ConnectorTools.failure(error),note));}
+  });
  }
  /** Runs connector work off the bridge lock; a null result means the reply comes later. A reply to a stopped turn is dropped. */
  private static void connectorWorker(CodexAppServer server,Object id,JSONObject params,java.util.concurrent.Callable<JSONObject> work) {
@@ -703,10 +709,11 @@ final class NativeBridge {
    if(connector==null)reply=PhoneNativeTools.text(handedOver(params,answer).toString());
    else {
     // A connector card: confirm runs the tool it showed; anything else leaves the user's account untouched.
-    DedicatedScreensOnDevice.shared().questionEnded(params.optString("threadId"));
+    // The note that the session's Apps were handed over meanwhile is given once: it goes back with whatever the model is told.
+    JSONObject note=DedicatedScreensOnDevice.shared().questionEnded(params.optString("threadId"));
     String decision=answer.getString("decision");
-    if(decision.equals("confirm")){connectorApproved=connector;reply=null;}
-    else reply=PhoneNativeTools.failure(decision.equals("modify")?"The user wants changes before this runs. Nothing was done; ask what to change":"The user declined. Nothing was done; do not retry unchanged");
+    if(decision.equals("confirm")){connectorApproved=new JSONObject(connector.toString());if(note!=null)connectorApproved.put("handedOver",note);reply=null;}
+    else reply=PhoneNativeTools.failure(ConnectorTools.handedOver(decision.equals("modify")?"The user wants changes before this runs. Nothing was done; ask what to change":"The user declined. Nothing was done; do not retry unchanged",note));
    }
   }else if(method.equals("phone/askUser")) {
    reply=PhoneNativeTools.text(handedOver(params,PhoneAskUser.answer(params.getJSONObject("arguments"),payload)).toString());

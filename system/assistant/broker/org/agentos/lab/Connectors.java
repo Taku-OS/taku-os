@@ -123,10 +123,12 @@ final class Connectors {
 
     private static final class Cached {
         final JSONObject value;
+        /** The toolkit the tool was established to belong to when it was cached. */
+        final String toolkit;
         final long at;
 
-        Cached(JSONObject value, long at) {
-            this.value = value; this.at = at;
+        Cached(JSONObject value, String toolkit, long at) {
+            this.value = value; this.toolkit = toolkit; this.at = at;
         }
     }
 
@@ -265,6 +267,8 @@ final class Connectors {
             if (item == null) continue;
             String toolkit = item.optString("toolkitSlug").toLowerCase(Locale.ROOT);
             String status = item.optString("status");
+            // A connection the gateway no longer holds (disconnected, removed) is not one to sign in to again.
+            if (item.optString("authorityStatus").equals("INACTIVE")) continue;
             if (status.equals("connected")) connected.putIfAbsent(toolkit, item);
             else if (status.equals("needs_attention")) attention.putIfAbsent(toolkit, item);
         }
@@ -411,8 +415,9 @@ final class Connectors {
         long now = clock.now();
         for (int index = 0; items != null && index < items.length(); index++) {
             JSONObject tool = items.optJSONObject(index);
+            // An entry that names no toolkit belongs to the one this list was asked for; one that names another is dropped.
             if (tool == null || tool.optString("slug").isEmpty() || !app.toolkit.equals(toolkitOf(tool, app.toolkit))) continue;
-            toolCache.put(tool.optString("slug").toUpperCase(Locale.ROOT), new Cached(tool, now));
+            toolCache.put(tool.optString("slug").toUpperCase(Locale.ROOT), new Cached(tool, app.toolkit, now));
             String risk = risk(tool);
             if (app.readOnly && !risk.equals("read")) continue;
             result.put(new JSONObject().put("tool", tool.optString("slug")).put("name", tool.optString("name"))
@@ -473,16 +478,18 @@ final class Connectors {
 
     private JSONObject tool(App app, String slug) throws Exception {
         Cached cached = toolCache.get(slug);
-        JSONObject tool = cached != null && clock.now() - cached.at < TOOL_CACHE_MS ? cached.value : null;
-        if (tool == null) {
-            tool = request("GET", "/v3/tools/" + encode(slug), null, READ_TIMEOUT_MS);
-            toolCache.put(slug, new Cached(tool, clock.now()));
+        if (cached == null || clock.now() - cached.at >= TOOL_CACHE_MS) {
+            // Fetched by name alone, a tool must say which toolkit it belongs to.
+            JSONObject tool = request("GET", "/v3/tools/" + encode(slug), null, READ_TIMEOUT_MS);
+            cached = new Cached(tool, toolkitOf(tool, null), clock.now());
+            toolCache.put(slug, cached);
             synchronized (toolCache) {
                 if (toolCache.size() > 512) toolCache.remove(toolCache.keySet().iterator().next());
             }
         }
-        if (!app.toolkit.equals(toolkitOf(tool, null))) throw new Failure("TOOL_NOT_FOUND", "This tool does not belong to " + app.name);
-        return tool;
+        // The same ownership the search established when it listed the tool, so what it returns can run.
+        if (!app.toolkit.equals(cached.toolkit)) throw new Failure("TOOL_NOT_FOUND", "This tool does not belong to " + app.name);
+        return cached.value;
     }
 
     /**

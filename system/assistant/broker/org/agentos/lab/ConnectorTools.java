@@ -230,6 +230,11 @@ final class ConnectorTools {
         return value.substring(0, end).trim() + "…";
     }
 
+    /** A refusal or failure after a card, with the note that the session's Apps were handed over while the card waited. */
+    static String handedOver(String text, JSONObject note) {
+        return note == null ? text : text + "\nhandedOver: " + note;
+    }
+
     /** What the model reads when a connectors call fails: the stable code and what to do about it. */
     static String failure(Throwable error) {
         Throwable cause = error;
