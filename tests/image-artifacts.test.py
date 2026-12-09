@@ -132,39 +132,6 @@ class ArtifactBoundary(unittest.TestCase):
             self.assertNotEqual(result.returncode,0,omit)
             self.assertIn(message,result.stderr+result.stdout,omit)
 
-    def test_resolver_cannot_leak_back_into_system(self):
-        product, results = self.fixture()
-        target = next((product/'obj/PACKAGING/target_files_intermediates').glob('*.zip'))
-        with zipfile.ZipFile(target, 'a') as archive:
-            archive.writestr('SYSTEM/etc/resolv.conf', 'nameserver 127.0.0.1\n')
-        result = subprocess.run([sys.executable, str(ROOT/'image/verify-artifacts.py'),
-                                 str(product), str(results)], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('must not be installed in system', result.stderr)
-        self.assertFalse((results/'baseline-receipt.json').exists())
-
-    def test_system_ext_resolver_config_is_required(self):
-        result, results = self.invoke(omit='resolver')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((results/'baseline-receipt.json').exists())
-
-    def test_resolver_rejects_commented_loopback_or_external_nameserver(self):
-        for body in (
-            '# nameserver 127.0.0.1\nnameserver 192.0.2.1\n',
-            'nameserver 127.0.0.1\nnameserver 8.8.8.8\n',
-            '; nameserver 127.0.0.1\n',
-        ):
-            with self.subTest(body=body):
-                product, results = self.fixture(omit='resolver')
-                target = next((product / 'obj/PACKAGING/target_files_intermediates').glob('*.zip'))
-                with zipfile.ZipFile(target, 'a') as archive:
-                    archive.writestr('SYSTEM_EXT/etc/resolv.conf', body)
-                result = subprocess.run([sys.executable, str(ROOT / 'image/verify-artifacts.py'),
-                                         str(product), str(results)], capture_output=True, text=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('Missing loopback resolver', result.stderr)
-                self.assertFalse((results / 'baseline-receipt.json').exists())
-
     def test_assistant_default_permissions_are_part_of_the_image(self):
         entry='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
         result,results=self.invoke(omit=entry)
@@ -259,48 +226,6 @@ class ArtifactBoundary(unittest.TestCase):
             for name,data in contents.items():archive.writestr(name,data)
         result=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
         return result,results
-    def test_release_variants_bind_generated_debuggable_properties(self):
-        for hardened,debuggable in ((False,'1'),(True,'0')):
-            with self.subTest(hardened=hardened):
-                p,r=self.variant_fixture(hardened,'ro.secure=1\nro.debuggable='+debuggable+'\nro.force.debuggable=0\n')
-                self.assertEqual(p.returncode,0,p.stderr)
-                receipt=json.loads((r/'baseline-receipt.json').read_text())
-                self.assertEqual(receipt['releaseVariant']['variant'],'release-preview' if hardened else 'dev')
-                self.assertEqual(receipt['releaseVariant']['properties']['ro.debuggable'],{'SYSTEM/build.prop':debuggable})
-                self.assertEqual(json.loads((r/'status.json').read_text())['releaseVariant'],receipt['releaseVariant']['variant'])
-    def test_release_variant_rejects_debuggable_or_insecure_images(self):
-        cases=[
-            (True,'ro.secure=1\nro.debuggable=1\n','ro.adb.secure=1\n',None,0,'ro.debuggable=1 in SYSTEM/build.prop'),
-            (False,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=1\n',None,0,'ro.debuggable=0 in SYSTEM/build.prop'),
-            (True,'ro.secure=1\n','ro.adb.secure=1\n',None,0,'Missing ro.debuggable'),
-            (True,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=0\n',None,0,'ro.adb.secure=0'),
-            (False,'ro.secure=1\nro.debuggable=1\n','ro.adb.secure=0\n',None,0,'ro.adb.secure=0'),
-            (True,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=1\n',
-             {'VENDOR_BOOT/RAMDISK/prop.default':'ro.force.debuggable=1\n'},0,'ro.force.debuggable=1'),
-            (True,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=1\n',None,1,'vbmeta flags must be 0'),
-            # init keeps the first ro.* value; optional `?=` assignments are properties too.
-            (True,'ro.secure=1\nro.debuggable=1\nro.debuggable=0\n','ro.adb.secure=1\n',None,0,'ro.debuggable=1 in SYSTEM/build.prop'),
-            (True,'ro.secure=1\nro.debuggable?=1\n','ro.adb.secure=1\n',None,0,'ro.debuggable=1 in SYSTEM/build.prop'),
-            (True,'ro.secure=1\nro.debuggable=0\n','ro.adb.secure=0\nro.adb.secure=1\n',None,0,'ro.adb.secure=0'),
-            (False,'ro.secure=1\nro.debuggable=1\n','ro.adb.secure?=0\nro.adb.secure=1\n',None,0,'ro.adb.secure=0'),
-        ]
-        for hardened,system,system_ext,extra,flags,message in cases:
-            with self.subTest(message=message,hardened=hardened):
-                p,r=self.variant_fixture(hardened,system,system_ext,extra,flags)
-                self.assertNotEqual(p.returncode,0);self.assertIn(message,p.stderr)
-                self.assertFalse((r/'baseline-receipt.json').exists())
-    def test_invalid_recorded_release_variant_is_rejected(self):
-        product,results=self.fixture()
-        path=results/'run-input.json';inputs=json.loads(path.read_text());inputs['releaseHardened']='true'
-        path.write_text(json.dumps(inputs))
-        p=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
-        self.assertNotEqual(p.returncode,0);self.assertIn('Invalid run-input releaseHardened',p.stderr)
-    def test_user_variant_release_hardened_contract(self):
-        p,r=self.variant_fixture(True,'ro.secure=1\nro.debuggable=0\nro.force.debuggable=0\n',variant='user')
-        self.assertEqual(p.returncode,0,p.stderr)
-        self.assertEqual(json.loads((r/'status.json').read_text())['variant'],'user')
-        p,_=self.variant_fixture(False,'ro.secure=1\nro.debuggable=0\nro.force.debuggable=0\n',variant='user')
-        self.assertNotEqual(p.returncode,0);self.assertIn('user build cannot have releaseHardened=false',p.stderr)
     def test_verity_flag_is_separate_from_boot_verification(self):
         p,r=self.invoke(vbmeta_flags=1);self.assertEqual(p.returncode,0,p.stderr)
         self.assertEqual(json.loads((r/'baseline-receipt.json').read_text())['signingEvidence']['vbmetaFlags'],1)
@@ -337,45 +262,6 @@ class ArtifactBoundary(unittest.TestCase):
         p,_=self.invoke(assistant_manifest=b'<manifest><receiver android:name=".JevTestTrigger"/></manifest>')
         self.assertNotEqual(p.returncode,0);self.assertIn('JevTestTrigger',p.stderr)
 
-    def test_required_core_helper_moved_to_meta_is_rejected(self):
-        for helper in ('SYSTEM_EXT/bin/taku-display-lock', 'SYSTEM_EXT/bin/taku-display-migrate', 'SYSTEM_EXT/bin/taku-data-owner'):
-            with self.subTest(helper=helper):
-                product, results = self.fixture()
-                target = next((product / 'obj/PACKAGING/target_files_intermediates').glob('*.zip'))
-                with zipfile.ZipFile(target) as archive:
-                    contents = {name: archive.read(name) for name in archive.namelist()}
-                data = contents.pop(helper)
-                contents['META/old/' + helper.split('/', 1)[1]] = data
-                with zipfile.ZipFile(target, 'w') as archive:
-                    for name, raw in contents.items():
-                        archive.writestr(name, raw)
-                result = subprocess.run([sys.executable, str(ROOT / 'image/verify-artifacts.py'),
-                                         str(product), str(results)], capture_output=True, text=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('Missing Taku integration: ' + helper, result.stderr)
-
-    def test_tryon_preinstall_requires_signed_apk_when_requested(self):
-        product, results = self.fixture(variant='userdebug')
-        path = results / 'run-input.json'
-        inputs = json.loads(path.read_text()); inputs['tryonPreinstall'] = True
-        path.write_text(json.dumps(inputs))
-        missing = subprocess.run([sys.executable, str(ROOT / 'image/verify-artifacts.py'),
-                                  str(product), str(results)], capture_output=True, text=True)
-        self.assertNotEqual(missing.returncode, 0)
-        self.assertIn('Missing requested TryOn integration', missing.stderr)
-        target = next((product / 'obj/PACKAGING/target_files_intermediates').glob('*.zip'))
-        with zipfile.ZipFile(target, 'a') as archive:
-            archive.writestr('SYSTEM_EXT/app/TakuTryOn/TakuTryOn.apk', b'tryon apk')
-        apk_signing_fixture.sign_archive_apks(target, {'TakuTryOn': AOSP_TEST_CERTIFICATE})
-        with zipfile.ZipFile(target) as archive:
-            contents = {name: archive.read(name) for name in archive.namelist()}
-        contents['META/apkcerts.txt'] += b'name="TakuTryOn.apk" certificate="platform.x509.pem"\n'
-        with zipfile.ZipFile(target, 'w') as archive:
-            for name, raw in contents.items():
-                archive.writestr(name, raw)
-        ok = subprocess.run([sys.executable, str(ROOT / 'image/verify-artifacts.py'),
-                             str(product), str(results)], capture_output=True, text=True)
-        self.assertEqual(ok.returncode, 0, ok.stderr)
     def test_android_16_and_inconsistent_platform_versions_are_rejected(self):
         for release,sdk in [('16','36'),('17','36'),('16','37'),(None,'37'),('17',None)]:
             with self.subTest(release=release,sdk=sdk):

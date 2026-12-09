@@ -23,19 +23,35 @@ internal object IslandCameraGeometry {
         val cutoutRight: Int,
     )
 
+    /** [view]'s top cutout in its own pixels, with its [IslandCutoutLayout] kind. */
+    class Cutout(
+        val kind: String,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+        /** The centred punch hole on screen, or null. */
+        val circle: RectF?,
+        val originX: Int,
+        val originY: Int,
+    )
+
     /** Classifies [view]'s top cutout via [IslandCutoutLayout] in [view]'s pixel coordinates. */
-    fun classify(view: View, maxDiameter: Float, landscape: Boolean): String {
+    fun cutout(view: View, maxDiameter: Float, landscape: Boolean): Cutout {
         val displayCutout = view.rootWindowInsets?.displayCutout
-        val cutout = displayCutout?.boundingRectTop ?: Rect()
+        val rect = displayCutout?.boundingRectTop ?: Rect()
         val location = IntArray(2)
         view.getLocationOnScreen(location)
-        val circle = if (!landscape && !cutout.isEmpty) bounds(displayCutout?.cutoutPath, cutout, maxDiameter) else null
-        return IslandCutoutLayout.kind(
-            view.width,
-            cutout.left - location[0], cutout.top - location[1],
-            cutout.right - location[0], cutout.bottom - location[1],
+        val left = rect.left - location[0]
+        val top = rect.top - location[1]
+        val right = rect.right - location[0]
+        val bottom = rect.bottom - location[1]
+        val circle = if (!landscape && !rect.isEmpty) bounds(displayCutout?.cutoutPath, rect, maxDiameter) else null
+        val kind = IslandCutoutLayout.kind(
+            view.width, left, top, right, bottom,
             circle != null, maxDiameter.toInt(), landscape,
         )
+        return Cutout(kind, left, top, right, bottom, circle, location[0], location[1])
     }
 
     /**
@@ -52,32 +68,29 @@ internal object IslandCameraGeometry {
         notchGap: Int,
         landscape: Boolean,
         configureAndOffset: (radius: Float, cameraless: Boolean) -> Int,
+    ): Camera = locate(view, cutout(view, maxDiameter, landscape), notchGap, configureAndOffset)
+
+    /** [locate] for a [cutout] the caller already classified, so it is computed once per layout. */
+    fun locate(
+        view: View,
+        cutout: Cutout,
+        notchGap: Int,
+        configureAndOffset: (radius: Float, cameraless: Boolean) -> Int,
     ): Camera {
-        val displayCutout = view.rootWindowInsets?.displayCutout
-        val cutout = displayCutout?.boundingRectTop ?: Rect()
-        val location = IntArray(2)
-        view.getLocationOnScreen(location)
-        val cutLeft = cutout.left - location[0]
-        val cutTop = cutout.top - location[1]
-        val cutRight = cutout.right - location[0]
-        val cutBottom = cutout.bottom - location[1]
-        val circle = if (!landscape && !cutout.isEmpty) bounds(displayCutout?.cutoutPath, cutout, maxDiameter) else null
-        val kind = IslandCutoutLayout.kind(
-            view.width, cutLeft, cutTop, cutRight, cutBottom,
-            circle != null, maxDiameter.toInt(), landscape,
-        )
+        val kind = cutout.kind
+        val circle = cutout.circle
         val cameraless = kind == IslandCutoutLayout.NOTCH
         val radius = if (kind == IslandCutoutLayout.CENTER_HOLE)
             circle?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f else 0f
         val y = if (kind == IslandCutoutLayout.CENTER_HOLE)
-            circle?.let { it.centerY() - location[1] } ?: (view.height / 2f) else view.height / 2f
+            circle?.let { it.centerY() - cutout.originY } ?: (view.height / 2f) else view.height / 2f
         val anchorOffset = configureAndOffset(radius, cameraless)
         val x = IslandCutoutLayout.cameraX(
-            kind, view.width, cutLeft, cutRight,
-            circle?.let { it.centerX() - location[0] } ?: Float.NaN,
+            kind, view.width, cutout.left, cutout.right,
+            circle?.let { it.centerX() - cutout.originX } ?: Float.NaN,
             anchorOffset, notchGap,
         )
-        return Camera(kind, x, y, radius, cameraless, cutLeft, cutRight)
+        return Camera(kind, x, y, radius, cameraless, cutout.left, cutout.right)
     }
 
     fun bounds(cutoutPath: Path?, topExclusion: Rect, maxDiameter: Float): RectF? {

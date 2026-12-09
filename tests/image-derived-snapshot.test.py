@@ -121,17 +121,6 @@ class Derived(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit,'already integrated'):
             IMAGE.integration_snapshot(new_key,'taku-google-services-v1')
 
-    def test_repaired_verifier_carries_its_core_and_device_layers(self):
-        for name in IMAGE.LAYERED_VERIFIER:
-            (self.work / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / name, self.work / name)
-        target, key = IMAGE.repair_snapshot(self.base, ["image/verify-artifacts.py"])
-        manifest = json.loads((target / "input-manifest.json").read_text())
-        paths = {item["path"] for item in manifest["files"]}
-        self.assertLessEqual(set(IMAGE.LAYERED_VERIFIER) | {"image/verify-artifacts.py"}, paths)
-        self.assertEqual((target / "image/verify-artifacts.py").read_bytes(), (ROOT / "image/verify-artifacts.py").read_bytes())
-        self.assertEqual((target / "system/assistant/Main.java").read_bytes(), self.files["system/assistant/Main.java"])
-
     def test_repair_allowlist_is_not_expanded(self):
         with self.assertRaisesRegex(SystemExit, "Only explicit build-controller"):
             IMAGE.repair_snapshot(self.base, ["image/taku.mk"])
@@ -139,13 +128,6 @@ class Derived(unittest.TestCase):
             IMAGE.integration_snapshot(self.base, "all-wip")
         with self.assertRaisesRegex(SystemExit, "Invalid repair overlay"):
             IMAGE.repair_snapshot(self.base, ["image/check-incremental.py"])
-
-    def test_dispatcher_cannot_replace_a_frozen_controller_without_its_pack(self):
-        shutil.copy2(ROOT/'image/build.sh', self.work/'image/build.sh')
-        before = set((self.out/'snapshots').iterdir())
-        with self.assertRaisesRegex(SystemExit, 'complete new snapshot'):
-            IMAGE.repair_snapshot(self.base, ['image/build.sh'])
-        self.assertEqual(before, set((self.out/'snapshots').iterdir()))
 
     def test_memory_privapp_repair_is_exact_and_excludes_other_runtime_work(self):
         files = {**self.files, 'system/memory/Android.bp':

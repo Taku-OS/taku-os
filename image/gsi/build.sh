@@ -15,6 +15,8 @@ if [ "${TAKU_RELEASE_HARDENED:-false}" != "false" ]; then
     echo "The GSI is a dev-only product; TAKU_RELEASE_HARDENED must be false" >&2
     exit 1
 fi
+# taku-core.mk defaults to true (dropping the dev packages); this product is always dev.
+export TAKU_RELEASE_HARDENED=false
 if [ "${TAKU_INCLUDE_GOOGLE_APPS:-false}" != "false" ]; then
     echo "The GSI is Vanilla; TAKU_INCLUDE_GOOGLE_APPS must be false" >&2
     exit 1

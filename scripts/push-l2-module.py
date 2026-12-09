@@ -122,7 +122,7 @@ def last_build_mounts(builder, name):
     info = json.loads(run(builder.docker_cmd('container', 'inspect', name)))[0]
     if info['State']['Running']:
         raise ValueError(f'Full build container {name} is running; L2 must not share its source volume')
-    mounts = []
+    mounts, writable_src = [], False
     for mount in info['Mounts']:
         if mount['Destination'] in ('/results', '/export'):
             continue
@@ -132,7 +132,9 @@ def last_build_mounts(builder, name):
             raise ValueError('Unsupported mount in the last build container: ' + mount['Destination'])
         spec = f"type={kind},source={source},target={mount['Destination']}"
         mounts += ['--mount', spec + ('' if mount['RW'] else ',readonly')]
-    if not any('target=/src' in m and ',readonly' not in m for m in mounts):
+        # Exactly /src: a writable /src/out or /srcX bind does not make the source writable.
+        writable_src = writable_src or (mount['Destination'] == '/src' and mount['RW'])
+    if not writable_src:
         raise ValueError('Last build container has no writable /src source volume')
     return mounts
 

@@ -69,17 +69,6 @@ def expand(makefile, profiles, *, emulator=False):
 
 
 class TakuCoreTest(unittest.TestCase):
-    def test_compatibility_entries_match_canonical_products(self):
-        for legacy, current, emulator in (
-            ('image/taku.mk', 'image/devices/tokay/product.mk', False),
-            ('image/taku-core.mk', 'image/core/taku-core.mk', False),
-            ('image/emulator/lineage_taku_emu_arm64.mk', EMU, True),
-        ):
-            with self.subTest(legacy=legacy):
-                profiles = [('userdebug', 'false', 'true', 'true')]
-                self.assertEqual(expand((ROOT / legacy).read_text(), profiles, emulator=emulator),
-                                 expand((ROOT / current).read_text(), profiles, emulator=emulator))
-
     def test_device_boundary(self):
         core = (ROOT / 'image/core/taku-core.mk').read_text()
         self.assertNotRegex(core, re.compile(

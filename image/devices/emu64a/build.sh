@@ -10,6 +10,8 @@ if [ "${TAKU_RELEASE_HARDENED:-false}" != "false" ]; then
     echo "The emulator is a dev-only product; TAKU_RELEASE_HARDENED must be false" >&2
     exit 1
 fi
+# taku-core.mk defaults to true (dropping the dev packages); this product is always dev.
+export TAKU_RELEASE_HARDENED=false
 arch="${TAKU_EMULATOR_ARCH:-arm64}"
 case "$arch" in
     arm64)

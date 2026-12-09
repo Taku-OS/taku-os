@@ -517,7 +517,7 @@ That is the same check Live Talk and the Taku Audio status screen use. It is rea
 settings, keys or session data. Shell, system, root and platform-signed callers read it directly;
 other apps need `taku.control` or get `PERMISSION_DENIED`. A running session's actual mode
 (including `AEC_STOPPED` mid-session) is `result.liveTalk.duplex` and `degradedReason` from
-`assistant/live-get`. The Island's laid-out shape is `cutout` in its state.
+`assistant/get`. The Island's laid-out shape is `cutout` in its state.
 
 ## Taku Audio settings
 
@@ -1233,8 +1233,7 @@ finishes; barge-in is not available. `result.liveTalk.degradedReason` says why:
 `AEC_UNAVAILABLE` (the device has no AEC), `AEC_ENABLE_FAILED` (AEC could not be
 enabled for this session) or `AEC_STOPPED` (AEC stopped mid-session; the session
 switches without reconnecting). It is null in `full-duplex`. The chat shows the
-same notice. `assistant/live-get` returns only `liveTalk` and `liveTalkDisclosure`,
-the exact object the Live Talk panel renders.
+same notice.
 
 `assistant/get` and Live Talk actions return the same `result.liveTalk` shown by the GUI.
 It is null before the first session. Read `sessionId`, `threadId`, `sequence`, `generation`,

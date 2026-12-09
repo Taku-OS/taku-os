@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "fce79d709114eae1294b75df0252c9c6ffa7d0b1ebcb5cd71d3329fa002ca2aa",
+  "patchSha256": "adb3e8bb3ba415dc64cca970116eb6062f1bf7c6cea784600348e328c0469ce0",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -51,7 +51,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandCameraGeometry.kt",
       "beforeSha256": null,
-      "afterSha256": "0e6a112f3a1f5a11286fc39fb3b4bad7f649acba0ef47bd470fa16ef1cc40354",
+      "afterSha256": "1987b9e970a0a8a59f50c7dc73f83df8c6276ef62d785f1f711a1a31cfa6fc1a",
       "source": "system/island/src/com/android/systemui/taku/island/IslandCameraGeometry.kt"
     },
     {
@@ -171,7 +171,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandPresenter.kt",
       "beforeSha256": null,
-      "afterSha256": "c3e57da9014cd805003b3e8b41c82dd4f0c1e6ba79feb639e7e2c5161f527b5c",
+      "afterSha256": "bb861e70c2f8a2dea65a972156a5b9ad42887a18a96b830a4c6bf92add70e49b",
       "source": "system/island/src/com/android/systemui/taku/island/IslandPresenter.kt"
     },
     {

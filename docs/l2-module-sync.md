@@ -76,4 +76,3 @@ The JSON report contains `build` (wall time including container start), `contain
 - Apps pushed this way keep their package-manager metadata until the next reboot. Changes to the
   manifest (permissions, components) still need a reboot or a full image.
 
-Host coverage: `python3 -B tests/push-l2-module.test.py -v` (runs in `npm run check:dev-fastpath`).

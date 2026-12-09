@@ -3,7 +3,7 @@
 import argparse,datetime,fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,sys,runpy
 import time
 import urllib.error,urllib.request
-from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE
+from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE,MACHINES,load_machine
 import importlib.util
 _release_variant_spec=importlib.util.spec_from_file_location(
     'release_variant',pathlib.Path(__file__).resolve().parents[1]/'image/release_variant.py')
@@ -767,12 +767,26 @@ def check_release_variant(previous_run_input,inherit,build_variant=None):
     except ValueError as error:raise SystemExit(str(error))
 
 
+def inherited_machine(cpus,memory,swap):
+    """The machine profile an inherited container was created with, found from its limits:
+    the current profile when its limits match, otherwise the only profile whose limits do."""
+    gib=1024**3
+    def matches(config):
+        return (config['cpuQuota']==cpus and config['memoryGiB']*gib==memory
+                and config['memoryAndSwapGiB']*gib==swap)
+    if matches(CONFIG):return CONFIG['machineProfile'],CONFIG
+    found=[load_machine(path.stem) for path in sorted(MACHINES.glob('*.json'))]
+    found=[(name,config) for name,config in found if matches(config)]
+    return found[0] if len(found)==1 else (CONFIG['machineProfile'],CONFIG)
+
+
 def container_resources(inherited=None):
     """Container limits plus the machine settings recorded for build.sh, kept consistent.
 
     An explicit TAKU_BUILD_MACHINE means the caller chose a profile for this run, so its
     limits replace the inherited container's. Otherwise retries keep the previous
-    container's limits, and the current profile's Ninja/Go settings must fit inside them.
+    container's limits and the Ninja/Go settings of the profile those limits belong to;
+    when no single profile matches them, the current profile's settings must fit inside.
     """
     explicit=bool(os.environ.get('TAKU_BUILD_MACHINE'))
     limits={} if explicit or not inherited else inherited
@@ -780,19 +794,20 @@ def container_resources(inherited=None):
     cpus=(limits.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9
     memory=limits.get('Memory') or CONFIG['memoryGiB']*gib
     swap=limits.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*gib
+    profile,machine=inherited_machine(cpus,memory,swap) if limits else (CONFIG['machineProfile'],CONFIG)
     problems=[]
-    if CONFIG['ninjaJobs']>cpus:problems.append(f"ninjaJobs {CONFIG['ninjaJobs']} > {cpus:g} CPUs")
-    if CONFIG['soongGoMaxProcs']>cpus:problems.append(f"soongGoMaxProcs {CONFIG['soongGoMaxProcs']} > {cpus:g} CPUs")
-    if CONFIG['soongGoMemoryLimitGiB']*gib>=memory:
-        problems.append(f"soongGoMemoryLimitGiB {CONFIG['soongGoMemoryLimitGiB']} >= {memory/gib:g} GiB memory")
+    if machine['ninjaJobs']>cpus:problems.append(f"ninjaJobs {machine['ninjaJobs']} > {cpus:g} CPUs")
+    if machine['soongGoMaxProcs']>cpus:problems.append(f"soongGoMaxProcs {machine['soongGoMaxProcs']} > {cpus:g} CPUs")
+    if machine['soongGoMemoryLimitGiB']*gib>=memory:
+        problems.append(f"soongGoMemoryLimitGiB {machine['soongGoMemoryLimitGiB']} >= {memory/gib:g} GiB memory")
     if swap!=-1 and swap<memory:problems.append('memory plus swap is below memory')
     if problems:
-        raise SystemExit('Machine profile '+CONFIG['machineProfile']+' does not fit the '
+        raise SystemExit('Machine profile '+profile+' does not fit the '
                          +('inherited container limits' if limits else 'profile limits')+': '+'; '.join(problems)
                          +'. Set TAKU_BUILD_MACHINE to the profile this run should use.')
-    settings={'machineProfile':CONFIG['machineProfile'],'ninjaJobs':CONFIG['ninjaJobs'],
-              'r8SerialGc':CONFIG['r8SerialGc'],'soongGoMemoryLimitGiB':CONFIG['soongGoMemoryLimitGiB'],
-              'soongGoMaxProcs':CONFIG['soongGoMaxProcs']}
+    settings={'machineProfile':profile,'ninjaJobs':machine['ninjaJobs'],
+              'r8SerialGc':machine['r8SerialGc'],'soongGoMemoryLimitGiB':machine['soongGoMemoryLimitGiB'],
+              'soongGoMaxProcs':machine['soongGoMaxProcs']}
     return cpus,memory,swap,settings
 
 

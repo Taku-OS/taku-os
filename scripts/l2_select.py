@@ -15,9 +15,10 @@ when every sha256 already matches the device, the host skips remount and sync bu
 still restarts the module's process.
 
 A leftover l2-manifest.json.tmp means an earlier export stopped while replacing its
-manifest. When the manifest in place is that export's incomplete one, it already lists
-the whole selection and the leftover is dropped; otherwise the leftover may be the only
-record of the selection, so the export stops and says how to recover.
+manifest. It is dropped only when the manifest in place is an incomplete one of the same
+module that already lists every path the leftover lists; otherwise (for example an
+incomplete manifest left by an older run) the leftover may be the only record of the
+selection, so the export stops and says how to recover.
 
 Usage: l2_select.py MODULE MARKER PRODUCT_OUT EXPORT [--build-seconds N]
 """
@@ -106,13 +107,20 @@ def carried(module, target, paths, product_out):
 
 
 def superseded(module, target):
-    """True when l2-manifest.json is this module's incomplete manifest: it lists the selection."""
+    """True when l2-manifest.json is this module's incomplete manifest and already lists every
+    path of the leftover l2-manifest.json.tmp, so dropping the leftover loses no selection."""
+    pending = target / 'l2-manifest.json.tmp'
+    if pending.is_symlink():
+        return False
     try:
         manifest = json.loads((target / 'l2-manifest.json').read_text())
-    except (OSError, ValueError):
+        leftover = json.loads(pending.read_text())
+        listed = {item['path'] for item in manifest['files']}
+        unlisted = {item['path'] for item in leftover['files']} - listed
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
-    return (isinstance(manifest, dict) and manifest.get('schema') == 'taku.l2-export/1'
-            and manifest.get('module') == module and manifest.get('complete') is False)
+    return (manifest.get('schema') == 'taku.l2-export/1' and manifest.get('module') == module
+            and manifest.get('complete') is False and leftover.get('module') == module and not unlisted)
 
 
 def export(module, marker, product_out, target, build_seconds=None):

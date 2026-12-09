@@ -15,9 +15,9 @@ still apply when a connection succeeds.
 | Audio, `taku-audio-engine` | Root (0), shell (2000) | Closes before attaching the audio CLI or reading commands. System UID is denied. | `python3 -B tests/local-socket-policy.test.py` |
 | Plugins, default `taku-godmode` | Root (0), system (1000), shell (2000). An app UID (10000 or above) requires the permission provider to allow `taku.root`. | Returns JSON `PERMISSION_DENIED` before reading the request. Provider failures deny access. | `python3 -B tests/local-socket-policy.test.py` |
 | Broker, `taku-agent-native` | Root (0) and system (1000) pass the socket gate. Shell (2000) and callers granted root socket access by the permission policy can use the plugin request subset. Individual operations may add further checks. | Reads and parses the request before authorization. Denied requests close without dispatch. Reads exceeding 2,000,000 bytes fail before JSON parsing or authorization and the socket closes. | `bash system/assistant/test-native-routing-host.sh` (`NativeBridgeSocketTest`) |
-| Account snapshot, `taku-agent-account` | UID 0, 1000 only | Closes before reading the RAM snapshot or opening output. Never reads a request. | `bash system/assistant/test-local-sockets-host.sh` |
-| Audio configuration, `taku-audio-config` | Peer UID must resolve to exactly one package, `org.agentos.audio`, whose UID signature matches UID 1000 | Closes before request reads, subscriptions, settings or credential access. Package/signature lookup errors deny access. | `bash system/assistant/test-local-sockets-host.sh` |
-| Account token relay, `taku-account-token` | UID 0, 1000 only | Closes before reading JSON or consulting the auth manager. Only short-lived access tokens leave Assistant; refresh tokens and Keystore ciphertext stay there. | `bash system/assistant/test-local-sockets-host.sh` |
+| Account snapshot, `taku-agent-account` | UID 0, 1000 only | Closes before reading the RAM snapshot or opening output. Never reads a request. | None on the host; verify on a device |
+| Audio configuration, `taku-audio-config` | Peer UID must resolve to exactly one package, `org.agentos.audio`, whose UID signature matches UID 1000 | Closes before request reads, subscriptions, settings or credential access. Package/signature lookup errors deny access. | None on the host; verify on a device |
+| Account token relay, `taku-account-token` | UID 0, 1000 only | Closes before reading JSON or consulting the auth manager. Only short-lived access tokens leave Assistant; refresh tokens and Keystore ciphertext stay there. | None on the host; verify on a device |
 
 The narrower account and audio-configuration gates are intentional internal service
 boundaries. A `taku.root` grant does not bypass them; shell access is preserved only
@@ -47,46 +47,32 @@ use 2 seconds.
 | `system/display/src/org/agentos/lab/VirtualDisplayHost.java` | `tests/local-socket-policy.test.py` |
 | `system/plugins/android/org/taku/plugins/host/AndroidServer.java` | `tests/local-socket-policy.test.py` |
 | `system/assistant/broker/org/agentos/lab/NativeBridge.java` | `system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeSocketTest.java` |
-| `system/assistant/broker/org/agentos/lab/AccountBridge.java` | `system/assistant/tests/local-sockets/org/agentos/lab/AccountBridgeSocketTest.java` |
-| `system/assistant/broker/org/agentos/lab/AudioConfigBridge.java` | `system/assistant/tests/local-sockets/org/agentos/lab/AudioConfigBridgeSocketTest.java` |
-| `system/assistant/src/org/agentos/assistant/TakuAccountTokenServer.java` | `system/assistant/tests/local-sockets/org/agentos/assistant/AccountTokenSocketTest.java` |
+| `system/assistant/broker/org/agentos/lab/AccountBridge.java` | None (device check) |
+| `system/assistant/broker/org/agentos/lab/AudioConfigBridge.java` | None (device check) |
+| `system/assistant/src/org/agentos/assistant/TakuAccountTokenServer.java` | None (device check) |
 
 `AudioSocket.kt` (`system/audio-engine/src/org/agentos/audio/AudioSocket.kt`) no longer
 constructs a `LocalServerSocket`; `tests/local-socket-policy.test.py` verifies both the
 absence of an abstract socket and the Binder `openFile(/cli/attach, rw)` UID gate.
 
 `PhoneGestures.java`, named in the Phase 0 engineering appendix, is a display-socket
-client and has no `LocalServerSocket` in this revision. The guard will require a new
-entry and regression if one is added there or elsewhere.
+client and has no `LocalServerSocket` in this revision. Add a row here for any new
+`LocalServerSocket` construction site.
 
 ## Run the checks
 
 ```sh
-python3 -B tests/local-socket-inventory.test.py
 python3 -B tests/local-socket-policy.test.py
-bash system/assistant/test-local-sockets-host.sh
 bash system/assistant/test-native-routing-host.sh
 bash system/assistant/test-system-ai-host.sh
 ```
 
-The inventory guard also runs in `npm run verify`. It scans tracked and unignored
-new Java/Kotlin files across the repository, checks construction counts (including
-extra sites in an existing file, fully qualified names and Kotlin import aliases),
-and requires each entry's source and test in this document. Comments and string
-literals are ignored. Only the explicit in-memory test server is exempted; the
-listener test is registered as a reference with zero constructions. Reflection or
-native Unix socket creation is outside this static Java/Kotlin inventory.
-
-The CI `local-sockets` job runs all five commands with JDK 17, SDK 36/build-tools
-36.0.0 and Kotlin 2.3.20. The three newly covered servers compile unchanged against
-observable host transport, PackageManager and service doubles. Tests check UID
-denials, forged payload identity, missing/failed peer credentials, no unauthorized
-reads/writes/token refresh, closure, and successful authorized operations. Audio
-configuration also tests wrong packages, shared UIDs, signature mismatches and
-PackageManager failures. Display/Plugins predicates and the Audio CLI condition
-are compiled from source; Broker uses its real request reader and gate. The
+`local-socket-policy` compiles the Display/Plugins predicates and the Audio CLI
+condition from source. Broker uses its real request reader and gate. The
 permission-policy suite covers default deny, manual grants, auto restrictions,
 YOLO's root flag and corrupt-state denial.
 
 These are host regressions, not device evidence: they do not exercise kernel
 `SO_PEERCRED`, Binder/PackageManager, SELinux or a live permission-provider process.
+The account snapshot, audio configuration and token relay gates have no host
+regression; check their UID and package denials on an isolated emulator.

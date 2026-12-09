@@ -60,4 +60,4 @@ The final line `TIMING {...}` gives `total` (CLI entry to verified readback), `b
 `install_and_readback` in seconds. This is package-manager visibility, not UI start time. See
 [dev-fastpath-e2e-2026-12-02.md](dev-fastpath-e2e-2026-12-02.md) for the device measurements.
 
-Host coverage: `python3 -B tests/push-l3-apk.test.py -v` (runs in `npm run check:dev-fastpath`).
+Host coverage: `python3 -B tests/push-l3-apk.test.py -v`.

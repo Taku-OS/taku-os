@@ -83,8 +83,6 @@ class HomeAssistantProvider : ContentProvider() {
           "assistant/handoff" -> return@onMain session.handoff(p.threadId(), p.optionalString("turnId"), p.optionalString("taskId"),
             IslandHandoff.knownTurns(p.optJSONArray("knownTurnIds")?.let { list -> List(list.length()) { list.opt(it) } }))
           "assistant/reclaim" -> return@onMain JSONObject().put("reclaimed", session.reclaim(p.threadId()))
-          // Read-only: exactly the object the chat's Live Talk panel renders (TakuVoiceModule.liveState).
-          "assistant/live-get" -> return@onMain session.liveSnapshotJson()
         }
         when (method) {
           "assistant/get" -> {}

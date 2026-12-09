@@ -359,8 +359,10 @@ class IslandPresenter @Inject constructor(
         val view = bar ?: run { IslandPresentationOwnership.show(null); return }
         val pill = capsule ?: run { IslandPresentationOwnership.show(null); return }
         val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        // Classified once per layout: the same cutout reports its kind and anchors the capsule.
+        val cutout = IslandCameraGeometry.cutout(view, dp(64).toFloat(), landscape)
         if (view.width > 0) {
-            cutoutKind = IslandCameraGeometry.classify(view, dp(64).toFloat(), landscape)
+            cutoutKind = cutout.kind
         }
         if (landscape && card != null) {
             closeCard("landscape")
@@ -395,7 +397,7 @@ class IslandPresenter @Inject constructor(
         // so classify and position from the actual display cutout path via IslandCameraGeometry.locate
         // (shared with the keyguard IslandStatusView).
         val notchGap = dp(8)
-        val camera = IslandCameraGeometry.locate(view, dp(64).toFloat(), notchGap, landscape) { radius, cameraless ->
+        val camera = IslandCameraGeometry.locate(view, cutout, notchGap) { radius, cameraless ->
             pill.configure(view.height.coerceAtLeast(dp(16)), radius, cameraless)
             pill.cameraOffset()
         }

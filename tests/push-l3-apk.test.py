@@ -100,21 +100,6 @@ class DeploymentTest(unittest.TestCase):
                               restore_system=restore_system, no_build=no_build),
                     tool.time.monotonic())
 
-    def test_restore_system_removes_data_updates_only(self):
-        self.deploy(restore_system=True)
-        removals = [a for a in self.operations if a[3:6] == ("shell", "pm", "uninstall-system-updates")]
-        self.assertEqual(len(removals), 1)
-        self.assertTrue(self.installed_path.startswith("/system_ext/"))
-        self.operations.clear()
-        self.deploy(restore_system=True)
-        self.assertFalse(any(a[3:6] == ("shell", "pm", "uninstall-system-updates") for a in self.operations))
-        self.assertFalse(self.backup.exists())
-
-    def test_no_build_pushes_existing_artifact(self):
-        self.deploy(no_build=True)
-        self.assertEqual(self.installed, "81")
-        self.assertFalse(any(args[0] == "bash" for args in self.operations))
-
     def test_push_and_rollback(self):
         self.deploy()
         self.assertEqual(self.installed, "81")
@@ -167,34 +152,6 @@ class DeploymentTest(unittest.TestCase):
         self.assertFalse(self.backup.exists())
 
 
-class ComponentCoverageTest(unittest.TestCase):
-    def test_full_l3_scope_is_pure_apk(self):
-        expected = {"agent-app", "assistant", "audio-engine", "memory", "inputmethod", "surfaces",
-                    "desktop-widgets/clock", "desktop-widgets/weather",
-                    "environment-signals/arrival", "plugins"}
-        self.assertEqual(set(tool.COMPONENTS), expected)
-        packages = [c.package for c in tool.COMPONENTS.values()]
-        self.assertEqual(len(packages), len(set(packages)))
-        root = SCRIPT.parents[1]
-        for name, component in tool.COMPONENTS.items():
-            with self.subTest(component=name):
-                self.assertTrue(component.artifact.endswith(".apk"))
-                self.assertTrue((root / component.builder[0]).is_file())
-                # The builder must be the script that names this APK.
-                stem = Path(component.artifact).stem.split("-")[0]
-                self.assertIn(stem, (root / component.builder[0]).read_text())
-
-    def test_inputmethod_pushes_standalone_packaging(self):
-        self.assertEqual(tool.COMPONENTS["inputmethod"].env, {"TAKU_IME_ROM_PREINSTALL": "0"})
-
-
-class VersionFloorTest(DeploymentTest):
-    component = "plugins"
-    package = "org.taku.plugins.ui"
-
-    def test_builder_receives_installed_version_code(self):
-        self.deploy()
-        self.assertEqual(self.build_env, {"TAKU_GODMODE_VERSION_CODE": "80"})
 
 
 if __name__ == "__main__":

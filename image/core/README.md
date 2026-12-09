@@ -76,25 +76,3 @@ That is the same endpoint already served by `taku_resolver` / `ResolverBridge`.
 Bionic continues to use Android's resolver. The system_ext file is available to
 clients that explicitly select it. The older standalone SDK-AVD installer is a
 separate lab workflow and keeps its AVD-specific DNS setup.
-
-Reproduce the host DNS check on Linux with bubblewrap and a musl compiler:
-
-```sh
-python3 tests/musl-resolver-smoke.py --cc /absolute/path/to/musl-gcc
-```
-
-It builds a static `getaddrinfo` client, hides `/etc/resolv.conf`, mounts the image
-config only in system_ext, and answers a real loopback DNS query in a private
-network namespace. The deterministic response is `192.0.2.7`; host DNS and
-devices are untouched. This validates musl's fallback, not a full Codex model
-request or device boot. Full ROM and on-device runtime checks remain separate.
-
-## Source checks
-
-`npm run check:images` includes Make expansion parity across both products,
-legacy entry parity, device boundaries, target-files DNS location and the
-complete seven-patch integration test. `tests/core-integration.test.py` fetches
-exact upstream bytes from the pinned manifest, or reads them from
-`TAKU_PLATFORM_SOURCE`; it verifies each hash before use. Only Git HEAD metadata
-is simulated, while patch application and all source hashes execute unchanged.
-Network/input failures fail the test rather than being counted as acceptance.
