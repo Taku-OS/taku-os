@@ -46,6 +46,15 @@ class TakuHomeModule : Module() {
       OnViewDidUpdateProps { view: VoiceEffectExpoView -> view.effect.update() }
     }
 
+    // Live Talk's camera viewfinder: lends its Surface to the Audio Engine while `active` (see LiveViewfinderView).
+    View(LiveViewfinderExpoView::class) {
+      Events("onPreviewState")
+      Prop("active") { view: LiveViewfinderExpoView, value: Boolean -> view.viewfinder.active = value }
+      // Changing it runs sync again, which asks the engine once more after a refusal.
+      Prop("attempt") { _: LiveViewfinderExpoView, _: Int -> }
+      OnViewDidUpdateProps { view: LiveViewfinderExpoView -> view.viewfinder.sync() }
+    }
+
 
     Function("beginFeedGeneration") { attemptId: String ->
       FeedGeneration.begin(attemptId, context)

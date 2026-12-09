@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -24,7 +25,7 @@ internal data class LiveTaskView(val requestId: String?, val taskId: String?, va
     .put("progress", progress ?: JSONObject.NULL)
 }
 
-/** Shared screen state reported by the Audio Engine; `masked` means frames are withheld for privacy. */
+/** Shared screen or camera state reported by the Audio Engine; `masked` means frames are withheld for privacy. */
 internal data class LiveVideoView(
   val source: String = "none",
   val active: Boolean = false,
@@ -34,6 +35,15 @@ internal data class LiveVideoView(
 ) {
   fun json() = JSONObject().put("source", source).put("active", active).put("masked", masked)
     .put("reason", reason ?: JSONObject.NULL).put("phase", phase)
+}
+
+/**
+ * The robot link in Live Talk robot mode, exactly as the Audio Engine reports it. [state]: `connecting`,
+ * `ready`, `moving`, `fallen`, `stopped`, `unreachable` or `unauthorized`; [reason]: an engine error code
+ * (`ROBOT_UNREACHABLE`, `ROBOT_STOPPED`, ...) or empty; [motion]: the running robot tool or empty.
+ */
+internal data class LiveRobotView(val state: String, val reason: String = "", val motion: String = "") {
+  fun json() = JSONObject().put("state", state).put("reason", reason).put("motion", motion)
 }
 
 /** Connection phase, auto-reconnect progress and measured signal quality shared by GUI and Agent. */
@@ -102,6 +112,8 @@ internal data class LiveTalkSnapshot(
   val standbyReason: String? = null,
   /** The phone is locked: phone actions and private details wait until it is unlocked. */
   val lockScreenMode: Boolean = false,
+  /** The robot link the Audio Engine reported in this connection; null outside robot mode or before its first report. */
+  val robot: LiveRobotView? = null,
 ) {
   val open get() = lifecycle != "closed"
   val disclosure get() = when (provider.takeIf { lifecycle == "connecting" || lifecycle == "active" }) {
@@ -123,6 +135,7 @@ internal data class LiveTalkSnapshot(
     .put("tasks", JSONArray(tasks.map(LiveTaskView::json))).put("standbyState", standby).put("lockScreenMode", lockScreenMode)
     .put("wakeMode", wakeMode ?: JSONObject.NULL).put("wakeWord", wakeWord ?: JSONObject.NULL)
     .put("standbyReason", standbyReason ?: JSONObject.NULL)
+    .put("robot", robot?.json() ?: JSONObject.NULL)
 }
 
 internal class LiveTalk(
@@ -138,6 +151,11 @@ internal class LiveTalk(
    * and releases voice); without an owner it is [close].
    */
   private val endRequested: (() -> Unit)? = null,
+  /**
+   * Whether Taku Audio's robot mode is on (enabled, endpoint and token set, MOSS-Live selected), read
+   * once per entry beside the connection. A robot-mode conversation opens with the back camera.
+   */
+  private val robotMode: suspend () -> Boolean = { false },
 ) {
   private class Permit {
     @Volatile var valid = true
@@ -238,6 +256,14 @@ internal class LiveTalk(
     var connectedAt = 0L
     /** The video source the user (GUI, Agent or model) chose in this conversation; null keeps the engine default. */
     var videoIntent: String? = null
+    /** This entry's robot mode read (see [robotMode]); the engine open waits for it, briefly. */
+    var robotProbe: kotlinx.coroutines.Deferred<Boolean>? = null
+    /** The latest emergency stop sent, so a refusal is shown instead of lost. */
+    var robotStopId: String? = null
+    /** When the robot was last reported to start moving (elapsed realtime). */
+    var robotMovingAt = 0L
+    /** The stop for the current lock was sent; the next lock sends another. */
+    var lockStopSent = false
     /** Typed-text requests waiting for the engine's reply: IPC id to outcome (null on success, else the error code). */
     val textReplies = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<String?>>()
     /** Model standby requests by IPC id, so a refused request still answers its tool call. */
@@ -308,6 +334,7 @@ internal class LiveTalk(
       prior.reconnectAttempts = 0
       prior.reconnecting = false
       prior.timing = ConnectTiming(entry)
+      probeRobot(prior)
       update(prior) { it.copy(lifecycle = "connecting", provider = null, error = null, setup = null, standby = "active", wakeMode = null, wakeWord = null, standbyReason = null,
         connection = LiveConnectionView(phase = "connecting", timings = it.connection.timings)) }
       return
@@ -317,9 +344,29 @@ internal class LiveTalk(
     val next = Session(threadId, handoff)
     next.timing = ConnectTiming(entry)
     session = next
+    probeRobot(next)
     update(next) { it }
     preload(next)
   }
+
+  private fun probeRobot(s: Session) {
+    s.robotProbe?.cancel()
+    s.robotProbe = scope.async {
+      try { robotMode() } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { false }
+    }
+  }
+
+  /** Robot mode as read for this entry; false until the read has finished. */
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  private fun robotOn(s: Session): Boolean =
+    s.robotProbe?.takeIf { it.isCompleted && !it.isCancelled }?.let { runCatching { it.getCompleted() }.getOrDefault(false) } == true
+
+  /** Robot mode is on for [s], or its engine session reported a robot link. */
+  private fun robotActive(s: Session): Boolean = s.view.robot != null || robotOn(s)
+
+  /** A reported motion still within the provider's wait for its tool call: the turn is not over. */
+  private fun robotBusy(s: Session): Boolean = s.view.robot?.state == "moving" &&
+    android.os.SystemClock.elapsedRealtime() - s.robotMovingAt < ROBOT_HOLD_MS
 
   /** A wake-word entry was cued by the engine when the word was heard; every other entry is cued here. */
   private fun cueStart(entry: String) { if (entry != "always_on_wake") startCue(entry) }
@@ -386,6 +433,18 @@ internal class LiveTalk(
       override fun connected() {
         if (s.client !== client) return
         if (s.timing.boundAt == 0L) s.timing.boundAt = android.os.SystemClock.elapsedRealtime()
+        // The robot mode read runs beside the bind; an open that would use the default video waits for it, bounded.
+        val probe = s.robotProbe
+        if (attachTo != null || s.videoIntent != null || probe == null || probe.isCompleted) return open()
+        scope.launch {
+          kotlinx.coroutines.withTimeoutOrNull(ROBOT_PROBE_MS) { runCatching { probe.await() } }
+          if (session === s && s.client === client && s.openId == null) open()
+        }
+      }
+
+      private fun open() {
+        // Robot mode aims the back camera at the robot unless the user (or a locked entry) chose otherwise.
+        if (attachTo == null && s.videoIntent == null && robotOn(s)) s.videoIntent = "camera"
         // The conversation's earlier turns (when already read) come first, then what was said in this Live Talk.
         s.preloadInOpen = attachTo == null && s.preloaded.isNotEmpty()
         val restored = LiveHistoryContext.bounded((if (s.preloadInOpen) s.preloaded else emptyList()) + s.history)
@@ -513,10 +572,13 @@ internal class LiveTalk(
   fun close() {
     val s = session?.takeIf { it.view.open } ?: return
     s.reconnectJob?.cancel(); s.reconnectJob = null
+    // The engine stops the robot when its session ends; this is the same stop sent from this side, first.
+    if (robotActive(s)) robotStop("live_closed")
+    s.robotProbe?.cancel()
     release(s)
     s.handoff = false
     s.handoffText = null
-    update(s) { it.copy(lifecycle = "closed", capturing = false, speech = false, playback = "stopped", input = null,
+    update(s) { it.copy(lifecycle = "closed", robot = null, capturing = false, speech = false, playback = "stopped", input = null,
       output = null, responseId = null, levels = emptyList(), error = null, lastError = it.error ?: it.lastError, setup = null,
       video = LiveVideoView(), connection = LiveConnectionView(phase = "idle", timings = it.connection.timings)) }
     dropSpare()
@@ -577,6 +639,7 @@ internal class LiveTalk(
     // The engine session id is process-local: after this connection is gone the same id may name a new session.
     s.attachTo = null
     s.muteId = null
+    s.robotStopId = null
     s.afterInput = ""
     s.announcement = null
   }
@@ -615,7 +678,7 @@ internal class LiveTalk(
     if (retryable) {
       val attempt = ++s.reconnectAttempts
       val backoffMs = 1_500L shl (attempt - 1)
-      update(s) { it.copy(lifecycle = "connecting", error = code, lastError = code, setup = null, video = LiveVideoView(),
+      update(s) { it.copy(lifecycle = "connecting", error = code, lastError = code, setup = null, video = LiveVideoView(), robot = null,
         connection = LiveConnectionView(phase = "reconnecting", attempt = attempt, maxAttempts = MAX_AUTO_RECONNECT,
           timings = it.connection.timings),
         capturing = false, speech = false, playback = if (it.playback == "speaking") "interrupted" else it.playback,
@@ -630,7 +693,7 @@ internal class LiveTalk(
       return
     }
     val nextLifecycle = if (code in CONNECTION_ERRORS) "disconnected" else "failed"
-    update(s) { it.copy(lifecycle = nextLifecycle, error = code, lastError = code, video = LiveVideoView(),
+    update(s) { it.copy(lifecycle = nextLifecycle, error = code, lastError = code, video = LiveVideoView(), robot = null,
       connection = LiveConnectionView(phase = nextLifecycle, attempt = s.reconnectAttempts,
         maxAttempts = if (s.reconnectAttempts > 0) MAX_AUTO_RECONNECT else 0, timings = it.connection.timings),
       setup = provider?.let { accepted -> LiveTalkSetup.service(code, accepted, null) },
@@ -700,6 +763,11 @@ internal class LiveTalk(
         }
         // An Agent request has no tool call to answer; its refusal is kept where live-get reads it.
         in s.standbyRequests -> { s.standbyRequests.remove(id); if (!ok) update(s) { it.copy(standbyReason = code) } }
+        s.robotStopId -> {
+          s.robotStopId = null
+          // A refused stop is shown with the engine's code; the robot state itself stays as last reported.
+          if (!ok && s.view.robot != null) update(s) { it.copy(robot = it.robot?.copy(reason = code.take(64))) }
+        }
         s.videoId -> {
           s.videoId = null
           // A refused video request leaves the voice session running; it only reports why.
@@ -850,6 +918,22 @@ internal class LiveTalk(
       }
       return
     }
+    if (kind == "Robot") {
+      val state = value.optString("state")
+      if (!ROBOT_WORD.matches(state)) return
+      val next = LiveRobotView(state, value.optString("reason").take(64), value.optString("motion").take(64))
+      val wasMoving = s.view.robot?.state == "moving"
+      val moving = state == "moving"
+      if (moving && !wasMoving) s.robotMovingAt = android.os.SystemClock.elapsedRealtime()
+      if (s.view.robot != next) update(s) { it.copy(robot = next) }
+      // The motion's result has just gone back to the model: its reaction is awaited like a reply to
+      // speech, so a task announcement does not cut in between the result and the next step.
+      if (wasMoving && !moving && s.connected && !s.view.muted) {
+        s.awaitingResponse = true
+        watchResponse(s)
+      }
+      return
+    }
     if (kind == "Video") {
       val source = value.getString("source")
       val active = value.getBoolean("active")
@@ -960,7 +1044,8 @@ internal class LiveTalk(
     if (!s.awaitingResponse || s.view.speech || s.view.playback == "speaking") return
     val mark = s.activity
     s.responseWatch = scope.launch {
-      delay(RESPONSE_GRACE_MS)
+      // A robot motion in progress is the model's turn still running, however quiet the provider is.
+      do delay(RESPONSE_GRACE_MS) while (session === s && s.activity == mark && robotBusy(s))
       if (session !== s || !s.view.open || !s.connected || s.activity != mark || !s.awaitingResponse ||
         s.view.speech || s.view.playback == "speaking") return@launch
       s.responseWatch = null
@@ -1317,7 +1402,7 @@ internal class LiveTalk(
     return file
   }
 
-  /** Video sharing: `screen` or `none`. The engine reports the actual state as a Video event. */
+  /** Video sharing: `screen`, `camera` (back camera) or `none`. The engine reports the actual state as a Video event. */
   fun setVideo(source: String) {
     require(source in VIDEO_SOURCES)
     val s = session ?: return
@@ -1326,7 +1411,7 @@ internal class LiveTalk(
     if (s.view.provider !in VIDEO_PROVIDERS) throw AssistantException("VIDEO_UNSUPPORTED", "The selected Live Talk provider does not support video")
     s.videoIntent = source
     if (source != "none") s.client?.promoteForeground()
-    // Reflect switching immediately so GUI and Agent see feedback without waiting for MediaCodec setup.
+    // Reflect switching immediately so GUI and Agent see feedback without waiting for MediaCodec or camera setup.
     update(s) { it.copy(video = LiveVideoView(source, active = false, masked = false, reason = null, phase = if (source == "none") "off" else "switching")) }
     s.videoId = send(s, "audio.live.video", JSONObject().put("sessionId", engine).put("source", source))
   }
@@ -1361,7 +1446,7 @@ internal class LiveTalk(
   /** Handles AI self-control `taku_agent(action="video")` through the same authoritative `setVideo` path. */
   private fun handleLiveVideoTool(s: Session, callId: String, videoSource: String?) {
     if (videoSource == null || videoSource !in VIDEO_SOURCES) {
-      toolReply(s, callId, "notSent", "Specify videoSource as screen or none.")
+      toolReply(s, callId, "notSent", "Specify videoSource as screen, camera or none.")
       return
     }
     try {
@@ -1386,7 +1471,8 @@ internal class LiveTalk(
       val v = s.view.video
       when {
         videoSource == "none" && v.source == "none" -> toolReply(s, callId, "applied", "Video sharing is now off.")
-        v.source == videoSource && v.active -> toolReply(s, callId, "applied", "Screen sharing is now active and streaming.")
+        v.source == videoSource && v.active -> toolReply(s, callId, "applied",
+          if (videoSource == "camera") "The back camera is now active and streaming." else "Screen sharing is now active and streaming.")
         v.masked -> toolReply(s, callId, "masked", "Video is masked (${v.reason ?: "privacy"}).", v.reason)
         v.phase == "error" -> toolReply(s, callId, "failed", "Video could not start (${v.reason ?: "error"}).", v.reason)
         else -> toolReply(s, callId, "applied", "Switching video to $videoSource.")
@@ -1410,7 +1496,7 @@ internal class LiveTalk(
     }
   }
 
-  /** Keeps MOSS-Live silently informed about actual screen visibility without prompting speech. */
+  /** Keeps MOSS-Live silently informed about actual screen or camera visibility without prompting speech. */
   private fun noteVideo(s: Session, video: LiveVideoView) {
     val engine = s.engineId ?: return
     if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS || s.view.standby != "active") return
@@ -1420,6 +1506,7 @@ internal class LiveTalk(
     s.lastNotedVideo = key
     val note = when {
       video.active && video.source == "screen" -> "Live video status: screen sharing is active."
+      video.active && video.source == "camera" -> "Live video status: the back camera is active."
       video.masked && video.reason == "FLAG_SECURE" -> "Live video status: screen is masked because the current app shows protected content (FLAG_SECURE)."
       video.masked -> "Live video status: video is masked (${video.reason ?: "privacy"})."
       video.phase == "paused" -> "Live video status: video is temporarily paused due to slow network (${video.reason ?: "NETWORK_THROTTLED"})."
@@ -1513,6 +1600,9 @@ internal class LiveTalk(
   fun refreshLock() {
     val s = session?.takeIf { it.view.open } ?: return
     val locked = locked()
+    // A robot never keeps moving behind a locked or dark screen: one stop per lock, whoever noticed the lock first.
+    if (!locked) s.lockStopSent = false
+    else if (!s.lockStopSent && robotActive(s)) s.lockStopSent = robotStop("locked")
     if (s.view.lockScreenMode == locked) return
     update(s) { it.copy(lockScreenMode = locked) }
     noteLock(s)
@@ -1523,7 +1613,7 @@ internal class LiveTalk(
     val engine = s.engineId ?: return
     if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS || s.view.standby == "cold_standby") return
     send(s, "audio.live.context", JSONObject().put("sessionId", engine).put("text", if (s.view.lockScreenMode)
-      "The phone is now locked. Conversation, task status and history still work. Do not delegate phone actions (submit, steer, cancel, confirm) or turn on screen sharing; ask the user to unlock first."
+      "The phone is now locked. Conversation, task status and history still work. Do not delegate phone actions (submit, steer, cancel, confirm) or turn on screen or camera sharing; ask the user to unlock first."
       else "The phone is unlocked again. Normal delegation is available."))
   }
 
@@ -1887,7 +1977,7 @@ internal class LiveTalk(
   private fun maybeAnnounce(s: Session) {
     val engine = s.engineId ?: return
     if (session !== s || !s.connected || s.view.muted || s.view.speech || s.awaitingResponse || s.view.playback == "speaking" ||
-      s.command != null || s.announcement != null) return
+      s.command != null || s.announcement != null || robotBusy(s)) return
     // The session's own task first; then a background task's outcome, each announced once.
     val locked = locked()
     if (s.view.lockScreenMode != locked) update(s) { it.copy(lockScreenMode = locked) }
@@ -1943,6 +2033,26 @@ internal class LiveTalk(
     if (callId != null) s.standbyCalls[id] = callId else s.standbyRequests.add(id)
   }
 
+  /**
+   * Emergency stop: asks the Audio Engine to send the robot's stop now, ahead of anything queued. It
+   * goes straight to the engine, never through the task queue, and is valid while muted, locked,
+   * handing off, reconnecting or in standby. [reason] is a short lowercase word for the engine's log
+   * (`user`, `live_closed`, `app_background`, `locked`). With [onlyActive] nothing is sent outside
+   * robot mode. Returns whether the request left; false when this conversation has no engine session,
+   * where the engine has already stopped the robot with the session.
+   */
+  fun robotStop(reason: String = "user", onlyActive: Boolean = false): Boolean {
+    require(ROBOT_WORD.matches(reason))
+    val s = session?.takeIf { it.view.open } ?: return false
+    if (onlyActive && !robotActive(s)) return false
+    val engine = s.engineId ?: return false
+    val client = s.client ?: return false
+    return try {
+      s.robotStopId = client.call("audio.live.robot", JSONObject().put("sessionId", engine).put("action", "stop").put("reason", reason))
+      true
+    } catch (_: Exception) { false }
+  }
+
   private fun toolReply(s: Session, callId: String, state: String, message: String, code: String? = null, page: JSONObject? = null): String? {
     val engine = s.engineId ?: return null
     if (!s.connected || s.view.muted) return null
@@ -1953,7 +2063,13 @@ internal class LiveTalk(
   private fun explicitCancel(text: String): Boolean = LiveVoiceAnswer.explicitCancel(text)
 
   companion object {
-    val VIDEO_SOURCES = setOf("none", "screen")
+    val VIDEO_SOURCES = setOf("none", "screen", "camera")
+    /** Robot states and stop reasons on the wire: one short lowercase word. */
+    private val ROBOT_WORD = Regex("[a-z_]{1,32}")
+    /** How long the engine open waits for the robot mode read before using the default video. */
+    private const val ROBOT_PROBE_MS = 1_500L
+    /** A reported motion holds announcements at most this long: the provider waits 120 s for a tool call. */
+    private const val ROBOT_HOLD_MS = 120_000L
     /** Providers whose engine driver accepts video and silent context. */
     private val VIDEO_PROVIDERS = setOf("moss-live")
     /** Providers whose engine driver implements hot and cold standby. */

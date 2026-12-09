@@ -5,11 +5,17 @@ import {settleEntryWake} from './liveEntryWake.ts';
 
 type Caption = {text: string; final: boolean};
 export type LiveVideoState = {
-  source: 'none' | 'screen';
+  source: 'none' | 'screen' | 'camera';
   active: boolean;
   masked: boolean;
   reason: string | null;
   phase?: 'off' | 'switching' | 'active' | 'paused' | 'masked' | 'error';
+};
+/** The robot link as the Audio Engine reports it in robot mode; `reason` is an engine code or empty, `motion` the running robot tool or empty. */
+export type LiveRobotState = {
+  state: 'connecting' | 'ready' | 'moving' | 'fallen' | 'stopped' | 'unreachable' | 'unauthorized' | (string & {});
+  reason: string;
+  motion: string;
 };
 export type LiveConnectionState = {
   phase: 'idle' | 'connecting' | 'handshaking' | 'connected' | 'reconnecting' | 'disconnected' | 'failed';
@@ -36,8 +42,10 @@ export type LiveTalkState = {
   task: {requestId: string | null; taskId: string | null; turnId: string | null; state: string; version: number; error: string | null; progress?: string | null} | null;
   /** All tasks this session tracks (older ones keep running beside the newest, at most 8). */
   tasks?: {requestId: string | null; taskId: string | null; turnId: string | null; state: string; version: number; error: string | null; progress?: string | null}[];
-  /** Shared screen; `masked` means frames are withheld for privacy. */
+  /** Shared screen or camera; `masked` means frames are withheld for privacy. */
   video?: LiveVideoState;
+  /** Robot mode: the robot link; null or absent outside robot mode and before the engine's first report. */
+  robot?: LiveRobotState | null;
   /** Connection phase, auto-reconnect attempts, RTT and signal quality. */
   connection?: LiveConnectionState;
   /** Two-level standby reported by the Audio Engine. */
@@ -122,10 +130,15 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
     state, active,
     start: () => action('assistant/live-start', {threadId}),
     stop: () => { if (active && state) stopSession(state.sessionId); },
-    setVideo: (source: 'none' | 'screen') => state && active
+    setVideo: (source: 'none' | 'screen' | 'camera') => state && active
       ? action('assistant/live-set-video', {sessionId: state.sessionId, source}) : Promise.resolve(),
     toggleMic: () => state && active
       ? action('assistant/live-set-mic', {sessionId: state.sessionId, muted: !state.muted}) : Promise.resolve(),
+    /**
+     * Emergency stop for the robot. It names the session the snapshot shows, whatever that session is
+     * doing, and is not tied to this page being the active one: a press must never be dropped.
+     */
+    robotStop: () => state ? action('assistant/live-robot-stop', {sessionId: state.sessionId}) : Promise.resolve(),
     /** Reconnects a cold standby now (the page's tap-to-reconnect). */
     wake: () => state && active && state.standbyState === 'cold_standby' ? wake(state.sessionId) : Promise.resolve(),
   };
