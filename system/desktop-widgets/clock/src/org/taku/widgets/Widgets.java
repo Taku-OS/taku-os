@@ -3,11 +3,6 @@ package org.taku.widgets;
 import android.app.*;
 import android.appwidget.*;
 import android.content.*;
-import android.graphics.Bitmap;
-import android.media.MediaMetadata;
-import android.media.session.*;
-import android.view.View;
-import android.widget.RemoteViews;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
@@ -21,13 +16,16 @@ public final class Widgets {
         for (int id : m.getAppWidgetIds(new ComponentName(c, type))) render(c, m, id, type.getSimpleName());
     }
     static void render(Context c, AppWidgetManager manager, int id, String kind) {
+        if (kind.equals("MusicWidget")) {
+            MusicShelfWidget.render(c, manager, id);
+            return;
+        }
         Card card = new Card(c, id);
         float w = card.w, h = card.h;
         ZonedDateTime now = ZonedDateTime.now();
         Intent click = switch (kind) {
             case "AlarmWidget" -> ClockData.actionIntent(c, "alarms");
             case "DateWidget" -> ClockData.actionIntent(c, "calendar");
-            case "MusicWidget" -> ClockData.actionIntent(c, "music");
             default -> ClockData.actionIntent(c, "clock");
         };
         String description = kind;
@@ -68,45 +66,7 @@ public final class Widgets {
             description = hours + " " + (hours == 1 ? "hour" : "hours") + " left today";
             // Match the calendar month label and make the remaining-time period explicit.
             card.text(description, w / 2, h - 54, 14, 19.88f, Card.INK, true, false);
-        } else if (kind.equals("MusicWidget")) {
-            MediaController media = ClockData.media();
-            MediaMetadata meta = media == null ? null : media.getMetadata();
-            String title = meta == null ? "Not playing" : meta.getString(MediaMetadata.METADATA_KEY_TITLE);
-            if (title == null || title.isEmpty()) title = "Unknown track";
-            String artist = meta == null ? null : meta.getString(MediaMetadata.METADATA_KEY_ARTIST);
-            if (artist != null && !artist.isEmpty()) title += " - " + artist;
-            float art = Math.min(80, Math.min(w - 40, h - 100));
-            float k = art / 80;
-            card.asset("vinyl", 12 + 40 * k, 12 + 12 * k, 56 * k, 56 * k);
-            Bitmap bitmap = meta == null ? null : meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
-            if (bitmap == null && meta != null) bitmap = meta.getBitmap(MediaMetadata.METADATA_KEY_ART);
-            card.album(bitmap, 12, 12, art);
-            card.title(title, 12, 12 + art + 8, w - 24);
-            description = "Music: " + title;
         }
-        RemoteViews views = card.views(c, description, click);
-        if (kind.equals("MusicWidget")) {
-            views.setViewVisibility(R.id.controls, View.VISIBLE);
-            MediaController media = ClockData.media();
-            PlaybackState state = media == null ? null : media.getPlaybackState();
-            boolean playing = state != null && state.getState() == PlaybackState.STATE_PLAYING;
-            long available = state == null ? 0 : state.getActions();
-            int[] ids = {R.id.previous, R.id.play, R.id.next};
-            String[] actions = {"previous", "play-pause", "next"};
-            String[] icons = {"skip_back", playing ? "pause" : "play", "skip_forward"};
-            boolean[] enabled = {(available & PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0, true,
-                (available & PlaybackState.ACTION_SKIP_TO_NEXT) != 0};
-            for (int i = 0; i < ids.length; i++) {
-                views.setImageViewBitmap(ids[i], Card.control(c, icons[i], i == 1, enabled[i]));
-                views.setBoolean(ids[i], "setEnabled", enabled[i]);
-                // An activity PendingIntent lets Play open the music app even if playback
-                // stopped since this RemoteViews was rendered. Background broadcasts cannot.
-                views.setOnClickPendingIntent(ids[i], i == 1
-                    ? PendingIntent.getActivity(c, i + 10, ClockData.actionIntent(c, actions[i]), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
-                    : PendingIntent.getBroadcast(c, i + 10, new Intent(c, RefreshReceiver.class).setAction(actions[i]), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
-            }
-            views.setContentDescription(R.id.play, playing ? "Pause" : "Play");
-        }
-        manager.updateAppWidget(id, views);
+        manager.updateAppWidget(id, card.views(c, description, click));
     }
 }
