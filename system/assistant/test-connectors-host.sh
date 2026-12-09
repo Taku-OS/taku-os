@@ -20,8 +20,9 @@ if not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest() != expected:
     p.write_bytes(data)
 PY
 fi
-CP="$JSON_JAR:$ANDROID_JAR"
-"$JDK/bin/javac" --release 17 --add-modules jdk.httpserver -cp "$CP" -d "$OUTPUT/classes" \
+# Compiled against Android's org.json first (checked JSONException, no keySet()), as the device build is;
+# run on the real org.json, since android.jar only carries stubs.
+"$JDK/bin/javac" --release 17 --add-modules jdk.httpserver -cp "$ANDROID_JAR:$JSON_JAR" -d "$OUTPUT/classes" \
   system/assistant/broker/org/agentos/lab/AiPolicy.java \
   system/assistant/broker/org/agentos/lab/MagpieProviderSecrets.java \
   system/assistant/broker/org/agentos/lab/SystemAiSettings.java \
@@ -33,5 +34,7 @@ CP="$JSON_JAR:$ANDROID_JAR"
   system/assistant/broker/org/agentos/lab/TakuCreditsCatalog.java \
   system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
   system/assistant/broker/org/agentos/lab/Connectors.java \
+  system/assistant/broker/org/agentos/lab/ConnectorTools.java \
+  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
   system/assistant/tests/org/agentos/lab/ConnectorsTest.java
-"$JDK/bin/java" --add-modules jdk.httpserver -cp "$OUTPUT/classes:$CP" org.agentos.lab.ConnectorsTest | tee "$OUTPUT/result.txt"
+"$JDK/bin/java" --add-modules jdk.httpserver -cp "$OUTPUT/classes:$JSON_JAR:$ANDROID_JAR" org.agentos.lab.ConnectorsTest | tee "$OUTPUT/result.txt"

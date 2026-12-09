@@ -42,11 +42,11 @@ public final class ConnectorsTest {
         private void handle(HttpExchange exchange) throws java.io.IOException {
             String path = exchange.getRequestURI().toString();
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            synchronized (this) {
-                requests.add(exchange.getRequestMethod() + " " + path);
-                bodies.add(body.isEmpty() ? new JSONObject() : new JSONObject(body));
-            }
             try {
+                synchronized (this) {
+                    requests.add(exchange.getRequestMethod() + " " + path);
+                    bodies.add(body.isEmpty() ? new JSONObject() : new JSONObject(body));
+                }
                 JSONObject answer;
                 int code = 200;
                 if (!("Bearer " + expectedToken).equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
@@ -95,7 +95,7 @@ public final class ConnectorsTest {
             }
         }
 
-        private static JSONObject tool(String slug) {
+        private static JSONObject tool(String slug) throws Exception {
             switch (slug) {
                 case "GMAIL_FETCH_EMAILS": return make(slug, "gmail", "readOnlyHint");
                 case "GMAIL_SEND_EMAIL": return make(slug, "gmail", "createHint");
@@ -109,20 +109,20 @@ public final class ConnectorsTest {
             }
         }
 
-        private static JSONObject make(String slug, String toolkit, String tag) {
+        private static JSONObject make(String slug, String toolkit, String tag) throws Exception {
             return new JSONObject().put("slug", slug).put("name", slug).put("description", "does " + slug)
                     .put("toolkit", new JSONObject().put("slug", toolkit)).put("tags", new JSONArray().put(tag))
                     .put("input_parameters", new JSONObject().put("type", "object"));
         }
 
-        void connected(String toolkit, String ref, String label) {
+        void connected(String toolkit, String ref, String label) throws Exception {
             items.put(new JSONObject().put("connectionRef", ref).put("toolkitSlug", toolkit).put("status", "connected")
                     .put("authorityStatus", "ACTIVE").put("accountLabel", label));
             revision++;
         }
     }
 
-    private static JSONObject app(JSONObject list, String id) {
+    private static JSONObject app(JSONObject list, String id) throws Exception {
         JSONArray apps = list.getJSONArray("apps");
         for (int index = 0; index < apps.length(); index++) if (apps.getJSONObject(index).getString("id").equals(id)) return apps.getJSONObject(index);
         throw new AssertionError("missing app " + id);
@@ -235,6 +235,57 @@ public final class ConnectorsTest {
             gateway.connected("googleads", "cr_ads", "");
             check(code(() -> connectors.control(new JSONObject().put("action", "execute").put("id", "google-ads").put("tool", "GOOGLEADS_CREATE_CAMPAIGN").put("confirmed", true))).equals("ACTION_BLOCKED"), "Google Ads writes are blocked");
             check(connectors.control(new JSONObject().put("action", "execute").put("id", "google-ads").put("tool", "GOOGLEADS_LIST_CAMPAIGNS")).getBoolean("successful"), "Google Ads reads run");
+
+            // The model's tools: three under one namespace, all inputs required, and a call routed by name.
+            JSONObject definition = ConnectorTools.definition();
+            check(definition.getString("type").equals("namespace") && definition.getString("name").equals("taku_connectors"), "namespace");
+            JSONArray defined = definition.getJSONArray("tools");
+            check(defined.length() == 3 && defined.getJSONObject(2).getString("name").equals("execute"), "list_apps, search_tools, execute");
+            JSONObject schema = defined.getJSONObject(2).getJSONObject("inputSchema");
+            check(schema.getJSONArray("required").length() == 3 && !schema.getBoolean("additionalProperties"), "execute requires app, tool and arguments");
+            check(ConnectorTools.handles(new JSONObject().put("namespace", "taku_connectors").put("tool", "execute"))
+                    && ConnectorTools.handles(new JSONObject().put("tool", "taku_connectors__search_tools"))
+                    && !ConnectorTools.handles(new JSONObject().put("namespace", "taku_phone").put("tool", "apps")), "which calls are connector calls");
+            check(ConnectorTools.name(new JSONObject().put("tool", "taku_connectors.list_apps")).equals("list_apps")
+                    && ConnectorTools.name(new JSONObject().put("tool", "taku_connectors__execute")).equals("execute")
+                    && ConnectorTools.name(new JSONObject().put("tool", "taku_connectors.rm")).isEmpty(), "tool names");
+            JSONObject listed = ConnectorTools.run(connectors, "list_apps", new JSONObject(), false);
+            check(listed.getJSONArray("connected").length() == 3 && listed.getJSONArray("connected").getJSONObject(0).getString("app").equals("gmail")
+                    && listed.getJSONArray("connected").getJSONObject(0).getString("account").equals("ada@example.com"), "list_apps shows what is connected");
+            check(listed.getJSONArray("notConnected").length() == 19, "and what is not");
+            check(ConnectorTools.run(connectors, "search_tools", new JSONObject().put("app", "gmail").put("query", "send"), false).getJSONArray("tools").length() == 2, "search_tools");
+            check(ConnectorTools.run(connectors, "execute", new JSONObject().put("app", "gmail").put("tool", "GMAIL_FETCH_EMAILS").put("arguments", "{\"max\":2}"), false)
+                    .getBoolean("successful"), "execute takes its arguments as a JSON string");
+            check(gateway.bodies.get(gateway.bodies.size() - 1).getJSONObject("arguments").getInt("max") == 2, "and passes them on as an object");
+            check(code(() -> ConnectorTools.run(connectors, "execute", new JSONObject().put("app", "gmail").put("tool", "GMAIL_SEND_EMAIL").put("arguments", "{}"), false)).equals("CONFIRMATION_REQUIRED"), "the model cannot run a change by itself");
+            check(code(() -> ConnectorTools.toolArguments(new JSONObject().put("arguments", "[1]"))).equals("INVALID_ARGUMENT"), "arguments must be an object");
+            check(ConnectorTools.toolArguments(new JSONObject().put("arguments", "")).length() == 0, "no arguments");
+            check(ConnectorTools.failure(new Connectors.Failure("NOT_CONNECTED", "Gmail is not connected")).equals("NOT_CONNECTED: Gmail is not connected"), "failures keep their code");
+
+            // The confirmation card shows the app, the action and the arguments the tool will run with.
+            Connectors.App gmail = Connectors.find("gmail");
+            check(ConnectorTools.action(gmail, "GMAIL_SEND_EMAIL").equals("Send email") && ConnectorTools.action(Connectors.find("google-maps"), "GOOGLE_MAPS_GET_ROUTE").equals("Get route"), "action in plain words");
+            JSONObject card = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write",
+                    new JSONObject().put("recipient_email", "bob@example.com").put("subject", "Lunch").put("body", "Noon?\nSee you").put("empty", "")));
+            check(card.getString("title").equals("Gmail: Send email") && card.getString("confirmLabel").equals("Confirm"), "card title");
+            check(card.getJSONArray("fields").length() == 3, "one fact per argument with a value");
+            boolean recipient = false;
+            for (int index = 0; index < card.getJSONArray("fields").length(); index++) {
+                JSONObject field = card.getJSONArray("fields").getJSONObject(index);
+                if (field.getString("label").equals("Recipient email")) recipient = field.getString("value").equals("bob@example.com");
+                check(!field.getString("value").contains("\n"), "control characters are removed");
+            }
+            check(recipient, "labels read as words");
+            JSONObject many = new JSONObject();
+            for (int index = 0; index < 12; index++) many.put("field" + index, "value " + index);
+            JSONObject crowded = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_DELETE_MESSAGE", "destructive", many));
+            JSONArray crowdedFields = crowded.getJSONArray("fields");
+            check(crowdedFields.length() == 8 && crowded.getString("confirmLabel").equals("Delete"), "a crowded destructive card still fits");
+            check(crowdedFields.getJSONObject(6).getString("value").equals("6 more details are not shown") && crowdedFields.getJSONObject(7).getString("style").equals("notice"), "it says what it leaves out and warns");
+            check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_CREATE_LABEL", "write", new JSONObject())).getJSONArray("fields").length() == 1, "a card without arguments names the action");
+            check(connectors.riskOf("gmail", "GMAIL_SEND_EMAIL").equals("write"), "risk before a card");
+            check(code(() -> connectors.riskOf("discord", "DISCORD_SEND")).equals("NOT_CONNECTED"), "no card for an app that is not connected");
+            check(code(() -> connectors.riskOf("google-ads", "GOOGLEADS_CREATE_CAMPAIGN")).equals("ACTION_BLOCKED"), "no card for a change to a read-only app");
 
             // An expired access token is refreshed once and the request retried.
             gateway.expectedToken = "token-2";

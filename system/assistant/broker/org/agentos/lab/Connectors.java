@@ -380,11 +380,19 @@ final class Connectors {
         return result;
     }
 
-    /** {@code read}, {@code write} or {@code destructive} for a tool about to run, without running it. */
+    /**
+     * {@code read}, {@code write} or {@code destructive} for a tool about to run, without running it.
+     * Fails as {@link #execute} would for an app that is not connected, a foreign tool, or a change
+     * to a read-only app, so no confirmation card is shown for something that cannot run.
+     */
     String riskOf(String appId, String slug) throws Exception {
         App app = find(appId);
         if (app == null) throw new Failure("UNKNOWN_CONNECTOR", "This app is not in the connector list");
-        return risk(tool(app, slug.toUpperCase(Locale.ROOT)));
+        if (!slug.matches("[A-Za-z0-9_]{2,160}")) throw new Failure("INVALID_ARGUMENT", "Invalid tool");
+        requireConnected(app);
+        String risk = risk(tool(app, slug.toUpperCase(Locale.ROOT)));
+        if (app.readOnly && !risk.equals("read")) throw new Failure("ACTION_BLOCKED", app.name + " is read-only in Taku");
+        return risk;
     }
 
     private JSONObject tool(App app, String slug) throws Exception {
@@ -430,7 +438,10 @@ final class Connectors {
         for (String key : new String[] {"annotations", "hints"}) {
             JSONObject object = tool.optJSONObject(key);
             if (object == null) continue;
-            for (String name : object.keySet()) if (object.optBoolean(name)) hints.add(name);
+            for (java.util.Iterator<String> names = object.keys(); names.hasNext();) {
+                String name = names.next();
+                if (object.optBoolean(name)) hints.add(name);
+            }
         }
         boolean read = false, write = false;
         for (String hint : hints) {
@@ -530,7 +541,7 @@ final class Connectors {
         }
     }
 
-    private JSONObject readState() {
+    private JSONObject readState() throws org.json.JSONException {
         JSONObject state = null;
         try {
             File file = new File(directory, "state.json");
