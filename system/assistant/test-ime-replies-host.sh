@@ -19,6 +19,8 @@ PY
  system/assistant/broker/org/agentos/lab/ImeReplyReuse.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
  system/assistant/broker/org/agentos/lab/ImeDraftStore.java \
+ system/assistant/broker/org/agentos/lab/BoundedUtf8.java \
+ system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
  system/assistant/tests/org/agentos/lab/ImeReplyJsonTest.java \
  system/assistant/tests/org/agentos/lab/ImeReplyErrorTest.java \

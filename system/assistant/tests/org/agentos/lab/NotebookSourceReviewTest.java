@@ -3,6 +3,8 @@ package org.agentos.lab;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.agentos.ai.NotebookSocialSource;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -13,6 +15,7 @@ public final class NotebookSourceReviewTest {
         comparesCanonicalLinks();
         recognizesFacebookControls();
         parsesTiktokOembed();
+        racesTiktokSources();
         System.out.println("Notebook source review tests passed");
     }
 
@@ -47,6 +50,21 @@ public final class NotebookSourceReviewTest {
         check(NotebookSocialSourceRequest.sourceResult(NotebookSocialSource.REDNOTE, null, "invalid").length() == 0);
         check(NotebookSocialSourceRequest.sourceResult(NotebookSocialSource.REDNOTE, null, rednote)
                 .getString("url").equals(canonical));
+    }
+
+    private static void racesTiktokSources() throws Exception {
+        var pendingOembed = new CountDownLatch(1);
+        var page = new NotebookPublicPost.Published("https://www.tiktok.com/@mai/video/123",
+                List.of("mai"), List.of("verified page"));
+        NotebookPublicPost.Published found = NotebookPublicPost.firstTiktokResult(() -> {
+            if (!pendingOembed.await(3, TimeUnit.SECONDS)) throw new AssertionError("oEmbed did not run concurrently");
+            return page;
+        }, () -> {
+            pendingOembed.countDown();
+            Thread.sleep(10_000);
+            return null;
+        });
+        check(found == page);
     }
 
     private static void recognizesFacebookControls() throws Exception {

@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.*;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -46,6 +47,12 @@ final class NotebookPublicPost {
             "^https://www\\.facebook\\.com/([A-Za-z0-9._-]+/(?:posts|videos))/[A-Za-z0-9._-]+/([0-9]+)/?$");
     private static final Pattern SHARE_TOKEN = Pattern.compile("[A-Za-z0-9_+/\\-]{16,256}={0,2}");
     private static final Pattern SHARE_SOURCE = Pattern.compile("[A-Za-z0-9_-]{1,40}");
+    private static final ExecutorService TIKTOK_LOOKUPS = new ThreadPoolExecutor(
+            4, 4, 0, TimeUnit.SECONDS, new SynchronousQueue<>(), work -> {
+        Thread thread = new Thread(work, "tiktok-public-post");
+        thread.setDaemon(true);
+        return thread;
+    });
     private static final Set<String> PLACEHOLDERS = Set.of("facebook", "instagram", "tiktok", "youtube", "小红书",
             "log in to facebook", "log in • instagram", "page not found", "video unavailable",
             "this content isn't available right now", "sorry, this page isn't available", "当前笔记暂时无法浏览");
@@ -78,14 +85,63 @@ final class NotebookPublicPost {
     }
 
     private static Published tiktok(String canonical) throws Exception {
-        String[] path = URI.create(canonical).getPath().split("/");
+        return firstTiktokResult(() -> tiktokPage(canonical), () -> {
+            try {
+                Response response = request(TIKTOK + "/oembed?url=" + encode(canonical), true, false);
+                return parseTiktokOembed(canonical, json(response.body()));
+            } catch (IOException | JSONException unavailable) {
+                return null;
+            }
+        });
+    }
+
+    static Published firstTiktokResult(Callable<Published> page, Callable<Published> embed) throws Exception {
+        var completed = new ExecutorCompletionService<Published>(TIKTOK_LOOKUPS);
+        Future<Published> first;
         try {
-            Response oembed = request(TIKTOK + "/oembed?url=" + encode(canonical), true, false);
-            Published fromOembed = parseTiktokOembed(canonical, json(oembed.body()));
-            if (fromOembed != null) return fromOembed;
-        } catch (IOException | org.json.JSONException ignored) {
-            // Fall through to HTML rehydration when oEmbed is unavailable.
+            first = completed.submit(page);
+        } catch (RejectedExecutionException busy) {
+            return page.call();
         }
+        Future<Published> second = null;
+        try {
+            try {
+                second = completed.submit(embed);
+            } catch (RejectedExecutionException busy) {
+                return awaitTiktok(first);
+            }
+            Exception failure = null;
+            for (int i = 0; i < 2; i++) {
+                Future<Published> ready = completed.take();
+                try {
+                    Published found = awaitTiktok(ready);
+                    if (found != null) return found;
+                } catch (InterruptedException stopped) {
+                    throw stopped;
+                } catch (Exception unavailable) {
+                    failure = unavailable;
+                }
+            }
+            if (failure != null) throw failure;
+            return null;
+        } finally {
+            first.cancel(true);
+            if (second != null) second.cancel(true);
+        }
+    }
+
+    private static Published awaitTiktok(Future<Published> result) throws Exception {
+        try {
+            return result.get();
+        } catch (ExecutionException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof Exception exception) throw exception;
+            throw (Error) cause;
+        }
+    }
+
+    private static Published tiktokPage(String canonical) throws Exception {
+        String[] path = URI.create(canonical).getPath().split("/");
         String page = request(canonical, false, true).body();
         JSONObject detail = child(script(page, attrs -> "api-data".equals(attrs.get("id")), ""), "videoDetail");
         if (detail == null) {

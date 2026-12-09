@@ -23,12 +23,18 @@ final class PhoneNativeTools {
     .put("returnTo",new JSONObject().put("type","string").put("maxLength",300))));
   tools.put(tool("prepare_foreground_draft","Only when the user explicitly requested an unsent reply draft: set text in the already open original conversation on display 0. Exact foreground package and visible conversation title must match; an existing different draft is preserved. This does not navigate, click Send, press Enter, invoke an IME action, or send a message. Report success only when draftPrepared is true and sent is false. If the conversation cannot be verified, ask the user to open it; do not work around the check.",new JSONObject()
     .put("packageName",string(200)).put("conversationTitle",string(160)).put("text",string(4000))));
-  JSONObject stageDraft=tool("stage_draft","Stage an unsent, package-scoped text draft for the Taku system input method (InputConnection insertion) so the user can insert and manually send it in the target App even when the editor window is FLAG_SECURE. Pair with hand_over_screen when handing control to the user. Never sends, presses Enter, or bypasses secure windows.",new JSONObject()
+  JSONObject stageDraft=tool("stage_draft","Stage a single-line unsent text draft for the Taku input method. A targetUrl requires the user to review the link, copy the draft and paste into the verified composer. Package-only drafts can be inserted by the user. Pair with hand_over_screen for manual handoff.",new JSONObject()
     .put("packageName",string(200)).put("text",string(4000))
     .put("targetUrl",string(2048)).put("label",string(120)));
   stageDraft.getJSONObject("inputSchema").put("required",new JSONArray().put("packageName").put("text"));
   tools.put(stageDraft);
-  JSONObject understandVideo=tool("understand_video","Analyze a public social video URL (TikTok, YouTube, Instagram, X, Facebook) for visuals and/or spoken content via the configured cloud video understanding provider (Supadata for social links up to 55 minutes; Gemini API for long-form public YouTube links when configured). Never saves local videos to the user's gallery. Use mode=transcript for spoken captions only, or mode=extract/auto for visual + audio questions.",new JSONObject()
+  tools.put(tool("list_staged_drafts","Read current staged IME drafts belonging to this conversation.",new JSONObject()));
+  JSONObject discardDraft=tool("discard_staged_draft","Remove this conversation's staged IME draft by its exact draftId.",
+      new JSONObject().put("draftId",string(36)));
+  discardDraft.getJSONObject("inputSchema").put("required",new JSONArray().put("draftId"));
+  tools.put(discardDraft);
+  tools.put(tool("video_provider_status","Read cloud video provider configuration status without accessing API keys.",new JSONObject()));
+  JSONObject understandVideo=tool("understand_video","Analyze a public TikTok, YouTube, Instagram, X or Facebook video using Supadata or configured Gemini for YouTube. Availability and supported duration depend on the provider. If status is pending, wait retryAfterMs and repeat the same call in this conversation to check the existing Supadata job. Never saves local gallery files. Use transcript for speech and extract/auto for visual and audio questions.",new JSONObject()
     .put("url",string(VideoUnderstandClient.MAX_URL_LENGTH))
     .put("question",string(VideoUnderstandClient.MAX_QUESTION_LENGTH))
     .put("mode",new JSONObject().put("type","string").put("enum",new JSONArray().put("auto").put("extract").put("transcript"))));
@@ -293,10 +299,15 @@ final class PhoneNativeTools {
    if (booking != null) throw new IOException("BOOKING_UNSAFE_INPUT");
    String pkg=args.getString("packageName");
    WorkspacePolicy.requireAppAllowed(pkg);
-   return text(ImeDraftStore.shared().stage(pkg,args.getString("text"),args.optString("targetUrl",""),args.optString("label",""),System.currentTimeMillis()).toString());
+   return text(ImeReplies.DRAFTS.stage(p.getString("threadId"),pkg,args.getString("text"),args.optString("targetUrl",""),args.optString("label",""),System.currentTimeMillis()).toString());
   }
+  if(name.equals("list_staged_drafts"))
+   return text(ImeReplies.DRAFTS.list(p.getString("threadId"),System.currentTimeMillis()).toString());
+  if(name.equals("discard_staged_draft"))
+   return text(ImeReplies.DRAFTS.discard(p.getString("threadId"),args.getString("draftId"),System.currentTimeMillis()).toString());
+  if(name.equals("video_provider_status"))return text(VideoUnderstandClient.configStatus().toString());
   if(name.equals("understand_video")){
-   return text(new VideoUnderstandClient().understand(
+   return text(VideoUnderstandClient.shared().understand(p.getString("threadId"),
      args.getString("url"),args.getString("question"),args.optString("mode","auto"),VideoUnderstandClient.loadConfig()).toString());
   }
   String thread = p.optString("threadId");

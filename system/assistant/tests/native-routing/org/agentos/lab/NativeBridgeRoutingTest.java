@@ -326,7 +326,7 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, id);
             check(server.replies.get(id).getBoolean("success"), tool + " can read without approval");
         }
-        for (String tool : new String[]{"notebook_open", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch", "stage_draft", "understand_video"}) {
+        for (String tool : new String[]{"notebook_open", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch", "stage_draft", "discard_staged_draft", "understand_video"}) {
             int id = request++;
             NativeBridge.request(server, call(id, thread, turn, "taku_phone." + tool, new JSONObject()));
             check(!server.replies.get(id).getBoolean("success"), tool + " is blocked in read-only conversations");

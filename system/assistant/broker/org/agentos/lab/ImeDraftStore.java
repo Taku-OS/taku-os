@@ -3,6 +3,7 @@ package org.agentos.lab;
 import java.io.IOException;
 import java.net.URI;
 import java.util.*;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -16,78 +17,100 @@ final class ImeDraftStore {
     static final int MAX_LABEL_LENGTH = 120;
     static final int MAX_URL_LENGTH = 2048;
 
-    private static final ImeDraftStore SHARED = new ImeDraftStore();
+    interface Presence {
+        void update(long untilMs) throws Exception;
+    }
 
-    static ImeDraftStore shared() { return SHARED; }
-
-    record Draft(String id, String packageName, String text, String targetUrl, String label, long expiresAtMs) {}
+    record Draft(String owner, String id, String packageName, String text, String targetUrl, String label, long expiresAtMs) {}
 
     private final Map<String, Draft> byPackage = new LinkedHashMap<>();
+    private final Presence presence;
 
-    synchronized JSONObject stage(String packageName, String text, String targetUrl, String label, long nowMs) throws Exception {
+    ImeDraftStore(Presence presence) {
+        this.presence = presence;
+    }
+
+    synchronized JSONObject stage(String owner, String packageName, String text, String targetUrl, String label, long nowMs)
+            throws Exception {
         prune(nowMs);
         String pkg = validPackage(packageName);
         String body = validText(text);
         String url = validTargetUrl(targetUrl);
         String title = validLabel(label);
-        if (!byPackage.containsKey(pkg) && byPackage.size() >= MAX_DRAFTS) {
-            String oldest = byPackage.keySet().iterator().next();
-            byPackage.remove(oldest);
-        }
-        String id = UUID.randomUUID().toString();
+        Draft previous = byPackage.get(pkg);
+        if (previous != null && !previous.owner().equals(owner)) throw new IOException("DRAFT_PACKAGE_BUSY");
+        if (previous == null && byPackage.size() >= MAX_DRAFTS) throw new IOException("DRAFT_STORE_FULL");
+
         long expiresAt = nowMs + DEFAULT_TTL_MS;
-        Draft draft = new Draft(id, pkg, body, url, title, expiresAt);
-        byPackage.remove(pkg);
+        String id = UUID.randomUUID().toString();
+        presence.update(Math.max(expiresAt, lastExpiry()));
+        Draft draft = new Draft(owner, id, pkg, body, url, title, expiresAt);
         byPackage.put(pkg, draft);
-        JSONObject out = new JSONObject()
-                .put("draftStaged", true)
-                .put("sent", false)
-                .put("draftId", id)
-                .put("packageName", pkg)
-                .put("characterCount", body.codePointCount(0, body.length()))
-                .put("expiresAtMs", expiresAt);
-        if (!url.isEmpty()) out.put("targetUrl", url);
-        if (!title.isEmpty()) out.put("label", title);
-        return out;
+        return details(draft, false).put("draftStaged", true).put("sent", false)
+                .put("characterCount", body.codePointCount(0, body.length()));
     }
 
     synchronized JSONObject peek(String packageName, long nowMs) throws Exception {
         prune(nowMs);
-        String pkg = validPackage(packageName);
-        Draft draft = byPackage.get(pkg);
+        Draft draft = byPackage.get(validPackage(packageName));
         if (draft == null) return new JSONObject().put("available", false);
-        JSONObject out = new JSONObject()
-                .put("available", true)
-                .put("draftId", draft.id())
-                .put("packageName", draft.packageName())
-                .put("text", draft.text())
-                .put("expiresAtMs", draft.expiresAtMs());
-        if (!draft.targetUrl().isEmpty()) out.put("targetUrl", draft.targetUrl());
-        if (!draft.label().isEmpty()) out.put("label", draft.label());
-        return out;
+        return details(draft, true).put("available", true);
     }
 
     synchronized JSONObject consume(String draftId, String packageName, long nowMs) throws Exception {
         prune(nowMs);
         String pkg = validPackage(packageName);
-        if (draftId == null || !draftId.matches("[a-f0-9-]{36}")) throw new IOException("INVALID_DRAFT_ID");
+        validateId(draftId);
         Draft draft = byPackage.get(pkg);
-        if (draft == null || !draft.id().equals(draftId)) {
-            return new JSONObject().put("consumed", false).put("draftId", draftId);
-        }
-        byPackage.remove(pkg);
-        return new JSONObject().put("consumed", true).put("draftId", draftId).put("packageName", pkg);
+        JSONObject out = new JSONObject().put("draftId", draftId);
+        if (draft == null || !draft.id().equals(draftId)) return out.put("consumed", false);
+        remove(draft);
+        return out.put("consumed", true).put("packageName", pkg);
     }
 
-    synchronized JSONObject clear(String packageName) throws Exception {
-        if (packageName == null || packageName.isBlank()) {
-            int count = byPackage.size();
-            byPackage.clear();
-            return new JSONObject().put("cleared", count);
+    synchronized JSONObject list(String owner, long nowMs) throws Exception {
+        prune(nowMs);
+        JSONArray drafts = new JSONArray();
+        for (Draft draft : byPackage.values()) {
+            if (owner == null || owner.equals(draft.owner())) drafts.put(details(draft, true));
         }
-        String pkg = validPackage(packageName);
-        boolean removed = byPackage.remove(pkg) != null;
-        return new JSONObject().put("cleared", removed ? 1 : 0).put("packageName", pkg);
+        return new JSONObject().put("drafts", drafts);
+    }
+
+    synchronized JSONObject discard(String owner, String draftId, long nowMs) throws Exception {
+        prune(nowMs);
+        validateId(draftId);
+        Draft draft = byPackage.values().stream()
+                .filter(d -> draftId.equals(d.id()) && (owner == null || owner.equals(d.owner())))
+                .findFirst().orElse(null);
+        if (draft != null) remove(draft);
+        return new JSONObject().put("discarded", draft != null).put("draftId", draftId);
+    }
+
+    private void remove(Draft draft) {
+        byPackage.remove(draft.packageName());
+        try {
+            presence.update(lastExpiry());
+        } catch (Exception unavailable) {
+            // The previous marker expires on its own. The authoritative draft is already removed.
+        }
+    }
+
+    private long lastExpiry() {
+        return byPackage.values().stream().mapToLong(Draft::expiresAtMs).max().orElse(0);
+    }
+
+    private static JSONObject details(Draft draft, boolean includeText) throws Exception {
+        JSONObject out = new JSONObject().put("draftId", draft.id()).put("packageName", draft.packageName())
+                .put("expiresAtMs", draft.expiresAtMs()).put("handoff", draft.targetUrl().isEmpty() ? "insert" : "copy");
+        if (includeText) out.put("text", draft.text());
+        if (!draft.targetUrl().isEmpty()) out.put("targetUrl", draft.targetUrl());
+        if (!draft.label().isEmpty()) out.put("label", draft.label());
+        return out;
+    }
+
+    private static void validateId(String id) throws IOException {
+        if (id == null || !id.matches("[a-f0-9-]{36}")) throw new IOException("INVALID_DRAFT_ID");
     }
 
     private void prune(long nowMs) {
@@ -108,7 +131,8 @@ final class ImeDraftStore {
             throw new IOException("INVALID_DRAFT_TEXT");
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
-            if (Character.isISOControl(c) && c != '\n' && c != '\t') throw new IOException("INVALID_DRAFT_TEXT");
+            if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029')
+                throw new IOException("INVALID_DRAFT_TEXT");
         }
         return text;
     }

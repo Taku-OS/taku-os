@@ -4,7 +4,11 @@ import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import org.json.*;
 
 /**
@@ -21,8 +25,23 @@ final class VideoUnderstandClient {
     static final int MAX_URL_LENGTH = 2048;
     static final int MAX_QUESTION_LENGTH = 2000;
     static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
-    static final long DEFAULT_POLL_TIMEOUT_MS = 90_000L;
-    static final long DEFAULT_POLL_INTERVAL_MS = 1_500L;
+    static final long DEFAULT_POLL_TIMEOUT_MS = 25_000L;
+    static final long DEFAULT_POLL_INTERVAL_MS = 2_000L;
+    static final int MAX_TRANSCRIPT_CHARS = 16_000;
+    private static final long PENDING_TTL_NS = TimeUnit.MINUTES.toNanos(30);
+    private static final long COMPLETED_TTL_NS = TimeUnit.MINUTES.toNanos(1);
+    private static final int MAX_JOBS = 32;
+    private static final VideoUnderstandClient SHARED = new VideoUnderstandClient();
+
+    static VideoUnderstandClient shared() { return SHARED; }
+
+    private record JobKey(String owner, String url, String mode, String question, String apiKey) {}
+
+    private static final class Job {
+        volatile long expires = System.nanoTime() + PENDING_TTL_NS;
+        String id;
+        JSONObject result;
+    }
 
     private static final Set<String> TIKTOK_HOSTS = Set.of(
             "tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com");
@@ -51,6 +70,7 @@ final class VideoUnderstandClient {
     private final HttpTransport transport;
     private final long pollTimeoutMs;
     private final long pollIntervalMs;
+    private final Map<JobKey, Job> jobs = new HashMap<>();
 
     VideoUnderstandClient() {
         this(VideoUnderstandClient::defaultSend, DEFAULT_POLL_TIMEOUT_MS, DEFAULT_POLL_INTERVAL_MS);
@@ -63,9 +83,14 @@ final class VideoUnderstandClient {
     }
 
     static Config loadConfig() throws IOException {
-        if (!CONFIG_FILE.isFile()) return new Config("", "", DEFAULT_GEMINI_MODEL);
+        return loadConfig(CONFIG_FILE.toPath());
+    }
+
+    private static Config loadConfig(Path path) throws IOException {
+        if (!Files.isRegularFile(path)) return new Config("", "", DEFAULT_GEMINI_MODEL);
+        if (Files.size(path) > 8_192) throw new IOException("VIDEO_UNDERSTAND_CONFIG_INVALID");
         try {
-            JSONObject obj = new JSONObject(readUtf8(CONFIG_FILE));
+            JSONObject obj = new JSONObject(Files.readString(path, StandardCharsets.UTF_8));
             return new Config(
                     obj.optString("supadataApiKey", "").trim(),
                     obj.optString("geminiApiKey", "").trim(),
@@ -130,7 +155,49 @@ final class VideoUnderstandClient {
         throw new IOException("VIDEO_MODE_INVALID");
     }
 
+    static JSONObject configStatus() throws Exception {
+        return configStatus(loadConfig());
+    }
+
+    private static JSONObject configStatus(Config config) throws Exception {
+        return new JSONObject().put("supadataConfigured", config.hasSupadata())
+                .put("geminiConfigured", config.hasGemini()).put("geminiModel", config.effectiveGeminiModel());
+    }
+
+    static synchronized JSONObject configure(Path path, JSONObject patch) throws Exception {
+        if (patch.length() == 0 ||
+                !Set.of("supadataApiKey", "geminiApiKey", "geminiModel").containsAll(patch.keySet()))
+            throw new IOException("VIDEO_UNDERSTAND_CONFIG_INVALID");
+        Config current = loadConfig(path);
+        String supadata = setting(patch, "supadataApiKey", current.supadataApiKey(), "[\\x21-\\x7e]{8,1024}");
+        String gemini = setting(patch, "geminiApiKey", current.geminiApiKey(), "[\\x21-\\x7e]{8,1024}");
+        String model = setting(patch, "geminiModel", current.effectiveGeminiModel(), "[A-Za-z0-9._-]{3,64}");
+        Config next = new Config(supadata, gemini, model);
+        JSONObject content = new JSONObject().put("supadataApiKey", supadata).put("geminiApiKey", gemini)
+                .put("geminiModel", model);
+        Path temporary = Files.createTempFile(path.getParent(), "video-understand-", ".tmp",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        try {
+            Files.writeString(temporary, content.toString(), StandardCharsets.UTF_8);
+            Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+        return configStatus(next);
+    }
+
+    private static String setting(JSONObject patch, String name, String old, String format) throws IOException {
+        if (!patch.has(name)) return old;
+        if (patch.opt(name) instanceof String value && (value.isEmpty() || value.matches(format))) return value;
+        throw new IOException("VIDEO_UNDERSTAND_CONFIG_INVALID");
+    }
+
     JSONObject understand(String rawUrl, String rawQuestion, String rawMode, Config config) throws Exception {
+        return understand("host", rawUrl, rawQuestion, rawMode, config);
+    }
+
+    JSONObject understand(String owner, String rawUrl, String rawQuestion, String rawMode, Config config)
+            throws Exception {
         String url = validateVideoUrl(rawUrl);
         String question = validateQuestion(rawQuestion);
         String mode = normalizeMode(rawMode);
@@ -145,100 +212,154 @@ final class VideoUnderstandClient {
             throw new IOException("VIDEO_PROVIDER_UNAVAILABLE_FOR_HOST");
         }
         if ("transcript".equals(mode)) {
-            return supadataTranscript(url, config.supadataApiKey());
+            return supadata(new JobKey(owner, url, mode, "", config.supadataApiKey()));
         }
-        return supadataExtract(url, question, config.supadataApiKey());
+        return supadata(new JobKey(owner, url, "extract", question, config.supadataApiKey()));
     }
 
-    JSONObject supadataExtract(String url, String prompt, String apiKey) throws Exception {
-        long started = System.currentTimeMillis();
-        Map<String, String> headers = Map.of(
-                "x-api-key", apiKey,
-                "Content-Type", "application/json",
-                "Accept", "application/json");
-        String payload = new JSONObject().put("url", url).put("prompt", prompt).toString();
-        HttpResponse init = transport.send("POST", SUPADATA_BASE + "/v1/extract", headers, payload);
-        JSONObject result = resolveSupadataAsync(init, "/v1/extract/", apiKey);
-        Object data = result.has("data") ? result.get("data") : result;
-        JSONObject out = new JSONObject()
-                .put("ok", true)
-                .put("provider", "supadata")
-                .put("mode", "extract")
-                .put("url", url)
-                .put("data", data)
-                .put("localFileSaved", false)
-                .put("elapsedMs", System.currentTimeMillis() - started);
-        if (result.has("jobId")) out.put("jobId", result.optString("jobId"));
-        return out;
+    private synchronized Job job(JobKey key) throws IOException {
+        long now = System.nanoTime();
+        jobs.values().removeIf(job -> now - job.expires >= 0);
+        Job current = jobs.get(key);
+        if (current != null) return current;
+        if (jobs.size() >= MAX_JOBS) throw new IOException("VIDEO_PROVIDER_BUSY");
+        Job job = new Job();
+        jobs.put(key, job);
+        return job;
     }
 
-    JSONObject supadataTranscript(String url, String apiKey) throws Exception {
-        long started = System.currentTimeMillis();
-        Map<String, String> headers = Map.of(
-                "x-api-key", apiKey,
-                "Accept", "application/json");
-        String endpoint = SUPADATA_BASE + "/v1/transcript?url="
-                + URLEncoder.encode(url, StandardCharsets.UTF_8) + "&mode=auto";
-        HttpResponse init = transport.send("GET", endpoint, headers, null);
-        JSONObject result = resolveSupadataAsync(init, "/v1/transcript/", apiKey);
-        JSONObject out = new JSONObject()
-                .put("ok", true)
-                .put("provider", "supadata")
-                .put("mode", "transcript")
-                .put("url", url)
-                .put("lang", result.optString("lang", ""))
-                .put("availableLangs", result.optJSONArray("availableLangs") != null
-                        ? result.getJSONArray("availableLangs") : new JSONArray())
-                .put("content", result.has("content") ? result.get("content") : "")
-                .put("localFileSaved", false)
-                .put("elapsedMs", System.currentTimeMillis() - started);
-        return out;
-    }
-
-    private JSONObject resolveSupadataAsync(HttpResponse initial, String pollPathPrefix, String apiKey) throws Exception {
-        if (initial.status() == 401 || initial.status() == 403) throw new IOException("VIDEO_PROVIDER_AUTH_FAILED");
-        if (initial.status() == 404) throw new IOException("VIDEO_NOT_FOUND_OR_PRIVATE");
-        if (initial.status() == 429) throw new IOException("VIDEO_PROVIDER_RATE_LIMITED");
-        if (initial.status() != 200 && initial.status() != 202) {
-            throw new IOException("VIDEO_PROVIDER_HTTP_" + initial.status());
-        }
-        JSONObject body = parseJson(initial.body());
-        if (initial.status() == 200 && !body.has("jobId")) {
-            return body;
-        }
-        String jobId = body.optString("jobId", "").trim();
-        if (jobId.isEmpty() || !jobId.matches("[A-Za-z0-9_-]{4,128}")) {
-            if (initial.status() == 200) return body;
-            throw new IOException("VIDEO_PROVIDER_JOB_INVALID");
-        }
-        Map<String, String> headers = Map.of("x-api-key", apiKey, "Accept", "application/json");
-        long deadline = System.currentTimeMillis() + pollTimeoutMs;
-        while (true) {
+    private JSONObject supadata(JobKey key) throws Exception {
+        Job job = job(key);
+        synchronized (job) {
+            if (job.result != null) return job.result;
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            if (System.currentTimeMillis() >= deadline) throw new IOException("VIDEO_PROVIDER_TIMEOUT");
-            if (pollIntervalMs > 0) Thread.sleep(pollIntervalMs);
-            HttpResponse poll = transport.send("GET", SUPADATA_BASE + pollPathPrefix + jobId, headers, null);
-            if (poll.status() == 401 || poll.status() == 403) throw new IOException("VIDEO_PROVIDER_AUTH_FAILED");
-            if (poll.status() == 429) throw new IOException("VIDEO_PROVIDER_RATE_LIMITED");
-            if (poll.status() != 200 && poll.status() != 202) {
-                throw new IOException("VIDEO_PROVIDER_HTTP_" + poll.status());
+            long started = System.currentTimeMillis();
+            boolean transcript = "transcript".equals(key.mode());
+            JSONObject providerResult;
+            try {
+                providerResult = obtainSupadata(key, job, transcript);
+            } catch (IOException failure) {
+                if (job.id == null || "VIDEO_PROVIDER_FAILED".equals(failure.getMessage())
+                        || "VIDEO_NOT_FOUND_OR_PRIVATE".equals(failure.getMessage())) {
+                    job.expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                }
+                throw failure;
             }
-            JSONObject statusObj = parseJson(poll.body());
-            String status = statusObj.optString("status", "").toLowerCase(Locale.ROOT);
-            if ("completed".equals(status)) {
-                statusObj.put("jobId", jobId);
-                return statusObj;
+            JSONObject out = new JSONObject()
+                    .put("ok", true)
+                    .put("provider", "supadata")
+                    .put("mode", key.mode())
+                    .put("url", key.url())
+                    .put("localFileSaved", false)
+                    .put("elapsedMs", System.currentTimeMillis() - started);
+            if (providerResult == null) {
+                return out.put("status", "pending").put("retryAfterMs", Math.max(2_000L, pollIntervalMs));
             }
-            if ("failed".equals(status) || "error".equals(status)) {
-                String err = statusObj.optString("error", "");
-                throw new IOException(err.isEmpty() ? "VIDEO_PROVIDER_FAILED" : "VIDEO_PROVIDER_FAILED:" + err);
+            if (transcript) {
+                String content = transcriptText(providerResult.opt("content"));
+                int end = Math.min(content.length(), MAX_TRANSCRIPT_CHARS);
+                if (end < content.length() && Character.isHighSurrogate(content.charAt(end - 1))) end--;
+                out.put("content", content.substring(0, end)).put("truncated", end < content.length())
+                        .put("lang", providerResult.optString("lang", ""))
+                        .put("availableLangs", providerResult.optJSONArray("availableLangs") != null
+                                ? providerResult.getJSONArray("availableLangs") : new JSONArray());
+            } else {
+                out.put("data", providerResult.has("data") ? providerResult.get("data") : providerResult);
             }
-            // Some transcript endpoints return content directly on 200 without a status field.
-            if (status.isEmpty() && (statusObj.has("content") || statusObj.has("data"))) {
-                statusObj.put("jobId", jobId);
-                return statusObj;
-            }
+            if (job.id != null) out.put("jobId", job.id);
+            job.result = out;
+            job.expires = System.nanoTime() + COMPLETED_TTL_NS;
+            return out;
         }
+    }
+
+    private static String transcriptText(Object content) throws IOException {
+        if (content instanceof String text) return text;
+        if (content instanceof JSONArray segments) {
+            StringJoiner text = new StringJoiner(" ");
+            int length = 0;
+            for (int i = 0; i < segments.length() && length <= MAX_TRANSCRIPT_CHARS; i++) {
+                JSONObject segment = segments.optJSONObject(i);
+                if (segment == null) continue;
+                String part = segment.optString("text", "").trim();
+                if (!part.isEmpty()) {
+                    text.add(part);
+                    length += part.length() + 1;
+                }
+            }
+            return text.toString();
+        }
+        throw new IOException("VIDEO_PROVIDER_INVALID_TRANSCRIPT");
+    }
+
+    private JSONObject obtainSupadata(JobKey key, Job job, boolean transcript) throws Exception {
+        String endpoint = SUPADATA_BASE + (transcript ? "/v1/transcript" : "/v1/extract");
+        Map<String, String> headers = Map.of("x-api-key", key.apiKey(), "Accept", "application/json");
+        if (job.id == null) {
+            HttpResponse initial;
+            if (transcript) {
+                String query = "?url=" + URLEncoder.encode(key.url(), StandardCharsets.UTF_8)
+                        + "&mode=auto&text=true";
+                initial = send("GET", endpoint + query, headers, null);
+            } else {
+                Map<String, String> jsonHeaders = new HashMap<>(headers);
+                jsonHeaders.put("Content-Type", "application/json");
+                String body = new JSONObject().put("url", key.url()).put("prompt", key.question()).toString();
+                initial = send("POST", endpoint, jsonHeaders, body);
+            }
+            checkStatus(initial, true);
+            JSONObject body = parseJson(initial.body());
+            if (initial.status() == 200 && !body.has("jobId")) return body;
+            String id = body.optString("jobId", "").trim();
+            if (!id.matches("[A-Za-z0-9_-]{4,128}")) throw new IOException("VIDEO_PROVIDER_JOB_INVALID");
+            job.id = id;
+        }
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(pollTimeoutMs);
+        for (boolean first = true; first || deadline - System.nanoTime() > 0; first = false) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            HttpResponse poll;
+            try {
+                poll = send("GET", endpoint + "/" + job.id, headers, null);
+            } catch (IOException failure) {
+                // The paid provider job already exists. Resume it on the next call.
+                if ("VIDEO_PROVIDER_TIMEOUT".equals(failure.getMessage())) return null;
+                throw failure;
+            }
+            if (poll.status() == 408 || poll.status() == 504) return null;
+            checkStatus(poll, true);
+            JSONObject payload = parseJson(poll.body());
+            String status = payload.optString("status", "").toLowerCase(Locale.ROOT);
+            if ("completed".equals(status)) {
+                JSONObject result = payload.optJSONObject("result");
+                return result != null ? result : payload;
+            }
+            if ("failed".equals(status) || "error".equals(status)) throw new IOException("VIDEO_PROVIDER_FAILED");
+            if (status.isEmpty() && (payload.has("content") || payload.has("data"))) return payload;
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remainingMs <= 0) break;
+            if (pollIntervalMs > 0) Thread.sleep(Math.min(remainingMs, pollIntervalMs));
+        }
+        return null;
+    }
+
+    private HttpResponse send(String method, String url, Map<String, String> headers, String body) throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        try {
+            HttpResponse response = transport.send(method, url, headers, body);
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            return response;
+        } catch (SocketTimeoutException timeout) {
+            throw new IOException("VIDEO_PROVIDER_TIMEOUT", timeout);
+        }
+    }
+
+    private static void checkStatus(HttpResponse res, boolean async) throws IOException {
+        if (res.status() == 401 || res.status() == 403) throw new IOException("VIDEO_PROVIDER_AUTH_FAILED");
+        if (res.status() == 404 && async) throw new IOException("VIDEO_NOT_FOUND_OR_PRIVATE");
+        if (res.status() == 429) throw new IOException("VIDEO_PROVIDER_RATE_LIMITED");
+        if (res.status() == 408 || res.status() == 504) throw new IOException("VIDEO_PROVIDER_TIMEOUT");
+        if (res.status() != 200 && !(async && res.status() == 202))
+            throw new IOException("VIDEO_PROVIDER_HTTP_" + res.status());
     }
 
     JSONObject geminiYouTube(String url, String question, Config config) throws Exception {
@@ -254,10 +375,8 @@ final class VideoUnderstandClient {
                 "x-goog-api-key", config.geminiApiKey(),
                 "Content-Type", "application/json",
                 "Accept", "application/json");
-        HttpResponse res = transport.send("POST", endpoint, headers, req.toString());
-        if (res.status() == 401 || res.status() == 403) throw new IOException("VIDEO_PROVIDER_AUTH_FAILED");
-        if (res.status() == 429) throw new IOException("VIDEO_PROVIDER_RATE_LIMITED");
-        if (res.status() != 200) throw new IOException("VIDEO_PROVIDER_HTTP_" + res.status());
+        HttpResponse res = send("POST", endpoint, headers, req.toString());
+        checkStatus(res, false);
         JSONObject json = parseJson(res.body());
         String answer = extractGeminiText(json);
         if (answer.isEmpty()) throw new IOException("VIDEO_PROVIDER_EMPTY_ANSWER");
@@ -303,10 +422,10 @@ final class VideoUnderstandClient {
 
     private static HttpResponse defaultSend(String method, String url, Map<String, String> headers, String body) throws Exception {
         URL u = new URL(url);
-        HttpURLConnection conn = open(u);
+        HttpURLConnection conn = PhoneNetwork.openConnection(u);
         conn.setRequestMethod(method);
-        conn.setConnectTimeout(15_000);
-        conn.setReadTimeout(45_000);
+        conn.setConnectTimeout(10_000);
+        conn.setReadTimeout("generativelanguage.googleapis.com".equals(u.getHost()) ? 180_000 : 15_000);
         conn.setInstanceFollowRedirects(false);
         conn.setRequestProperty("User-Agent", "Taku-Video-Understand/1");
         for (Map.Entry<String, String> entry : headers.entrySet()) {
@@ -321,39 +440,18 @@ final class VideoUnderstandClient {
                 }
             }
             int status = conn.getResponseCode();
-            InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            String responseBody = readBounded(stream, MAX_RESPONSE_BYTES);
-            return new HttpResponse(status, responseBody);
+            try (InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream()) {
+                return new HttpResponse(status, stream == null ? "" : BoundedUtf8.read(stream, MAX_RESPONSE_BYTES));
+            } catch (BoundedUtf8.LimitExceeded excessive) {
+                throw new IOException("VIDEO_RESPONSE_TOO_LARGE", excessive);
+            }
         } finally {
             conn.disconnect();
         }
     }
 
-    private static HttpURLConnection open(URL url) throws Exception {
-        File proxyFile = new File("/data/local/agentos/network-proxy");
-        if (!proxyFile.isFile()) return (HttpURLConnection) url.openConnection();
-        URI u = new URI(readUtf8(proxyFile).trim());
-        if (!"http".equals(u.getScheme()) || u.getHost() == null || u.getPort() < 1 || u.getPort() > 65535 || u.getUserInfo() != null) {
-            throw new IOException("VIDEO_PROXY_UNAVAILABLE");
-        }
-        return (HttpURLConnection) url.openConnection(new Proxy(Proxy.Type.HTTP, new InetSocketAddress(u.getHost(), u.getPort())));
-    }
-
     private static String readUtf8(File file) throws IOException {
-        return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
-    }
-
-    private static String readBounded(InputStream in, int maxBytes) throws Exception {
-        if (in == null) return "";
-        try (InputStream s = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[16 * 1024];
-            for (int n; (n = s.read(buf)) != -1;) {
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                if (n > maxBytes - out.size()) throw new IOException("VIDEO_RESPONSE_TOO_LARGE");
-                out.write(buf, 0, n);
-            }
-            return out.toString(StandardCharsets.UTF_8);
-        }
+        return Files.readString(file.toPath(), StandardCharsets.UTF_8);
     }
 
     /** Host CLI entry point for verifying live video links without printing secrets. */

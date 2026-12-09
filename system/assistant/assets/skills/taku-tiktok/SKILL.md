@@ -61,7 +61,7 @@ receipt must be followed by visible state verification. Do not use browser-only
 | Favorites and Likes / 收藏、点赞 | Inspect the Profile Favorites and Liked tabs separately. Record private/login/empty states exactly; a bookmark count on a video is not the user's saved list. |
 | Search history / 搜索记录 | Open the search field and distinguish recent searches from suggested/trending queries. Do not clear history. |
 | Search / 搜索 | Focus the visible search field, `type_text` the requested query and verify it. Tap the visible Search control, or `press_key({"key":"ENTER"})` only if it submits search. Observe loaded results and open the matching public item. |
-| Comments / 评论 | Open the comments sheet and read visible public comments on the background screen. Do not type or submit during an audit. When the user requests posting a comment, get `confirm_action` with the exact video and complete comment text first; keep the comments drawer visible without focusing the `FLAG_SECURE` composer, call `taku_phone.stage_draft({"packageName":"com.zhiliaoapp.musically","text":...,"targetUrl":...,"label":...})`, then call `hand_over_screen` last and end the turn so the user focuses the composer on the main screen, inserts via Taku's input method (`InputConnection`), and taps Send. Alternatively, if the user is signed into `tiktok.com` in background Chrome, use the web comment composer after confirmation. A login-gated or secure composer does not imply that public comments are unreadable. |
+| Comments / 评论 | Open the comments sheet and read visible public comments on the background screen. Do not type or submit during an audit. When the user requests posting a comment, get `confirm_action` with the exact video and complete, single-line comment text first; keep the comments drawer visible without focusing the `FLAG_SECURE` composer, call `taku_phone.stage_draft({"packageName":"com.zhiliaoapp.musically","text":...,"targetUrl":...,"label":...})`, then call `hand_over_screen` last and end the turn so the user opens the draft preview in Taku IME, checks the exact target URL, copies the text, and manually pastes and sends it in that video's composer. The IME cannot verify the target URL or conversation from TikTok's editor metadata. Alternatively, if the user is signed into `tiktok.com` in background Chrome, use the web comment composer after confirmation. A login-gated or secure composer does not imply that public comments are unreadable. |
 | Share / 分享 | Open the video's share sheet and choose the observed Copy Link action. Never choose a real contact during verification. Verify the copied source belongs to that same item; opening the sheet alone is only partial success. |
 | LIVE / 直播间 | Use a visible LIVE entry or stream card, verify the room and distinguish host video, viewer comments, product anchors and gift UI. Do not send gifts, follow, join a paid room or claim a stream exists from a static thumbnail. |
 | TikTok Shop 商品 | Inspect the visible Shop tab, product anchor or search result. Verify seller, variant, price/currency and availability on the actual product page. Absence of a Shop entry is availability unknown, not proof of a specific region restriction. |
@@ -114,20 +114,25 @@ contract; do not invent a `notebook_save` phone tool or insert private database 
    public post before Share → Copy Link. `NotebookShareClipboard` admits only a
    fresh clip from the correct app, resolves supported short links and restores
    its borrowed clipboard. `NotebookPublicPost` resolves public TikTok metadata
-   via the official public `oEmbed` endpoint first (strictly verifying video ID
-   and author handle) with HTML rehydration fallback. These are internal services,
+   via the official public `oEmbed` endpoint and HTML rehydration in parallel.
+   It accepts the first response with verified video ID, creator, and caption. These are internal services,
    not callable phone tool names. A blocked clipboard, ambiguous match, gated
    page or unavailable public metadata remains unresolved. Do not scrape tokens,
    read private app storage or disable clipboard safeguards to make it pass.
 4. `notebook_read_video` currently decodes linked public X videos, not TikTok;
    TikTok returns `VIDEO_SOURCE_UNSUPPORTED`. For full visual + audio questions
-   about a public TikTok URL (up to 55 minutes, without saving local files to
-   the user's gallery), call `taku_phone.understand_video({"url":...,"question":...,"mode":"auto"})`
-   (or `mode:"transcript"` for speech/subtitles only) when cloud video analysis
-   is configured. If `VIDEO_UNDERSTAND_NOT_CONFIGURED`, `VIDEO_NOT_FOUND_OR_PRIVATE`,
-   or `VIDEO_PROVIDER_TIMEOUT` occurs, fall back to verified TikTok screen
-   evidence and report the exact limit honestly. `NotebookPublicPost` provides
-   metadata, not decoded frames.
+   about a public TikTok URL, call
+   `taku_phone.understand_video({"url":...,"question":...,"mode":"auto"})`.
+   Supported lengths depend on availability and the configured provider. In
+   `transcript` mode, `content` is plain text. Report `truncated:true` as a
+   partial transcript. If the return has `status:"pending"`, wait for the
+   indicated `retryAfterMs` and repeat the same inputs in this conversation.
+   This checks the existing Supadata job for up to 30 minutes while the broker
+   is running. It does not start another job during that period. Gemini's
+   public YouTube analysis has a three-minute response read timeout. If a
+   provider gives `VIDEO_UNDERSTAND_NOT_CONFIGURED`, `VIDEO_NOT_FOUND_OR_PRIVATE`,
+   `VIDEO_PROVIDER_TIMEOUT` or `VIDEO_PROVIDER_BUSY`, use verified screen
+   evidence for observations you can still make. The tool saves no gallery video.
 5. Read `notebook_lists` and its user-authored inclusion rules. Reuse the matching
    list; call `notebook_create_list` only when requested. With IDs from actual
    readback, use `notebook_edit` to move the saved item or append attributed facts.
@@ -180,6 +185,33 @@ must be discovered on the installed build. Do not recreate either integration,
 mint Home-only tickets or assume an unmerged feature is available. A screen/UI
 inspection update such as PR #157 does not itself supply LIVE semantic detection.
 
+## Draft and video provider interfaces
+
+`taku_phone.list_staged_drafts({})` lists this conversation's drafts and expiry.
+`taku_phone.discard_staged_draft({"draftId":...})` removes only the exact ID from
+this conversation. A second attempt returns `discarded:false`. The draft stage
+receipt returns `handoff:"copy"` for URL-addressed drafts and `handoff:"insert"`
+for package-only drafts. A draft expires after 10 minutes. Multiline/control
+characters return `INVALID_DRAFT_TEXT`. Another conversation's active draft for
+the same package returns `DRAFT_PACKAGE_BUSY`. A full store returns
+`DRAFT_STORE_FULL`. If focus moves after the IME has claimed a draft, stage
+again if it is still needed.
+
+`taku_phone.video_provider_status({})` reports `supadataConfigured`,
+`geminiConfigured`, and `geminiModel`. API key values are write-only.
+For authorized device callers, the same status is available with
+`content call --uri content://org.agentos.ai --method ai --arg '{"action":"videoProviderStatus"}'`.
+Use the same interface with action `stagedDraftList` to list device-wide drafts
+or `stagedDraftDiscard` and an exact `draftId` to remove one. Trusted Android
+administration clients configure the providers through the same URI and method,
+with `{"action":"videoProviderConfigure"}` as the argument and a Bundle string
+named `patch` containing a JSON object of `supadataApiKey`, `geminiApiKey`, or
+`geminiModel`. Empty values clear the key or reset the model to default. Supply
+keys through Binder extras from the authorized client and keep them out of shell
+history and agent conversations. Invalid patches return
+`VIDEO_UNDERSTAND_CONFIG_INVALID`.
+
 Finish by reporting what actually loaded or changed and the exact blocked stage.
-Restore temporary likes/favorites to their original state, discard only this task's
-draft, clean up its test Notebook entries, and `release_apps` when finished.
+Restore temporary likes/favorites to their original state. Discard test drafts
+by exact ID, preserve drafts handed to the user, clean up test Notebook entries,
+and `release_apps` when finished.

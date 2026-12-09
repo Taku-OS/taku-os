@@ -159,14 +159,7 @@ final class NativeBridge {
  }
  private static void closeQuietly(LocalSocket socket){try{socket.close();}catch(IOException ignored){}}
  static String read(InputStream in,int limit)throws IOException {
-  ByteArrayOutputStream out=new ByteArrayOutputStream();
-  byte[] buffer=new byte[4096];
-  int count;
-  while((count=in.read(buffer,0,Math.min(buffer.length,limit-out.size()+1)))!=-1){
-   if(count>limit-out.size())throw new IOException("Message exceeds the limit");
-   out.write(buffer,0,count);
-  }
-  return out.toString("UTF-8");
+  return BoundedUtf8.read(in,limit);
  }
  static boolean pluginClient(JSONObject input) {
   if("pluginCatalogAdd".equals(input.optString("op")))return true;
@@ -217,6 +210,20 @@ final class NativeBridge {
    // First-party event producers: only the Assistant's signature-checked event-source provider (UID 1000) or root names a producer.
    case "proactiveEventSource":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");answer=ProactiveEvents.shared().produce(input);break;
    case "imeReplies":answer=ImeReplies.control(input,uid);break;
+   case "stagedDrafts":
+    if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");
+    long time=System.currentTimeMillis();
+    answer=switch(input.getString("action")){
+     case "list"->ImeReplies.DRAFTS.list(null,time);
+     case "discard"->ImeReplies.DRAFTS.discard(null,input.getString("draftId"),time);
+     default->throw new IllegalArgumentException("INVALID_DRAFT_ACTION");
+    };break;
+   case "videoProviderStatus":
+   case "videoProviderConfigure":
+    if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");
+    answer="videoProviderConfigure".equals(input.getString("op"))
+        ? VideoUnderstandClient.configure(VideoUnderstandClient.CONFIG_FILE.toPath(),input.getJSONObject("patch"))
+        : VideoUnderstandClient.configStatus();break;
    case "systemAi":answer=SystemAi.control(input);break;
    case "byok":answer=byok.control(input);break;
    case "takuAccount":answer=TakuProxyRelay.control(input);break;
@@ -526,7 +533,7 @@ final class NativeBridge {
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
-   boolean observation=tool.endsWith("device_info")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   boolean observation=tool.endsWith("device_info")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"list_staged_drafts")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    if(surf!=null)observation=!surf.request().action().write;
    if(!observation&&mode.equals("readOnly")){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;}
    if(!observation&&hasPhoneQuestion(params.optString("threadId"))){server.nativeReply(event.get("id"),surf==null?PhoneNativeTools.rejected(params,"Wait for the user to handle the current confirmation before continuing phone operations"):PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","Wait for the current confirmation before another Surf write")));return;}
@@ -548,6 +555,7 @@ final class NativeBridge {
   if(matchesTool(tool,"surf"))return "Allow Surf action "+(args==null?"":args.optString("action"))+" with the displayed arguments on this exact screen allocation?";
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";
   if(matchesTool(tool,"stage_draft"))return "Allow staging an unsent draft for the Taku input method without sending it?";
+  if(matchesTool(tool,"discard_staged_draft"))return "Allow discarding this conversation's staged draft?";
   if(matchesTool(tool,"understand_video"))return "Allow sending this public video link to the configured cloud video analysis service to answer your question?";
   if(matchesTool(tool,"notebook_open"))return args!=null&&args.optString("destination").equals("source")
       ? "Allow opening the original post for this Notebook item on the main screen?"

@@ -1,6 +1,10 @@
 package org.agentos.lab;
 
 import java.io.IOException;
+import java.net.SocketTimeoutException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.*;
@@ -82,7 +86,8 @@ public final class VideoUnderstandClientTest {
 
         // 3. Supadata immediate /v1/transcript flow
         VideoUnderstandClient transcriptClient = new VideoUnderstandClient((method, url, headers, body) -> {
-            check("GET".equals(method) && url.startsWith("https://api.supadata.ai/v1/transcript?url="), "calls transcript endpoint");
+            check("GET".equals(method) && url.startsWith("https://api.supadata.ai/v1/transcript?url=")
+                    && url.endsWith("&mode=auto&text=true"), "requests plain text");
             return new VideoUnderstandClient.HttpResponse(200,
                     "{\"lang\":\"en\",\"availableLangs\":[\"en\"],\"content\":[{\"text\":\"Hello world\",\"offset\":0,\"duration\":1500}]}");
         }, 5_000L, 0L);
@@ -90,7 +95,35 @@ public final class VideoUnderstandClientTest {
                 "https://www.tiktok.com/@scout2015/video/6718335390845095173",
                 "Transcribe", "transcript", supadataOnly);
         check("transcript".equals(transcript.getString("mode")), "mode=transcript");
-        check(transcript.getJSONArray("content").getJSONObject(0).getString("text").equals("Hello world"), "transcript segments returned");
+        check(transcript.getString("content").equals("Hello world"), "legacy segment arrays return as plain text");
+        check(!transcript.getBoolean("truncated"), "short transcript not truncated");
+        VideoUnderstandClient longTranscript = new VideoUnderstandClient((m, u, h, b) ->
+                new VideoUnderstandClient.HttpResponse(200, new JSONObject()
+                        .put("content", "x".repeat(VideoUnderstandClient.MAX_TRANSCRIPT_CHARS - 1) + "🎬").toString()),
+                0, 0);
+        JSONObject limited = longTranscript.understand("https://youtu.be/dQw4w9WgXcQ", "Transcribe", "transcript", supadataOnly);
+        check(limited.getBoolean("truncated"), "long result says it was truncated");
+        check(limited.getString("content").length() == VideoUnderstandClient.MAX_TRANSCRIPT_CHARS - 1,
+                "bounded transcript does not split a surrogate pair");
+
+        String workUrl = "https://www.tiktok.com/@a/video/1";
+        AtomicInteger submits = new AtomicInteger(), statusReads = new AtomicInteger();
+        VideoUnderstandClient resumable = new VideoUnderstandClient((m, u, h, b) -> {
+            if (m.equals("POST")) {
+                submits.incrementAndGet();
+                return new VideoUnderstandClient.HttpResponse(202, "{\"jobId\":\"job_1234\"}");
+            }
+            if (statusReads.incrementAndGet() == 1) throw new SocketTimeoutException("Read timed out");
+            return new VideoUnderstandClient.HttpResponse(200,
+                    "{\"status\":\"completed\",\"result\":{\"data\":{\"answer\":\"Done\"}}}");
+        }, 0, 0);
+        check(resumable.understand("task-a", workUrl, "Read", "auto", supadataOnly).getString("status").equals("pending"),
+                "already-accepted job stays resumable after a poll timeout");
+        check(resumable.understand("task-a", workUrl, "Read", "extract", supadataOnly)
+                .getJSONObject("data").getString("answer").equals("Done"), "same task resumes original provider job");
+        check(submits.get() == 1, "resuming does not restart the paid job");
+        resumable.understand("task-b", workUrl, "Read", "auto", supadataOnly);
+        check(submits.get() == 2, "a different conversation cannot access another job");
 
         // 4. YouTube routes directly to Gemini when configured (for multi-hour videos)
         VideoUnderstandClient geminiClient = new VideoUnderstandClient((method, url, headers, body) -> {
@@ -123,6 +156,31 @@ public final class VideoUnderstandClientTest {
                 new VideoUnderstandClient.HttpResponse(404, "{\"error\":\"not found\"}"), 5_000L, 0L);
         expectError(() -> notFound.understand("https://www.tiktok.com/@a/video/1", "Hi", "transcript", supadataOnly),
                 "VIDEO_NOT_FOUND_OR_PRIVATE");
+
+        VideoUnderstandClient timeoutGemini = new VideoUnderstandClient((m, u, h, b) -> {
+            throw new SocketTimeoutException("Read timed out");
+        }, 0, 0);
+        expectError(() -> timeoutGemini.understand("https://youtu.be/dQw4w9WgXcQ", "Read", "auto", both),
+                "VIDEO_PROVIDER_TIMEOUT");
+
+        Path temp = Files.createTempDirectory("video-understand");
+        Path stored = temp.resolve("video-understand.json");
+        try {
+            JSONObject status = VideoUnderstandClient.configure(stored,
+                    new JSONObject().put("supadataApiKey", "test-provider-key").put("geminiModel", "gemini-custom"));
+            check(status.getBoolean("supadataConfigured") && !status.toString().contains("test-provider-key"),
+                    "provider status never returns credential values");
+            check(Files.getPosixFilePermissions(stored).equals(PosixFilePermissions.fromString("rw-------")),
+                    "configuration is private on disk");
+            expectError(() -> VideoUnderstandClient.configure(stored, new JSONObject().put("geminiModel", "bad/model")),
+                    "VIDEO_UNDERSTAND_CONFIG_INVALID");
+            JSONObject cleared = VideoUnderstandClient.configure(stored, new JSONObject().put("supadataApiKey", ""));
+            check(!cleared.getBoolean("supadataConfigured") && cleared.getString("geminiModel").equals("gemini-custom"),
+                    "credential clearing preserves the other settings");
+        } finally {
+            Files.deleteIfExists(stored);
+            Files.deleteIfExists(temp);
+        }
 
         System.out.println("VideoUnderstandClientTest: " + checks + " checks passed");
     }
