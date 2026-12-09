@@ -214,8 +214,9 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   moves: the capture ends or fails, the source is switched, upload congestion pauses video
   (`NETWORK_THROTTLED`), a privacy mask withholds the frames, or no frame was sent for 3 s although
   the camera is on. Each loss sends one stop. "Moving"
-  includes what the gateway reports (`is_moving`, `active_task`): a looping routine, a walk that
-  outlasted its call. A task that can no longer be polled is stopped, when it is the task the
+  includes a call that was answered while its motion runs on (a looping routine, a walk that
+  outlasted its call; see Ownership), from the moment it is answered, and what the gateway reports
+  (`is_moving`, `active_task`). A task that can no longer be polled is stopped, when it is the task the
   gateway accepted last, and so is the robot when a task command got no usable answer from the
   gateway (see Ownership). A heartbeat is not sent while
   the driver's worker thread is dead or has not gone round its loop for 2 s.
@@ -239,13 +240,22 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   |---|---|
   | Queued | taken in, not sent yet |
   | Submitting | on the wire, outcome unknown |
-  | Owning | the gateway accepted it last: it holds the robot |
+  | Owning | the gateway accepted it last: it holds the robot, and its call waits for the task's end |
+  | Detached | answered while its task runs on (a looping routine is answered when it starts, a task still running after the 100 s wait as "still executing"): the call is over, the motion still holds the robot |
   | Replaced | the gateway accepted a later task command |
   | Stopped | a stop was issued while it was on the wire or held the robot |
   | Refused | the gateway refused it; whatever held the robot before still does |
   | Lost | no usable answer came back for its submit, so it may be running |
   | Dropped | never sent: replaced while queued, cancelled, or a stop came first |
   | Done | its task is over |
+
+  A call and the motion it started end at different times. The call ends when the provider has its
+  answer or gives up on it; the motion ends at the gateway, when it finishes, is replaced or is
+  stopped. A Detached call holds the robot exactly like an Owning one and is as healthy: it runs
+  because the user asked for it, and nothing that happens to another call stops it. Nobody polls
+  it, so its end is learned from the heartbeat: a heartbeat sent after the call was answered that
+  shows no `active_task` and `is_moving:false` ends it, silently (a fall then shows as the
+  `fallen` robot state; no tool result exists to carry it to the model).
 
   A newer task command that is queued or on the wire is the "command on its way". Two things wait
   for its outcome and nothing else: a stop that is owed, and the answers of older task calls.
@@ -259,8 +269,11 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   | a task ends at the gateway | nobody, if it held the robot | none | holder: its result, aloud; Replaced: quiet |
   | a task's poll fails | unchanged | owed if it held the robot | holder: `ROBOT_UNREACHABLE`, aloud; Replaced: `preempted`, quiet |
   | the provider cancels the holder | unchanged | owed | none |
-  | the provider cancels a command on the wire | unchanged | sent at once when no healthy task runs and nothing is on its way; else owed once the gateway accepts it or its answer is lost | none |
-  | the provider cancels a queued command | unchanged; the command is dropped | sent at once when no healthy task runs and nothing is on its way; else none | none |
+  | the provider cancels a command on the wire | unchanged | sent at once when no healthy task (followed or Detached) holds the robot and nothing is on its way; else owed once the gateway accepts it or its answer is lost | none |
+  | a call is answered while its task runs on | unchanged: it is Detached and holds on | none | "looping" or "still executing", aloud |
+  | a heartbeat shows a Detached call's motion over | nobody | none | none |
+  | the provider cancels a queued command | unchanged; the command is dropped | none of its own (it did nothing at the gateway); a stop already owed that waited for this command is sent now | none |
+  | the provider cancels the id of a Detached call | unchanged | none once its answer was sent (the call is not pending any more; `robot_stop` ends the motion); owed, as for the holder, while its answer is still held back | none |
   | the provider cancels a Replaced or finished call | unchanged | none | none |
   | a stop (user, lifecycle, picture, `robot_stop`, or one owed here) | nobody | this stop | commands accepted before it are dropped (`ROBOT_STOPPED`); a result that asked for a next step turns into `ROBOT_STOPPED` |
   | the connection is lost | nobody (a stop follows) | sent | none |
@@ -276,13 +289,24 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   asks the model for the next step as usual. After an accepted replacement nothing that comes back
   for the old task stops the robot, changes the published link state or wakes the model. The newest
   pending task call that was not replaced at the gateway counts as moving (for the stops above,
-  standby and the published `Robot` state with its `motion`).
-  `tests/robot/RobotOwnershipTest.kt` runs every ordering of these events for two and three task
-  calls against a small gateway and checks: no task moves the robot unfollowed without a stop; no
-  stop is owed to an event of a call that does not hold the robot while a healthy one does; a
-  cancelled call never keeps the robot; the gateway sees commands in order and never a dropped one;
-  the holder's end is answered aloud once and a replaced task's end quietly; the active call is a
-  pending one.
+  standby and the published `Robot` state with its `motion`), and so does a Detached call until
+  its motion is over. For a Detached call the other rows read: a later command the gateway accepts
+  replaces it without a stop, a refused one leaves it running, a lost submit stops the robot, and
+  every stop (user, `robot_stop`, picture, lock, standby, connection) ends it.
+  `tests/robot/RobotOwnershipTest.kt` runs every ordering of these events against a small gateway
+  and checks: no task moves the robot without a healthy call (followed or Detached), a stop on its
+  way or a command that will decide; no stop is owed to an event of a call that does not hold the
+  robot while a healthy one does; a cancelled call never keeps the robot; the gateway sees commands
+  in order and never a dropped one; the holder's end is answered aloud once and a replaced task's
+  end quietly; the active call is a pending one and the Detached holder is known until a heartbeat
+  saw it end. The sweep is bounded, per configuration: two calls (either may loop, two waits may
+  run out, four losses); three calls without Detached events (three losses); three calls with one
+  loop and one wait running out (one loss, tasks end in a fall); and two calls with stops that
+  travel, get lost and are sent again (with the user's and the model's stop, or with a connection
+  loss). It covers those orderings of the model, not the threads of `RobotFastPath`, the driver or
+  a real gateway; `tests/live-driver/MossLiveRobotTest.kt` runs the reported sequences on real
+  threads. One ordering it shows and does not forbid: a stop still on its way can end a command
+  that was sent after it was issued.
 - Results: how a task ended comes before the robot's posture. `stopped`, `superseded_by_stop`,
   `watchdog_stopped`, `recover_failed`, `failed`, `timeout`, `estop` and `disarm` are reported to the
   user and the model waits for an instruction, also when MOZI is lying on the floor; none of them
