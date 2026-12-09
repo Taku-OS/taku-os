@@ -274,8 +274,9 @@ The shared root validator accepts `zh-CN` and `en-US`. It accepts `voiceId` as
 the language followed by `-local-` and one to three digits. The GUI offers its
 narrower shipped VoiceCatalog choices. Use a voice available on that page.
 `speed` is a finite JSON number from 0.5 through 2.0. Reset removes only the
-selected language's override. Missing fields, extra fields, unknown actions,
-wrong JSON types, invalid voices, and invalid values fail before any write.
+selected language's override. Missing fields (except in the three patch actions
+below), extra fields, unknown actions, wrong JSON types, invalid voices, and
+invalid values fail before any write.
 The API cannot select arbitrary operations, providers, files, or runtime sessions.
 
 `configureLiveStandby` and `configureWake` are patches, like
