@@ -71,8 +71,9 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveCueTestKt
 # Robot fast path in the driver against a scripted gateway: immediate stop, async results, lifecycle stops, standby, voice stop, stall guard,
 # late poll answers of a task a newer one replaced, a cancelled task around a refused or accepted replacement (also while its own
-# acceptance is on the way), what a task's end asks of the model after a refused or accepted replacement, and a call answered
-# while its motion runs on (a loop, a task past its wait) around cancelled, accepted, refused and lost commands and every stop.
+# acceptance is on the way), what a task's end asks of the model after a refused or accepted replacement, a call answered
+# while its motion runs on (a loop, a task past its wait) around cancelled, accepted, refused and lost commands and every stop,
+# and the late result of such a motion: the frames the model gets when it ends by itself, and none after a stop or a replacement.
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveRobotTestKt
 # Gemini Live and Grok Voice: late silent context and silent stop against the same socket/media fakes (CON509-M2/M3).
 "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver-basic/fakes/*.kt \
@@ -127,7 +128,8 @@ ROBOT_CP="$LIVE_HTTP_CP:system/audio-engine/out/tests/json-20240303.jar"
 "$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotProtocolTestKt
 "$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotControlBridgeTestKt
 # Robot ownership: every ordering of submit outcomes, poll results, calls answered while their motion runs on (a loop,
-# a wait that ran out), the heartbeat that reports such a motion over, cancels, and stops (also travelling, lost and sent
-# again) over two and three task calls against a small gateway, each bounded configuration on its own thread;
+# a wait that ran out), the heartbeat and the task record that report such a motion over (told to the model once), cancels,
+# and stops (also travelling, lost and sent again) over two and three task calls against a small gateway, each bounded
+# configuration on its own thread;
 # no orphan motion, no wrong stop, cancel honoured, order, voice, state (RobotOwnership.kt).
 "$JDK/bin/java" -Xmx1g -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotOwnershipTestKt

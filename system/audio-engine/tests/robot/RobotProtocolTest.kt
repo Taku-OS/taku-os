@@ -236,4 +236,66 @@ fun main() {
   guard.arm(MossRobotProtocol.Follow.None, 1L, 0L)
   check(!guard.armed) { "a final result arms nothing" }
   println("PASS stall guard: silence and talk-only replies get at most two reminders; user input, a tool call or a stop end it")
+
+  // --- R6-M1: the result of a motion that ended after its call was answered ---
+  fun task(outcome: String, state: JSONObject) = JSONObject().put("task_id", "t-1").put("status", "done").put("outcome", outcome).put("ok", outcome in setOf("arrived", "finished"))
+    .put("steps_completed", 1).put("steps_total", 2).put("plan_summary", "plan").put("state", state)
+  val standing = JSONObject().put("mozi_mode", "STAND").put("is_moving", false).put("fallen", false).put("stop_epoch", 9).put("nav_status", "idle")
+  val lying = JSONObject().put("mozi_mode", "FALLEN").put("is_moving", false).put("fallen", true).put("stop_epoch", 9).put("nav_status", "idle")
+  // With the gateway's record it is exactly the tool result: same fields, same hint, same follow.
+  for((tool, outcome, state) in listOf(Triple(MossRobotProtocol.EXECUTE_MOTION, "arrived", standing), Triple(MossRobotProtocol.EXECUTE_MOTION, "fallen", lying),
+    Triple(MossRobotProtocol.EXECUTE_MOTION, "blocked", standing), Triple(MossRobotProtocol.PLAY_MOTION, "fallen", lying), Triple(MossRobotProtocol.PLAY_MOTION, "watchdog_stopped", lying),
+    Triple(MossRobotProtocol.EXECUTE_MOTION, "timeout", lying), Triple(MossRobotProtocol.PLAY_MOTION, "estop", standing))) {
+    val late = MossRobotProtocol.late(tool, task(outcome, state), null); val plain = MossRobotProtocol.taskResult(tool, task(outcome, state))
+    check(late.result.output.toString() == plain.output.toString() && late.result.follow == plain.follow && late.aloud) { "$tool $outcome: the late result is the tool result, with a turn: ${late.result.output}" }
+    check(!late.result.output.getJSONObject("state").has("stop_epoch")) { "no counters in the state" }
+  }
+  check(MossRobotProtocol.late(MossRobotProtocol.PLAY_MOTION, task("watchdog_stopped", lying), null).result.let { it.follow == MossRobotProtocol.Follow.None && it.output.getString("next") == MossRobotProtocol.NEXT_STOPPED + MossRobotProtocol.NEXT_LYING }) {
+    "a stop at the robot is reported and never asks for a recovery, also with MOZI lying" }
+  val finished = MossRobotProtocol.late(MossRobotProtocol.PLAY_MOTION, task("finished", standing), null)
+  check(!finished.aloud && finished.result.follow == MossRobotProtocol.Follow.None && finished.result.output.getBoolean("ok") && "Tell the user" !in finished.result.output.getString("next")) { "a routine that just finished is silent context: ${finished.result.output}" }
+  // Without the record only the robot state speaks: the watchdog, motors off, on the floor, or just "no longer running".
+  val byState = MossRobotProtocol.late(MossRobotProtocol.EXECUTE_MOTION, null, lying)
+  check(byState.aloud && byState.result.follow == MossRobotProtocol.Follow.Recover && byState.result.output.let { it.getString("outcome") == "fallen" && it.getString("outcome_source") == "robot_state" && it.getString("next") == MossRobotProtocol.NEXT_RECOVER }) {
+    "on the floor with no record: a fall: ${byState.result.output}" }
+  val watchdog = MossRobotProtocol.late(MossRobotProtocol.EXECUTE_MOTION, null, JSONObject(lying.toString()).put("nav_status", "watchdog_stopped"))
+  check(watchdog.aloud && watchdog.result.follow == MossRobotProtocol.Follow.None && watchdog.result.output.getString("code") == RobotCodes.STOPPED) { "the watchdog's stop shows in the state and comes before the posture: ${watchdog.result.output}" }
+  val motorsOff = MossRobotProtocol.late(MossRobotProtocol.PLAY_MOTION, null, JSONObject(standing.toString()).put("mozi_mode", "ESTOP"))
+  check(motorsOff.aloud && motorsOff.result.follow == MossRobotProtocol.Follow.None && motorsOff.result.output.getString("outcome") == "estop") { "motors off: ${motorsOff.result.output}" }
+  val unknownWalk = MossRobotProtocol.late(MossRobotProtocol.EXECUTE_MOTION, null, standing)
+  check(unknownWalk.aloud && unknownWalk.result.follow == MossRobotProtocol.Follow.Move && unknownWalk.result.output.let { !it.getBoolean("ok") && it.getString("outcome") == "unknown" && "do not claim MOZI arrived" in it.getString("next") }) {
+    "standing with no record: the model looks, and no arrival is made up: ${unknownWalk.result.output}" }
+  val unknownRoutine = MossRobotProtocol.late(MossRobotProtocol.PLAY_MOTION, null, standing)
+  check(!unknownRoutine.aloud && unknownRoutine.result.follow == MossRobotProtocol.Follow.None && unknownRoutine.result.output.getString("outcome") == "unknown") { "a routine that is just no longer running is silent" }
+  val nothing = MossRobotProtocol.late(MossRobotProtocol.EXECUTE_MOTION, null, null)
+  check(nothing.result.output.getString("outcome") == "unknown" && !nothing.result.output.has("state")) { "no state at all: still no invented outcome" }
+  // Both messages fit one append, name the tool and are marked as not the user's words.
+  for(late in listOf(byState, unknownWalk, MossRobotProtocol.late(MossRobotProtocol.EXECUTE_MOTION, task("arrived", standing), null))) {
+    val note = MossRobotProtocol.lateNote(late.result); val cue = MossRobotProtocol.lateCue(late.result)
+    check(note.length <= MossWireProtocol.APPEND_CHARS && cue.length <= MossWireProtocol.APPEND_CHARS) { "one append each: ${note.length} ${cue.length}" }
+    check(note.startsWith("Robot control note, not said by the user") && cue.startsWith("Robot control note, not said by the user") && MossRobotProtocol.EXECUTE_MOTION in note &&
+      JSONObject(note.substringAfter("): ")).toString() == late.result.output.toString() && cue.endsWith(late.result.output.getString("next"))) { "the note carries the whole result, the cue what to do: $cue" }
+  }
+  for(needle in listOf("status running or looping true", "robot control note", "treat it exactly like a tool result")) check(needle in MossRobotProtocol.INSTRUCTIONS) { "robot prompt misses: $needle" }
+  check(MossRobotProtocol.NEXT_RUNNING.endsWith(MossRobotProtocol.NEXT_LATE) && MossRobotProtocol.NEXT_LOOPING.endsWith(MossRobotProtocol.NEXT_LATE)) { "both early answers announce the note" }
+  // The guard gives the turn once, when nobody speaks, and watches from there like after any result.
+  guard = RobotStallGuard()
+  guard.announce("cue", MossRobotProtocol.Follow.Recover, 4L)
+  check(guard.waiting && !guard.armed) { "a late result waits for its turn" }
+  guard.replyStarted(); guard.replyEnded("它跳得真不错。", 500L)
+  check(guard.waiting && guard.due(600L, 4L, speaking = true, moving = false, fallen = true) == null && guard.due(600L, 4L, speaking = false, moving = true, fallen = true) == null) { "it waits while someone speaks or the robot moves, whatever reply ends meanwhile" }
+  check(guard.due(1_000L, 4L, false, false, fallen = true) == "cue" && !guard.waiting && guard.armed && guard.nudges == 0) { "then it is given once, and is not a reminder" }
+  check(guard.due(1_100L, 4L, false, false, fallen = true) == null) { "once" }
+  check(guard.due(1_000L + RobotStallGuard.RECOVER_SILENCE_MS, 4L, false, false, fallen = true) == MossRobotProtocol.NUDGE_RECOVER && guard.nudges == 1) { "silence after it is a stall like after any result" }
+  check(guard.due(1_000L + 2 * RobotStallGuard.RECOVER_SILENCE_MS, 4L, false, false, fallen = true) == MossRobotProtocol.NUDGE_RECOVER && !guard.armed) { "two reminders at most" }
+  guard = RobotStallGuard(); guard.announce("cue", move, 4L)
+  check(guard.due(1_000L, 5L, false, false, false) == null && !guard.waiting && !guard.armed) { "a stop since voids it" }
+  guard.announce("cue", move, 5L); guard.userInput()
+  check(!guard.waiting && guard.due(1_000L, 5L, false, false, false) == null) { "the user's new words make the turn unnecessary" }
+  guard.announce("cue", move, 5L); guard.toolCalled(stop = false)
+  check(!guard.waiting) { "so does a robot tool call of the model's own" }
+  guard.announce("cue", MossRobotProtocol.Follow.None, 5L)
+  check(guard.due(1_000L, 5L, false, false, false) == "cue" && !guard.armed && guard.due(60_000L, 5L, false, false, false) == null) { "a result that asks for nothing gets its turn and no reminder" }
+  println("PASS late result (R6-M1): with the task's record it is the tool result; without it only the robot state is said and no arrival is made up; " +
+    "one silent note plus one turn that waits for a quiet moment, then the bounded reminder")
 }
