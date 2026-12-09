@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.audio
+
+/**
+ * Which robot call holds the robot, when a stop is owed, and which answers the model is asked to act
+ * on. Every such decision of [RobotFastPath] is taken here, in one transition per event, with the
+ * fast path's lock held; the fast path only carries them out (sends the stop, posts the answers).
+ * No I/O, no clock, no threads: `tests/robot/RobotOwnershipTest.kt` runs every ordering of the events
+ * below against a small gateway and checks the invariants at the end of this comment.
+ *
+ * The one source of truth for "who holds the robot" is the order in which the gateway accepted task
+ * commands ([last]). What the model asked for locally only decides whether a command that was not
+ * sent yet is still worth sending ([Call.superseded]).
+ *
+ * ## The life of a call ([Phase])
+ *
+ * ```
+ * Queued ──launch──▶ Submitting ──accepted──▶ Owning ──a later task call accepted──▶ Replaced
+ *   │                    │                      ├──────── a stop is issued ────────▶ Stopped
+ *   │                    │                      └──────── its task is over ────────▶ Done
+ *   │                    ├──refused──▶ Refused        (whatever held the robot before still does)
+ *   │                    ├──no answer─▶ Lost          (it may hold the robot: treated as unfollowed)
+ *   │                    └──accepted after a stop──▶ Stopped
+ *   └──never sent──▶ Dropped    (replaced while queued, cancelled, or a stop came first)
+ * ```
+ *
+ * `robot_gesture` is not a task: it goes Queued, Submitting, Done or Refused, never holds the robot
+ * and is always answered at once and aloud.
+ *
+ * Beside the phase: [Call.cancelled] (the provider stopped waiting; the call is never answered),
+ * the stop fence ([generation]: a call stamped before a stop is never sent after it, and an answer
+ * that asks for a next step turns into `ROBOT_STOPPED`), and the user's stop latch (kept by the fast
+ * path: robot calls are refused before they get here until the user says something new).
+ *
+ * Two debts are carried between events:
+ * - [orphan]: the robot is, or may be, moving under a task nobody follows to its end (its poll
+ *   failed, its call was cancelled, or the answer to its submit was lost). It is paid by a stop or by
+ *   the gateway accepting a later task command (that replaces the task there), by nothing else.
+ * - [parked]: answers of task calls that are over while a later task command is still on its way.
+ *
+ * Both wait for a later task command that is queued and still to be sent, or on the wire. While
+ * there is one, its outcome decides; the moment there is none ([resolve]), an owed stop is sent and
+ * the parked answers are released aloud. The stop waits for a command somebody still wants
+ * ([successor]: not cancelled); the answers wait for any command on the wire ([heir]), because a
+ * cancelled one can still replace the task at the gateway.
+ *
+ * ## What each event does
+ *
+ * | Event | Who holds the robot afterwards | Stop | Answer |
+ * |---|---|---|---|
+ * | [accept] a newer task call | unchanged | none | older task calls still Queued will be Dropped; nothing held is touched |
+ * | [launch] refuses to send (Dropped) | unchanged | none | replaced while queued: quiet `preempted`; stop came first: `ROBOT_STOPPED`; cancelled: none |
+ * | [submitted] Accepted | this call; the previous holder is Replaced | owed stop cancelled (the task was replaced at the gateway); if this call was cancelled meanwhile it is an orphan at once | parked answers are released quietly; this call answers when its task ends |
+ * | [submitted] Accepted, a stop was issued while it was on the wire | nobody (Stopped): the stop reached the gateway after it, or the gateway refused it | none | answers when its task ends |
+ * | [submitted] Refused | unchanged | none of its own; debts fall due if nothing else is on its way | its refusal, aloud |
+ * | [submitted] Lost (transport error, unusable answer) | unknown: it becomes the orphan | owed | its failure, aloud |
+ * | [followed] Over (the gateway says the task is done) | nobody if it held the robot | none (a cancelled holder keeps its debt) | holder: its result, aloud; Replaced: quiet |
+ * | [followed] Lost (the poll failed) | unchanged; if it held the robot it is the orphan | owed | holder: the failure, aloud; Replaced: quiet `preempted` |
+ * | [followed] Detached (still running when the wait ended) | nobody is tracked; the model was told | none (a cancelled holder keeps its debt) | "still executing", aloud |
+ * | [cancel] Owning | unchanged; it is the orphan | owed | none, ever |
+ * | [cancel] Submitting | unchanged | sent as soon as nothing else is at stake (no healthy holder, no successor); otherwise decided when its submit resolves (Accepted or Lost: orphan; Refused: nothing) | none |
+ * | [cancel] Queued | unchanged; the call will be Dropped | sent at once when nothing else is at stake, as above; otherwise none | none |
+ * | [cancel] Replaced, Stopped, over | unchanged | none | none (a parked answer is dropped) |
+ * | [stop] (user, lifecycle, model, or one owed here) | nobody: the holder is Stopped | this is the stop; the debt is cleared | calls stamped before it are Dropped when taken; parked answers are released |
+ * | [drop] (connection gone) | unchanged until the stop that follows | the caller stops | none: every call is cancelled |
+ *
+ * "Owed" means: sent now when there is no [successor], else left to its outcome. "Aloud" means
+ * `reply` (the driver sends `response.create` and arms the stall guard from the result's follow);
+ * an aloud answer is parked while there is an [heir] and becomes quiet when the gateway accepts it.
+ * After a stop an aloud answer that asked for a next step is `ROBOT_STOPPED` and arms nothing.
+ * Parked answers are released newest first, so the answer of the task that held the robot is the
+ * last one the model is asked about and the one the guard watches.
+ *
+ * ## Invariants (checked exhaustively)
+ *
+ * - I1 no orphan motion: a task the gateway runs is followed by a call that may stop it, or a stop
+ *   was issued, or a command on its way will decide.
+ * - I2 no wrong stop: no stop is owed because of a call that does not hold the robot while a
+ *   different, healthy call does; an owed stop never fences a command that was to replace the task.
+ * - I3 cancel honoured: a cancelled call never keeps the robot.
+ * - I4 order: the gateway sees commands in the order they were accepted here and never one that
+ *   was dropped.
+ * - I5 voice: the task that held the robot to its end is answered aloud, once; a task the gateway
+ *   replaced is answered quietly; a cancelled call is not answered; every other call is answered.
+ * - I6 state: [active] names a live call exactly while one moves or is about to move the robot.
+ */
+internal class RobotOwnership<R> {
+    enum class Phase { Queued, Submitting, Owning, Replaced, Stopped, Refused, Lost, Dropped, Done }
+
+    /** How the gateway took a submitted command. [Lost]: no usable answer came back, so it may or may not run. */
+    enum class Sent { Accepted, Refused, Lost }
+
+    /** How following a started task ended. [Over]: the gateway reports it done. [Lost]: the poll failed. [Detached]: the wait ended first. */
+    enum class End { Over, Lost, Detached }
+
+    /** Why a queued call is not sent. */
+    enum class Drop { Unconfirmed, Replaced, Stopped }
+
+    class Call(val generation: Long, val id: String, val tool: String, val task: Boolean, val stopGeneration: Long, val args: Any? = null) {
+        var phase = Phase.Queued
+            internal set
+        /** The provider stopped waiting. Read without the lock by the long-poll's cancel check. */
+        @Volatile var cancelled = false
+            internal set
+        /** A newer task call was accepted here while this one was still Queued: it is not sent. */
+        var superseded = false
+            internal set
+    }
+
+    /** An answer to post now. [aloud]: the model is asked to go on from it. */
+    class Release<R>(val call: Call, val answer: R, val aloud: Boolean)
+
+    /** What a transition asks the fast path to do: send a stop ([stop] is its reason), then post [answers] in order. */
+    class Effects<R>(val stop: String?, val answers: List<Release<R>>)
+
+    private class Parked<R>(val call: Call, val answer: R)
+
+    /** Bumped by every stop. A call stamped with an older value is never sent. */
+    var generation = 0L
+        private set
+    private val calls = LinkedHashMap<String, Call>()
+    private val queue = ArrayDeque<Call>()
+    /** The call taken off [queue] whose submit has not resolved: Queued until [launch], then Submitting. */
+    private var sending: Call? = null
+    /** The task call the gateway accepted last. It holds the robot while it is Owning. */
+    private var last: Call? = null
+    /** Why a stop is owed for a task nobody follows (the reason it is sent with), or null. */
+    private var orphan: String? = null
+    private val parked = ArrayList<Parked<R>>()
+    private var closed = false
+    private var owed: String? = null
+    private val out = ArrayList<Release<R>>()
+
+    /** Calls not answered yet. */
+    val pending: Int get() = calls.size
+    fun known(id: String): Boolean = id in calls
+
+    /** A call from the model was taken in: it waits its turn to be sent. */
+    fun accept(call: Call): Effects<R> {
+        calls[call.id] = call
+        // Only a call that was not sent can be replaced here; one on the wire or running is the gateway's to replace.
+        if(call.task) for(older in waiting()) if(older.task && older.phase == Phase.Queued) older.superseded = true
+        queue.addLast(call)
+        return effects()
+    }
+
+    /** The oldest call not sent yet, or null. One at a time: the caller holds the submit order until [dropped] or [submitted]. */
+    fun take(): Call? = queue.removeFirstOrNull()?.also { sending = it }
+
+    /** Why [call] must not be sent, or null. [unconfirmed]: a stop is out that the gateway has not acknowledged. */
+    fun check(call: Call, unconfirmed: Boolean): Drop? = when {
+        unconfirmed -> Drop.Unconfirmed
+        call.task && call.superseded -> Drop.Replaced
+        closed || call.cancelled || call.stopGeneration != generation -> Drop.Stopped
+        else -> null
+    }
+
+    /** [call] goes on the wire now, unless [check] says otherwise. */
+    fun launch(call: Call, unconfirmed: Boolean): Drop? = check(call, unconfirmed) ?: null.also { call.phase = Phase.Submitting }
+
+    /** [call] was not sent ([launch] refused, or its preparation failed); [quiet]: its answer asks the model for nothing. */
+    fun dropped(call: Call, answer: R, quiet: Boolean): Effects<R> {
+        if(sending === call) sending = null
+        call.phase = Phase.Dropped
+        finish(call, answer, quiet)
+        return effects()
+    }
+
+    /** The submit of [call] resolved. [answer] is its final answer when there is nothing to follow (refused, lost, a gesture). */
+    fun submitted(call: Call, sent: Sent, answer: R?): Effects<R> {
+        if(sending === call) sending = null
+        if(!call.task) {
+            call.phase = if(sent == Sent.Accepted) Phase.Done else Phase.Refused
+            if(answer != null) finish(call, answer, quiet = false)
+            return effects()
+        }
+        when(sent) {
+            // A stop was issued while it was on the wire: it reached the gateway after this command, or the gateway refused the command.
+            Sent.Accepted -> if(closed || call.stopGeneration != generation) call.phase = Phase.Stopped else {
+                last?.takeIf { it.phase == Phase.Owning }?.phase = Phase.Replaced
+                last = call; call.phase = Phase.Owning
+                // The gateway replaced whatever ran: nothing is left to stop, and what ended before is not the model's business any more.
+                orphan = null
+                for(old in parked) emit(old.call, old.answer, aloud = false)
+                parked.clear()
+                // Cancelled while its answer was on the way: it holds the robot with nobody waiting for it.
+                if(call.cancelled) orphan = "provider_cancel"
+            }
+            Sent.Refused -> call.phase = Phase.Refused
+            Sent.Lost -> {
+                call.phase = Phase.Lost
+                if(call.stopGeneration == generation) orphan = "submit_unconfirmed"
+            }
+        }
+        if(answer != null) finish(call, answer, quiet = false)
+        return effects()
+    }
+
+    /** Following the started task of [call] ended as [end]; [quiet]: the answer asks the model for nothing. */
+    fun followed(call: Call, end: End, answer: R, quiet: Boolean): Effects<R> {
+        val holds = holds(call)
+        when(end) {
+            // A cancelled holder stays the orphan it became in [cancel] whatever its last poll said: that poll was cut short.
+            End.Over -> if(holds) call.phase = Phase.Done
+            End.Lost -> if(holds && !call.cancelled) orphan = "task_poll_failed"
+            // Otherwise the model was told the task runs on.
+            End.Detached -> if(holds && !call.cancelled) call.phase = Phase.Done
+        }
+        finish(call, answer, quiet)
+        return effects()
+    }
+
+    /** The provider stopped waiting for [id]; null when no such call is pending. */
+    fun cancel(id: String): Effects<R>? {
+        val call = calls[id] ?: return null
+        call.cancelled = true
+        if(parked.removeAll { it.call === call }) calls.remove(id)
+        when {
+            closed || !call.task || call.stopGeneration != generation -> {}
+            holds(call) -> orphan = "provider_cancel"
+            // Never sent, so there is nothing of its own to stop. With nothing else at stake either, the stop still
+            // goes out: it costs nothing and keeps the call from starting whatever happens next.
+            call.phase == Phase.Queued && !call.superseded -> if(successor() == null && !healthy()) { owed = "provider_cancel"; fence() }
+            // On the wire, it may come to hold the robot: [resolve] decides now and after every later event.
+        }
+        return effects()
+    }
+
+    /** A stop is being issued (by the caller): nobody holds the robot from here on, and nothing stamped before it starts. */
+    fun stop(): Effects<R> {
+        fence()
+        return effects()
+    }
+
+    /** The connection that asked is gone: nobody is answered. The caller stops the robot. */
+    fun drop() {
+        for(call in calls.values) call.cancelled = true
+        calls.clear(); parked.clear()
+    }
+
+    /** Robot mode is over for this session: nothing is decided here any more; the caller sends the last stop. */
+    fun close() {
+        drop(); closed = true; fence()
+    }
+
+    /** [call] is the task the gateway accepted last and no stop came since: it holds the robot. */
+    fun holds(call: Call): Boolean = last === call && call.phase == Phase.Owning
+
+    /** What comes back for [call] is still the robot's: no later task was accepted by the gateway. */
+    fun speaksFor(call: Call): Boolean = last === call
+
+    fun replaced(call: Call): Boolean = call.phase == Phase.Replaced
+
+    /**
+     * The task call under way, for what is shown and for "is it moving": the newest pending one that
+     * is still to be sent, on the wire, or was accepted by the gateway and not replaced there. A task
+     * a stop was issued for counts until its call ends, so a second stop still finds something to stop.
+     */
+    fun active(): Call? = calls.values.lastOrNull {
+        it.task && parked.none { held -> held.call === it } && when(it.phase) {
+            Phase.Queued -> !it.superseded
+            Phase.Submitting, Phase.Owning, Phase.Stopped -> true
+            else -> false
+        }
+    }
+
+    private fun waiting(): List<Call> = listOfNotNull(sending) + queue
+
+    /**
+     * The newest task command, other than [except], that is on the wire or queued and still to be sent.
+     * While there is one, nobody knows yet whether the gateway replaces the task that runs.
+     */
+    private fun heir(except: Call?): Call? = if(closed) null else waiting().lastOrNull {
+        it.task && it !== except && it.stopGeneration == generation &&
+            (it.phase == Phase.Submitting || it.phase == Phase.Queued && !it.superseded && !it.cancelled)
+    }
+
+    /** The newest task command on its way that somebody still waits for: once the gateway accepts it, it has the robot and is followed. */
+    private fun successor(): Call? = if(closed) null else waiting().lastOrNull {
+        it.task && !it.cancelled && it.stopGeneration == generation && (it.phase == Phase.Submitting || it.phase == Phase.Queued && !it.superseded)
+    }
+
+    /** A task holds the robot and its call follows it. */
+    private fun healthy(): Boolean = last?.phase == Phase.Owning && orphan == null
+
+    private fun fence() {
+        generation++
+        last?.takeIf { it.phase == Phase.Owning }?.phase = Phase.Stopped
+        orphan = null
+    }
+
+    private fun emit(call: Call, answer: R, aloud: Boolean) {
+        if(calls.remove(call.id) === call) out.add(Release(call, answer, aloud))
+    }
+
+    /** Routes the final [answer] of [call]. */
+    private fun finish(call: Call, answer: R, quiet: Boolean) {
+        // A call dropped with its connection, or one the provider gave up on, has nobody to answer.
+        if(calls[call.id] !== call) return
+        if(call.cancelled) { calls.remove(call.id); return }
+        when {
+            !call.task -> emit(call, answer, aloud = true)
+            quiet || call.phase == Phase.Replaced -> emit(call, answer, aloud = false)
+            heir(call) != null -> parked.add(Parked(call, answer))
+            else -> emit(call, answer, aloud = true)
+        }
+    }
+
+    /** Ends every transition: with no command on its way any more, what was left to it falls due. */
+    private fun resolve() {
+        if(closed) { orphan = null; parked.clear(); return }
+        if(successor() == null) {
+            // A cancelled command on the wire may come to hold the robot. Next to a healthy task its own outcome decides
+            // ([submitted]); with nothing else at stake the stop goes out now and fences it.
+            val cancelled = sending?.let { it.task && it.phase == Phase.Submitting && it.cancelled && it.stopGeneration == generation } == true
+            val reason = orphan ?: "provider_cancel".takeIf { cancelled && !healthy() }
+            if(reason != null) { owed = owed ?: reason; fence() }
+        }
+        if(heir(null) != null) return
+        for(held in parked.asReversed()) emit(held.call, held.answer, aloud = true)
+        parked.clear()
+    }
+
+    private fun effects(): Effects<R> {
+        resolve()
+        return Effects(owed, out.toList()).also { owed = null; out.clear() }
+    }
+
+    /** The whole state on one line, for logs and for the exhaustive test's state key. */
+    override fun toString(): String {
+        fun name(call: Call) = call.id + ":" + call.phase + (if(call.cancelled) "!c" else "") + (if(call.superseded) "!s" else "") + "@" + (generation - call.stopGeneration)
+        return "calls=[" + calls.values.joinToString(",", transform = ::name) + "] queue=[" + queue.joinToString(",") { it.id } + "] sending=" + (sending?.let(::name) ?: "-") +
+            " last=" + (last?.let(::name) ?: "-") + " orphan=" + (orphan ?: "-") + " parked=[" + parked.joinToString(",") { it.call.id } + "]" +
+            (if(closed) " closed" else "")
+    }
+}

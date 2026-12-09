@@ -457,28 +457,37 @@ private fun replacedTaskPoll() {
     bench.link.beforeStart = { bench.link.beforeStart = null; sending.countDown(); check(arrive.await(5, java.util.concurrent.TimeUnit.SECONDS)) }
     bench.fast.toolCall(1L, "new", MossRobotProtocol.EXECUTE_MOTION, """{"intent":"turn","angle_deg":-30}""")
     check(sending.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "fixture: the new command left the phone" }
-    bench.lose("t-1")
-    check(!bench.output("old").reply && bench.link.stops == 0) { "no stop while the new command is on its way: ${bench.link.order}" }
+    bench.lose("t-1"); bench.parked("old")
+    // CON579-R4-M2: whether the old call's answer asks the model to go on is the new command's outcome too, so it waits for it.
+    check(bench.outputs.isEmpty() && bench.link.stops == 0) { "no stop and no answer while the new command is on its way: ${bench.link.order}" }
     return bench to arrive
   }
   val (taken, takenArrives) = onTheWay()
   takenArrives.countDown(); taken.polled("t-2")
+  check(!taken.output("old").reply) { "accepted by the gateway: the old call ends quietly" }
   taken.answer("t-2") { taken.link.finished("t-2", "arrived") }
   check(taken.output("new").result.output.getBoolean("ok") && taken.link.stops == 0) { "accepted by the gateway: it replaced the old task, nothing is stopped: ${taken.link.order}" }
   val (refused, refusedArrives) = onTheWay()
   refused.link.mode = "ESTOP"; refusedArrives.countDown()
   check(refused.output("new").result.output.getString("code") == RobotCodes.NOT_READY) { "fixture: the gateway refused the new command" }
   check(refused.link.stops == 1 && refused.link.order == listOf("execute_motion:drive", "stop")) { "refused: the old task is still running unfollowed, so it is stopped: ${refused.link.order}" }
+  check(refused.output("old").let { it.reply && it.result.output.getString("code") == RobotCodes.UNREACHABLE }) { "refused: the old task was the robot's to the end, and its lost poll is reported" }
   println("PASS replaced task (R2-M1): its lost poll, late state and late result end that call only; the running task's lost poll still stops the robot; a new command on its way decides for the old one")
 }
 
-private val fastCalls = RobotFastPath::class.java.getDeclaredField("calls").apply { isAccessible = true }
+private val fastOwn = RobotFastPath::class.java.getDeclaredField("own").apply { isAccessible = true }
 private val fastLock = RobotFastPath::class.java.getDeclaredField("lock").apply { isAccessible = true }
 /** Waits until the call [id] is over: nothing follows it any more and the fast path has forgotten it. */
 private fun Bench.ended(id: String) {
-  val calls = fastCalls.get(fast) as Map<*, *>; val lock = fastLock.get(fast)
+  val own = fastOwn.get(fast) as RobotOwnership<*>; val lock = fastLock.get(fast)
   val until = System.nanoTime() + 5_000_000_000L
-  while(synchronized(lock) { calls.containsKey(id) }) { check(System.nanoTime() < until) { "$id never ended" }; Thread.sleep(2) }
+  while(synchronized(lock) { own.known(id) }) { check(System.nanoTime() < until) { "$id never ended" }; Thread.sleep(2) }
+}
+/** Waits until the answer of [id] is held back for a newer command that is still on its way. */
+private fun Bench.parked(id: String) {
+  val own = fastOwn.get(fast); val lock = fastLock.get(fast)
+  val until = System.nanoTime() + 5_000_000_000L
+  while(synchronized(lock) { "parked=[$id]" !in own.toString() }) { check(System.nanoTime() < until) { "$id never ended" }; Thread.sleep(2) }
 }
 /** "Forward" is under way at the gateway and followed. */
 private fun Bench.walking() { fast.toolCall(1L, "old", MossRobotProtocol.EXECUTE_MOTION, """{"intent":"drive","distance_cm":30}"""); polled("t-1") }

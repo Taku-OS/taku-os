@@ -62,6 +62,7 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
   system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/live-driver/MossLiveCueTest.kt \
   system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt system/audio-engine/src/org/agentos/audio/RobotSettings.kt \
   system/audio-engine/src/org/agentos/audio/RobotLink.kt system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt \
+  system/audio-engine/src/org/agentos/audio/RobotOwnership.kt \
   system/audio-engine/src/org/agentos/audio/RobotFastPath.kt system/audio-engine/tests/live-driver/MossLiveRobotTest.kt \
   -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/moss-driver.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveDriverTestKt
