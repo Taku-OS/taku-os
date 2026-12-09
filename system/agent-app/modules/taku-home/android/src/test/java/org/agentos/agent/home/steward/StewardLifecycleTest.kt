@@ -16,7 +16,9 @@ import kotlinx.coroutines.runBlocking
 import org.agentos.agent.home.assistant.AgentGateway
 import org.json.JSONException
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -30,6 +32,14 @@ import java.io.IOException
 @Config(sdk = [35], manifest = Config.NONE)
 class StewardLifecycleTest {
   private val context: Context get() = RuntimeEnvironment.getApplication()
+
+  @Before fun installTestKeyProvider() {
+    StewardSecretBox.keyProvider = TestStewardKeyProvider()
+  }
+
+  @After fun restoreKeyProvider() {
+    StewardSecretBox.keyProvider = AndroidKeyStoreProvider
+  }
 
   @Test fun selectedCandidatesPreferLoopbackAndRelayOverCleartextLan() {
     val local = StewardComputers.Computer(
