@@ -15,14 +15,13 @@ private fun run(policy: LiveConnectCuePolicy, from: Long, to: Long, micHeld: Boo
 }
 
 fun main() {
-    // The start cue plays once per session: a wake-word session already played it when the word was heard.
-    check(LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", fromWake = false, muted = false)) { "power key / UI start" }
-    check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", fromWake = true, muted = false)) { "wake already cued in upgradeWake" }
-    check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", fromWake = false, muted = true)) { "a muted session does not connect" }
-    check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", fromWake = false, muted = false, clientCued = true)) { "Taku Agent cued its entry when pressed" }
-    check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", fromWake = false, muted = false, repeated = true)) { "a repeated request key returns the same session" }
-    for(other in listOf("DICTATION", "SPEAK", "MEDIA_TRANSLATE", "CALL_TRANSLATE")) check(!LiveConnectCuePolicy.startCueOnOpen(other, false, false)) { other }
-    println("PASS start cue: once per Live start; not for a wake word, a client-cued entry, a repeated key or other purposes")
+    // The start cue plays once per client open (a wake-word start cues itself in upgradeWake, not here).
+    check(LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", muted = false)) { "client open without its own cue" }
+    check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", muted = true)) { "a muted session does not connect" }
+    check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", muted = false, clientCued = true)) { "Taku Agent cued its entry when pressed" }
+    check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", muted = false, repeated = true)) { "a repeated request key returns the same session" }
+    for(other in listOf("DICTATION", "SPEAK", "MEDIA_TRANSLATE", "CALL_TRANSLATE")) check(!LiveConnectCuePolicy.startCueOnOpen(other, false)) { other }
+    println("PASS start cue: once per client Live open; not for a muted open, a client-cued entry, a repeated key or other purposes")
 
     // A connection ready before the delay never pulses and gives no connected tick.
     LiveConnectCuePolicy().let { p ->

@@ -91,10 +91,13 @@ internal data class LiveTalkSnapshot(
   val wakeMode: String? = null,
   val wakeWord: String? = null,
   /**
-   * Why [standby] last changed, as the Audio Engine reports it (lowercase, e.g. `manual`, `quiet`,
-   * `locked`, `speech`), or the error code of the last refused standby request (uppercase, e.g.
-   * `COLD_UNAVAILABLE`, `MIC_MUTED`), in which case [standby] did not change. Null after a new
-   * Agent request until the engine reports its outcome, and while nothing happened yet.
+   * The latest standby outcome observed in this session, not a receipt for one request: why [standby]
+   * last changed, as the Audio Engine reports it (lowercase, e.g. `manual`, `quiet`, `locked`, `speech`,
+   * `reconnected`), or the code of the latest refused standby request (uppercase, e.g. `COLD_UNAVAILABLE`,
+   * `WAKE_REQUIRED`, `LIVE_CONNECTING`), in which case [standby] did not change. A later automatic
+   * transition replaces it. It stays after a cold-standby wake reconnects; it is null at the start of a
+   * session or explicit reconnect, after a new Agent request until the engine reports its outcome, and
+   * after a request for the state already reached.
    */
   val standbyReason: String? = null,
   /** The phone is locked: phone actions and private details wait until it is unlocked. */
@@ -877,7 +880,9 @@ internal class LiveTalk(
           s.reconnectJob?.cancel(); s.reconnectJob = null
         }
         s.connecting?.cancel()
-        update(s) { it.copy(lifecycle = "active", capturing = !muted, error = null, standby = "active", wakeMode = null, wakeWord = null, standbyReason = null,
+        // A cold-standby wake already reported `active` with its reason; only a return from standby clears it.
+        update(s) { it.copy(lifecycle = "active", capturing = !muted, error = null, standby = "active", wakeMode = null, wakeWord = null,
+          standbyReason = if (it.standby == "active") it.standbyReason else null,
           connection = if (!muted) it.connection.copy(phase = "connected", attempt = 0, maxAttempts = 0)
             else it.connection.copy(phase = "idle", attempt = 0, maxAttempts = 0)) }
         if (!muted) {
@@ -1917,6 +1922,8 @@ internal class LiveTalk(
    * `hot` or `cold` enters that standby now; `wake` returns to the conversation. [callId] is the model's
    * tool call it answers. Returning only means the request was queued for the engine: the state actually
    * reached is [LiveTalkSnapshot.standby], and a refusal arrives as [LiveTalkSnapshot.standbyReason].
+   * An Agent request that cannot apply as things stand fails at once: `hot` from cold standby needs
+   * `wake` first (`WAKE_REQUIRED`), and `hot`/`cold` wait for the connection (`LIVE_CONNECTING`).
    */
   fun setStandby(mode: String, callId: String? = null) {
     require(mode in setOf("hot", "cold", "wake"))
@@ -1924,6 +1931,12 @@ internal class LiveTalk(
     val engine = s.engineId ?: throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect")
     if (s.view.provider !in STANDBY_PROVIDERS) throw AssistantException("UNSUPPORTED_PROFILE", "The selected Live Talk provider does not support standby")
     if (s.view.muted) throw AssistantException("MIC_MUTED", "Resume the microphone first")
+    if (callId == null && mode != "wake") {
+      val reached = s.view.standby == if (mode == "hot") "hot_standby" else "cold_standby"
+      if (mode == "hot" && s.view.standby == "cold_standby") throw AssistantException("WAKE_REQUIRED", "Live Talk is in cold standby; wake it first")
+      if (!reached && s.view.standby != "cold_standby" && (!s.connected || s.view.connection.phase != "connected"))
+        throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect")
+    }
     if (callId == null) update(s) { it.copy(standbyReason = null) }
     val id = send(s, "audio.live.standby", JSONObject().put("sessionId", engine).put("mode", mode).apply { callId?.let { put("callId", it) } })
       ?: throw AssistantException("ENGINE_UNAVAILABLE", "Taku Audio is unavailable")

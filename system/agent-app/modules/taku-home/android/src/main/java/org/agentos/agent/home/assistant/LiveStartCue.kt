@@ -12,8 +12,8 @@ import android.os.Vibrator
 import android.util.Log
 
 /**
- * The Live Talk start cue, played the moment a power-key or in-app start is accepted, before settings
- * are read or the Audio Engine is reached. The same rule as the engine's wake cue: normal ringer gives
+ * The Live Talk start cue, played the moment an in-app start is accepted, before
+ * settings are read or the Audio Engine is reached. The same rule as the engine's wake cue: normal ringer gives
  * a short, soft tone with a click haptic, vibrate mode only the click, silent mode or Do Not Disturb
  * nothing. The open request then tells the engine not to play it again (`startCue: false`).
  */

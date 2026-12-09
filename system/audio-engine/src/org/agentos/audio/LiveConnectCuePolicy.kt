@@ -101,12 +101,13 @@ internal class LiveConnectCuePolicy(private val delayMs: Long = DELAY_MS, privat
         const val WAKE_QUIET_MS = 700L
 
         /**
-         * Whether the engine plays the start cue when a session opens. Never twice for one start: a
-         * wake-word session played it when the word was heard (`upgradeWake`); a client that cued its own
-         * entry says so ([clientCued], `startCue: false`); a repeated request key returns the session it
-         * already opened ([repeated]). A muted session does not connect.
+         * Whether the engine plays the start cue when a client's `audio.session.open` starts Live Talk.
+         * Never twice for one start: a client that cued its own entry says so ([clientCued],
+         * `startCue: false`); a repeated request key returns the session it already opened ([repeated]).
+         * A muted session does not connect. A wake-word start never comes through here: `upgradeWake`
+         * plays its own cue when the word is heard.
          */
-        fun startCueOnOpen(purpose: String, fromWake: Boolean, muted: Boolean, clientCued: Boolean = false, repeated: Boolean = false): Boolean =
-            purpose == "LIVE_TALK" && !fromWake && !muted && !clientCued && !repeated
+        fun startCueOnOpen(purpose: String, muted: Boolean, clientCued: Boolean = false, repeated: Boolean = false): Boolean =
+            purpose == "LIVE_TALK" && !muted && !clientCued && !repeated
     }
 }

@@ -148,6 +148,39 @@ fun main() {
   live(engineClient, JSONObject().put("kind", "Standby").put("state", "active").put("reason", "activity"))
   check(talk.snapshot!!.standby == "active" && talk.snapshot!!.standbyReason == "activity")
 
+  // R5: requests that cannot apply fail at once; standbyReason is the latest observed outcome and
+  // survives the Mic(false) that follows a cold-standby wake.
+  fun agentStandby(mode: String): String? = runCatching { talk.setStandby(mode) }.exceptionOrNull()?.let { (it as AssistantException).code }
+  live(engineClient, JSONObject().put("kind", "Standby").put("state", "cold_standby").put("reason", "quiet").put("wakeMode", "keyword").put("wakeWord", "Hey Taku"))
+  val sentBefore = engineClient.calls.count { it.method == "audio.live.standby" }
+  check(agentStandby("hot") == "WAKE_REQUIRED") { "cold->hot must ask for wake first" }
+  check(talk.snapshot!!.standby == "cold_standby" && talk.snapshot!!.standbyReason == "quiet")
+  check(engineClient.calls.count { it.method == "audio.live.standby" } == sentBefore) { "a refused request is not sent" }
+  check(agentStandby("cold") == null && talk.snapshot!!.standbyReason == null) { "cold->cold is queued; unchanged leaves no reason" }
+  respond(engineClient, engineClient.calls.last().id, true)
+  check(agentStandby("wake") == null)
+  respond(engineClient, engineClient.calls.last().id, true)
+  live(engineClient, JSONObject().put("kind", "Standby").put("state", "active").put("reason", "manual"))
+  live(engineClient, JSONObject().put("kind", "Mic").put("muted", false))
+  check(talk.snapshot!!.standby == "active" && talk.snapshot!!.standbyReason == "manual") { "cold wake reason lost on Mic(false): ${talk.snapshot}" }
+  // Hot standby across an engine reconnect: Mic(false) returns to active, the driver restates hot.
+  live(engineClient, JSONObject().put("kind", "Standby").put("state", "hot_standby").put("reason", "quiet"))
+  live(engineClient, JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
+  check(agentStandby("cold") == "LIVE_CONNECTING") { "cold while reconnecting must wait for the connection" }
+  check(agentStandby("hot") == null) { "hot while hot is the reached state, even reconnecting" }
+  respond(engineClient, engineClient.calls.last().id, true)
+  live(engineClient, JSONObject().put("kind", "Mic").put("muted", false))
+  live(engineClient, JSONObject().put("kind", "Standby").put("state", "hot_standby").put("reason", "reconnected"))
+  check(talk.snapshot!!.standby == "hot_standby" && talk.snapshot!!.standbyReason == "reconnected")
+  // Interleaving: an Agent request's refusal and a later automatic transition each replace the field.
+  check(agentStandby("cold") == null)
+  live(engineClient, JSONObject().put("kind", "Standby").put("state", "hot_standby").put("reason", "COLD_UNAVAILABLE"))
+  respond(engineClient, engineClient.calls.last().id, true)
+  check(talk.snapshot!!.standbyReason == "COLD_UNAVAILABLE")
+  live(engineClient, JSONObject().put("kind", "Standby").put("state", "active").put("reason", "speech"))
+  check(talk.snapshot!!.standby == "active" && talk.snapshot!!.standbyReason == "speech") { "the latest transition wins" }
+  println("PASS R5 Agent standby: cold->hot WAKE_REQUIRED, reconnecting LIVE_CONNECTING; reason survives cold wake, restated on hot reconnect, latest outcome wins")
+
   // Providers without standby refuse it at once instead of reporting success for a request the engine drops.
   val other = LiveTalk(Context(), scope, LiveTalkDelivery(), {}, {})
   other.begin(null)

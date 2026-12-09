@@ -420,7 +420,7 @@ class AudioEngineService : Service(), LiveVideoHost {
                     }
                     // An explicit session takes the microphone from passive wake listening.
                     val requestKey=params.optString("requestKey")
-                    val cue=LiveConnectCuePolicy.startCueOnOpen(purpose,fromWake=false,muted=request.muted,
+                    val cue=LiveConnectCuePolicy.startCueOnOpen(purpose,muted=request.muted,
                         clientCued=!params.optBoolean("startCue",true),repeated=requestKey.isNotEmpty() && runtime.findRequest(owner,requestKey)!=null)
                     val id=openSession(owner,request,requestKey,resolved?.metadata,null,cue) { event -> send(reply,event.json()) }
                     sessionInfo(owner,id).put("generation",id).put("phase",runtime.status(owner,id).phase.name).apply {

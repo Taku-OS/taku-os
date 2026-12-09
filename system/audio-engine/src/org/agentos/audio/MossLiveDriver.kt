@@ -1201,6 +1201,12 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
      * Changes standby on request. With [callId] (the model asked through its tool) the receipt is sent
      * first and describes the state actually reached; cold standby then waits until the provider
      * confirms that receipt (or [COLD_RECEIPT_MS] passes) before it closes the connection.
+     *
+     * Every request ends one of three ways: applied (a `Standby` event with reason `manual`), unchanged
+     * (only when the requested state is already the current one; no event), or refused with a `Standby`
+     * event that repeats the current state and carries the code as its reason: `WAKE_REQUIRED` for hot
+     * from cold standby (wake first), `LIVE_CONNECTING` while the connection is not up, `COLD_UNAVAILABLE`
+     * when the phone cannot listen locally.
      */
     private fun setStandby(mode: String, callId: String? = null) {
         val call = callId?.let { calls[it] }?.takeIf { !it.sent && connected }
@@ -1209,6 +1215,12 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             call.sent = true
             call.control = control
             runCatching { send(MossWireProtocol.toolOutput(call.id, JSONObject().put("state", state).put("message", message).apply { code?.let { put("code", it) } })) }
+        }
+        fun refuse(code: String, message: String) {
+            receipt("failed", message, code)
+            // Sent directly: in cold standby or while reconnecting the connection generation has moved on.
+            if(!stopped.get()) sink.live(if(standbyState == LiveStandbyPolicy.COLD) coldStandby(code) else LiveAudioEvent.Standby(standbyState, code))
+            Log.i("AudioLive", "provider=moss-live standby=$mode refused=$code state=$standbyState")
         }
         when(mode) {
             "wake" -> {
@@ -1219,27 +1231,30 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 // A newer hot request withdraws a cold standby still waiting for its receipt confirmation.
                 val withdrewCold = pendingColdCall != null
                 pendingColdCall = null
-                if(connected && standbyState == LiveStandbyPolicy.ACTIVE) {
-                    receipt("applied", "Hot standby: video is paused and the user is still heard. Say nothing more.")
-                    enterHot("manual")
-                } else if(withdrewCold && standbyState == LiveStandbyPolicy.HOT) {
+                if(withdrewCold && standbyState == LiveStandbyPolicy.HOT) {
                     receipt("applied", "Hot standby: video is paused and the user is still heard. Say nothing more.")
                     emit(LiveAudioEvent.Standby(LiveStandbyPolicy.HOT, "manual"))
-                } else receipt("unchanged", "Live Talk is already in standby ($standbyState).")
-            }
-            "cold" -> if(connected && standbyState != LiveStandbyPolicy.COLD) {
-                if(!coldAvailable()) {
-                    receipt("failed", "Cold standby is unavailable on this phone; Live Talk stays connected.", "COLD_UNAVAILABLE")
-                    emit(LiveAudioEvent.Standby(standbyState, "COLD_UNAVAILABLE"))
-                    return
+                } else if(standbyState == LiveStandbyPolicy.HOT) receipt("unchanged", "Live Talk is already in hot standby.")
+                else if(standbyState == LiveStandbyPolicy.COLD) refuse("WAKE_REQUIRED", "Live Talk is in cold standby; wake it first.")
+                else if(!connected) refuse("LIVE_CONNECTING", "Live Talk is still connecting.")
+                else {
+                    receipt("applied", "Hot standby: video is paused and the user is still heard. Say nothing more.")
+                    enterHot("manual")
                 }
-                receipt("applied", "Cold standby: the connection closes and the phone listens locally. Say nothing more.")
-                if(standbyState == LiveStandbyPolicy.ACTIVE) enterHot("manual")
-                if(call != null) {
-                    pendingColdCall = call.id
-                    pendingColdDeadline = SystemClock.elapsedRealtime() + COLD_RECEIPT_MS
-                } else enterCold("manual")
-            } else receipt("unchanged", "Live Talk is already in cold standby.")
+            }
+            "cold" -> when {
+                standbyState == LiveStandbyPolicy.COLD -> receipt("unchanged", "Live Talk is already in cold standby.")
+                !connected -> refuse("LIVE_CONNECTING", "Live Talk is still connecting.")
+                !coldAvailable() -> refuse("COLD_UNAVAILABLE", "Cold standby is unavailable on this phone; Live Talk stays connected.")
+                else -> {
+                    receipt("applied", "Cold standby: the connection closes and the phone listens locally. Say nothing more.")
+                    if(standbyState == LiveStandbyPolicy.ACTIVE) enterHot("manual")
+                    if(call != null) {
+                        pendingColdCall = call.id
+                        pendingColdDeadline = SystemClock.elapsedRealtime() + COLD_RECEIPT_MS
+                    } else enterCold("manual")
+                }
+            }
         }
     }
 

@@ -173,6 +173,39 @@ fun main() {
   ModelResources.ready = true
   println("PASS M1: no VAD model => receipt failed/COLD_UNAVAILABLE, session stays active")
 
+  // R5-M1: an Agent request (no callId) that cannot apply is refused with a Standby event repeating the
+  // current state; only a request for the state already reached is unchanged (no event).
+  fun standbyEvents(driver: MossLiveDriver, mode: String): List<LiveAudioEvent.Standby> {
+    liveEvents.clear(); driver.invoke("setStandby", mode, null); driver.drain()
+    return liveEvents.filterIsInstance<LiveAudioEvent.Standby>()
+  }
+  val coldAgent = readyDriver("none")
+  coldAgent.invoke("enterHot", "manual"); coldAgent.invoke("enterCold", "manual")
+  standbyEvents(coldAgent, "hot").single().let { e ->
+    check(e.state == "cold_standby" && e.reason == "WAKE_REQUIRED" && e.wakeMode.isNotEmpty()) { "cold->hot: $e" }
+  }
+  check(coldAgent.get("standbyState") == "cold_standby") { "cold->hot must not leave cold standby" }
+  check(standbyEvents(coldAgent, "cold").isEmpty()) { "cold->cold is unchanged" }
+  val hotAgent = readyDriver("none")
+  check(standbyEvents(hotAgent, "hot").single().let { it.state == "hot_standby" && it.reason == "manual" })
+  check(standbyEvents(hotAgent, "hot").isEmpty()) { "hot->hot is unchanged" }
+  hotAgent.set("connected", false)
+  check(standbyEvents(hotAgent, "hot").isEmpty()) { "hot->hot while reconnecting is still the reached state" }
+  standbyEvents(hotAgent, "cold").single().let { e -> check(e.state == "hot_standby" && e.reason == "LIVE_CONNECTING") { "hot->cold reconnecting: $e" } }
+  check(hotAgent.get("standbyState") == "hot_standby")
+  val connecting = readyDriver("none")
+  connecting.set("connected", false)
+  for(mode in listOf("hot", "cold")) standbyEvents(connecting, mode).single().let { e ->
+    check(e.state == "active" && e.reason == "LIVE_CONNECTING") { "$mode while connecting: $e" }
+  }
+  check(connecting.get("standbyState") == "active")
+  ModelResources.ready = false
+  val novadAgent = readyDriver("none")
+  standbyEvents(novadAgent, "cold").single().let { e -> check(e.state == "active" && e.reason == "COLD_UNAVAILABLE") { "$e" } }
+  ModelResources.ready = true
+  // The cold->wake path is unchanged: wake from cold reports active/manual.
+  println("PASS R5-M1: Agent standby cold->hot WAKE_REQUIRED, hot/cold while connecting LIVE_CONNECTING, COLD_UNAVAILABLE as events; same-state requests unchanged")
+
   // M3: the replacement connection restores the conversation's video choice.
   check(readyDriver().get("videoWanted") == "screen")
   val none = readyDriver("none")
