@@ -11,6 +11,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.view.Surface
 import java.io.FileNotFoundException
 import org.json.JSONObject
 
@@ -57,6 +58,7 @@ class AudioOpenAccessProvider : ContentProvider() {
                     else LiveTransitionLog.shared(appContext).read().put("wake", wake)
                 return envelope(JSONObject().put("ok", true).put("result", result))
             }
+            if (method == "preview") return envelope(preview(appContext, callerUid, arg, extras))
             if (method != "settings") throw AudioSettings.failure("UNSUPPORTED_OPERATION")
             if (extras != null && !extras.isEmpty) throw AudioSettings.failure("INVALID_ARGUMENT")
             val command = AudioSettings.decode(arg)
@@ -82,6 +84,32 @@ class AudioOpenAccessProvider : ContentProvider() {
         }
     }
 
+    /**
+     * Live Talk viewfinder: `attach` hands over a `Surface` (extras `surface`, `width`, `height`) the
+     * engine draws the camera picture on while the camera is the Live video source; `detach` ends it.
+     * The picture is live camera content, so an App Permission Center grant is not enough: only the
+     * CLI callers of [AudioSocket.isCallerAuthorized] and platform components may attach.
+     */
+    private fun preview(context: Context, callerUid: Int, arg: String?, extras: Bundle?): JSONObject {
+        val surface = if (arg == "attach") extras?.getParcelable("surface", Surface::class.java) else null
+        if (!AudioSocket.isCallerAuthorized(callerUid) && !isTrustedCaller(context, callerUid)) {
+            surface?.release()
+            return JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "The camera viewfinder is limited to Taku system components")
+        }
+        if (arg == "detach" && (extras == null || extras.isEmpty)) {
+            LiveViewfinder.detach()
+            return JSONObject().put("ok", true)
+        }
+        val width = extras?.getInt("width") ?: 0
+        val height = extras?.getInt("height") ?: 0
+        if (surface == null || width !in 1..MAX_PREVIEW_SIDE || height !in 1..MAX_PREVIEW_SIDE) {
+            surface?.release()
+            throw AudioSettings.failure("INVALID_ARGUMENT")
+        }
+        val code = LiveViewfinder.attach(surface, width, height) ?: return JSONObject().put("ok", true)
+        return JSONObject().put("ok", false).put("code", code).put("message", "The camera is not the Live Talk video source right now")
+    }
+
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (uri.path != "/cli/attach" || mode != "rw") {
             throw FileNotFoundException("Unsupported audio URI")
@@ -101,6 +129,7 @@ class AudioOpenAccessProvider : ContentProvider() {
     }
 
     private fun envelope(value: JSONObject) = Bundle().apply { putString("result", value.toString()) }
+    private companion object { const val MAX_PREVIEW_SIDE = 8192 }
     override fun getType(uri: Uri) = "application/json"
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? =
         throw UnsupportedOperationException("Use the settings method")

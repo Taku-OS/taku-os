@@ -102,4 +102,38 @@ fun main() {
     check(live(2000, "transitions").getJSONObject("result").has("wake")) { "transitions view carries wake state" }
     for (arg in listOf(null, "", "counters")) check(live(2000, arg).getString("code") == "INVALID_ARGUMENT") { "unknown live view $arg" }
     println("PASS AudioOpenAccessProviderTest: live ear exposes wake front-end counters behind taku.control")
+
+    // `preview`: the camera viewfinder. Live camera content, so a taku.control grant is not enough.
+    fun surfaceExtras(surface: android.view.Surface?, width: Int, height: Int) = android.os.Bundle().apply {
+        surface?.let { putParcelable("surface", it) }; putInt("width", width); putInt("height", height)
+    }
+    fun preview(uid: Int, arg: String?, extras: android.os.Bundle?): JSONObject {
+        Binder.caller = uid
+        return JSONObject(provider.call("preview", arg, extras).getString("result")!!)
+    }
+    permissions.allowed = true
+    val refused = android.view.Surface()
+    answer = preview(thirdParty, "attach", surfaceExtras(refused, 720, 1280))
+    check(answer.getString("code") == "PERMISSION_DENIED" && refused.released && LiveViewfinder.attached.isEmpty()) { "granted app refused: $answer" }
+    check(preview(thirdParty, "detach", null).getString("code") == "PERMISSION_DENIED" && LiveViewfinder.detached == 0) { "detach is gated too" }
+    for (uid in listOf(0, 1000, 2000, platform)) {
+        val surface = android.view.Surface()
+        answer = preview(uid, "attach", surfaceExtras(surface, 720, 1280))
+        check(answer.getBoolean("ok") && answer.length() == 1 && LiveViewfinder.attached.last() == Triple(surface, 720, 1280) && !surface.released) { "uid $uid attaches: $answer" }
+    }
+    check(preview(platform, "detach", null).getBoolean("ok") && LiveViewfinder.detached == 1) { "detach reaches the viewfinder" }
+    // No camera running: the engine's own answer is passed on and the surface is not kept.
+    LiveViewfinder.code = "CAMERA_UNAVAILABLE"
+    val unused = android.view.Surface()
+    answer = preview(platform, "attach", surfaceExtras(unused, 720, 1280))
+    check(!answer.getBoolean("ok") && answer.getString("code") == "CAMERA_UNAVAILABLE" && unused.released) { "camera off: $answer" }
+    LiveViewfinder.code = null
+    val attachedBefore = LiveViewfinder.attached.size
+    val malformed = android.view.Surface()
+    for ((arg, extras) in listOf<Pair<String?, android.os.Bundle?>>("attach" to null, "attach" to surfaceExtras(null, 720, 1280),
+        "attach" to surfaceExtras(malformed, 0, 1280), "attach" to surfaceExtras(malformed, 720, 9000), "detach" to surfaceExtras(null, 1, 1),
+        "start" to null, null to null))
+        check(preview(2000, arg, extras).getString("code") == "INVALID_ARGUMENT") { "malformed preview $arg" }
+    check(malformed.released && LiveViewfinder.attached.size == attachedBefore && LiveViewfinder.detached == 1) { "malformed calls never reach the viewfinder" }
+    println("PASS AudioOpenAccessProviderTest: preview attach/detach limited to CLI and platform callers; camera-off and malformed calls refused")
 }
