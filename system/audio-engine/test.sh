@@ -60,11 +60,16 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
   system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt \
   system/audio-engine/src/org/agentos/audio/AudioParameters.kt \
   system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/live-driver/MossLiveCueTest.kt \
+  system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt system/audio-engine/src/org/agentos/audio/RobotSettings.kt \
+  system/audio-engine/src/org/agentos/audio/RobotLink.kt system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt \
+  system/audio-engine/src/org/agentos/audio/RobotFastPath.kt system/audio-engine/tests/live-driver/MossLiveRobotTest.kt \
   -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/moss-driver.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveDriverTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveConnectTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveReconnectTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveCueTestKt
+# Robot fast path in the driver against a scripted gateway: immediate stop, async results, lifecycle stops, standby, voice stop, stall guard.
+"$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveRobotTestKt
 # Gemini Live and Grok Voice: late silent context and silent stop against the same socket/media fakes (CON509-M2/M3).
 "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver-basic/fakes/*.kt \
   system/audio-engine/tests/live-driver-basic/BasicLiveContextTest.kt \
@@ -87,5 +92,19 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
   system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt \
   system/audio-engine/src/org/agentos/audio/AudioSettings.kt system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt \
   system/audio-engine/src/org/agentos/audio/DictationPolicy.kt system/audio-engine/src/org/agentos/audio/Ear.kt \
+  system/audio-engine/src/org/agentos/audio/RobotSettings.kt system/audio-engine/src/org/agentos/audio/RobotLink.kt \
+  system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt system/audio-engine/src/org/agentos/audio/RobotOpenAccess.kt \
   -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/open-access.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.AudioOpenAccessProviderTestKt
+# Robot settings (configureLiveRobot, saveRobotToken, removeRobotToken) and the `robot` method through the same provider gate.
+"$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.RobotOpenAccessTestKt
+# Robot remote control: the gateway client against a local gateway over the real OkHttp, the address and token rules,
+# the MOSS-Live robot tools and prompt (robot mode off leaves session.update untouched), stop words and the stall guard.
+ROBOT_CP="$LIVE_HTTP_CP:system/audio-engine/out/tests/json-20240303.jar"
+"$KOTLINC" system/audio-engine/tests/robot/*.kt system/audio-engine/contract/org/agentos/audio/AudioContract.kt \
+  system/audio-engine/src/org/agentos/audio/RobotSettings.kt system/audio-engine/src/org/agentos/audio/RobotLink.kt \
+  system/audio-engine/src/org/agentos/audio/RobotControlBridge.kt system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt \
+  system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
+  -classpath "$ROBOT_CP" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/robot.jar
+"$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotProtocolTestKt
+"$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotControlBridgeTestKt
