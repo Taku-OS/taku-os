@@ -24,6 +24,10 @@ internal class RobotMode(val link: RobotLink, val fps: Int, val runner: RobotFas
  * command replaced by a newer one before it was sent is never sent. Following a started task to its
  * end runs beside that, and a stop never waits for any of it.
  *
+ * Only the task the gateway accepted last speaks for the robot ([running]). What comes back late for
+ * a task a newer one has replaced there (its poll failing, its last state, its result) ends that call
+ * and nothing else: it does not stop the robot, change the published link state or arm the reminder.
+ *
  * A stop is repeated until the gateway acknowledges it ([RobotStop]); from the moment one is issued
  * no heartbeat is sent until then, so a stop that cannot get through ends in the robot's watchdog
  * instead of being outlived by heartbeats. A stop the user made (GUI, Agent, voice, locking the
@@ -75,6 +79,8 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
         @Volatile var cancelled = false
         /** A newer task call replaced this one. */
         @Volatile var superseded = false
+        /** Sending it has ended: the gateway accepted or refused it, or it was never sent. Guarded by [lock]. */
+        var submitted = false
     }
 
     private val link = mode.link
@@ -86,6 +92,16 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     private val stopGeneration = AtomicLong()
     private val calls = LinkedHashMap<String, Call>()
     private var current: Call? = null
+    /**
+     * The task call the gateway accepted last: its task is the one the robot runs, or ran last. A task
+     * replaced at the gateway is no longer this, and its late poll answers are not the robot's any more.
+     */
+    private var running: Call? = null
+    /**
+     * [running]'s poll failed while a newer task command was accepted here and not sent yet. That
+     * command replaces the task at the gateway; if it turns out not to, [next] stops the robot.
+     */
+    private var unfollowed: Call? = null
     /**
      * Accepted calls still to be sent, oldest first, each with its arguments. Every [Runner.task] takes
      * the head while it holds [submitOrder], so whichever thread the runner starts first sends the
@@ -198,7 +214,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     /** Forgets the calls of a connection that is gone; their workers stop waiting and answer nobody. */
     private fun drop() {
         for(call in calls.values) call.cancelled = true
-        calls.clear(); current = null
+        calls.clear(); current = null; unfollowed = null
     }
 
     // --- Stop ---
@@ -221,15 +237,22 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
 
     /** A stop exists from here on: commands accepted before it never start, and no heartbeat leaves until it is confirmed. */
     private fun issue(latch: Boolean) {
-        stopGeneration.incrementAndGet()
         val note = synchronized(lock) {
-            stopIssued++; stopCode = ""
+            issued()
             if(!latch) false else {
                 if(inUtterance) latchedIn = utterance else if(!latched) latchedIn = -1L
                 !latched.also { latched = true }
             }
         }
         if(note) post(Signal.Note(MossRobotProtocol.NOTE_USER_STOPPED))
+    }
+
+    /** Call with [lock] held: the bookkeeping of a stop that is about to be sent. */
+    private fun issued() {
+        stopGeneration.incrementAndGet()
+        stopIssued++; stopCode = ""
+        // The stop covers whatever task nobody could follow.
+        unfollowed = null
     }
 
     /** One stop request. An answer confirms every stop issued before this request left. */
@@ -333,6 +356,12 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
             try { submit(head, args) } catch(error: Exception) { Sent(Answer(MossRobotProtocol.failure(head.tool, RobotCodes.UNREACHABLE, error.javaClass.simpleName))) }
         }
         val owner = call ?: return
+        // This command did not replace the task whose poll failed meanwhile, and no newer one is on its way to do so.
+        val orphaned = synchronized(lock) {
+            owner.submitted = true
+            (unfollowed != null && unfollowed === running && current.let { it == null || it.submitted }).also { if(it) issued() }
+        }
+        if(orphaned) runner.stop { send("task_poll_failed") }
         val answer = sent.answer ?: try { follow(owner, sent.taskId) }
             catch(error: Exception) { Answer(MossRobotProtocol.failure(owner.tool, RobotCodes.UNREACHABLE, error.javaClass.simpleName)) }
         finish(owner, answer)
@@ -393,6 +422,8 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
         if(!started.ok) return Sent(failed(tool, started))
         val taskId = started.body.optString("task_id")
         if(taskId.isEmpty()) return Sent(Answer(MossRobotProtocol.failure(tool, RobotCodes.UNREACHABLE, "invalid_response")))
+        // The gateway runs this task now, in place of any earlier one.
+        synchronized(lock) { running = call; unfollowed = null }
         if(tool == MossRobotProtocol.PLAY_MOTION && args.opt("loop") == true) {
             // A looping routine never finishes by itself; the model is told so instead of waiting for it.
             val result = MossRobotProtocol.done(tool, synchronized(lock) { lastState }, JSONObject().put("started", true).put("looping", true))
@@ -405,13 +436,24 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     /** Follows the started task [taskId] of [call] to its end. Not serialised: a newer command is sent while this waits. */
     private fun follow(call: Call, taskId: String): Answer {
         val tool = call.tool
-        fun failed(reply: RobotReply) = failed(tool, reply)
-        val waited = link.awaitTask(taskId, TASK_BUDGET_MS) { call.cancelled || synchronized(lock) { closed } }.also(::absorb)
-        if(!waited.ok) {
-            // The task was started and can no longer be followed: nobody would notice how it ends, so it ends now.
-            if(!call.cancelled && !synchronized(lock) { closed }) stop("task_poll_failed", latch = false)
-            return failed(waited)
+        val waited = link.awaitTask(taskId, TASK_BUDGET_MS) { call.cancelled || synchronized(lock) { closed } }
+        // Decided in one step with a newer command taking the robot over ([running], [current]).
+        var stop = false
+        val owned = synchronized(lock) {
+            if(running !== call) false else {
+                take(waited, stopped = false)
+                // The task was started and can no longer be followed: nobody would notice how it ends, so it ends
+                // now, unless a newer command is about to replace it at the gateway (then [next] decides).
+                if(!waited.ok && !call.cancelled && !closed) {
+                    if(current.let { it != null && it !== call && !it.submitted }) unfollowed = call
+                    else { issued(); stop = true }
+                }
+                true
+            }
         }
+        if(owned) publish()
+        if(stop) runner.stop { send("task_poll_failed") }
+        if(!waited.ok) return if(owned) failed(tool, waited) else replaced(tool)
         val task = waited.body.optJSONObject("task")
         if(task == null || task.optString("status") != "done") {
             return Answer(MossRobotProtocol.Result(JSONObject().put("ok", false).put("tool", tool).put("status", "running").put("motion_finished", false)
@@ -458,6 +500,8 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     /** The provider holds the answer [output] and the model was asked to go on: watch that it does. */
     fun delivered(output: Signal.Output, now: Long) {
         synchronized(lock) { graceUntil = now + GRACE_MS }
+        // The answer of a replaced call asks the model for nothing: the newer command's own answer decides what is watched.
+        if(!output.reply) return
         // A stop since the call ran: whatever the result asked for is void, and nothing is watched.
         if(output.stopGeneration != null && output.stopGeneration != stopGeneration.get()) { guard.disarm(); return }
         guard.arm(output.result.follow, stopGeneration.get(), now)
@@ -527,16 +571,19 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     private fun absorb(reply: RobotReply) = absorb(reply, stopped = false)
 
     private fun absorb(reply: RobotReply, stopped: Boolean) {
-        synchronized(lock) {
-            linkCode = reply.code.takeIf { it == RobotCodes.UNREACHABLE || it == RobotCodes.UNAUTHORIZED }.orEmpty()
-            if(stopped && reply.ok) held = true
-            // The gateway's counter restarts with the gateway: never trust an epoch across an outage.
-            if(reply.code == RobotCodes.UNREACHABLE) epoch = null
-            reply.state?.let { lastState = it }
-            val seen = ((reply.state?.opt("stop_epoch") ?: reply.body.opt("stop_epoch")) as? Number)?.toLong()
-            if(seen != null && (reply.code == RobotCodes.STOPPED || epoch.let { it == null || seen >= it })) { epoch = seen; epochAt = SystemClock.elapsedRealtime() }
-        }
+        synchronized(lock) { take(reply, stopped) }
         publish()
+    }
+
+    /** Call with [lock] held: takes in what [reply] says about the link and the robot. */
+    private fun take(reply: RobotReply, stopped: Boolean) {
+        linkCode = reply.code.takeIf { it == RobotCodes.UNREACHABLE || it == RobotCodes.UNAUTHORIZED }.orEmpty()
+        if(stopped && reply.ok) held = true
+        // The gateway's counter restarts with the gateway: never trust an epoch across an outage.
+        if(reply.code == RobotCodes.UNREACHABLE) epoch = null
+        reply.state?.let { lastState = it }
+        val seen = ((reply.state?.opt("stop_epoch") ?: reply.body.opt("stop_epoch")) as? Number)?.toLong()
+        if(seen != null && (reply.code == RobotCodes.STOPPED || epoch.let { it == null || seen >= it })) { epoch = seen; epochAt = SystemClock.elapsedRealtime() }
     }
 
     /** Publishes the link state when it changed. */
