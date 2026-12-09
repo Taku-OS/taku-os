@@ -89,13 +89,13 @@ final class VideoUnderstandClient {
     private static Config loadConfig(Path path) throws IOException {
         if (!Files.isRegularFile(path)) return new Config("", "", DEFAULT_GEMINI_MODEL);
         if (Files.size(path) > 8_192) throw new IOException("VIDEO_UNDERSTAND_CONFIG_INVALID");
-        try {
-            JSONObject obj = new JSONObject(Files.readString(path, StandardCharsets.UTF_8));
+        try (InputStream input = Files.newInputStream(path)) {
+            JSONObject obj = new JSONObject(BoundedUtf8.read(input, 8_192));
             return new Config(
                     obj.optString("supadataApiKey", "").trim(),
                     obj.optString("geminiApiKey", "").trim(),
                     obj.optString("geminiModel", DEFAULT_GEMINI_MODEL).trim());
-        } catch (JSONException invalid) {
+        } catch (JSONException | BoundedUtf8.LimitExceeded invalid) {
             throw new IOException("VIDEO_UNDERSTAND_CONFIG_INVALID");
         }
     }
@@ -179,7 +179,7 @@ final class VideoUnderstandClient {
         Path temporary = Files.createTempFile(path.getParent(), "video-understand-", ".tmp",
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         try {
-            Files.writeString(temporary, content.toString(), StandardCharsets.UTF_8);
+            Files.write(temporary, content.toString().getBytes(StandardCharsets.UTF_8));
             Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(temporary);
@@ -452,7 +452,9 @@ final class VideoUnderstandClient {
     }
 
     private static String readUtf8(File file) throws IOException {
-        return Files.readString(file.toPath(), StandardCharsets.UTF_8);
+        try (InputStream input = Files.newInputStream(file.toPath())) {
+            return BoundedUtf8.read(input, 8_192);
+        }
     }
 
     /** Host CLI entry point for verifying live video links without printing secrets. */

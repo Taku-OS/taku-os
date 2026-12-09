@@ -7,6 +7,7 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 final class PhoneNetwork {
@@ -16,7 +17,7 @@ final class PhoneNetwork {
         // The root Broker does not use Android VpnService's per-app routing.
         File setting = new File("/data/local/agentos/network-proxy");
         if (!setting.isFile()) return (HttpURLConnection) url.openConnection();
-        URI endpoint = new URI(Files.readString(setting.toPath()).trim());
+        URI endpoint = new URI(new String(Files.readAllBytes(setting.toPath()), StandardCharsets.UTF_8).trim());
         if (!"http".equals(endpoint.getScheme()) || endpoint.getHost() == null
                 || endpoint.getPort() < 1 || endpoint.getPort() > 65535 || endpoint.getUserInfo() != null) {
             throw new IOException("Invalid phone network proxy configuration");
