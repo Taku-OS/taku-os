@@ -78,8 +78,6 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
     /** Worker thread only. */
     private val guard = RobotStallGuard()
 
-    init { RobotRemote.session = this }
-
     // --- Lifecycle (driver worker, except where noted) ---
 
     /** The Live connection is ready: heartbeats start, so the robot's watchdog is armed from here on. */
@@ -89,6 +87,8 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
             linked = true
             ++beat
         }
+        // Registered once the session really runs, so a session that never connected is never asked.
+        RobotRemote.session = this
         publish()
         runner.heartbeat(HEARTBEAT_MS) { heartbeat(id) }
     }
