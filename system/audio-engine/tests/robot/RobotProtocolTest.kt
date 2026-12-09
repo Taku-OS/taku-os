@@ -170,6 +170,28 @@ fun main() {
     check(!result.output.getBoolean("ok") && !result.output.has("code") && result.follow == MossRobotProtocol.Follow.None) { "$outcome has no invented code: ${result.output}" }
   }
   check(MossRobotProtocol.taskResult(MossRobotProtocol.EXECUTE_MOTION, task("blocked", false)).follow == MossRobotProtocol.Follow.Move) { "blocked asks for a detour" }
+  // CON579-R1-M3: how the task ended outranks a fallen state. A stopped or failed task is reported, never retried by the model alone.
+  val down = JSONObject().put("mozi_mode", "FALLEN").put("is_moving", false).put("fallen", true)
+  for(tool in listOf(MossRobotProtocol.RECOVER, MossRobotProtocol.EXECUTE_MOTION)) {
+    for(outcome in listOf("stopped", "superseded_by_stop", "watchdog_stopped")) {
+      val result = MossRobotProtocol.taskResult(tool, task(outcome, false, down))
+      check(result.follow == MossRobotProtocol.Follow.None && result.output.getString("code") == RobotCodes.STOPPED && !result.output.getBoolean("ok") &&
+        result.output.getString("next") == MossRobotProtocol.NEXT_STOPPED + MossRobotProtocol.NEXT_LYING && result.output.getJSONObject("state").getBoolean("fallen")) { "$tool $outcome while down: ${result.output}" }
+    }
+    for(outcome in listOf("recover_failed", "failed", "timeout")) {
+      val result = MossRobotProtocol.taskResult(tool, task(outcome, false, down))
+      val next = result.output.getString("next")
+      check(result.follow == MossRobotProtocol.Follow.None && !result.output.getBoolean("ok") && !result.output.has("code") && result.output.getString("outcome") == outcome &&
+        next != MossRobotProtocol.NEXT_RECOVER && "right now" !in next && "user asks" in next) { "$tool $outcome while down: ${result.output}" }
+    }
+    for(outcome in listOf("estop", "disarm")) {
+      val result = MossRobotProtocol.taskResult(tool, task(outcome, false, down))
+      check(result.follow == MossRobotProtocol.Follow.None && result.output.getString("code") == RobotCodes.NOT_READY && "re-enabled" in result.output.getString("next")) { "$tool $outcome while down: ${result.output}" }
+    }
+  }
+  check(MossRobotProtocol.taskResult(MossRobotProtocol.RECOVER, task("recover_failed", false, down)).output.getString("next") == MossRobotProtocol.NEXT_RECOVER_FAILED &&
+    "unless the user asks" in MossRobotProtocol.NEXT_RECOVER_FAILED) { "a failed stand-up is reported and waits for the user" }
+  check(MossRobotProtocol.taskResult(MossRobotProtocol.EXECUTE_MOTION, task("blocked", false, down)).follow == MossRobotProtocol.Follow.Recover) { "a walk that ended on the floor still asks for recover" }
   check(MossRobotProtocol.taskResult(MossRobotProtocol.PLAY_MOTION, task("finished", true)).follow == MossRobotProtocol.Follow.None) { "a finished routine expects nothing" }
   val unreachable = MossRobotProtocol.failure(MossRobotProtocol.EXECUTE_MOTION, RobotCodes.UNREACHABLE, "SocketTimeoutException")
   check(!unreachable.output.getBoolean("ok") && unreachable.output.getString("code") == RobotCodes.UNREACHABLE && unreachable.follow == MossRobotProtocol.Follow.None) { "unreachable" }

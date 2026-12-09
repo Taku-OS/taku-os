@@ -14,7 +14,9 @@ open class WebSocket {
   var acceptSends = true
   fun send(value: String): Boolean { if(!acceptSends) return false; messages.add(value); return true }
   fun send(value: ByteString): Boolean { if(!acceptSends) return false; binary.add(value.toByteArray()); return true }
-  fun queueSize() = 0L
+  /** Bytes OkHttp would report as still queued for upload; tests raise it to model a congested socket. */
+  var queuedBytes = 0L
+  fun queueSize() = queuedBytes
   fun close(code: Int, message: String?) = true
   fun cancel() {}
 }

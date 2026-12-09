@@ -64,8 +64,28 @@ private fun run() {
   check(JSONObject(gateway.seen.last { it.path == "/api/robot/recover" }.body).keySet() == setOf("expected_stop_epoch")) { "recover body" }
   val play = bridge.playMotion(JSONObject().put("motion_name", "hiphop_dance").put("loop", false), 4L).kept()
   check(play.ok && bridge.awaitTask(play.body.getString("task_id"), 5_000L) { false }.kept().body.getJSONObject("task").getString("outcome") == "finished") { "play_motion" }
-  val gesture = bridge.gesture(JSONObject().put("gesture", "wave").put("duration_s", 2.6)).kept()
+  val gesture = bridge.gesture(JSONObject().put("gesture", "wave").put("duration_s", 2.6), 4L).kept()
   check(gesture.ok && gesture.body.getString("gesture") == "wave" && gesture.state != null) { "gesture: $gesture" }
+  val waved = JSONObject(gateway.seen.last { it.path == "/api/robot/gesture" }.body)
+  check(waved.keySet() == setOf("gesture", "duration_s", "expected_stop_epoch") && waved.get("expected_stop_epoch") == 4) { "gesture body carries the epoch: $waved" }
+  // CON579-R1-M2: a gesture sent before a stop reaches the gateway after it. The request is already
+  // at the gateway when the stop is confirmed on its own connection; released afterwards it must be refused.
+  val gesturesBefore = gateway.gestures.size
+  val staleEpoch = gateway.epoch
+  gateway.gestureArrived = java.util.concurrent.CountDownLatch(1); gateway.gestureGate = java.util.concurrent.CountDownLatch(1)
+  val lateGesture = AtomicReference<RobotReply>()
+  val waver = Thread { lateGesture.set(bridge.gesture(JSONObject().put("gesture", "wave"), staleEpoch)) }.apply { start() }
+  check(gateway.gestureArrived!!.await(3, java.util.concurrent.TimeUnit.SECONDS)) { "fixture: the gesture request is at the gateway" }
+  val stopFirst = bridge.stop().kept()
+  check(stopFirst.ok && gateway.epoch == staleEpoch + 1) { "the stop is confirmed while the gesture is still on its way: $stopFirst" }
+  gateway.gestureGate!!.countDown(); waver.join(5_000)
+  gateway.gestureGate = null; gateway.gestureArrived = null
+  val refusedGesture = lateGesture.get().kept()
+  check(refusedGesture.code == RobotCodes.STOPPED && refusedGesture.error == "superseded_by_stop" && refusedGesture.body.getLong("stop_epoch") == staleEpoch + 1) { "409 superseded_by_stop -> ROBOT_STOPPED: $refusedGesture" }
+  check(gateway.gestures.size == gesturesBefore) { "the late gesture never started: ${gateway.gestures}" }
+  check(bridge.gesture(JSONObject().put("gesture", "nod"), gateway.epoch).kept().ok && gateway.gestures.last() == "nod") { "a new gesture under the new epoch runs" }
+  gateway.epoch = 4L
+  println("PASS RobotControlBridge gesture epoch: a gesture that reaches the gateway after a confirmed stop is refused as ROBOT_STOPPED and never starts")
   println("PASS RobotControlBridge: execute_motion, recover, play_motion and gesture; a task is long-polled to its real outcome")
 
   // Error mapping.

@@ -29,6 +29,12 @@ internal class FakeRobotGateway(val token: String) : AutoCloseable {
   @Volatile var stateDelayMs = 0L
   /** Answers `state` with a body that is not the gateway's. */
   @Volatile var garbage = false
+  /** A gesture request that has arrived waits here before it is looked at, like one still on its way while a stop is served. */
+  @Volatile var gestureGate: java.util.concurrent.CountDownLatch? = null
+  /** Counted down when a gesture request arrived (before [gestureGate]). */
+  @Volatile var gestureArrived: java.util.concurrent.CountDownLatch? = null
+  /** Gestures really started, in order. */
+  val gestures = java.util.Collections.synchronizedList(ArrayList<String>())
 
   init {
     server.executor = Executors.newCachedThreadPool { Thread(it, "fake-robot-gateway").apply { isDaemon = true } }
@@ -82,8 +88,19 @@ internal class FakeRobotGateway(val token: String) : AutoCloseable {
       }
       path == "/api/robot/heartbeat" -> { synchronized(lock) { heartbeats++ }; reply(exchange, 200, JSONObject().put("ok", true).put("state", state())) }
       path == "/api/robot/gesture" -> {
-        val gesture = runCatching { JSONObject(body).optString("gesture") }.getOrDefault("")
-        if(gesture.isEmpty()) error(exchange, 400, "unknown_gesture") else reply(exchange, 200, JSONObject().put("ok", true).put("gesture", gesture).put("state", state()))
+        gestureArrived?.countDown()
+        gestureGate?.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        val request = runCatching { JSONObject(body) }.getOrNull() ?: return error(exchange, 400, "invalid_json")
+        // As the real gateway: the epoch is required, strictly an integer, and compared in one step with starting the gesture.
+        val expected = request.opt("expected_stop_epoch")
+        if(expected !is Int && expected !is Long || (expected as Number).toLong() < 0) return error(exchange, 400, "invalid_argument:expected_stop_epoch")
+        val gesture = request.optString("gesture")
+        if(gesture.isEmpty()) return error(exchange, 400, "unknown_gesture")
+        synchronized(lock) {
+          if(expected.toLong() != epoch) return error(exchange, 409, "superseded_by_stop", JSONObject().put("stop_epoch", epoch))
+          gestures.add(gesture)
+        }
+        reply(exchange, 200, JSONObject().put("ok", true).put("gesture", gesture).put("state", state()))
       }
       path in setOf("/api/robot/execute_motion", "/api/robot/recover", "/api/robot/play_motion") -> {
         val request = runCatching { JSONObject(body) }.getOrNull() ?: return error(exchange, 400, "invalid_json")

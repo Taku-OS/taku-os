@@ -30,7 +30,12 @@ private fun MossLiveDriver.outputs(call: String) = sent().count { it.optString("
 private fun MossLiveDriver.responseCreates(call: String) = sent().count { it.optString("action") == "response.create" && it.toString().contains("\"$call\"") }
 private fun MossLiveDriver.notes() = sent().filter { it.optString("action") == "session.thinking.append" }.map { it.toString() }
 private fun MossLiveDriver.commentaries() = sent().filter { it.optString("action") == "session.commentary.append" }.map { it.getString("content") }
-private fun tick(ms: Long) { SystemClock.now += ms }
+private val rigs = mutableListOf<Rig>()
+private val videoFrame = Class.forName("org.agentos.audio.MossLiveDriver\$Work\$Video").declaredConstructors.single().apply { isAccessible = true }
+/** One encoded camera frame handed to the driver's sender, as the capture's callback would queue it. */
+private fun Rig.frame(key: Boolean = true) { driver.invoke("sendVideo", videoFrame.newInstance(0L, 0L, "camera", 0L, key, byteArrayOf(1))) }
+/** Time passes; a running camera keeps delivering frames meanwhile ([Rig.frames] off models a camera that stopped delivering). */
+private fun tick(ms: Long) { SystemClock.now += ms; for(rig in rigs) if(rig.frames) rig.frame() }
 
 /** A scriptable gateway: counts what the driver asked of it and answers from its fields. No network. */
 private class FakeLink : RobotLink {
@@ -49,32 +54,51 @@ private class FakeLink : RobotLink {
   var recoverBumps = false
   var outcome = "arrived"
   val gestures = ArrayList<JSONObject>()
+  /** Every gesture request that arrived, refused ones included, with the epoch it carried. */
+  val gestureEpochs = ArrayList<Long>()
+  /** What reached the gateway and was acted on, in order: "stop", "gesture:<name>", "<kind>:<intent>". */
+  val order = java.util.Collections.synchronizedList(ArrayList<String>())
+  /** Run when a request has left the phone and not yet reached the gateway. */
+  var beforeGesture: (() -> Unit)? = null
+  var beforeState: (() -> Unit)? = null
+  var beforeStart: ((String) -> Unit)? = null
+  /** A recovery brings MOZI back to STAND; off models one that fails. */
+  var recoverStands = true
   private var tasks = 0
   private fun robotState(): JSONObject = JSONObject().put("mozi_mode", mode).put("is_moving", moving).put("fallen", mode == "FALLEN").put("stop_epoch", epoch)
     .put("cmd_seq", 1).put("vision_only", true).put("nav_status", "idle")
     .put("active_task", if(activeTask) JSONObject().put("task_id", "t-loop").put("kind", "play_motion").put("status", "running") else JSONObject.NULL)
   private fun answer(body: JSONObject = JSONObject()) = if(fail.isEmpty()) RobotReply("", body.put("ok", true)) else RobotReply(fail, error = "scripted")
   override fun health() = answer(JSONObject().put("api", "taku-robot/1"))
-  override fun state(): RobotReply { states++; return answer(JSONObject().put("state", robotState())) }
+  override fun state(): RobotReply { beforeState?.invoke(); states++; return answer(JSONObject().put("state", robotState())) }
   override fun heartbeat(): RobotReply { heartbeats++; return answer(JSONObject().put("state", robotState())) }
   override fun stop(): RobotReply {
     stops++
+    if(stopFail.isEmpty() && fail.isEmpty()) order.add("stop")
     if(stopFail.isNotEmpty()) return RobotReply(stopFail, error = "scripted")
     if(fail.isEmpty()) { epoch++; moving = false; activeTask = false }
     return answer(JSONObject().put("action", "stop").put("state", robotState()))
   }
   private fun start(kind: String, args: JSONObject, expected: Long): RobotReply {
+    beforeStart?.invoke(kind)
     if(fail.isNotEmpty()) return answer()
     if(expected != epoch) return RobotReply(RobotCodes.STOPPED, JSONObject().put("ok", false).put("error", "superseded_by_stop").put("stop_epoch", epoch), "superseded_by_stop")
     if(kind != "recover" && mode != "STAND") return RobotReply(RobotCodes.NOT_READY, error = "robot_not_ready:${mode.lowercase()}")
     started.add(kind to JSONObject(args.toString()).put("expected_stop_epoch", expected))
-    if(kind == "recover") { mode = "STAND"; if(recoverBumps) epoch++ }
+    order.add("$kind:${args.optString("intent")}")
+    if(kind == "recover") { if(recoverStands) mode = "STAND"; if(recoverBumps) epoch++ }
     return answer(JSONObject().put("task_id", "t-${++tasks}").put("stop_epoch", epoch))
   }
   override fun executeMotion(args: JSONObject, expectedStopEpoch: Long) = start("execute_motion", args, expectedStopEpoch)
   override fun recover(expectedStopEpoch: Long) = start("recover", JSONObject(), expectedStopEpoch)
   override fun playMotion(args: JSONObject, expectedStopEpoch: Long) = start("play_motion", args, expectedStopEpoch)
-  override fun gesture(args: JSONObject): RobotReply {
+  override fun gesture(args: JSONObject, expectedStopEpoch: Long): RobotReply {
+    beforeGesture?.invoke()
+    gestureEpochs.add(expectedStopEpoch)
+    if(fail.isNotEmpty()) return answer()
+    // As the gateway: compared with the current epoch in one step with starting the gesture.
+    if(expectedStopEpoch != epoch) return RobotReply(RobotCodes.STOPPED, JSONObject().put("ok", false).put("error", "superseded_by_stop").put("stop_epoch", epoch), "superseded_by_stop")
+    order.add("gesture:${args.optString("gesture")}")
     gestures.add(JSONObject(args.toString()))
     return answer(JSONObject().put("gesture", args.optString("gesture")).put("state", robotState()))
   }
@@ -102,7 +126,10 @@ private class ManualRunner : RobotFastPath.Runner {
 
 private val live = mutableListOf<LiveAudioEvent>()
 private fun robots() = live.filterIsInstance<LiveAudioEvent.Robot>()
-private class Rig(val driver: MossLiveDriver, val link: FakeLink, val runner: ManualRunner)
+private class Rig(val driver: MossLiveDriver, val link: FakeLink, val runner: ManualRunner) {
+  /** The camera delivers a frame whenever time passes ([tick]). */
+  var frames = true
+}
 private fun driver(robot: Boolean = true, video: String? = null, handshake: Boolean = false): Rig {
   val link = FakeLink(); val runner = ManualRunner()
   val driver = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = video), null,
@@ -119,7 +146,7 @@ private fun driver(robot: Boolean = true, video: String? = null, handshake: Bool
     driver.invoke("handleEvent", MossWireProtocol.Event.SessionUpdated(null))
   } else { driver.set("videoCodec", "h264"); driver.invoke("ready") }
   driver.drain()
-  return Rig(driver, link, runner)
+  return Rig(driver, link, runner).also { rigs.add(it) }
 }
 /** A robot call, run to its result, confirmed by the provider. */
 private fun Rig.complete(id: String, name: String, args: String = "{}") {
@@ -141,7 +168,202 @@ private fun Rig.turn() { driver.invoke("robotTurn", driver.fast(), SystemClock.n
  * the robot works, the local voice stop and the bounded stall reminders. Android, the socket and the
  * gateway are fakes; nothing here proves how the real provider reacts.
  */
-fun main() {
+
+// --- CON579-R1 regressions. Each fails on the code the review looked at. ---
+
+/** M1: the picture stops reaching the provider while MOZI moves -> one stop, and no heartbeat until it is confirmed. */
+private fun sightLoss() {
+  fun moving(): Rig = driver().also { it.frames = false; it.link.moving = true; it.link.activeTask = true; it.runner.beat!!(); it.driver.drain(); it.turn() }
+  fun Rig.congest() { (driver.get("socket") as WebSocket).queuedBytes = 200L * 1024; frame(); SystemClock.now += MossBackpressure.VIDEO_PAUSE_MS + 1; frame() }
+  // Upload congestion pauses video (200 KiB is below the audio limit, so the connection stays).
+  live.clear()
+  val jam = moving()
+  check(jam.driver.fast().moving() && jam.link.stops == 0) { "fixture: the gateway reports MOZI walking, the camera is flowing" }
+  jam.congest()
+  check((jam.driver.get("backpressure") as MossBackpressure).videoPaused && live.any { it is LiveAudioEvent.Video && it.reason == "NETWORK_THROTTLED" }) { "fixture: the real PAUSE branch ran" }
+  check(jam.link.stops == 1 && !jam.link.moving) { "video paused by congestion stops a moving robot: stops=${jam.link.stops}" }
+  val beats = jam.link.heartbeats
+  repeat(4) { SystemClock.now += 800; jam.frame(); jam.turn(); jam.runner.beat!!() }
+  check(jam.link.stops == 1) { "one stop per loss, not one per frame or tick: ${jam.link.stops}" }
+  check(jam.link.heartbeats == beats + 4) { "the confirmed stop lets the link's heartbeat go on (the robot stands)" }
+  jam.driver.say("往前走"); jam.complete("j-1", "robot_execute_motion", """{"intent":"drive","distance_cm":30}""")
+  check(jam.driver.outputFor("j-1")!!.getString("error") == "camera_backlogged" && jam.link.started.isEmpty()) { "no new walk while the picture is held back" }
+  // The picture returns: the user's next request is accepted again.
+  (jam.driver.get("socket") as WebSocket).queuedBytes = 0L
+  jam.frame(); SystemClock.now += MossBackpressure.VIDEO_RESUME_MS + 1; jam.frame()
+  check(!(jam.driver.get("backpressure") as MossBackpressure).videoPaused) { "fixture: video resumed" }
+  jam.driver.say("再往前走"); jam.complete("j-2", "robot_execute_motion", """{"intent":"drive","distance_cm":30}""")
+  check(jam.driver.outputFor("j-2")!!.getBoolean("ok") && jam.link.started.size == 1 && jam.link.stops == 1) { "after the picture is back a new request runs: ${jam.driver.outputFor("j-2")}" }
+  // The stop's answer is lost: nothing feeds the robot's watchdog, so the robot stops itself.
+  val deaf = moving()
+  deaf.link.stopFail = RobotCodes.UNREACHABLE
+  val deafBeats = deaf.link.heartbeats
+  deaf.congest()
+  check(deaf.link.stops == RobotStop.ATTEMPTS) { "the stop is tried ${RobotStop.ATTEMPTS} times: ${deaf.link.stops}" }
+  repeat(4) { SystemClock.now += 800; deaf.frame(); deaf.turn(); deaf.runner.beat!!() }
+  check(deaf.link.heartbeats == deafBeats) { "no heartbeat while the stop is unconfirmed: ${deaf.link.heartbeats - deafBeats}" }
+  check(deaf.link.stops == RobotStop.ATTEMPTS + 4) { "each heartbeat tick repeats the stop instead: ${deaf.link.stops}" }
+  // A call of ours under way (accepted, not finished) is stopped the same way.
+  val walk = driver().also { it.frames = false }
+  walk.driver.say("往前走"); walk.driver.call("j-3", "robot_execute_motion", """{"intent":"drive","distance_cm":100}""")
+  walk.congest()
+  check(walk.link.stops == 1) { "a walk accepted a moment before the picture went is stopped" }
+  walk.runner.run(); walk.driver.drain()
+  check(walk.link.started.isEmpty() && walk.driver.outputFor("j-3")!!.getString("code") == RobotCodes.STOPPED) { "and never starts: ${walk.driver.outputFor("j-3")}" }
+  // Privacy masking: the capture runs on with its frames withheld.
+  val mask = moving()
+  val io = LiveVideoIo.last!!
+  io.listener.masked(io.captures.last(), "camera", true, "PROTECTED_CONTENT"); mask.driver.drain()
+  check(mask.driver.get("videoProtectedMasked") == true && mask.link.stops == 1) { "a masked picture stops a moving robot: ${mask.link.stops}" }
+  mask.turn(); mask.turn()
+  check(mask.link.stops == 1) { "once" }
+  // No frame leaves for VIDEO_STALL_MS although the camera is on: a stalled encoder, frames dropped before the socket.
+  val stall = moving()
+  SystemClock.now += MossLiveDriver.VIDEO_STALL_MS - 100; stall.turn()
+  check(stall.link.stops == 0) { "a short gap between frames is not a loss" }
+  SystemClock.now += 200; stall.turn(); stall.turn()
+  check(stall.link.stops == 1) { "no frame for ${MossLiveDriver.VIDEO_STALL_MS} ms stops a moving robot once: ${stall.link.stops}" }
+  stall.driver.say("往前走"); stall.complete("j-4", "robot_execute_motion", """{"intent":"drive","distance_cm":30}""")
+  check(stall.driver.outputFor("j-4")!!.let { it.getString("code") == "CAMERA_UNAVAILABLE" && it.getString("error") == "camera_stalled" } && stall.link.started.isEmpty()) { "no walk on a frozen picture: ${stall.driver.outputFor("j-4")}" }
+  stall.frame()
+  stall.driver.say("往前走"); stall.complete("j-5", "robot_execute_motion", """{"intent":"drive","distance_cm":30}""")
+  check(stall.driver.outputFor("j-5")!!.getBoolean("ok")) { "frames again: walk" }
+  // An idle robot is left alone, and a session without robot mode degrades its video exactly as before.
+  val idle = driver().also { it.frames = false }
+  idle.turn(); idle.congest(); SystemClock.now += MossLiveDriver.VIDEO_STALL_MS + 1; idle.turn()
+  check(idle.link.stops == 0) { "nothing moves: no stop" }
+  live.clear()
+  val plain = driver(robot = false, video = "screen")
+  (plain.driver.get("socket") as WebSocket).queuedBytes = 200L * 1024
+  val shot = { plain.driver.invoke("sendVideo", videoFrame.newInstance(0L, 0L, "screen", 0L, true, byteArrayOf(1))) }
+  shot(); SystemClock.now += MossBackpressure.VIDEO_PAUSE_MS + 1; shot()
+  check(live.filterIsInstance<LiveAudioEvent.Video>().last().let { it.reason == "NETWORK_THROTTLED" && it.phase == "paused" } && plain.link.stops == 0 && robots().isEmpty()) { "robot mode off: video pauses, nothing else happens" }
+  println("PASS sight loss (M1): congestion pause, masking and a frame stall each stop a moving robot once; an unconfirmed stop gets no heartbeat; walking resumes with the picture")
+}
+
+/** M2: a gesture carries the stop epoch; one overtaken by a stop is refused by the gateway. */
+private fun gestureEpoch() {
+  val wave = driver()
+  wave.driver.say("挥挥手")
+  // The request has left the phone; the user's stop is confirmed before it reaches the gateway.
+  wave.link.beforeGesture = { wave.link.beforeGesture = null; check(wave.driver.fast().stopNow("user").ok) }
+  wave.driver.call("ge-1", "robot_gesture", """{"gesture":"wave"}"""); wave.runner.run(); wave.driver.drain()
+  check(wave.link.gestureEpochs == listOf(3L)) { "the gesture carried the epoch it was sent under: ${wave.link.gestureEpochs}" }
+  check(wave.link.order == listOf("stop") && wave.link.gestures.isEmpty()) { "a gesture that arrives after the stop does not start: ${wave.link.order}" }
+  check(wave.driver.outputFor("ge-1")!!.let { it.getString("code") == RobotCodes.STOPPED && !it.getBoolean("ok") }) { "409 superseded_by_stop -> ROBOT_STOPPED: ${wave.driver.outputFor("ge-1")}" }
+  wave.driver.say("再挥一次手"); wave.complete("ge-2", "robot_gesture", """{"gesture":"wave"}""")
+  check(wave.link.gestureEpochs.last() == 4L && wave.driver.outputFor("ge-2")!!.getBoolean("ok") && wave.link.gestures.size == 1) { "a new request under the new epoch runs" }
+  // The gateway's own stop (watchdog) moves the epoch as well.
+  wave.link.epoch = 9L
+  wave.complete("ge-3", "robot_gesture", """{"gesture":"nod"}""")
+  check(wave.link.gestures.size == 1 && wave.driver.outputFor("ge-3")!!.getString("code") == RobotCodes.STOPPED) { "a gesture planned before a watchdog stop is refused" }
+  println("PASS gesture epoch (M2): a gesture overtaken by a user or watchdog stop is refused by the gateway and answered ROBOT_STOPPED")
+}
+
+/** M3: a stopped or failed task is reported, not retried, also while MOZI lies on the floor. */
+private fun terminalOutcomes() {
+  for((outcome, code) in listOf("recover_failed" to "", "watchdog_stopped" to RobotCodes.STOPPED, "timeout" to "")) {
+    val down = driver()
+    down.link.mode = "FALLEN"; down.link.recoverStands = false; down.link.outcome = outcome
+    down.driver.say("站起来")
+    down.complete("tf-1", "robot_recover")
+    val out = down.driver.outputFor("tf-1")!!
+    check(!out.getBoolean("ok") && out.getString("outcome") == outcome && out.optString("code") == code && out.getJSONObject("state").getBoolean("fallen")) { "$outcome is reported as it is: $out" }
+    check(out.getString("next") != MossRobotProtocol.NEXT_RECOVER && "right now" !in out.getString("next") && "user asks" in out.getString("next")) { "$outcome: no immediate retry: $out" }
+    down.runner.beat!!(); down.driver.drain()
+    tick(RobotStallGuard.RECOVER_SILENCE_MS + 100); down.turn()
+    down.reply("run-tf", "它还躺在地上，没能站起来。"); tick(RobotStallGuard.RECOVER_REPLY_MS + 100); down.turn()
+    check(down.driver.commentaries().isEmpty()) { "$outcome: no reminder to recover follows: ${down.driver.commentaries()}" }
+    check(down.link.started.size == 1) { "$outcome: nothing was started again" }
+  }
+  val fell = driver()
+  fell.link.outcome = "fallen"; fell.driver.say("往前走")
+  fell.complete("tf-2", "robot_execute_motion", """{"intent":"drive","distance_cm":30}""")
+  check(fell.driver.outputFor("tf-2")!!.getString("next") == MossRobotProtocol.NEXT_RECOVER) { "a walk that ends in a fall still asks for recover" }
+  println("PASS terminal outcomes (M3): recover_failed, watchdog_stopped and timeout with MOZI down are reported without a retry order or a reminder")
+}
+
+/** Starts every task and stop on a thread of its own, like production. */
+private class ThreadRunner : RobotFastPath.Runner {
+  override fun stop(block: () -> Unit) { Thread(block).apply { isDaemon = true }.start() }
+  override fun task(block: () -> Unit) { Thread(block).apply { isDaemon = true }.start() }
+  override fun heartbeat(intervalMs: Long, beat: () -> Boolean) {}
+  override fun pause(ms: Long) {}
+}
+
+/** M4: commands reach the gateway in the model's order; a replaced command that was not sent yet is never sent. */
+private fun submissionOrder() {
+  val drive = """{"intent":"drive","distance_cm":30}"""; val turn = """{"intent":"turn","angle_deg":-30}"""
+  // The runner starts the newer task first.
+  val swap = driver()
+  swap.driver.say("往前走，不对，向左转")
+  swap.driver.call("o-old", "robot_execute_motion", drive); swap.driver.call("o-new", "robot_execute_motion", turn)
+  swap.runner.tasks.removeLast().invoke(); swap.runner.run(); swap.driver.drain()
+  check(swap.link.order == listOf("execute_motion:turn")) { "only the newer command reaches the gateway: ${swap.link.order}" }
+  check(swap.driver.outputFor("o-old")!!.getString("outcome") == "preempted" && swap.driver.outputFor("o-new")!!.getBoolean("ok")) { "both are answered" }
+  swap.driver.event(MossWireProtocol.Event.ItemCreated("o-old")); swap.driver.event(MossWireProtocol.Event.ItemCreated("o-new"))
+  check(swap.driver.responseCreates("o-old") == 0 && swap.driver.responseCreates("o-new") == 1) { "only the newer one asks the model to go on" }
+  // A gesture and a walk keep their order too.
+  val mixed = driver()
+  mixed.driver.say("挥手然后往前走")
+  mixed.driver.call("o-g", "robot_gesture", """{"gesture":"wave"}"""); mixed.driver.call("o-w", "robot_execute_motion", drive)
+  mixed.runner.tasks.removeLast().invoke(); mixed.runner.run(); mixed.driver.drain()
+  check(mixed.link.order == listOf("gesture:wave", "execute_motion:drive")) { "acceptance order: ${mixed.link.order}" }
+
+  // Real threads from here on.
+  class Threaded(val link: FakeLink = FakeLink()) {
+    val outputs = java.util.concurrent.LinkedBlockingQueue<RobotFastPath.Signal.Output>()
+    val fast = RobotFastPath(RobotMode(link, 4, ThreadRunner())) { if(it is RobotFastPath.Signal.Output) outputs.add(it) }
+    fun output(): RobotFastPath.Signal.Output = outputs.poll(5, java.util.concurrent.TimeUnit.SECONDS) ?: error("no answer within 5 s")
+  }
+  fun gate() = java.util.concurrent.CountDownLatch(1)
+  // The older command's state read is slow; the newer one is accepted meanwhile.
+  val slowState = Threaded()
+  val inState = gate(); val stateGate = gate()
+  slowState.link.beforeState = { slowState.link.beforeState = null; inState.countDown(); stateGate.await() }
+  slowState.fast.toolCall(1L, "ss-old", MossRobotProtocol.EXECUTE_MOTION, drive)
+  check(inState.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "fixture: the older command is reading the state" }
+  slowState.fast.toolCall(1L, "ss-new", MossRobotProtocol.EXECUTE_MOTION, turn)
+  Thread.sleep(150)
+  check(slowState.link.order.isEmpty()) { "the newer command does not overtake: ${slowState.link.order}" }
+  stateGate.countDown()
+  val stateAnswers = listOf(slowState.output(), slowState.output()).associateBy { it.callId }
+  check(slowState.link.order == listOf("execute_motion:turn")) { "the replaced command is not sent after its slow state read: ${slowState.link.order}" }
+  check(stateAnswers["ss-old"]!!.let { it.result.output.getString("outcome") == "preempted" && !it.reply } && stateAnswers["ss-new"]!!.result.output.getBoolean("ok")) { "answers" }
+  // The older command's submit is slow: it was already on its way, so it lands first and the newer one replaces it at the gateway.
+  val slowSubmit = Threaded()
+  val inSubmit = gate(); val submitGate = gate()
+  slowSubmit.link.beforeStart = { slowSubmit.link.beforeStart = null; inSubmit.countDown(); submitGate.await() }
+  slowSubmit.fast.toolCall(1L, "sb-old", MossRobotProtocol.EXECUTE_MOTION, drive)
+  check(inSubmit.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "fixture: the older command is being submitted" }
+  slowSubmit.fast.toolCall(1L, "sb-new", MossRobotProtocol.EXECUTE_MOTION, turn)
+  Thread.sleep(150)
+  check(slowSubmit.link.order.isEmpty()) { "the newer command waits for the one already on its way: ${slowSubmit.link.order}" }
+  submitGate.countDown()
+  slowSubmit.output(); slowSubmit.output()
+  check(slowSubmit.link.order == listOf("execute_motion:drive", "execute_motion:turn")) { "the newer command is the last the gateway hears: ${slowSubmit.link.order}" }
+  // A stop never waits in that line.
+  val urgent = Threaded()
+  val inSlow = gate(); val slowGate = gate()
+  urgent.link.beforeStart = { urgent.link.beforeStart = null; inSlow.countDown(); slowGate.await() }
+  urgent.fast.toolCall(1L, "ur-old", MossRobotProtocol.EXECUTE_MOTION, drive)
+  check(inSlow.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "fixture: a submit is in flight" }
+  urgent.fast.toolCall(1L, "ur-new", MossRobotProtocol.EXECUTE_MOTION, turn)
+  val began = System.nanoTime()
+  val reply = urgent.fast.stopNow("user")
+  val stopMs = (System.nanoTime() - began) / 1_000_000
+  check(reply.ok && urgent.link.order == listOf("stop") && stopMs < 1_000) { "the stop went out while a submit was still in flight: $stopMs ms ${urgent.link.order}" }
+  slowGate.countDown()
+  val stopped = listOf(urgent.output(), urgent.output())
+  check(urgent.link.order == listOf("stop") && stopped.all { it.result.output.getString("code") == RobotCodes.STOPPED }) { "nothing accepted before the stop starts after it: ${urgent.link.order}" }
+  println("PASS submission order (M4): reversed scheduling, a slow state read and a slow submit never let an older command land after a newer one; a stop does not queue")
+}
+
+fun main(args: Array<String>) {
+  if(args.isNotEmpty()) {
+    for(name in args) when(name) { "m1" -> sightLoss(); "m2" -> gestureEpoch(); "m3" -> terminalOutcomes(); "m4" -> submissionOrder(); else -> error("unknown section $name") }
+    return
+  }
   // --- Robot mode off: nothing robot-related exists ---
   val off = driver(robot = false, handshake = true)
   val update = off.driver.sent().single { it.optString("action") == "session.update" }
@@ -638,5 +860,6 @@ fun main() {
     fps(driver(robot = false, handshake = true)) == MossWireProtocol.SCREEN_FPS) { "a session without robot mode asks for what it always did" }
   println("PASS small rules: gesture fenced by stops, arguments checked before any request, recover's advanced epoch used, camera rate advertised from the start")
   check(live.none { it is LiveAudioEvent.Tool }) { "no robot call ever became a Tool event" }
+  sightLoss(); gestureEpoch(); terminalOutcomes(); submissionOrder()
   println("PASS MossLiveRobotTest")
 }
