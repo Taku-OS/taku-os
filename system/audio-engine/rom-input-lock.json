@@ -74,8 +74,8 @@
     "system/audio-engine/src/org/agentos/audio/FalMessagePack.kt": "254511ccb02061e19d6350065a56ce183d352e10db7b2a5fbc07fb05245f99c2",
     "system/audio-engine/src/org/agentos/audio/FeedGate.kt": "0f13b57629775c6888b3a86b247a33e2ace030c21aece2ff34db75a11421e387",
     "system/audio-engine/src/org/agentos/audio/FileSpeechSegments.kt": "99a7e07aa6a2794d586dc85cc01c5549147c50ce7a51c7255de3ab19621323ff",
-    "system/audio-engine/src/org/agentos/audio/GeminiLiveDriver.kt": "e4f5ee7093c61c8454ee15a2af12e5c7d41b2de770d2d5fcb09974ee1b5cabb0",
-    "system/audio-engine/src/org/agentos/audio/GrokLiveDriver.kt": "f8ca980cb53b61f278691783a99ce69c9baa010d78d7645494ad81180511d516",
+    "system/audio-engine/src/org/agentos/audio/GeminiLiveDriver.kt": "c19d1205a4b4fb74889847c531792f0cd4979eec3199d4a19f3f469369dca0db",
+    "system/audio-engine/src/org/agentos/audio/GrokLiveDriver.kt": "c04145e57a57db9f7090b0e13393c12eba6542b109bac17519a565b7a0c7fe9f",
     "system/audio-engine/src/org/agentos/audio/GrokSession.kt": "5d151d9dfeef53091d8b04826596dd566ddb57cda3447324ed4970344cf02845",
     "system/audio-engine/src/org/agentos/audio/HybridTranslation.kt": "e1f904b1a5ce380b51ca10a424d709f7f08793d2d728bc031da52eac4c42d962",
     "system/audio-engine/src/org/agentos/audio/KokoroDriver.kt": "c0cb678772bc2a6cf91b18dbd71575338fad3ecddfdd3f1aaa6e5f153a0f7982",
@@ -125,12 +125,12 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "62ce32e1b8e6f776a0a6bfc9ec3962c6f47d5e33bd95b935d493d4f6a9207b35",
+      "sha256": "cdd3affa1639a9bbf05a572cfb6bfcd3a41a26a20725e366d7ff5098073cbc77",
       "bytes": 34908140
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "2fe6724bd2c64864a018a5a3356cfb36b1faba0213d09ea4e6fd0070dbf3a21e",
+      "sha256": "03bda8ef381e99ab01c1aa103c3f32fb74116110147b9f5465c68e7bc790ccf3",
       "bytes": 1812179
     },
     {
@@ -2118,7 +2118,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "8f964925782bc19f6ecb23f321364a45cdaa03daafff026cd6aff8a72fa0f6f0",
+    "classes.dex": "195cd6e572b7c3d8eccdf5488c750ccc4e5e2057bcaf480937858e6a7572ac4d",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
     "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f",
