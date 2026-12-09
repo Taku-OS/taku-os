@@ -33,10 +33,19 @@ package org.agentos.audio
  * ```
  *
  * A Detached call holds the robot like an Owning one, at the user's request, and is healthy: nothing
- * that happens to another call stops it. It differs in two ways. Nobody polls it, so the end of its
- * motion is learned from a heartbeat sent after it detached that shows no task and no movement
- * ([rested]); that end is not spoken about. And once its answer is posted the provider has nothing
- * left to cancel: a cancel for its id is not a robot call's any more ([cancel] returns null).
+ * that happens to another call stops it. It differs in two ways. Its call is over, so the end of its
+ * motion has no tool call left to answer: once a heartbeat sent after it detached shows no task and
+ * no movement, the fast path reads how the task ended and reports it here ([ended]), and the model
+ * hears of it as a late result (a trusted note; see below). And once its answer is posted the
+ * provider has nothing left to cancel: a cancel for its id is not a robot call's any more ([cancel]
+ * returns null).
+ *
+ * A late result is told once, and only for the motion that still held the robot when it ended: not
+ * after any stop, not once the gateway accepted another command, not for a cancelled call, not after
+ * the user's stop or with the connection it was answered on gone. Like any result it is aloud (the
+ * model gets a turn and the stall guard watches) unless it asks for nothing, and it waits for a
+ * command on its way: when the gateway accepts that one, the old motion's end is not the model's
+ * business any more and is not told at all.
  *
  * `robot_gesture` is not a task: it goes Queued, Submitting, Done or Refused, never holds the robot
  * and is always answered at once and aloud.
@@ -84,14 +93,17 @@ package org.agentos.audio
  * |---|---|---|---|
  * | [cancel] of its id after its answer was posted | unchanged | none | none: the call is not pending, the cancel is not taken (null) |
  * | [cancel] of its id while its answer is parked behind a command on its way | unchanged; it is the orphan, like a cancelled Owning call | owed | none: the parked answer is dropped |
- * | [rested] (a heartbeat sent after it detached shows no task and no movement: it finished, fell or was halted by the robot) | nobody: it is Done | none | none; the fall shows in the published robot state |
+ * | [ended] (a heartbeat sent after it detached shows no task and no movement; the task's record, or failing that the robot state, says how it ended) | nobody: it is Done | none | its late result, once: aloud for a fall, a walk that ended or stopped short and a stop made at the robot; quiet for a routine that just finished |
+ * | [ended] again, or for a call that is not the Detached holder (stopped, replaced, already told) | unchanged | none | none |
+ * | [ended] with nothing to tell (the gateway replaced the task), for a cancelled call, after the user's stop or without its connection | nobody: it is Done | none | none |
+ * | [ended] while a later command is on its way | nobody: it is Done | none | the late result waits for that command: accepted, it is dropped; refused or never sent, it is told aloud; lost, the owed stop drops it |
  * | [accept], [cancel] or [launch] drop of another call that was never sent | unchanged | none | none for the Detached call: it has its answer |
  * | [submitted] Accepted for a later command | that command; the Detached call is Replaced | none | none for the Detached call; a held-back answer of it is released quietly |
  * | [submitted] Refused for a later command | unchanged: it holds on | none | the refusal, aloud |
  * | [submitted] Lost for a later command | unknown | owed, as for any lost submit | the failure, aloud |
  * | [cancel] of a later command on the wire | unchanged | none now; that command's outcome decides (Accepted or Lost: orphan; Refused: nothing) | none |
- * | [stop] (user, model, lifecycle, picture lost, lock, standby) | nobody: it is Stopped | this is the stop | none of its own |
- * | [drop] (connection gone) | unchanged until the stop that follows | the caller stops | none |
+ * | [stop] (user, model, lifecycle, picture lost, lock, standby) | nobody: it is Stopped | this is the stop | none of its own, and no late result: what the gateway reports for it afterwards is dropped |
+ * | [drop] (connection gone) | unchanged until the stop that follows | the caller stops | none, and no late result |
  *
  * "Owed" means: sent now when there is no [successor], else left to its outcome. "Aloud" means
  * `reply` (the driver sends `response.create` and arms the stall guard from the result's follow);
@@ -113,8 +125,12 @@ package org.agentos.audio
  *   was dropped.
  * - I5 voice: the task that held the robot to its end is answered aloud, once; a task the gateway
  *   replaced is answered quietly; a cancelled call is not answered; every other call is answered.
+ *   The same for a motion that outlived its call: when it ends by itself while it still holds the
+ *   robot, its end is told exactly once, as a late result; never after a stop, a replacement, a
+ *   cancel, the user's stop or the loss of its connection, and never twice however many reports of
+ *   its end arrive (heartbeats, the task's record, in any order).
  * - I6 state: [active] names a pending call while one moves or is about to move the robot, and
- *   [detached] names the answered call whose motion holds the robot, until a heartbeat saw it end.
+ *   [detached] names the answered call whose motion holds the robot, until its end was reported.
  */
 internal class RobotOwnership<R> {
     enum class Phase { Queued, Submitting, Owning, Detached, Replaced, Stopped, Refused, Lost, Dropped, Done }
@@ -137,15 +153,20 @@ internal class RobotOwnership<R> {
         /** A newer task call was accepted here while this one was still Queued: it is not sent. */
         var superseded = false
             internal set
+        /** The gateway's id of the task this call started, kept by the caller to read how the task ended. */
+        @Volatile var taskId = ""
     }
 
-    /** An answer to post now. [aloud]: the model is asked to go on from it. */
-    class Release<R>(val call: Call, val answer: R, val aloud: Boolean)
+    /**
+     * An answer to post now. [aloud]: the model is asked to go on from it. [late]: the call was
+     * answered long ago (Detached) and this is how its motion ended, so there is no call to answer.
+     */
+    class Release<R>(val call: Call, val answer: R, val aloud: Boolean, val late: Boolean = false)
 
     /** What a transition asks the fast path to do: send a stop ([stop] is its reason), then post [answers] in order. */
     class Effects<R>(val stop: String?, val answers: List<Release<R>>)
 
-    private class Parked<R>(val call: Call, val answer: R)
+    private class Parked<R>(val call: Call, val answer: R, val late: Boolean = false)
 
     /** Bumped by every stop. A call stamped with an older value is never sent. */
     var generation = 0L
@@ -213,7 +234,8 @@ internal class RobotOwnership<R> {
                 last = call; call.phase = Phase.Owning
                 // The gateway replaced whatever ran: nothing is left to stop, and what ended before is not the model's business any more.
                 orphan = null
-                for(old in parked) emit(old.call, old.answer, aloud = false)
+                // A late result held back for this command is dropped: no call waits for it, and the model has moved on.
+                for(old in parked) if(!old.late) emit(old.call, old.answer, aloud = false)
                 parked.clear()
                 // Cancelled while its answer was on the way: it holds the robot with nobody waiting for it.
                 if(call.cancelled) orphan = "provider_cancel"
@@ -243,12 +265,27 @@ internal class RobotOwnership<R> {
     }
 
     /**
-     * A heartbeat that left after [call] was seen [detached] came back with no task and no movement at
-     * the gateway: its motion ended by itself. A report asked for earlier says nothing about it, which
-     * is why the caller names the call it asked about.
+     * A report that left after [call] was seen [detached] says its motion is over at the gateway (a
+     * heartbeat with no task and no movement, the task's own record). A report asked for earlier says
+     * nothing about it, which is why the caller names the call it asked about.
+     *
+     * [answer] is its late result, or null when there is nothing to tell (the gateway replaced the
+     * task). [quiet]: it asks the model for nothing. [barred]: the caller may not speak for the call
+     * now (the user's stop latch is set, or the connection it was answered on is gone).
+     *
+     * Only the motion that still holds the robot has an end to tell, and it is told once: a call that
+     * was stopped, replaced or already reported is left alone, whatever arrives for it.
      */
-    fun rested(call: Call): Effects<R> {
-        if(last === call && call.phase == Phase.Detached) call.phase = Phase.Done
+    fun ended(call: Call, answer: R?, quiet: Boolean, barred: Boolean): Effects<R> {
+        if(last === call && call.phase == Phase.Detached) {
+            call.phase = Phase.Done
+            if(answer != null && !closed && !barred && !call.cancelled && call.stopGeneration == generation) when {
+                quiet -> out.add(Release(call, answer, aloud = false, late = true))
+                // A command on its way decides, as for any result: accepted, the model has moved on.
+                heir(call) != null -> parked.add(Parked(call, answer, late = true))
+                else -> out.add(Release(call, answer, aloud = true, late = true))
+            }
+        }
         return effects()
     }
 
@@ -274,9 +311,10 @@ internal class RobotOwnership<R> {
         return effects()
     }
 
-    /** The connection that asked is gone: nobody is answered. The caller stops the robot. */
+    /** The connection that asked is gone: nobody is answered, and a motion that outlived its call has nobody to report to. The caller stops the robot. */
     fun drop() {
         for(call in calls.values) call.cancelled = true
+        last?.takeIf { it.phase == Phase.Detached }?.cancelled = true
         calls.clear(); parked.clear()
     }
 
@@ -290,7 +328,7 @@ internal class RobotOwnership<R> {
 
     /**
      * The answered call whose motion still holds the robot (a looping routine, a task past its wait), or
-     * null. It counts as moving like [active], and is what a heartbeat's report is asked about ([rested]).
+     * null. It counts as moving like [active], and is what a heartbeat's report is asked about ([ended]).
      */
     fun detached(): Call? = last?.takeIf { it.phase == Phase.Detached }
 
@@ -365,7 +403,9 @@ internal class RobotOwnership<R> {
             if(reason != null) { owed = owed ?: reason; fence() }
         }
         if(heir(null) != null) return
-        for(held in parked.asReversed()) emit(held.call, held.answer, aloud = true)
+        for(held in parked.asReversed()) if(!held.late) emit(held.call, held.answer, aloud = true)
+        // A late result comes after its own call's answer, and is only true while no stop came since its motion was accepted.
+        for(held in parked) if(held.late && held.call.stopGeneration == generation) out.add(Release(held.call, held.answer, aloud = true, late = true))
         parked.clear()
     }
 

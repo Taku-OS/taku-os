@@ -1342,6 +1342,15 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 markActivity()
                 send(MossWireProtocol.toolOutput(answer.callId, answer.result.output))
             }
+            // The end of a motion whose call was answered long ago: no call is left to answer, so the result goes in as trusted
+            // context and, when it needs acting on, a commentary turn. Like an answer it belongs to its connection, and it is
+            // dropped when a stop or a newer command came since ([RobotFastPath.late]); it is never kept for the next connection.
+            is RobotFastPath.Signal.Late -> if(signal.generation == generation.get() && connected && !muted.get() &&
+                robot?.late(signal, SystemClock.elapsedRealtime()) == true) {
+                Log.i("AudioLive", "provider=moss-live robotLateResult aloud=${signal.aloud}")
+                robotContext(signal.text)
+                if(signal.aloud) { markActivity(); robotNudge(robot, SystemClock.elapsedRealtime()) }
+            }
             // Kept for the next ready connection when there is none now; only the newest matters.
             is RobotFastPath.Signal.Note -> if(connected && !muted.get() && connectionGeneration == generation.get()) robotContext(signal.text)
                 else if(!stopped.get()) robotNote = signal.text
@@ -1364,6 +1373,14 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(locked && !robotLocked) { fast.stop("device_locked", latch = true); robotSeeing = false }
         robotLocked = locked
         robotSight(now)
+        robotNudge(fast, now)
+    }
+
+    /**
+     * Gives the model a turn about the robot when one is due and nobody is speaking: for a late result
+     * (a motion that ended after its call was answered), or as the bounded reminder of a stalled goal.
+     */
+    private fun robotNudge(fast: RobotFastPath, now: Long) {
         val audio = io ?: return
         val watching = robotSeeing
         // MOSS-Live has no text input: commentary is the only message that makes the model take a turn.

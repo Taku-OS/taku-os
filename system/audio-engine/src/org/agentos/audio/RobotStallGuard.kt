@@ -5,7 +5,8 @@ package org.agentos.audio
  * Keeps a multi-step robot goal from stalling. After a result that expects another tool call (the
  * robot stopped short of the goal, or fell), the model sometimes only says "I'll keep going", or says
  * nothing. This decides when to remind it, at most [maxNudges] times per episode. A new user input
- * ends the episode; any robot tool call disarms it. One thread only (the driver's worker).
+ * ends the episode; any robot tool call disarms it. It also holds the one turn a late result asks
+ * for until nobody speaks ([announce]). One thread only (the driver's worker).
  */
 internal class RobotStallGuard(private val maxNudges: Int = MAX_NUDGES) {
     private var follow = MossRobotProtocol.Follow.None
@@ -17,7 +18,23 @@ internal class RobotStallGuard(private val maxNudges: Int = MAX_NUDGES) {
     private var nudgeAt = 0L
     var nudges = 0
         private set
+    /** The turn of a late result that is still to be given ([announce]), and what that result asks for. */
+    private var cue: String? = null
+    private var cueFollow = MossRobotProtocol.Follow.None
     val armed: Boolean get() = follow != MossRobotProtocol.Follow.None
+    /** A late result waits for a quiet moment to be told. */
+    val waiting: Boolean get() = cue != null
+
+    /**
+     * A result with no call left to answer (the motion outlived its call) reached the model as silent
+     * context. [text] gives the model its turn for it: [due] hands it out as soon as nobody speaks,
+     * once, and from then on the result is watched like any other that asks for [next]. It is not a
+     * reminder and does not count as one.
+     */
+    fun announce(text: String, next: MossRobotProtocol.Follow, stopGeneration: Long) {
+        disarm()
+        cue = text; cueFollow = next; generation = stopGeneration
+    }
 
     /** A result asking for [next] reached the model (generation [stopGeneration]). */
     fun arm(next: MossRobotProtocol.Follow, stopGeneration: Long, now: Long) {
@@ -34,7 +51,7 @@ internal class RobotStallGuard(private val maxNudges: Int = MAX_NUDGES) {
     fun userInput() = disarm(resetEpisode = true)
 
     fun disarm(resetEpisode: Boolean = false) {
-        follow = MossRobotProtocol.Follow.None; silentAt = 0L; nudgeAt = 0L
+        follow = MossRobotProtocol.Follow.None; silentAt = 0L; nudgeAt = 0L; cue = null
         if(resetEpisode) nudges = 0
     }
 
@@ -57,6 +74,13 @@ internal class RobotStallGuard(private val maxNudges: Int = MAX_NUDGES) {
      * [moving], and is dropped when the robot's state no longer matches what the reminder is about.
      */
     fun due(now: Long, stopGeneration: Long, speaking: Boolean, moving: Boolean, fallen: Boolean): String? {
+        cue?.let { text ->
+            if(stopGeneration != generation) { disarm(); return null }
+            if(speaking || moving) return null
+            arm(cueFollow, generation, now)
+            cue = null
+            return text
+        }
         if(!armed) return null
         if(stopGeneration != generation) { disarm(); return null }
         val at = if(nudgeAt != 0L) nudgeAt else silentAt
