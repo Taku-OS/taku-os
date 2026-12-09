@@ -21,7 +21,8 @@ Original vectors exported from the Figma "Chat Polish" section
 | `photos.svg` | Photos (1482:2660) |
 | `files.svg` | File attachment (1482:2669) |
 | `plugins.svg` | Plugins (1482:2575) |
-| `connectors.svg` | The sidebar's Connector row. Not a Figma component yet: a link glyph drawn to the Plugins icon's 24 dp frame and 2 dp round stroke, to be replaced when the design adds one |
+| `connectors.svg` | The sidebar's Connector row: Lucide `cable` (lucide.dev, ISC licence), unmodified; it paints in `currentColor` |
+| `loader.svg` | The spinner before a Connector button's label while an app is being authorized: Lucide `loader`, unmodified |
 | `panels.svg` / `panelsSmall.svg` | Panels (1482:2564), 24 dp and the 18 dp panel-chip glyph (1482:2639) |
 | `settings.svg` | Settings (339:31) |
 | `search.svg` / `searchField.svg` | Search (1:3393), 24 dp and the 18 dp Surface/500 field glyph (2-2) |

@@ -53,6 +53,26 @@ export const connectorDescriptions: Record<string, {en: string; zh: string}> = {
   'google-ads': {en: 'View campaigns and results', zh: '查看广告系列和效果'},
 };
 
+/**
+ * The tile behind an app's logo is the logo's own ground: white for most, and the colour the
+ * artwork itself is drawn on where it brings one (Figma's black square).
+ */
+const tileColors: Record<string, string> = {figma: '#000000'};
+export const connectorTileColor = (app: Pick<ConnectorApp, 'id'>): string => tileColors[app.id] ?? '#FFFFFF';
+
+/**
+ * What the button at the end of a row says and does (Mobile Button, 32 dp):
+ * `connect` (Secondary) for an app that is not connected; `authorize` (Attention) when a sign-in
+ * was started and not finished or must be done again; `authorizing` (Attention with a spinner)
+ * while that sign-in is being opened; `connected` (Disabled style) once it is.
+ */
+export type ConnectorButton = 'connect' | 'authorize' | 'authorizing' | 'connected';
+export function connectorButton(app: Pick<ConnectorApp, 'state'>, busy: boolean): ConnectorButton {
+  if (app.state === 'connected') return 'connected';
+  if (busy) return 'authorizing';
+  return app.state === 'authorizing' ? 'authorize' : 'connect';
+}
+
 export function connectorDescription(app: Pick<ConnectorApp, 'id'>, language: Language): string {
   return connectorDescriptions[app.id]?.[language] ?? '';
 }

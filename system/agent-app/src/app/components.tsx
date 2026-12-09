@@ -43,7 +43,8 @@ export default function ComponentsPage() {
 function ConnectorsShot({variant}: {variant: string}) {
   const [gateway] = useState(() => createFixtureConnectorGateway(variant === 'signed-out' || variant === 'new' || variant === 'unavailable' ? variant : 'connected'));
   // On a device the page sits on the chat's blurred window; the catalog stands in its dark fallback.
-  return <View style={styles.dark}><ConnectorsScreen gateway={gateway}/></View>;
+  // `connected` also shows Discord as it is while its sign-in is being opened, so all four buttons are on one page.
+  return <View style={styles.dark}><ConnectorsScreen gateway={gateway} authorizing={variant === 'connected' ? 'discord' : ''}/></View>;
 }
 
 /** `?permissions=deny|manual|auto|yolo`: the App permissions screen on the deterministic fixture (never on-device). */

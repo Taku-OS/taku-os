@@ -5,7 +5,7 @@
  * signing in but has not finished, or must sign in again) or Connected (tap to disconnect).
  */
 import React, {useEffect, useState} from 'react';
-import {ActivityIndicator, BackHandler, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import {ActivityIndicator, Animated, BackHandler, Easing, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useLocales} from 'expo-localization';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
@@ -16,6 +16,7 @@ import {DeleteDialog, PageHeader} from '../chat/ChatOverlays';
 import {chatBlur, chatColors, chatType, themedStyles, useChatAppearance} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
+import {useMotionAllowed} from '../chat/useMotionAllowed';
 import {useImeBottom} from '../chat/useImeBottom';
 import {languageFor} from '../i18n';
 import {containsChinese} from '../theme';
@@ -23,13 +24,16 @@ import {AgentGatewayError} from '../native/agent';
 import {useTakuFonts} from '../theme/useTakuFonts';
 import {SectionTitle} from '../plugins/PluginUi';
 import {ConnectorLogo} from './ConnectorLogo';
-import {connectedApps, connectorDescription, connectorErrorKey, connectorSections, connectorServiceKey, type ConnectorApp} from './model';
+import {connectedApps, connectorButton, connectorDescription, connectorErrorKey, connectorSections, connectorServiceKey, connectorTileColor, type ConnectorApp} from './model';
 import {connectorErrorCode, connectorGateway, useConnectors, type ConnectorGateway} from './repository';
 
 type Language = 'en' | 'zh';
 
-/** [gateway] is the device's connectors; the component catalog passes a fixture. */
-export function ConnectorsScreen({gateway = connectorGateway}: {gateway?: ConnectorGateway}) {
+/**
+ * [gateway] is the device's connectors; the component catalog passes a fixture, and [authorizing]
+ * to show one app's button as it is while its sign-in is being opened.
+ */
+export function ConnectorsScreen({gateway = connectorGateway, authorizing = ''}: {gateway?: ConnectorGateway; authorizing?: string}) {
   useChatAppearance();
   useChatBackdrop();
   const router = useRouter();
@@ -41,7 +45,7 @@ export function ConnectorsScreen({gateway = connectorGateway}: {gateway?: Connec
   const [query, setQuery] = useState('');
   const searching = query.trim() !== '';
   const [height, setHeight] = useState(0);
-  const [busyId, setBusyId] = useState('');
+  const [busyId, setBusyId] = useState(authorizing);
   // `taku-agent://connectors?status=failed`: the browser came back from a sign-in that did not finish.
   const returned = useLocalSearchParams<{status?: string}>().status === 'failed';
   const [notice, setNotice] = useState('');
@@ -69,8 +73,9 @@ export function ConnectorsScreen({gateway = connectorGateway}: {gateway?: Connec
       // Anything that is not a gateway failure is the page failing to open: no browser.
       setNotice(error instanceof AgentGatewayError ? t(connectorErrorKey(error.code)) : t('connectorBrowser'));
     } finally {
+      // Authorizing lasts until the list has been read again, so the button never flashes back to Connect.
+      await connectors.refresh();
       setBusyId('');
-      void connectors.refresh();
     }
   };
   const disconnect = async (app: ConnectorApp) => {
@@ -115,7 +120,7 @@ export function ConnectorsScreen({gateway = connectorGateway}: {gateway?: Connec
           <Text style={[chatType.bodyMd(language === 'zh'), styles.secondary, styles.grow]}>
             {t(connectors.accountCode === 'ACCOUNT_SETUP_REQUIRED' ? 'connectorAccountSetup' : 'connectorSignIn')}
           </Text>
-          <View style={[styles.button, styles.buttonStrong]}>
+          <View style={[styles.button, styles.buttonPrimary]}>
             <Text style={[chatType.bodyMdMedium(language === 'zh'), styles.onStrong]}>{t('connectorSignInAction')}</Text>
           </View>
         </Pressable>}
@@ -124,7 +129,7 @@ export function ConnectorsScreen({gateway = connectorGateway}: {gateway?: Connec
           <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.secondary, styles.grow]}>
             {t(connectorServiceKey(connectors.serviceCode, connectors.statesKnown))}
           </Text>
-          <View style={[styles.button, styles.buttonPlain]}>
+          <View style={[styles.button, styles.buttonSecondary]}>
             <Text style={[chatType.bodyMdMedium(language === 'zh'), styles.primary]}>{t('connectorRetry')}</Text>
           </View>
         </Pressable>}
@@ -154,32 +159,60 @@ export function ConnectorsScreen({gateway = connectorGateway}: {gateway?: Connec
 }
 
 /**
- * Figma 4-1 row: 44 dp tile with the app's logo, Body/lg name over a Body/sm line (the connected
- * account when there is one), and the connection-state button at the end.
+ * Figma 4-1 row: a 44 dp tile with the app's logo on the logo's own ground and the glass edge of
+ * Glass/Compact Surfaces, a Body/lg name over a Body/sm line (the connected account when there
+ * is one), and the state button at the end.
  */
 function ConnectorRow({app, language, busy, onPress}: {app: ConnectorApp; language: Language; busy: boolean; onPress: () => void}) {
   const t = chatText(language);
   const caption = app.state === 'connected' && app.accountLabel ? app.accountLabel
     : app.needsAttention ? t('connectorReconnect') : connectorDescription(app, language);
-  const label = t(app.state === 'connected' ? 'connectorConnected' : app.state === 'authorizing' ? 'connectorAuthorize' : 'connectorConnect');
+  const button = connectorButton(app, busy);
+  const label = t(button === 'connected' ? 'connectorConnected' : button === 'authorizing' ? 'connectorAuthorizing'
+    : button === 'authorize' ? 'connectorAuthorize' : 'connectorConnect');
+  const ground = connectorTileColor(app);
+  const attention = button === 'authorize' || button === 'authorizing';
   return <View style={styles.row}>
     <View style={styles.rowMain}>
-      <View style={styles.tile}><ConnectorLogo app={app}/></View>
+      <View style={[styles.tile, {backgroundColor: ground}]}>
+        <ConnectorLogo app={app} size={28}/>
+        <GlassRim radius={12} ink={ground === '#FFFFFF' ? '#000000' : '#FFFFFF'}/>
+      </View>
       <View style={styles.rowText}>
         <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(app.name)), styles.primary]}>{app.name}</Text>
         <Text numberOfLines={1} style={[chatType.bodySm(containsChinese(caption)), styles.tertiary]}>{caption}</Text>
       </View>
     </View>
-    <Pressable testID={`connector-${app.state}-${app.id}`} accessibilityRole="button" accessibilityLabel={`${label} ${app.name}`}
+    {/* Connected keeps the Disabled look and still opens the disconnect dialog: it is the way to remove a connection. */}
+    <Pressable testID={`connector-${button}-${app.id}`} accessibilityRole="button"
+      accessibilityLabel={`${button === 'connected' ? t('disconnect') : label} ${app.name}`}
       accessibilityState={{busy}} disabled={busy} onPress={onPress} hitSlop={8}
-      style={({pressed}) => [styles.button, app.state === 'authorizing' ? styles.buttonStrong : app.state === 'connected' ? styles.buttonQuiet : styles.buttonPlain,
+      style={({pressed}) => [styles.button, attention ? styles.buttonAttention : button === 'connected' ? styles.buttonDisabled : styles.buttonSecondary,
         pressed && styles.pressed]}>
-      {busy ? <ActivityIndicator size="small" color={app.state === 'authorizing' ? chatColors.pillText : chatColors.textSecondary}/>
-        : <Text numberOfLines={1} style={[chatType.bodyMdMedium(language === 'zh'),
-          app.state === 'authorizing' ? styles.onStrong : app.state === 'connected' ? styles.tertiary : styles.primary]}>{label}</Text>}
+      {button === 'authorizing' && <Spinner/>}
+      <Text numberOfLines={1} style={[chatType.bodyMdMedium(language === 'zh'),
+        attention ? styles.onAttention : button === 'connected' ? styles.placeholder : styles.primary]}>{label}</Text>
     </Pressable>
   </View>;
 }
+
+/** The 14 dp icon of an Attention button (Icon Left), turning once a second while an app is being authorized. */
+function Spinner() {
+  const moving = useMotionAllowed();
+  const [turn] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (!moving) return;
+    const loop = Animated.loop(Animated.timing(turn, {toValue: 1, duration: 1000, easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
+    loop.start();
+    return () => loop.stop();
+  }, [turn, moving]);
+  return <Animated.View style={{transform: [{rotate: turn.interpolate({inputRange: [0, 1], outputRange: ['0deg', '360deg']})}]}}>
+    <ChromeIcon name="loader" size={14} color={ATTENTION_INK}/>
+  </Animated.View>;
+}
+
+/** Actions/Attention: the brand orange with a dark foreground in both themes. */
+const ATTENTION_INK = '#1B1B1B';
 
 const styles = themedStyles(() => StyleSheet.create({
   root: {flex: 1},
@@ -189,13 +222,15 @@ const styles = themedStyles(() => StyleSheet.create({
   row: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12},
   rowMain: {flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12},
   rowText: {flex: 1, minWidth: 0, height: 44, justifyContent: 'space-between'},
-  // Figma 1725:4378: 44 dp Surface/opacity-08 tile, 12 dp corners, a 24 dp logo.
-  tile: {width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: chatColors.fillControl, overflow: 'hidden'},
-  // The state button: a 32 dp pill wide enough for the longest label, so rows line up.
-  button: {minWidth: 92, height: 32, paddingHorizontal: 14, borderRadius: 9999, alignItems: 'center', justifyContent: 'center'},
-  buttonPlain: {backgroundColor: chatColors.fillControl},
-  buttonStrong: {backgroundColor: chatColors.pill},
-  buttonQuiet: {borderWidth: 1, borderColor: chatColors.hairline},
+  // Figma 1725:4378: a 44 dp tile with 12 dp corners; its ground is the logo's own (connectorTileColor).
+  tile: {width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center', overflow: 'hidden'},
+  // Mobile Button 32 (design system 4090:291): 32 dp pill, 12 dp sides, 4 dp between icon and label.
+  button: {height: 32, paddingHorizontal: 12, borderRadius: 9999, flexDirection: 'row', gap: 4, alignItems: 'center', justifyContent: 'center'},
+  // Secondary: Fills/Control background. Attention: Actions/Attention. Disabled: Fills/Tag background.
+  buttonPrimary: {backgroundColor: chatColors.pill},
+  buttonSecondary: {backgroundColor: chatColors.fillControl},
+  buttonAttention: {backgroundColor: chatColors.brand},
+  buttonDisabled: {backgroundColor: chatColors.tagFill},
   signIn: {flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 24, backgroundColor: chatColors.reactionFill},
   status: {paddingVertical: 24, textAlign: 'center', alignSelf: 'center'},
   center: {textAlign: 'center'},
@@ -210,5 +245,7 @@ const styles = themedStyles(() => StyleSheet.create({
   secondary: {color: chatColors.textSecondary},
   tertiary: {color: chatColors.textTertiary},
   onStrong: {color: chatColors.pillText},
+  onAttention: {color: ATTENTION_INK},
+  placeholder: {color: chatColors.placeholder},
   error: {color: chatColors.textError},
 }));

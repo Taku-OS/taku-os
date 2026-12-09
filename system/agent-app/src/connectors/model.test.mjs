@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {connectedApps, connectorDescriptions, connectorErrorKey, connectorSections, connectorServiceKey, parseConnectorList} from './model.ts';
+import {connectedApps, connectorButton, connectorDescriptions, connectorErrorKey, connectorSections, connectorServiceKey, connectorTileColor, parseConnectorList} from './model.ts';
 import {createFixtureConnectorGateway} from './fixtureGateway.ts';
 
 const app = (id, name, category, state = 'available', extra = {}) => ({id, name, category, state, ...extra});
@@ -55,6 +55,17 @@ test('a service failure keeps the catalog and says what is wrong', async () => {
   assert.equal(connectorServiceKey('RATE_LIMITED', true), 'connectorBusy');
   const unavailable = await createFixtureConnectorGateway('unavailable').list();
   assert.deepEqual([unavailable.signedIn, unavailable.code, unavailable.statesKnown, unavailable.apps.length], [true, 'GATEWAY_ERROR', false, 19]);
+});
+
+test('the row button has four states and the tile takes the logo\'s ground', () => {
+  assert.equal(connectorButton({state: 'available'}, false), 'connect');
+  assert.equal(connectorButton({state: 'authorizing'}, false), 'authorize');
+  assert.equal(connectorButton({state: 'available'}, true), 'authorizing');
+  assert.equal(connectorButton({state: 'authorizing'}, true), 'authorizing');
+  assert.equal(connectorButton({state: 'connected'}, false), 'connected');
+  assert.equal(connectorButton({state: 'connected'}, true), 'connected');
+  assert.equal(connectorTileColor({id: 'gmail'}), '#FFFFFF');
+  assert.equal(connectorTileColor({id: 'figma'}), '#000000');
 });
 
 test('failure codes map to their messages', () => {
