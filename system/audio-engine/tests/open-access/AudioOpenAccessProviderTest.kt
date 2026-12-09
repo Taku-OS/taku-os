@@ -224,6 +224,30 @@ fun main() {
         off.copy(keywords = listOf("Hey Taku")), "a refused full save against a later keywords patch")
     AlwaysOnWake.armed = false
     println("PASS AudioOpenAccessProviderTest: a refused wake patch or full save never undoes what a later patch or full save stored, and the listener follows the saved switch")
+    // The notification's Stop only turns listening off. It reads mode and keywords inside the wake lock, so a
+    // change saved by the GUI or an Agent while Stop waits is kept rather than written back to an older value.
+    AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "keyword", WakeKeywords.defaults))
+    val saving = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    AlwaysOnWake.onControl = { enabled -> if (enabled) { saving.countDown(); release.await(5, java.util.concurrent.TimeUnit.SECONDS) } }
+    val newer = Thread { AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "speech", listOf("Hey Taku"))) }
+    newer.start()
+    check(saving.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "newer save reached the service step" }
+    val stop = Thread { AudioSettings.stopWake(context) }
+    stop.start()
+    Thread.sleep(100)
+    release.countDown()
+    newer.join(5_000); stop.join(5_000)
+    check(!newer.isAlive && !stop.isAlive) { "save and Stop finished" }
+    AlwaysOnWake.onControl = null
+    check(EngineConfig.standby.let { !it.alwaysOnWake && it.wakeMode == "speech" && it.keywords == listOf("Hey Taku") }) {
+        "Stop turns listening off and keeps the newer mode and keywords: ${EngineConfig.standby}"
+    }
+    check(AlwaysOnWake.controlled.last() == false) { "Stop stops the listener" }
+    val writes = EngineConfig.requests.count { it.optString("action") == "configureWake" }
+    AudioSettings.stopWake(context)
+    check(EngineConfig.requests.count { it.optString("action") == "configureWake" } == writes) { "Stop with listening already off saves nothing" }
+    println("PASS AudioOpenAccessProviderTest: notification Stop turns listening off and keeps the latest saved wake mode and keywords")
 
     // `live` / `ear`: the cold-standby listener counters, under the same caller rule; unknown views are refused.
     fun live(uid: Int, arg: String?): JSONObject {

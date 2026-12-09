@@ -338,11 +338,10 @@ class AudioEngineService : Service(), LiveVideoHost {
                 else if(speechSession==null)endForeground()
             }
             AlwaysOnWake.STOP -> {
-                val settings=LiveStandbyPolicy.current
                 disarmWake()
-                if(settings.alwaysOnWake && intent?.getBooleanExtra("preferenceSaved",false)!=true) Thread {
-                    // The switch alone: the mode and keywords stay whatever is saved now.
-                    runCatching { AudioSettings.execute(this,AudioSettings.wake(enabled=false)) }
+                // The saved mode and keywords are read inside AudioSettings' wake lock, not from this cache.
+                if(intent?.getBooleanExtra("preferenceSaved",false)!=true) Thread {
+                    runCatching { AudioSettings.stopWake(this) }
                 }.start()
             }
             AlwaysOnWake.PAUSE -> {

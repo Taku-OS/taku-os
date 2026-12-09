@@ -276,6 +276,27 @@ internal object AudioSettings {
     // and the configuration service has other clients whose writes to the other fields must stay.
     private val wakeWrites = Any()
 
+    /**
+     * The service's own Stop (notification action): turns listening off and keeps the wake mode and keywords
+     * saved at the moment it runs. It reads them under [wakeWrites], so a mode or keyword change saved by the
+     * GUI or an Agent after Stop was tapped is never written back to an older value. Not a settings action.
+     */
+    fun stopWake(context: Context) {
+        try {
+            synchronized(wakeWrites) {
+                val current = snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
+                // The switch alone: a writer outside this process keeps its mode and keywords too.
+                if(current.alwaysOnWake) configureWake(context, wake(enabled = false))
+            }
+        } catch (error: AudioSettingsFailure) {
+            throw error
+        } catch (error: AudioFailure) {
+            throw failure(error.code)
+        } catch (_: Exception) {
+            throw failure("CONFIG_UNAVAILABLE")
+        }
+    }
+
     private fun configureWake(context: Context, command: AudioSettingsCommand.ConfigureWake): AudioSettingsSnapshot {
         if(command.enabled == true) wakeAllowed(context)
         // The stored wake settings before the change: what a failed arming goes back to, and whether a
