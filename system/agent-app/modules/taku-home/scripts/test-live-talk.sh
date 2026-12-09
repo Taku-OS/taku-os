@@ -26,6 +26,7 @@ compile_jvm "$OUT/classes" "$OUT/json-20240303.jar:$COROUTINES" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveHistoryContext.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveVoiceAnswer.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveRobotMode.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/LiveViewfinderWatch.kt" \
   "$MODULE/tests/live-talk/LiveTalkRobotTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkLockedTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkTest.kt" \

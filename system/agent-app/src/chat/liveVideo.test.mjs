@@ -1,13 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {formatLiveTemplate, liveConnectionBanner, liveRobotStatus, liveStandbyHint, liveVideoLabel, liveVideoStatus, liveVideoSupported, liveViewfinderActive,
+import {formatLiveTemplate, liveConnectionBanner, liveRobotStatus, liveRobotStopShown, liveStandbyHint, liveVideoChips, liveVideoLabel, liveVideoStatus, liveVideoSupported, liveViewfinderActive,
   liveViewfinderNote, liveViewfinderShown, liveViewfinderSize, nextVideoSource, toggleVideoSource} from './liveVideo.ts';
 import {chatText} from './chatText.ts';
 
-test('video button cycles off, screen, camera and off again', () => {
+test('video button toggles screen sharing and never opens the camera', () => {
   assert.equal(nextVideoSource('none'), 'screen');
-  assert.equal(nextVideoSource('screen'), 'camera');
+  // Stopping screen sharing stops video: it must not open the camera or ask for its permission.
+  assert.equal(nextVideoSource('screen'), 'none');
   assert.equal(nextVideoSource('camera'), 'none');
+});
+
+test('source chips: a plain conversation only gains Camera, robot mode offers both', () => {
+  assert.deepEqual(liveVideoChips(false), ['camera']);
+  assert.deepEqual(liveVideoChips(undefined), ['camera']);
+  assert.deepEqual(liveVideoChips(true), ['screen', 'camera']);
 });
 
 test('a source chip turns its source on, and off again only when it is the one running', () => {
@@ -36,7 +43,7 @@ test('video is offered only on an active, unmuted MOSS-Live connection', () => {
 test('labels describe the next action', () => {
   assert.equal(liveVideoLabel('none', false), 'liveVideoUnavailable');
   assert.equal(liveVideoLabel('none', true), 'liveVideoShareScreen');
-  assert.equal(liveVideoLabel('screen', true), 'liveVideoUseCamera');
+  assert.equal(liveVideoLabel('screen', true), 'liveVideoStop');
   assert.equal(liveVideoLabel('camera', true), 'liveVideoStop');
   assert.equal(liveVideoLabel('camera', false), 'liveVideoUnavailable');
 });
@@ -58,11 +65,27 @@ test('camera status: opening, on, masked, unavailable and permission, never desc
   assert.deepEqual(liveVideoStatus(refused('PERMISSION_DENIED')), {key: 'liveVideoPermissionDenied', tone: 'error'});
   assert.deepEqual(liveVideoStatus(refused('VIDEO_UNSUPPORTED'), 'camera'), {key: 'liveVideoFailed', tone: 'error'});
   for (const language of ['en', 'zh']) {
-    for (const key of ['liveVideoUseCamera', 'liveVideoSharingCamera', 'liveVideoSwitchingCamera', 'liveVideoCameraUnavailable', 'liveVideoCameraPermission',
+    for (const key of ['liveVideoSharingCamera', 'liveVideoSwitchingCamera', 'liveVideoCameraUnavailable', 'liveVideoCameraPermission',
       'liveVideoScreenChip', 'liveVideoCameraChip']) assert.ok(chatText(language)(key), `${language} ${key}`);
   }
   assert.equal(chatText('en')('liveVideoSharingCamera'), 'Camera on');
   assert.equal(chatText('zh')('liveVideoSwitchingCamera'), '正在打开相机…');
+});
+
+test('E-Stop is on screen for the whole robot-mode conversation, not only while a link is reported', () => {
+  const robot = {state: 'moving', reason: '', motion: 'robot_execute_motion'};
+  assert.equal(liveRobotStopShown(null), false);
+  assert.equal(liveRobotStopShown(undefined), false);
+  assert.equal(liveRobotStopShown({}), false);
+  assert.equal(liveRobotStopShown({robotMode: false, robot: null}), false);
+  // Connecting, reconnecting, disconnected and failed have no link report: the button stays.
+  assert.equal(liveRobotStopShown({robotMode: true, robot: null}), true);
+  assert.equal(liveRobotStopShown({robotMode: true}), true);
+  assert.equal(liveRobotStopShown({robotMode: true, robot}), true);
+  // A link report alone (the settings read failed) shows it too.
+  assert.equal(liveRobotStopShown({robotMode: false, robot}), true);
+  // The capsule still says nothing before the engine reports a state.
+  assert.equal(liveRobotStatus(null), null);
 });
 
 test('robot capsule shows only what the engine reported, with a tone', () => {
@@ -100,8 +123,18 @@ test('robot capsule shows only what the engine reported, with a tone', () => {
   assert.deepEqual(liveRobotStatus(robot('unauthorized', 'ROBOT_UNREACHABLE')), {key: 'liveRobotUnauthorized', tone: 'error'});
   // An unknown reason code falls back to the state.
   assert.deepEqual(liveRobotStatus(robot('ready', 'SOMETHING_NEW')), {key: 'liveRobotReady', tone: 'normal'});
+  // An emergency stop that did not get through is an error whatever the link says, and without a link report.
+  const failed = {key: 'liveRobotStopFailed', tone: 'error'};
+  for (const code of ['ROBOT_UNREACHABLE', 'ENGINE_UNAVAILABLE', 'INPUT_CLOSED', 'SOMETHING_NEW']) {
+    assert.deepEqual(liveRobotStatus(robot('moving', '', 'robot_execute_motion'), code), failed, code);
+    assert.deepEqual(liveRobotStatus(robot('ready'), code), failed, code);
+    assert.deepEqual(liveRobotStatus(null, code), failed, code);
+  }
+  assert.deepEqual(liveRobotStatus(robot('moving'), null), {key: 'liveRobotMoving', tone: 'normal'});
+  assert.equal(liveRobotStatus(null, null), null);
+  assert.equal(liveRobotStatus(undefined, ''), null);
   const keys = ['liveRobotConnecting', 'liveRobotReady', 'liveRobotMoving', 'liveRobotRecovering', 'liveRobotFallen', 'liveRobotStopped', 'liveRobotUnreachable',
-    'liveRobotUnauthorized', 'liveRobotDisabled', 'liveRobotNotConfigured', 'liveRobotNotReady', 'liveRobotRejected', 'liveRobotCamera', 'liveRobotStop', 'liveRobotStopShort'];
+    'liveRobotUnauthorized', 'liveRobotDisabled', 'liveRobotNotConfigured', 'liveRobotNotReady', 'liveRobotRejected', 'liveRobotCamera', 'liveRobotStop', 'liveRobotStopShort', 'liveRobotStopFailed'];
   for (const key of keys) {
     assert.ok(chatText('en')(key) && chatText('zh')(key), key);
     assert.ok(chatText('en')(key).length <= 28 && chatText('zh')(key).length <= 14, `${key} stays short`);
