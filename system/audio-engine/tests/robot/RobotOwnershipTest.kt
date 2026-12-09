@@ -13,16 +13,33 @@ import java.security.MessageDigest
  * ownership: an accepted task command preempts the task that runs, a refused one leaves it running,
  * a stop ends it and advances the stop epoch, and a command planned under an older epoch is refused.
  * `play_motion` can also refuse after it preempted (the MCU rejects the routine): then nothing runs
- * and the old task reports `preempted` ("refuseAfterPreempt" below).
+ * and the old task reports `preempted` ("refuseAfterPreempt" below). A task runs there until it
+ * ends, is replaced or is stopped, whether or not the phone still waits for it.
  *
  * The worker of a call is the one in `RobotFastPath.next`: take the head of the queue, check, launch,
  * send, hand the outcome to the model, follow the task, hand its end to the model. The request
  * reaching the gateway and its answer reaching the phone are two events, so everything else can
- * happen in between; either of them can be lost instead.
+ * happen in between; either of them can be lost instead. Following ends in one of four ways: the
+ * task's end is polled, the poll fails, the call is a looping routine and is answered as started
+ * ("loopAnswer"), or the wait runs out while the task still runs ("budget"). After the last two the
+ * call is answered and its motion goes on; the phone hears of its end from a heartbeat ("beat": the
+ * gateway reports no task; "beatArrive": the report reaches the phone, possibly after other events).
  *
- * Each configuration bounds a run: every call may be cancelled, up to four (two calls) or three
- * (three calls) requests, answers or polls may be lost, and the user's stop, the model's stop and a
- * connection loss happen at most once each. `--stats` also prints the size of each configuration.
+ * What says a task is rightfully running is kept by this file from the events themselves, not read
+ * from the model: a task the gateway runs is healthy when its call was not cancelled, no stop was
+ * issued since it was sent, and it is being followed or was answered while running.
+ *
+ * With [Bounds.stopFlight] a stop is not applied the moment the phone issues it: its request reaches
+ * the gateway later ("stopArrive"), its acknowledgement later still ("stopAck"), and either can be
+ * lost. As in `RobotFastPath`, while a stop is unacknowledged no heartbeat is taken in, a stop whose
+ * try failed keeps new commands from being sent, and it is sent again once nothing of it is on the
+ * wire ("retryStop"; on the phone the stop's own retries, then every heartbeat tick). Without it a
+ * stop is applied and acknowledged in the step that issues it.
+ *
+ * Each configuration bounds a run (see `main`): how many calls, which of them may be looping
+ * routines, how many cancels, how many lost requests, answers, polls and stops together, how many
+ * waits may run out, and the user's stop, the model's stop and a connection loss at most once each.
+ * `--stats` also prints the size of each configuration, `--only=<name>` runs one of them.
  */
 private typealias OwnedCall = RobotOwnership.Call
 
@@ -34,9 +51,14 @@ private data class Step(val kind: String, val call: String = "", val arg: String
     override fun toString() = kind + (if(call.isEmpty()) "" else "($call${if(arg.isEmpty()) "" else ",$arg"})")
 }
 
-/** What a run may contain. [losses] bounds lost requests, lost answers and failed polls together. */
-private class Bounds(val name: String, val calls: List<String>, val cancels: Int, val losses: Int, val userStop: Boolean = true,
-    val modelStop: Boolean = true, val disconnect: Boolean = true, val outcomes: List<String> = listOf("arrived", "fallen"))
+/**
+ * What a run may contain. [losses] bounds lost requests, lost answers, failed polls and lost stops
+ * together. [loops]: the calls that may also be a looping routine. [budgets]: how many waits may run
+ * out with the task still running. [stopFlight]: stops travel (see the file comment).
+ */
+private class Bounds(val name: String, val calls: List<String>, val cancels: Int, val losses: Int, val loops: Set<String> = emptySet(),
+    val budgets: Int = 0, val stopFlight: Boolean = false, val userStop: Boolean = true, val modelStop: Boolean = true,
+    val disconnect: Boolean = true, val outcomes: List<String> = listOf("arrived", "fallen"))
 
 private class World(val bounds: Bounds) {
     val own = RobotOwnership<String>()
@@ -61,17 +83,46 @@ private class World(val bounds: Bounds) {
     var owedStops = 0
     /** Commands whose submit ended without an answer since the last stop: any of them may be what the gateway runs. */
     val unconfirmed = ArrayList<String>()
+    /** Calls that are looping routines. */
+    val loops = HashSet<String>()
+    /** Calls answered while their task ran on at the gateway: a started loop, a wait that ran out. */
+    val answeredRunning = LinkedHashSet<String>()
+    /** Calls sent before a stop was issued: whatever they run is to be stopped. */
+    val fenced = HashSet<String>()
+    var budgets = 0
+    /** A heartbeat that found no task at the gateway and is on its way back, with the call the phone asked about. */
+    var beat: OwnedCall? = null
+    // The phone's stops: how many it issued, the newest the gateway acknowledged, and whether the last try of an unacknowledged one failed.
+    var issued = 0; var acked = 0; var stopFailed = false
+    /** Stop requests on their way to the gateway and acknowledgements on their way back, each with the count of stops issued when it left. */
+    val stopRequests = ArrayList<Int>()
+    val stopAcks = ArrayList<Int>()
+    /** How many stops had been issued when a call was sent. */
+    val sentUnder = HashMap<String, Int>()
+    /** Set when a travelling stop ended a task whose command was sent after that stop was issued (observed, not an invariant). */
+    var lateStop: String? = null
 
     private fun index(name: String) = bounds.calls.indexOf(name)
     private fun call(name: String) = calls.getValue(name)
     private fun viable(call: OwnedCall) = call.task && !call.superseded && !call.cancelled && call.stopGeneration == own.generation
 
-    /** The task [name] runs at the gateway and its call follows it with the authority to stop it. */
-    private fun healthy(name: String) = call(name).let { own.holds(it) && stage[name] == Stage.Following && !it.cancelled }
+    /**
+     * The task of [name], which the gateway runs, is rightfully running: its call was not cancelled, no stop was issued since
+     * it was sent, and it is followed with the authority to stop it or was answered while it ran on.
+     */
+    private fun healthy(name: String) = !call(name).cancelled && name !in fenced && (stage[name] == Stage.Following || name in answeredRunning)
+
+    /** A stop the phone issued has still to reach the gateway: one is on its way, or the newest is unacknowledged and will be sent again. */
+    private fun stopToCome() = stopRequests.isNotEmpty() || acked < issued && stopAcks.none { it == issued }
+
+    /** A stop's try failed and no stop was acknowledged since: `RobotFastPath.stopUnconfirmed`. */
+    private fun stopUnconfirmed() = acked < issued && stopFailed
 
     fun enabled(): List<Step> {
         val out = ArrayList<Step>()
-        bounds.calls.firstOrNull { it !in calls }?.let { if(!userStopped && !disconnected) out.add(Step("accept", it)) }
+        bounds.calls.firstOrNull { it !in calls }?.let {
+            if(!userStopped && !disconnected) { out.add(Step("accept", it)); if(it in bounds.loops) out.add(Step("accept", it, "loop")) }
+        }
         // One submit at a time, as under RobotFastPath.submitOrder.
         if(stage.values.none { it == Stage.Taken || it == Stage.Wire || it == Stage.Answered } && stage.values.any { it == Stage.Waiting }) out.add(Step("take"))
         for((name, at) in stage) when(at) {
@@ -83,13 +134,22 @@ private class World(val bounds: Bounds) {
                 if(losses < bounds.losses) out.add(Step("loseRequest", name))
             }
             Stage.Answered -> { out.add(Step("respond", name)); if(losses < bounds.losses) out.add(Step("loseResponse", name)) }
-            Stage.Following -> {
+            // A looping routine is answered as soon as the gateway took it; nothing is polled.
+            Stage.Following -> if(name in loops) out.add(Step("loopAnswer", name)) else {
                 if(tasks[name] != "running" || call(name).cancelled) out.add(Step("poll", name))
+                else if(budgets < bounds.budgets) out.add(Step("budget", name))
                 if(losses < bounds.losses) out.add(Step("pollFail", name))
             }
             else -> {}
         }
-        holder?.let { for(outcome in bounds.outcomes) out.add(Step("finish", it, outcome)) }
+        // A looping routine ends by itself only in a fall.
+        holder?.let { for(outcome in if(it in loops) listOf("fallen") else bounds.outcomes) out.add(Step("finish", it, outcome)) }
+        // The heartbeat: only one that finds nothing running matters, and only for an answered call; none while a stop is unacknowledged.
+        if(beat == null && holder == null && own.detached() != null && acked == issued && !disconnected) out.add(Step("beat"))
+        if(beat != null) out.add(Step("beatArrive"))
+        for(left in stopRequests.distinct()) { out.add(Step("stopArrive", arg = "$left")); if(losses < bounds.losses) out.add(Step("loseStop", arg = "$left")) }
+        for(left in stopAcks.distinct()) { out.add(Step("stopAck", arg = "$left")); if(losses < bounds.losses) out.add(Step("loseStopAck", arg = "$left")) }
+        if(acked < issued && stopRequests.isEmpty() && stopAcks.isEmpty()) out.add(Step("retryStop"))
         if(cancels < bounds.cancels) for((name, call) in calls) if(!call.cancelled && own.known(name)) out.add(Step("cancel", name))
         val busy = own.pending > 0 || holder != null
         if(bounds.userStop && !userStopped && busy) out.add(Step("userStop"))
@@ -102,8 +162,16 @@ private class World(val bounds: Bounds) {
         epoch++
         holder?.let { tasks[it] = "stopped" }
         holder = null
-        unconfirmed.clear()
     }
+
+    /** The phone issued a stop (its own, or one [RobotOwnership] owed): everything sent so far is to be stopped by it. */
+    private fun issueStop() {
+        fenced.addAll(sent); unconfirmed.clear()
+        issued++; stopFailed = false
+        if(bounds.stopFlight) stopRequests.add(issued) else { gatewayStop(); acked = issued }
+    }
+
+    private fun stopLost(left: Int) { losses++; if(left == issued) stopFailed = true }
 
     private fun unsent(drop: RobotOwnership.Drop) = when(drop) {
         RobotOwnership.Drop.Replaced -> "replaced"
@@ -111,32 +179,34 @@ private class World(val bounds: Bounds) {
         RobotOwnership.Drop.Unconfirmed -> "unconfirmed"
     }
 
-    fun apply(step: Step) {
+    /** [replay]: the step was checked when it was first taken; only its effect is wanted now. */
+    fun apply(step: Step, replay: Boolean = false) {
         val name = step.call
         val ran = holder
         val ranHealthy = ran != null && healthy(ran)
         val effects: RobotOwnership.Effects<String>? = when(step.kind) {
             "accept" -> {
-                val call = OwnedCall(1L, name, "robot_execute_motion", true, own.generation)
+                val call = OwnedCall(1L, name, if(step.arg == "loop") "robot_play_motion" else "robot_execute_motion", true, own.generation)
                 calls[name] = call; stage[name] = Stage.Waiting
+                if(step.arg == "loop") loops.add(name)
                 own.accept(call)
             }
             "take" -> {
                 val call = own.take() ?: throw Violation("the queue is empty although a call waits")
                 check(stage[call.id] == Stage.Waiting) { "took ${call.id} twice" }
-                val drop = own.check(call, false)
+                val drop = own.check(call, stopUnconfirmed())
                 if(drop == null) { stage[call.id] = Stage.Taken; null }
                 else { stage[call.id] = Stage.Ended; own.dropped(call, unsent(drop), quiet = drop == RobotOwnership.Drop.Replaced) }
             }
             "launch" -> {
                 val call = call(name)
-                val drop = own.launch(call, false)
+                val drop = own.launch(call, stopUnconfirmed())
                 if(drop != null) { stage[name] = Stage.Ended; own.dropped(call, unsent(drop), quiet = drop == RobotOwnership.Drop.Replaced) } else {
                     // I4: never a call that was to be dropped, and never one older than a call already sent.
                     if(calls.values.any { index(it.id) > index(name) }) throw Violation("I4 order: $name was sent although a newer task call had replaced it")
                     if(call.cancelled) throw Violation("I4 order: the cancelled call $name was sent")
                     if(sent.any { index(it) > index(name) }) throw Violation("I4 order: $name was sent after the newer ${sent.last()}")
-                    sent.add(name); stage[name] = Stage.Wire; carried[name] = epoch
+                    sent.add(name); stage[name] = Stage.Wire; carried[name] = epoch; sentUnder[name] = issued
                     null
                 }
             }
@@ -167,21 +237,45 @@ private class World(val bounds: Bounds) {
                     else -> own.followed(call, RobotOwnership.End.Over, task, quiet = false)
                 }
             }
+            // The wait for the task ran out and it still runs: the call is answered, the motion goes on.
+            "budget" -> {
+                budgets++; stage[name] = Stage.Ended; answeredRunning.add(name)
+                own.followed(call(name), RobotOwnership.End.Detached, "running", quiet = false)
+            }
+            // A looping routine was started: answered at once. If the gateway is past it already, the phone finds out from a heartbeat.
+            "loopAnswer" -> {
+                stage[name] = Stage.Ended
+                if(tasks[name] == "running") answeredRunning.add(name)
+                own.followed(call(name), RobotOwnership.End.Detached, "looping", quiet = false)
+            }
+            "beat" -> { beat = own.detached(); null }
+            // As in RobotFastPath.heartbeat: a report that lands after the connection went is not taken in.
+            "beatArrive" -> beat!!.let { asked -> beat = null; if(disconnected) null else own.rested(asked) }
+            "stopArrive" -> {
+                val left = step.arg.toInt(); stopRequests.remove(left)
+                holder?.let { if(sentUnder.getValue(it) >= left) lateStop = "the stop issued as number $left ended the task of $it, which was sent after it" }
+                gatewayStop(); stopAcks.add(left)
+                null
+            }
+            "stopAck" -> { val left = step.arg.toInt(); stopAcks.remove(left); if(left > acked) acked = left; null }
+            "loseStop" -> { val left = step.arg.toInt(); stopRequests.remove(left); stopLost(left); null }
+            "loseStopAck" -> { val left = step.arg.toInt(); stopAcks.remove(left); stopLost(left); null }
+            "retryStop" -> { stopRequests.add(issued); null }
             "pollFail" -> {
                 val call = call(name)
                 losses++; stage[name] = Stage.Ended
                 if(own.replaced(call)) own.followed(call, RobotOwnership.End.Lost, "replaced", quiet = true) else own.followed(call, RobotOwnership.End.Lost, "lost", quiet = false)
             }
             "cancel" -> { cancels++; own.cancel(name) ?: throw Violation("cancel of the pending call $name was not taken") }
-            "userStop" -> { userStopped = true; own.stop().also { gatewayStop() } }
-            "modelStop" -> { modelStopped = true; own.stop().also { gatewayStop() } }
-            "disconnect" -> { disconnected = true; own.drop(); own.stop().also { gatewayStop() } }
+            "userStop" -> { userStopped = true; own.stop().also { issueStop() } }
+            "modelStop" -> { modelStopped = true; own.stop().also { issueStop() } }
+            "disconnect" -> { disconnected = true; own.drop(); own.stop().also { issueStop() } }
             else -> error("unknown step $step")
         }
         if(effects != null) {
             if(effects.stop != null) {
-                // I2: the only events that may cost a healthy task its robot are its own (its poll failing, its cancel)
-                // and a later command whose answer was lost, because that one may have replaced it.
+                // I2: the only events that may cost a healthy task (followed, or answered while it runs on) its robot are its own
+                // (its poll failing, its cancel) and a later command whose answer was lost, because that one may have replaced it.
                 val itsOwn = step.call == ran && (step.kind == "pollFail" || step.kind == "cancel")
                 if(ranHealthy && !itsOwn && unconfirmed.none { index(it) > index(ran!!) })
                     throw Violation("I2 wrong stop: $step stopped the robot (${effects.stop}) while the healthy task of $ran held it")
@@ -190,11 +284,11 @@ private class World(val bounds: Bounds) {
                     it.task && !it.superseded && !it.cancelled && it.stopGeneration == own.generation - 1 } }?.let {
                     throw Violation("I2 wrong stop: $step stopped the robot (${effects.stop}) and fenced ${it.key}, which was to take it over") }
                 owedStops++
-                gatewayStop()
+                issueStop()
             }
             for(release in effects.answers) told(release)
         }
-        holds(step)
+        if(!replay) holds(step)
     }
 
     /** I5, per answer. */
@@ -217,9 +311,14 @@ private class World(val bounds: Bounds) {
         if(active != null && !own.known(active.id)) throw Violation("I6 state: after $step the active call ${active.id} is not pending")
         if(running == null) return
         if(healthy(running)) {
-            if(active == null || index(active.id) < index(running)) throw Violation("I6 state: after $step $running moves the robot but the active call is ${active?.id}")
+            if(stage[running] == Stage.Following) {
+                if(active == null || index(active.id) < index(running)) throw Violation("I6 state: after $step $running moves the robot but the active call is ${active?.id}")
+            } else if(own.detached()?.id != running)
+                throw Violation("I6 state: after $step the answered call $running still moves the robot but the model's detached holder is ${own.detached()?.id}: $own")
             return
         }
+        // A stop the phone issued is still to land: it ends whatever runs.
+        if(stopToCome()) return
         // Nobody follows it: either its own answer is still on the way, or a newer command that will decide is.
         val decides = stage[running] == Stage.Answered || stage.any { (other, at) -> other != running && call(other).let {
             it.stopGeneration == own.generation && (at == Stage.Wire || at == Stage.Answered || (at == Stage.Waiting || at == Stage.Taken) && viable(it)) } }
@@ -231,6 +330,8 @@ private class World(val bounds: Bounds) {
     /** Nothing can happen any more. */
     fun settled() {
         if(own.pending != 0 || own.active() != null) throw Violation("I6 state: at rest calls are still pending: $own")
+        if(own.detached() != null) throw Violation("I6 state: at rest nothing runs at the gateway but the model still has a detached holder: $own")
+        if(acked != issued) throw Violation("at rest a stop is still unacknowledged")
         for((name, call) in calls) {
             if(call.cancelled) continue
             if(name !in answers) throw Violation("I5 voice: $name was never answered")
@@ -243,8 +344,10 @@ private class World(val bounds: Bounds) {
     }
 
     fun key(): String = own.toString() + " |" + stage.entries.joinToString(",") { (name, at) ->
-        name + ":" + at + (if(at == Stage.Wire) (if(carried[name] == epoch) "=" else "<") else "") + (response[name]?.let { if(it) "+" else "-" } ?: "") } +
-        " |gw " + (holder ?: "-") + " " + tasks + " " + accepted + " |sent " + sent + " |lost " + unconfirmed + " |told " + answers + " |" + cancels + losses + userStopped + modelStopped + disconnected
+        name + (if(name in loops) "~" else "") + ":" + at + (if(at == Stage.Wire) (if(carried[name] == epoch) "=" else "<") else "") + (response[name]?.let { if(it) "+" else "-" } ?: "") +
+            (if(name in answeredRunning) "r" else "") + (if(name in fenced) "f" else "") } +
+        " |gw " + (holder ?: "-") + " " + tasks + " " + accepted + " |sent " + sent + " |lost " + unconfirmed + " |told " + answers + " |" + cancels + losses + budgets + userStopped + modelStopped + disconnected +
+        " |beat " + (beat?.id ?: "-") + " |stop " + (issued - acked) + stopFailed + stopRequests.map { issued - it }.sorted() + stopAcks.map { issued - it }.sorted()
 }
 
 /** A state, as 128 bits of its description: enough to tell millions apart without keeping their text. */
@@ -257,22 +360,23 @@ private class Explorer(val bounds: Bounds) {
     var transitions = 0L
     var deepest = 0
     var rests = 0L
+    /** The first ordering in which a travelling stop ended a task sent after it, or null. */
+    var lateStop: String? = null
 
-    private fun build(path: List<Step>): World = World(bounds).also { world ->
-        world.apply(Step("accept", bounds.calls.first()))
-        for(step in path) world.apply(step)
-    }
+    /** The world after [path]. Every step but the last was checked on the way down to it. */
+    private fun build(path: List<Step>): World = World(bounds).also { world -> for((at, step) in path.withIndex()) world.apply(step, replay = at < path.size - 1) }
 
     /** The number of complete orderings from the state [path] leads to; throws [Violation] with the steps that led to it. */
     fun explore(path: ArrayList<Step> = ArrayList()): Long {
-        val world = try { build(path) } catch(error: Violation) { throw Violation("${error.message}\n  steps: accept(${bounds.calls.first()}), ${path.joinToString(", ")}") }
+        val world = try { build(path) } catch(error: Violation) { throw Violation("${error.message}\n  steps: ${path.joinToString(", ")}") }
+        if(lateStop == null) world.lateStop?.let { lateStop = "$it\n    steps: ${path.joinToString(", ")}" }
         val key = key(world)
         paths[key]?.let { return it }
-        deepest = maxOf(deepest, path.size + 1)
+        deepest = maxOf(deepest, path.size)
         val next = world.enabled()
         var count = 0L
         if(next.isEmpty()) {
-            try { world.settled() } catch(error: Violation) { throw Violation("${error.message}\n  steps: accept(${bounds.calls.first()}), ${path.joinToString(", ")}") }
+            try { world.settled() } catch(error: Violation) { throw Violation("${error.message}\n  steps: ${path.joinToString(", ")}") }
             rests++; count = 1L
         }
         for(step in next) {
@@ -286,9 +390,12 @@ private class Explorer(val bounds: Bounds) {
     }
 }
 
-/** Hand-written orderings of the two reported sequences, so a reader sees them pass by name and not only inside the sweep above. */
+/** Hand-written orderings of the reported sequences, so a reader sees them pass by name and not only inside the sweep above. */
 private fun reported() {
-    fun run(vararg steps: Step): World = World(Bounds("named", listOf("A", "B"), 2, 2)).also { world -> world.apply(Step("accept", "A")); for(step in steps) world.apply(step) }
+    fun run(vararg steps: Step): World = World(Bounds("named", listOf("A", "B"), 2, 2, loops = setOf("A", "B"), budgets = 1)).also { world ->
+        if(steps.first().kind != "accept") world.apply(Step("accept", "A"))
+        for(step in steps) world.apply(step)
+    }
     // R4-M1: A is at the gateway and its answer on the way; B is queued; the provider cancels A; B is refused.
     val m1 = run(Step("take"), Step("launch", "A"), Step("arrive", "A", "accept"), Step("accept", "B"), Step("cancel", "A"), Step("respond", "A"),
         Step("poll", "A"), Step("take"), Step("launch", "B"), Step("arrive", "B", "refuse"), Step("respond", "B"))
@@ -312,26 +419,67 @@ private fun reported() {
         Step("arrive", "B", "refuseAfterPreempt"), Step("respond", "B"), Step("poll", "A"))
     check(gone.answers == mapOf("B" to "aloud:refused", "A" to "quiet:replaced") && gone.owedStops == 0 && gone.holder == null) { "refused after preempting: ${gone.key()}" }
     println("PASS robot ownership: the two reported sequences (R4-M1, R4-M2) and their accepted counterparts, step by step")
+
+    // R5-M1: A is a looping routine, answered when it started; B is queued and cancelled before it is sent. A runs on, nothing is stopped.
+    val looping = arrayOf(Step("accept", "A", "loop"), Step("take"), Step("launch", "A"), Step("arrive", "A", "accept"), Step("respond", "A"), Step("loopAnswer", "A"))
+    val loop = run(*looping, Step("accept", "B"), Step("cancel", "B"), Step("take"))
+    check(loop.owedStops == 0 && loop.holder == "A" && loop.answers == mapOf("A" to "aloud:looping") && "B" !in loop.sent && loop.own.detached()?.id == "A") { "R5-M1 loop: ${loop.key()}" }
+    // The same with a walk that outlasted the wait for it.
+    val walking = arrayOf(Step("take"), Step("launch", "A"), Step("arrive", "A", "accept"), Step("respond", "A"), Step("budget", "A"))
+    val late = run(*walking, Step("accept", "B"), Step("cancel", "B"), Step("take"))
+    check(late.owedStops == 0 && late.holder == "A" && late.answers == mapOf("A" to "aloud:running") && "B" !in late.sent && late.own.detached()?.id == "A") { "R5-M1 wait ended: ${late.key()}" }
+    // The other side: A is followed and cancelled with B queued behind it, so a stop is owed and waits for B; B is cancelled before it is sent. A is stopped.
+    val orphan = run(Step("take"), Step("launch", "A"), Step("arrive", "A", "accept"), Step("respond", "A"), Step("accept", "B"), Step("cancel", "A"))
+    check(orphan.owedStops == 0 && orphan.holder == "A") { "a cancelled holder waits for the command behind it: ${orphan.key()}" }
+    orphan.apply(Step("cancel", "B"))
+    check(orphan.owedStops == 1 && orphan.holder == null && "B" !in orphan.sent) { "the owed stop is sent when the queued command is cancelled: ${orphan.key()}" }
+    // The answered loop and the commands after it: accepted replaces it, refused leaves it, a lost answer stops the robot.
+    val taken = run(*looping, Step("accept", "B"), Step("take"), Step("launch", "B"), Step("arrive", "B", "accept"), Step("respond", "B"))
+    check(taken.owedStops == 0 && taken.holder == "B" && taken.own.detached() == null) { "an accepted command replaces the loop: ${taken.key()}" }
+    val kept = run(*looping, Step("accept", "B"), Step("take"), Step("launch", "B"), Step("arrive", "B", "refuse"), Step("respond", "B"))
+    check(kept.owedStops == 0 && kept.holder == "A" && kept.own.detached()?.id == "A" && kept.answers["B"] == "aloud:refused") { "a refused command leaves the loop: ${kept.key()}" }
+    val unsure = run(*looping, Step("accept", "B"), Step("take"), Step("launch", "B"), Step("loseRequest", "B"))
+    check(unsure.owedStops == 1 && unsure.holder == null) { "a lost submit stops the robot under a loop too: ${unsure.key()}" }
+    // The loop ends by itself (a fall): a heartbeat tells, nothing is stopped and nobody is asked anything.
+    val fell = run(*looping, Step("finish", "A", "fallen"), Step("beat"), Step("beatArrive"))
+    check(fell.owedStops == 0 && fell.own.detached() == null && fell.answers == mapOf("A" to "aloud:looping") && fell.holder == null) { "the loop's own end: ${fell.key()}" }
+    // A heartbeat report asked for under the old loop says nothing about the routine started since.
+    val stale = run(*looping, Step("finish", "A", "fallen"), Step("beat"), Step("accept", "B", "loop"), Step("take"), Step("launch", "B"), Step("arrive", "B", "accept"),
+        Step("respond", "B"), Step("loopAnswer", "B"), Step("beatArrive"))
+    check(stale.holder == "B" && stale.own.detached()?.id == "B" && stale.owedStops == 0) { "a late heartbeat report and a newer loop: ${stale.key()}" }
+    println("PASS robot ownership: R5-M1 step by step: a queued command cancelled behind an answered loop or a walk past its wait stops nothing, behind a cancelled holder it sends the owed stop; " +
+        "accepted, refused and lost commands after a loop; the loop's own end and a heartbeat report older than a newer loop")
 }
 
 fun main(args: Array<String>) {
     val configurations = listOf(
-        Bounds("two calls", listOf("A", "B"), cancels = 2, losses = 4),
-        Bounds("three calls", listOf("A", "B", "C"), cancels = 3, losses = 3))
-    var total = 0L; var states = 0L; var transitions = 0L
+        Bounds("two calls", listOf("A", "B"), cancels = 2, losses = 4, loops = setOf("A", "B"), budgets = 2),
+        Bounds("three calls", listOf("A", "B", "C"), cancels = 3, losses = 3),
+        Bounds("three calls, answered while running", listOf("A", "B", "C"), cancels = 2, losses = 1, loops = setOf("A"), budgets = 1, outcomes = listOf("fallen")),
+        Bounds("two calls, stops in flight", listOf("A", "B"), cancels = 2, losses = 1, loops = setOf("A"), budgets = 1, stopFlight = true, disconnect = false),
+        Bounds("two calls, stops in flight, connection loss", listOf("A", "B"), cancels = 2, losses = 2, loops = setOf("A"), budgets = 1, stopFlight = true, userStop = false, modelStop = false))
     val began = System.nanoTime()
-    for(bounds in configurations) {
-        val explorer = Explorer(bounds)
+    class Run(val bounds: Bounds) { val explorer = Explorer(bounds); var count = 0L; var failure: String? = null; var ms = 0L }
+    // Each configuration on a thread of its own: they share nothing.
+    val only = args.firstOrNull { it.startsWith("--only=") }?.substringAfter('=')
+    val runs = configurations.filter { only == null || it.name == only }.map(::Run)
+    runs.map { run -> Thread(null, {
         val started = System.nanoTime()
-        val count = try { explorer.explore() } catch(error: Violation) {
-            println("FAIL robot ownership [${bounds.name}]: ${error.message}")
-            kotlin.system.exitProcess(1)
-        }
-        total += count; states += explorer.paths.size; transitions += explorer.transitions
-        if("--stats" in args) println("  ${bounds.name}: $count orderings, ${explorer.paths.size} states, ${explorer.transitions} transitions, " +
-            "${explorer.rests} resting states, longest ${explorer.deepest} steps, ${(System.nanoTime() - started) / 1_000_000} ms")
+        try { run.count = run.explorer.explore() } catch(error: Violation) { run.failure = error.message }
+        run.ms = (System.nanoTime() - started) / 1_000_000
+    }, "sweep", 64L * 1024 * 1024).apply { start() } }.forEach { it.join() }
+    runs.firstOrNull { it.failure != null }?.let {
+        println("FAIL robot ownership [${it.bounds.name}]: ${it.failure}")
+        kotlin.system.exitProcess(1)
     }
-    println("PASS robot ownership: $total orderings of accept, send, gateway answer (accepted, refused, lost), task end, poll (answer, failure), cancel, " +
-        "user stop, model stop and connection loss over two and three task calls keep I1-I6 ($states states, $transitions transitions, ${(System.nanoTime() - began) / 1_000_000} ms)")
+    if("--stats" in args) for(run in runs) {
+        println("  ${run.bounds.name}: ${run.count} orderings, ${run.explorer.paths.size} states, ${run.explorer.transitions} transitions, " +
+            "${run.explorer.rests} resting states, longest ${run.explorer.deepest} steps, ${run.ms} ms")
+        run.explorer.lateStop?.let { println("    observed: $it") }
+    }
+    println("PASS robot ownership: ${runs.sumOf { it.count }} orderings of accept, send, gateway answer (accepted, refused, lost), task end, poll (answer, failure), " +
+        "a looping routine answered at its start, a wait that runs out, the heartbeat that reports an answered motion over, cancel, user stop, model stop, connection loss " +
+        "and stops that travel, get lost and are sent again, over two and three task calls keep I1-I6 " +
+        "(${runs.sumOf { it.explorer.paths.size }} states, ${runs.sumOf { it.explorer.transitions }} transitions, ${(System.nanoTime() - began) / 1_000_000} ms)")
     reported()
 }
