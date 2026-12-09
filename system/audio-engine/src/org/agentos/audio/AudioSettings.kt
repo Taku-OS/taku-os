@@ -175,21 +175,8 @@ internal object AudioSettings {
                 AlwaysOnWake.pauseResume(context,command.mode=="pause")
                 return snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")),context)
             }
-            if(command is AudioSettingsCommand.ConfigureWake && command.enabled) AlwaysOnWake.requireForeground()
-            val previous = if(command is AudioSettingsCommand.ConfigureWake)
-                snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
-                else null
-            val request = encode(command).put("op", "settings")
-            val result = snapshot(EngineConfig.control(request), context)
-            if(command is AudioSettingsCommand.ConfigureWake) {
-                try { AlwaysOnWake.control(context, command.enabled) }
-                catch(error: Exception) {
-                    if(previous!=null) EngineConfig.control(encode(AudioSettingsCommand.ConfigureWake(
-                        previous.alwaysOnWake,previous.wakeMode,previous.keywords)).put("op","settings"))
-                    throw error
-                }
-            }
-            return result
+            if(command is AudioSettingsCommand.ConfigureWake) return synchronized(wakeWrites) { configureWake(context, command) }
+            return snapshot(EngineConfig.control(encode(command).put("op", "settings")), context)
         } catch (error: AudioSettingsFailure) {
             throw error
         } catch (error: AudioFailure) {
@@ -197,6 +184,24 @@ internal object AudioSettings {
         } catch (_: Exception) {
             throw failure("CONFIG_UNAVAILABLE")
         }
+    }
+
+    // The GUI, the open-access provider and the service's own STOP all configure wake through here. One lock
+    // orders each read -> save -> arm -> rollback, so a failed request only restores what it read itself and
+    // never overwrites a later successful write. AlwaysOnWake.control only posts a service intent.
+    private val wakeWrites = Any()
+
+    private fun configureWake(context: Context, command: AudioSettingsCommand.ConfigureWake): AudioSettingsSnapshot {
+        if(command.enabled) AlwaysOnWake.requireForeground()
+        val previous = snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
+        val result = snapshot(EngineConfig.control(encode(command).put("op", "settings")), context)
+        try { AlwaysOnWake.control(context, command.enabled) }
+        catch(error: Exception) {
+            EngineConfig.control(encode(AudioSettingsCommand.ConfigureWake(
+                previous.alwaysOnWake,previous.wakeMode,previous.keywords)).put("op","settings"))
+            throw error
+        }
+        return result
     }
 
     fun failure(code: String): AudioSettingsFailure = when (code) {

@@ -8,9 +8,9 @@ import org.json.JSONObject
 /** Stands in for the broker socket: records every forwarded request and answers with a settings snapshot. */
 class EngineConfig {
     companion object {
-        val requests = ArrayList<JSONObject>()
-        internal var standby = AudioLiveStandby()
-        fun control(request: JSONObject): JSONObject {
+        val requests: MutableList<JSONObject> = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
+        @Volatile internal var standby = AudioLiveStandby()
+        @Synchronized fun control(request: JSONObject): JSONObject {
             requests.add(JSONObject(request.toString()))
             if (request.optString("action") == "configureWake")
                 standby = standby.copy(alwaysOnWake = request.getBoolean("alwaysOnWake"), wakeMode = request.getString("wakeMode"),
@@ -29,13 +29,15 @@ class EngineConfig {
 internal object AlwaysOnWake {
     var armed = false
     var state = "off"
-    var controlled = ArrayList<Boolean>()
+    var controlled: MutableList<Boolean> = java.util.Collections.synchronizedList(ArrayList<Boolean>())
+    /** Lets a test hold or fail the service step after the preference is saved. */
+    @Volatile var onControl: ((Boolean) -> Unit)? = null
     fun effectiveState(enabled: Boolean) = if (enabled) "listening" else "off"
     fun locked(context: Context) = false
     fun visible(context: Context) = true
     fun requireForeground() {}
     fun pauseResume(context: Context, pause: Boolean) { state = if (pause) "paused" else "listening" }
-    fun control(context: Context, enabled: Boolean) { controlled.add(enabled); armed = enabled; state = if (enabled) "listening" else "off" }
+    fun control(context: Context, enabled: Boolean) { onControl?.invoke(enabled); controlled.add(enabled); armed = enabled; state = if (enabled) "listening" else "off" }
 }
 internal class DictationResolver(private val context: Context) {
     fun inspect(snapshot: JSONObject) = DictationSettingsView(null, null, null, null, true, null, emptyList())

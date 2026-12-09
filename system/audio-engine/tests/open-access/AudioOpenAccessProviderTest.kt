@@ -84,6 +84,40 @@ fun main() {
     check(call(2000, JSONObject().put("action", "wakeControl").put("mode", "resume").toString()).getString("code") == "WAKE_NOT_ARMED") { "wakeControl without an armed listener" }
     println("PASS AudioOpenAccessProviderTest: configureWake and wakeControl are gated by taku.control and validated before the broker")
 
+    // A failed arm rolls back only what that request read: alone it restores the previous wake settings, and
+    // when another caller (GUI vs Agent) saves wake settings meanwhile, the later successful write survives.
+    val original = AudioSettingsCommand.ConfigureWake(false, "keyword", WakeKeywords.defaults)
+    AudioSettings.execute(context, original)
+    AlwaysOnWake.onControl = { enabled -> if (enabled) throw IllegalStateException("service refused") }
+    val refused = runCatching { AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "speech", listOf("Hey Taku"))) }
+    check((refused.exceptionOrNull() as? AudioSettingsFailure)?.code == "CONFIG_UNAVAILABLE") { "refused arm reported: $refused" }
+    check(EngineConfig.standby.let { !it.alwaysOnWake && it.wakeMode == "keyword" && it.keywords == WakeKeywords.defaults }) {
+        "refused arm leaves the previous settings: ${EngineConfig.standby}"
+    }
+    val failingInControl = java.util.concurrent.CountDownLatch(1)
+    val laterSaved = java.util.concurrent.CountDownLatch(1)
+    AlwaysOnWake.onControl = { enabled ->
+        if (enabled) {
+            failingInControl.countDown()
+            // Without serialization the later write lands now; with it the later write waits for this rollback.
+            laterSaved.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            throw IllegalStateException("service refused")
+        }
+    }
+    val failing = Thread { runCatching { AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "keyword", listOf("Hey Taku"))) } }
+    failing.start()
+    check(failingInControl.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "first request reached the service step" }
+    val later = AudioSettingsCommand.ConfigureWake(false, "speech", listOf("Hey Taku"))
+    val laterWriter = Thread { AudioSettings.execute(context, later); laterSaved.countDown() }
+    laterWriter.start()
+    failing.join(5_000); laterWriter.join(5_000)
+    check(!failing.isAlive && !laterWriter.isAlive) { "both wake requests finished" }
+    AlwaysOnWake.onControl = null
+    check(EngineConfig.standby.let { !it.alwaysOnWake && it.wakeMode == "speech" && it.keywords == listOf("Hey Taku") }) {
+        "failed request must not roll back the later successful write: ${EngineConfig.standby}"
+    }
+    println("PASS AudioOpenAccessProviderTest: a failed wake arm restores its own read and never a later caller's saved settings")
+
     // `live` / `ear`: the cold-standby listener counters, under the same caller rule; unknown views are refused.
     fun live(uid: Int, arg: String?): JSONObject {
         Binder.caller = uid
