@@ -22,7 +22,7 @@ The existing `org.agentos.audio` package has the **Taku Audio** launcher entry. 
 
 The icon uses Memory's original Taku brand vector. The hub, reading, translation, and status pages follow `MemoryUi` and Memory's settings layout through the app-local `AudioUi`: the same colors, typography, cards, actions, and system-bar treatment. Labels use English defaults and Chinese resources selected by Android's app locale.
 
-The GUI and the standard Agent endpoint use the same settings commands and root configuration owner:
+The GUI and the standard Agent endpoint use the same settings commands and root configuration owner. While the Taku Audio page is in front it subscribes to the configuration service and reads the settings again whenever a pushed snapshot differs from the last one, so a change made by the Agent or a `content call` shows up on the open page; it also reads them when it returns to the front. A switch or dialog on that page whose command carries several fields (`configureLiveStandby`, `configureWake`) reads the saved settings again and builds the command from that read plus the one value the user changed. That read and the write are two requests, so a change landing between them can still be overwritten; the robot section has no such gap because its command is a patch (below).
 
 ```sh
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"read"}'
@@ -69,7 +69,7 @@ The installer checks source/device hashes, installs the module/CLI bridge, stage
 
 Direct native clients must request `org.agentos.audio.USE_AUDIO` and share the engine's signing certificate. Android checks this signature permission for **all** starts, stops and binds of `AudioEngineService`, including `ACTION_PROMOTE_LIVE`; a rejected caller gets `SecurityException` before service dispatch. TakuAgent and the native assistant request it. Live promotion still calls `startForegroundService` directly from the foreground TakuAgent process so the while-in-use attribution path is preserved. The 30-second unclaimed-promotion cleanup is a lifecycle safeguard, not authorization. Shell/root keep the existing DUMP-protected `AudioBridgeReceiver` bootstrap and peer-UID-checked socket; they do not need a new unprotected binding service. Update TakuAgent together with the engine when installing this permission change. See [the focused security review](../../docs/audio-live-promotion-security.md) for the threat model and device checks.
 
-Taku Audio → Audio status opens a read-only page showing local model resources, permission/feature prerequisites, current resource use and media volume. It never opens an audio session or changes volume. `audio.capabilities` accepts optional `purpose` and `language` filters; these select `availability` entries, while existing compatibility fields (voices, mediaProfiles, defaults and permission summary) remain global. Each entry reports `available`, `unavailableReasons`, required/missing permissions and model readiness. These are local prerequisites; source capture, remote authorization and network connectivity are checked when starting. `resourceState` shows busy/purpose/profile/phase, whether the lease belongs to the caller, and the previous release result within the current service lifetime. It contains no session ID, other caller identity, transcript or PCM. A Stopping lease remains busy until resource release.
+Taku Audio → Audio status opens a read-only page showing local model resources, permission/feature prerequisites, current resource use and media volume. It never opens an audio session or changes volume. `audio.capabilities` accepts optional `purpose` and `language` filters; these select `availability` entries, while existing compatibility fields (voices, mediaProfiles, defaults and permission summary) remain global. Each entry reports `available`, `unavailableReasons`, required/missing permissions and model readiness. These are local prerequisites; source capture, remote authorization and network connectivity are checked when starting. A request that arrives before the engine has the settings (a process started for this call, or the configuration service gone) waits up to 3 s for them. It is then answered from the saved settings, or fails with `CONFIG_UNAVAILABLE` and the reason the service could not be read; it never reports the default Live provider or `consumerAuthorized:false` in their place. `resourceState` shows busy/purpose/profile/phase, whether the lease belongs to the caller, and the previous release result within the current service lifetime. It contains no session ID, other caller identity, transcript or PCM. A Stopping lease remains busy until resource release.
 
 Only capabilities/open/append/finish/close/status are registered. DICTATION supports Zipformer and fal Whisper; SPEAK uses Kokoro. Text chunks are numbered from zero, limited to 500 characters and accepted in order. Native reply reading supports both completed replies and live sentence input. It sends completed sentences through one reading session and waits for chunk playback before advancing. Code/markup filtering remains in the native reply view; the incomplete final sentence waits for reply completion. Pending client input is bounded to 12,000 characters. No arbitrary PCM, paths, endpoint URLs or credentials are public inputs.
 
@@ -178,13 +178,21 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
 
 - Settings (`content://org.agentos.audio.open-access`, method `settings`):
   `{"action":"configureLiveRobot","enabled":true,"endpoint":"http://192.168.1.20:8785","fps":4}`,
-  `{"action":"saveRobotToken","key":"<token>"}`, `{"action":"removeRobotToken"}`. The address is
+  `{"action":"saveRobotToken","key":"<token>"}`, `{"action":"removeRobotToken"}`.
+  `configureLiveRobot` is a patch: it takes any non-empty subset of `enabled` (Boolean), `endpoint`
+  (String) and `fps` (Integer 1-5), for example `{"action":"configureLiveRobot","fps":5}`. A field
+  left out keeps its saved value; the configuration service merges under its own lock, validates the
+  merged settings (`enabled:true` with no address saved is refused) and returns the full snapshot. No
+  field, an unknown field, or a field that is `null` or of another type is `INVALID_ARGUMENT`. Each
+  control of the robot section in Taku Audio sends only the field it changes (clearing the address
+  also sends `enabled:false`). The address is
   `http|https://host[:port]` only; plain `http` is accepted for loopback, RFC 1918, link-local and
   `.local` hosts. The token commands are credential commands (trusted callers only); the snapshot's
   `live.robot` shows `tokenConfigured` and `tokenMasked`, never the token. The address decides where
   that token is sent, so setting, changing or clearing it is limited to the same trusted callers
   (UID 0/1000/2000, the engine itself, platform-signed apps); an app with the `taku.control` grant
-  may send `configureLiveRobot` only with the saved address, to change `enabled` and `fps`. Changes
+  may send `configureLiveRobot` without `endpoint`, or with the saved address, to change `enabled`
+  and `fps`. Changes
   apply to the next Live Talk session. A running session stops the robot and ends its robot mode
   when robot control is turned off, another Live provider is chosen, or the address or token changes.
 - Method `robot` on the same provider: `status` returns `{state, reason, endpoint, enabled}` (`state`
@@ -199,7 +207,11 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
 - Safety: the phone feeds the robot's 2.5 s watchdog every 0.8 s only while the Live connection is
   ready. It sends a stop at once when Live Talk ends or fails, loses or replaces its connection, enters
   standby with a motion running or cold standby, is muted, the phone locks, or the picture stops; when
-  the model calls `robot_stop`; and when the user says a stop word while the robot moves. "Moving"
+  the model calls `robot_stop`; and when the user says a stop word while the robot moves. "The
+  picture stops" covers every way the camera's frames stop reaching the provider while the robot
+  moves: the capture ends or fails, the source is switched, upload congestion pauses video
+  (`NETWORK_THROTTLED`), a privacy mask withholds the frames, or no frame was sent for 3 s although
+  the camera is on. Each loss sends one stop. "Moving"
   includes what the gateway reports (`is_moving`, `active_task`): a looping routine, a walk that
   outlasted its call. A task that can no longer be polled is stopped. A heartbeat is not sent while
   the driver's worker thread is dead or has not gone round its loop for 2 s.
@@ -209,6 +221,16 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   stop that cannot get through therefore ends in the robot's own watchdog (2.5 s), the link state is
   `unreachable` meanwhile, and no new command starts behind it (`ROBOT_UNREACHABLE`,
   `stop_unconfirmed`).
+- Order: robot commands are sent to the gateway one at a time in the order the model issued them. A
+  `robot_execute_motion`, `robot_recover` or `robot_play_motion` call that a newer one replaced before
+  it was sent is never sent (its answer is `outcome:"preempted"`). Following a started task to its
+  end, heartbeats and stops do not wait in that line. `robot_gesture` carries `expected_stop_epoch`
+  like the task routes, so the gateway refuses one that arrives after a stop (`409
+  superseded_by_stop`, answered as `ROBOT_STOPPED`).
+- Results: how a task ended comes before the robot's posture. `stopped`, `superseded_by_stop`,
+  `watchdog_stopped`, `recover_failed`, `failed`, `timeout`, `estop` and `disarm` are reported to the
+  user and the model waits for an instruction, also when MOZI is lying on the floor; none of them
+  arms the stall reminders. Only a walk that ended in a fall asks for `robot_recover` by itself.
 - Stop latch: a command is stamped with the stop generation when its frame arrives on the socket
   thread, so one accepted or already on its way before a stop never starts after it; a stop that
   lands after a task ended turns its answer into `ROBOT_STOPPED`. After a stop the user made (GUI or
@@ -219,8 +241,8 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   context note about it. The model's own `robot_stop` does not latch.
 - Sight: `robot_execute_motion` and `robot_play_motion` need the camera as the active video source,
   sending, not masked and not held back by backpressure. Otherwise `CAMERA_UNAVAILABLE` with
-  `device_locked`, `camera_not_active`, `camera_starting`, `camera_paused`, `camera_masked` or
-  `camera_backlogged`. A robot session always asks the provider for the camera frame rate, whatever
+  `device_locked`, `camera_not_active`, `camera_starting`, `camera_paused`, `camera_masked`,
+  `camera_backlogged` or `camera_stalled` (no frame sent for 3 s). A robot session always asks the provider for the camera frame rate, whatever
   source it starts on.
 - Arguments are checked against the gateway's ranges before anything is sent (`ROBOT_REJECTED`,
   `invalid_argument:<field>` plus `detail`); `speed` and `duration_s` are brought into range, a
@@ -235,8 +257,9 @@ hosts only; it is applied when the address is saved and again in `RobotControlBr
 scheme outside `RobotSettings.kt`, appears in `src/`, `client/` or `contract/`.
 
 Host tests: `tests/robot/` (gateway client against a local gateway, rules, prompt, stall guard),
-`tests/live-driver/MossLiveRobotTest.kt` and `tests/open-access/RobotOpenAccessTest.kt`, all run by
-`test.sh`. `tests/robot/RobotContractProbe.kt` runs the same client against a real gateway:
+`tests/live-driver/MossLiveRobotTest.kt`, `tests/open-access/RobotOpenAccessTest.kt` and
+`tests/open-access/AudioSettingsEditsTest.kt` (what each control of the Taku Audio page sends), all
+run by `test.sh`. The page's views, dialogs and its subscription socket are not run on the host. `tests/robot/RobotContractProbe.kt` runs the same client against a real gateway:
 
 ```sh
 bash system/audio-engine/test.sh   # builds out/tests/robot.jar
