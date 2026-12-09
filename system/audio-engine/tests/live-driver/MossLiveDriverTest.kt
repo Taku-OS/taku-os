@@ -578,6 +578,18 @@ fun main() {
   check(cancelled.sent().outputsFor("async-2").isEmpty())
   println("PASS CON-518 cancel_requested: the call is dropped, Live Talk is told, a late result is refused (SESSION_CHANGED)")
 
+  // R10-m4: a cancel reason in the provider's own words is neither logged nor forwarded; only the local class is.
+  liveEvents.clear(); android.util.Log.lines.clear()
+  val freeText = readyDriver()
+  freeText.invoke("conversation", MossWireProtocol.Event.InputTranscript("c2", "pay rent", true))
+  freeText.invoke("conversation", MossWireProtocol.Event.ToolCall("async-4", "taku_agent_submit", """{"text":"Pay rent"}""", "async_effect", "tt-4", 1))
+  freeText.invoke("handleEvent", MossWireProtocol.parse(
+    """{"action":"response.function_call.cancel_requested","data":{"call_id":"async-4","task_id":"tt-4","revision":1,"reason":"SECRET user asked to stop paying"}}"""))
+  check(liveEvents.filterIsInstance<LiveAudioEvent.ToolCancelled>().single() == LiveAudioEvent.ToolCancelled("async-4", "other"))
+  check(android.util.Log.lines.any { "asyncCancel reason=other revision=1" in it }) { "cancel log: ${android.util.Log.lines}" }
+  check(android.util.Log.lines.none { "SECRET" in it }) { "remote cancel text logged: ${android.util.Log.lines.filter { "SECRET" in it }}" }
+  println("PASS R10-m4: a provider cancel reason is logged and forwarded only as its local class (other), never as remote text")
+
   // Without a provider cancel, the call expires after 120 s on its own and cold standby may follow.
   liveEvents.clear()
   val expired = readyDriver()

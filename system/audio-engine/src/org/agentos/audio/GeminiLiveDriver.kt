@@ -376,7 +376,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
             }
         }
         message.optJSONObject("toolCallCancellation")?.optJSONArray("ids")?.let { ids ->
-            for(i in 0 until ids.length()) calls.remove(ids.getString(i))
+            retireCalls(List(ids.length()) { ids.getString(it) }, "cancelled")
         }
         message.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { functions ->
             for(i in 0 until functions.length()) {
@@ -472,7 +472,11 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         io.stopPlayback("interrupted", output)
         // Unanswered calls and an unfinished turn belong to the retired connection; clear them
         // before ending speech so no held call is delivered for a connection about to close.
-        output = null; responseInputId = null; calls.clear()
+        output = null; responseInputId = null
+        // Live Talk is told which calls ended with the old connection, so it sends them nothing more
+        // and reports their tasks the ordinary way.
+        retireCalls(calls.keys.toList(), "retired")
+        calls.clear()
         if(input?.final == false) input = null
         io.setSpeech(false)
         connected = false
@@ -480,6 +484,15 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         socket?.close(1000, null); socket = null
         resuming = true
         openConnection()
+    }
+
+    /**
+     * Forgets calls the provider no longer waits for. Each one Live Talk was handed and has not answered
+     * yet is reported as [LiveAudioEvent.ToolCancelled] ([reason]: cancelled by the provider, or retired
+     * with a replaced connection); reasons are local values only.
+     */
+    private fun retireCalls(ids: Collection<String>, reason: String) {
+        for(id in ids) calls.remove(id)?.takeIf { it.delivered && it.result.get() == null }?.let { emit(LiveAudioEvent.ToolCancelled(id, reason)) }
     }
 
     private fun parseDuration(value: String): Long? =

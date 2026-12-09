@@ -45,6 +45,12 @@ fun main() {
         MossWireProtocol.Event.ToolCall("c-8", "taku_agent", "{}"), "sync call has no async fields")
     check(MossWireProtocol.parse("""{"action":"response.function_call.cancel_requested","data":{"call_id":"c-7","task_id":"tt-1","revision":1,"reason":"timed out"}}""") ==
         MossWireProtocol.Event.ToolCancelRequested("c-7", "tt-1", 1, "timed out"), "cancel_requested parsed")
+    // R10-m4: the provider's free-text reason is reduced to a fixed local set before it goes anywhere.
+    for ((raw, local) in listOf("" to "cancelled", "cancelled" to "cancelled", " Canceled " to "cancelled", "superseded" to "superseded",
+        "timeout" to "timed out", "TIMED OUT" to "timed out", "user said: call my bank at +1 555 0100" to "other"))
+        check(MossWireProtocol.classifyCancelReason(raw) == local, "cancel reason '$raw' -> ${MossWireProtocol.classifyCancelReason(raw)}")
+    check(MossWireProtocol.parse("""{"action":"response.function_call.cancel_requested","data":{"call_id":"c-9","task_id":"tt-1","revision":2,"reason":"SECRET remote text"}}""") ==
+        MossWireProtocol.Event.ToolCancelRequested("c-9", "tt-1", 2, "other"), "cancel_requested reason classified")
     check(!tool.getJSONObject("parameters").getJSONObject("properties").has("proactiveStyle"), "no proactive control")
     val toolProperties = tool.getJSONObject("parameters").getJSONObject("properties")
     check(toolProperties.has("taskId") && toolProperties.getJSONObject("optionIndex").getString("type") == "integer", "task and option arguments")

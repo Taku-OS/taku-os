@@ -992,9 +992,10 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             }
             is MossWireProtocol.Event.ToolCancelRequested -> {
                 // The provider stopped waiting for this call. The Taku task itself keeps running; Live
-                // Talk reports its outcome through a task update instead.
+                // Talk reports its outcome through a task update instead. The reason is already the
+                // local classification (MossWireProtocol.classifyCancelReason), never provider text.
                 Log.i("AudioLive", "provider=moss-live asyncCancel reason=${event.reason} revision=${event.revision}")
-                calls[event.callId]?.takeIf { it.async }?.let { dropAsync(it, event.reason.ifBlank { "cancelled" }) }
+                calls[event.callId]?.takeIf { it.async }?.let { dropAsync(it, event.reason) }
             }
             is MossWireProtocol.Event.Ignored -> Log.i("AudioLive", "provider=moss-live ignored action=${event.action}")
             else -> Unit

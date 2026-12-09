@@ -35,7 +35,7 @@ private fun status(id: String, state: String = "running") =
 private fun results() = AudioClient.latest.calls.filter { it.method == "audio.live.result" }
 private fun replies(call: String) = AudioClient.latest.calls.filter { it.method == "audio.live.tool" && it.params.getString("callId") == call }
 
-private class AsyncFixture {
+private class AsyncFixture(provider: String = "moss-live") {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val delivery = LiveTalkDelivery()
   val states = mutableMapOf<String, JSONObject>()
@@ -50,8 +50,16 @@ private class AsyncFixture {
     client.listener.connected()
     val call = client.calls.last { it.method == "audio.session.open" }
     client.listener.event(JSONObject().put("type", "response").put("id", call.id).put("ok", true)
-      .put("result", JSONObject().put("sessionId", "engine").put("profileId", "moss-live")).toString())
+      .put("result", JSONObject().put("sessionId", "engine").put("profileId", provider)).toString())
     event(JSONObject().put("kind", "Mic").put("muted", false))
+  }
+  /** Pause and resume the microphone as the Audio Engine confirms it: the provider connection closes and a new one opens. */
+  fun pauseResume() {
+    for (muted in listOf(true, false)) {
+      talk.setMuted(muted)
+      respond(AudioClient.latest.calls.last { it.method == "audio.live.mute" }.id, ok = true)
+      event(JSONObject().put("kind", "Mic").put("muted", muted))
+    }
   }
   /** A `taku_agent_submit` call as the MOSS-Live driver forwards it: action submit, args.async=true. */
   fun asyncSubmit(item: String) {
@@ -388,4 +396,106 @@ fun main() = runBlocking {
     check(replies("sb-2").isEmpty()) { "a refusal for a retired standby call was answered" }
     println("PASS R9-m2: a standby refusal for a call of a retired connection answers nothing (control answered)")
   } finally { standby.close() }
+
+  // R10-m1: a mute closes the provider connection and an unmute opens a new one; a full release and
+  // reconnect replaces it too. Calls of the old connection end with it, exactly as for an engine reconnect.
+  fun standbyCall(call: String, item: String): String {
+    input(item, "Go to standby")
+    tool(call, item, "standby", "", JSONObject().put("standbyMode", "hot"))
+    return AudioClient.latest.calls.last { it.method == "audio.live.standby" }.also { check(it.params.getString("callId") == call) }.id
+  }
+  val pausedVideo = AsyncFixture()
+  try {
+    event(JSONObject().put("kind", "Connection").put("phase", "connected"))
+    input("v1", "Share my screen")
+    tool("video-1", "v1", "video", "", JSONObject().put("videoSource", "screen"))
+    check(replies("video-1").isEmpty()) { "answered before the video settled" }
+    pausedVideo.pauseResume()
+    check(pausedVideo.talk.snapshot!!.lifecycle == "active" && !pausedVideo.talk.snapshot!!.muted) { "not resumed" }
+    event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
+    delay(300)
+    check(replies("video-1").isEmpty()) { "a video call of the connection closed by the mute was answered on the new one" }
+    // Control: a video call made after the resume is answered on its own connection.
+    event(JSONObject().put("kind", "Video").put("source", "none").put("active", false).put("masked", false).put("reason", "").put("phase", "off"))
+    input("v2", "Share it again")
+    tool("video-2", "v2", "video", "", JSONObject().put("videoSource", "screen"))
+    event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
+    delay(300)
+    check(replies("video-2").size == 1) { "control: a video call after the resume was not answered" }
+    println("PASS R10-m1: a video call still settling across a pause/resume is not answered on the new connection (control answered)")
+  } finally { pausedVideo.close() }
+  val pausedStandby = AsyncFixture()
+  try {
+    event(JSONObject().put("kind", "Connection").put("phase", "connected"))
+    val id = standbyCall("sb-1", "s1")
+    pausedStandby.pauseResume()
+    respond(id, ok = false, code = "LIVE_CONNECTING")
+    check(replies("sb-1").isEmpty()) { "a standby refusal for the call of a connection closed by the mute was answered" }
+    respond(standbyCall("sb-2", "s2"), ok = false, code = "LIVE_CONNECTING")
+    check(JSONObject(replies("sb-2").single().params.getString("result")).getString("code") == "LIVE_CONNECTING") { "control: refusal not answered" }
+    println("PASS R10-m1: a standby refusal for a call from before a pause/resume answers nothing (control answered)")
+  } finally { pausedStandby.close() }
+  val rebuilt = AsyncFixture()
+  try {
+    event(JSONObject().put("kind", "Connection").put("phase", "connected"))
+    input("v1", "Share my screen")
+    tool("video-1", "v1", "video", "", JSONObject().put("videoSource", "screen"))
+    val old = AudioClient.latest
+    old.listener.event(JSONObject().put("type", "event").put("data", JSONObject()
+      .put("sessionId", "engine").put("kind", "Closed").put("reason", "NETWORK_FAILED")).toString())
+    check(rebuilt.talk.snapshot!!.lifecycle == "disconnected") { "engine close: ${rebuilt.talk.snapshot!!.lifecycle}" }
+    // The user reconnects: a new engine session and provider connection.
+    rebuilt.talk.begin(null)
+    rebuilt.talk.connect(rebuilt.talk.snapshot!!.sessionId)
+    AudioClient.latest.listener.connected()
+    AudioClient.latest.listener.event(JSONObject().put("type", "response").put("id", AudioClient.latest.calls.last { it.method == "audio.session.open" }.id)
+      .put("ok", true).put("result", JSONObject().put("sessionId", "engine").put("profileId", "moss-live")).toString())
+    event(JSONObject().put("kind", "Mic").put("muted", false))
+    check(AudioClient.latest !== old && rebuilt.talk.snapshot!!.lifecycle == "active") { "not rebuilt: same=${AudioClient.latest === old} ${rebuilt.talk.snapshot}" }
+    event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
+    delay(300)
+    check(replies("video-1").isEmpty() && old.calls.none { it.method == "audio.live.tool" }) { "a call of the released connection was answered" }
+    println("PASS R10-m1: after a full release and reconnect a call of the old connection gets no reply")
+  } finally { rebuilt.close() }
+
+  // R10-m2: the provider cancels an async call while the Agent gateway is still taking it. The task runs,
+  // but the cancelled call is never bound and gets nothing; the outcome is announced the ordinary way.
+  val cancelledEarly = AsyncFixture()
+  try {
+    event(JSONObject().put("kind", "Connection").put("phase", "connected"))
+    val gate = CompletableDeferred<Unit>()
+    cancelledEarly.delivery.submitGate = gate
+    cancelledEarly.asyncSubmit("a")
+    event(JSONObject().put("kind", "ToolCancelled").put("callId", "async-a").put("reason", "cancelled"))
+    gate.complete(Unit)
+    check(cancelledEarly.delivery.submitted.size == 1) { "the task did not start" }
+    cancelledEarly.states["t-1"] = status("t-1", "completed")
+    cancelledEarly.talk.step("observe")
+    check(replies("async-a").isEmpty()) { "the cancelled call was bound and answered: ${replies("async-a").map { it.params }}" }
+    check(results().single().params.getString("text").contains("Alder")) { "the outcome was not announced once (${results().size})" }
+    // Control: another async call on the same connection, not cancelled, is still bound and answered.
+    event(JSONObject().put("kind", "TaskResult").put("offerId", results().single().params.getString("offerId")).put("sent", true))
+    event(JSONObject().put("kind", "ResponseDone").put("responseId", "r-a").put("itemId", "a"))
+    cancelledEarly.asyncSubmit("b")
+    cancelledEarly.states["t-2"] = status("t-2", "completed")
+    cancelledEarly.talk.step("observe")
+    check(replies("async-b").size == 1) { "control: a live async call lost its answer: submitted=${cancelledEarly.delivery.submitted.size} results=${results().size} ${cancelledEarly.states.keys}" }
+    println("PASS R10-m2: an async call cancelled while the Agent took it is never bound or answered; the task runs and is announced once (control answered)")
+  } finally { cancelledEarly.close() }
+
+  // R10-m3: Gemini Live replaces its connection (goAway) or the provider cancels a call: the engine reports
+  // ToolCancelled for it, and a receipt the Agent gateway was still preparing is not sent to it.
+  val gemini = AsyncFixture("gemini-live")
+  try {
+    val gate = CompletableDeferred<Unit>()
+    gemini.delivery.submitGate = gate
+    gemini.submit("a")
+    event(JSONObject().put("kind", "ToolCancelled").put("callId", "submit-a").put("reason", "retired"))
+    gate.complete(Unit)
+    check(gemini.delivery.submitted.size == 1 && replies("submit-a").isEmpty()) { "a retired Gemini call got a receipt: ${replies("submit-a").map { it.params }}" }
+    gemini.delivery.submitGate = null
+    gemini.submit("b")
+    check(replies("submit-b").size == 1) { "control: a call of the new Gemini connection got no receipt" }
+    println("PASS R10-m3: a Gemini call retired with its connection gets no receipt; the task runs; a call on the new connection is answered")
+  } finally { gemini.close() }
 }

@@ -255,6 +255,13 @@ internal class LiveTalk(
     var videoIntent: String? = null
     /** Typed-text requests waiting for the engine's reply: IPC id to outcome (null on success, else the error code). */
     val textReplies = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<String?>>()
+    /**
+     * Provider calls of the current connection that the provider stopped waiting for (`ToolCancelled`:
+     * cancelled, superseded, timed out, or retired with a replaced connection). Nothing more is sent to
+     * them and an async call among them is never bound; their tasks report the ordinary way. Calls of
+     * earlier connections are covered by [link], so this only holds the current connection's (bounded).
+     */
+    val endedCalls = LinkedHashSet<String>()
     /** Model standby requests by IPC id, so a refused request still answers its tool call. */
     val standbyCalls = HashMap<String, Pair<String, Long>>()
     /** Agent (non-model) standby requests by IPC id, so a refusal is still readable as [LiveTalkSnapshot.standbyReason]. */
@@ -550,7 +557,8 @@ internal class LiveTalk(
     val s = session ?: return
     if (s.view.muted == muted) return
     revokeInput(s)
-    clearStatusReplies(s)
+    // A mute closes the provider connection (and an unmute opens a new one): its calls end with it.
+    retireLink(s)
     s.connected = false
     if (!muted) s.timing = ConnectTiming("unmute")
     s.handoffText = null
@@ -578,7 +586,8 @@ internal class LiveTalk(
     s.textReplies.clear()
     s.standbyCalls.clear()
     s.standbyRequests.clear()
-    clearStatusReplies(s)
+    // The provider connection is released with the engine session: every call waiting on it ended.
+    retireLink(s)
     s.connectedAt = 0L
     revokeInput(s)
     s.connected = false
@@ -816,8 +825,12 @@ internal class LiveTalk(
       return
     }
     if (kind == "ToolCancelled") {
-      // The provider stopped waiting for an async call; its task is reported as an ordinary update.
+      // The provider stopped waiting for this call (an async call it cancelled or timed out, or a call
+      // retired with a replaced connection): nothing more is sent to it, it is never bound to a task, and
+      // its task is reported as an ordinary update.
       val call = value.getString("callId")
+      s.endedCalls.add(call)
+      while (s.endedCalls.size > MAX_ENDED_CALLS) s.endedCalls.remove(s.endedCalls.first())
       (listOfNotNull(s.task) + s.background).forEach { if (it.asyncCall == call) it.asyncCall = null }
       s.statusCalls[call]?.let { releaseStatusOffer(s, it) } ?: maybeAnnounce(s)
       return
@@ -1383,6 +1396,8 @@ internal class LiveTalk(
   /** Handles AI self-control `taku_agent(action="video")` through the same authoritative `setVideo` path. */
   private fun handleLiveVideoTool(s: Session, callId: String, videoSource: String?) {
     val link = s.link
+    val generation = s.view.generation
+    fun current() = session === s && s.view.open && s.connected && s.link == link && s.view.generation == generation
     fun reply(state: String, message: String, code: String? = null) = toolReply(s, callId, state, message, code, link = link)
     if (videoSource == null || videoSource !in VIDEO_SOURCES) {
       reply("notSent", "Specify videoSource as screen or none.")
@@ -1397,7 +1412,7 @@ internal class LiveTalk(
     scope.launch {
       // Wait briefly for the engine's authoritative Video event (active / off / masked / error) so the receipt is truthful.
       val deadline = android.os.SystemClock.elapsedRealtime() + 2_200L
-      while (session === s && s.view.open && s.connected && s.link == link && android.os.SystemClock.elapsedRealtime() < deadline) {
+      while (current() && android.os.SystemClock.elapsedRealtime() < deadline) {
         val v = s.view.video
         val settled = when (videoSource) {
           "none" -> v.source == "none" && !v.active && v.phase != "switching"
@@ -1407,7 +1422,7 @@ internal class LiveTalk(
         delay(80)
       }
       // The connection that asked was retired while the video settled: its call ended with it.
-      if (session !== s || !s.view.open || !s.connected || s.link != link) return@launch
+      if (!current()) return@launch
       val v = s.view.video
       when {
         videoSource == "none" && v.source == "none" -> reply("applied", "Video sharing is now off.")
@@ -1727,7 +1742,7 @@ internal class LiveTalk(
     val call = task.asyncCall ?: return false
     // One answer per call: whatever happens next, this call is not tried again.
     task.asyncCall = null
-    if (s.view.generation != task.asyncGeneration || s.link != task.asyncLink || s.view.standby == "cold_standby" ||
+    if (s.view.generation != task.asyncGeneration || s.link != task.asyncLink || call in s.endedCalls || s.view.standby == "cold_standby" ||
       android.os.SystemClock.elapsedRealtime() - task.asyncAt >= ASYNC_REPLY_MS) return false
     val key = task.outcomeKey
     val id = toolReply(s, call, task.state, result, link = task.asyncLink) ?: return false
@@ -1743,7 +1758,7 @@ internal class LiveTalk(
   private fun bindAsync(s: Session, task: Task, command: Command) {
     (command.args.opt("asyncTask") as? String)?.takeIf(String::isNotBlank)?.let { task.providerTask = it }
     task.revision = maxOf(task.revision, command.args.optInt("revision", 0))
-    if (command.generation != s.view.generation || command.link != s.link) return
+    if (command.generation != s.view.generation || command.link != s.link || command.callId in s.endedCalls) return
     task.asyncCall = command.callId; task.asyncAt = command.at; task.asyncGeneration = command.generation; task.asyncLink = command.link
   }
 
@@ -1759,6 +1774,7 @@ internal class LiveTalk(
    */
   private fun retireLink(s: Session) {
     s.link++
+    s.endedCalls.clear()
     clearAsyncCalls(s)
     clearStatusReplies(s)
   }
@@ -2002,7 +2018,7 @@ internal class LiveTalk(
   private fun toolReply(s: Session, callId: String, state: String, message: String, code: String? = null, page: JSONObject? = null,
     link: Long? = null): String? {
     val engine = s.engineId ?: return null
-    if (!s.connected || s.view.muted || link != null && link != s.link) return null
+    if (!s.connected || s.view.muted || link != null && link != s.link || callId in s.endedCalls) return null
     val result = JSONObject().put("state", state).put("message", message).apply { code?.let { put("code", it) }; page?.let { put("page", it) } }
     return send(s, "audio.live.tool", JSONObject().put("sessionId", engine).put("callId", callId).put("result", result.toString()))
   }
@@ -2047,6 +2063,8 @@ internal class LiveTalk(
      * waits 120 s; the margin keeps a late answer from racing its timeout.
      */
     private const val ASYNC_REPLY_MS = 110_000L
+    /** Ended calls of one connection remembered at most; the engine tracks no more than 64 open calls. */
+    private const val MAX_ENDED_CALLS = 64
     /** How long a `status` reply's results wait for the provider's confirmation before they are announced anyway. */
     private const val STATUS_CONFIRM_MS = 10_000L
     /** A connection that stays up this long restores the conversation's automatic reconnect budget. */

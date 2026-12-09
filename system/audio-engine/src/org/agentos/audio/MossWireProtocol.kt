@@ -318,7 +318,10 @@ internal object MossWireProtocol {
         /** [executionMode], [taskId] and [revision] are set only for async tools. */
         data class ToolCall(val callId: String, val name: String, val arguments: String, val executionMode: String = "",
             val taskId: String = "", val revision: Int = 0) : Event
-        /** The provider stopped waiting for async call [callId] ([reason]: cancelled, superseded or timed out). */
+        /**
+         * The provider stopped waiting for async call [callId]. [reason] is the local classification
+         * ([classifyCancelReason]), never the provider's own text.
+         */
         data class ToolCancelRequested(val callId: String, val taskId: String, val revision: Int, val reason: String) : Event
         data class ToolCalls(val calls: List<ToolCall>) : Event
         data class ItemCreated(val callId: String) : Event
@@ -358,6 +361,17 @@ internal object MossWireProtocol {
             normCode in RATE_LIMIT_ERROR_CODES -> "PROVIDER_RATE_LIMITED"
             else -> "PROVIDER_REJECTED"
         }
+    }
+
+    /**
+     * Maps the provider's free-text reason for dropping an async call onto a fixed local set (cancelled,
+     * superseded, timed out, other), so neither logs nor Live Talk ever carry the remote text.
+     */
+    fun classifyCancelReason(reason: String): String = when(reason.trim().lowercase()) {
+        "", "cancelled", "canceled", "cancel" -> "cancelled"
+        "superseded", "replaced" -> "superseded"
+        "timed out", "timed_out", "timeout" -> "timed out"
+        else -> "other"
     }
 
     /** Computes qualitative Live signal quality from measured RTT, WebSocket send queue depth and video throttle state. */
@@ -415,7 +429,7 @@ internal object MossWireProtocol {
             "response.function_call_arguments.done" -> Event.ToolCall(id("call_id"), data.optString("name"), data.optString("arguments"),
                 data.optString("execution_mode"), id("task_id"), data.optInt("revision", 0))
             "response.function_call.cancel_requested" ->
-                Event.ToolCancelRequested(id("call_id"), id("task_id"), data.optInt("revision", 0), data.optString("reason"))
+                Event.ToolCancelRequested(id("call_id"), id("task_id"), data.optInt("revision", 0), classifyCancelReason(data.optString("reason")))
             "response.done" -> {
                 val output = data.optJSONObject("response")?.optJSONArray("output") ?: JSONArray()
                 Event.ToolCalls(List(output.length()) { output.optJSONObject(it) ?: JSONObject() }
