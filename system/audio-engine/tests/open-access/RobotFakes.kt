@@ -8,7 +8,16 @@ internal object RobotFakes {
     var robot = AudioRobotSettings()
     fun apply(request: JSONObject) {
         when (request.optString("action")) {
-            "configureLiveRobot" -> robot = robot.copy(enabled = request.getBoolean("enabled"), endpoint = request.getString("endpoint"), fps = request.getInt("fps"))
+            // As the broker: a patch. Omitted fields keep their stored value, and the merged result is what gets validated.
+            "configureLiveRobot" -> {
+                val fields = request.keySet() - setOf("op", "action")
+                if (fields.isEmpty() || !setOf("enabled", "endpoint", "fps").containsAll(fields)) throw AudioFailure("INVALID_ARGUMENT", "fields")
+                val merged = robot.copy(enabled = if (request.has("enabled")) request.getBoolean("enabled") else robot.enabled,
+                    endpoint = if (request.has("endpoint")) request.getString("endpoint") else robot.endpoint,
+                    fps = if (request.has("fps")) request.getInt("fps") else robot.fps)
+                if (merged.enabled && merged.endpoint.isEmpty()) throw AudioFailure("INVALID_ARGUMENT", "enabled without an address")
+                robot = merged
+            }
             "saveRobotToken" -> robot = robot.copy(tokenConfigured = true, tokenMasked = "••••" + request.getString("key").takeLast(4))
             "removeRobotToken" -> robot = robot.copy(tokenConfigured = false, tokenMasked = null)
         }

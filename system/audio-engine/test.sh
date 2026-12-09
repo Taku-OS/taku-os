@@ -93,7 +93,7 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 # Open-access provider gate, settings decode (configureWake, wakeControl) and `live` diagnostics against Android/broker fakes.
 "$KOTLINC" system/audio-engine/tests/open-access/*.kt \
   system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt \
-  system/audio-engine/src/org/agentos/audio/AudioSettings.kt system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt \
+  system/audio-engine/src/org/agentos/audio/AudioSettings.kt system/audio-engine/src/org/agentos/audio/AudioSettingsEdits.kt system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt \
   system/audio-engine/src/org/agentos/audio/DictationPolicy.kt system/audio-engine/src/org/agentos/audio/Ear.kt \
   system/audio-engine/src/org/agentos/audio/RobotSettings.kt system/audio-engine/src/org/agentos/audio/RobotLink.kt \
   system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt system/audio-engine/src/org/agentos/audio/RobotOpenAccess.kt \
@@ -101,6 +101,13 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.AudioOpenAccessProviderTestKt
 # Robot settings (configureLiveRobot, saveRobotToken, removeRobotToken) and the `robot` method through the same provider gate.
 "$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.RobotOpenAccessTestKt
+# The Taku Audio page left open while settings change elsewhere: one field per robot control, a fresh read before
+# a multi-field write, and following the configuration service's pushes.
+"$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.AudioSettingsEditsTestKt
+# audio.capabilities before the first settings snapshot: bounded wait, then the saved settings or CONFIG_UNAVAILABLE with the cause.
+"$KOTLINC" system/audio-engine/src/org/agentos/audio/ConfigurationGate.kt system/audio-engine/tests/ConfigurationGateTest.kt \
+  -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/configuration-gate.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/configuration-gate.jar org.agentos.audio.ConfigurationGateTestKt
 # Robot remote control: the gateway client against a local gateway over the real OkHttp, the address and token rules,
 # the MOSS-Live robot tools and prompt (robot mode off leaves session.update untouched), stop words and the stall guard.
 ROBOT_CP="$LIVE_HTTP_CP:system/audio-engine/out/tests/json-20240303.jar"

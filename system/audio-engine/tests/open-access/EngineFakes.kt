@@ -13,6 +13,9 @@ class EngineConfig {
         fun control(request: JSONObject): JSONObject {
             requests.add(JSONObject(request.toString()))
             RobotFakes.apply(request)
+            if (request.optString("action") == "configureLiveStandby")
+                standby = standby.copy(enabled = request.getBoolean("enabled"), hotTimeoutSec = request.getInt("hotTimeoutSec"),
+                    coldTimeoutSec = request.getInt("coldTimeoutSec"), lockScreenWakeEnabled = request.getBoolean("lockScreenWakeEnabled"))
             if (request.optString("action") == "configureWake")
                 standby = standby.copy(alwaysOnWake = request.getBoolean("alwaysOnWake"), wakeMode = request.getString("wakeMode"),
                     keywords = WakeKeywords.parse(request.getJSONArray("keywords"))!!)

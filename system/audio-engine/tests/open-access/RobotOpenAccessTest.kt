@@ -79,7 +79,11 @@ fun main() {
         configure(true, "http://192.168.1.20:8785", "4"), configure(true, "http://192.168.1.20:8785", 4.5), configure("true", "http://192.168.1.20:8785", 4),
         configure(true, "http://8.8.8.8:8785", 4), configure(true, "http://robot.example.com", 4), configure(true, "http://192.168.1.20:8785/api", 4),
         configure(true, "http://user:pw@192.168.1.20:8785", 4), configure(true, "192.168.1.20:8785", 4), configure(true, "https://" + "a".repeat(200), 4),
-        configure(true, 8785, 4), configure(null, "http://192.168.1.20:8785", 4), configure(true, null, 4), configure(true, "http://192.168.1.20:8785", null),
+        configure(true, 8785, 4),
+        // A patch: no field at all, an unknown field, or a field given as null or with the wrong type is refused.
+        configure(null, null, null), configure(null, null, 4).put("token", TOKEN), configure(null, null, null).put("tokenConfigured", true),
+        configure(JSONObject.NULL, null, 4), configure(null, JSONObject.NULL, 4), configure(true, null, JSONObject.NULL),
+        configure(null, null, "4"), configure(null, null, 0), configure(null, null, 6), configure(1, null, null), configure(null, "ftp://192.168.1.20", null),
         configure(true, "http://192.168.1.20:8785", 4).put("token", TOKEN),
         JSONObject().put("action", "saveRobotToken"), JSONObject().put("action", "saveRobotToken").put("key", ""), JSONObject().put("action", "saveRobotToken").put("key", "has space"),
         JSONObject().put("action", "saveRobotToken").put("key", "x".repeat(257)), JSONObject().put("action", "saveRobotToken").put("key", 42),
@@ -94,6 +98,41 @@ fun main() {
         settings(2000, configure(true, "http://127.0.0.1:8785", 4)).getBoolean("ok")) { "clearing, https anywhere and loopback are accepted" }
     check(AudioSettings.decode(configure(true, "http://127.0.0.1:8785", 4).toString()) == AudioSettings.liveRobot(true, "http://127.0.0.1:8785", 4)) { "GUI and Agent build the same command" }
     println("PASS robot settings: configure needs taku.control, the token needs a trusted caller and is read back masked, invalid values stop before the broker")
+
+    // --- CON579-R1-M5: configureLiveRobot is a patch; omitted fields keep their stored value ---
+    check(settings(2000, configure(true, "http://127.0.0.1:8785", 4)).getBoolean("ok")) { "fixture: on, loopback address, 4 fps" }
+    fun forwardedFields() = EngineConfig.requests.last().let { check(it.getString("action") == "configureLiveRobot") { "last request: $it" }; it.keySet() - setOf("op", "action") }
+    answer = settings(2000, configure(null, null, 2))
+    check(answer.getBoolean("ok") && forwardedFields() == setOf("fps") && robot(answer).let { it.getBoolean("enabled") && it.getString("endpoint") == "http://127.0.0.1:8785" && it.getInt("fps") == 2 }) { "fps alone: $answer" }
+    answer = settings(2000, configure(false, null, null))
+    check(answer.getBoolean("ok") && forwardedFields() == setOf("enabled") && robot(answer).let { !it.getBoolean("enabled") && it.getString("endpoint") == "http://127.0.0.1:8785" && it.getInt("fps") == 2 }) { "enabled alone: $answer" }
+    answer = settings(2000, configure(null, "HTTPS://Robot.Example.com/", null))
+    check(answer.getBoolean("ok") && forwardedFields() == setOf("endpoint") && EngineConfig.requests.last().getString("endpoint") == "https://robot.example.com" &&
+        robot(answer).let { !it.getBoolean("enabled") && it.getInt("fps") == 2 }) { "address alone, in canonical form: $answer" }
+    answer = settings(2000, configure(true, null, 5))
+    check(answer.getBoolean("ok") && forwardedFields() == setOf("enabled", "fps") && robot(answer).getString("endpoint") == "https://robot.example.com") { "two fields: $answer" }
+    check(settings(2000, configure(false, "", null)).getBoolean("ok") && forwardedFields() == setOf("enabled", "endpoint")) { "off and cleared together" }
+    // The merged result is the broker's to judge: "on" with no address saved is refused there, and nothing changes.
+    answer = settings(2000, configure(true, null, null))
+    check(answer.getString("code") == "INVALID_ARGUMENT" && !robot(settings(2000, JSONObject().put("action", "read"))).getBoolean("enabled")) { "on without a saved address: $answer" }
+    check(settings(2000, configure(true, "", null)).getString("code") == "INVALID_ARGUMENT") { "on with an empty address in one request is refused before the broker" }
+    // The caller rule follows the fields: a patch without `endpoint` is an ordinary setting, one that names another address is not.
+    check(settings(2000, configure(false, "http://127.0.0.1:8785", 4)).getBoolean("ok")) { "fixture: trusted address" }
+    permissions.allowed = true
+    before = EngineConfig.requests.size
+    answer = settings(thirdParty, configure(true, null, null))
+    check(answer.getBoolean("ok") && EngineConfig.requests.size == before + 1 && forwardedFields() == setOf("enabled")) { "a granted app switches robot control on, with no address read and no address sent: $answer" }
+    check(settings(thirdParty, configure(null, null, 3)).getBoolean("ok") && forwardedFields() == setOf("fps")) { "a granted app sets the frame rate" }
+    check(settings(thirdParty, configure(null, "http://127.0.0.1:8785/", null)).getBoolean("ok")) { "naming the saved address changes nothing and is allowed" }
+    for (address in listOf("https://attacker.example", "http://127.0.0.1:9999", "")) {
+        answer = settings(thirdParty, configure(null, address, null))
+        check(answer.getString("code") == "PERMISSION_DENIED" && "address" in answer.getString("message")) { "a granted app patching the address to '$address': $answer" }
+    }
+    check(robot(settings(2000, JSONObject().put("action", "read"))).let { it.getString("endpoint") == "http://127.0.0.1:8785" && it.getBoolean("enabled") && it.getInt("fps") == 3 }) { "the address is untouched by the refused patches" }
+    permissions.allowed = false
+    check(settings(thirdParty, configure(null, null, 4)).getString("code") == "PERMISSION_DENIED") { "a patch still needs taku.control" }
+    check(AudioSettings.decode(configure(null, null, 4).toString()) == AudioSettings.liveRobot(fps = 4) && AudioSettings.liveRobot(fps = 4) == AudioSettingsCommand.ConfigureLiveRobot(null, null, 4)) { "GUI and Agent build the same patch" }
+    println("PASS robot settings patch: any non-empty subset of enabled, endpoint and fps; omitted fields keep their stored value; only a differing address needs a trusted caller")
 
     // --- The token cannot be redirected: a granted app may not point the robot address at its own host ---
     check(settings(2000, configure(true, "http://127.0.0.1:8785", 4)).getBoolean("ok")) { "fixture: trusted address, token saved" }
