@@ -117,7 +117,7 @@ class AudioHomeActivity : Activity() {
             if(!rendering) snapshot?.live?.standby?.let {
                 if(enabled && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),11);render()
-                } else request(AudioSettingsCommand.ConfigureWake(enabled,it.wakeMode,it.keywords))
+                } else request(AudioSettingsCommand.EditWake(enabled = enabled))
             }
         }
         wakeStatus=ui.text("",12);ui.add(live,wakeStatus,bottom=4)
@@ -125,15 +125,14 @@ class AudioHomeActivity : Activity() {
             request(AudioSettingsCommand.WakeControl(if(AlwaysOnWake.state=="paused")"resume" else "pause"))
         }
         wakeMode = ui.action(live, ui.s("audio_home_wake_mode"), "audio_wake_mode") {
-            snapshot?.live?.standby?.let { request(AudioSettingsCommand.ConfigureWake(it.alwaysOnWake,
-                if(it.wakeMode=="keyword") "speech" else "keyword",it.keywords)) }
+            snapshot?.live?.standby?.let { request(AudioSettingsCommand.EditWake(mode = if(it.wakeMode=="keyword") "speech" else "keyword")) }
         }
         wakeWords = ui.action(live, "Hey Taku / 嘿 Taku", "audio_wake_words") {
             val current=snapshot?.live?.standby ?: return@action
             val choices=listOf(WakeKeywords.defaults,listOf("Hey Taku"),listOf("嘿 Taku"))
             AlertDialog.Builder(this).setTitle(ui.s("audio_home_wake_words")).setSingleChoiceItems(
                 choices.map { it.joinToString(" / ") }.toTypedArray(), choices.indexOf(current.keywords)) { dialog,index ->
-                dialog.dismiss();request(AudioSettingsCommand.ConfigureWake(current.alwaysOnWake,current.wakeMode,choices[index]))
+                dialog.dismiss();request(AudioSettingsCommand.EditWake(keywords = choices[index]))
             }.show()
         }
         standbyTimeouts = ui.action(live, ui.s("audio_home_live_standby_timeouts"), "audio_live_standby_timeouts") { selectStandbyTimeouts() }
@@ -166,7 +165,7 @@ class AudioHomeActivity : Activity() {
         if(!pendingRearm || busy)return
         val standby=snapshot?.live?.standby ?: return
         pendingRearm=false
-        if(standby.alwaysOnWake && !AlwaysOnWake.armed)request(AudioSettingsCommand.ConfigureWake(true,standby.wakeMode,standby.keywords))
+        if(standby.alwaysOnWake && !AlwaysOnWake.armed)request(AudioSettingsCommand.EditWake(enabled = true))
     }
 
     private val wakeStatusHandler=android.os.Handler(android.os.Looper.getMainLooper())
@@ -192,10 +191,17 @@ class AudioHomeActivity : Activity() {
         if (!busy && failure == null) request(AudioSettingsCommand.Read)
     }
 
+    // Pulling down the shade (for example to tap the wake notification's Stop) does not pause this page,
+    // so re-read when it regains focus; an Agent or the notification may have changed settings meanwhile.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !busy && failure == null && snapshot != null) request(AudioSettingsCommand.Read)
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if(requestCode==11 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED) {
-            snapshot?.live?.standby?.let { request(AudioSettingsCommand.ConfigureWake(true,it.wakeMode,it.keywords)) }
+            snapshot?.live?.standby?.let { request(AudioSettingsCommand.EditWake(enabled = true)) }
         }
         if (requestCode == 10) {
             if (grantResults.isNotEmpty()) getPreferences(MODE_PRIVATE).edit().putBoolean("microphoneAsked", true).apply()

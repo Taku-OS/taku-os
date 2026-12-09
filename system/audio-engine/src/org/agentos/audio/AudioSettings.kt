@@ -84,6 +84,8 @@ internal sealed class AudioSettingsCommand {
     data class SetAudioEnabled(val enabled: Boolean) : AudioSettingsCommand()
     data class ConfigureLiveStandby(val standby: AudioLiveStandby) : AudioSettingsCommand()
     data class ConfigureWake(val enabled: Boolean, val mode: String, val keywords: List<String>) : AudioSettingsCommand()
+    /** Taku Audio page only (not a settings action): changes the given fields and keeps the others as saved. */
+    data class EditWake(val enabled: Boolean? = null, val mode: String? = null, val keywords: List<String>? = null) : AudioSettingsCommand()
     data class WakeControl(val mode: String) : AudioSettingsCommand()
     data class ConfigureReading(val language: String, val voiceId: String, val speed: Double) : AudioSettingsCommand()
     data class ResetReading(val language: String) : AudioSettingsCommand()
@@ -165,8 +167,17 @@ internal object AudioSettings {
         }
     }
 
-    fun execute(context: Context, command: AudioSettingsCommand): AudioSettingsSnapshot {
+    fun execute(context: Context, requested: AudioSettingsCommand): AudioSettingsSnapshot {
         try {
+            // The page's switch, mode and keyword controls change one field. The others are read from the saved
+            // settings under [wakeWrites], so a page showing an older snapshot never writes back a mode or
+            // keywords that an Agent (or the notification's Stop) saved after the page last read them.
+            if(requested is AudioSettingsCommand.EditWake) return synchronized(wakeWrites) {
+                val current = readStandby(context)
+                execute(context, AudioSettingsCommand.ConfigureWake(requested.enabled ?: current.alwaysOnWake,
+                    requested.mode ?: current.wakeMode, requested.keywords ?: current.keywords))
+            }
+            val command = requested
             if(command is AudioSettingsCommand.ConfigureWake && command.enabled && AlwaysOnWake.locked(context))
                 throw failure("DEVICE_LOCKED")
             if(command is AudioSettingsCommand.ConfigureWake && command.enabled && !AlwaysOnWake.visible(context)) throw failure("PERMISSION_DENIED")
@@ -199,7 +210,7 @@ internal object AudioSettings {
     fun stopWake(context: Context) {
         try {
             synchronized(wakeWrites) {
-                val current = snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
+                val current = readStandby(context)
                 if(current.alwaysOnWake) configureWake(context, AudioSettingsCommand.ConfigureWake(false, current.wakeMode, current.keywords))
             }
         } catch (error: AudioSettingsFailure) {
@@ -211,9 +222,12 @@ internal object AudioSettings {
         }
     }
 
+    private fun readStandby(context: Context): AudioLiveStandby =
+        snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
+
     private fun configureWake(context: Context, command: AudioSettingsCommand.ConfigureWake): AudioSettingsSnapshot {
         if(command.enabled) AlwaysOnWake.requireForeground()
-        val previous = snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
+        val previous = readStandby(context)
         val result = snapshot(EngineConfig.control(encode(command).put("op", "settings")), context)
         try { AlwaysOnWake.control(context, command.enabled) }
         catch(error: Exception) {
@@ -251,6 +265,7 @@ internal object AudioSettings {
             is AudioSettingsCommand.SelectLiveProvider -> put("action", "selectLiveProvider").put("profileId", command.provider.profileId)
             is AudioSettingsCommand.SetAudioEnabled -> put("action", "setAudioEnabled").put("enabled", command.enabled)
             is AudioSettingsCommand.WakeControl -> error("WakeControl is service-local")
+            is AudioSettingsCommand.EditWake -> error("EditWake resolves to ConfigureWake before encoding")
             is AudioSettingsCommand.ConfigureWake -> { put("action", "configureWake"); put("alwaysOnWake", command.enabled); put("wakeMode", command.mode); put("keywords", JSONArray(command.keywords)) }
             is AudioSettingsCommand.ConfigureLiveStandby -> { put("action", "configureLiveStandby"); command.standby.toJson().let { v -> listOf("enabled","hotTimeoutSec","coldTimeoutSec","lockScreenWakeEnabled").forEach { put(it, v.get(it)) } } }
             is AudioSettingsCommand.ConfigureReading -> put("action", "configureReading").put("language", command.language)
