@@ -65,6 +65,10 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private class MossTurn(id: String, inputId: String?, val runId: String, val turnId: String) : LiveOutputTurn(id, inputId) {
         var played = false
         var stopReported = false
+        /** Stopped or finished playing: kept in [retired] so late provider events never revive it. */
+        var retired = false
+        /** The reply is in the confirmed history; a later final transcript must not add it again. */
+        var remembered = false
     }
 
     private val stopped = AtomicBoolean()
@@ -105,6 +109,12 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private var input: InputTurn? = null
     private var output: MossTurn? = null
     private val turns = HashMap<String, MossTurn>()
+    /**
+     * Turns of this connection that were stopped or finished playing, newest last and bounded by
+     * [RETIRED_TURNS_MAX]. Late audio, audio contexts or transcripts for them find the same object, so
+     * a stopped reply is never queued again and a played reply's final transcript is recorded once.
+     */
+    private val retired = LinkedHashMap<String, MossTurn>()
     private var audioContext: PlaybackChunkAck? = null
     private val history = ArrayDeque<LiveHistoryTurn>(request.history)
     private var historyChars = request.history.sumOf { it.text.length }
@@ -116,6 +126,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private val initialVideo = request.video?.takeIf { it in MossWireProtocol.VIDEO_SOURCES }
     private var initialVideoApplied = false
     private var videoSending = false
+    /** A capture was asked to start and has not reported started yet; only then is a `started` callback accepted. */
+    private var videoStarting = false
     private var videoMasked = false
     private var videoProtectedMasked = false
     private var awaitingKey = true
@@ -189,7 +201,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         override fun localSpeechStarted() = Unit
         override fun localSpeechMayEnd(): Boolean = false
         override fun speechChanged(active: Boolean) { if(!active) deliverTools() }
-        override fun remember(turn: LiveOutputTurn) = this@MossLiveDriver.remember("model", turn.text.toString())
+        override fun remember(turn: LiveOutputTurn) = rememberReply(turn)
         override fun chunkPlayed(ack: PlaybackChunkAck) {
             if(ack.runId.isNotBlank() && ack.turnId.isNotBlank() && ack.chunkId.isNotBlank())
                 send(MossWireProtocol.playbackChunkCompleted(ack))
@@ -198,8 +210,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             val moss = turn as? MossTurn ?: return
             moss.played = true
             if(moss.runId.isNotBlank() && moss.turnId.isNotBlank()) send(MossWireProtocol.playbackCompleted(moss.runId, moss.turnId))
-            turns.remove(key(moss.runId, moss.turnId))
-            if(output === moss) output = null
+            retire(moss)
         }
     }
 
@@ -300,7 +311,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             standbyVad?.stop(); standbyVad = null; preroll=null; heldSpeech = null
             if(videoCreated) video.release()
             screenShared = false
-            work.clear(); calls.clear(); history.clear(); turns.clear()
+            work.clear(); calls.clear(); history.clear(); turns.clear(); retired.clear()
             // The HTTP client is shared by the engine: its pool and TLS sessions outlive this lease.
             Log.i("AudioLive", "released provider=moss-live monotonicMs=${SystemClock.elapsedRealtime()} capturedFrames=${io?.capturedFrames ?: 0} uploadedFrames=${io?.uploadedFrames ?: 0} playbackFrames=${io?.playbackFrames ?: 0} restored=$restored")
             if(finishing.get()) sink.completed()
@@ -412,7 +423,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         val wasConnected = connected
         connected = false; connectDeadline = 0
         // Not connected, so this sends nothing; Live Talk still learns the video paused.
-        if(videoSending) { stopVideo("RECONNECTING", masked = true); videoStandby = true }
+        if(videoSending || videoStarting) { stopVideo("RECONNECTING", masked = true); videoStandby = true }
         // Retire the connection before anything that could reach it: from here send()/sendBinary()
         // return false instead of throwing, so playback ACKs below can never cut this cleanup short,
         // and the old socket's own failure callback is ignored.
@@ -420,7 +431,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         // Calls next: ending speech below delivers held calls, and none may go to a retiring connection.
         calls.clear(); seenCalls.clear(); input = null; lastFinalInput = null; pendingColdCall = null; asyncReplyUntil = 0L
         if(wasConnected) io?.let { audio -> audio.stopPlayback("interrupted", output); audio.setSpeech(false) }
-        output = null; audioContext = null; turns.clear()
+        output = null; audioContext = null; turns.clear(); retired.clear()
         handshake = Handshake.Attaching
         backpressure.resetVideo()
         socket?.cancel(); socket = null
@@ -435,7 +446,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         handshake = Handshake.Attaching
         connectionGeneration = generation.incrementAndGet()
         val current = connectionGeneration
-        connectDeadline = SystemClock.elapsedRealtime() + 20000
+        // A reconnect inside an outage never outlives the outage's budget (see [LiveLink.attemptDeadline]).
+        connectDeadline = LiveLink.attemptDeadline(link, SystemClock.elapsedRealtime(), CONNECT_TIMEOUT_MS)
         val tracker = timing?.takeIf { resumeRejected }?.retry() ?: ConnectTimingTracker().also { it.mark("start") }
         timing = tracker
         if(!stopped.get()) {
@@ -495,6 +507,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         try {
             while(true) {
                 if(stopped.get() || current != generation.get()) return null
+                // The connect deadline covers the credential read too, so a slow broker cannot stretch a retry budget.
+                if(connectDeadline != 0L && SystemClock.elapsedRealtime() >= connectDeadline)
+                    throw AudioFailure("CONNECT_TIMEOUT", "Live Talk did not become ready")
                 try { return result.get(CREDENTIAL_POLL_MS, TimeUnit.MILLISECONDS) }
                 catch(_: java.util.concurrent.TimeoutException) { connectingTurn() }
                 catch(error: java.util.concurrent.ExecutionException) {
@@ -585,7 +600,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 }
             }
             is Work.Video -> if(item.generation == generation.get()) sendVideo(item)
-            is Work.VideoStarted -> if(item.generation == generation.get() && item.source == videoWanted && !videoMasked) {
+            // Only the start still wanted counts: hot/cold standby, a reconnect, masking or a switch that
+            // stopped it meanwhile turns a late `started` into nothing.
+            is Work.VideoStarted -> if(item.generation == generation.get() && videoStarting && item.source == videoWanted && !videoMasked &&
+                connected && standbyState == LiveStandbyPolicy.ACTIVE) {
+                videoStarting = false
                 videoSending = true
                 videoProtectedMasked = false
                 screenShared = true
@@ -626,7 +645,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                     audio.clear()
                 }
                 io = null
-                input = null; output = null; audioContext = null; turns.clear(); calls.clear(); seenCalls.clear(); asyncReplyUntil = 0L
+                input = null; output = null; audioContext = null; turns.clear(); retired.clear(); calls.clear(); seenCalls.clear(); asyncReplyUntil = 0L
                 link(if(muted.get()) LiveLink.Input.Mute else LiveLink.Input.Unmute)
                 if(muted.get()) {
                     if(!announced) { announced = true; sink.ready() }
@@ -906,7 +925,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 audioContext = PlaybackChunkAck(effectiveRunId, effectiveTurnId, event.chunkId)
             }
             is MossWireProtocol.Event.OutputTranscript -> {
-                val turn = turn(event.runId, event.turnId) ?: return
+                // A played reply's final transcript may arrive after playback ended: it belongs to that same turn.
+                val turn = findTurn(event.runId, event.turnId, transcript = true) ?: turn(event.runId, event.turnId) ?: return
                 if(turn.interrupted) return
                 turn.text.setLength(0)
                 appendText(turn.text, event.text)
@@ -915,7 +935,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                     Log.i("AudioLive", "provider=moss-live outputFinal len=${event.text.length}")
                     turn.final = true
                     // Playback may already have finished; record the reply the user heard.
-                    if(turn.played) remember("model", turn.text.toString())
+                    if(turn.played) rememberReply(turn)
                 }
             }
             is MossWireProtocol.Event.AudioDone -> {
@@ -939,7 +959,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                     if(it.inputId == input?.id && input?.final == true) input = null
                     if(output === it) output = null
                     // A reply that produced no audio has nothing left to acknowledge.
-                    if(it.startFrame < 0 && it.pendingBytes == 0) turns.remove(key(it.runId, it.turnId))
+                    if(it.startFrame < 0 && it.pendingBytes == 0) retire(it)
                 }
             }
             is MossWireProtocol.Event.ToolCall -> toolCall(event)
@@ -976,8 +996,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             return
         }
         val pcm = MossWireProtocol.decodeAudio(bytes)
-        // A chunk for a reply the user already cut off is acknowledged unplayed by playback.stopped.
-        if(turn.interrupted) return
+        // A chunk for a reply the user already cut off is acknowledged unplayed by playback.stopped;
+        // one for a reply that already ended is late and never plays again.
+        if(turn.interrupted || turn.retired) return
         audio.enqueue(turn, pcm, ack)
     }
 
@@ -991,15 +1012,38 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         for(other in turns.values.toList()) if(other === turn || other.interrupted) {
             if(other.stopReported) continue
             other.stopReported = true
-            turns.remove(key(other.runId, other.turnId))
-            if(output === other) output = null
+            retire(other)
             if(other.runId.isNotBlank() && other.turnId.isNotBlank()) send(MossWireProtocol.playbackStopped(other.runId, other.turnId, if(other === turn) playedMs else 0L))
         }
     }
 
-    private fun findTurn(runId: String, turnId: String): MossTurn? {
+    /**
+     * The live or retired turn for these ids. Without a turn id a retired turn of the same run is matched
+     * only when it was stopped (everything later in that run is stale), or for a [transcript], which
+     * may complete a reply after its playback ended.
+     */
+    private fun findTurn(runId: String, turnId: String, transcript: Boolean = false): MossTurn? {
         if(runId.isBlank()) return output
-        return turns[key(runId, turnId)] ?: turns.values.firstOrNull { it.runId == runId }
+        val key = key(runId, turnId)
+        return turns[key] ?: retired[key] ?: turns.values.firstOrNull { it.runId == runId } ?:
+            if(turnId.isBlank()) retired.values.lastOrNull { it.runId == runId && (transcript || it.interrupted) } else null
+    }
+
+    /** Moves [turn] out of the live turns; it stays findable for late events. */
+    private fun retire(turn: MossTurn) {
+        val key = key(turn.runId, turn.turnId)
+        if(turns[key] === turn) turns.remove(key)
+        turn.retired = true
+        retired.remove(key); retired[key] = turn
+        while(retired.size > RETIRED_TURNS_MAX) retired.remove(retired.keys.first())
+        if(output === turn) output = null
+    }
+
+    /** Records a reply the user heard in the confirmed history, once per turn. */
+    private fun rememberReply(turn: LiveOutputTurn) {
+        val moss = turn as? MossTurn
+        if(moss != null) { if(moss.remembered) return; moss.remembered = true }
+        remember("model", turn.text.toString())
     }
 
     private fun turn(runId: String, turnId: String): MossTurn? {
@@ -1225,7 +1269,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(standbyState != LiveStandbyPolicy.ACTIVE) return
         standbyState = LiveStandbyPolicy.HOT
         link(LiveLink.Input.Hot(SystemClock.elapsedRealtime()))
-        if(videoSending) { stopVideo("STANDBY", masked = true); videoStandby = true }
+        if(videoSending || videoStarting) { stopVideo("STANDBY", masked = true); videoStandby = true }
         emit(LiveAudioEvent.Standby(LiveStandbyPolicy.HOT, reason))
         Log.i("AudioLive", "provider=moss-live standby=hot reason=$reason")
     }
@@ -1253,7 +1297,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             audio.clear()
         }
         io = null
-        input = null; output = null; audioContext = null; turns.clear(); calls.clear(); seenCalls.clear(); lastFinalInput = null; asyncReplyUntil = 0L
+        input = null; output = null; audioContext = null; turns.clear(); retired.clear(); calls.clear(); seenCalls.clear(); lastFinalInput = null; asyncReplyUntil = 0L
         backpressure.resetVideo()
         val keywords = LiveStandbyPolicy.current.takeIf { it.wakeMode == "keyword" }?.keywords
         coldWake = if(keywords != null) "keyword" to keywords.firstOrNull().orEmpty() else "speech" to ""
@@ -1295,6 +1339,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         videoMasked = false
         videoProtectedMasked = false
         videoSending = false
+        videoStarting = true
         awaitingKey = true
         emit(LiveAudioEvent.Video(source, false, masked = false, reason = "", phase = "switching"))
         // The default share starts inside ready(), before the connect is published: mark the same tracker.
@@ -1307,7 +1352,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private fun stopVideo(reason: String, masked: Boolean = false) {
         backpressure.resetVideo()
         val source = videoWanted
-        if(source == "none" && !videoSending) return
+        if(source == "none" && !videoSending && !videoStarting) return
+        videoStarting = false
         video.stop()
         screenShared = false
         if(videoSending && connected) runCatching { send(MossWireProtocol.videoState(source, false)) }
@@ -1475,7 +1521,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         /** Longest wait for the provider to confirm an async result; Live Talk falls back after 10 s. */
         private const val ASYNC_CONFIRM_MS = 12_000L
         private const val CREDENTIAL_POLL_MS = 20L
-        /** Pre-ready held speech: the 20 s connect deadline of 16 kHz PCM16. */
+        /** One connect attempt, from credential read to ready. */
+        private const val CONNECT_TIMEOUT_MS = 20_000L
+        /** Stopped or played turns remembered per connection so late events for them are recognised. */
+        private const val RETIRED_TURNS_MAX = 64
+        /** Pre-ready held speech: the 20 s connect deadline ([CONNECT_TIMEOUT_MS]) of 16 kHz PCM16. */
         private const val HELD_SPEECH_MAX = 20 * 32_000
         /** Placeholder result reserving a call the driver answers itself. */
         private const val CONTROL_RECEIPT = "{\"state\":\"control\"}"

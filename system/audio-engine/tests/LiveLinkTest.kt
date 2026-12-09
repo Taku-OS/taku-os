@@ -90,6 +90,15 @@ fun main() {
     step(State.Reconnecting(1, 70_000), Input.Hot(12_000), State.Reconnecting(1, 70_000, 12_000))
     step(State.Reconnecting(1, 70_000, 500), Input.Hot(12_000), State.Reconnecting(1, 70_000, 500))
     step(State.Retrying(1, 11_000, 70_000, 500), Input.HotCheck(999_999, false, 1), State.Retrying(1, 11_000, 70_000, 500))
+    // An attempt in flight never outlives the outage budget.
+    check(LiveLink.attemptDeadline(State.Reconnecting(3, 70_000), 47_000, 20_000) == 67_000L)
+    check(LiveLink.attemptDeadline(State.Reconnecting(3, 60_000), 47_000, 20_000) == 60_000L)
+    check(LiveLink.attemptDeadline(State.Reconnecting(0, 62_000), 2_000, 20_000) == 22_000L)
+    check(LiveLink.attemptDeadline(State.Connecting(true), 47_000, 20_000) == 67_000L)
+    check(LiveLink.attemptDeadline(State.Connecting(false), 0, 20_000) == 20_000L)
+    // The timeout at the budget's end is a loss with no time left: cold standby or the end.
+    step(State.Reconnecting(3, 60_000), Input.Lost("CONNECT_TIMEOUT", 60_000, true), State.Cold, Effect.GoCold(LiveLink.NETWORK_LOST))
+    step(State.Reconnecting(3, 60_000), Input.Lost("CONNECT_TIMEOUT", 60_000, false), State.Ended("CONNECT_TIMEOUT"), Effect.End("CONNECT_TIMEOUT"))
     println("PASS LiveLink retry: 1/2/4/8/16 s backoff inside 60 s, then cold standby when possible, else end")
 
     // A whole outage from the first drop: attempts stay within the 60 s budget.

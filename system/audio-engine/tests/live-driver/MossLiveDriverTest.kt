@@ -433,5 +433,85 @@ fun main() {
   check(expired.get("standbyState") == "cold_standby") { "expired async call still holds cold: ${expired.get("standbyState")}" }
   println("PASS CON-518 expiry: an async call stops holding cold standby once the provider's 120 s wait is over")
 
+  // Barge-in: a reply stopped by barge-in stays stopped. Late audio contexts, PCM, audio starts and
+  // transcripts for it (with or without a turn id) never recreate the turn or queue it for playback again.
+  liveEvents.clear()
+  val barge = readyDriver("none")
+  val bargeIo = barge.get("io") as LiveAudioIo
+  barge.invoke("conversation", MossWireProtocol.Event.AudioStarted("run-b", "turn-b"))
+  barge.invoke("conversation", MossWireProtocol.Event.AudioContext("run-b", "turn-b", "c1"))
+  barge.invoke("handleAudio", ByteArray(960))
+  val cut = barge.get("output") as LiveOutputTurn
+  barge.invoke("conversation", MossWireProtocol.Event.AudioStop("run-b", "turn-b", "barge_in"))
+  check(cut.interrupted && barge.get("output") == null && bargeIo.outputs.isEmpty())
+  barge.invoke("conversation", MossWireProtocol.Event.AudioContext("run-b", "turn-b", "c2"))
+  barge.invoke("handleAudio", ByteArray(960))
+  barge.invoke("conversation", MossWireProtocol.Event.AudioStarted("run-b", "turn-b"))
+  barge.invoke("conversation", MossWireProtocol.Event.AudioContext("run-b", "", "c3"))
+  barge.invoke("handleAudio", ByteArray(480))
+  barge.invoke("conversation", MossWireProtocol.Event.OutputTranscript("run-b", "turn-b", "stale reply", true))
+  barge.invoke("conversation", MossWireProtocol.Event.Interrupted("run-b", "turn-b"))
+  check(cut.pendingBytes == 960 && bargeIo.outputs.isEmpty() && barge.get("output") == null) { "stopped reply re-queued: ${bargeIo.outputs.size}" }
+  check((barge.get("turns") as Map<*, *>).isEmpty()) { "stopped turn recreated" }
+  check(barge.sent().count { it.optString("action") == "playback.stopped" } == 1)
+  check(liveEvents.filterIsInstance<LiveAudioEvent.Output>().none { it.text == "stale reply" })
+  // A new reply after the barge-in still plays.
+  barge.invoke("conversation", MossWireProtocol.Event.AudioStarted("run-c", "turn-c"))
+  barge.invoke("handleAudio", ByteArray(480))
+  val next = barge.get("output") as LiveOutputTurn
+  check(next !== cut && next.pendingBytes == 480 && bargeIo.outputs.single() === next)
+  println("PASS barge-in: late audio/context/transcript of a stopped reply never revive it; the next reply plays")
+
+  // Late final transcript: playback finishing before the final transcript keeps one turn: the same output id,
+  // the reply recorded in history exactly once, no second UI turn.
+  for(turnId in listOf("turn-h", "")) {
+    liveEvents.clear()
+    val heard = readyDriver("none")
+    val heardIo = heard.get("io") as LiveAudioIo
+    heard.invoke("conversation", MossWireProtocol.Event.AudioStarted("run-h", turnId))
+    heard.invoke("conversation", MossWireProtocol.Event.AudioContext("run-h", turnId, "c1"))
+    heard.invoke("handleAudio", ByteArray(960))
+    val reply = heard.get("output") as LiveOutputTurn
+    heard.invoke("conversation", MossWireProtocol.Event.OutputTranscript("run-h", turnId, "hello", false))
+    heard.invoke("conversation", MossWireProtocol.Event.AudioDone("run-h", turnId))
+    heard.invoke("conversation", MossWireProtocol.Event.ResponseEnded("run-h", turnId, "completed"))
+    heardIo.outputs.clear()
+    val heardListener = heard.get("listener") as LiveAudioIo.Listener
+    heardListener.turnPlayed(reply)
+    heard.invoke("conversation", MossWireProtocol.Event.OutputTranscript("run-h", turnId, "hello there", true))
+    heard.invoke("conversation", MossWireProtocol.Event.OutputTranscript("run-h", turnId, "hello there", true))
+    heardListener.remember(reply)
+    @Suppress("UNCHECKED_CAST") val heardHistory = heard.get("history") as java.util.ArrayDeque<LiveHistoryTurn>
+    check(heardHistory.count { it.role == "model" && it.text == "hello there" } == 1) { "history: $heardHistory" }
+    check(liveEvents.filterIsInstance<LiveAudioEvent.Output>().all { it.responseId == reply.id }) { "second UI turn: ${liveEvents.filterIsInstance<LiveAudioEvent.Output>()}" }
+    check((heard.get("turns") as Map<*, *>).isEmpty() && heardIo.outputs.isEmpty() && heard.get("output") == null)
+    // Late audio for the finished reply is not played again.
+    heard.invoke("conversation", MossWireProtocol.Event.AudioContext("run-h", turnId, "c9"))
+    heard.invoke("handleAudio", ByteArray(480))
+    check(reply.pendingBytes == 960 && heardIo.outputs.isEmpty())
+    println("PASS late final transcript (turn id ${if(turnId.isEmpty()) "omitted" else "present"}): final transcript after playback keeps one turn, history once")
+  }
+
+  // Starting screen share: hot standby, cold standby or a reconnect while the screen share is still starting
+  // withdraw it; the late `started` never activates sharing.
+  for(path in listOf("hot", "cold", "reconnect")) {
+    val share = readyDriver("none")
+    share.invoke("setVideo", "screen") // the fake reports started into the work queue
+    when(path) {
+      "hot" -> share.invoke("enterHot", "manual")
+      "cold" -> { share.invoke("enterHot", "manual"); share.invoke("enterCold", "manual") }
+      else -> share.invoke("dropConnection")
+    }
+    val before = (share.get("socket") as WebSocket?)?.messages?.size ?: 0
+    share.drain()
+    check(share.get("videoSending") == false && share.get("videoStandby") == true) { "$path: late started activated sharing" }
+    check(((share.get("socket") as WebSocket?)?.messages?.size ?: 0) == before) { "$path: videoState sent after withdrawal" }
+    if(path == "hot") {
+      share.invoke("enterActive", "activity"); share.drain()
+      check(share.get("videoSending") == true && share.get("videoStandby") == false) { "share resumes when active again" }
+    }
+    println("PASS starting share ($path): a screen share still starting is withdrawn and its late start ignored")
+  }
+
   println("PASS MossLiveDriverTest: standby receipts, video restore on reconnect, pong pairing, empty-id audio, task completion commentary")
 }

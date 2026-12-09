@@ -190,6 +190,37 @@ fun main() {
   check(coldOk.field("standbyState") == LiveStandbyPolicy.COLD) { "cold-capable hot standby goes cold, not ended" }
   println("PASS hot standby cap: STANDBY_LIMIT only when cold standby is impossible")
 
+  // Retry budget: the 60 s budget bounds the attempt in flight, not only when the next one starts. Every
+  // attempt here times out; the last one starts before the budget ends and is cut at the budget's end.
+  for(coldPossible in listOf(true, false)) {
+    ModelResources.ready = coldPossible
+    val (b, bSink) = driver()
+    val t0 = SystemClock.now
+    val budgetEnd = t0 + LiveLink.RETRY_BUDGET_MS
+    b.drop(); b.call("iterate")
+    var ended: AudioFailure? = null
+    var attempts = 0
+    while(ended == null && b.field("link") !is LiveLink.State.Cold) {
+      when(val state = b.field("link")) {
+        is LiveLink.State.Retrying -> { tick(state.retryAt - SystemClock.now); b.call("iterate"); attempts++ }
+        is LiveLink.State.Reconnecting -> {
+          val deadline = b.field("connectDeadline") as Long
+          check(deadline <= budgetEnd) { "attempt deadline ${deadline - t0} ms past the drop" }
+          tick(deadline - 1 - SystemClock.now); b.call("iterate")
+          check(b.field("link") is LiveLink.State.Reconnecting) { "timed out early" }
+          tick(1)
+          try { b.call("iterate") } catch(error: AudioFailure) { ended = error }
+        }
+        else -> error("unexpected $state")
+      }
+    }
+    check(SystemClock.now == budgetEnd && attempts == 3) { "outage lasted ${SystemClock.now - t0} ms over $attempts attempts" }
+    if(coldPossible) check(b.field("link") == LiveLink.State.Cold && bSink.failures.isEmpty())
+    else check(ended?.code == "CONNECT_TIMEOUT" && b.field("link") == LiveLink.State.Ended("CONNECT_TIMEOUT"))
+    println("PASS retry budget (${if(coldPossible) "cold" else "no cold"}): the last attempt is cut at the 60 s budget, not 20 s later")
+  }
+  ModelResources.ready = true
+
   EngineConfig.credential = null
   println("PASS MossLiveReconnectTest: retries, rotation, budget, cold fallback, hot cap")
 }

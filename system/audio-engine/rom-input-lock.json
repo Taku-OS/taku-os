@@ -87,7 +87,7 @@
     "system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt": "f22d37544b05e11a5011d2a3a5d96effbcc544b8db03ae6487463f5754efcea6",
     "system/audio-engine/src/org/agentos/audio/LiveConnectHttp.kt": "d95e416fc7c4af5fd48f0a3e79959de9784c594581f0a2e9f6c21692de32730a",
     "system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt": "219477b01d3edf79ee5885f175611fee0ead906efc041836a2c6ce3b939a5d42",
-    "system/audio-engine/src/org/agentos/audio/LiveLink.kt": "6232e8f22b2bb09a8c07060def5452211783fa31a5d55a3045626ad9355a2e84",
+    "system/audio-engine/src/org/agentos/audio/LiveLink.kt": "019d9648fee6fd8afc1490a7ef00da881d8e844a0da6b5049ef414949ee5ac9d",
     "system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt": "447b8637f53786e7b45ed2f4c9e8d292c87587ef3b73d33d7ac36a87f28cfbcc",
     "system/audio-engine/src/org/agentos/audio/LiveTransitionLog.kt": "e069949cbe654dd8686f6106876f0790b416c4dc7306fc3537a1878dfe8cf3ab",
     "system/audio-engine/src/org/agentos/audio/LiveVideoIo.kt": "29dd1b036bb3c45f6ac0c7f31aa2d44662c9b0dec2ee75e97320ce7400712ed0",
@@ -97,7 +97,7 @@
     "system/audio-engine/src/org/agentos/audio/MediaTranslationDriver.kt": "bd336e590558a21367754b8c03f1ab62dc7f6a6edf93c3201852368f1b9fc355",
     "system/audio-engine/src/org/agentos/audio/MediaTranslationOverlay.kt": "fb9606297a28c99dc28945cce646553fc90fb62f63c3c3be15c396ebc3bd2983",
     "system/audio-engine/src/org/agentos/audio/ModelResources.kt": "7d9ddc79cfc5c16031ac42263f5dc22706f9fd75c3eeeb407f5b684ff5f1bba1",
-    "system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt": "15c12117c1356a10f9d48789b3595707410d988f6e42c5f24bda589c7835a38b",
+    "system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt": "1566be68eb07e91f8fd065c2f45f324a71e2ff50dba27558e63c8ae527f69326",
     "system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt": "783fc3250d6fcbf662c2e1c6b3b20ddb74ce4e2ddaeb6fbdd3ff8c52affa860d",
     "system/audio-engine/src/org/agentos/audio/OverlayHost.kt": "1e7f6c2f5d1827bd33c5fe2899dc1a1bde3e4e09ce2c60a832b7e71d7aa805ce",
     "system/audio-engine/src/org/agentos/audio/OverlayPreference.kt": "a8ca6575d483778373f17110861101b1f4399bb03706a0d8dd68d770c968b6e1",
@@ -125,13 +125,13 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "fce3a6be674a06cc9e0af8e36d187701f3a36baeb102830c37997d1453dfc52c",
+      "sha256": "d39005fc53a79c2b76de67366216153585df95f4f3d1f4699501365d6b4f7978",
       "bytes": 34908140
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "45e2778f4284a33b4562d2b019674d75034da0e998ed6e1617fd17a9e1d772e1",
-      "bytes": 1812171
+      "sha256": "4a6c23ae547369029656317ccdbae4b918d8ac67bd8b46bc731eaf348ef5f80e",
+      "bytes": 1812179
     },
     {
       "path": "system/audio-engine/prebuilt/models/asr/README.md",
@@ -2118,7 +2118,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "ceaa2096d4de1e82896dc004e8f6e102030c03dd4953e86561bc474a903c9c60",
+    "classes.dex": "091aac04014a9c157455e7b684fbc7f7d565d704371e8aa65e34c43b8a4cf854",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
     "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f",

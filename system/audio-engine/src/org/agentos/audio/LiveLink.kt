@@ -77,6 +77,14 @@ internal object LiveLink {
 
     fun initial(muted: Boolean): State = if(muted) State.Paused else State.Connecting(false)
 
+    /**
+     * When a connect attempt that starts at [now] in [state] times out: [timeoutMs] later, but a
+     * replacement connection never outlives its outage's [State.Reconnecting.budgetEnd]. Its timeout
+     * is reported as a lost connection, which [reduce] turns into cold standby or the end.
+     */
+    fun attemptDeadline(state: State, now: Long, timeoutMs: Long): Long =
+        if(state is State.Reconnecting) minOf(now + timeoutMs, state.budgetEnd) else now + timeoutMs
+
     fun reduce(state: State, input: Input): Pair<State, List<Effect>> {
         if(state is State.Ended) return state to emptyList()
         return when(input) {
