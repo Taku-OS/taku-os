@@ -75,13 +75,64 @@ fun main() {
 
   // --- Local voice emergency stop ---
   for(stop in listOf("停", "停！", "停下", "停下来", "快停下", "马上停", "立刻停下来", "别动", "不要动", "站住", "停一下", "暂停", "刹车", "MOZI 停下", "好了停止移动",
-    "stop", "Stop!", "STOP NOW", "please stop", "stop walking", "ok stop it", "halt", "freeze", "don't move", "Don’t move!", "do not move", "hold still"))
+    "stop", "Stop!", "STOP NOW", "please stop", "stop walking", "ok stop it", "halt", "freeze", "don't move", "Don’t move!", "do not move", "hold still",
+    // Judged clause by clause: an earlier "don't ..." or "别..." about something else does not cancel the stop that follows.
+    "Don't go there, stop!", "don't go there stop", "Don’t hit the wall. Stop!", "别撞了停下", "别撞了，停下", "停！停！", "停，停", "停 停", "停停停", "不要走了，停", "不要走了 停",
+    "不要走了停", "别往前了，快停", "停下，别撞了", "不要停。不对，停下", "don't stop. No wait, stop!", "停！停！不要走了", "stop, stop, wait", "让它停", "MOZI，停",
+    "don't move and stop"))
     check(MossRobotProtocol.isActiveStopCommand(stop)) { "stop command: $stop" }
   for(go in listOf("", "   ", "不要停", "别停", "不要停下", "别停下来", "千万别停", "不用停继续走", "不停地往前走", "继续往前走", "向左转三十度", "往前走到墙边",
-    "don't stop", "Don’t stop!", "do not stop walking", "never stop", "can't stop now", "keep going", "walk forward", "turn left", "that's the top"))
+    "don't stop", "Don’t stop!", "do not stop walking", "never stop", "can't stop now", "keep going", "walk forward", "turn left", "that's the top",
+    "停车场", "去停车场那边", "不要 停", "不要停，继续走", "别停，往前", "停，不对，不要停", "stop. No, don't stop", "Stop? No, do not stop, keep going", "这里不能停", "千万不要停下来",
+    "don't ever stop", "别再停了"))
     check(!MossRobotProtocol.isActiveStopCommand(go)) { "not a stop command: $go" }
-  check(MossRobotProtocol.isNegatedStop("不要停") && MossRobotProtocol.isNegatedStop("don't stop") && !MossRobotProtocol.isNegatedStop("停下")) { "negation" }
-  println("PASS voice stop: Chinese and English stop commands recognised, their negations are not")
+  check(MossRobotProtocol.isNegatedStop("不要停") && MossRobotProtocol.isNegatedStop("don't stop") && !MossRobotProtocol.isNegatedStop("停下") &&
+    !MossRobotProtocol.isNegatedStop("别撞了停下") && !MossRobotProtocol.isNegatedStop("Don't go there, stop!")) { "negation" }
+  println("PASS voice stop: Chinese and English stop commands recognised clause by clause, their negations are not")
+
+  // --- A stop is repeated; the tool arguments are checked against the gateway's rules before anything is sent ---
+  var tries = 0; val pauses = ArrayList<Long>()
+  check(RobotStop.retry(pauses::add) { tries++; RobotReply(RobotCodes.UNREACHABLE) }.code == RobotCodes.UNREACHABLE && tries == RobotStop.ATTEMPTS &&
+    pauses == List(RobotStop.ATTEMPTS - 1) { RobotStop.RETRY_MS }) { "a lost stop: $tries tries, pauses $pauses" }
+  tries = 0
+  check(RobotStop.retry({}) { if(++tries < 2) RobotReply(RobotCodes.UNREACHABLE) else RobotReply("") }.ok && tries == 2) { "stops at the first answer" }
+  tries = 0
+  check(RobotStop.retry({}) { tries++; RobotReply(RobotCodes.NOT_CONFIGURED) }.code == RobotCodes.NOT_CONFIGURED && tries == 1) { "no token or address: no retry" }
+  fun checked(tool: String, args: String) = MossRobotProtocol.checked(tool, JSONObject(args))
+  val exec = MossRobotProtocol.EXECUTE_MOTION
+  for((args, field) in listOf("""{"intent":"drive"}""" to "distance_cm", """{"intent":"drive","distance_cm":121}""" to "distance_cm", """{"intent":"drive","distance_cm":-120.5}""" to "distance_cm",
+    """{"intent":"drive","distance_cm":true}""" to "distance_cm", """{"intent":"turn"}""" to "angle_deg", """{"intent":"turn","angle_deg":181}""" to "angle_deg",
+    """{"intent":"side_step","direction":"left"}""" to "distance_cm", """{"intent":"side_step","direction":"left","distance_cm":4}""" to "distance_cm",
+    """{"intent":"side_step","direction":"left","distance_cm":41}""" to "distance_cm", """{"intent":"side_step","direction":"up","distance_cm":20}""" to "direction",
+    """{"intent":"side_step","distance_cm":20}""" to "direction", """{}""" to "instruction", """{"intent":"custom","instruction":"  "}""" to "instruction",
+    """{"intent":"custom","instruction":"${"走".repeat(257)}"}""" to "instruction", """{"intent":"jump"}""" to "intent", """{"intent":"drive","distance_cm":30,"speed":"fast"}""" to "speed"))
+    checked(exec, args).let { check(it.error == "invalid_argument:$field" && it.detail.isNotEmpty()) { "$args -> ${it.error} ${it.detail}" } }
+  for(args in listOf("""{"intent":"drive","distance_cm":-120}""", """{"intent":"drive","distance_cm":120}""", """{"intent":"turn","angle_deg":-180}""", """{"intent":"turn","angle_deg":180}""",
+    """{"intent":"side_step","direction":"right","distance_cm":5}""", """{"intent":"side_step","direction":"left","distance_cm":40}""", """{"instruction":"先向右转35度，然后往前走85厘米"}""",
+    """{"intent":"custom","instruction":"${"走".repeat(256)}"}"""))
+    check(checked(exec, args).error.isEmpty()) { "accepted: $args -> ${checked(exec, args).error}" }
+  check(checked(exec, """{"intent":"drive","distance_cm":30,"speed":20}""").args.get("speed") == 30 && checked(exec, """{"intent":"drive","distance_cm":30,"speed":250}""").args.get("speed") == 100 &&
+    checked(exec, """{"intent":"drive","distance_cm":30,"speed":69.6}""").args.get("speed") == 70 && !checked(exec, """{"intent":"drive","distance_cm":30}""").args.has("speed")) { "speed: a whole number in 30..100" }
+  check(checked(exec, """{"intent":"drive","distance_cm":30,"token":"x","expected_stop_epoch":1}""").args.keySet() == setOf("intent", "distance_cm")) { "only the gateway's fields" }
+  val gesture = MossRobotProtocol.GESTURE
+  check(checked(gesture, """{"gesture":"wave","duration_s":0.1}""").args.getDouble("duration_s") == 0.8 && checked(gesture, """{"gesture":"wave","duration_s":99}""").args.getDouble("duration_s") == 10.0 &&
+    checked(gesture, """{"gesture":"wave","duration_s":2.6}""").args.getDouble("duration_s") == 2.6 && checked(gesture, """{"duration_s":2}""").error == "invalid_argument:gesture" &&
+    checked(gesture, """{"gesture":"wave","duration_s":"long"}""").error == "invalid_argument:duration_s") { "gesture duration 0.8..10" }
+  check(checked(MossRobotProtocol.PLAY_MOTION, """{"loop":true}""").error == "invalid_argument:motion_name" && checked(MossRobotProtocol.PLAY_MOTION, """{"motion_name":"tiktok","loop":"yes"}""").error == "invalid_argument:loop" &&
+    checked(MossRobotProtocol.PLAY_MOTION, """{"motion_name":"tiktok","loop":true,"x":1}""").let { it.error.isEmpty() && it.args.keySet() == setOf("motion_name", "loop") }) { "play_motion" }
+  // The declared schema says what the gateway requires, so a plausible call is a valid one.
+  val described = MossRobotProtocol.tools().associate { it.getString("name") to it.getJSONObject("parameters").getJSONObject("properties") }
+  fun text(tool: String, field: String) = described.getValue(tool).getJSONObject(field).getString("description")
+  check("drive requires distance_cm" in text(exec, "intent") && "turn requires angle_deg" in text(exec, "intent") && "side_step requires direction and distance_cm" in text(exec, "intent") &&
+    "-120 to 120" in text(exec, "distance_cm") && "5 to 40" in text(exec, "distance_cm") && "-180 to 180" in text(exec, "angle_deg") && "30 to 100" in text(exec, "speed") &&
+    "0.8 to 10" in text(gesture, "duration_s") && "256" in text(exec, "instruction")) { "ranges and requirements in the tool schema" }
+  for((error, needle) in listOf("device_locked" to "unlock the phone", "camera_not_active" to "switch Live Talk to the camera", "camera_starting" to "still starting",
+    "camera_backlogged" to "too slow", "camera_masked" to "privacy"))
+    check(needle in MossRobotProtocol.failure(exec, MossRobotProtocol.CAMERA_UNAVAILABLE, error).output.getString("next")) { "camera refusal $error" }
+  check("unlock" !in MossRobotProtocol.failure(exec, MossRobotProtocol.CAMERA_UNAVAILABLE, "camera_starting").output.getString("next")) { "a starting camera is not a locked phone" }
+  check(saved.sessionKey() != saved.copy(endpoint = "http://192.168.1.21:8785").sessionKey() && saved.sessionKey() != saved.copy(tokenMasked = "••••ffff").sessionKey() &&
+    saved.sessionKey() == saved.copy(fps = 2, enabled = false).sessionKey()) { "session key: address and token only" }
+  println("PASS robot rules: stop retried up to ${RobotStop.ATTEMPTS} times; arguments checked against the gateway's ranges; schema states them; camera refusals name their cause")
 
   // --- A reply that talks instead of calling the tool ---
   for(talk in listOf("好的，我继续往前走。", "我再往右绕一下", "接下来我先左转，然后靠近绿墙", "还没走完，等它走完", "I'll walk forward a bit more.", "Let me turn left and go around it.",

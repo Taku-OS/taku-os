@@ -106,6 +106,16 @@ private fun run() {
   check(gateway.seen.size == before) { "nothing may be sent without a usable token and address" }
   println("PASS RobotControlBridge: 401 -> ROBOT_UNAUTHORIZED; no request leaves without a usable token and an allowed address")
 
+  // The token can be read ahead of the first request, so a stop never waits for that read.
+  val aheadReads = AtomicInteger()
+  val ahead = RobotControlBridge(client, gateway.endpoint, { aheadReads.incrementAndGet(); TOKEN })
+  val unsent = gateway.seen.size
+  ahead.prepare(); ahead.prepare()
+  check(aheadReads.get() == 1 && gateway.seen.size == unsent) { "prepare reads the token once and sends nothing: ${aheadReads.get()}" }
+  check(ahead.stop().kept().ok && aheadReads.get() == 1 && gateway.seen.last().authorization == "Bearer $TOKEN") { "the stop uses the token already in memory" }
+  RobotControlBridge(client, gateway.endpoint, { throw AudioFailure("ROBOT_NOT_CONFIGURED", "none") }).prepare()
+  println("PASS RobotControlBridge: prepare reads the token ahead of time; a stop then needs no token read")
+
   // Nobody listening: unreachable, quickly.
   val closedPort = ServerSocket(0).use { it.localPort }
   val dead = RobotControlBridge(client, "http://127.0.0.1:$closedPort", { TOKEN })

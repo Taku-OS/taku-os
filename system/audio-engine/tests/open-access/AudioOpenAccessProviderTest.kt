@@ -113,8 +113,10 @@ fun main() {
     }
     permissions.allowed = true
     val refused = android.view.Surface()
-    answer = preview(thirdParty, "attach", surfaceExtras(refused, 720, 1280))
-    check(answer.getString("code") == "PERMISSION_DENIED" && refused.released && LiveViewfinder.attached.isEmpty()) { "granted app refused: $answer" }
+    val refusedExtras = surfaceExtras(refused, 720, 1280)
+    answer = preview(thirdParty, "attach", refusedExtras)
+    check(answer.getString("code") == "PERMISSION_DENIED" && LiveViewfinder.attached.isEmpty()) { "granted app refused: $answer" }
+    check(refusedExtras.reads == 0 && !refused.released) { "a refused caller's bundle is never unparcelled: ${refusedExtras.reads} reads" }
     check(preview(thirdParty, "detach", null).getString("code") == "PERMISSION_DENIED" && LiveViewfinder.detached == 0) { "detach is gated too" }
     for (uid in listOf(0, 1000, 2000, platform)) {
         val surface = android.view.Surface()

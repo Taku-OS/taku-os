@@ -17,7 +17,7 @@ internal object RobotFakes {
 
 /** Stands in for the HTTP client (it has its own test against a local gateway): records what the provider asked of which address. */
 internal class RobotControlBridge private constructor(private val endpoint: String) {
-    fun stop(): RobotReply { calls.add("stop $endpoint"); return answer() }
+    fun stop(): RobotReply { calls.add("stop $endpoint"); at.add(System.nanoTime() / 1_000_000); return answer() }
     fun state(): RobotReply { calls.add("state $endpoint"); return answer() }
     fun close() { closed++ }
     private fun answer() = if (fail.isEmpty()) RobotReply("", JSONObject().put("ok", true).put("state",
@@ -25,6 +25,8 @@ internal class RobotControlBridge private constructor(private val endpoint: Stri
         else RobotReply(fail, error = "scripted")
     companion object {
         val calls = ArrayList<String>()
+        /** When each call was made (ms), to see the pause between stop tries. */
+        val at = ArrayList<Long>()
         var closed = 0
         var fail = ""
         var mode = "STAND"
