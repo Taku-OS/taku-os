@@ -39,3 +39,5 @@ f41c82e5cb260df9a6559be95da3e3ac4a0ecf4b:system/audio-engine/tests/AudioParamete
 42f5db6335eb7c16083514c455e83804bc9ee2b0:system/audio-engine/rom-input-lock.json:generic-api-key:59
 9febd1e19da59c098e242a43231acad3d65eeada:system/audio-engine/rom-input-lock.json:generic-api-key:112
 9febd1e19da59c098e242a43231acad3d65eeada:system/audio-engine/rom-input-lock.json:generic-api-key:59
+# CON-579: SHA-256 source digest in the TakuAgent 0.5.33 source-input lock, not a credential.
+f76ebfd506aec1029366acbc96fb909c5dc20545:image/runtime-assets.lock.json:generic-api-key:289
