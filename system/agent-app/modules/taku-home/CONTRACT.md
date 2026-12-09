@@ -500,5 +500,6 @@ Trusted Taku callers can read the current metadata with `assistant/get`.
 `assistant/character-cancel` accepts the current request ID and returns
 `STALE_REQUEST` for a replaced request. Calling `assistant/character-confirm`
 returns `USER_CONFIRMATION_REQUIRED`. The SystemUI Island command likewise
-requires the user to confirm through the card. Run `scripts/test-character-tryon.sh` for host-side matching and
-invocation-admission checks.
+requires the user to confirm through the card. Home shows its own confirmation
+overlay on SystemUI versions without that protection.
+Run `scripts/test-character-tryon.sh` for host-side matching and invocation-admission checks.

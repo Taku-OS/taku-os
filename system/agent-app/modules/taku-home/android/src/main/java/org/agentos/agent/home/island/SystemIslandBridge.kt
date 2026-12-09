@@ -46,6 +46,11 @@ object SystemIslandBridge {
   fun isCharacterCardAvailable(context: Context): Boolean {
     if (context.packageManager.resolveContentProvider(URI.authority!!, 0)?.packageName != "com.android.systemui" ||
         Settings.Global.getInt(context.contentResolver, "taku_island_enabled", 1) == 0) return false
+    // Older SystemUI builds dispatch every card action through the Agent command too. Only
+    // publish the confirmation PendingIntent when SystemUI protects it from those calls.
+    val capabilities = context.contentResolver.call(URI, "capabilities", null, null)?.getString("json")
+      ?: return false
+    if (JSONObject(capabilities).opt("characterConfirmFromUiOnly") != true) return false
     val manager = context.getSystemService(NotificationManager::class.java) ?: return false
     return manager.areNotificationsEnabled() &&
       manager.getNotificationChannel(IslandPublisherService.CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE

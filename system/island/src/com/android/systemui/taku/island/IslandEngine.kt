@@ -353,6 +353,7 @@ class IslandEngine @Inject constructor(
         return when (method) {
             "capabilities" -> JSONObject().put("ok", true).put("protocol", IslandPolicy.PROTOCOL_VERSION)
                 .put("enabled", policy.enabled).put("presentationAttached", presentation != null)
+                .put("characterConfirmFromUiOnly", true)
                 .put("takuProducer", IslandRuntime.producerStatus)
                 .put("compiledAndDeviceVerified", false)
                 .put("operations", JSONArray(listOf("list", "get", "select", "next", "tap", "expand", "collapse", "dismiss", "hide", "action", "open", "settings", "setEnabled", "setAllowed", "setLockScreen")))
@@ -407,9 +408,10 @@ class IslandEngine @Inject constructor(
                 val activity = requireActivity(arg)
                 val request = JSONObject(extra ?: throw IllegalArgumentException("missing_action"))
                 val id = request.getString("id")
-                val userConfirmation = id == "confirm" && activity.packageName == IslandPayload.TAKU_PACKAGE &&
-                    activity.expanded.optJSONObject("assistant")?.optString("token")?.startsWith("entry:character:") == true
-                require(!userConfirmation || fromUi) { "user_confirmation_required" }
+                val token = activity.expanded.optJSONObject("assistant")?.optString("token")
+                require(IslandAccessPolicy.allowsAction(fromUi, activity.packageName == IslandPayload.TAKU_PACKAGE, token, id)) {
+                    "user_confirmation_required"
+                }
                 val native = activity.nativeActions[id]
                 val app = if (native == null) activity.actions[id] else null
                 // The button's own isAuthenticationRequired holds on every card, media, call and alarm ones too.
