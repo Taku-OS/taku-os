@@ -1161,27 +1161,105 @@ class CuttlefishReportTest(unittest.TestCase):
                 checks = {c['id']: c['passed'] for c in CF['evaluate']('taku', obs)}
                 self.assertFalse(checks['assistantRole'])
 
-    def test_unreadable_audit_log_is_not_zero_denials(self):
-        for probe in ('avcDenials', 'takuAvcDenials'):
-            self.assertIn('AVC_READ_FAILED', CF['PROBES'][probe])
-            self.assertNotIn('2>/dev/null', CF['PROBES'][probe])
+    def test_unreadable_logs_are_not_zero_denials_or_crashes(self):
+        for name in ('avcDenials', 'takuAvcDenials', 'fatal'):
+            self.assertNotIn(name, CF['PROBES'], 'log counts must not run as shell probes')
+        counts = CF['count_logs'](lambda buffer: None)
+        self.assertEqual(counts, {'avcDenials': 'AVC_READ_FAILED', 'takuAvcDenials': 'AVC_READ_FAILED',
+                                  'fatal': 'CRASH_READ_FAILED'})
         obs = healthy('taku')
-        obs['avcDenials'] = obs['takuAvcDenials'] = 'AVC_READ_FAILED\n'
+        obs.update(counts)
         checks = {c['id']: c['passed'] for c in CF['evaluate']('taku', obs)}
         self.assertFalse(checks['avcDenialsRecorded'])
         self.assertFalse(checks['noTakuAvcDenials'])
+        self.assertFalse(checks['noCrashes'])
 
-    @unittest.skipUnless(shutil.which('sh') and shutil.which('grep'), 'POSIX shell required')
-    def test_avc_probe_reports_a_failed_log_read(self):
+    def test_log_read_requires_adb_and_logcat_success(self):
+        sentinel = CF['LOG_EXIT_SENTINEL']
+        self.assertEqual(CF['log_lines'](0, 'a\nb\n%s0\n' % sentinel), ['a', 'b'])
+        self.assertEqual(CF['log_lines'](0, '%s0\n' % sentinel), [])
+        for code, output in ((0, 'a\n%s1\n' % sentinel),          # logcat failed
+                             (0, 'a\n'),                            # transport cut before the sentinel
+                             (0, 'a\n%s0\ntrailing\n' % sentinel),  # sentinel not last
+                             (1, 'a\n%s0\n' % sentinel),            # adb failed
+                             (0, '')):
+            with self.subTest(code=code, output=output):
+                self.assertIsNone(CF['log_lines'](code, output))
+
+    @unittest.skipUnless(shutil.which('sh'), 'POSIX shell required')
+    def test_large_log_streams_and_counts_single_records(self):
+        """A log far beyond ARG_MAX with one AVC and one fatal record must count each as 1.
+
+        The fake toolbox mirrors Android, where printf is an external command: any printf
+        argument over 128 KiB fails, so the previous `out=$(logcat); printf "$out"` probe
+        read an empty stream and reported 0.
+        """
+        filler = 'I/ActivityManager( 123): ' + 'x' * 100 + '\n'
+        records = {
+            'all': filler * 12000 + 'W/foo: type=1400 avc:  denied { read } for scontext=u:r:taku_broker:s0\n'
+                   + filler * 12000,
+            'crash': filler * 12000 + 'E/AndroidRuntime: FATAL EXCEPTION: main\n' + filler * 100,
+        }
         with tempfile.TemporaryDirectory() as temp:
-            tool = Path(temp) / 'logcat'
-            for body, expected in (('echo "logcat: permission denied" >&2; exit 1', 'AVC_READ_FAILED'),
-                                   ('echo "avc:  denied { read } scontext=u:r:taku_x:s0"; echo ok', '1')):
-                tool.write_text('#!/bin/sh\n' + body + '\n')
+            bin_dir = Path(temp) / 'bin'
+            bin_dir.mkdir()
+            for buffer, text in records.items():
+                (Path(temp) / buffer).write_text(text)
+            self.assertGreater(len(records['all']), 1024 * 1024)
+            (bin_dir / 'logcat').write_text('#!/bin/sh\n[ "$1 $2" = "-d -b" ] || exit 2\n'
+                                            'exec cat "%s/$3"\n' % temp)
+            (bin_dir / 'printf').write_text('#!/bin/sh\nfor a; do [ ${#a} -le 131072 ] || '
+                                            '{ echo "printf: Argument list too long" >&2; exit 126; }; done\n'
+                                            'exec /usr/bin/printf "$@"\n')
+            for tool in bin_dir.iterdir():
                 tool.chmod(0o755)
-                out = subprocess.run(['sh', '-c', CF['PROBES']['avcDenials']], capture_output=True, text=True,
-                                     env={'PATH': temp + ':/usr/bin:/bin'}).stdout.strip()
-                self.assertEqual(out, expected)
+            env = {'PATH': '%s:/usr/bin:/bin' % bin_dir}
+
+            def read(buffer):
+                result = subprocess.run(['sh', '-c', CF['log_command'](buffer)], capture_output=True,
+                                        text=True, env=env)
+                return CF['log_lines'](result.returncode, result.stdout)
+
+            counts = CF['count_logs'](read)
+            self.assertEqual(counts, {'avcDenials': '1\n', 'takuAvcDenials': '1\n', 'fatal': '1\n'})
+            obs = healthy('taku')
+            obs.update(counts)
+            checks = {c['id']: c['passed'] for c in CF['evaluate']('taku', obs)}
+            self.assertTrue(checks['avcDenialsRecorded'])
+            self.assertFalse(checks['noTakuAvcDenials'])
+            self.assertFalse(checks['noCrashes'])
+
+            # The fake really enforces the limit: the old capture-and-printf probe, with printf
+            # resolved to the external tool as on Android (host shells use a builtin), reads nothing.
+            old = subprocess.run(['sh', '-c', 'out=$(logcat -d -b all 2>&1) || exit 9; '
+                                  '"%s" "%%s\\n" "$out" | grep -c "avc:  denied"' % (bin_dir / 'printf')],
+                                 capture_output=True, text=True, env=env)
+            self.assertEqual(old.stdout.strip(), '0')
+            self.assertIn('Argument list too long', old.stderr)
+
+            # logcat failing after partial output is a failed read, not a partial count.
+            (bin_dir / 'logcat').write_text('#!/bin/sh\necho "avc:  denied { read } taku"\nexit 1\n')
+            self.assertEqual(CF['count_logs'](read)['avcDenials'], 'AVC_READ_FAILED')
+
+    def test_host_read_log_fails_closed_on_adb_errors_and_timeouts(self):
+        sentinel = CF['LOG_EXIT_SENTINEL']
+        host = CF['Host'](Path('/host'), Path('/images'), Path('/out'), 'serial', io.StringIO())
+        big = 'line\n' * 300000
+        for outcome, expected in (
+                ((0, big + 'avc:  denied taku\n' + sentinel + '0\n'), 300001),
+                ((255, big + sentinel + '0\n'), None),
+                ((0, big), None),
+                (subprocess.TimeoutExpired('adb', 1), None)):
+            with self.subTest(expected=expected):
+                def fake_run(args, **kwargs):
+                    self.assertEqual(args[-1], CF['log_command']('all'))
+                    if isinstance(outcome, Exception):
+                        raise outcome
+                    return subprocess.CompletedProcess(args, outcome[0], outcome[1], '')
+                with unittest.mock.patch.object(CF['subprocess'], 'run', fake_run):
+                    lines = host.read_log('all')
+                self.assertEqual(None if lines is None else len(lines), expected)
+        self.assertLess(len(host.log.getvalue()), 4096, 'host.log must not hold whole buffers')
 
     def test_dsu_reboot_waits_for_a_new_boot_and_regains_root(self):
         class FakeHost(CF['Host']):
@@ -1238,12 +1316,13 @@ class CuttlefishReportTest(unittest.TestCase):
                 tool = Path(temp) / 'logcat'
                 tool.write_text('#!/bin/sh\n' + body + '\n')
                 tool.chmod(0o755)
-                result = subprocess.run(['sh', '-c', CF['PROBES']['fatal']], capture_output=True,
+                result = subprocess.run(['sh', '-c', CF['log_command']('crash')], capture_output=True,
                                         text=True, env={'PATH': temp + ':/usr/bin:/bin'})
-                self.assertEqual(result.stdout.strip(), expected)
+                fatal = CF['count_logs'](lambda buffer: CF['log_lines'](result.returncode, result.stdout))['fatal']
+                self.assertEqual(fatal.strip(), expected)
                 for variant in ('baseline', 'taku'):
                     obs = healthy(variant)
-                    obs['fatal'] = result.stdout
+                    obs['fatal'] = fatal
                     checks = {c['id']: c['passed'] for c in CF['evaluate'](variant, obs)}
                     self.assertEqual(checks['noCrashes'], passed)
 

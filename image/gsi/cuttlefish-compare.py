@@ -48,13 +48,6 @@ PROBES = {
     'takuTarget': 'getprop ro.taku.image.target',
     'pageSize': 'getconf PAGE_SIZE',
     'vintf': 'vintf 2>&1 | grep -i "compatible?" | tail -n 1',
-    # logd keeps audit records readable by the shell UID; a failed read must not count as zero.
-    'avcDenials': 'out=$(logcat -d -b all 2>&1) || { echo AVC_READ_FAILED; exit 0; }; '
-                  'printf "%s\\n" "$out" | grep -c "avc:  denied"',
-    'takuAvcDenials': 'out=$(logcat -d -b all 2>&1) || { echo AVC_READ_FAILED; exit 0; }; '
-                      'printf "%s\\n" "$out" | grep "avc:  denied" | grep -c "taku\\|agentos"',
-    'fatal': 'out=$(logcat -d -b crash 2>&1) || { echo CRASH_READ_FAILED; exit 0; }; '
-             'printf "%s\\n" "$out" | grep -cE "FATAL EXCEPTION|UnsatisfiedLinkError"',
     'rootLinks': 'readlink /system_ext; readlink /product',
     'services': 'for s in ' + ' '.join(TAKU_SERVICES) + '; do echo "$s=$(getprop init.svc.$s)"; done',
     'packages': 'for p in ' + ' '.join(TAKU_PACKAGES) + '; do echo "$p=$(pm path $p | head -n 1)"; done',
@@ -65,6 +58,51 @@ PROBES = {
     'virtualDisplay': 'pm has-feature android.software.activities_on_secondary_displays',
     'deviceProbe': 'sh /system_ext/bin/taku-device device.capabilities 2>&1',
 }
+
+# Log counts are taken on the host. A whole logcat must never pass through a shell
+# variable or argument: Android's printf is an external toybox command, so a large
+# log overflows ARG_MAX and grep would count an empty stream as zero. The device
+# streams the buffer and appends logcat's exit status; anything short of adb exit 0
+# plus a final "<sentinel>0" line is a failed read, reported as the marker, never 0.
+LOG_EXIT_SENTINEL = '__TAKU_LOGCAT_EXIT='
+LOG_READ_TIMEOUT = 600
+
+
+def is_avc(line):
+    return 'avc:  denied' in line
+
+
+LOG_COUNTS = (
+    # observation, logcat buffer, failure marker, line predicate
+    ('avcDenials', 'all', 'AVC_READ_FAILED', is_avc),
+    ('takuAvcDenials', 'all', 'AVC_READ_FAILED',
+     lambda line: is_avc(line) and ('taku' in line or 'agentos' in line)),
+    ('fatal', 'crash', 'CRASH_READ_FAILED',
+     lambda line: 'FATAL EXCEPTION' in line or 'UnsatisfiedLinkError' in line),
+)
+
+
+def log_command(buffer):
+    return 'logcat -d -b %s; echo "%s$?"' % (buffer, LOG_EXIT_SENTINEL)
+
+
+def log_lines(code, output):
+    """Return the log lines of one log_command read, or None when the read failed."""
+    lines = output.splitlines()
+    if code != 0 or not lines or lines[-1] != LOG_EXIT_SENTINEL + '0':
+        return None
+    return lines[:-1]
+
+
+def count_logs(read):
+    """read(buffer) -> lines or None; returns the LOG_COUNTS observations."""
+    cache, counts = {}, {}
+    for name, buffer, marker, matches in LOG_COUNTS:
+        if buffer not in cache:
+            cache[buffer] = read(buffer)
+        lines = cache[buffer]
+        counts[name] = marker if lines is None else '%d\n' % sum(1 for line in lines if matches(line))
+    return counts
 
 
 def pairs(text):
@@ -217,6 +255,24 @@ class Host:
     def shell(self, command, timeout=180):
         return self.adb('shell', command, check=False, timeout=timeout)
 
+    def read_log(self, buffer, timeout=LOG_READ_TIMEOUT):
+        """Stream one logcat buffer to the host; None unless adb and logcat both exit 0."""
+        args = [self.cvd_host / 'bin/adb', '-s', self.serial, 'shell', log_command(buffer)]
+        self.log.write('$ ' + ' '.join(map(str, args)) + '\n')
+        try:
+            result = subprocess.run(list(map(str, args)), capture_output=True, text=True, errors='replace',
+                                    env=self.env, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired:
+            self.log.write('logcat -b %s read timed out after %ss\n' % (buffer, timeout))
+            self.log.flush()
+            return None
+        lines = log_lines(result.returncode, result.stdout)
+        # Keep host.log readable: record the outcome, not the whole buffer.
+        self.log.write('adb exit %d, %d bytes, %s\n%s' % (
+            result.returncode, len(result.stdout), 'ok' if lines is not None else 'READ FAILED', result.stderr))
+        self.log.flush()
+        return lines
+
     def boot_id(self, timeout=180):
         return self.shell('cat /proc/sys/kernel/random/boot_id', timeout=timeout).strip()
 
@@ -333,7 +389,9 @@ class Host:
 
 
 def observe(host):
-    return {name: host.shell(command) for name, command in PROBES.items()}
+    obs = {name: host.shell(command) for name, command in PROBES.items()}
+    obs.update(count_logs(host.read_log))
+    return obs
 
 
 def run_variant(name, image, args):
