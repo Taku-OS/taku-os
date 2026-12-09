@@ -10,6 +10,7 @@ import java.security.MessageDigest;
 final class ByokProviders {
     static final String GEMINI_FILE = "gemini-live.json";
     static final String MOSS_FILE = "moss.json";
+    static final String ROBOT_FILE = "robot.json";
     private final File directory, magpie;
     private final String management;
     private final boolean notifyAudio;
@@ -141,6 +142,39 @@ final class ByokProviders {
         if (notifyAudio) AudioConfigBridge.credentialsChanged();
     }
 
+    /**
+     * Bearer token of the Live Talk robot gateway; same 0600 storage and redaction as the voice keys.
+     * It is sent as an HTTP header, so only printable ASCII is accepted. It is not a voice key and
+     * never changes the default Live Talk provider.
+     */
+    synchronized void robotControl(JSONObject request) throws Exception {
+        switch (request.getString("action")) {
+            case "saveRobotToken": {
+                String key;
+                try { key = validateToken(request.getString("key")); }
+                catch (IOException invalid) { throw new AudioConfigFailure("INVALID_ARGUMENT", "Enter one complete robot gateway token"); }
+                store(ROBOT_FILE, new JSONObject().put("key", key));
+                break;
+            }
+            case "removeRobotToken":
+                if (!Files.deleteIfExists(new File(directory, ROBOT_FILE).toPath())) return;
+                break;
+            default: throw new AudioConfigFailure("UNSUPPORTED_OPERATION", "Unknown robot settings operation");
+        }
+        if (notifyAudio) AudioConfigBridge.credentialsChanged();
+    }
+
+    private static String validateToken(String value) throws IOException {
+        String key = validate(value);
+        if (key.chars().anyMatch(c -> c < 0x21 || c > 0x7e)) throw new IOException("Enter one complete robot gateway token");
+        return key;
+    }
+
+    private String savedRobotToken() throws Exception {
+        String key = savedKey(ROBOT_FILE);
+        return key == null ? null : validateToken(key);
+    }
+
     private String savedKey(String name) throws Exception {
         File file = new File(directory, name);
         if (!file.exists()) return null;
@@ -164,6 +198,17 @@ final class ByokProviders {
     JSONObject geminiSettings() throws JSONException { return keySettings(GEMINI_FILE); }
 
     JSONObject mossSettings() throws JSONException { return keySettings(MOSS_FILE); }
+
+    /** Robot gateway token as `configured`, `masked` and `error` only; the token itself is never returned here. */
+    JSONObject robotSettings() throws JSONException {
+        String key = null;
+        boolean unreadable = false;
+        try { key = savedRobotToken(); }
+        catch (Exception error) { unreadable = true; }
+        return new JSONObject().put("configured", key != null)
+                .put("masked", key == null ? JSONObject.NULL : masked(key))
+                .put("error", unreadable ? "KEY_UNREADABLE" : JSONObject.NULL);
+    }
 
     /** Whether a voice key file exists at all, readable or not; decides the legacy Live default. */
     boolean hasKeyFile(String name) { return new File(directory, name).exists(); }
@@ -260,6 +305,16 @@ final class ByokProviders {
         try { key = savedKey(MOSS_FILE); }
         catch (Exception unreadable) { key = null; }
         if (key == null) throw new AudioConfigFailure("PROVIDER_NOT_CONFIGURED", "Add or save your MOSS API key again in Taku Audio");
+        return new JSONObject().put("key", key);
+    }
+
+    /** Used by the signed Audio Engine to authenticate to the robot gateway during Live Talk. */
+    JSONObject robotCredential() throws Exception {
+        requireVoiceEnabled();
+        String key;
+        try { key = savedRobotToken(); }
+        catch (Exception unreadable) { key = null; }
+        if (key == null) throw new AudioConfigFailure("ROBOT_NOT_CONFIGURED", "Add or save the robot gateway token again in Taku Audio");
         return new JSONObject().put("key", key);
     }
 

@@ -175,13 +175,84 @@ final class AudioConfigBridge {
   current.put("liveStandby",value).put("revision",current.getLong("revision")+1);
   SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
  }
+ /**
+  * Live Talk robot remote control: the gateway address, the on/off switch and the camera frame rate
+  * are saved here; the gateway's bearer token stays with the voice keys and is only reported masked.
+  */
+ static final int ROBOT_FPS_MIN=1,ROBOT_FPS_MAX=5,ROBOT_FPS_DEFAULT=4,ROBOT_ENDPOINT_MAX=200;
+ private static final java.util.regex.Pattern ROBOT_ENDPOINT=java.util.regex.Pattern.compile(
+  "(https?)://(\\[[0-9A-Fa-f:.]{2,45}\\]|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::([1-9][0-9]{0,4}))?");
+ private static final java.util.regex.Pattern IPV4=java.util.regex.Pattern.compile("(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})");
+ /** The saved value or the defaults (off, no address, 4 fps), with the token only as configured/masked. */
+ static JSONObject robot(JSONObject audio,JSONObject token)throws Exception {
+  JSONObject value=new JSONObject().put("enabled",false).put("endpoint","").put("fps",ROBOT_FPS_DEFAULT);
+  JSONObject saved=audio.optJSONObject("liveRobot");
+  // An unreadable saved value falls back to the defaults; it must never break the settings snapshot.
+  if(saved!=null)try{value=robotValue(saved);}catch(AudioConfigFailure invalid){}
+  return new JSONObject().put("enabled",value.get("enabled")).put("endpoint",value.get("endpoint"))
+   .put("tokenConfigured",token.optBoolean("configured")).put("tokenMasked",token.isNull("masked")?JSONObject.NULL:token.get("masked"))
+   .put("fps",value.get("fps"));
+ }
+ private static JSONObject robotValue(JSONObject request)throws Exception {
+  Object enabled=request.opt("enabled"),endpoint=request.opt("endpoint"),fps=request.opt("fps");
+  if(!(enabled instanceof Boolean)||!(endpoint instanceof String)||!(fps instanceof Integer)||(Integer)fps<ROBOT_FPS_MIN||(Integer)fps>ROBOT_FPS_MAX)
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Robot control needs an on/off switch, a gateway address and 1–5 camera frames per second");
+  String address=robotEndpoint((String)endpoint);
+  if((Boolean)enabled&&address.isEmpty())
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Enter the robot gateway address before turning robot control on");
+  return new JSONObject().put("enabled",enabled).put("endpoint",address).put("fps",fps);
+ }
+ /**
+  * "" clears the address. Otherwise http(s)://host[:port] and nothing else, at most 200 characters.
+  * Plain http carries the bearer token unencrypted, so it is accepted only for this phone and the
+  * local network: loopback, RFC 1918, link-local and .local (mDNS) hosts. https is accepted anywhere.
+  */
+ static String robotEndpoint(String value)throws AudioConfigFailure {
+  if(value.isEmpty())return value;
+  java.util.regex.Matcher parts=ROBOT_ENDPOINT.matcher(value);
+  if(value.length()>ROBOT_ENDPOINT_MAX||!parts.matches()||parts.group(3)!=null&&Integer.parseInt(parts.group(3))>65535)
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Enter the robot gateway as http(s)://host[:port] with no path, query or sign-in part");
+  String host=parts.group(2).toLowerCase(Locale.ROOT);
+  byte[] address=null;
+  if(host.startsWith("[")) {
+   // Hex digits, colons and dots only, so this parses a literal and never resolves a name.
+   try{address=java.net.InetAddress.getByName(host).getAddress();}
+   catch(Exception invalid){throw new AudioConfigFailure("INVALID_ARGUMENT","Enter the robot gateway as http(s)://host[:port] with no path, query or sign-in part");}
+  } else {
+   java.util.regex.Matcher quad=IPV4.matcher(host);
+   if(quad.matches()) {
+    address=new byte[4];
+    for(int i=0;i<4;i++){int part=Integer.parseInt(quad.group(i+1));if(part>255){address=null;break;}address[i]=(byte)part;}
+   }
+  }
+  if(parts.group(1).equals("http")&&!localHost(host,address))
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Plain http is only for a robot gateway on this phone or the local network; use https for other hosts");
+  return value;
+ }
+ private static boolean localHost(String host,byte[] address) {
+  if(address==null)return !host.matches("[0-9.]+")&&(host.equals("localhost")||host.endsWith(".local"));
+  int a=address[0]&255,b=address[1]&255;
+  if(address.length==4)return a==127||a==10||a==172&&(b&0xf0)==16||a==192&&b==168||a==169&&b==254;
+  boolean loopback=address[15]==1;for(int i=0;i<15;i++)loopback&=address[i]==0;
+  return loopback||a==0xfe&&(b&0xc0)==0x80;
+ }
+ private static synchronized void configureRobot(JSONObject request)throws Exception {
+  JSONObject value=robotValue(request);
+  JSONObject current;
+  try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
+  catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
+  if(value.toString().equals(String.valueOf(current.optJSONObject("liveRobot"))))return;
+  current.put("liveRobot",value).put("revision",current.getLong("revision")+1);
+  SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
+ }
  private static JSONObject liveSettings(JSONObject audio,JSONObject fal)throws Exception {
   Object profileId=audio.has("liveProfileId")?audio.opt("liveProfileId"):defaultLiveProfile(NativeBridge.byok);
   if(!(profileId instanceof String)||!LIVE_PROFILES.contains(profileId))
    throw new AudioConfigFailure("SETTINGS_UNREADABLE","Select the Live Talk provider again");
   JSONObject gemini=NativeBridge.byok.geminiSettings(),moss=NativeBridge.byok.mossSettings();
   boolean configured=(GEMINI_LIVE_PROFILE.equals(profileId)?gemini:MOSS_LIVE_PROFILE.equals(profileId)?moss:fal).getBoolean("configured");
-  return new JSONObject().put("profileId",profileId).put("configured",configured).put("gemini",gemini).put("moss",moss).put("standby",standby(audio));
+  return new JSONObject().put("profileId",profileId).put("configured",configured).put("gemini",gemini).put("moss",moss).put("standby",standby(audio))
+   .put("robot",robot(audio,NativeBridge.byok.robotSettings()));
  }
  /** Stores the effective default provider before a voice key changes which default applies. */
  static synchronized void pinLiveDefault()throws Exception {
@@ -226,6 +297,8 @@ final class AudioConfigBridge {
     case "saveFalKey","removeFalKey","selectFalModel":fal=NativeBridge.byok.falControl(request);break;
     case "saveLiveKey","removeLiveKey":NativeBridge.byok.liveControl(request);break;
     case "saveMossKey","removeMossKey":NativeBridge.byok.mossControl(request);break;
+    case "saveRobotToken","removeRobotToken":NativeBridge.byok.robotControl(request);break;
+    case "configureLiveRobot":configureRobot(request);break;
     case "configureWake":configureWake(request);break;
     case "configureLiveStandby":configureStandby(request);break;
     case "selectLiveProvider":selectLiveProvider(request.getString("profileId"));break;
@@ -247,8 +320,9 @@ final class AudioConfigBridge {
   if(!"settings".equals(request.opt("op"))||!(request.opt("action") instanceof String))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   String action=request.getString("action");
   Set<String> fields=switch(action){
-   case "read","removeFalKey","removeLiveKey","removeMossKey"->Set.of("op","action");
-   case "saveFalKey","saveLiveKey","saveMossKey"->Set.of("op","action","key");
+   case "read","removeFalKey","removeLiveKey","removeMossKey","removeRobotToken"->Set.of("op","action");
+   case "saveFalKey","saveLiveKey","saveMossKey","saveRobotToken"->Set.of("op","action","key");
+   case "configureLiveRobot"->Set.of("op","action","enabled","endpoint","fps");
    case "selectFalModel"->Set.of("op","action","model");
    case "selectLiveProvider"->Set.of("op","action","profileId");
    case "configureWake"->Set.of("op","action","alwaysOnWake","wakeMode","keywords");
@@ -266,7 +340,7 @@ final class AudioConfigBridge {
    Object value=request.opt(field);
    boolean valid=field.equals("enabled")||field.equals("lockScreenWakeEnabled")||field.equals("alwaysOnWake")?value instanceof Boolean
     :field.equals("keywords")?value instanceof JSONArray
-    :field.equals("hotTimeoutSec")||field.equals("coldTimeoutSec")?value instanceof Integer
+    :field.equals("hotTimeoutSec")||field.equals("coldTimeoutSec")||field.equals("fps")?value instanceof Integer
     :field.equals("speed")?value instanceof Number&&Double.isFinite(((Number)value).doubleValue())
     :field.equals("fallbackProfileId")?value instanceof String||JSONObject.NULL.equals(value)
     :value instanceof String;
@@ -312,6 +386,7 @@ final class AudioConfigBridge {
    case "configureReading","resetReading"->"SETTINGS_NOT_SAVED";
    case "configureDictation","resetDictation"->"SETTINGS_NOT_SAVED";
    case "falCredential","liveCredential","mossCredential"->"PROVIDER_NOT_CONFIGURED";
+   case "robotCredential"->"ROBOT_NOT_CONFIGURED";
    case "prepareTranslation","translate"->"TEXT_TRANSLATION_FAILED";
    default->"UNSUPPORTED_OPERATION";
   };
@@ -321,6 +396,7 @@ final class AudioConfigBridge {
    case "POLICY_REVOKED"->"Voice AI is paused";
    case "PROVIDER_NOT_CONFIGURED"->operation.equals("liveCredential")?"Add or save your Gemini API key again in Taku Audio"
     :operation.equals("mossCredential")?"Add or save your MOSS API key again in Taku Audio":"Add or save your fal Key again in Taku Audio";
+   case "ROBOT_NOT_CONFIGURED"->"Add or save the robot gateway token again in Taku Audio";
    case "SETTINGS_UNREADABLE"->"Saved voice settings cannot be read. Select them again in Taku Audio";
    case "SETTINGS_NOT_SAVED"->"Voice settings could not be saved";
    case "TEXT_TRANSLATION_FAILED"->"Text translation did not complete";
@@ -346,6 +422,7 @@ final class AudioConfigBridge {
       case "falCredential"->NativeBridge.byok.falCredential();
       case "liveCredential"->NativeBridge.byok.liveCredential();
       case "mossCredential"->NativeBridge.byok.mossCredential();
+      case "robotCredential"->NativeBridge.byok.robotCredential();
       case "prepareTranslation"->AudioTextTranslation.prepare();
       case "translate"->AudioTextTranslation.translate(message);
       case "configureReading","resetReading"->configureReading(message);
