@@ -52,13 +52,14 @@ secret-request restrictions still apply even to third-party root grants.
 
 Home follows the same boundary. On `$A`, `taku.control` covers only `assistant/get`,
 `system/open`, `assistant/hint`, `assistant/expand`, `assistant/collapse`,
-`assistant/dismiss`, `assistant/close-input`, `assistant/open-conversation` and
+`assistant/dismiss`, `assistant/close-input`, `assistant/open-conversation`,
+`assistant/live-robot-stop` (the robot's emergency stop) and
 `assistant/open` with `mode:"text"`. For a third-party app, `assistant/get` and the
 other control methods return UI state only (`contentRedacted:true`): no draft, prompt,
 reply, steps, suggestions, transcripts or task details. An app with `taku.root` adds
 `"content":true` to the argument to get the full state; that call is checked as `taku.root`.
 Every other `$A` method
-(sending, retrying, replying, drafts, stop, `system/capture`, voice, Live Talk, chat voice,
+(sending, retrying, replying, drafts, stop, `system/capture`, voice, the other Live Talk actions, chat voice,
 speech, gestures, handoff, reset and any future method) needs `taku.root`. On the Home
 feed, `feed/ask-taku` needs `taku.root`. On onboarding, `onboarding/cancel-sign-in` is
 for trusted callers only, like `onboarding/connect`.
@@ -510,14 +511,15 @@ taku_call "$V" settings '{"action":"removeFalKey"}'
 Use `$V`, method `settings`, JSON `action`. Supply only the fields listed for each action.
 Third-party apps need `taku.control` for these actions, and `saveFalKey`, `removeFalKey`,
 `saveLiveKey`, `removeLiveKey`, `saveMossKey`, `removeMossKey`, `saveRobotToken` and `removeRobotToken` are for trusted callers only (root, system, shell,
-platform-signed): an app gets `PERMISSION_DENIED` for them whatever it is granted.
+platform-signed): an app gets `PERMISSION_DENIED` for them whatever it is granted. The same holds for a
+`configureLiveRobot` whose `endpoint` differs from the saved one.
 
 | Action | Fields |
 |---|---|
 | `read`, `removeFalKey`, `removeLiveKey`, `removeMossKey`, `removeRobotToken` | none |
 | `saveFalKey`, `saveLiveKey`, `saveMossKey` | `key` (trimmed 1–4096 characters, no internal whitespace, control characters or commas) |
-| `saveRobotToken` | `key`, the robot gateway's bearer token (the same rules as the other keys, printable ASCII only) |
-| `configureLiveRobot` | boolean `enabled`, string `endpoint` (`http(s)://host[:port]`, at most 200 characters, `""` clears it) and integer `fps` (1–5); see [Live Talk camera and robot remote control](#live-talk-camera-and-robot-remote-control) |
+| `saveRobotToken` | `key`, the robot gateway's bearer token: 1–256 printable ASCII characters (`0x21`–`0x7E`) without commas, not trimmed |
+| `configureLiveRobot` | boolean `enabled`, string `endpoint` (`http(s)://host[:port]`, at most 200 characters, `""` clears it) and integer `fps` (1–5), all three every time; see [Live Talk camera and robot remote control](#live-talk-camera-and-robot-remote-control) |
 | `selectLiveProvider` | `profileId` (`moss-live`, `fal-grok` or `gemini-live`), effective on next open |
 | `configureLiveStandby` | booleans `enabled` and `lockScreenWakeEnabled`, integers `hotTimeoutSec` (5–120) and `coldTimeoutSec` (15–600) |
 | `configureWake` | boolean `alwaysOnWake`, `wakeMode` (`keyword` or `speech`; `speech` applies to cold standby only) and `keywords`, a unique nonempty subset of `["Hey Taku","嘿 Taku"]` (each preset accepts several common pronunciations); see Always-on wake below |
@@ -1154,7 +1156,7 @@ taku_call "$A" assistant/live-toggle-mic
 taku_call "$A" assistant/live-set-mic '{"sessionId":"SESSION_ID","muted":true}'
 taku_call "$A" assistant/live-set-video '{"sessionId":"SESSION_ID","source":"screen"}'
 taku_call "$A" assistant/live-set-video '{"sessionId":"SESSION_ID","source":"camera"}'
-taku_call "$A" assistant/live-robot-stop '{"sessionId":"SESSION_ID"}'
+taku_call "$A" assistant/live-robot-stop   # robot emergency stop; optional {"sessionId":"SESSION_ID"}
 taku_call "$A" assistant/live-text '{"sessionId":"SESSION_ID","text":"Describe what is on screen"}'
 taku_call "$A" assistant/live-get
 taku_call "$A" assistant/live-standby '{"sessionId":"SESSION_ID","mode":"cold"}'
@@ -1204,8 +1206,8 @@ replaces it in place with the same confirmed text context: `lifecycle` stays
 `active`, the generation does not change and no error is reported.
 
 `live-set-video` requires a nonempty `sessionId` and `source` (`none`, `screen` or `camera`; `camera` is
-the phone camera, see [Live Talk camera and robot remote control](#live-talk-camera-and-robot-remote-control)); starting
-`screen` requires an unlocked device. On system builds with `CAPTURE_VIDEO_OUTPUT`,
+the phone's back camera, see [Live Talk camera and robot remote control](#live-talk-camera-and-robot-remote-control)); starting
+`screen` or `camera` requires an awake, unlocked device (`DEVICE_LOCKED` otherwise). On system builds with `CAPTURE_VIDEO_OUTPUT`,
 MOSS-Live enables `screen` by default once connected while unlocked, and the
 model can also switch `screen`/`none`, change standby, mute, or stop Live Talk directly via
 `taku_agent` (subject to the Keyguard Action Gate). Video works only with MOSS-Live (`VIDEO_UNSUPPORTED`
@@ -1360,96 +1362,195 @@ Grok Voice uses the shared fal key. Gemini Live uses the separate key managed by
 
 ### Live Talk camera and robot remote control
 
-With MOSS-Live, Live Talk can send the phone camera instead of the screen, and can drive a MOZI robot
-through its HTTP gateway (`taku-robot/1`) while the model watches it through that camera. The Taku Audio
-page and these commands read and write the same saved settings with the same validation.
+With MOSS-Live, Live Talk can send the phone's back camera instead of the screen, and can drive a MOZI
+robot through its HTTP gateway (`taku-robot/1`) while the model watches it through that camera. The Taku
+Audio page and these commands build the same settings commands, so the validation is the same.
 
 ```sh
-# Settings: live.robot = {enabled, endpoint, tokenConfigured, tokenMasked, fps}
+# Settings: result.live.robot = {enabled, endpoint, tokenConfigured, tokenMasked, fps}
 taku_call "$V" settings '{"action":"read"}'
 taku_call "$V" settings '{"action":"configureLiveRobot","enabled":true,"endpoint":"http://192.168.1.20:8785","fps":4}'
 taku_call "$V" settings '{"action":"configureLiveRobot","enabled":false,"endpoint":"","fps":4}'   # off, address cleared
 taku_call "$V" settings '{"action":"saveRobotToken","key":"ROBOT_GATEWAY_TOKEN"}'                 # trusted callers only
 taku_call "$V" settings '{"action":"removeRobotToken"}'                                           # trusted callers only
-# Link state and emergency stop:
+# Link state and emergency stop, with or without a Live Talk session:
 taku_call "$V" robot status   # {ok:true, result:{state, reason, endpoint, enabled}}
-taku_call "$V" robot stop     # sends the gateway's stop now; the real outcome, or a code below
-# Inside a Live Talk session (sessionId from assistant/live-get → result.liveTalk.sessionId):
+taku_call "$V" robot stop     # {ok:true, result:{action:"stop", state:{...}|null}}, or {ok:false, code, message}
+# Through Taku Agent's Live Talk session:
+taku_call "$A" assistant/live-get                                                        # result.liveTalk: sessionId, video, robot, robotMode, robotStopError, cameraEpoch
 taku_call "$A" assistant/live-set-video '{"sessionId":"SESSION_ID","source":"camera"}'   # "screen" or "none" switches back
-taku_call "$A" assistant/live-robot-stop '{"sessionId":"SESSION_ID"}'                    # the panel's emergency stop
-taku_call "$A" assistant/live-get                                                        # result.liveTalk.video and .robot
+taku_call "$A" assistant/live-robot-stop                                                 # emergency stop; sessionId is optional
 ```
 
-`configureLiveRobot` takes exactly `enabled`, `endpoint` and `fps`; send all three, with the values from
-the last `read` for the ones you are not changing.
+#### Settings
+
+`configureLiveRobot` takes exactly `enabled`, `endpoint` and `fps`. Send all three, with the values of the
+last `read` for the ones you are not changing; the result is the new settings snapshot.
 
 | Field | Rule |
 |---|---|
 | `enabled` | JSON boolean. `true` with an empty `endpoint` is `INVALID_ARGUMENT`. Default `false`. |
-| `endpoint` | `http://` or `https://`, a host and an optional port (1–65535): no path (not even a trailing `/`), query, fragment or `user@` part, at most 200 characters. `""` clears it. Plain `http` is accepted only for this phone and the local network: loopback (`127.0.0.0/8`, `localhost`, `[::1]`), `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, link-local (`169.254.0.0/16`, `[fe80::…]`) and `.local` names. `https` is accepted for any host. Default `""`. |
+| `endpoint` | `http://` or `https://`, a host and an optional port (1–65535), at most 200 printable ASCII characters without spaces. The host is a DNS name, an IPv4 address or a bracketed IPv6 address. A path other than a single trailing `/`, a query, a fragment or a `user@` part is refused. `""` clears it. Plain `http` is accepted only for this phone and the local network: loopback (`127.0.0.0/8`, `localhost`, `[::1]`), `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, link-local (`169.254.0.0/16`, `[fe80::…]`) and `.local` names, judged from the text of the host, never from a DNS lookup. `https` is accepted for any host. Default `""`. |
 | `fps` | JSON integer 1–5, the camera frames per second sent in robot mode. Default 4. |
-| `key` (`saveRobotToken`) | The bearer token the gateway prints at startup: trimmed, 1–4096 printable ASCII characters, no spaces or commas. |
+| `key` (`saveRobotToken`) | The bearer token the gateway prints at startup: 1–256 printable ASCII characters (`0x21`–`0x7E`) without commas. It is not trimmed, so a leading or trailing space or line break is `INVALID_ARGUMENT`. |
 
-Examples of accepted addresses: `http://127.0.0.1:8785` (after `adb reverse tcp:8785 tcp:8785` on the
-host), `http://192.168.1.20:8785`, `http://10.0.0.5:8785`, `http://mac.local:8785`,
-`https://robot.example.com`. `http://example.com:8785`, `http://192.168.1.20:8785/api` and
-`http://user@192.168.1.20:8785` are refused with `INVALID_ARGUMENT` and leave the saved value unchanged.
+The address is saved and returned in canonical form: scheme and host in lower case, a trailing `/`
+dropped (`HTTP://Mac.local:8785/` is saved as `http://mac.local:8785`). Accepted examples:
+`http://127.0.0.1:8785` (after `adb reverse tcp:8785 tcp:8785` on the host), `http://192.168.1.20:8785`,
+`http://10.0.0.5:8785`, `http://mac.local:8785`, `https://robot.example.com`. `http://example.com:8785`,
+`http://192.168.1.20:8785/api` and `http://user@192.168.1.20:8785` are refused with `INVALID_ARGUMENT`.
+A refused command saves nothing.
 
-The token is write-only. `read` reports `tokenConfigured` and `tokenMasked` (`•••• ` plus the last four
-characters, only `••••` for a token of eight characters or fewer, null when no readable token is saved);
-no command returns the token, and it is absent from snapshots, logs and error messages. To check which
-token is saved, compare the last four characters with the gateway's terminal output. Keep the real token
-out of conversations, task files and shell history; the Taku Audio page (`am start -n
-org.agentos.audio/.AudioHomeActivity`) has a password field for it. Saving or removing the token keeps
-`enabled`, `endpoint` and `fps`, and `configureLiveRobot` keeps the token.
+The token is write-only. `read` reports `tokenConfigured` and `tokenMasked`: `"•••• "` plus the last four
+characters for a token longer than eight characters, `"••••"` alone for a shorter one, null when no
+readable token is saved. No command returns the token, and it is kept out of snapshots, logs and error
+messages. To check which token is saved, compare the last four characters with the gateway's terminal
+output. Keep the real token out of conversations, task files and shell history; the user can enter it on
+the Taku Audio page (`am start -n org.agentos.audio/.AudioHomeActivity`). Saving or removing the token
+keeps `enabled`, `endpoint` and `fps`, and `configureLiveRobot` keeps the token.
 
-Robot mode is active only when `live.robot.enabled` is true, `endpoint` is nonempty, `tokenConfigured`
-is true and the Live Talk provider is `moss-live` (`live.profileId`). Then MOSS-Live also gets the tools
-`robot_execute_motion`, `robot_recover`, `robot_play_motion`, `robot_gesture` and `robot_stop`; the Audio
-Engine runs them against the gateway itself, so they are not Agent tasks and do not appear in
-`result.liveTalk.tasks`. With robot mode off none of this exists and Live Talk behaves as before.
+Robot mode runs only when `live.robot.enabled` is true, `endpoint` is nonempty, `tokenConfigured` is true
+and the Live Talk provider is `moss-live` (`live.profileId`). Settings apply to the next Live Talk
+session. A running robot session stops the robot and ends its robot mode when robot control is turned
+off, another Live provider is selected, the address changes, or the token is saved or removed. In robot
+mode MOSS-Live also gets the tools `robot_execute_motion`, `robot_recover`, `robot_play_motion`,
+`robot_gesture` and `robot_stop`; the Audio Engine runs them against the gateway itself, so they are not
+Agent tasks and do not appear in `result.liveTalk.tasks`. A robot-mode conversation started from the
+chat while unlocked opens with the camera as its video source; one started locked or by the wake word
+opens with no video.
 
-`robot status` returns `state` (`connecting`, `ready`, `moving`, `fallen`, `stopped`, `unreachable` or
-`unauthorized`), `reason` (`""` or a code from the table below), the saved `endpoint` and `enabled`.
-`robot stop` and `assistant/live-robot-stop` send the gateway's stop at once, ahead of any queued motion
-and regardless of who is speaking; a stop the gateway did not confirm is reported as an error, never as
-success. `live-robot-stop` requires a nonempty `sessionId`.
-`assistant/live-get` reports `result.liveTalk.robot` as `{state, reason, motion}`, or null when the
-session has no robot link: `state` and `reason` as above, `motion` the robot tool running now
-(`robot_execute_motion`, `robot_recover`, `robot_play_motion`, `robot_gesture`) or `""`.
+#### `robot status`
 
-`live-set-video` with `source:"camera"` works only on a MOSS-Live connection (`VIDEO_UNSUPPORTED`
-otherwise). Read the outcome from `result.liveTalk.video` (`source`, `active`, `phase`, `reason`), the
-same fields as for `screen`. `CAMERA_UNAVAILABLE` means the camera was lost or cannot be opened;
-`dumpsys package org.agentos.audio` shows whether Taku Audio holds `android.permission.CAMERA`.
+`{ok:true, result:{state, reason, endpoint, enabled}}`; `endpoint` and `enabled` are the saved settings.
+With a Live Talk robot session running it reports that session's link; otherwise it reads the gateway's
+state once, which does not move the robot.
 
-| Code | Meaning |
+| `state` | `reason` | Meaning |
+|---|---|---|
+| `off` | `ROBOT_DISABLED` | `live.robot.enabled` is false, or the Live provider is not `moss-live`. |
+| `off` | `ROBOT_NOT_CONFIGURED` | The address is empty, or no token can be read: none saved, unreadable, or Voice AI is switched off. |
+| `connecting` | `""` | A session is running and the gateway has not answered yet. |
+| `ready` | `""` | The gateway answers and the robot is idle. |
+| `moving` | `""` | A robot command is running, or the gateway reports motion or an active task. |
+| `fallen` | `ROBOT_NOT_READY` | The robot fell; the model is told to call `robot_recover`. |
+| `stopped` | `ROBOT_STOPPED` | The phone stopped the robot and nothing was commanded since. |
+| `stopped` | `ROBOT_NOT_READY` | The robot's motors are off (gateway mode `DISARM`, `ESTOP` or `NEUTRAL`); re-enable it at the robot. |
+| `unreachable` | `ROBOT_UNREACHABLE` | No usable answer from the gateway, or a stop is still unconfirmed. Without a session, `reason` can be another gateway refusal code. |
+| `unauthorized` | `ROBOT_UNAUTHORIZED` | The gateway refused the saved token. |
+
+#### `robot stop` and `assistant/live-robot-stop`
+
+`robot stop` sends the gateway's stop now, up to three tries 250 ms apart, and answers only after the
+gateway did. Success is `{ok:true, result:{action:"stop", state}}`. Here `state` is the gateway's robot
+state object, not the link-state word of `robot status`: whichever of `mozi_mode`, `is_moving`,
+`fallen`, `active_motion`, `active_gesture`, `vision_only` and `nav_status` the gateway sent, or null.
+A stop the gateway did not confirm is `{ok:false, code, message}`, never success: `ROBOT_UNREACHABLE`
+after the three tries, `ROBOT_UNAUTHORIZED`, or, with no session running, `ROBOT_DISABLED` /
+`ROBOT_NOT_CONFIGURED` when robot mode is not set up (nothing is sent then). After `ROBOT_UNREACHABLE`
+call `robot stop` again and tell the user. A robot driven by a Live Talk session is also stopped by its
+own watchdog about 2.5 s after the phone's last heartbeat.
+
+With a robot session running, the stop goes through that session before any settings read, and it
+counts as the user's stop: the model's `robot_execute_motion`, `robot_play_motion`, `robot_recover` and
+`robot_gesture` are refused (`ROBOT_STOPPED`) until the user says or types a new instruction that is not
+itself a stop. The model's own `robot_stop` has no such effect. While a stop is unconfirmed the session
+sends no heartbeat and starts no new command.
+
+`assistant/live-robot-stop` is the Live Talk panel's emergency stop. `sessionId` is optional, and a
+missing, stale or malformed argument never refuses the stop. The open Live Talk session carries it when
+`sessionId` is absent or names that session; if there is none, it is another session, or the engine
+refuses or does not answer within 1.5 s, Taku Agent calls `robot stop` itself. It works while muted,
+locked, reconnecting or in standby, and never returns `SESSION_CHANGED`. Success adds `robotStop` to the
+usual result:
+
+```json
+{"ok":true,"result":{"robotStop":{"ok":true,"via":"session","state":null}, "...":"session state"}}
+```
+
+`via:"session"` means the engine session accepted the stop and sent it; `state` is null and the
+gateway's answer follows in `result.liveTalk.robot` (`stopped`, or `unreachable` if it did not get
+through), so read `assistant/live-get` afterwards. `via:"provider"` means `robot stop` confirmed it, with
+`state` the gateway state object described above. A failure is `{ok:false, code, message}` with the code
+of `robot stop`, or `ENGINE_UNAVAILABLE` when Taku Audio did not answer; the code also stays in
+`result.liveTalk.robotStopError`.
+
+#### Live Talk session fields and camera
+
+`assistant/live-get` → `result.liveTalk`:
+
+| Field | Value |
 |---|---|
-| `ROBOT_DISABLED` | `live.robot.enabled` is false. |
-| `ROBOT_NOT_CONFIGURED` | The gateway address is empty or no readable token is saved. |
-| `ROBOT_UNREACHABLE` | The gateway did not answer: connection failure, timeout or a 5xx reply. |
-| `ROBOT_UNAUTHORIZED` | The gateway refused the token (401 or 403). Save the token it printed at startup again. |
-| `ROBOT_STOPPED` | A stop ended or pre-empted the motion (emergency stop, the gateway's watchdog, or a newer stop). |
-| `ROBOT_NOT_READY` | The robot cannot move now, for example fallen, disarmed or in emergency stop. |
-| `ROBOT_REJECTED` | The gateway refused the request for another reason (other 4xx). |
-| `CAMERA_UNAVAILABLE` | The camera was lost or cannot be opened. |
-| `PERMISSION_DENIED` | The caller lacks the grant, or an app tried to save or remove the token. |
-| `INVALID_ARGUMENT` | A field is missing, extra, of the wrong type or out of range; nothing was saved. |
+| `robot` | `{state, reason, motion}` as the engine session reports it, or null outside robot mode, before the first report and while the connection is being replaced. `state` and `reason` as in `robot status` (never `off`). `motion` is the robot task running now: `robot_execute_motion`, `robot_recover`, `robot_play_motion`, or `""`. |
+| `robotMode` | Boolean: this conversation runs in robot mode. It stays true across reconnects, where `robot` is null. |
+| `robotStopError` | Code of the last emergency stop that did not get through, or null. Cleared by a later stop that gets through, or when the engine reports a new robot state. |
+| `cameraEpoch` | Integer, incremented each time the engine reports the camera starting or running. |
+| `video` | `{source, active, masked, reason, phase}`, the same fields for `camera` as for `screen`. |
+
+`live-set-video` with `source:"camera"` fails with `INVALID_ARGUMENT` (missing `sessionId` or unknown
+`source`), `SESSION_CHANGED` (`sessionId` is not the open session), `DEVICE_LOCKED` (the phone is
+locked or the screen is off; ask the user to unlock), `LIVE_CONNECTING` (not connected yet, or muted)
+or `VIDEO_UNSUPPORTED` (the provider is not `moss-live`). An accepted request reports
+`video.phase:"switching"` first; then read `video` again. `reason` `CAMERA_UNAVAILABLE` means the camera
+was lost or cannot be opened (`dumpsys package org.agentos.audio` shows whether Taku Audio holds
+`android.permission.CAMERA`), and `VIDEO_UNSUPPORTED` that this connection has no video stream.
+
+MOZI is steered by sight, so `robot_execute_motion` and `robot_play_motion` are refused with
+`CAMERA_UNAVAILABLE` unless the camera's picture is leaving the phone. The model is told why:
+`device_locked`, `camera_not_active` (the screen or nothing is shared; send `live-set-video` with
+`camera`), `camera_starting`, `camera_paused`, `camera_masked` or `camera_backlogged` (slow network).
+Locking the phone, muting, cold standby, a lost connection and closing Live Talk also stop the robot.
+
+#### Error codes
 
 Each failure is `{ok:false, code, message}` in `Bundle.result`; `message` never contains the token.
 
-Callers: UID 0, 1000 and 2000 and platform-signed components call all of the above directly. A
-third-party app (UID 10000 or higher without the platform signature) is checked against App Permission
-Center (`$Q`, default `deny`): on `$V` it needs a `taku.control` grant for `settings` `read`,
-`configureLiveRobot`, `robot status` and `robot stop`, and gets `PERMISSION_DENIED` for `saveRobotToken`
-and `removeRobotToken` whatever it is granted; on `$A` the Live Talk actions, including
-`live-set-video` and `live-robot-stop`, need `taku.root`. Peek at a verdict with
+| Code | Meaning and next step |
+|---|---|
+| `ROBOT_DISABLED` | Robot control is off, or the Live provider is not `moss-live`. Turn on `enabled` and select `moss-live`. |
+| `ROBOT_NOT_CONFIGURED` | The address is empty or no token can be read. Ask the user to set them in Taku Audio. |
+| `ROBOT_UNREACHABLE` | The gateway did not answer usably: connection failure, timeout, a 5xx reply, or a stop still unconfirmed (`stop_unconfirmed`). Check that the gateway runs and the address is reachable from the phone. |
+| `ROBOT_UNAUTHORIZED` | The gateway refused the token (401 or 403). The token it printed at startup has to be saved again. |
+| `ROBOT_STOPPED` | A stop ended or pre-empted the motion, or the user's stop still holds (`stopped_by_user`). Do not move the robot until the user asks. |
+| `ROBOT_NOT_READY` | The robot cannot move now: fallen, disarmed or in emergency stop. |
+| `ROBOT_REJECTED` | The gateway or the phone refused the request: other 4xx replies, or an argument out of range (`invalid_argument:<field>`). |
+| `CAMERA_UNAVAILABLE` | The camera cannot be opened, or a robot motion was refused because the camera picture is not being sent. |
+| `ENGINE_UNAVAILABLE` | `assistant/live-robot-stop` only: Taku Audio did not answer. Call `robot stop` on `$V`. |
+| `PERMISSION_DENIED` | The caller lacks the grant, or an app tried to save or remove the token or to change the address. |
+| `INVALID_ARGUMENT` | A field is missing, extra, of the wrong type or out of range, `robot` got an argument other than `status` or `stop`, or extras were passed. Nothing was saved. |
+
+`ROBOT_STOPPED`, `ROBOT_NOT_READY`, `ROBOT_REJECTED` and the names in parentheses mostly reach the model
+as robot tool results; an Agent sees their effect in `robot.state` and `robot.reason`.
+
+#### Callers
+
+UID 0, 1000 and 2000 and platform-signed components call all of the above directly. A third-party app
+(UID 10000 or higher without the platform signature) is checked against App Permission Center (`$Q`,
+default `deny`):
+
+| Call | Third-party app |
+|---|---|
+| `$V` `settings` `read`, `robot status`, `robot stop` | `taku.control` |
+| `$V` `configureLiveRobot` with `endpoint` equal to the saved address (changes `enabled` and `fps`) | `taku.control` |
+| `$V` `configureLiveRobot` that sets, changes or clears the address | `PERMISSION_DENIED` whatever it is granted; the address decides where the token is sent |
+| `$V` `saveRobotToken`, `removeRobotToken` | `PERMISSION_DENIED` whatever it is granted |
+| `$V` `preview` | `PERMISSION_DENIED` whatever it is granted |
+| `$A` `assistant/live-robot-stop` | `taku.control`; the result holds UI state and `robotStop`, no conversation content |
+| `$A` `assistant/live-get`, `assistant/live-set-video` and the other Live Talk actions | `taku.root` |
+
+A granted app cannot turn robot control on while no address is saved (`enabled:true` with `""` is
+`INVALID_ARGUMENT`). Peek at a verdict with
 `taku_call "$Q" check '{"uid":10123,"scope":"taku.control","audit":false}'`.
 
-Not available through these interfaces: the token in clear (never, to any caller); the camera
-viewfinder (`$V` method `preview` takes an `android.view.Surface` in its extras, which `content call`
-cannot pass, so only the GUI shows it); the camera frames themselves; and robot pose, obstacle or
-range data, which the gateway does not expose in this mode.
+#### Not available
+
+- The token in clear: never, to any caller.
+- The camera viewfinder: `$V` method `preview` (`attach` with an `android.view.Surface`, `width` and
+  `height` in its extras, `detach` without extras) is for trusted callers only, and `content call`
+  cannot pass a `Surface`, so only the GUI shows the picture.
+- The camera frames themselves.
+- Robot pose, obstacle or range data: the gateway has no rangefinder or map in this mode.
+- Direct robot motion commands: only the Live Talk model issues `robot_*` tools; an Agent can configure,
+  read status and stop.
 
 ### Full chat dictation and reply playback
 
