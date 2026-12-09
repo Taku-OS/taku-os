@@ -70,7 +70,8 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveReconnectTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveCueTestKt
 # Robot fast path in the driver against a scripted gateway: immediate stop, async results, lifecycle stops, standby, voice stop, stall guard,
-# late poll answers of a task a newer one replaced, and a cancelled task around a refused or accepted replacement.
+# late poll answers of a task a newer one replaced, a cancelled task around a refused or accepted replacement (also while its own
+# acceptance is on the way), and what a task's end asks of the model after a refused or accepted replacement.
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveRobotTestKt
 # Gemini Live and Grok Voice: late silent context and silent stop against the same socket/media fakes (CON509-M2/M3).
 "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver-basic/fakes/*.kt \
