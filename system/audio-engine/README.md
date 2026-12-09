@@ -181,21 +181,58 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   `{"action":"saveRobotToken","key":"<token>"}`, `{"action":"removeRobotToken"}`. The address is
   `http|https://host[:port]` only; plain `http` is accepted for loopback, RFC 1918, link-local and
   `.local` hosts. The token commands are credential commands (trusted callers only); the snapshot's
-  `live.robot` shows `tokenConfigured` and `tokenMasked`, never the token. Changes apply to the next
-  Live Talk session; turning robot control off stops the robot of a running one.
+  `live.robot` shows `tokenConfigured` and `tokenMasked`, never the token. The address decides where
+  that token is sent, so setting, changing or clearing it is limited to the same trusted callers
+  (UID 0/1000/2000, the engine itself, platform-signed apps); an app with the `taku.control` grant
+  may send `configureLiveRobot` only with the saved address, to change `enabled` and `fps`. Changes
+  apply to the next Live Talk session. A running session stops the robot and ends its robot mode
+  when robot control is turned off, another Live provider is chosen, or the address or token changes.
 - Method `robot` on the same provider: `status` returns `{state, reason, endpoint, enabled}` (`state`
   is `off` when robot control is off or incomplete, else the link state below); `stop` sends
-  `/api/robot/stop` now and returns the gateway's answer or `ROBOT_UNREACHABLE`, `ROBOT_UNAUTHORIZED`,
-  `ROBOT_DISABLED`, `ROBOT_NOT_CONFIGURED`. Trusted callers pass; other apps need `taku.control`.
+  `/api/robot/stop` now (up to three tries, 250 ms apart) and returns the gateway's answer or
+  `ROBOT_UNREACHABLE`, `ROBOT_UNAUTHORIZED`, `ROBOT_DISABLED`, `ROBOT_NOT_CONFIGURED`. With a robot
+  session running the stop leaves before any settings or token read. Trusted callers pass; other apps
+  need `taku.control`.
 - IPC `audio.live.robot` `{sessionId, action:"stop", reason}` is the GUI/Agent emergency stop. Live
   events gain `{"kind":"Robot","state","reason","motion"}` with `state` one of `connecting`, `ready`,
   `moving`, `fallen`, `stopped`, `unreachable`, `unauthorized`, sent on change only.
 - Safety: the phone feeds the robot's 2.5 s watchdog every 0.8 s only while the Live connection is
   ready. It sends a stop at once when Live Talk ends or fails, loses or replaces its connection, enters
   standby with a motion running or cold standby, is muted, the phone locks, or the picture stops; when
-  the model calls `robot_stop`; and when the user says a stop word while the robot moves. A command
-  accepted before a stop never starts after it. A walk is refused with `CAMERA_UNAVAILABLE` while no
-  picture leaves the phone.
+  the model calls `robot_stop`; and when the user says a stop word while the robot moves. "Moving"
+  includes what the gateway reports (`is_moving`, `active_task`): a looping routine, a walk that
+  outlasted its call. A task that can no longer be polled is stopped. A heartbeat is not sent while
+  the driver's worker thread is dead or has not gone round its loop for 2 s.
+- Stop delivery: every stop is tried up to three times, 250 ms apart, on its own thread and
+  connection. From the moment a stop is issued no heartbeat is sent until the gateway has
+  acknowledged a stop; once the tries are spent each heartbeat tick sends the stop again instead. A
+  stop that cannot get through therefore ends in the robot's own watchdog (2.5 s), the link state is
+  `unreachable` meanwhile, and no new command starts behind it (`ROBOT_UNREACHABLE`,
+  `stop_unconfirmed`).
+- Stop latch: a command is stamped with the stop generation when its frame arrives on the socket
+  thread, so one accepted or already on its way before a stop never starts after it; a stop that
+  lands after a task ended turns its answer into `ROBOT_STOPPED`. After a stop the user made (GUI or
+  Agent, the open-access `stop`, a voice stop word, locking the phone) `robot_execute_motion`,
+  `robot_play_motion`, `robot_recover` and `robot_gesture` are refused with `ROBOT_STOPPED`
+  (`stopped_by_user`) until the user gives a new instruction: a final transcript of an utterance
+  begun after the stop, or typed text, that is not itself a stop word. The model gets one silent
+  context note about it. The model's own `robot_stop` does not latch.
+- Sight: `robot_execute_motion` and `robot_play_motion` need the camera as the active video source,
+  sending, not masked and not held back by backpressure. Otherwise `CAMERA_UNAVAILABLE` with
+  `device_locked`, `camera_not_active`, `camera_starting`, `camera_paused`, `camera_masked` or
+  `camera_backlogged`. A robot session always asks the provider for the camera frame rate, whatever
+  source it starts on.
+- Arguments are checked against the gateway's ranges before anything is sent (`ROBOT_REJECTED`,
+  `invalid_argument:<field>` plus `detail`); `speed` and `duration_s` are brought into range, a
+  distance, angle or direction is never altered. After a reconnect that cut off a robot command the
+  model gets one silent note that the link dropped and the robot was stopped.
+
+Cleartext: the manifest sets `usesCleartextTraffic="true"` for the whole process, because a network
+security config cannot list private address ranges. The only plain-`http` destination is the robot
+gateway, and `RobotEndpoint.normalize` admits it for loopback, RFC 1918, link-local and `.local`
+hosts only; it is applied when the address is saved and again in `RobotControlBridge`.
+`tests/EntryPointSecurityTest.py` fails when any `http://` or `ws://` URL, or a bare `"http"`/`"ws"`
+scheme outside `RobotSettings.kt`, appears in `src/`, `client/` or `contract/`.
 
 Host tests: `tests/robot/` (gateway client against a local gateway, rules, prompt, stall guard),
 `tests/live-driver/MossLiveRobotTest.kt` and `tests/open-access/RobotOpenAccessTest.kt`, all run by

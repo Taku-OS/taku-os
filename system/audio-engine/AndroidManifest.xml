@@ -25,7 +25,8 @@
  <uses-permission android:name="android.permission.VIBRATE"/>
  <!-- Cleartext is for the robot gateway on this phone or the local network only: RobotEndpoint refuses plain http
       for any other host, and every other connection of this app uses a fixed https or wss address. A network
-      security config cannot express private address ranges, so the rule lives in RobotEndpoint.normalize. -->
+      security config cannot express private address ranges, so the rule lives in RobotEndpoint.normalize.
+      tests/EntryPointSecurityTest.py fails when a cleartext URL or scheme appears anywhere else in the sources. -->
  <application android:usesCleartextTraffic="true" android:label="@string/app_name" android:icon="@drawable/taku_brand_mark" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="false">
   <activity android:name=".AudioHomeActivity" android:taskAffinity="org.agentos.audio.home" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:exported="true">
    <intent-filter>
