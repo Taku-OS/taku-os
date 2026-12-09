@@ -89,7 +89,7 @@
       "versionName": "0.5.36",
       "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
       "homeActivity": "org.agentos.agent.home.HomeActivity",
-      "sourceCommit": "832ff960b091530b1f9f5817d2f9efe8d2a24ec2",
+      "sourceCommit": "432d436652118445e6befc02304fd60dfc719761",
       "sourceInputs": {
         "system/agent-app/.gitignore": "dcabecbba3d00a4b785b977b894fdfb2ac1f59b6a6efa1750646473694de228b",
         "system/agent-app/.npmrc": "d1c42404143c006922404cbb43573a3e217b2fe9700d9cfb72cd6d8689e4ad26",
@@ -809,7 +809,12 @@
         "system/island/src/org/agentos/island/DotMatrixLoader.java": "e31ff795618eb0e51ae3a94ed4fbd100db1e8114d5a001f7a66cafa57e564169",
         "system/island/src/org/agentos/island/IslandContentProtocol.java": "ae06229ea52b65c0b155ae4e3140d5eb7457e321499356d3ca67e8e8bc32f0b7"
       },
-      "publication": "unpublished: upload these bytes unchanged to an immutable Taku-OS/taku-os release tag, then add url and githubRelease"
+      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.36-code49-832ff960/TakuAgent-0.5.36-code49-arm64.apk",
+      "githubRelease": {
+        "repo": "Taku-OS/taku-os",
+        "tag": "agent-ui-0.5.36-code49-832ff960",
+        "asset": "TakuAgent-0.5.36-code49-arm64.apk"
+      }
     }
   ],
   "credentialFilesIncluded": false
