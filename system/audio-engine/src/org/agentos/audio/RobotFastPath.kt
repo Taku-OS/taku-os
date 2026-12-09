@@ -27,6 +27,10 @@ internal class RobotMode(val link: RobotLink, val fps: Int, val runner: RobotFas
  * Only the task the gateway accepted last speaks for the robot ([running]). What comes back late for
  * a task a newer one has replaced there (its poll failing, its last state, its result) ends that call
  * and nothing else: it does not stop the robot, change the published link state or arm the reminder.
+ * That task has the robot until the gateway accepts another one or a stop is confirmed, whatever
+ * became of the calls made since: a newer command the gateway refused leaves it running. So a task
+ * that can no longer be followed, or that the provider cancelled, is stopped by one rule ([release]),
+ * and the robot counts as moving while that task is followed ([active]).
  *
  * A stop is repeated until the gateway acknowledges it ([RobotStop]); from the moment one is issued
  * no heartbeat is sent until then, so a stop that cannot get through ends in the robot's watchdog
@@ -98,8 +102,9 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
      */
     private var running: Call? = null
     /**
-     * [running]'s poll failed while a newer task command was accepted here and not sent yet. That
-     * command replaces the task at the gateway; if it turns out not to, [next] stops the robot.
+     * [running] is to end (its poll failed, or the provider cancelled it) while a newer task command
+     * was accepted here and not sent yet. That command replaces the task at the gateway; if it turns
+     * out not to, [next] stops the robot.
      */
     private var unfollowed: Call? = null
     /**
@@ -356,25 +361,49 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
             try { submit(head, args) } catch(error: Exception) { Sent(Answer(MossRobotProtocol.failure(head.tool, RobotCodes.UNREACHABLE, error.javaClass.simpleName))) }
         }
         val owner = call ?: return
-        // This command did not replace the task whose poll failed meanwhile, and no newer one is on its way to do so.
+        // This command did not replace the task that was to end meanwhile, and no newer one is on its way to do so.
         val orphaned = synchronized(lock) {
             owner.submitted = true
-            (unfollowed != null && unfollowed === running && current.let { it == null || it.submitted }).also { if(it) issued() }
+            unfollowed?.takeIf { it === running && current.let { now -> now == null || now.submitted } }?.also { issued() }
         }
-        if(orphaned) runner.stop { send("task_poll_failed") }
+        if(orphaned != null) runner.stop { send(if(orphaned.cancelled) "provider_cancel" else "task_poll_failed") }
         val answer = sent.answer ?: try { follow(owner, sent.taskId) }
             catch(error: Exception) { Answer(MossRobotProtocol.failure(owner.tool, RobotCodes.UNREACHABLE, error.javaClass.simpleName)) }
         finish(owner, answer)
     }
 
-    /** The provider stopped waiting for [callId]. True when it was a robot call; cancelling the running motion stops the robot. */
+    /**
+     * The provider stopped waiting for [callId]. True when it was a robot call. Its answer is not sent,
+     * and the robot stops when the call is the one that moves it: the task the gateway runs ([release]),
+     * or a command still on its way there. A call a newer task replaced at the gateway just ends.
+     */
     fun cancel(callId: String): Boolean {
-        val running = synchronized(lock) {
+        val stop = synchronized(lock) {
             val call = calls[callId] ?: return stopCalls.contains(callId)
             call.cancelled = true
-            call === current
+            when {
+                closed -> false
+                running === call -> release(call)
+                // Not sent yet, or on its way: the stop keeps it from starting, as it does for any command it overtakes.
+                call === current && !call.submitted -> { issued(); true }
+                else -> false
+            }
         }
-        if(running) stop("provider_cancel", latch = false)
+        if(stop) runner.stop { send("provider_cancel") }
+        return true
+    }
+
+    /**
+     * Call with [lock] held, the lock a newer command takes the robot over under ([submit]): [call] is
+     * to end, because it can no longer be followed or the provider cancelled it. True when the stop is
+     * to be sent now (it is issued here). False when the robot is not this call's any more, or when a
+     * newer task command is on its way to the gateway: that one replaces the task there, and if it
+     * turns out not to, [next] stops the robot.
+     */
+    private fun release(call: Call): Boolean {
+        if(running !== call) return false
+        if(current.let { it != null && it !== call && !it.submitted }) { unfollowed = call; return false }
+        issued()
         return true
     }
 
@@ -444,10 +473,8 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
                 take(waited, stopped = false)
                 // The task was started and can no longer be followed: nobody would notice how it ends, so it ends
                 // now, unless a newer command is about to replace it at the gateway (then [next] decides).
-                if(!waited.ok && !call.cancelled && !closed) {
-                    if(current.let { it != null && it !== call && !it.submitted }) unfollowed = call
-                    else { issued(); stop = true }
-                }
+                // A cancelled call was decided by [cancel], under the same rule.
+                if(!waited.ok && !call.cancelled && !closed) stop = release(call)
                 true
             }
         }
@@ -525,7 +552,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
                 if(latched && !stopWord && (typed || !(inUtterance && latchedIn == utterance))) latched = false
                 if(!typed) inUtterance = false
             }
-            current != null || gatewayMoving()
+            active() != null || gatewayMoving()
         }
         if(!moving || !stopWord) return
         // Partial transcripts repeat the same words; one stop per utterance is enough.
@@ -556,7 +583,14 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
      * second covers what no call tracks any more: a looping routine, a task past its wait, a task whose
      * polling failed.
      */
-    fun moving(): Boolean = synchronized(lock) { current != null || gatewayMoving() }
+    fun moving(): Boolean = synchronized(lock) { active() != null || gatewayMoving() }
+
+    /**
+     * Call with [lock] held: the task call under way. That is the newest one accepted here, or, when
+     * there is none (the gateway refused it, so it is over), the task the gateway still runs for a call
+     * that is still being followed.
+     */
+    private fun active(): Call? = current ?: running?.takeIf { calls[it.id] === it }
 
     /** Call with [lock] held. */
     private fun gatewayMoving(): Boolean = lastState?.let { it.optBoolean("is_moving") || it.optJSONObject("active_task") != null } == true
@@ -592,8 +626,9 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
             if(closed) return
             // A stop the gateway never confirmed is the truth about the link, whatever answered since.
             val code = if(stopAcked < stopIssued && stopCode.isNotEmpty()) stopCode.takeIf { it == RobotCodes.UNAUTHORIZED } ?: RobotCodes.UNREACHABLE else linkCode
-            val (state, reason) = RobotStatus.of(code, lastState, current != null, held)
-            LiveAudioEvent.Robot(state, reason, current?.tool.orEmpty()).takeIf { it != published }?.also { published = it }
+            val task = active()
+            val (state, reason) = RobotStatus.of(code, lastState, task != null, held)
+            LiveAudioEvent.Robot(state, reason, task?.tool.orEmpty()).takeIf { it != published }?.also { published = it }
         } ?: return
         Log.i("AudioLive", "robot state=${event.state} reason=${event.reason.ifEmpty { "none" }} motion=${event.motion.ifEmpty { "none" }}")
         post(Signal.State(event))

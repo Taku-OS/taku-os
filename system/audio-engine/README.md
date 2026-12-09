@@ -232,7 +232,13 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   or answers late, that call ends as `outcome:"preempted"` and nothing else happens: no stop is
   sent, the published link state does not change and no reminder is armed. If the poll fails while
   the newer command is still on its way, that command decides: once the gateway accepts it nothing
-  is stopped, and if the gateway refuses it the unfollowed task is stopped. `robot_gesture` carries `expected_stop_epoch`
+  is stopped, and if the gateway refuses it the unfollowed task is stopped. A call the provider
+  cancels (`response.function_call.cancel_requested`) follows the same rule: cancelling the task the
+  gateway accepted last stops the robot, also after a newer command was refused by the gateway and
+  left that task running; cancelling a task a newer one has replaced there stops nothing; and while a
+  newer command is on its way, that command decides in the same way. A task the gateway still runs
+  for a call that is being followed counts as moving (for the stops above, standby and the published
+  `Robot` state with its `motion`) whatever the gateway answered to later commands. `robot_gesture` carries `expected_stop_epoch`
   like the task routes, so the gateway refuses one that arrives after a stop (`409
   superseded_by_stop`, answered as `ROBOT_STOPPED`).
 - Results: how a task ended comes before the robot's posture. `stopped`, `superseded_by_stop`,
