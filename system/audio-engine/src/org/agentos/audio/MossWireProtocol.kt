@@ -339,7 +339,10 @@ internal object MossWireProtocol {
         /** [executionMode], [taskId] and [revision] are set only for async tools. */
         data class ToolCall(val callId: String, val name: String, val arguments: String, val executionMode: String = "",
             val taskId: String = "", val revision: Int = 0) : Event
-        /** The provider stopped waiting for async call [callId] ([reason]: cancelled, superseded or timed out). */
+        /**
+         * The provider stopped waiting for async call [callId]. [reason] is the local classification
+         * ([classifyCancelReason]), never the provider's own text.
+         */
         data class ToolCancelRequested(val callId: String, val taskId: String, val revision: Int, val reason: String) : Event
         data class ToolCalls(val calls: List<ToolCall>) : Event
         data class ItemCreated(val callId: String) : Event
@@ -381,6 +384,35 @@ internal object MossWireProtocol {
         }
     }
 
+    /**
+     * Maps the provider's free-text reason for dropping an async call onto a fixed local set (cancelled,
+     * superseded, timed out, other), so neither logs nor Live Talk ever carry the remote text.
+     */
+    fun classifyCancelReason(reason: String): String = when(reason.trim().lowercase()) {
+        "", "cancelled", "canceled", "cancel" -> "cancelled"
+        "superseded", "replaced" -> "superseded"
+        "timed out", "timed_out", "timeout" -> "timed out"
+        else -> "other"
+    }
+
+    /**
+     * Reduces a diagnostic provider field (playback mode, stop/interrupt reason, response status, tool
+     * execution mode) to [known]: blank stays blank, a known value is kept in lower case and anything
+     * else becomes `other`. The engine never branches on these fields; they exist only for logs.
+     */
+    fun classifyField(value: String, known: Set<String>): String = value.trim().lowercase().let {
+        when {
+            it.isEmpty() -> ""
+            it in known -> it
+            else -> "other"
+        }
+    }
+
+    val PLAYBACK_MODES = setOf("client", "server")
+    val STOP_REASONS = setOf("barge_in", "interrupted", "playback_timeout", "cancelled", "canceled", "completed", "superseded", "timeout", "error")
+    val RESPONSE_STATUSES = setOf("completed", "cancelled", "canceled", "incomplete", "failed", "interrupted")
+    val EXECUTION_MODES = setOf("sync", "async", "async_effect")
+
     /** Computes qualitative Live signal quality from measured RTT, WebSocket send queue depth and video throttle state. */
     fun connectionQuality(rttMs: Int?, uploadQueueBytes: Long, videoPaused: Boolean): String = when {
         videoPaused || uploadQueueBytes >= MossBackpressure.VIDEO_PAUSE_BYTES || (rttMs != null && rttMs > 400) -> "poor"
@@ -418,7 +450,7 @@ internal object MossWireProtocol {
                     throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Live provider returned an unsupported audio format")
                 // Only a codec the encoder can produce counts; anything else means audio only.
                 val codec = data.optJSONObject("video")?.optJSONObject("stream")?.optString("codec")?.takeIf { it in VIDEO_CODECS }
-                Event.MediaConfigured(rate, codec, failure, data.optString("playback"))
+                Event.MediaConfigured(rate, codec, failure, classifyField(data.optString("playback"), PLAYBACK_MODES))
             }
             "session.updated" -> Event.SessionUpdated(error(data.opt("error")))
             "input.speech.started" -> Event.SpeechStarted(true)
@@ -430,18 +462,19 @@ internal object MossWireProtocol {
             "response.audio.started" -> Event.AudioStarted(id("run_id"), id("turn_id"))
             "response.audio.context" -> Event.AudioContext(id("run_id"), id("turn_id"), id("chunk_id"))
             "response.audio.done" -> Event.AudioDone(id("run_id"), id("turn_id"))
-            "response.audio.stop" -> Event.AudioStop(id("run_id"), id("turn_id"), data.optString("reason"))
-            "response.interrupted" -> Event.Interrupted(id("run_id"), id("turn_id"), data.optString("reason"))
-            "response.ended" -> Event.ResponseEnded(id("run_id"), id("turn_id"), data.optString("status"))
+            // Reasons, statuses and modes below are diagnostics only: parsed straight into a fixed local set.
+            "response.audio.stop" -> Event.AudioStop(id("run_id"), id("turn_id"), classifyField(data.optString("reason"), STOP_REASONS))
+            "response.interrupted" -> Event.Interrupted(id("run_id"), id("turn_id"), classifyField(data.optString("reason"), STOP_REASONS))
+            "response.ended" -> Event.ResponseEnded(id("run_id"), id("turn_id"), classifyField(data.optString("status"), RESPONSE_STATUSES))
             "response.function_call_arguments.done" -> Event.ToolCall(id("call_id"), data.optString("name"), data.optString("arguments"),
-                data.optString("execution_mode"), id("task_id"), data.optInt("revision", 0))
+                classifyField(data.optString("execution_mode"), EXECUTION_MODES), id("task_id"), data.optInt("revision", 0))
             "response.function_call.cancel_requested" ->
-                Event.ToolCancelRequested(id("call_id"), id("task_id"), data.optInt("revision", 0), data.optString("reason"))
+                Event.ToolCancelRequested(id("call_id"), id("task_id"), data.optInt("revision", 0), classifyCancelReason(data.optString("reason")))
             "response.done" -> {
                 val output = data.optJSONObject("response")?.optJSONArray("output") ?: JSONArray()
                 Event.ToolCalls(List(output.length()) { output.optJSONObject(it) ?: JSONObject() }
                     .filter { it.optString("type") == "function_call" }
-                    .map { Event.ToolCall(id(it, "call_id"), it.optString("name"), it.optString("arguments"), it.optString("execution_mode"),
+                    .map { Event.ToolCall(id(it, "call_id"), it.optString("name"), it.optString("arguments"), classifyField(it.optString("execution_mode"), EXECUTION_MODES),
                         id(it, "task_id"), it.optInt("revision", 0)) })
             }
             "conversation.item.created" -> Event.ItemCreated(data.optJSONObject("item")?.let { id(it, "call_id") }.orEmpty())

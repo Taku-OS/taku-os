@@ -21,6 +21,8 @@ internal object LiveIslandCard {
   const val OPEN = "live_open"
   const val MUTE = "live_mute"
   const val STOP = "live_stop"
+  /** Connection phases of a reconnect the Audio Engine runs by itself while the conversation stays active. */
+  private val ENGINE_RECONNECT_PHASES = setOf("reconnecting", "connecting", "handshaking")
 
   data class View(
     val lifecycle: String,
@@ -56,6 +58,17 @@ internal object LiveIslandCard {
     /** The screen or the camera is being sent right now; the capsule must always say so (D1). */
     val sharing get() = !locked && videoActive && !videoMasked && videoSource != "none"
     val camera get() = sharing && videoSource == "camera"
+    /**
+     * The conversation is reconnecting: Live Talk's own retry (`connecting`, phase `reconnecting`) or a
+     * reconnect inside the Audio Engine, which keeps the conversation `active` and reports it only as
+     * [connectionPhase] — back-off, then the new connection's socket and handshake, until `connected`.
+     * The first connection of a session stays `connecting`; cold standby keeps its wake hint.
+     */
+    val reconnecting get() = when (lifecycle) {
+      "connecting" -> connectionPhase == "reconnecting"
+      "active" -> connectionPhase in ENGINE_RECONNECT_PHASES && standby != "cold_standby"
+      else -> false
+    }
   }
 
   /** What the capsule says about the robot; null when its state needs no word here (`connecting`, `ready`). */
@@ -69,7 +82,7 @@ internal object LiveIslandCard {
 
   /** Short capsule text (SystemUI allows 1–16 characters). */
   fun status(view: View): String = view.text(when {
-    view.lifecycle == "connecting" && view.connectionPhase == "reconnecting" -> "Reconnecting" to "重连中"
+    view.reconnecting -> "Reconnecting" to "重连中"
     view.lifecycle == "connecting" -> "Connecting" to "连接中"
     view.lifecycle == "disconnected" || view.lifecycle == "failed" -> "Disconnected" to "已断开"
     view.camera -> "Camera on" to "相机已开启"
@@ -83,7 +96,7 @@ internal object LiveIslandCard {
   })
 
   fun title(view: View): String = view.text(when {
-    view.lifecycle == "connecting" && view.connectionPhase == "reconnecting" -> "Taku Live · reconnecting" to "Taku 实时语音 · 重连中"
+    view.reconnecting -> "Taku Live · reconnecting" to "Taku 实时语音 · 重连中"
     view.lifecycle == "disconnected" || view.lifecycle == "failed" -> "Taku Live disconnected" to "Taku 实时语音已断开"
     view.camera -> "Taku Live · camera on" to "Taku 实时语音 · 相机已开启"
     view.sharing -> "Taku Live · sharing screen" to "Taku 实时语音 · 正在共享屏幕"
@@ -98,7 +111,7 @@ internal object LiveIslandCard {
       "Live Talk unavailable (${view.error ?: "ENGINE_UNAVAILABLE"}). Unlock to check Taku Audio." to
         "实时语音不可用（${view.error ?: "ENGINE_UNAVAILABLE"}）。解锁后到 Taku Audio 查看。")
     view.locked -> view.text("Voice only while locked. Unlock to view the conversation." to "锁屏时仅限语音。解锁后可查看对话。")
-    view.lifecycle == "connecting" && view.connectionPhase == "reconnecting" -> view.text("Reconnecting to Live Talk…" to "正在重新连接实时语音…")
+    view.reconnecting -> view.text("Reconnecting to Live Talk…" to "正在重新连接实时语音…")
     view.lifecycle == "disconnected" || view.lifecycle == "failed" -> view.text(when (view.error) {
       "PROVIDER_BILLING" -> "Insufficient Live credits. Open Taku Audio to check your account." to "实时语音额度不足。请到 Taku Audio 查看账户。"
       "PROVIDER_AUTH_FAILED" -> "Live API key was rejected. Open Taku Audio to update your key." to "实时语音 API 密钥被拒绝。请到 Taku Audio 更新密钥。"
@@ -153,7 +166,8 @@ internal object LiveIslandCard {
   private fun View.text(choice: Pair<String, String>) = if (zh) choice.second else choice.first
 
   fun payload(view: View): JSONObject {
-    val listening = view.lifecycle == "active" && !view.muted
+    // Nothing is heard while the connection is being rebuilt, so the capsule does not animate as listening.
+    val listening = view.lifecycle == "active" && !view.muted && !view.reconnecting
     val body = bounded(body(view), 600)
     return JSONObject().put("version", 2).put("timeoutS", 28800)
       .put("compact", JSONObject()

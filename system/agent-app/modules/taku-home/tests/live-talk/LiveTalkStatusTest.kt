@@ -311,5 +311,60 @@ fun main() = runBlocking {
     println("PASS R3-M2: results cut by the status reply's overall limit (${ids.size - whole.size} of ${ids.size}) stay unreported and are announced")
   } finally { many.close() }
 
+  // R8-m2: the engine retires the provider connection (its own reconnect, or cold standby) after it accepted
+  // a status reply but before the provider confirmed it. The call died with the connection, so the held
+  // result is released at once, not after the 10 s confirmation window, and announced exactly once.
+  for (retire in listOf("reconnect", "cold standby")) {
+    val retired = StatusFixture()
+    try {
+      retired.submit("a"); retired.talk.step("observe")
+      retired.states["t-1"] = terminalResult("Result held by a dead call")
+      tool("retired-status", "a", "status", "")
+      val reply = statusReply("retired-status")!!
+      check(reply.params.getString("result").contains("Result held by a dead call"))
+      AudioClient.latest.listener.event(JSONObject().put("type", "response").put("id", reply.id).put("ok", true).put("result", JSONObject()).toString())
+      retired.talk.step("observe")
+      check(results().isEmpty()) { "$retire: announced while the reply was still unconfirmed" }
+      if (retire == "reconnect") {
+        event(JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
+        check(results().isEmpty()) { "$retire: announced into a connection being rebuilt" }
+        event(JSONObject().put("kind", "Connection").put("phase", "connected"))
+      } else {
+        event(JSONObject().put("kind", "Standby").put("state", "cold_standby").put("reason", "quiet"))
+        event(JSONObject().put("kind", "Standby").put("state", "active").put("reason", "manual"))
+        retired.talk.step("observe")
+      }
+      check(results().singleOrNull()?.params?.getString("text") == "Result held by a dead call") {
+        "$retire: the released result was not announced right away: ${results().size}" }
+      // A late confirmation of the dead call never counts, and nothing is announced twice.
+      event(JSONObject().put("kind", "ToolDelivered").put("callId", "retired-status"))
+      ack()
+      repeat(2) { retired.talk.step("observe"); retired.talk.step("observeBackground") }
+      check(results().size == 1 && retired.talk.snapshot!!.task!!.state == "completed") { "$retire: announced ${results().size} times" }
+      println("PASS R8-m2 ($retire): a status result the dead connection never confirmed is announced at once after it is retired, exactly once")
+    } finally { retired.close() }
+  }
+
+  // R8-m2: a status refresh still reading when the engine reconnects replies to nothing; the result is
+  // announced the ordinary way instead. Neither the task nor the conversation's generation changes.
+  val inFlight = StatusFixture()
+  try {
+    inFlight.submit("a"); inFlight.talk.step("observe")
+    val pending = CompletableDeferred<JSONObject>()
+    var nextRead = true
+    inFlight.delivery.onTask = { _, _, id -> if (nextRead) { nextRead = false; pending.await() } else inFlight.states.getValue(id) }
+    val generation = inFlight.talk.snapshot!!.generation
+    tool("inflight-status", "a", "status", "")
+    event(JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
+    event(JSONObject().put("kind", "Connection").put("phase", "connected"))
+    check(inFlight.talk.snapshot!!.generation == generation) { "an engine reconnect is not a new Live Talk generation" }
+    inFlight.states["t-1"] = terminalResult("Result after the reconnect")
+    pending.complete(inFlight.states.getValue("t-1"))
+    check(statusReply("inflight-status") == null) { "a status reply was sent for a call of the retired connection" }
+    repeat(2) { inFlight.talk.step("observe"); inFlight.talk.step("observeBackground") }
+    check(results().single().params.getString("text") == "Result after the reconnect") { "result not announced: ${results().size}" }
+    println("PASS R8-m2: a status refresh across an engine reconnect sends nothing to the old call; the result is announced once")
+  } finally { inFlight.close() }
+
   println("PASS LiveTalkStatusTest: status replies follow the connection, count as reported only when accepted, and carry whole results")
 }

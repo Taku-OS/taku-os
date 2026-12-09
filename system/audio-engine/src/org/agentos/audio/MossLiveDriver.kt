@@ -38,12 +38,13 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         data class Open(val generation: Long, val socket: WebSocket) : Work
         data class Message(val generation: Long, val json: String) : Work
         data class Binary(val generation: Long, val bytes: ByteArray) : Work
-        data class Command(val generation: Long, val command: LiveAudioCommand) : Work
+        /** [pause] is the [pauseEpoch] when queued: a pause revokes session requests queued before it. */
+        data class Command(val generation: Long, val command: LiveAudioCommand, val pause: Long = 0L) : Work
         data object MuteChanged : Work
-        class Video(val generation: Long, val source: String, val monotonicUs: Long, val keyFrame: Boolean, val data: ByteArray) : Work
-        data class VideoStarted(val generation: Long, val source: String) : Work
-        data class VideoMasked(val generation: Long, val source: String, val masked: Boolean, val reason: String) : Work
-        data class VideoStopped(val generation: Long, val source: String, val reason: String) : Work
+        class Video(val generation: Long, val capture: Long, val source: String, val monotonicUs: Long, val keyFrame: Boolean, val data: ByteArray) : Work
+        data class VideoStarted(val generation: Long, val capture: Long, val source: String) : Work
+        data class VideoMasked(val generation: Long, val capture: Long, val source: String, val masked: Boolean, val reason: String) : Work
+        data class VideoStopped(val generation: Long, val capture: Long, val source: String, val reason: String) : Work
         class Wake(val reason: String, val preroll: ByteArray? = null) : Work
         data class StandbyPaused(val reason: String?) : Work
         class Robot(val signal: RobotFastPath.Signal) : Work
@@ -78,6 +79,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private val finishing = AtomicBoolean()
     private val muted = AtomicBoolean(request.muted)
     private val generation = AtomicLong()
+    /**
+     * Bumped on every mute or unmute. A reconnect keeps an Agent standby request queued (it is about the
+     * session), but a pause is the user's stop: requests queued before it never run after it.
+     */
+    private val pauseEpoch = AtomicLong()
     private val failure = AtomicReference<String?>()
     /** A socket of connection generation `first` reported a retryable loss (`second`); the worker feeds it to [link]. */
     private val lost = AtomicReference<Pair<Long, String>?>()
@@ -155,6 +161,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private var videoSending = false
     /** A capture was asked to start and has not reported started yet; only then is a `started` callback accepted. */
     private var videoStarting = false
+    /** Token of the capture instance [startVideo] last started; 0 once stopped. Callbacks of any other instance are stale. */
+    private var videoCapture = 0L
+    private var videoCaptureSeq = 0L
     private var videoMasked = false
     private var videoProtectedMasked = false
     private var awaitingKey = true
@@ -168,15 +177,15 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     @Volatile private var clockUs = 0L
     private var videoCreated = false
     private val video by lazy { videoCreated = true; LiveVideoIo(context, object : LiveVideoIo.Listener {
-        override fun started(source: String) { work.offer(Work.VideoStarted(generation.get(), source)) }
-        override fun frame(source: String, monotonicUs: Long, keyFrame: Boolean, data: ByteArray) {
+        override fun started(capture: Long, source: String) { work.offer(Work.VideoStarted(generation.get(), capture, source)) }
+        override fun frame(capture: Long, source: String, monotonicUs: Long, keyFrame: Boolean, data: ByteArray) {
             // A full queue drops the frame; video never fails the voice session.
-            work.offer(Work.Video(generation.get(), source, monotonicUs, keyFrame, data))
+            work.offer(Work.Video(generation.get(), capture, source, monotonicUs, keyFrame, data))
         }
-        override fun masked(source: String, masked: Boolean, reason: String) {
-            work.offer(Work.VideoMasked(generation.get(), source, masked, reason))
+        override fun masked(capture: Long, source: String, masked: Boolean, reason: String) {
+            work.offer(Work.VideoMasked(generation.get(), capture, source, masked, reason))
         }
-        override fun stopped(source: String, reason: String) { work.offer(Work.VideoStopped(generation.get(), source, reason)) }
+        override fun stopped(capture: Long, source: String, reason: String) { work.offer(Work.VideoStopped(generation.get(), capture, source, reason)) }
     }) }
     /** `active`, `hot_standby` (connected, video paused) or `cold_standby` (disconnected, listening on the phone). */
     @Volatile private var standbyState = LiveStandbyPolicy.ACTIVE
@@ -265,6 +274,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(command is LiveAudioCommand.Mute) {
             if(muted.getAndSet(command.muted) == command.muted) return
             if(command.muted) robot?.disconnected("mute")
+            pauseEpoch.incrementAndGet()
             generation.incrementAndGet()
             socket?.cancel()
             io?.stopNow()
@@ -278,7 +288,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 val call = calls[id] ?: throw AudioFailure("SESSION_CHANGED", "The provider tool call is no longer active")
                 if(!call.result.compareAndSet(null, CONTROL_RECEIPT)) throw AudioFailure("REQUEST_CONFLICT", "Tool result already accepted")
             }
-            offer(Work.Command(generation.get(), command)); return
+            offer(Work.Command(generation.get(), command, pauseEpoch.get())); return
         }
         if(standbyState == LiveStandbyPolicy.COLD) {
             // Silent context must never wake cold standby; it is dropped and the next connection gets fresh state.
@@ -632,8 +642,15 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 incomingBytes.addAndGet(-item.bytes.size)
                 if(item.generation == generation.get()) handleAudio(item.bytes)
             }
-            is Work.Command -> if(item.command is LiveAudioCommand.SetStandby) setStandby(item.command.mode, item.command.callId)
-                else if(item.generation == generation.get()) {
+            is Work.Command -> if(item.command is LiveAudioCommand.SetStandby) {
+                    // An Agent request (no callId) is about the session and outlives a reconnect; a model control
+                    // belongs to the connection whose call it answers and retires with it, like any tool receipt.
+                    // Either kind is withdrawn by a pause that came after it was queued, even if resumed since.
+                    val id = item.command.callId
+                    if(muted.get() || item.pause != pauseEpoch.get()) Log.i("AudioLive", "provider=moss-live standby=${item.command.mode} dropped=paused")
+                    else if(id == null || item.generation == generation.get() && calls.containsKey(id)) setStandby(item.command.mode, id)
+                    else Log.i("AudioLive", "provider=moss-live standby=${item.command.mode} dropped=stale_call")
+                } else if(item.generation == generation.get()) {
                     // Typed text, a task result and a video request are the user's or a task's activity; tool
                     // receipts, silent context and keyframe requests never end standby.
                     if(item.command is LiveAudioCommand.Text || item.command is LiveAudioCommand.Result || item.command is LiveAudioCommand.SetVideo) markActivity()
@@ -655,10 +672,12 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 }
             }
             is Work.Robot -> robotSignal(item.signal)
-            is Work.Video -> if(item.generation == generation.get()) sendVideo(item)
+            // Every capture callback must come from the instance startVideo() last started; a stopped or
+            // replaced instance (same source, same connection) is stale and changes nothing.
+            is Work.Video -> if(item.generation == generation.get() && item.capture == videoCapture) sendVideo(item)
             // Only the start still wanted counts: hot/cold standby, a reconnect, masking or a switch that
             // stopped it meanwhile turns a late `started` into nothing.
-            is Work.VideoStarted -> if(item.generation == generation.get() && videoStarting && item.source == videoWanted && !videoMasked &&
+            is Work.VideoStarted -> if(item.generation == generation.get() && item.capture == videoCapture && videoStarting && item.source == videoWanted && !videoMasked &&
                 connected && standbyState == LiveStandbyPolicy.ACTIVE) {
                 videoStarting = false
                 videoSending = true
@@ -670,7 +689,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 emit(LiveAudioEvent.Video(item.source, true, masked = false, reason = "", phase = "active"))
                 Log.i("AudioLive", "provider=moss-live videoActive source=${item.source}")
             }
-            is Work.VideoMasked -> if(item.generation == generation.get() && item.source == videoWanted && videoSending) {
+            is Work.VideoMasked -> if(item.generation == generation.get() && item.capture == videoCapture && item.source == videoWanted && videoSending) {
                 videoProtectedMasked = item.masked
                 screenShared = !item.masked
                 if(item.masked) {
@@ -683,7 +702,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                     emit(LiveAudioEvent.Video(item.source, true, masked = false, reason = "", phase = "active"))
                 }
             }
-            is Work.VideoStopped -> if(item.generation == generation.get() && item.source == videoWanted) {
+            is Work.VideoStopped -> if(item.generation == generation.get() && item.capture == videoCapture && item.source == videoWanted) {
                 stopVideo(item.reason)
             }
             Work.MuteChanged -> {
@@ -756,7 +775,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 if(handshake == Handshake.Attaching && attachRequested != null) {
                     // The saved provider session cannot be resumed; open a fresh one that replays the
                     // confirmed conversation in its instructions.
-                    Log.i("AudioLive", "provider=moss-live resume rejected code=${event.code}")
+                    // Provider codes and messages are remote text: only the local classification is logged.
+                    Log.i("AudioLive", "provider=moss-live resume rejected mapped=${MossWireProtocol.classifyServerError(event.code, event.type)}")
                     providerSession = null; attachRequested = null
                     socket?.cancel(); socket = null
                     openConnection(resumeRejected = true)
@@ -770,15 +790,16 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                     return
                 }
                 val mapped = MossWireProtocol.classifyServerError(event.code, event.type)
-                Log.w("AudioLive", "provider=moss-live serverError code=${event.code} type=${event.type} mapped=$mapped")
-                throw AudioFailure(mapped, event.message.ifBlank { "Live provider rejected the session" })
+                Log.w("AudioLive", "provider=moss-live serverError mapped=$mapped")
+                // Provider messages may quote request content: the failure (logged by run()) carries only a local message.
+                throw AudioFailure(mapped, "Live provider rejected the session")
             }
             is MossWireProtocol.Event.Pong -> pings.received(event.clientTimestamp, SystemClock.elapsedRealtime())?.let { rtt ->
                 lastRttMs = rtt
                 emitConnection("connected")
             }
             is MossWireProtocol.Event.Closing -> {
-                Log.i("AudioLive", "provider=moss-live closing code=${event.code} reconnect=${event.reconnect}")
+                Log.i("AudioLive", "provider=moss-live closing reconnect=${event.reconnect}")
                 // The provider retires connections (about every 60 min): switch at the next quiet moment.
                 link(LiveLink.Input.ProviderClosing(event.reconnect, SystemClock.elapsedRealtime()))
             }
@@ -1057,13 +1078,15 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             }
             is MossWireProtocol.Event.ToolCancelRequested -> {
                 // The provider stopped waiting for this call. The Taku task itself keeps running; Live
-                // Talk reports its outcome through a task update instead.
+                // Talk reports its outcome through a task update instead. The reason is already the
+                // local classification (MossWireProtocol.classifyCancelReason), never provider text.
                 Log.i("AudioLive", "provider=moss-live asyncCancel reason=${event.reason} revision=${event.revision}")
                 // A robot call the provider gave up on is not answered; if its motion is still running, the robot stops.
                 if(robot?.cancel(event.callId) == true) robotOutputs.remove(event.callId)
-                else calls[event.callId]?.takeIf { it.async }?.let { dropAsync(it, event.reason.ifBlank { "cancelled" }) }
+                else calls[event.callId]?.takeIf { it.async }?.let { dropAsync(it, event.reason) }
             }
-            is MossWireProtocol.Event.Ignored -> Log.i("AudioLive", "provider=moss-live ignored action=${event.action}")
+            // The action name of an unknown event is remote text: only its length is logged.
+            is MossWireProtocol.Event.Ignored -> Log.i("AudioLive", "provider=moss-live ignored unknownAction len=${event.action.length}")
             else -> Unit
         }
     }
@@ -1162,7 +1185,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         // confirmed input does, even after its reply ended. Without one the call is answered at once.
         val ownerId = MossWireProtocol.toolOwner(input?.id, input?.final == true, lastFinalInput?.id)
         val turn = listOfNotNull(input, lastFinalInput).firstOrNull { it.id == ownerId }
-        Log.i("AudioLive", "provider=moss-live toolCall action=$action async=$async mode=${event.executionMode} hasOwner=${turn != null}")
+        Log.i("AudioLive", "provider=moss-live toolCall action=$action async=$async mode=${event.executionMode.ifBlank { "none" }} hasOwner=${turn != null}")
         if(turn == null) {
             calls[event.callId] = ToolCall(event.callId, "", action, text, "{}", delivered = true, sent = true)
             send(MossWireProtocol.toolOutput(event.callId, JSONObject().put("state", "notSent").put("message", "No confirmed user input belongs to this call.")))
@@ -1386,6 +1409,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
      * when the phone cannot listen locally.
      */
     private fun setStandby(mode: String, callId: String? = null) {
+        if(muted.get()) return
         val call = callId?.let { calls[it] }?.takeIf { !it.sent && connected }
         fun receipt(state: String, message: String, code: String? = null, control: Boolean = true) {
             call ?: return
@@ -1439,7 +1463,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private fun applyPendingCold() {
         pendingColdCall ?: return
         pendingColdCall = null
-        if(connected && standbyState == LiveStandbyPolicy.HOT) enterCold("manual")
+        if(connected && !muted.get() && standbyState == LiveStandbyPolicy.HOT) enterCold("manual")
     }
 
     private fun enterActive(reason: String) {
@@ -1448,11 +1472,14 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         standbyState = LiveStandbyPolicy.ACTIVE
         link(LiveLink.Input.Active)
         lastActivity = SystemClock.elapsedRealtime()
-        if(videoStandby) {
+        // While reconnecting the paused share stays pending: ready() resumes it with the new connection's codec.
+        if(videoStandby && connected) {
             videoStandby = false
-            if(!deviceLocked()) videoCodec?.let { startVideo(videoWanted, it) }
+            if(!deviceLocked() && videoWanted != "none") videoCodec?.let { startVideo(videoWanted, it) }
         }
-        emit(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE, reason))
+        // The standby state belongs to the session, not to one connection: sent directly so a wake
+        // during a reconnect (connection generation already moved on) still reaches Live Talk.
+        if(!stopped.get()) sink.live(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE, reason))
         Log.i("AudioLive", "provider=moss-live standby=active reason=$reason")
     }
 
@@ -1474,7 +1501,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
      * confirmed history stay so waking resumes the same conversation.
      */
     private fun enterCold(reason: String) {
-        if(standbyState != LiveStandbyPolicy.HOT) return
+        // Paused: the mute handler is about to close everything; never start local listening now.
+        if(standbyState != LiveStandbyPolicy.HOT || muted.get()) return
         robot?.disconnected("cold_standby"); robotOutputs.clear()
         cue(cuePolicy.idle("cold_standby", SystemClock.elapsedRealtime()))
         heldSpeech = null
@@ -1507,8 +1535,10 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
 
     /** Returns to a live conversation: stops passive listening first, then reconnects and replays [speech]. */
     private fun wake(reason: String, speech: ByteArray?) {
+        // Paused: the mute handler resets standby itself and nothing (listener, share) may restart first.
+        if(muted.get()) return
         if(standbyState == LiveStandbyPolicy.HOT) { enterActive(reason); return }
-        if(standbyState != LiveStandbyPolicy.COLD || muted.get()) return
+        if(standbyState != LiveStandbyPolicy.COLD) return
         if(speech==null) { standbyVad?.stop();standbyVad=null }
         standbyState = LiveStandbyPolicy.ACTIVE
         link(LiveLink.Input.Wake)
@@ -1539,8 +1569,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         emit(LiveAudioEvent.Video(source, false, masked = false, reason = "", phase = "switching"))
         // The default share starts inside ready(), before the connect is published: mark the same tracker.
         (connectedTiming ?: timing)?.takeIf { !it.has("videoStart") }?.mark("videoStart")
+        videoCapture = ++videoCaptureSeq
         // The stream rate is the camera's in robot mode; a shared screen keeps its own rate within it.
-        video.start(source, codec, if(robot != null && source != MossRobotProtocol.VIDEO_SOURCE) minOf(cameraFps, MossWireProtocol.SCREEN_FPS) else minOf(cameraFps, streamFps))
+        video.start(source, codec, videoCapture, if(robot != null && source != MossRobotProtocol.VIDEO_SOURCE) minOf(cameraFps, MossWireProtocol.SCREEN_FPS) else minOf(cameraFps, streamFps))
         Log.i("AudioLive", "provider=moss-live video source=$source codec=$codec")
     }
 
@@ -1550,6 +1581,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         val source = videoWanted
         if(source == "none" && !videoSending && !videoStarting) return
         videoStarting = false
+        videoCapture = 0L
         video.stop()
         screenShared = false
         // The picture is gone (switched off, masked, lost): whatever MOZI was doing by sight ends now.

@@ -74,7 +74,7 @@ fun main() {
   check(shared.field("videoSending") == true)
   tick(120)
   val video = shared.javaClass.declaredClasses.first { it.simpleName == "Work" }.declaredClasses.first { it.simpleName == "Video" }
-  shared.call("handle", video.declaredConstructors.single().newInstance(shared.field("connectionGeneration"), "screen", 1L, true, ByteArray(10)))
+  shared.call("handle", video.declaredConstructors.single().newInstance(shared.field("connectionGeneration"), shared.field("videoCapture"), "screen", 1L, true, ByteArray(10)))
   val withVideo = sharedSink.events.filterIsInstance<LiveAudioEvent.Connection>().last { it.timings?.get("update") == "video" }.timings!!
   check(withVideo["videoStartMs"] == 120L) { "first key frame completes the same tracker: $withVideo" }
   println("PASS R1-m2: default share started in ready() reports videoStartMs on its first key frame")
@@ -100,7 +100,7 @@ fun main() {
   check(streamFps(cam) == 4 && capture(cam).fps == 4) { "camera connection advertises and captures 4 FPS" }
   check(camSocket.messages.any { it.contains("video.state") && it.contains("\"source\":\"camera\"") && it.contains("\"enabled\":true") })
   check(camSink.events.filterIsInstance<LiveAudioEvent.Video>().last() == LiveAudioEvent.Video("camera", true, masked = false, reason = "", phase = "active"))
-  cam.call("handle", video.declaredConstructors.single().newInstance(cam.field("connectionGeneration"), "camera", 1L, true, byteArrayOf(1, 2)))
+  cam.call("handle", video.declaredConstructors.single().newInstance(cam.field("connectionGeneration"), cam.field("videoCapture"), "camera", 1L, true, byteArrayOf(1, 2)))
   check(camSocket.binary.last().let { it.size == 12 && it[0] == 0x05.toByte() && it[9] == 1.toByte() }) { "camera frames are tagged 0x05" }
   // The configured rate (robot settings) is what the next connection asks for, within 1..5.
   cam.cameraFps = 5
@@ -110,7 +110,13 @@ fun main() {
   check(streamFps(cam) == 5) { "reconnect restores the camera and its configured rate" }
   // A camera that is lost ends video with the real reason; nothing stands in for it.
   val stopped = cam.javaClass.declaredClasses.first { it.simpleName == "Work" }.declaredClasses.first { it.simpleName == "VideoStopped" }
-  cam.call("handle", stopped.declaredConstructors.single().newInstance(cam.field("connectionGeneration"), "camera", "CAMERA_UNAVAILABLE"))
+  // The camera's callbacks carry their capture's token like the screen's: one of an earlier capture changes nothing.
+  val camCapture = cam.field("videoCapture") as Long
+  val camFrames = camSocket.binary.size
+  cam.call("handle", video.declaredConstructors.single().newInstance(cam.field("connectionGeneration"), camCapture - 1, "camera", 2L, true, byteArrayOf(3, 4)))
+  cam.call("handle", stopped.declaredConstructors.single().newInstance(cam.field("connectionGeneration"), camCapture - 1, "camera", "CAMERA_UNAVAILABLE"))
+  check(camCapture != 0L && camSocket.binary.size == camFrames && cam.field("videoWanted") == "camera" && cam.field("videoSending") == true) { "a stale camera capture is ignored" }
+  cam.call("handle", stopped.declaredConstructors.single().newInstance(cam.field("connectionGeneration"), camCapture, "camera", "CAMERA_UNAVAILABLE"))
   check(camSink.events.filterIsInstance<LiveAudioEvent.Video>().last() == LiveAudioEvent.Video("none", false, masked = false, reason = "CAMERA_UNAVAILABLE", phase = "error"))
   check(cam.field("videoWanted") == "none" && cam.field("videoSending") == false)
   // Locked phone: the camera is withheld exactly like the screen.

@@ -125,6 +125,35 @@ fun main() {
   } finally { EngineConfig.credential = null }
   println("PASS Gemini plan B: a goAway replacement (note before or during) and the reconnect after a mute open with the late history once; a mute drops a still-queued note; Text does not cross")
 
+  // R10-m3: when Gemini Live replaces its connection (goAway) or the provider cancels calls, Live Talk is
+  // told which calls it was handed and has not answered ended (ToolCancelled), so it sends them nothing more.
+  EngineConfig.credential = "test-fixture"
+  try {
+    gemini().let { (driver, events) ->
+      driver.message("""{"serverContent":{"inputTranscription":{"text":"Book a table and check mail"}}}""")
+      driver.message("""{"toolCall":{"functionCalls":[{"id":"open","name":"taku_agent","args":{"action":"submit","text":"Book a table"}},""" +
+        """{"id":"answered","name":"taku_agent","args":{"action":"submit","text":"Check mail"}}]}}""")
+      val handed = events.filterIsInstance<LiveAudioEvent.Tool>().map { it.callId }.toSet()
+      check(handed == setOf("open", "answered")) { "calls not handed to Live Talk: $events" }
+      driver.live(LiveAudioCommand.ToolResult("answered", "{\"state\":\"accepted\"}")); driver.drain()
+      events.clear()
+      driver.invoke("reconnect")
+      check(events.filterIsInstance<LiveAudioEvent.ToolCancelled>() == listOf(LiveAudioEvent.ToolCancelled("open", "retired"))) { "retired: $events" }
+      val late = runCatching { driver.live(LiveAudioCommand.ToolResult("open", "{\"state\":\"accepted\"}")) }.exceptionOrNull() as? AudioFailure
+      check(late?.code == "SESSION_CHANGED" || late?.code == "LIVE_CONNECTING") { "late reply to a retired call: $late" }
+      driver.close()
+    }
+    gemini().let { (driver, events) ->
+      driver.message("""{"serverContent":{"inputTranscription":{"text":"Book a table"}}}""")
+      driver.message("""{"toolCall":{"functionCalls":[{"id":"c9","name":"taku_agent","args":{"action":"submit","text":"Book a table"}}]}}""")
+      events.clear()
+      driver.message("""{"toolCallCancellation":{"ids":["c9","unknown"]}}""")
+      check(events.filterIsInstance<LiveAudioEvent.ToolCancelled>() == listOf(LiveAudioEvent.ToolCancelled("c9", "cancelled"))) { "cancelled: $events" }
+      driver.close()
+    }
+  } finally { EngineConfig.credential = null }
+  println("PASS R10-m3: a Gemini goAway replacement reports each handed, unanswered call as ToolCancelled(retired); an answered call is not; a provider cancellation reports ToolCancelled(cancelled)")
+
   // Grok: a conversation item with no response.create, added only between turns.
   grok().let { (driver, events) ->
     driver.message("""{"type":"input_audio_buffer.speech_started","item_id":"u1"}""")

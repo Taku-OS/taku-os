@@ -206,6 +206,132 @@ fun main() {
   // The cold->wake path is unchanged: wake from cold reports active/manual.
   println("PASS R5-M1: Agent standby cold->hot WAKE_REQUIRED, hot/cold while connecting LIVE_CONNECTING, COLD_UNAVAILABLE as events; same-state requests unchanged")
 
+  // R6-M1: a wake from hot standby while the connection is retrying is reported at once (active/manual), and
+  // a screen share paused by hot standby stays pending until the new connection is ready, then resumes
+  // with that connection's codec. Locked: it stays paused. Without a share nothing starts.
+  fun reconnectAgain(driver: MossLiveDriver, codec: String?) {
+    driver.set("socket", WebSocket()); driver.set("videoCodec", codec)
+    driver.set("connectionGeneration", (driver.get("generation") as java.util.concurrent.atomic.AtomicLong).get())
+    driver.invoke("ready"); driver.drain()
+  }
+  for(path in listOf("no-video", "video", "locked")) {
+    val hot = readyDriver(if(path == "no-video") "none" else "screen")
+    check(hot.get("videoSending") == (path != "no-video")) { "$path: initial share" }
+    hot.invoke("enterHot", "manual")
+    hot.invoke("dropConnection")
+    liveEvents.clear()
+    hot.live(LiveAudioCommand.SetStandby("wake", null)); hot.drain()
+    check(hot.get("standbyState") == "active") { "$path: wake while reconnecting stays hot" }
+    check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>() == listOf(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE, "manual"))) {
+      "$path: wake while reconnecting not reported: ${liveEvents.filterIsInstance<LiveAudioEvent.Standby>()}"
+    }
+    check(hot.get("videoSending") == false && hot.get("videoStarting") == false) { "$path: share started without a connection" }
+    check(hot.get("videoStandby") == (path != "no-video")) { "$path: pending share lost" }
+    if(path == "locked") android.app.KeyguardManager.locked = true
+    reconnectAgain(hot, "vp8")
+    android.app.KeyguardManager.locked = false
+    when(path) {
+      "video" -> check(hot.get("videoSending") == true && hot.get("videoStandby") == false) { "share not resumed after ready" }
+      else -> check(hot.get("videoSending") == false) { "$path: share started" }
+    }
+    check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>().none { it.state == LiveStandbyPolicy.HOT }) { "$path: ready restated hot" }
+    println("PASS R6-M1 ($path): hot standby woken while reconnecting reports active/manual; share waits for ready")
+  }
+
+  // R6-m1: a model standby control retires with the connection whose call it answers; an Agent request
+  // (no callId) still crosses the reconnect, and a current-connection model receipt still applies.
+  val stale = readyDriver("none")
+  stale.invoke("conversation", MossWireProtocol.Event.InputTranscript("input-old", "Wake up", true))
+  stale.invoke("conversation", MossWireProtocol.Event.ToolCall("old-wake", "taku_agent", """{"action":"standby","standbyMode":"wake"}"""))
+  stale.invoke("enterHot", "manual") // e.g. the hot timeout, before the call's control was handled
+  stale.live(LiveAudioCommand.SetStandby("wake", "old-wake")) // queued, then the connection drops
+  val staleSocket = stale.get("socket") as WebSocket
+  stale.invoke("dropConnection")
+  liveEvents.clear(); stale.drain()
+  check(stale.get("standbyState") == "hot_standby") { "a stale model control changed standby" }
+  check(liveEvents.none { it is LiveAudioEvent.Standby }) { "stale control emitted ${liveEvents.filterIsInstance<LiveAudioEvent.Standby>()}" }
+  check(staleSocket.messages.map(::JSONObject).outputsFor("old-wake").isEmpty()) { "stale control answered on the retired socket" }
+  stale.live(LiveAudioCommand.SetStandby("wake", null)); stale.drain()
+  check(stale.get("standbyState") == "active") { "Agent wake across the reconnect lost" }
+  val current = readyDriver("none")
+  current.standbyCall("cur-hot", "hot")
+  check(current.get("standbyState") == "hot_standby" && current.sent().outputsFor("cur-hot").size == 1) { "current model receipt" }
+  println("PASS R6-m1: model standby control from a retired connection is dropped; Agent wake crosses it; current receipt applies")
+
+  // R6-m2: a provider error message may quote the request; the failure that run() logs never carries it.
+  val rejected = readyDriver("none")
+  try {
+    rejected.invoke("handleEvent", MossWireProtocol.Event.Failure("session_rejected", "fatal", "user said: SECRET-REQUEST-TEXT"))
+    error("fatal provider error did not fail")
+  } catch(error: java.lang.reflect.InvocationTargetException) {
+    val failure = error.cause as AudioFailure
+    check(failure.message?.contains("SECRET-REQUEST-TEXT") == false) { "provider text in failure: ${failure.message}" }
+  }
+  println("PASS R6-m2: provider error text never enters the logged failure")
+
+  // R7-M1: a pause (mute) revokes session standby requests queued before it, and no standby transition
+  // runs in the window between the mute taking effect and the worker handling it. Resuming afterwards
+  // does not replay the revoked request; a request made after the resume applies normally.
+  val pausedCold = readyDriver("none")
+  pausedCold.invoke("enterHot", "manual")
+  pausedCold.live(LiveAudioCommand.SetStandby("cold", null)) // queued, then the user pauses
+  pausedCold.live(LiveAudioCommand.Mute(true))
+  liveEvents.clear(); pausedCold.drain()
+  check(pausedCold.get("standbyVad") == null) { "paused: a queued cold request started local listening" }
+  check(pausedCold.get("standbyState") == "active") { "paused: standby ${pausedCold.get("standbyState")}" }
+  check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>().none { it.state == LiveStandbyPolicy.COLD }) { "paused: cold reported" }
+  val pausedWake = readyDriver("screen")
+  pausedWake.invoke("enterHot", "manual")
+  check(pausedWake.get("videoStandby") == true)
+  pausedWake.live(LiveAudioCommand.SetStandby("wake", null))
+  pausedWake.live(LiveAudioCommand.Mute(true))
+  liveEvents.clear(); pausedWake.drain()
+  check(pausedWake.get("videoSending") == false && pausedWake.get("videoStarting") == false) { "paused: a queued wake restarted the share" }
+  check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>().none { it.reason == "manual" }) { "paused: queued wake applied" }
+  // The window itself: mute is set, MuteChanged not yet handled; a due deferred cold and a direct cold do nothing.
+  val window = readyDriver("none")
+  window.standbyCall("window-cold", "cold")
+  check(window.get("pendingColdCall") == "window-cold" && window.get("standbyState") == "hot_standby")
+  (window.get("muted") as java.util.concurrent.atomic.AtomicBoolean).set(true)
+  window.invoke("applyPendingCold")
+  window.invoke("enterCold", "quiet")
+  window.invoke("wake", "manual", null)
+  check(window.get("standbyVad") == null && window.get("standbyState") == "hot_standby") { "window: standby moved while paused" }
+  (window.get("muted") as java.util.concurrent.atomic.AtomicBoolean).set(false)
+  // Queued before a pause, still in the queue after the resume: revoked, not replayed.
+  val resumed7 = readyDriver("none")
+  resumed7.live(LiveAudioCommand.SetStandby("hot", null))
+  resumed7.live(LiveAudioCommand.Mute(true)); resumed7.live(LiveAudioCommand.Mute(false))
+  // Only the queued request is handled: the harness has no credentials for the reconnect the resume opens.
+  @Suppress("UNCHECKED_CAST") val resumedQueue = resumed7.get("work") as ArrayBlockingQueue<Any>
+  resumedQueue.toList().forEach { if(it.javaClass.simpleName == "Command") resumed7.invoke("handle", it) }
+  resumedQueue.clear()
+  check(resumed7.get("standbyState") == "active") { "a request revoked by the pause ran after the resume" }
+  // A request after the resume (on the new connection) is a new decision and applies.
+  resumed7.set("connectionGeneration", (resumed7.get("generation") as java.util.concurrent.atomic.AtomicLong).get())
+  liveEvents.clear()
+  resumed7.live(LiveAudioCommand.SetStandby("hot", null)); resumed7.drain()
+  check(resumed7.get("standbyState") == "hot_standby" && liveEvents.filterIsInstance<LiveAudioEvent.Standby>().single().reason == "manual") {
+    "post-resume request: ${liveEvents.filterIsInstance<LiveAudioEvent.Standby>()}"
+  }
+  println("PASS R7-M1: a pause revokes queued standby requests and blocks deferred cold, cold entry and wake; post-resume requests apply")
+
+  // R7-m1: provider error codes and types are remote text; logs carry only the local classification.
+  android.util.Log.lines.clear()
+  val resumeLog = readyDriver("none")
+  resumeLog.set("handshake", resumeLog.javaClass.declaredClasses.single { it.simpleName == "Handshake" }.enumConstants.first())
+  resumeLog.set("attachRequested", "prior-session")
+  // Paused so the fresh connection the fallback opens stays closed (the harness has no credentials).
+  (resumeLog.get("muted") as java.util.concurrent.atomic.AtomicBoolean).set(true)
+  resumeLog.invoke("handleEvent", MossWireProtocol.Event.Failure("REMOTE-CODE-SECRET", "REMOTE-TYPE-SECRET", "REMOTE-MESSAGE-SECRET"))
+  val fatalLog = readyDriver("none")
+  runCatching { fatalLog.invoke("handleEvent", MossWireProtocol.Event.Failure("REMOTE-CODE-SECRET", "REMOTE-TYPE-SECRET", "REMOTE-MESSAGE-SECRET")) }
+  fatalLog.invoke("handleEvent", MossWireProtocol.Event.Closing("REMOTE-CODE-SECRET", true))
+  check(android.util.Log.lines.any { "resume rejected mapped=PROVIDER_REJECTED" in it }) { "resume log: ${android.util.Log.lines}" }
+  check(android.util.Log.lines.any { "serverError mapped=PROVIDER_REJECTED" in it }) { "fatal log: ${android.util.Log.lines}" }
+  check(android.util.Log.lines.none { "SECRET" in it }) { "remote text logged: ${android.util.Log.lines.filter { "SECRET" in it }}" }
+  println("PASS R7-m1: resume-rejected, fatal and closing logs carry only local classifications")
+
   // M3: the replacement connection restores the conversation's video choice.
   check(readyDriver().get("videoWanted") == "screen")
   val none = readyDriver("none")
@@ -452,6 +578,18 @@ fun main() {
   check(cancelled.sent().outputsFor("async-2").isEmpty())
   println("PASS CON-518 cancel_requested: the call is dropped, Live Talk is told, a late result is refused (SESSION_CHANGED)")
 
+  // R10-m4: a cancel reason in the provider's own words is neither logged nor forwarded; only the local class is.
+  liveEvents.clear(); android.util.Log.lines.clear()
+  val freeText = readyDriver()
+  freeText.invoke("conversation", MossWireProtocol.Event.InputTranscript("c2", "pay rent", true))
+  freeText.invoke("conversation", MossWireProtocol.Event.ToolCall("async-4", "taku_agent_submit", """{"text":"Pay rent"}""", "async_effect", "tt-4", 1))
+  freeText.invoke("handleEvent", MossWireProtocol.parse(
+    """{"action":"response.function_call.cancel_requested","data":{"call_id":"async-4","task_id":"tt-4","revision":1,"reason":"SECRET user asked to stop paying"}}"""))
+  check(liveEvents.filterIsInstance<LiveAudioEvent.ToolCancelled>().single() == LiveAudioEvent.ToolCancelled("async-4", "other"))
+  check(android.util.Log.lines.any { "asyncCancel reason=other revision=1" in it }) { "cancel log: ${android.util.Log.lines}" }
+  check(android.util.Log.lines.none { "SECRET" in it }) { "remote cancel text logged: ${android.util.Log.lines.filter { "SECRET" in it }}" }
+  println("PASS R10-m4: a provider cancel reason is logged and forwarded only as its local class (other), never as remote text")
+
   // Without a provider cancel, the call expires after 120 s on its own and cold standby may follow.
   liveEvents.clear()
   val expired = readyDriver()
@@ -544,6 +682,69 @@ fun main() {
       check(share.get("videoSending") == true && share.get("videoStandby") == false) { "share resumes when active again" }
     }
     println("PASS starting share ($path): a screen share still starting is withdrawn and its late start ignored")
+  }
+
+  // R11-m1: every capture callback is bound to the capture instance it came from. On the same connection
+  // and the same source, a stopped instance's late started/masked/stopped/frame changes nothing, while the
+  // current instance's own callbacks still do.
+  run {
+    liveEvents.clear()
+    val share = readyDriver("none")
+    share.invoke("setVideo", "screen"); share.drain()
+    val io = LiveVideoIo.last!!
+    val first = io.captures.last()
+    check(share.get("videoSending") == true && share.get("videoCapture") == first) { "first share not active" }
+    share.invoke("setVideo", "none"); share.drain()
+    check(share.get("videoCapture") == 0L) { "stop kept the capture token" }
+    // The fake reports `started` synchronously; hold the new instance in its starting state instead.
+    share.invoke("setVideo", "screen")
+    val second = io.captures.last()
+    check(second != first)
+    @Suppress("UNCHECKED_CAST") (share.get("work") as ArrayBlockingQueue<Any>).clear()
+    share.set("videoSending", false); share.set("videoStarting", true)
+    val sentBefore = share.sent().size
+    // Stale: the first instance starts, is masked, delivers a frame and stops after the second was asked for.
+    io.listener.started(first, "screen")
+    io.listener.masked(first, "screen", true, "FLAG_SECURE")
+    io.listener.frame(first, "screen", 1L, true, byteArrayOf(1))
+    io.listener.stopped(first, "screen", "PROJECTION_STOPPED")
+    liveEvents.clear(); share.drain()
+    check(share.get("videoStarting") == true && share.get("videoSending") == false && share.get("videoWanted") == "screen") {
+      "stale callback changed the new share: starting=${share.get("videoStarting")} sending=${share.get("videoSending")} wanted=${share.get("videoWanted")}" }
+    check(liveEvents.none { it is LiveAudioEvent.Video } && share.sent().size == sentBefore) { "stale callback reported: $liveEvents" }
+    // The current instance's own callbacks still drive the state.
+    io.listener.started(second, "screen"); share.drain()
+    check(share.get("videoSending") == true && liveEvents.filterIsInstance<LiveAudioEvent.Video>().last().phase == "active") { "current start ignored" }
+    io.listener.masked(first, "screen", true, "FLAG_SECURE"); share.drain()
+    check(share.get("videoProtectedMasked") == false) { "stale mask applied to the active share" }
+    io.listener.masked(second, "screen", true, "FLAG_SECURE"); share.drain()
+    check(share.get("videoProtectedMasked") == true && liveEvents.filterIsInstance<LiveAudioEvent.Video>().last().phase == "masked") { "current mask ignored" }
+    io.listener.masked(second, "screen", false, ""); share.drain()
+    io.listener.stopped(first, "screen", "PROJECTION_STOPPED"); share.drain()
+    check(share.get("videoSending") == true && share.get("videoWanted") == "screen") { "stale stop ended the active share" }
+    io.listener.stopped(second, "screen", "PROJECTION_STOPPED"); share.drain()
+    check(share.get("videoSending") == false && share.get("videoWanted") == "none" && share.get("videoCapture") == 0L &&
+      liveEvents.filterIsInstance<LiveAudioEvent.Video>().last().reason == "PROJECTION_STOPPED") { "current stop ignored" }
+    println("PASS R11-m1: a stopped capture instance's late callbacks are ignored on the same connection and source; the current instance still drives started/masked/stopped")
+  }
+
+  // R11-m2: diagnostic provider fields reach logs only as their local class.
+  run {
+    android.util.Log.lines.clear()
+    val diag = readyDriver()
+    diag.invoke("handleEvent", MossWireProtocol.parse("""{"action":"response.audio.stop","data":{"run_id":"r","reason":"SECRET stop words"}}"""))
+    diag.invoke("handleEvent", MossWireProtocol.parse("""{"action":"response.interrupted","data":{"run_id":"r","reason":"SECRET interrupt words"}}"""))
+    diag.invoke("handleEvent", MossWireProtocol.parse("""{"action":"response.ended","data":{"run_id":"r","status":"SECRET status words"}}"""))
+    diag.invoke("handleEvent", MossWireProtocol.parse("""{"action":"SECRET.unknown.action","data":{}}"""))
+    diag.invoke("conversation", MossWireProtocol.Event.InputTranscript("d1", "turn on sharing", true))
+    diag.invoke("handleEvent", MossWireProtocol.parse(
+      """{"action":"response.function_call_arguments.done","data":{"call_id":"d-1","name":"taku_agent","arguments":"{\"action\":\"status\"}","execution_mode":"SECRET mode"}}"""))
+    val lines = android.util.Log.lines.toList()
+    check(lines.none { "SECRET" in it }) { "remote diagnostic text logged: ${lines.filter { "SECRET" in it }}" }
+    check(lines.any { "audioStop" in it && "reason=other" in it } && lines.any { "interrupted" in it && "reason=other" in it } &&
+      lines.any { "responseEnded status=other" in it } && lines.any { "toolCall action=status" in it && "mode=other" in it } &&
+      lines.any { "ignored unknownAction len=" in it }) { "diagnostic log lines: $lines" }
+    println("PASS R11-m2: playback stop/interrupt reasons, response status, tool execution mode and unknown actions are logged only as local classes")
   }
 
   println("PASS MossLiveDriverTest: standby receipts, video restore on reconnect, pong pairing, empty-id audio, task completion commentary")

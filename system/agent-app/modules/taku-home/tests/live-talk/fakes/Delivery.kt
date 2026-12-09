@@ -47,8 +47,12 @@ internal class LiveTalkDelivery {
   }
   private var threadCount = 0
   suspend fun createThread() = "thread-${++threadCount}"
+  /** Holds a submit (or an answer) inside the gateway until completed, to model a slow gateway. */
+  var submitGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+  var answerGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
   suspend fun submit(request: LiveRequest, allowed: () -> Boolean, screenshot: ParcelFileDescriptor?): LiveReceipt {
     if (!allowed()) return LiveReceipt("notSent", code = "INPUT_REVOKED")
+    submitGate?.await()
     submitted.add(request)
     return onSubmit(request)
   }
@@ -61,6 +65,7 @@ internal class LiveTalkDelivery {
   suspend fun pendingRequest(thread: String, turn: String?): JSONObject? = onPendingRequest(thread, turn)
   suspend fun answer(thread: String, key: String, response: JSONObject, allowed: () -> Boolean) {
     if (!allowed()) throw GatewayException("INPUT_REVOKED", "request revoked before dispatch")
+    answerGate?.await()
     answered.add(key to response)
   }
 }
