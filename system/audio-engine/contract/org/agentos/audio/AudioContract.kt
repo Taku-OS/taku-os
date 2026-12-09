@@ -8,7 +8,7 @@ data class AudioRequest @JvmOverloads constructor(val purpose: String = "DICTATI
     val targetLanguage: String = "zh-CN", val targetPackage: String = "", val output: String = "CAPTIONS", val originalAudio: String = "KEEP",
     val outgoingProfileId: String = profileId, val outgoingVoiceId: String = "", val outgoingSpeed: Float = 1f,
     val interruptible: Boolean = false, val muted: Boolean = false, val history: List<LiveHistoryTurn> = emptyList(),
-    /** Live Talk only: the video source the user chose earlier in this conversation (`none` or `screen`), or null for the default. */
+    /** Live Talk only: the video source the user chose earlier in this conversation (`none`, `screen` or `camera`), or null for the default. */
     val video: String? = null)
 
 data class AudioEvent(val sessionId: String, val sequence: Long, val phase: AudioPhase, val type: String,
@@ -38,10 +38,10 @@ sealed interface LiveAudioEvent {
      */
     data class ToolCancelled(val callId: String, val reason: String) : LiveAudioEvent
     /**
-     * Video sharing state. [source] is `none` or `screen`; [masked] means frames are
+     * Video sharing state. [source] is `none`, `screen` or `camera`; [masked] means frames are
      * withheld for privacy (locked device or `FLAG_SECURE`); [phase] is `off`, `switching`,
      * `active`, `paused`, `masked` or `error`; [reason] explains a stop or pause (`DEVICE_LOCKED`,
-     * `FLAG_SECURE`, `NETWORK_THROTTLED`, `VIDEO_UNSUPPORTED`, `PERMISSION_DENIED`, `CAPTURE_FAILED`, ...).
+     * `FLAG_SECURE`, `NETWORK_THROTTLED`, `VIDEO_UNSUPPORTED`, `PERMISSION_DENIED`, `CAMERA_UNAVAILABLE`, `CAPTURE_FAILED`, ...).
      */
     data class Video(
         val source: String,

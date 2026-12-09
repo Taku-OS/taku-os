@@ -13,9 +13,8 @@ private fun rejects(label: String, method: String, params: JSONObject) {
 
 fun main() {
     val id = "audio-7"
-    for(source in listOf("none", "screen")) accepts("audio.live.video", JSONObject().put("sessionId", id).put("source", source))
+    for(source in listOf("none", "screen", "camera")) accepts("audio.live.video", JSONObject().put("sessionId", id).put("source", source))
     rejects("unknown video source", "audio.live.video", JSONObject().put("sessionId", id).put("source", "window"))
-    rejects("camera video source", "audio.live.video", JSONObject().put("sessionId", id).put("source", "camera"))
     rejects("missing video source", "audio.live.video", JSONObject().put("sessionId", id))
     rejects("extra video field", "audio.live.video", JSONObject().put("sessionId", id).put("source", "screen").put("fps", 30))
     rejects("bad session", "audio.live.video", JSONObject().put("sessionId", "x").put("source", "screen"))
@@ -32,9 +31,9 @@ fun main() {
     rejects("blank standby callId", "audio.live.standby", JSONObject().put("sessionId", id).put("mode", "cold").put("callId", ""))
     rejects("long standby callId", "audio.live.standby", JSONObject().put("sessionId", id).put("mode", "cold").put("callId", "c".repeat(257)))
     // CON373-R1-M3: a replacement connection restores the conversation's video choice.
-    for(source in listOf("none", "screen")) accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("video", source))
+    for(source in listOf("none", "screen", "camera")) accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("video", source))
     // R2-m2: the typed client carries the video choice; a null choice leaves the engine default.
-    for(source in listOf("none", "screen")) {
+    for(source in listOf("none", "screen", "camera")) {
         val params = audioOpenParams(AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = source))
         if(params.optString("video") != source) throw AssertionError("typed open drops video=$source")
         accepts("audio.session.open", params)
@@ -42,7 +41,7 @@ fun main() {
     if(audioOpenParams(AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live")).has("video")) throw AssertionError("default open sends video")
     if(audioOpenParams(AudioRequest(purpose = "DICTATION", video = "screen")).has("video")) throw AssertionError("video outside Live Talk")
     rejects("unknown initial video", "audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("video", "window"))
-    rejects("camera initial video", "audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("video", "camera"))
+    rejects("camera outside Live Talk", "audio.session.open", JSONObject().put("purpose", "DICTATION").put("video", "camera"))
     rejects("initial video outside Live Talk", "audio.session.open", JSONObject().put("purpose", "DICTATION").put("video", "screen"))
     // CON373-R1-m1: live text is bounded at 12,000 characters everywhere.
     accepts("audio.live.text", JSONObject().put("sessionId", id).put("text", "x".repeat(12_000)))
@@ -55,7 +54,7 @@ fun main() {
         rejects("startCue outside Live Talk ($other)", "audio.session.open", JSONObject().put("purpose", other).put("startCue", false))
     // The complete open Taku Agent's LiveTalk sends (LiveTalk.kt connected()).
     val history = org.json.JSONArray().put(JSONObject().put("role", "user").put("text", "hi")).put(JSONObject().put("role", "model").put("text", "hello"))
-    for(video in listOf(null, "none", "screen")) accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK")
+    for(video in listOf(null, "none", "screen", "camera")) accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK")
         .put("requestKey", "0f8fad5b-d9cb-469f-a165-70867728950e").put("muted", false).put("history", history).put("startCue", false)
         .apply { video?.let { put("video", it) } })
     rejects("unknown live profile", "audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("profileId", "moss-live-2"))
