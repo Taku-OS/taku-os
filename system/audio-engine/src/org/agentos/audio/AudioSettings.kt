@@ -191,6 +191,26 @@ internal object AudioSettings {
     // never overwrites a later successful write. AlwaysOnWake.control only posts a service intent.
     private val wakeWrites = Any()
 
+    /**
+     * The service's own Stop (notification action): turns listening off and keeps the wake mode and keywords
+     * saved at the moment it runs. It reads them under [wakeWrites], so a mode or keyword change saved by the
+     * GUI or an Agent after Stop was tapped is never written back to an older value. Not a settings action.
+     */
+    fun stopWake(context: Context) {
+        try {
+            synchronized(wakeWrites) {
+                val current = snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
+                if(current.alwaysOnWake) configureWake(context, AudioSettingsCommand.ConfigureWake(false, current.wakeMode, current.keywords))
+            }
+        } catch (error: AudioSettingsFailure) {
+            throw error
+        } catch (error: AudioFailure) {
+            throw failure(error.code)
+        } catch (_: Exception) {
+            throw failure("CONFIG_UNAVAILABLE")
+        }
+    }
+
     private fun configureWake(context: Context, command: AudioSettingsCommand.ConfigureWake): AudioSettingsSnapshot {
         if(command.enabled) AlwaysOnWake.requireForeground()
         val previous = snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby

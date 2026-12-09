@@ -543,7 +543,8 @@ Public request schema under implementation: [audio.schema.json](../spec/audio.sc
 The switch is opt-in, and enabling must happen while unlocked with Android microphone foreground
 service access. Wake changes from the Taku Audio page, an Agent and the notification's Stop are applied
 one at a time; a refused enable restores only the wake settings it replaced, never a change saved after
-it. A saved preference is not proof of an active listener:
+it. The notification's Stop only turns listening off and keeps the wake mode and keywords saved when it
+runs. A saved preference is not proof of an active listener:
 `result.live.standby.alwaysOnState` shows the current engine state (`off`, `listening`, `paused`,
 `call`, `media`, `battery`, `locked`, `audio_busy`, or an unavailable reason).
 An armed listener is recorded with the boot it was armed in (device-protected storage). If the
