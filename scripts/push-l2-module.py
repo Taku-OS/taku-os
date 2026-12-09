@@ -4,8 +4,13 @@
     build   `m MODULE` in a throwaway container that reuses the last full build's
             source volume and read-only mounts (never while that build is running)
     fetch   `rsync -az` only the module's rebuilt install files to a local staging dir
-    sync    `adb root && adb remount && ANDROID_PRODUCT_OUT=<staging> adb sync <partition>`
+    compare sha256 of every exported file on the device; all equal -> device untouched
+    sync    `adb root && adb remount && ANDROID_PRODUCT_OUT=<staging> adb sync <partition>`,
+            then require the device sha256 of every exported file to match the manifest
     restart restart only the affected process and wait until the device shows it
+
+A failed or interrupted run can simply be rerun: the builder export keeps every
+file the previous export of this module listed, so a no-op rebuild still delivers it.
 
 Every adb call carries the explicit --serial; the device must report the expected
 ro.product.device and a userdebug/eng build before anything is written.
@@ -203,7 +208,9 @@ def remount(device, allow_reboot):
     if 'reboot' in output.lower() and 'remount succeeded' not in output.lower():
         if not allow_reboot:
             raise ValueError('adb remount requires a reboot to enable overlayfs/disable verity; '
-                             'rerun with --allow-reboot once you accept rebooting this device')
+                             'nothing was synced and the builder export is kept. Rerun the same '
+                             'command with --allow-reboot --skip-build once you accept rebooting '
+                             'this device')
         device('reboot')
         device('wait-for-device')
         device.wait(lambda: device.shell('getprop sys.boot_completed', check=False) == '1', 300, 'boot')
@@ -212,6 +219,23 @@ def remount(device, allow_reboot):
         output = device('remount')
     if 'remount succeeded' not in output.lower():
         raise ValueError('adb remount failed: ' + output.strip()[-500:])
+
+
+def device_hashes(device, paths):
+    """sha256 of each product-relative path as the device serves it; unreadable paths are absent."""
+    output = device.shell('sha256sum ' + ' '.join(shlex.quote('/' + path) for path in paths)
+                          + ' 2>/dev/null', check=False)
+    hashes = {}
+    for line in output.splitlines():
+        fields = line.split(None, 1)
+        if len(fields) == 2 and re.fullmatch(r'[0-9a-f]{64}', fields[0]) and fields[1].startswith('/'):
+            hashes[fields[1][1:]] = fields[0]
+    return hashes
+
+
+def undelivered(device, manifest):
+    hashes = device_hashes(device, [item['path'] for item in manifest['files']])
+    return [item['path'] for item in manifest['files'] if hashes.get(item['path']) != item['sha256']]
 
 
 def sync(device, staging, manifest):
@@ -250,7 +274,7 @@ def main(argv=None):
                         help="'local' or an ssh target (user@host) that runs the builder's docker")
     parser.add_argument('--docker', default='docker', help="docker invocation on the builder, e.g. 'sudo docker'")
     parser.add_argument('--export-dir', default='/var/tmp/taku-l2-export',
-                        help='builder-side directory receiving only the changed files')
+                        help='builder-side root; <root>/<module> receives only that module\'s files')
     parser.add_argument('--staging', type=Path, default=ROOT / 'out/l2-staging',
                         help='local staging root; a per-module subdirectory is mirrored')
     parser.add_argument('--machine-profile', help='tooling/build-machines profile of the builder host '
@@ -273,7 +297,8 @@ def main(argv=None):
 
     import image_build_config as config
     profile, machine = config.load_machine(args.machine_profile)
-    builder = Builder(args.builder, args.docker, args.export_dir)
+    # One export per module: a pending export of one module is never replaced by another's.
+    builder = Builder(args.builder, args.docker, args.export_dir.rstrip('/') + '/' + args.module)
     staging = args.staging.resolve() / args.module
     if args.dry_run:
         print(f'machine profile {profile}: ninjaJobs={machine["ninjaJobs"]}')
@@ -300,13 +325,22 @@ def main(argv=None):
     report = {'schema': 'taku.l2-timing/1', 'module': args.module, 'serial': args.serial,
               'machineProfile': profile, 'builder': args.builder,
               'files': manifest['files'], 'containerBuildSeconds': manifest.get('buildSeconds')}
+    pending = undelivered(device, manifest) if manifest['files'] else []
+    report['pending'] = pending
     if not manifest['files']:
         print('[l2] module produced no changed install files; device left untouched')
+        partitions, pid = [], None
+    elif not pending:
+        print('[l2] device already serves every exported file (sha256 match); device left untouched')
         partitions, pid = [], None
     else:
         phase = time.monotonic()
         remount(device, args.allow_reboot)
         partitions = sync(device, staging, manifest)
+        missing = undelivered(device, manifest)
+        if missing:
+            raise ValueError('adb sync finished but the device does not serve the exported sha256 for: '
+                             + ', '.join(missing) + '; the builder export is kept for a rerun')
         timings['sync'] = time.monotonic() - phase
         phase = time.monotonic()
         pid = restart(device, args.module, args.timeout)

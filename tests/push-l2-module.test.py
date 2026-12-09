@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Host coverage for L2 module build/export/sync without a builder or device."""
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -91,6 +93,61 @@ class SelectTest(Workspace):
         marker.touch()
         manifest = select.export('services', marker, self.product, self.root / 'export')
         self.assertEqual(manifest['files'], [])
+
+    def test_no_op_rebuild_keeps_the_previous_export_of_the_same_module(self):
+        apk = 'system_ext/priv-app/SystemUI/SystemUI.apk'
+        odex = 'system_ext/priv-app/SystemUI/oat/arm64/SystemUI.odex'
+        self.module_info({'SystemUI': {'installed': [f'{PRODUCT}/{apk}']}})
+        first = self.root / 'first'
+        first.touch()
+        os.utime(first, (first.stat().st_mtime - 60,) * 2)
+        self.write(apk, 'v2')
+        self.write(odex, 'v2 odex')
+        export = self.root / 'export'
+        select.export('SystemUI', first, self.product, export)
+        second = self.root / 'second'
+        second.touch()  # `m` rebuilt nothing: every install file is older than this marker.
+        manifest = select.export('SystemUI', second, self.product, export)
+        self.assertEqual([f['path'] for f in manifest['files']], [apk, odex])
+        self.assertEqual(manifest['carried'], [apk, odex])
+        self.assertEqual((export / apk).read_text(), 'v2')
+        # A rebuilt file is copied fresh, not carried.
+        self.write(apk, 'v3')
+        os.utime(self.product / apk, (second.stat().st_mtime + 1,) * 2)
+        manifest = select.export('SystemUI', second, self.product, export)
+        self.assertEqual(manifest['carried'], [odex])
+        self.assertEqual((export / apk).read_text(), 'v3')
+
+    def test_previous_export_of_another_module_or_a_dropped_file_is_not_carried(self):
+        apk = 'system_ext/priv-app/SystemUI/SystemUI.apk'
+        self.module_info({'SystemUI': {'installed': [f'{PRODUCT}/{apk}']}})
+        self.write(apk, 'v1', age=3600)
+        marker = self.root / 'marker'
+        marker.touch()
+        export = self.root / 'export'
+        export.mkdir()
+        for previous in ({'schema': 'taku.l2-export/1', 'module': 'services', 'files': [{'path': apk}]},
+                         {'schema': 'taku.l2-export/1', 'module': 'SystemUI',
+                          'files': [{'path': 'system_ext/priv-app/SystemUI/Removed.apk'}]}):
+            with self.subTest(previous=previous):
+                (export / 'l2-manifest.json').write_text(json.dumps(previous))
+                self.assertEqual(select.export('SystemUI', marker, self.product, export)['files'], [])
+
+    def test_unreadable_previous_manifest_stops_without_clearing(self):
+        apk = 'system_ext/priv-app/SystemUI/SystemUI.apk'
+        self.module_info({'SystemUI': {'installed': [f'{PRODUCT}/{apk}']}})
+        self.write(apk, 'v1', age=3600)
+        marker = self.root / 'marker'
+        marker.touch()
+        export = self.root / 'export'
+        (export / 'system_ext').mkdir(parents=True)
+        (export / 'system_ext/pending').write_text('undelivered')
+        for broken in ('{', '[]', '{"schema": "other/1"}', '{"schema": "taku.l2-export/1", "files": [{}]}'):
+            with self.subTest(broken=broken):
+                (export / 'l2-manifest.json').write_text(broken)
+                with self.assertRaisesRegex(ValueError, 'unreadable'):
+                    select.export('SystemUI', marker, self.product, export)
+                self.assertEqual((export / 'system_ext/pending').read_text(), 'undelivered')
 
     def test_rejects_missing_module_and_paths_outside_syncable_partitions(self):
         marker = self.root / 'marker'
@@ -192,8 +249,13 @@ class FetchTest(unittest.TestCase):
 
 
 class FakeDevice:
+    """adb double: `sync` copies the staged partition tree, `sha256sum` hashes what it holds."""
+
     def __init__(self, remount_output='remount succeeded\n'):
         self.calls = []
+        self.files = {}  # absolute device path -> bytes
+        self.sync_failures = 0
+        self.sync_drops = False
         self.pids = {'com.android.systemui': ['100'], 'system_server': ['50'],
                      'com.android.launcher3': ['200']}
         self.remount_output = remount_output
@@ -203,14 +265,29 @@ class FakeDevice:
     def __call__(self, *args, check=True, env=None):
         self.calls.append((args, env))
         if args[0] == 'remount':
-            output, self.remount_output = self.remount_output, 'remount succeeded\n'
-            return output
+            return self.remount_output  # A reboot request repeats until the device reboots.
+        if args[0] == 'reboot':
+            self.remount_output = 'remount succeeded\n'
         if args[0] == 'get-state':
             return 'device\n'
+        if args[0] == 'sync':
+            if self.sync_failures:
+                self.sync_failures -= 1
+                raise RuntimeError('adb sync exited 1: protocol fault (could not read status)')
+            tree = Path(env['ANDROID_PRODUCT_OUT']) / args[1]
+            for path in sorted(tree.rglob('*')) if tree.is_dir() else []:
+                if path.is_file() and not self.sync_drops:
+                    self.files['/' + path.relative_to(tree.parent).as_posix()] = path.read_bytes()
         return ''
 
     def shell(self, command, check=True):
         self.calls.append((('shell', command), None))
+        if command.startswith('sha256sum '):
+            words = shlex.split(command)
+            if words[-1] != '2>/dev/null':
+                raise AssertionError('sha256sum must not mix stderr into its output: ' + command)
+            return '\n'.join(f'{hashlib.sha256(self.files[p]).hexdigest()}  {p}'
+                             for p in words[1:-1] if p in self.files)
         if command.startswith('getprop '):
             return self.props[command.split()[1]]
         if command.startswith('pidof '):
@@ -272,6 +349,115 @@ class DeviceFlowTest(unittest.TestCase):
         device.shell = lambda command, check=True: '100' if command.startswith('pidof') else ''
         with self.assertRaises(TimeoutError):
             l2.restart(device, 'SystemUI', 0.3)
+
+
+@unittest.skipUnless(shutil.which('rsync'), 'rsync is required')
+class RetryFlowTest(Workspace):
+    """Two real runs of main(): real selector/export/rsync fetch; only `m` and adb are doubles."""
+    APK = 'system_ext/priv-app/SystemUI/SystemUI.apk'
+    ODEX = 'system_ext/priv-app/SystemUI/oat/arm64/SystemUI.odex'
+
+    def setUp(self):
+        super().setUp()
+        self.module_info({'SystemUI': {'installed': [f'{PRODUCT}/{self.APK}']}})
+        self.write(self.APK, 'v1', age=7200)
+        self.write(self.ODEX, 'v1 odex', age=7200)
+        self.device = FakeDevice()
+        self.device.files = {'/' + self.APK: b'v1', '/' + self.ODEX: b'v1 odex'}
+        self.builds = []
+        patches = [mock.patch.object(l2, 'build', self.fake_build),
+                   mock.patch.object(l2, 'Device', lambda adb, serial: self.device)]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def fake_build(self, args, builder, machine, image, name):
+        """Mirror container_script: fresh marker, `m`, then the real selector on its export dir."""
+        content = self.builds.pop(0)
+        marker = self.root / 'marker'
+        marker.write_text('')
+        now = marker.stat().st_mtime
+        for relative, text in ((self.APK, content), (self.ODEX, content + ' odex')):
+            path = self.product / relative
+            if path.read_text() != text:
+                path.write_text(text)
+                os.utime(path, (now + 1,) * 2)
+            else:
+                os.utime(path, (now - 100,) * 2)  # ninja no-op: older than the new marker
+        select.export(args.module, marker, Path(PRODUCT), Path(builder.export_dir), 1.0)
+
+    def main(self, *extra):
+        return l2.main(['SystemUI', '--serial', 'X', '--export-dir', str(self.root / 'export'),
+                        '--staging', str(self.root / 'staging'), '--timeout', '2', *extra])
+
+    def device_actions(self):
+        return [c[0][0] for c in self.device.calls if c[0][0] in ('root', 'remount', 'reboot', 'sync')]
+
+    def assert_delivered(self, version):
+        self.assertEqual(self.device.files['/' + self.APK], version.encode())
+        self.assertEqual(self.device.files['/' + self.ODEX], (version + ' odex').encode())
+
+    def test_reboot_prompt_then_rerun_with_no_op_build_delivers(self):
+        for extra in (('--allow-reboot',), ('--allow-reboot', '--skip-build')):
+            with self.subTest(rerun=extra):
+                self.device.remount_output = 'Now reboot your device for settings to take effect\n'
+                self.device.calls.clear()
+                version = 'v%d' % (len(self.device.files['/' + self.APK]) + 10)
+                self.builds = [version, version]
+                with self.assertRaisesRegex(ValueError, '--allow-reboot --skip-build'):
+                    self.main()
+                self.assertNotIn('sync', self.device_actions())
+                self.assertNotEqual(self.device.files['/' + self.APK], version.encode())
+                before = self.device.pids['com.android.systemui']
+                self.assertEqual(self.main(*extra), 0)
+                self.assert_delivered(version)
+                self.assertEqual(self.device_actions().count('reboot'), 1)
+                self.assertNotEqual(self.device.pids['com.android.systemui'], before)
+                self.assertEqual(self.builds, [] if '--skip-build' not in extra else [version])
+
+    def test_failed_transfer_then_rerun_with_no_op_build_delivers(self):
+        real_fetch = l2.fetch
+        failures = {'fetch': 1}
+
+        def flaky_fetch(*args):
+            if failures['fetch']:
+                failures['fetch'] -= 1
+                raise RuntimeError('rsync exited 12: connection unexpectedly closed')
+            return real_fetch(*args)
+
+        for stage in ('fetch', 'adb sync'):
+            with self.subTest(stage=stage), mock.patch.object(l2, 'fetch', flaky_fetch):
+                version = 'v-' + stage.replace(' ', '-')
+                self.builds = [version, version]
+                failures['fetch'] = 1 if stage == 'fetch' else 0
+                self.device.sync_failures = 1 if stage == 'adb sync' else 0
+                with self.assertRaises(RuntimeError):
+                    self.main()
+                before = self.device.pids['com.android.systemui']
+                self.assertEqual(self.main(), 0)
+                self.assert_delivered(version)
+                self.assertNotEqual(self.device.pids['com.android.systemui'], before)
+
+    def test_delivered_export_leaves_the_device_untouched_on_a_no_op_rerun(self):
+        self.builds = ['v2', 'v2']
+        self.assertEqual(self.main(), 0)
+        self.assert_delivered('v2')
+        self.device.calls.clear()
+        before = self.device.pids['com.android.systemui']
+        report = self.root / 'report.json'
+        self.assertEqual(self.main('--report', str(report)), 0)
+        self.assertEqual(self.device_actions(), [])
+        self.assertEqual(self.device.pids['com.android.systemui'], before)
+        self.assertEqual(json.loads(report.read_text())['pending'], [])
+
+    def test_sync_that_does_not_land_the_manifest_sha_fails_without_restart(self):
+        self.builds = ['v2']
+        self.device.sync_drops = True
+        before = self.device.pids['com.android.systemui']
+        with self.assertRaisesRegex(ValueError, 'does not serve the exported sha256'):
+            self.main()
+        self.assertEqual(self.device.pids['com.android.systemui'], before)
+        self.assertTrue((self.root / 'export/SystemUI' / self.APK).is_file(), 'export must be kept')
 
 
 class CliTest(unittest.TestCase):

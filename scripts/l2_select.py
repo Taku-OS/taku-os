@@ -8,6 +8,11 @@ the pre-build marker, and copies them into EXPORT preserving the product-relativ
 layout that `adb sync` expects. Nothing outside the module's install set is copied,
 so the full ANDROID_PRODUCT_OUT never leaves the builder.
 
+Files listed by the previous export of the same module are carried into the new
+export (copied again from the current product output). A rerun after a failed or
+interrupted delivery therefore still exports them even when `m` rebuilt nothing;
+the host compares sha256 sums with the device and leaves it untouched when they match.
+
 Usage: l2_select.py MODULE MARKER PRODUCT_OUT EXPORT [--build-seconds N]
 """
 import argparse
@@ -74,9 +79,30 @@ def changed(paths, product_out, marker):
     return result
 
 
+def carried(module, target, paths, product_out):
+    """Paths of this module's previous export that the current product output still installs."""
+    manifest = target / 'l2-manifest.json'
+    if not manifest.exists():
+        return []
+    try:
+        previous = json.loads(manifest.read_text())
+        if previous.get('schema') != 'taku.l2-export/1':
+            raise ValueError
+        previous_paths = {PurePosixPath(item['path']) for item in previous['files']}
+    except (ValueError, TypeError, KeyError, AttributeError):
+        # Clearing would silently drop a possibly undelivered export.
+        raise ValueError('Previous export manifest is unreadable: %s; inspect it before clearing '
+                         '--export-dir' % manifest) from None
+    if previous.get('module') != module:
+        return []
+    return [path for path in paths if path in previous_paths
+            and (product_out / path).is_file() and not (product_out / path).is_symlink()]
+
+
 def export(module, marker, product_out, target, build_seconds=None):
     product_out, target, marker = Path(product_out), Path(target), Path(marker)
-    selected = changed(candidates(module, product_out), product_out, marker)
+    paths = candidates(module, product_out)
+    fresh = changed(paths, product_out, marker)
     target.mkdir(parents=True, exist_ok=True)
     managed = set(SYNC_PARTITIONS) | {'l2-manifest.json'}
     unmanaged = sorted(child.name for child in target.iterdir() if child.name not in managed)
@@ -84,7 +110,11 @@ def export(module, marker, product_out, target, build_seconds=None):
         # Never delete unknown files in a host directory; fetch() mirrors this tree exactly.
         raise ValueError('Export directory holds files L2 does not manage: ' + ', '.join(unmanaged)
                          + '; use an empty dedicated --export-dir')
+    kept = [path for path in carried(module, target, paths, product_out) if path not in fresh]
+    selected = sorted(set(fresh) | set(kept))
     for child in target.iterdir():
+        if child.name == 'l2-manifest.json':
+            continue  # Replaced last, so an interrupted export still lists what was pending.
         shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
     files = []
     for relative in selected:
@@ -94,7 +124,7 @@ def export(module, marker, product_out, target, build_seconds=None):
         files.append({'path': relative.as_posix(), 'bytes': destination.stat().st_size,
                       'sha256': sha256(destination)})
     manifest = {'schema': 'taku.l2-export/1', 'module': module, 'files': files,
-                'buildSeconds': build_seconds}
+                'carried': [path.as_posix() for path in kept], 'buildSeconds': build_seconds}
     (target / 'l2-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     return manifest
 
@@ -109,7 +139,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     manifest = export(args.module, args.marker, args.product_out, args.export, args.build_seconds)
     total = sum(item['bytes'] for item in manifest['files'])
-    print(f"L2 export {args.module}: {len(manifest['files'])} changed file(s), {total} bytes")
+    print(f"L2 export {args.module}: {len(manifest['files'])} file(s) "
+          f"({len(manifest['carried'])} carried from the previous export), {total} bytes")
     for item in manifest['files']:
         print('  ' + item['path'])
 

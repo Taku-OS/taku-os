@@ -27,19 +27,25 @@ touching the builder or the device.
    while the full build container is running.
 2. **export**: inside the container, [`scripts/l2_select.py`](../scripts/l2_select.py) reads
    `module-info.json` for the module's installed files plus their dexpreopt siblings
-   (`oat/<arch>/<name>.odex|vdex|art`). It keeps only files rewritten by this build and copies them into
-   the builder's `--export-dir` with a `l2-manifest.json` (module, path, size, SHA-256). The full
+   (`oat/<arch>/<name>.odex|vdex|art`). It keeps files rewritten by this build plus every file the
+   previous export of this module listed (copied again from the current product output), and
+   copies them into `<--export-dir>/<module>` on the builder with a `l2-manifest.json` (module,
+   path, size, SHA-256, carried paths). Carrying the previous files keeps a failed or interrupted
+   delivery retryable: a rerun whose `m` rebuilds nothing still exports them. The full
    `ANDROID_PRODUCT_OUT` never leaves the builder. The export dir must be dedicated: if it
    contains anything other than partition trees and the manifest, the export stops instead of
-   deleting it.
+   deleting it; an unreadable previous manifest also stops the export.
 3. **fetch**: `rsync -az --delete <builder>:<export-dir>/ out/l2-staging/<module>/`, then checks
    that the manifest names this module (so `--skip-build` never pushes another module's export)
    and that the staged files exactly match it and its checksums.
 4. **sync**: checks that the serial is online, reports `ro.product.device` (default `tokay`,
-   override with `--expect-device`) and is a `userdebug`/`eng` build. Then it runs
-   `adb root`, `adb remount` and `ANDROID_PRODUCT_OUT=<staging> adb sync <partition>`, only for
-   partitions that have changed files. If `remount` asks for a reboot (first use with
-   verity enabled), the tool stops unless you pass `--allow-reboot`.
+   override with `--expect-device`) and is a `userdebug`/`eng` build. It reads the device's
+   `sha256sum` of every exported file; when all match the manifest the device is left untouched.
+   Otherwise it runs `adb root`, `adb remount` and `ANDROID_PRODUCT_OUT=<staging> adb sync
+   <partition>` for the partitions in the export, then requires every exported file to report the
+   manifest SHA-256 on the device before restarting anything. If `remount` asks for a reboot (first
+   use with verity enabled), the tool stops before syncing unless you pass `--allow-reboot`; rerun
+   the same command with `--allow-reboot --skip-build` (a plain rerun also works).
 5. **restart**: `SystemUI` and `Launcher3QuickStep` kill the process. Taku's default HOME is
    `org.agentos.agent`, so Launcher3 is brought back through its read-only recents provider
    (`content call --uri content://com.android.launcher3.taku.recents --method list`) rather than a
@@ -48,7 +54,9 @@ touching the builder or the device.
    for the framework also until `pm path android` answers. That is the "visible on the device"
    point.
 
-If the build changed nothing, the device is left untouched.
+If the export is empty, or the device already serves every exported file, the device is left
+untouched. Any failure after the export (fetch, remount, sync, checksum or restart) exits non-zero
+and keeps the builder export, so rerunning the same command delivers it.
 
 The JSON report contains `build` (wall time including container start), `containerBuildSeconds`
 (`m` only), `fetch`, `sync`, `restart_visible` and `total`, plus the synced file list.
