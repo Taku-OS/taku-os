@@ -50,7 +50,9 @@ abstract class KeyguardInteractor {
  abstract val dozeAmount: kotlinx.coroutines.flow.Flow<Float>
  abstract val isDozing: kotlinx.coroutines.flow.StateFlow<Boolean>
  abstract val isKeyguardShowing: kotlinx.coroutines.flow.StateFlow<Boolean>
+ abstract val isKeyguardOccluded: kotlinx.coroutines.flow.StateFlow<Boolean>
  abstract val isKeyguardDismissible: kotlinx.coroutines.flow.StateFlow<Boolean>
+ @JvmField val primaryBouncerShowing: kotlinx.coroutines.flow.StateFlow<Boolean> = TODO()
  abstract val statusBarState: kotlinx.coroutines.flow.StateFlow<com.android.systemui.keyguard.shared.model.StatusBarState>
 }
 abstract class KeyguardClockInteractor { abstract fun setClockSize(size: com.android.systemui.keyguard.shared.model.ClockSize); abstract val clockSize: kotlinx.coroutines.flow.StateFlow<com.android.systemui.keyguard.shared.model.ClockSize>; abstract val currentClock: kotlinx.coroutines.flow.StateFlow<com.android.systemui.plugins.keyguard.ui.clocks.ClockController?> }
@@ -66,7 +68,10 @@ enum class KeyguardState { OFF, DOZING, DREAMING, AOD, ALTERNATE_BOUNCER, PRIMAR
 abstract class PowerInteractor { abstract val isAwake: kotlinx.coroutines.flow.Flow<Boolean> }
 ''',
     'ShadeRepository.kt': '''package com.android.systemui.shade.data.repository
-interface ShadeRepository { val legacyShadeExpansion: kotlinx.coroutines.flow.StateFlow<Float> }
+interface ShadeRepository {
+ val legacyShadeExpansion: kotlinx.coroutines.flow.StateFlow<Float>
+ val qsExpansion: kotlinx.coroutines.flow.StateFlow<Float>
+}
 ''',
     'KeyguardStateController.java': '''package com.android.systemui.statusbar.policy;
 public interface KeyguardStateController {

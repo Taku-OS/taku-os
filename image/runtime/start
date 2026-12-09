@@ -1,6 +1,9 @@
 #!/system/bin/sh
 set -eu
 
+# Also cover direct invocations outside init, before the broker/display/resolver execs.
+export TMPDIR=/data/local/agentos/tmp
+
 if [ "${1:-}" = resolver ]; then
     export CLASSPATH=/system_ext/framework/agentos-resolver-bridge.jar
     exec /system/bin/app_process /system/bin org.agentos.lab.ResolverBridge

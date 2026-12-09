@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""Static CI gate for permissionless android:exported=\"true\" components under system/."""
+import pathlib
+import re
+import shutil
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+ANDROID_NS = '{http://schemas.android.com/apk/res/android}'
+SKIP_PATH_PARTS = frozenset({'build', 'test', 'tests', 'demo', 'node_modules', 'device-tests'})
+SKIP_SRC_VARIANTS = ('/src/debug/', '/src/debugOptimized/')
+APPWIDGET_UPDATE_ACTION = 'android.appwidget.action.APPWIDGET_UPDATE'
+DEVICE_CONTEXT_PROTECTED_ACTIONS = frozenset({
+    'android.intent.action.ACTION_POWER_CONNECTED',
+    'android.intent.action.ACTION_POWER_DISCONNECTED',
+    'android.app.action.ENTER_CAR_MODE',
+    'android.app.action.EXIT_CAR_MODE',
+    'android.bluetooth.device.action.ACL_CONNECTED',
+    'android.bluetooth.device.action.ACL_DISCONNECTED',
+})
+
+FAIL_OPEN_PROVIDER_PATTERNS = (
+    re.compile(
+        r'\b(?:app|appCtx|ctx|context)\s*==\s*null\s*\|\|\s*(?:[A-Za-z0-9_.]+\.)?'
+        r'(?:isAllowed|isTrusted|allowed|canDeliverSystemGesture)\s*\('
+    ),
+    re.compile(r'\bif\s*\(\s*(?:app|appCtx|ctx|context)\s*!=\s*null\s*&&\s*!'),
+)
+
+# Exact reviewed inventory of android:exported="true" components without android:permission.
+# Adding any new permissionless exported component requires an explicit security audit entry here.
+AUDITED_PERMISSIONLESS_EXPORTS = {
+    ('system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml', 'provider', 'org.agentos.agent.home.menuscan.MenuCaptureProvider'): {
+        'kind': 'taku_home_provider',
+        'source': 'system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/menuscan/MenuCaptureProvider.kt',
+    },
+    ('system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml', 'provider', 'org.agentos.agent.home.feed.HomeFeedProvider'): {
+        'kind': 'taku_home_provider',
+        'source': 'system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/feed/HomeFeedProvider.kt',
+    },
+    ('system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml', 'provider', 'org.agentos.agent.home.apps.HomeLayoutProvider'): {
+        'kind': 'taku_home_provider',
+        'source': 'system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/apps/HomeLayoutProvider.kt',
+    },
+    ('system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml', 'provider', 'org.agentos.agent.home.assistant.HomeAssistantProvider'): {
+        'kind': 'taku_home_provider',
+        'source': 'system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/HomeAssistantProvider.kt',
+    },
+    ('system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml', 'provider', 'org.agentos.agent.home.onboarding.OnboardingProvider'): {
+        'kind': 'taku_home_provider',
+        'source': 'system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/onboarding/OnboardingProvider.kt',
+    },
+    ('system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml', 'provider', 'org.agentos.agent.home.panels.PanelNavigationProvider'): {
+        'kind': 'taku_home_provider',
+        'source': 'system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/panels/PanelNavigationProvider.kt',
+    },
+    ('system/assistant/AndroidManifest.xml', 'provider', '.AgentOpenAccessProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/AgentOpenAccessProvider.java',
+    },
+    ('system/assistant/AndroidManifest.xml', 'provider', '.AppPermissionProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/AppPermissionProvider.java',
+    },
+    ('system/assistant/AndroidManifest.xml', 'provider', '.EventSourceProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/EventSourceProvider.java',
+    },
+    ('system/assistant/AndroidManifest.xml', 'provider', '.SystemAiProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/SystemAiProvider.java',
+    },
+    ('system/assistant/AndroidManifest.xml', 'provider', '.AgentActionProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/AgentActionProvider.java',
+    },
+    ('system/assistant/AndroidManifest.xml', 'receiver', '.DeviceContextEventSource'): {
+        'kind': 'protected_broadcast_receiver',
+        'source': 'system/assistant/src/org/agentos/assistant/DeviceContextEventSource.java',
+    },
+    ('system/audio-engine/AndroidManifest.xml', 'provider', '.AudioOpenAccessProvider'): {
+        'kind': 'provider',
+        'source': 'system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt',
+    },
+    ('system/audio-engine/AndroidManifest.xml', 'service', '.AudioEngineService'): {
+        'kind': 'messenger_service',
+        'source': 'system/audio-engine/src/org/agentos/audio/AudioEngineService.kt',
+    },
+    ('system/desktop-widgets/clock/AndroidManifest.xml', 'provider', '.DataProvider'): {
+        'kind': 'provider',
+        'source': 'system/desktop-widgets/clock/src/org/taku/widgets/DataProvider.java',
+    },
+    ('system/desktop-widgets/clock/AndroidManifest.xml', 'receiver', '.ClockWidget'): {
+        'kind': 'appwidget_receiver',
+    },
+    ('system/desktop-widgets/clock/AndroidManifest.xml', 'receiver', '.AlarmWidget'): {
+        'kind': 'appwidget_receiver',
+    },
+    ('system/desktop-widgets/clock/AndroidManifest.xml', 'receiver', '.DateWidget'): {
+        'kind': 'appwidget_receiver',
+    },
+    ('system/desktop-widgets/clock/AndroidManifest.xml', 'receiver', '.DayWidget'): {
+        'kind': 'appwidget_receiver',
+    },
+    ('system/desktop-widgets/clock/AndroidManifest.xml', 'receiver', '.MusicWidget'): {
+        'kind': 'appwidget_receiver',
+    },
+    ('system/desktop-widgets/weather/AndroidManifest.xml', 'provider', '.DataProvider'): {
+        'kind': 'provider',
+        'source': 'system/desktop-widgets/weather/src/org/taku/weather/DataProvider.java',
+    },
+    ('system/desktop-widgets/weather/AndroidManifest.xml', 'receiver', '.WeatherWidget'): {
+        'kind': 'appwidget_receiver',
+    },
+    ('system/environment-signals/arrival/AndroidManifest.xml', 'provider', '.ArrivalProvider'): {
+        'kind': 'provider',
+        'source': 'system/environment-signals/arrival/src/org/agentos/environment/arrival/ArrivalProvider.java',
+    },
+    ('system/memory/AndroidManifest.xml', 'provider', '.MemoryOpenAccessProvider'): {
+        'kind': 'provider',
+        'source': 'system/memory/src/org/agentos/memory/MemoryOpenAccessProvider.java',
+    },
+    ('system/notebook/AndroidManifest.xml', 'provider', '.NotebookProvider'): {
+        'kind': 'provider',
+        'source': 'system/notebook/src/org/agentos/notebook/NotebookProvider.java',
+    },
+    ('system/proactivity/AndroidManifest.xml', 'service', '.ProactivityService'): {
+        'kind': 'messenger_service',
+        'source': 'system/proactivity/src/org/agentos/proactivity/HostRuntime.java',
+    },
+    # Agent methods enforce taku.control. Redeem separately verifies the installed
+    # Try-On UID/signature and a one-use admission for the current LIVE room.
+    ('system/shopping-observer/AndroidManifest.xml', 'provider', '.ObserverProvider'): {
+        'kind': 'provider',
+        'source': 'system/shopping-observer/src/org/agentos/shopping/ObserverProvider.java',
+    },
+    ('system/taku-surf/AndroidManifest.xml', 'provider', '.SurfProvider'): {
+        'kind': 'provider',
+        'source': 'system/taku-surf/src/org/taku/surf/SurfProvider.kt',
+    },
+    ('system/tryon/app/AndroidManifest.xml', 'provider', '.api.TryOnApiProvider'): {
+        'kind': 'provider',
+        'source': 'system/tryon/app/src/org/taku/tryon/api/TryOnApiProvider.java',
+    },
+}
+
+
+def production_manifests(root: pathlib.Path):
+    system_dir = root / 'system'
+    for path in sorted(system_dir.rglob('AndroidManifest.xml')):
+        rel = path.relative_to(root).as_posix()
+        parts = set(path.relative_to(system_dir).parts[:-1])
+        if parts & SKIP_PATH_PARTS:
+            continue
+        if any(variant in f'/{rel}' for variant in SKIP_SRC_VARIANTS):
+            continue
+        yield rel, path
+
+
+def collect_permissionless_exports(root: pathlib.Path):
+    found = {}
+    for rel, path in production_manifests(root):
+        tree = ET.parse(path)
+        app = tree.getroot().find('application')
+        if app is None:
+            continue
+        for tag in ('provider', 'service', 'receiver'):
+            for element in app.findall(tag):
+                if element.attrib.get(f'{ANDROID_NS}exported') != 'true':
+                    continue
+                if element.attrib.get(f'{ANDROID_NS}permission'):
+                    continue
+                name = element.attrib.get(f'{ANDROID_NS}name', '')
+                actions = [
+                    action.attrib.get(f'{ANDROID_NS}name', '')
+                    for intent_filter in element.findall('intent-filter')
+                    for action in intent_filter.findall('action')
+                ]
+                key = (rel, tag, name)
+                if key in found:
+                    raise AssertionError(f'Duplicate exported component entry: {key}')
+                found[key] = actions
+    return found
+
+
+def validate_exported_components(root: pathlib.Path, registry=AUDITED_PERMISSIONLESS_EXPORTS):
+    actual = collect_permissionless_exports(root)
+    unexpected = sorted(set(actual) - set(registry))
+    missing = sorted(set(registry) - set(actual))
+    if unexpected:
+        raise AssertionError(f'Unreviewed permissionless exported="true" components: {unexpected}')
+    if missing:
+        raise AssertionError(f'Stale registry entries no longer present in manifests: {missing}')
+
+    for key, spec in registry.items():
+        actions = actual[key]
+        kind = spec['kind']
+        if kind in ('provider', 'taku_home_provider'):
+            source_rel = spec['source']
+            source_path = root / source_rel
+            if not source_path.is_file():
+                raise AssertionError(f'Missing provider source for {key}: {source_rel}')
+            text = source_path.read_text(encoding='utf-8')
+            if not re.search(r'(?:Binder\.)?getCallingUid\s*\(\s*\)', text):
+                raise AssertionError(f'Permissionless exported provider {source_rel} lacks getCallingUid() check')
+            if kind == 'taku_home_provider':
+                if 'TakuCallerAccess.' not in text and 'HomeAssistantAccess.' not in text:
+                    raise AssertionError(f'{source_rel} must delegate caller enforcement to TakuCallerAccess')
+                for pattern in FAIL_OPEN_PROVIDER_PATTERNS:
+                    if pattern.search(text):
+                        raise AssertionError(f'Fail-open null-context guard detected in {source_rel}: {pattern.pattern}')
+        elif kind == 'messenger_service':
+            source_rel = spec['source']
+            source_path = root / source_rel
+            if not source_path.is_file():
+                raise AssertionError(f'Missing service source for {key}: {source_rel}')
+            text = source_path.read_text(encoding='utf-8')
+            if 'sendingUid' not in text:
+                raise AssertionError(f'Messenger service {source_rel} must validate Message.sendingUid')
+        elif kind == 'appwidget_receiver':
+            if not actions or set(actions) != {APPWIDGET_UPDATE_ACTION}:
+                raise AssertionError(f'AppWidget receiver {key} unexpected actions: {actions}')
+        elif kind == 'protected_broadcast_receiver':
+            if not actions or not set(actions).issubset(DEVICE_CONTEXT_PROTECTED_ACTIONS):
+                extra = sorted(set(actions) - DEVICE_CONTEXT_PROTECTED_ACTIONS)
+                raise AssertionError(f'Protected broadcast receiver {key} declared non-allowlisted actions: {extra}')
+            source_rel = spec['source']
+            source_path = root / source_rel
+            if not source_path.is_file():
+                raise AssertionError(f'Missing receiver source for {key}: {source_rel}')
+            text = source_path.read_text(encoding='utf-8')
+            if not re.search(r'\bdefault\s*:\s*return\s+null\s*;', text):
+                raise AssertionError(f'{source_rel} must ignore non-allowlisted actions by returning null in default branch')
+        else:
+            raise AssertionError(f'Unknown component category {kind!r} for {key}')
+
+
+def copy_audited_tree(target_root: pathlib.Path):
+    rel_paths = {rel for rel, _, _ in AUDITED_PERMISSIONLESS_EXPORTS}
+    rel_paths.update(spec['source'] for spec in AUDITED_PERMISSIONLESS_EXPORTS.values() if 'source' in spec)
+    for rel in sorted(rel_paths):
+        dst = target_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / rel, dst)
+
+
+class ExportedComponentSecurityTests(unittest.TestCase):
+    def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 29)
+        validate_exported_components(ROOT)
+
+    def test_rejects_new_unreviewed_permissionless_exported_component(self):
+        with tempfile.TemporaryDirectory(prefix='taku-exported-test-') as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            copy_audited_tree(tmp)
+            manifest = tmp / 'system/assistant/AndroidManifest.xml'
+            manifest.write_text(
+                manifest.read_text(encoding='utf-8').replace(
+                    '</application>',
+                    '  <provider android:name=".UnreviewedBackdoorProvider" android:authorities="org.agentos.backdoor" android:exported="true"/>\n </application>',
+                ),
+                encoding='utf-8',
+            )
+            with self.assertRaisesRegex(AssertionError, 'Unreviewed permissionless exported="true"'):
+                validate_exported_components(tmp)
+
+    def test_rejects_non_protected_action_on_device_context_receiver(self):
+        with tempfile.TemporaryDirectory(prefix='taku-exported-test-') as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            copy_audited_tree(tmp)
+            manifest = tmp / 'system/assistant/AndroidManifest.xml'
+            manifest.write_text(
+                manifest.read_text(encoding='utf-8').replace(
+                    'android.app.action.ENTER_CAR_MODE',
+                    'org.agentos.action.SPOOFED_CAR_MODE',
+                ),
+                encoding='utf-8',
+            )
+            with self.assertRaisesRegex(AssertionError, 'non-allowlisted actions'):
+                validate_exported_components(tmp)
+
+    def test_rejects_fail_open_null_context_regression_in_taku_home_provider(self):
+        with tempfile.TemporaryDirectory(prefix='taku-exported-test-') as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            copy_audited_tree(tmp)
+            provider = tmp / 'system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/apps/HomeLayoutProvider.kt'
+            provider.write_text(
+                provider.read_text(encoding='utf-8').replace(
+                    'appCtx != null && org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid)',
+                    'appCtx == null || org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid)',
+                ),
+                encoding='utf-8',
+            )
+            with self.assertRaisesRegex(AssertionError, 'Fail-open null-context guard'):
+                validate_exported_components(tmp)
+
+
+if __name__ == '__main__':
+    unittest.main()
