@@ -78,10 +78,8 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
     private var displayListener: DisplayManager.DisplayListener? = null
     private var resizeTask: Runnable? = null
     private var secureRecheckTask: Runnable? = null
-    private var secureMasked = false
-    private var smallFrameStreak = 0
-    private var blackProbeStreak = 0
-    private var lastSecureProbeMs = 0L
+    private val secureMask = LiveSecureMask()
+    private var secureProbeFailing = false
     @Volatile var source = "none"
         private set
 
@@ -136,19 +134,10 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         val surface = encoder(current, width, height)
         val vdCallback = object : VirtualDisplay.Callback() {
             override fun onPaused() {
-                if(current == generation && source == "screen" && !secureMasked) {
-                    secureMasked = true
-                    listener.masked(capture, "screen", true, "FLAG_SECURE")
-                }
+                if(current == generation && source == "screen") reportSecure(secureMask.platform(paused = true))
             }
             override fun onResumed() {
-                if(current == generation && source == "screen" && secureMasked) {
-                    secureMasked = false
-                    smallFrameStreak = 0
-                    blackProbeStreak = 0
-                    listener.masked(capture, "screen", false, "")
-                    requestKeyframe()
-                }
+                if(current == generation && source == "screen") reportSecure(secureMask.platform(paused = false))
             }
         }
         if(context.checkSelfPermission(CAPTURE_VIDEO_OUTPUT) == PackageManager.PERMISSION_GRANTED) {
@@ -159,6 +148,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
             registerDisplayListener(current)
             Log.i("AudioLive", "video screen path=system size=${width}x$height rotation=${metrics.rotation}")
             listener.started(capture, "screen")
+            scheduleSecureCheck(current)
             return
         }
         // Development install: ask once with the standard MediaProjection consent.
@@ -225,15 +215,13 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
             runCatching { oldSurface?.release() }
             codec = null; input = null; config = null
             screenWidth = width; screenHeight = height; screenRotation = metrics.rotation
-            smallFrameStreak = 0; blackProbeStreak = 0
             val newSurface = encoder(current, width, height)
             vd.resize(width, height, metrics.dpi)
             vd.setSurface(newSurface)
             Log.i("AudioLive", "video screen resized size=${width}x$height rotation=${metrics.rotation}")
-            if(secureMasked) {
-                secureMasked = false
-                listener.masked(capture, "screen", false, "")
-            }
+            // A protected window may survive the rotation: keep any mask until a probe of the new layout clears it.
+            secureMask.restart(keepMask = true)
+            scheduleSecureCheck(current)
             requestKeyframe()
         } catch(error: Exception) {
             fail(current, (error as? AudioFailure)?.code ?: "CAPTURE_FAILED", error)
@@ -286,64 +274,59 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
 
     /**
      * Detects `FLAG_SECURE` / protected windows whose content SurfaceFlinger blanks to exact `#000000`.
-     * Normal screens produce large frames and incur zero probes; only repeated tiny frames trigger a
-     * lightweight 48x48 content-region check.
+     * [LiveSecureMask] decides: frame sizes only bring the next content-region probe forward, the probe
+     * also runs on its own bounded schedule ([scheduleSecureCheck]), and only probe results (or the
+     * platform pausing the mirror) change the reported mask.
      */
     private fun inspectSecureFrame(current: Long, keyFrame: Boolean, size: Int) {
-        if(context.checkSelfPermission(CAPTURE_VIDEO_OUTPUT) != PackageManager.PERMISSION_GRANTED) return
-        if(keyguardManager.isKeyguardLocked || !powerManager.isInteractive) return
-        val normalThreshold = if(keyFrame) SECURE_NORMAL_KEY_BYTES else SECURE_NORMAL_DELTA_BYTES
-        if(size > normalThreshold) {
-            smallFrameStreak = 0
-            blackProbeStreak = 0
-            if(secureMasked) {
-                secureRecheckTask?.let(handler::removeCallbacks); secureRecheckTask = null
-                secureMasked = false
-                listener.masked(capture, "screen", false, "")
-                requestKeyframe()
-            }
-            return
-        }
-        val tinyThreshold = if(keyFrame) SECURE_TINY_KEY_BYTES else SECURE_TINY_DELTA_BYTES
-        if(size <= tinyThreshold) smallFrameStreak++
-        val now = SystemClock.elapsedRealtime()
-        if(smallFrameStreak >= 3 && now - lastSecureProbeMs >= SECURE_PROBE_INTERVAL_MS) {
-            probeSecureState(current)
-        }
+        if(!canProbeSecure()) return
+        if(secureMask.frame(keyFrame, size, SystemClock.elapsedRealtime())) probeSecureState(current)
     }
 
+    private fun canProbeSecure() = context.checkSelfPermission(CAPTURE_VIDEO_OUTPUT) == PackageManager.PERMISSION_GRANTED
+
     private fun probeSecureState(current: Long) {
+        if(current != generation || source != "screen" || display == null) return
+        if(keyguardManager.isKeyguardLocked || !powerManager.isInteractive) {
+            // The lock screen path masks on its own; resume normal checks once the user is back.
+            secureMask.skipped(SystemClock.elapsedRealtime())
+            scheduleSecureCheck(current)
+            return
+        }
+        val result = try {
+            if(probeContentRegionBlack(context)) LiveSecureMask.Probe.BLACK else LiveSecureMask.Probe.CONTENT
+        } catch(error: Exception) {
+            if(!secureProbeFailing) Log.w("AudioLive", "video screen secure_probe=failed detail=${error.javaClass.simpleName}")
+            LiveSecureMask.Probe.FAILED
+        }
         if(current != generation || source != "screen") return
-        if(keyguardManager.isKeyguardLocked || !powerManager.isInteractive) return
-        lastSecureProbeMs = SystemClock.elapsedRealtime()
-        val black = runCatching { probeContentRegionBlack(context) }.getOrDefault(false)
-        if(current != generation || source != "screen") return
-        if(black) {
-            blackProbeStreak++
-            if(blackProbeStreak >= SECURE_PROBE_CONFIRM_COUNT && !secureMasked) {
-                secureMasked = true
+        secureProbeFailing = result == LiveSecureMask.Probe.FAILED
+        reportSecure(secureMask.probed(result, SystemClock.elapsedRealtime()))
+        scheduleSecureCheck(current)
+    }
+
+    private fun reportSecure(change: LiveSecureMask.Change?) {
+        when(change) {
+            LiveSecureMask.Change.MASK -> {
                 Log.i("AudioLive", "video screen masked=true reason=FLAG_SECURE")
                 listener.masked(capture, "screen", true, "FLAG_SECURE")
             }
-            scheduleSecureRecheck(current)
-        } else {
-            blackProbeStreak = 0
-            if(secureMasked) {
-                secureRecheckTask?.let(handler::removeCallbacks); secureRecheckTask = null
-                secureMasked = false
-                smallFrameStreak = 0
+            LiveSecureMask.Change.UNMASK -> {
                 Log.i("AudioLive", "video screen masked=false")
                 listener.masked(capture, "screen", false, "")
                 requestKeyframe()
             }
+            null -> Unit
         }
     }
 
-    private fun scheduleSecureRecheck(current: Long) {
-        secureRecheckTask?.let(handler::removeCallbacks)
-        val task = Runnable { probeSecureState(current) }
+    /** Keeps exactly one pending scheduled probe for capture [current]; system builds only. */
+    private fun scheduleSecureCheck(current: Long) {
+        secureRecheckTask?.let(handler::removeCallbacks); secureRecheckTask = null
+        if(current != generation || source != "screen" || !canProbeSecure()) return
+        val task = Runnable { secureRecheckTask = null; probeSecureState(current) }
         secureRecheckTask = task
-        handler.postDelayed(task, SECURE_PROBE_INTERVAL_MS)
+        handler.postDelayed(task, secureMask.delayMs(SystemClock.elapsedRealtime()))
     }
 
     private fun declare(projection: Boolean) {
@@ -355,7 +338,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         generation++
         unregisterDisplayListener()
         secureRecheckTask?.let(handler::removeCallbacks); secureRecheckTask = null
-        secureMasked = false; smallFrameStreak = 0; blackProbeStreak = 0
+        secureMask.restart(keepMask = false); secureProbeFailing = false
         screenWidth = 0; screenHeight = 0; screenRotation = -1
         runCatching { display?.release() }; display = null
         runCatching { projection?.stop() }; projection = null
@@ -376,12 +359,6 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         const val KEY_INTERVAL_S = 10
         const val SNAPSHOT_LONG_SIDE = 1280
         private const val RESIZE_DEBOUNCE_MS = 150L
-        private const val SECURE_PROBE_INTERVAL_MS = 1_500L
-        private const val SECURE_PROBE_CONFIRM_COUNT = 2
-        private const val SECURE_TINY_DELTA_BYTES = 512
-        private const val SECURE_TINY_KEY_BYTES = 2_048
-        private const val SECURE_NORMAL_DELTA_BYTES = 1_600
-        private const val SECURE_NORMAL_KEY_BYTES = 4_096
 
         /** Live rotated pixel dimensions of Display 0 (accurate even from a non-visual Service context). */
         fun screenMetrics(context: Context): ScreenMetrics {
@@ -405,14 +382,20 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         }
 
         /**
-         * One-shot 48x48 mirror check: returns true only when >=99% of the central content region
-         * (excluding status/navigation bars) is exact `#000000`, which is what SurfaceFlinger writes
-         * when mirroring a `FLAG_SECURE` / protected window into a non-secure VirtualDisplay.
+         * One-shot mirror check at the screen's own aspect ratio ([LiveSecureMask.probeSize]), so the mirrored screen fills
+         * the probe instead of being letterboxed into a narrow strip. Returns true only when >=99% of the
+         * central content region ([LiveSecureMask.probeRegion]: status/navigation bars and the Live edge glow excluded) is
+         * exact `#000000`, which is what SurfaceFlinger writes when mirroring a `FLAG_SECURE` / protected
+         * window into a non-secure VirtualDisplay. Throws when
+         * the check itself could not run (mirror unavailable, no frame in time), so a failed probe is never
+         * mistaken for real content. Every resource acquired so far is released on every exit path.
          */
-        private fun probeContentRegionBlack(context: Context): Boolean {
-            val w = 48; val h = 48
-            val probeThread = HandlerThread("audio-live-secure-probe").apply { start() }
-            val reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 2)
+        private fun probeContentRegionBlack(context: Context): Boolean = StagedResources().use { held ->
+            val metrics = screenMetrics(context)
+            val (w, h) = LiveSecureMask.probeSize(metrics.width, metrics.height)
+            val region = LiveSecureMask.probeRegion(w, h)
+            val probeThread = held.own(HandlerThread("audio-live-secure-probe").apply { start() }) { it.quitSafely() }
+            val reader = held.own(android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 2)) { it.close() }
             val result = java.util.concurrent.atomic.AtomicBoolean(false)
             val done = java.util.concurrent.CountDownLatch(1)
             reader.setOnImageAvailableListener({ source ->
@@ -422,12 +405,10 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
                     val buf = plane.buffer
                     val rowStride = plane.rowStride
                     val pixelStride = plane.pixelStride
-                    val yStart = h * 12 / 100; val yEnd = h * 88 / 100
-                    val xStart = w * 5 / 100; val xEnd = w * 95 / 100
                     var total = 0; var black = 0
-                    for(y in yStart until yEnd) {
+                    for(y in region.top until region.bottom) {
                         val rowOff = y * rowStride
-                        for(x in xStart until xEnd) {
+                        for(x in region.left until region.right) {
                             val off = rowOff + x * pixelStride
                             val r = buf.get(off).toInt() and 0xff
                             val g = buf.get(off + 1).toInt() and 0xff
@@ -440,13 +421,12 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
                     done.countDown()
                 }
             }, Handler(probeThread.looper))
-            val vd = context.getSystemService(DisplayManager::class.java).createVirtualDisplay(
+            held.own(context.getSystemService(DisplayManager::class.java).createVirtualDisplay(
                 "taku-live-secure-probe", w, h, 160, reader.surface, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR)
-            return try {
-                if(!done.await(400, java.util.concurrent.TimeUnit.MILLISECONDS)) false else result.get()
-            } finally {
-                runCatching { vd?.release() }; runCatching { reader.close() }; probeThread.quitSafely()
-            }
+                ?: throw AudioFailure("CAPTURE_FAILED", "Secure probe mirror is unavailable")) { it.release() }
+            if(!done.await(400, java.util.concurrent.TimeUnit.MILLISECONDS))
+                throw AudioFailure("CAPTURE_FAILED", "Secure probe produced no frame")
+            result.get()
         }
 
         /**

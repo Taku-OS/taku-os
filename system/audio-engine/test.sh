@@ -79,6 +79,9 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$KOTLINC" system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/LiveCaptureClock.kt \
   system/audio-engine/tests/LiveCaptureClockTest.kt -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-capture-clock.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/live-capture-clock.jar org.agentos.audio.LiveCaptureClockTestKt
+# Screen-share FLAG_SECURE mask decisions and staged probe-resource cleanup (pure policy).
+"$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveSecureMask.kt system/audio-engine/tests/LiveSecureMaskTest.kt -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-secure-mask.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/live-secure-mask.jar org.agentos.audio.LiveSecureMaskTestKt
 # MOSS-Live connection state machine (pure reducer).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/LiveLinkTest.kt -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/live-link.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/live-link.jar org.agentos.audio.LiveLinkTestKt
