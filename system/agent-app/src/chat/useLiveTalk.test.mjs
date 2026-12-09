@@ -122,6 +122,42 @@ test('explicit stop ends Live Talk while unmount only removes its subscription',
   assert.equal(env.actions.length, 1);
 });
 
+test('robot mode: the snapshot carries the robot link, and E-Stop and the camera go to the native session', async t => {
+  const env = environment(t, 'current');
+  // Before any snapshot there is no session to name, so a press does nothing and does not throw.
+  await env.host.result.robotStop();
+  assert.deepEqual(env.actions, []);
+  const live = snapshot('current');
+  env.emit({liveTalk: {...live.liveTalk, provider: 'moss-live'}}); await env.settle();
+  assert.equal(env.host.result.state.robot, undefined);
+  env.emit({liveTalk: {...snapshot('current').liveTalk, provider: 'moss-live', robot: null}}); await env.settle();
+  assert.equal(env.host.result.state.robot, null);
+  const moving = {state: 'moving', reason: '', motion: 'robot_execute_motion'};
+  env.emit({liveTalk: {...snapshot('current').liveTalk, provider: 'moss-live', robot: moving,
+    video: {source: 'camera', active: true, masked: false, reason: null, phase: 'active'}}}); await env.settle();
+  assert.deepEqual(env.host.result.state.robot, moving);
+  assert.equal(env.host.result.state.video.source, 'camera');
+  await env.host.result.setVideo('camera');
+  await env.host.result.robotStop();
+  assert.deepEqual(env.actions, [
+    ['assistant/live-set-video', {sessionId: 'live-1', source: 'camera'}],
+    ['assistant/live-robot-stop', {sessionId: 'live-1'}],
+  ]);
+  // The page showing another conversation still stops the robot of the running session: one press, one call.
+  env.host.threadId = 'another'; env.host.render(); await env.settle();
+  assert.equal(env.host.result.active, false);
+  await env.host.result.setVideo('camera');
+  await env.host.result.robotStop();
+  assert.deepEqual(env.actions.slice(2), [['assistant/live-robot-stop', {sessionId: 'live-1'}]]);
+});
+
+test('a refused E-Stop rejects with the native code instead of looking sent', async t => {
+  const env = environment(t, 'current');
+  env.emit(snapshot('current')); await env.settle();
+  runtime.native.liveAction = async () => '{"ok":false,"code":"SESSION_CHANGED","message":"Live Talk has changed"}';
+  await assert.rejects(env.host.result.robotStop(), error => error.code === 'SESSION_CHANGED');
+});
+
 test('delayed initial state cannot overwrite a native handoff event', async t => {
   const env = environment(t, 'old');
   const initial = snapshot('old', false);
