@@ -526,4 +526,3 @@ class LiveProjectionActivity : Activity() {
         super.onDestroy()
     }
 }
-
