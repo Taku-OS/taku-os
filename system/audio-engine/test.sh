@@ -120,6 +120,10 @@ ROBOT_CP="$LIVE_HTTP_CP:system/audio-engine/out/tests/json-20240303.jar"
   system/audio-engine/src/org/agentos/audio/RobotSettings.kt system/audio-engine/src/org/agentos/audio/RobotLink.kt \
   system/audio-engine/src/org/agentos/audio/RobotControlBridge.kt system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt \
   system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
+  system/audio-engine/src/org/agentos/audio/RobotOwnership.kt \
   -classpath "$ROBOT_CP" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/robot.jar
 "$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotProtocolTestKt
 "$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotControlBridgeTestKt
+# Robot ownership: every ordering of submit outcomes, poll results, cancels and stops over two and three task calls
+# against a small gateway; no orphan motion, no wrong stop, cancel honoured, order, voice, state (RobotOwnership.kt).
+"$JDK/bin/java" -Xmx1g -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotOwnershipTestKt
