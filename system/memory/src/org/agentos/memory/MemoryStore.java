@@ -282,12 +282,39 @@ final class MemoryStore extends SQLiteOpenHelper {
   kvSet("chatSkipped",kept.put(key).toString());
  }
  /** A message memory wrote itself and handed to Taku: a home-feed prompt (either language) or a reminder from the last week. */
- boolean handoff(String text)throws Exception{
+ boolean handoff(String text){
   for(String part:feedPrompts())if(text.contains(part))return true;
-  try(Cursor c=getReadableDatabase().rawQuery("SELECT body FROM nudges WHERE at>=?",new String[]{""+(System.currentTimeMillis()-7*86400000L)})){
-   while(c.moveToNext())for(String line:c.getString(0).split("\n")){String l=line.trim();if(weight(l)>=12&&text.contains(l))return true;}
-  }
+  long since=System.currentTimeMillis()-NUDGE_HANDOFF_MS;
+  for(Map.Entry<Long,String> line:nudgeLines())if(line.getKey()>=since&&text.contains(line.getValue()))return true;
   return false;
+ }
+ static final long NUDGE_HANDOFF_MS=7*86400000L;
+ /**
+  * The lines of the last week's reminders long enough to recognise (weight 12), with when each was sent. Read from the
+  * database once, then kept up to date by saveNudge, so a message does not scan the reminders table.
+  */
+ private volatile List<Map.Entry<Long,String>> nudgeLines;
+ private final Object nudgeLinesLock=new Object();
+ List<Map.Entry<Long,String>> nudgeLines(){
+  List<Map.Entry<Long,String>> out=nudgeLines;if(out!=null)return out;
+  synchronized(nudgeLinesLock){
+   if(nudgeLines!=null)return nudgeLines;
+   out=new ArrayList<>();
+   try(Cursor c=getReadableDatabase().rawQuery("SELECT at,body FROM nudges WHERE at>=?",new String[]{""+(System.currentTimeMillis()-NUDGE_HANDOFF_MS)})){while(c.moveToNext())addNudgeLines(out,c.getLong(0),c.getString(1));}
+   return nudgeLines=Collections.unmodifiableList(out);
+  }
+ }
+ static void addNudgeLines(List<Map.Entry<Long,String>> out,long at,String body){
+  for(String line:body.split("\n")){String l=line.trim();if(weight(l)>=12)out.add(new AbstractMap.SimpleImmutableEntry<>(at,l));}
+ }
+ /** A reminder was just saved: its lines join the cached ones, and lines older than a week leave. */
+ void nudgeSaved(long at,String body){
+  synchronized(nudgeLinesLock){
+   if(nudgeLines==null)return;
+   long since=System.currentTimeMillis()-NUDGE_HANDOFF_MS;List<Map.Entry<Long,String>> out=new ArrayList<>();
+   for(Map.Entry<Long,String> line:nudgeLines)if(line.getKey()>=since)out.add(line);
+   addNudgeLines(out,at,body);nudgeLines=Collections.unmodifiableList(out);
+  }
  }
  private volatile List<String> feedPrompts;
  /** The fixed text of the home-feed prompts in both languages: the longest piece of each, read once. */
@@ -469,7 +496,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  }
  // Previously spoken reminders: settings/suggestions display and duplicate-reminder prevention.
  synchronized long saveNudge(String kind,String title,String body,String anchor,long at){return saveNudge(kind,title,body,anchor,"",at);}
- synchronized long saveNudge(String kind,String title,String body,String anchor,String context,long at){ContentValues v=new ContentValues();v.put("at",at);v.put("kind",kind);v.put("title",bounded(title,120));v.put("body",bounded(body,1200));v.put("anchor",bounded(anchor,120));v.put("context",bounded(context==null?"":context,4000));long id=getWritableDatabase().insert("nudges",null,v);getWritableDatabase().execSQL("DELETE FROM nudges WHERE at<?",new Object[]{at-30L*86400000L});changed();return id;}
+ synchronized long saveNudge(String kind,String title,String body,String anchor,String context,long at){ContentValues v=new ContentValues();v.put("at",at);v.put("kind",kind);v.put("title",bounded(title,120));v.put("body",bounded(body,1200));v.put("anchor",bounded(anchor,120));v.put("context",bounded(context==null?"":context,4000));long id=getWritableDatabase().insert("nudges",null,v);getWritableDatabase().execSQL("DELETE FROM nudges WHERE at<?",new Object[]{at-30L*86400000L});nudgeSaved(at,bounded(body,1200));changed();return id;}
  /** The home-feed card a reminder was published as; `nudge` returns it with the reminder. */
  synchronized void nudgeCard(long id,String card){getWritableDatabase().execSQL("UPDATE nudges SET card=? WHERE id=?",new Object[]{card,id});}
  synchronized JSONArray nudges(long since,int limit)throws Exception{JSONArray a=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT id,at,kind,title,body,anchor,task,card,feedback FROM nudges WHERE at>=? ORDER BY at DESC LIMIT ?",new String[]{""+since,""+limit})){while(c.moveToNext()){JSONArray f=FeedFeedback.parse(c.getString(8));a.put(new JSONObject().put("id",c.getLong(0)).put("at",c.getLong(1)).put("kind",c.getString(2)).put("title",c.getString(3)).put("body",c.getString(4)).put("anchor",c.getString(5)).put("task",c.getString(6)).put("card",c.getString(7)).put("feedback",f).put("reactions",new JSONArray(FeedFeedback.reactions(f))));}}return a;}

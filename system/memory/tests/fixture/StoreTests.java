@@ -279,6 +279,11 @@ public final class StoreTests extends Instrumentation {
   try(android.database.Cursor c=s.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM analysis_queue WHERE id IN (?,?)",new String[]{said.getString("id"),reply.getString("id")})){c.moveToFirst();check(c.getInt(0)==0,"conversation turns skip the analysis queue");}
   String handed=s.context.getString(R.string.feed_ask_prompt,"Mom","Dinner at 7?","You also have a dentist visit at 6");
   check(!turn.apply(new String[]{"u2","user",handed}).getBoolean("stored")&&!turn.apply(new String[]{"u2","assistant","Dinner at 7 works if you leave the dentist by 6:40"}).getBoolean("stored"),"a reminder memory handed to Taku is not kept, nor its reply");
+  s.nudgeLines();
+  s.saveNudge("message","Dentist","Leave by 5:40 for the 6pm dentist visit","","",System.currentTimeMillis());
+  check(turn.apply(new String[]{"s5","user","From Taku Memory: Leave by 5:40 for the 6pm dentist visit"}).getString("reason").equals("handoff"),"a reminder saved after the reminder lines were read is still recognised when handed to Taku");
+  JSONObject asked=turn.apply(new String[]{"s6","user","Is there a good deli near the Vatican for lunch?"}),answered=turn.apply(new String[]{"s6","assistant","Try Pizzarium on Via della Meloria, pizza by the slice"});
+  check(asked.getBoolean("stored")&&answered.getBoolean("stored")&&Recall.takuReplies(s.getReadableDatabase(),java.util.List.of("deli","vatican"),0,Long.MAX_VALUE,10).contains("e:"+answered.getString("id")),"Taku's reply is found through the question it answered, though it repeats none of its words");
   check(!turn.apply(new String[]{"u3","user","The wifi password is hunter2hunter2"}).getBoolean("stored"),"passwords are not kept");
   check(turn.apply(new String[]{"u3","assistant","Saved: hunter2hunter2 for the home network"}).getString("reason").equals("withMessage"),"nor the reply to a message dropped for a secret, which may repeat it");
   String today=java.time.LocalDate.now().toString();

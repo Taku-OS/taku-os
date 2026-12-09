@@ -27,8 +27,9 @@ final class NativeBridge {
   boolean cleanup, workspaceHandback;
   /**
    * The Taku app marked this request as the user's own words ("userWords" on the rpc request: the composer's and the Agent
-   * UI gateway's steers). Other bridge callers (agents, ADB, apps the permission center allows) and the Broker's own calls
-   * are not, so their text is never recorded as the user's (TakuChatMemory).
+   * UI gateway's steers), honoured only from UID 1000 ({@link NativeBridge#userWords}). Other bridge callers (agents, ADB,
+   * apps the permission center allows) and the Broker's own calls are not, so their text is never recorded as the user's
+   * (TakuChatMemory).
    */
   boolean userWords;
   Call(String m,JSONObject p){method=m;params=p;}
@@ -182,6 +183,14 @@ final class NativeBridge {
   return params!=null && params.optString("keyPath").matches("plugins\\.\"[A-Za-z0-9_.@-]+\"\\.enabled")
     && params.opt("value") instanceof Boolean && "upsert".equals(params.optString("mergeStrategy"));
  }
+ /**
+  * Whether an rpc request carries the user's own words: only the Taku app (UID 1000, a signature-checked system app) may
+  * say so. The flag is ignored from root (agents running commands), the shell (ADB) and apps the permission center allows,
+  * which could otherwise have their text recorded as something the user said.
+  */
+ static boolean userWords(int uid, JSONObject input) {
+  return uid == 1000 && input.optBoolean("userWords");
+ }
  static boolean isCallerAuthorized(int uid, JSONObject input, java.util.function.IntPredicate permissionProvider) {
   if (uid == 0 || uid == 1000) return true;
   return pluginClient(input) && (uid == 2000 || permissionProvider.test(uid));
@@ -248,7 +257,7 @@ final class NativeBridge {
      if(params==null)params=new JSONObject();
      if(params.isNull("marketplaceKinds"))params.put("marketplaceKinds",new JSONArray().put("local"));
     }
-    Call call=new Call(method,params);call.userWords=input.optBoolean("userWords");
+    Call call=new Call(method,params);call.userWords=userWords(uid,input);
     if(!enqueue(call))throw new IOException("Runtime is busy. Please retry later");
     answer=call.result.get(40,TimeUnit.SECONDS);
     break;

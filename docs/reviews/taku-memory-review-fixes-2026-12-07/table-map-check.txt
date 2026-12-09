@@ -1,0 +1,1 @@
+TableMapCheck: the table mapped from the APK tokenizes like the file (4 texts); a wrong offset fails the header check

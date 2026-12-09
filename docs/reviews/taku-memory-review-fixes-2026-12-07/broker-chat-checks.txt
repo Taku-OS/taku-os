@@ -14,10 +14,11 @@ ok  a steer into a turn left out (a dining step) or never seen is not kept, and 
 ok  only steers the Taku app marks as the user's words count: not the Broker's notes or other bridge callers, nor a refused steer or one with no typed text
 ok  a message whose task never started a turn is not attached to a later turn
 ok  turns that never complete are forgotten after 64 open turns, newest kept
-ok  once memory answers off, nothing more is sent, however long the chat goes on: no process per minute
+ok  while memory keeps saying off (its maintenance repeats it), nothing more is sent, however long the chat goes on: no process per minute
+ok  when memory says nothing for half an hour (an older memory), one message asks again and its answer holds
 ok  turned on in Taku Memory, the very next message is sent: no blind minute
 ok  turned off, nothing is sent and memory is not asked
 ok  when memory cannot be reached, sending pauses for a minute
 ok  a framed reply that does not parse is not kept as protocol text
 ok  text the protocol shows as plain is kept as written
-TakuChatMemoryCheck: 22 checks passed
+TakuChatMemoryCheck: 23 checks passed

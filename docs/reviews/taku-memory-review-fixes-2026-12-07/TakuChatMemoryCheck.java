@@ -93,22 +93,25 @@ public final class TakuChatMemoryCheck {
   TakuChatMemory.taskTurn(chat("My bike tune-up cost $25"),params(TH));started(TH,"t30");
   settle();
   said(TH,"t30","Reply while off");done(TH,"t30","completed");
-  for(int i=0;i<5;i++){now[0]+=10*60_000;TakuChatMemory.taskTurn(chat("Still chatting "+i),params(TH));started(TH,"off"+i);}
+  for(int i=0;i<6;i++){now[0]+=10*60_000;if(i%2==1)TakuChatMemory.switched(false);TakuChatMemory.taskTurn(chat("Still chatting "+i),params(TH));started(TH,"off"+i);}
   settle();
-  check(MemoryBridge.calls.size()==1&&TakuChatMemory.state==TakuChatMemory.OFF,"once memory answers off, nothing more is sent, however long the chat goes on: no process per minute");
+  check(MemoryBridge.calls.size()==1&&TakuChatMemory.state==TakuChatMemory.OFF,"while memory keeps saying off (its maintenance repeats it), nothing more is sent, however long the chat goes on: no process per minute");
+  now[0]+=TakuChatMemory.OFF_TRUST_MS+1;
+  for(int i=0;i<3;i++){TakuChatMemory.taskTurn(chat("After a long silence "+i),params(TH));started(TH,"quiet"+i);settle();}
+  check(MemoryBridge.calls.size()==2&&TakuChatMemory.state==TakuChatMemory.OFF,"when memory says nothing for half an hour (an older memory), one message asks again and its answer holds");
   MemoryBridge.answer=new JSONObject();TakuChatMemory.switched(true);
   TakuChatMemory.taskTurn(chat("My bike tune-up cost $25"),params(TH));started(TH,"t32");
   settle();
-  check(MemoryBridge.calls.size()==2&&call(1).getString("turn").equals("t32"),"turned on in Taku Memory, the very next message is sent: no blind minute");
+  check(MemoryBridge.calls.size()==3&&call(2).getString("turn").equals("t32"),"turned on in Taku Memory, the very next message is sent: no blind minute");
   TakuChatMemory.switched(false);TakuChatMemory.taskTurn(chat("A message while it is off"),params(TH));started(TH,"t33");
   settle();
-  check(MemoryBridge.calls.size()==2,"turned off, nothing is sent and memory is not asked");
+  check(MemoryBridge.calls.size()==3,"turned off, nothing is sent and memory is not asked");
   TakuChatMemory.switched(true);MemoryBridge.unreachable=true;
   TakuChatMemory.taskTurn(chat("Memory is being updated"),params(TH));started(TH,"t34");settle();
   MemoryBridge.unreachable=false;TakuChatMemory.taskTurn(chat("Right after the failure"),params(TH));started(TH,"t35");settle();
   int before=MemoryBridge.calls.size();now[0]+=TakuChatMemory.UNREACHABLE_MS+1;
   TakuChatMemory.taskTurn(chat("A minute after the failure"),params(TH));started(TH,"t36");settle();
-  check(before==2&&MemoryBridge.calls.size()==3&&call(2).getString("turn").equals("t36"),"when memory cannot be reached, sending pauses for a minute");
+  check(before==3&&MemoryBridge.calls.size()==4&&call(3).getString("turn").equals("t36"),"when memory cannot be reached, sending pauses for a minute");
   check(TakuChatMemory.readable(TH,"t1","@taku.reply/1\n{\"type\":\"begin\" broken").isEmpty(),"a framed reply that does not parse is not kept as protocol text");
   check(TakuChatMemory.readable(TH,"t1","{\"type\":\"note\"} is plain JSON-looking text").startsWith("{"),"text the protocol shows as plain is kept as written");
   System.out.println("TakuChatMemoryCheck: "+n+" checks passed");
