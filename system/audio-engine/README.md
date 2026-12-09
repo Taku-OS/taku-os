@@ -216,7 +216,8 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   the camera is on. Each loss sends one stop. "Moving"
   includes what the gateway reports (`is_moving`, `active_task`): a looping routine, a walk that
   outlasted its call. A task that can no longer be polled is stopped, when it is the task the
-  gateway accepted last (see Order). A heartbeat is not sent while
+  gateway accepted last, and so is the robot when a task command got no usable answer from the
+  gateway (see Ownership). A heartbeat is not sent while
   the driver's worker thread is dead or has not gone round its loop for 2 s.
 - Stop delivery: every stop is tried up to three times, 250 ms apart, on its own thread and
   connection. From the moment a stop is issued no heartbeat is sent until the gateway has
@@ -227,20 +228,61 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
 - Order: robot commands are sent to the gateway one at a time in the order the model issued them. A
   `robot_execute_motion`, `robot_recover` or `robot_play_motion` call that a newer one replaced before
   it was sent is never sent (its answer is `outcome:"preempted"`). Following a started task to its
-  end, heartbeats and stops do not wait in that line. Only the task the gateway accepted last
-  speaks for the robot. When the poll of a task that a newer one has replaced at the gateway fails
-  or answers late, that call ends as `outcome:"preempted"` and nothing else happens: no stop is
-  sent, the published link state does not change and no reminder is armed. If the poll fails while
-  the newer command is still on its way, that command decides: once the gateway accepts it nothing
-  is stopped, and if the gateway refuses it the unfollowed task is stopped. A call the provider
-  cancels (`response.function_call.cancel_requested`) follows the same rule: cancelling the task the
-  gateway accepted last stops the robot, also after a newer command was refused by the gateway and
-  left that task running; cancelling a task a newer one has replaced there stops nothing; and while a
-  newer command is on its way, that command decides in the same way. A task the gateway still runs
-  for a call that is being followed counts as moving (for the stops above, standby and the published
-  `Robot` state with its `motion`) whatever the gateway answered to later commands. `robot_gesture` carries `expected_stop_epoch`
+  end, heartbeats and stops do not wait in that line. `robot_gesture` carries `expected_stop_epoch`
   like the task routes, so the gateway refuses one that arrives after a stop (`409
   superseded_by_stop`, answered as `ROBOT_STOPPED`).
+- Ownership: who holds the robot is the order in which the gateway accepted task commands, never
+  what the model asked for last. `RobotOwnership.kt` holds the rules, and `RobotFastPath` only
+  carries out what it decides. A task call is in one of these states:
+
+  | State | Meaning |
+  |---|---|
+  | Queued | taken in, not sent yet |
+  | Submitting | on the wire, outcome unknown |
+  | Owning | the gateway accepted it last: it holds the robot |
+  | Replaced | the gateway accepted a later task command |
+  | Stopped | a stop was issued while it was on the wire or held the robot |
+  | Refused | the gateway refused it; whatever held the robot before still does |
+  | Lost | no usable answer came back for its submit, so it may be running |
+  | Dropped | never sent: replaced while queued, cancelled, or a stop came first |
+  | Done | its task is over |
+
+  A newer task command that is queued or on the wire is the "command on its way". Two things wait
+  for its outcome and nothing else: a stop that is owed, and the answers of older task calls.
+
+  | Event | Who holds the robot afterwards | Stop | Answer of the call |
+  |---|---|---|---|
+  | the model issues a newer task command | unchanged | none | older commands still Queued will be dropped (`preempted`, quiet) |
+  | the gateway accepts a command | that command; the previous holder is Replaced | an owed stop is cancelled; if the provider cancelled this command while it was on the wire, the stop is owed again | given when its task ends; answers held back for it are released quietly |
+  | the gateway refuses a command | unchanged | none of its own | the refusal, aloud |
+  | a submit gets no usable answer | unknown | owed | `ROBOT_UNREACHABLE`, aloud |
+  | a task ends at the gateway | nobody, if it held the robot | none | holder: its result, aloud; Replaced: quiet |
+  | a task's poll fails | unchanged | owed if it held the robot | holder: `ROBOT_UNREACHABLE`, aloud; Replaced: `preempted`, quiet |
+  | the provider cancels the holder | unchanged | owed | none |
+  | the provider cancels a command on the wire | unchanged | sent at once when no healthy task runs and nothing is on its way; else owed once the gateway accepts it or its answer is lost | none |
+  | the provider cancels a queued command | unchanged; the command is dropped | sent at once when no healthy task runs and nothing is on its way; else none | none |
+  | the provider cancels a Replaced or finished call | unchanged | none | none |
+  | a stop (user, lifecycle, picture, `robot_stop`, or one owed here) | nobody | this stop | commands accepted before it are dropped (`ROBOT_STOPPED`); a result that asked for a next step turns into `ROBOT_STOPPED` |
+  | the connection is lost | nobody (a stop follows) | sent | none |
+
+  "Owed" means sent at once when no command is on its way; otherwise that command decides: the stop
+  is dropped if the gateway accepts it (it replaced the task there) and sent if it is refused, lost,
+  cancelled or dropped. "Aloud" means `response.create` follows the answer and the stall reminders
+  are armed from it; an answer that would be aloud is held back while a command is on its way and
+  becomes quiet if the gateway accepts that command. Held answers are released newest first, so the
+  result of the task that held the robot is the last one the model is asked about. A call the
+  provider cancelled is never answered. So after a refused replacement the old task is still the
+  robot's: cancelling it or losing its poll stops the robot, and its fall, arrival or blocked path
+  asks the model for the next step as usual. After an accepted replacement nothing that comes back
+  for the old task stops the robot, changes the published link state or wakes the model. The newest
+  pending task call that was not replaced at the gateway counts as moving (for the stops above,
+  standby and the published `Robot` state with its `motion`).
+  `tests/robot/RobotOwnershipTest.kt` runs every ordering of these events for two and three task
+  calls against a small gateway and checks: no task moves the robot unfollowed without a stop; no
+  stop is owed to an event of a call that does not hold the robot while a healthy one does; a
+  cancelled call never keeps the robot; the gateway sees commands in order and never a dropped one;
+  the holder's end is answered aloud once and a replaced task's end quietly; the active call is a
+  pending one.
 - Results: how a task ended comes before the robot's posture. `stopped`, `superseded_by_stop`,
   `watchdog_stopped`, `recover_failed`, `failed`, `timeout`, `estop` and `disarm` are reported to the
   user and the model waits for an instruction, also when MOZI is lying on the floor; none of them
