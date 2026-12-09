@@ -28,6 +28,13 @@ public final class ConnectorsTest {
         final JSONArray items = new JSONArray();
         int revision = 1, status = 200, staleOnce;
         String expectedToken = "token-1";
+        boolean dropExecute, hugeExecute;
+
+        synchronized int count(String part) {
+            int count = 0;
+            for (String request : requests) if (request.contains(part)) count++;
+            return count;
+        }
 
         Gateway() throws Exception {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -51,6 +58,10 @@ public final class ConnectorsTest {
                 int code = 200;
                 if (!("Bearer " + expectedToken).equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
                     code = 401; answer = new JSONObject().put("error", "Unauthorized");
+                } else if (dropExecute && path.contains("/tools/execute/")) {
+                    // The request arrived and the connection dies without an answer.
+                    exchange.close();
+                    return;
                 } else if (status != 200) {
                     code = status; answer = new JSONObject().put("error", status == 428 ? "REGISTRATION_REQUIRED" : "failed");
                 } else if (path.startsWith("/integrations/composio/v1/projection/mutations")) {
@@ -75,6 +86,7 @@ public final class ConnectorsTest {
                     answer = new JSONObject().put("redirectUrl", "https://connect.example/" + new JSONObject(body).getString("toolkit") + "/" + requests.size());
                 } else if (path.startsWith("/integrations/composio/v3/tools/execute/")) {
                     answer = new JSONObject().put("successful", true).put("data", new JSONObject().put("echo", new JSONObject(body)));
+                    if (hugeExecute) answer.put("padding", "p".repeat(3 * 1024 * 1024));
                 } else if (path.startsWith("/integrations/composio/v3/tools/")) {
                     String slug = path.substring("/integrations/composio/v3/tools/".length());
                     answer = tool(slug);
@@ -120,6 +132,13 @@ public final class ConnectorsTest {
                     .put("authorityStatus", "ACTIVE").put("accountLabel", label));
             revision++;
         }
+    }
+
+    /** A token shaped like the account's: a JWT whose payload names the user. */
+    private static String jwt(String subject, int issue) throws Exception {
+        java.util.Base64.Encoder encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+        return encoder.encodeToString("{\"alg\":\"none\"}".getBytes(StandardCharsets.UTF_8)) + "."
+                + encoder.encodeToString(new JSONObject().put("sub", subject).put("iat", issue).toString().getBytes(StandardCharsets.UTF_8)) + ".sig" + issue;
     }
 
     private static JSONObject app(JSONObject list, String id) throws Exception {
@@ -276,16 +295,100 @@ public final class ConnectorsTest {
                 check(!field.getString("value").contains("\n"), "control characters are removed");
             }
             check(recipient, "labels read as words");
+            // Everything the tool will run with is on the card: arguments beyond its fields share fields as JSON.
             JSONObject many = new JSONObject();
             for (int index = 0; index < 12; index++) many.put("field" + index, "value " + index);
             JSONObject crowded = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_DELETE_MESSAGE", "destructive", many));
             JSONArray crowdedFields = crowded.getJSONArray("fields");
-            check(crowdedFields.length() == 8 && crowded.getString("confirmLabel").equals("Delete"), "a crowded destructive card still fits");
-            check(crowdedFields.getJSONObject(6).getString("value").equals("6 more details are not shown") && crowdedFields.getJSONObject(7).getString("style").equals("notice"), "it says what it leaves out and warns");
+            check(crowdedFields.length() <= 8 && crowded.getString("confirmLabel").equals("Delete"), "a crowded destructive card still fits");
+            StringBuilder crowdedText = new StringBuilder();
+            for (int index = 0; index < crowdedFields.length(); index++) crowdedText.append(crowdedFields.getJSONObject(index).getString("value")).append('\n');
+            for (int index = 0; index < 12; index++)
+                check(crowdedText.toString().contains("value " + index + "\n") || crowdedText.toString().contains("\"value " + index + "\""), "argument " + index + " is on the card");
+            check(crowdedFields.getJSONObject(crowdedFields.length() - 1).getString("style").equals("notice"), "and it warns");
+            // A long value continues in the next field, never splitting a character, and loses nothing.
+            String longBody = "x".repeat(498) + "\uD83D\uDE00" + "y".repeat(700) + " the hidden end";
+            JSONObject longCard = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("body", longBody)));
+            StringBuilder joined = new StringBuilder();
+            for (int index = 0; index < longCard.getJSONArray("fields").length(); index++) joined.append(longCard.getJSONArray("fields").getJSONObject(index).getString("value"));
+            check(longCard.getJSONArray("fields").length() == 3 && joined.toString().equals(longBody), "a long value is shown whole across fields");
+            check(longCard.getJSONArray("fields").getJSONObject(1).getString("label").equals("Body (2)"), "continued fields are numbered");
+            // What cannot be shown in full is not offered for confirmation at all.
+            check(code(() -> ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("to", "bob@example.com").put("body", "z".repeat(5000)))).equals("TOO_LARGE_TO_CONFIRM"), "an action too long to show is refused");
+            JSONObject wide = new JSONObject();
+            for (int index = 0; index < 30; index++) wide.put("key" + index, "w".repeat(130));
+            check(code(() -> ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", wide)).equals("TOO_LARGE_TO_CONFIRM"), "so are too many arguments");
+            check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("body", "a\u202Eb"))).getJSONArray("fields").getJSONObject(0).getString("value").equals("a b"), "direction overrides are removed");
+            // A read-only conversation reads from connected apps and changes nothing in them.
+            check(ConnectorTools.refusal("readOnly", "write", gmail) != null && ConnectorTools.refusal("readOnly", "destructive", gmail) != null, "read-only blocks changes");
+            check(ConnectorTools.refusal("readOnly", "read", gmail) == null && ConnectorTools.refusal("full", "write", gmail) == null && ConnectorTools.refusal("ask", "write", gmail) == null, "and nothing else");
             check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_CREATE_LABEL", "write", new JSONObject())).getJSONArray("fields").length() == 1, "a card without arguments names the action");
             check(connectors.riskOf("gmail", "GMAIL_SEND_EMAIL").equals("write"), "risk before a card");
             check(code(() -> connectors.riskOf("discord", "DISCORD_SEND")).equals("NOT_CONNECTED"), "no card for an app that is not connected");
             check(code(() -> connectors.riskOf("google-ads", "GOOGLEADS_CREATE_CAMPAIGN")).equals("ACTION_BLOCKED"), "no card for a change to a read-only app");
+
+            // A turn of several tool calls reads the gateway's connections once, not before every call.
+            call(connectors, "list", null);
+            int projections = gateway.count("/v1/projection");
+            for (int index = 0; index < 3; index++)
+                connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "GMAIL_FETCH_EMAILS"));
+            connectors.riskOf("gmail", "GMAIL_SEND_EMAIL");
+            connectors.control(new JSONObject().put("action", "tools").put("id", "gmail"));
+            check(gateway.count("/v1/projection") == projections, "tool calls reuse the last list");
+            now[0] += Connectors.CONNECTED_CHECK_MS + 1;
+            connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "GMAIL_FETCH_EMAILS"));
+            connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "GMAIL_FETCH_EMAILS"));
+            check(gateway.count("/v1/projection") == projections + 1, "and read the connections again after a minute");
+
+            // A change that was sent but not answered may have happened: the failure says so and is not "offline".
+            JSONObject write = new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "GMAIL_SEND_EMAIL").put("confirmed", true);
+            JSONObject fetch = new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "GMAIL_FETCH_EMAILS");
+            gateway.dropExecute = true;
+            check(code(() -> connectors.control(write)).equals("OUTCOME_UNKNOWN"), "a dropped answer to a change is an unknown outcome");
+            check(code(() -> connectors.control(fetch)).equals("OFFLINE"), "a dropped answer to a read is just unreachable");
+            gateway.dropExecute = false;
+            gateway.status = 500;
+            check(code(() -> connectors.control(write)).equals("OUTCOME_UNKNOWN"), "a server failure on a change is an unknown outcome");
+            check(code(() -> connectors.control(fetch)).equals("GATEWAY_ERROR"), "on a read it is a plain failure");
+            gateway.status = 403;
+            check(code(() -> connectors.control(write)).equals("ACTION_BLOCKED"), "a refused change keeps its reason");
+            gateway.status = 200;
+            gateway.hugeExecute = true;
+            try {
+                connectors.control(write);
+                check(false, "an oversized result fails");
+            } catch (Connectors.Failure failure) {
+                check(failure.code.equals("RESULT_TOO_LARGE") && failure.getMessage().contains("Do not run it again"), "an oversized result of a change says the change is done");
+            }
+            gateway.hugeExecute = false;
+
+            // Stored state belongs to one Taku account: the next account never sees or resumes it.
+            File accountDirectory = Files.createTempDirectory("connectors-accounts").toFile();
+            try {
+                String ada = jwt("user-ada", 1), adaRefreshed = jwt("user-ada", 2), bob = jwt("user-bob", 1);
+                check(Connectors.subject(ada).equals(Connectors.subject(adaRefreshed)) && !Connectors.subject(ada).equals(Connectors.subject(bob)), "an account is its token's subject");
+                check(!Connectors.subject("opaque-1").equals(Connectors.subject("opaque-2")), "an unreadable token stands only for itself");
+                String[] signedIn = {ada};
+                Connectors accounts = new Connectors(gateway.base(), force -> signedIn[0] == null ? TakuProxyRelay.TokenResult.error("ERR_AUTH_STATE_INVALID") : TakuProxyRelay.TokenResult.ok(signedIn[0]), accountDirectory, () -> now[0]);
+                gateway.expectedToken = ada;
+                String adaPage = call(accounts, "connect", "discord").getString("authorizeUrl");
+                call(accounts, "connect", "yelp");
+                signedIn[0] = adaRefreshed; gateway.expectedToken = adaRefreshed;
+                JSONObject sameAccount = call(accounts, "list", null);
+                check(app(sameAccount, "discord").getString("state").equals("authorizing") && app(sameAccount, "yelp").getString("state").equals("connected"), "a refreshed token keeps the account's state");
+                signedIn[0] = null;
+                check(app(call(accounts, "list", null), "discord").getString("state").equals("available"), "signed out shows no started sign-in");
+                check(code(() -> call(accounts, "disconnect", "yelp")).equals("SIGN_IN_REQUIRED"), "and changes nothing");
+                signedIn[0] = bob; gateway.expectedToken = bob;
+                JSONObject otherAccount = call(accounts, "list", null);
+                check(app(otherAccount, "discord").getString("state").equals("available") && app(otherAccount, "yelp").getString("state").equals("available"), "another account starts from nothing");
+                check(code(() -> accounts.control(new JSONObject().put("action", "tools").put("id", "yelp"))).equals("NOT_CONNECTED"), "and cannot use what the first switched on");
+                check(!call(accounts, "connect", "discord").getString("authorizeUrl").equals(adaPage), "and gets its own authorization page");
+            } finally {
+                gateway.expectedToken = "token-1";
+                for (File file : accountDirectory.listFiles()) file.delete();
+                accountDirectory.delete();
+            }
 
             // An expired access token is refreshed once and the request retried.
             gateway.expectedToken = "token-2";

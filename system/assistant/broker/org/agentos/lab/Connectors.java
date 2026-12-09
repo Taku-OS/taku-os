@@ -30,7 +30,8 @@ import org.json.JSONObject;
  * No Composio key or service token is kept on the device. Every request carries the account's
  * short-lived access token from the assistant's token socket; the gateway takes the user from it.
  * What is stored here ({@code state.json}, owner-only) is the authorization page of a connection
- * the user started but has not finished, and which no-sign-in apps the user switched on.
+ * the user started but has not finished, and which no-sign-in apps the user switched on. It belongs
+ * to one Taku account: another account signing in starts from nothing.
  *
  * Gateway contract used (Taku Workers TAKU-571):
  * <ul>
@@ -50,6 +51,8 @@ final class Connectors {
     /** A started authorization can be reopened for this long; after it the app offers Connect again. */
     static final long PENDING_MS = 15 * 60_000L;
     private static final long TOOL_CACHE_MS = 10 * 60_000L;
+    /** How long a tool call trusts the last list that showed its app connected before reading the gateway again. */
+    static final long CONNECTED_CHECK_MS = 60_000L;
     private static final int CONNECT_TIMEOUT_MS = 10_000, READ_TIMEOUT_MS = 30_000, EXECUTE_TIMEOUT_MS = 90_000;
     private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024, MAX_RESULT_CHARS = 200_000;
 
@@ -115,6 +118,17 @@ final class Connectors {
         }
     }
 
+    /** Which apps the last list showed connected, for which account and when. */
+    private static final class Checked {
+        final String account;
+        final long at;
+        final java.util.Set<String> connected;
+
+        Checked(String account, long at, java.util.Set<String> connected) {
+            this.account = account; this.at = at; this.connected = connected;
+        }
+    }
+
     interface Clock {
         long now();
     }
@@ -126,6 +140,7 @@ final class Connectors {
     private final Map<String, Cached> toolCache = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
     /** Guards {@code state.json}; never held across a network request, so a slow tool does not block the page. */
     private final Object stateLock = new Object();
+    private volatile Checked checked;
 
     Connectors(String workerBase, TakuProxyRelay.TokenSupplier tokens, File directory, Clock clock) {
         this.base = workerBase.replaceAll("/+$", "") + GATEWAY_PATH;
@@ -197,6 +212,7 @@ final class Connectors {
     private JSONObject list() throws Exception {
         JSONObject projection = null;
         String signInCode = null;
+        String account = account();
         try {
             projection = request("GET", "/v1/projection?refresh=manual", null, READ_TIMEOUT_MS).optJSONObject("projection");
         } catch (Failure failure) {
@@ -214,8 +230,10 @@ final class Connectors {
             else if (status.equals("needs_attention")) attention.putIfAbsent(toolkit, item);
         }
         JSONArray apps = new JSONArray();
+        java.util.Set<String> connectedIds = new java.util.HashSet<>();
         synchronized (stateLock) {
-        JSONObject state = readState();
+        // Signed out, nothing stored is shown: it may be another account's.
+        JSONObject state = readState(projection == null ? null : account);
         JSONObject pending = state.getJSONObject("pending");
         JSONArray enabled = state.getJSONArray("enabled");
         boolean changed = false;
@@ -243,10 +261,12 @@ final class Connectors {
             } else {
                 entry.put("state", "available");
             }
+            if (entry.getString("state").equals("connected")) connectedIds.add(app.id);
             apps.put(entry);
         }
         if (changed) writeState(state);
         }
+        checked = projection == null || account == null ? null : new Checked(account, clock.now(), connectedIds);
         JSONObject result = new JSONObject().put("signedIn", projection != null).put("apps", apps);
         if (signInCode != null) result.put("code", signInCode);
         return result;
@@ -258,21 +278,23 @@ final class Connectors {
      * A no-sign-in app is switched on at once.
      */
     private JSONObject connect(App app) throws Exception {
+        String account = requireAccount();
         if (app.kind == Kind.INSTANT) {
             // Reading the projection proves the account is signed in before the app is switched on.
             request("GET", "/v1/projection", null, READ_TIMEOUT_MS);
             synchronized (stateLock) {
-                JSONObject state = readState();
+                JSONObject state = readState(account);
                 JSONArray enabled = state.getJSONArray("enabled");
                 if (!contains(enabled, app.id)) enabled.put(app.id);
                 writeState(state);
             }
+            checked = null;
             return new JSONObject().put("id", app.id).put("state", "connected");
         }
         long now = clock.now();
         JSONObject started;
         synchronized (stateLock) {
-            started = readState().getJSONObject("pending").optJSONObject(app.id);
+            started = readState(account).getJSONObject("pending").optJSONObject(app.id);
         }
         if (started == null || now - started.optLong("at") > PENDING_MS) {
             JSONObject link = request("POST", "/v1/connections/link",
@@ -281,7 +303,7 @@ final class Connectors {
             if (!url.startsWith("https://")) throw new Failure("GATEWAY_ERROR", "The gateway returned no authorization page");
             started = new JSONObject().put("url", url).put("at", now);
             synchronized (stateLock) {
-                JSONObject state = readState();
+                JSONObject state = readState(account);
                 state.getJSONObject("pending").put(app.id, started);
                 writeState(state);
             }
@@ -291,8 +313,10 @@ final class Connectors {
 
     /** Removes the account's connections to the app (or switches a no-sign-in app off) and forgets a started sign-in. */
     private JSONObject disconnect(App app) throws Exception {
+        String account = requireAccount();
+        checked = null;
         synchronized (stateLock) {
-            JSONObject state = readState();
+            JSONObject state = readState(account);
             state.getJSONObject("pending").remove(app.id);
             JSONArray enabled = state.getJSONArray("enabled");
             for (int index = enabled.length() - 1; index >= 0; index--) if (app.id.equals(enabled.optString(index))) enabled.remove(index);
@@ -327,6 +351,7 @@ final class Connectors {
             }
         }
         toolCache.clear();
+        checked = null;
         return new JSONObject().put("id", app.id).put("state", "available");
     }
 
@@ -369,7 +394,14 @@ final class Connectors {
         }
         JSONObject body = new JSONObject().put("arguments", arguments);
         if (!risk.equals("read")) body.put("confirm", true);
-        JSONObject response = request("POST", "/v3/tools/execute/" + encode(tool.optString("slug", slug)), body, EXECUTE_TIMEOUT_MS);
+        JSONObject response;
+        try {
+            response = request("POST", "/v3/tools/execute/" + encode(tool.optString("slug", slug)), body, EXECUTE_TIMEOUT_MS, !risk.equals("read"));
+        } catch (Failure failure) {
+            // The gateway knows better than the last list: read the connections again next time.
+            if (failure.code.equals("NOT_CONNECTED") || failure.code.equals("SIGN_IN_REQUIRED")) checked = null;
+            throw failure;
+        }
         JSONObject result = new JSONObject().put("id", app.id).put("tool", tool.optString("slug", slug)).put("risk", risk)
                 .put("successful", response.optBoolean("successful", !response.has("error") || response.isNull("error")));
         Object data = response.opt("data");
@@ -409,7 +441,15 @@ final class Connectors {
         return tool;
     }
 
+    /**
+     * A tool call needs its app connected. The last list answers for a minute, so a turn of several
+     * calls reads the gateway's connections once rather than before every call; the gateway still
+     * refuses a call on a connection that went away in between.
+     */
     private void requireConnected(App app) throws Exception {
+        Checked recent = checked;
+        if (recent != null && clock.now() - recent.at < CONNECTED_CHECK_MS && recent.connected.contains(app.id)
+                && recent.account.equals(account())) return;
         JSONArray apps = list().getJSONArray("apps");
         for (int index = 0; index < apps.length(); index++) {
             JSONObject entry = apps.getJSONObject(index);
@@ -462,16 +502,63 @@ final class Connectors {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
+    /** The signed-in account that {@code state.json} is kept for, or null when signed out. */
+    private String account() throws IOException {
+        TakuProxyRelay.TokenResult token = tokens.getAccessToken(false);
+        return token.accessToken == null ? null : subject(token.accessToken);
+    }
+
+    private String requireAccount() throws IOException {
+        TakuProxyRelay.TokenResult token = tokens.getAccessToken(false);
+        if (token.accessToken == null) throw signedOut(token);
+        return subject(token.accessToken);
+    }
+
+    private static Failure signedOut(TakuProxyRelay.TokenResult token) {
+        if (String.valueOf(token.errorCode).equals("ERR_TRANSIENT_OFFLINE")) return new Failure("OFFLINE", "Taku account is unreachable");
+        return new Failure("SIGN_IN_REQUIRED", "Sign in to your Taku account to use connectors");
+    }
+
+    /**
+     * The account an access token belongs to: the {@code sub} of the JWT. A token that is not a
+     * readable JWT stands only for itself, so stored state is never carried to an unknown account.
+     */
+    static String subject(String token) {
+        try {
+            String[] parts = token.split("\\.");
+            if (parts.length == 3) {
+                String subject = new JSONObject(new String(java.util.Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8)).optString("sub");
+                if (!subject.isEmpty()) return "sub:" + subject;
+            }
+        } catch (Exception notJwt) {
+            // Falls through to the token itself.
+        }
+        try {
+            StringBuilder hex = new StringBuilder("token:");
+            for (byte value : java.security.MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)))
+                hex.append(Character.forDigit((value >>> 4) & 15, 16)).append(Character.forDigit(value & 15, 16));
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
     private JSONObject request(String method, String path, JSONObject body, int readTimeout) throws IOException {
+        return request(method, path, body, readTimeout, false);
+    }
+
+    /**
+     * {@code changes}: the request runs a tool that changes something. Once such a request has been
+     * sent, a missing or failed answer does not mean nothing happened, and the failure says so
+     * ({@code OUTCOME_UNKNOWN}) instead of inviting a second run.
+     */
+    private JSONObject request(String method, String path, JSONObject body, int readTimeout, boolean changes) throws IOException {
         TakuProxyRelay.TokenResult token = tokens.getAccessToken(false);
         for (int attempt = 0; ; attempt++) {
-            if (token.accessToken == null) {
-                String code = String.valueOf(token.errorCode);
-                if (code.equals("ERR_TRANSIENT_OFFLINE")) throw new Failure("OFFLINE", "Taku account is unreachable");
-                throw new Failure("SIGN_IN_REQUIRED", "Sign in to your Taku account to use connectors");
-            }
+            if (token.accessToken == null) throw signedOut(token);
             HttpURLConnection connection;
-            int status;
+            int status = 0;
+            boolean sent = false;
             String text;
             try {
                 connection = (HttpURLConnection) URI.create(base + path).toURL().openConnection();
@@ -487,12 +574,18 @@ final class Connectors {
                     connection.setRequestProperty("Content-Type", "application/json");
                     connection.setFixedLengthStreamingMode(bytes.length);
                     connection.getOutputStream().write(bytes);
+                    connection.getOutputStream().flush();
+                    sent = true;
                 }
                 status = connection.getResponseCode();
                 text = read(status >= 400 ? connection.getErrorStream() : connection.getInputStream());
             } catch (Failure failure) {
+                // Too much data came back. For a change that the gateway accepted, the change is done.
+                if (changes && status >= 200 && status < 300)
+                    throw new Failure("RESULT_TOO_LARGE", "The action was carried out, but its result was too large to read. Do not run it again");
                 throw failure;
             } catch (IOException offline) {
+                if (changes && sent) throw unknownOutcome();
                 throw new Failure("OFFLINE", "The connector service is unreachable");
             }
             connection.disconnect();
@@ -507,8 +600,14 @@ final class Connectors {
                 token = tokens.getAccessToken(true);
                 continue;
             }
+            if (changes && status >= 500 && status != 501) throw unknownOutcome();
             throw failure(status, json);
         }
+    }
+
+    private static Failure unknownOutcome() {
+        return new Failure("OUTCOME_UNKNOWN", "The action was sent but no clear answer came back, so it may or may not have happened."
+                + " Do not run it again; check in the app first, for example with a read tool");
     }
 
     private static Failure failure(int status, JSONObject json) {
@@ -541,15 +640,17 @@ final class Connectors {
         }
     }
 
-    private JSONObject readState() throws org.json.JSONException {
+    /** The stored state of {@code account}; empty for no account or when the file is another account's. */
+    private JSONObject readState(String account) throws org.json.JSONException {
         JSONObject state = null;
-        try {
+        if (account != null) try {
             File file = new File(directory, "state.json");
             if (file.isFile()) state = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
         } catch (Exception unreadable) {
             // A damaged file is the same as no started sign-ins: the gateway still knows what is connected.
         }
-        if (state == null) state = new JSONObject();
+        if (state == null || !state.optString("account").equals(account)) state = new JSONObject();
+        if (account != null) state.put("account", account);
         if (state.optJSONObject("pending") == null) state.put("pending", new JSONObject());
         if (state.optJSONArray("enabled") == null) state.put("enabled", new JSONArray());
         return state;

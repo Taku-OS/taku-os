@@ -573,7 +573,7 @@ final class NativeBridge {
   */
  static void connectorTool(CodexAppServer server,Object id,JSONObject params)throws Exception {
   if(!phoneTurnActive(params)){server.nativeReply(id,PhoneNativeTools.failure("This turn has stopped; the connector call was not made"));return;}
-  String name=ConnectorTools.name(params);
+  String name=ConnectorTools.name(params),mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
   JSONObject input=params.optJSONObject("arguments")==null?new JSONObject():params.getJSONObject("arguments");
   connectorWorker(server,id,params,()->{
    if(name.equals("execute")){
@@ -581,6 +581,9 @@ final class NativeBridge {
     if(app==null)throw new Connectors.Failure("UNKNOWN_CONNECTOR","This app is not in the connector list");
     String tool=input.optString("tool"),risk=Connectors.shared().riskOf(app.id,tool);
     if(!risk.equals("read")){
+     // The thread's permission mode holds for outside accounts as it does for the phone.
+     String refusal=ConnectorTools.refusal(mode,risk,app);
+     if(refusal!=null)return PhoneNativeTools.failure(refusal);
      JSONObject toolArguments=ConnectorTools.toolArguments(input);
      JSONObject card=PhoneConfirmation.validate(ConnectorTools.card(app,tool,risk,toolArguments));
      try(CleanupWork.Held held=lock()){

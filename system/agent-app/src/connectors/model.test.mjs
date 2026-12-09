@@ -54,9 +54,15 @@ test('failure codes map to their messages', () => {
   assert.equal(connectorErrorKey('GATEWAY_ERROR'), 'connectorFailed');
 });
 
-test('every app in the broker catalog has a logo, a description and a known category', () => {
+/** The broker's catalog (`Connectors.CATALOG`), read from its source: the one list every copy below must follow. */
+function brokerCatalog() {
   const source = readFileSync(new URL('../../../assistant/broker/org/agentos/lab/Connectors.java', import.meta.url), 'utf8');
-  const catalog = [...source.matchAll(/(?:\bapp\(|new App\()"([a-z0-9-]+)", "[^"]+", "[a-z0-9_]+", "([a-z]+)"/g)].map(match => ({id: match[1], category: match[2]}));
+  return [...source.matchAll(/(?:\bapp\(|new App\()"([a-z0-9-]+)", "([^"]+)", "[a-z0-9_]+", "([a-z]+)"(?:, Kind\.([A-Z]+))?/g)]
+    .map(match => ({id: match[1], name: match[2], category: match[3], kind: match[4] === 'INSTANT' ? 'instant' : 'oauth'}));
+}
+
+test('every app in the broker catalog has a logo, a description and a known category', () => {
+  const catalog = brokerCatalog();
   assert.equal(catalog.length, 22);
   const logos = JSON.parse(readFileSync(new URL('./logos.json', import.meta.url), 'utf8'));
   const titles = connectorSections(catalog.map(entry => app(entry.id, entry.id, entry.category)), '', 'en').map(section => section.title);
@@ -65,14 +71,22 @@ test('every app in the broker catalog has a logo, a description and a known cate
     assert.match(logos[id] ?? '', /^<svg[\s\S]*<\/svg>$/, `${id}: logo`);
     assert.ok(connectorDescriptions[id]?.en && connectorDescriptions[id]?.zh, `${id}: description`);
   }
-  assert.deepEqual(Object.keys(logos).sort(), catalog.map(entry => entry.id).sort(), 'no logo without an app');
+  const ids = catalog.map(entry => entry.id);
+  assert.deepEqual(Object.keys(logos).sort(), [...ids].sort(), 'no logo without an app');
+  assert.deepEqual(Object.keys(connectorDescriptions).sort(), [...ids].sort(), 'no description without an app');
+});
+
+test('the agent documentation lists exactly the broker catalog', () => {
+  const skill = readFileSync(new URL('../../../assistant/assets/skills/taku-open-access/SKILL.md', import.meta.url), 'utf8');
+  const line = skill.split('\n').find(text => text.startsWith('App ids: '));
+  assert.ok(line, 'the Connectors section names the app ids');
+  assert.deepEqual([...line.matchAll(/`([a-z0-9-]+)`/g)].map(match => match[1]), brokerCatalog().map(entry => entry.id));
 });
 
 test('the catalog fixture lists the broker catalog and walks the three states', async () => {
-  const source = readFileSync(new URL('../../../assistant/broker/org/agentos/lab/Connectors.java', import.meta.url), 'utf8');
-  const ids = [...source.matchAll(/(?:\bapp\(|new App\()"([a-z0-9-]+)", "[^"]+", "[a-z0-9_]+", "([a-z]+)"/g)].map(match => `${match[1]}:${match[2]}`);
+  const catalog = brokerCatalog();
   const gateway = createFixtureConnectorGateway('new');
-  assert.deepEqual((await gateway.list()).apps.map(item => `${item.id}:${item.category}`), ids);
+  assert.deepEqual((await gateway.list()).apps.map(({id, name, category, kind}) => ({id, name, category, kind})), catalog, 'same apps, names, categories and kinds, in order');
   assert.equal((await gateway.connect('gmail')).state, 'authorizing');
   assert.equal((await gateway.connect('yelp')).state, 'connected', 'a no-sign-in app connects at once');
   await gateway.disconnect('yelp');

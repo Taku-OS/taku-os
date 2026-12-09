@@ -2,6 +2,7 @@
 import type {ConnectorApp, ConnectorList} from './model';
 import type {ConnectorGateway} from './repository';
 
+/** A copy of the broker's catalog (`Connectors.CATALOG`) for off-device use; `model.test.mjs` fails when it differs. */
 const catalog: [id: string, name: string, category: string, kind?: 'instant'][] = [
   ['gmail', 'Gmail', 'communication'], ['slack', 'Slack', 'communication'], ['discord', 'Discord', 'communication'],
   ['zoom', 'Zoom', 'communication'], ['google-meet', 'Google Meet', 'communication'],

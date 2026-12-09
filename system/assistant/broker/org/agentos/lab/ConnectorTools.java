@@ -32,7 +32,8 @@ final class ConnectorTools {
         tools.put(tool("execute",
                 "Run one tool of a connected app with the user's account. Read tools run at once."
                         + " A tool that creates, changes, sends or deletes something first shows the user a confirmation card with these exact arguments and runs only if they confirm;"
-                        + " if they decline or ask for changes, do not retry unchanged. Never claim an action happened unless the result says successful.",
+                        + " if they decline or ask for changes, do not retry unchanged. The card shows every argument in full, so an action with more than about 3,500 characters of arguments is refused (TOO_LARGE_TO_CONFIRM): keep it short or split it."
+                        + " Never claim an action happened unless the result says successful, and never repeat an action whose result is OUTCOME_UNKNOWN without first checking whether it happened.",
                 new JSONObject()
                         .put("app", new JSONObject().put("type", "string").put("maxLength", 40).put("description", "App id from list_apps"))
                         .put("tool", new JSONObject().put("type", "string").put("maxLength", 160).put("description", "Tool name from search_tools"))
@@ -112,37 +113,82 @@ final class ConnectorTools {
         }
     }
 
+    /** What {@code PhoneConfirmation} accepts: this many fields, each value this many UTF-16 units. */
+    private static final int CARD_FIELDS = 8, FIELD_CHARS = 500;
+
     /**
      * The confirmation card ({@code PhoneConfirmation} shape) for a tool that changes something:
-     * the app and action as the title, then the arguments the tool will run with as facts.
+     * the app and action as the title, then every argument the tool will run with, in full.
+     *
+     * The user confirms what the card shows, so nothing is cut: a long value continues in the next
+     * field, and arguments beyond the fields the card has are shown together as JSON. An action
+     * that still does not fit is refused ({@code TOO_LARGE_TO_CONFIRM}) rather than shown in part.
+     * Only arguments with no value (null or empty text) are left out.
      */
     static JSONObject card(Connectors.App app, String tool, String risk, JSONObject arguments) throws Exception {
         String action = action(app, tool);
         boolean destructive = risk.equals("destructive");
-        // PhoneConfirmation shows at most 8 fields; a destructive action keeps one for its warning.
-        int capacity = destructive ? 7 : 8;
-        java.util.List<JSONObject> facts = new java.util.ArrayList<>();
-        for (java.util.Iterator<String> keys = arguments.keys(); keys.hasNext();) {
-            String key = keys.next();
-            Object value = arguments.opt(key);
-            String text = value == null || JSONObject.NULL.equals(value) ? "" : value instanceof String ? (String) value : value.toString();
-            text = clean(text, 500);
-            if (!text.isEmpty()) facts.add(new JSONObject().put("label", clean(label(key), 80)).put("value", text).put("style", "fact"));
+        // A destructive action keeps one field for its warning.
+        int capacity = destructive ? CARD_FIELDS - 1 : CARD_FIELDS;
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        long size = 0;
+        for (java.util.Iterator<String> names = arguments.keys(); names.hasNext();) {
+            String key = names.next();
+            String text = shown(arguments.opt(key));
+            if (text.isEmpty()) continue;
+            keys.add(key);
+            size += text.length();
         }
+        java.util.List<JSONObject> rows = null;
+        if (keys.isEmpty()) {
+            rows = java.util.List.of(new JSONObject().put("label", "Action").put("value", cap(action, FIELD_CHARS)).put("style", "fact"));
+        } else if (size <= (long) capacity * FIELD_CHARS) {
+            // As many arguments as possible get a field of their own; the rest share fields as JSON.
+            for (int own = keys.size(); own >= 0 && rows == null; own--) {
+                java.util.List<JSONObject> attempt = new java.util.ArrayList<>();
+                for (String key : keys.subList(0, own)) fields(attempt, label(key), shown(arguments.opt(key)));
+                if (own < keys.size()) {
+                    JSONObject rest = new JSONObject();
+                    for (String key : keys.subList(own, keys.size())) rest.put(key, arguments.opt(key));
+                    fields(attempt, "Other details", clean(rest.toString()));
+                }
+                if (attempt.size() <= capacity) rows = attempt;
+            }
+        }
+        if (rows == null) throw new Connectors.Failure("TOO_LARGE_TO_CONFIRM", "This action has more detail than the confirmation card can show the user in full (at most "
+                + capacity + " fields of " + FIELD_CHARS + " characters). Nothing was run. Shorten it or split it into smaller actions");
         JSONArray fields = new JSONArray();
-        if (facts.isEmpty()) {
-            fields.put(new JSONObject().put("label", "Action").put("value", action).put("style", "fact"));
-        } else if (facts.size() <= capacity) {
-            for (JSONObject fact : facts) fields.put(fact);
-        } else {
-            // The card says so when it cannot show everything the tool will run with.
-            for (JSONObject fact : facts.subList(0, capacity - 1)) fields.put(fact);
-            fields.put(new JSONObject().put("label", "More").put("value", (facts.size() - capacity + 1) + " more details are not shown").put("style", "notice"));
-        }
+        for (JSONObject row : rows) fields.put(row);
         if (destructive) fields.put(new JSONObject().put("label", "Note").put("value", "This removes something and may not be reversible").put("style", "notice"));
-        return new JSONObject().put("title", clean(app.name + ": " + action, 120))
-                .put("summary", clean("Taku will do this in your " + app.name + " account.", 300))
+        return new JSONObject().put("title", cap(clean(app.name + ": " + action), 120))
+                .put("summary", cap(clean("Taku will do this in your " + app.name + " account."), 300))
                 .put("fields", fields).put("confirmLabel", destructive ? "Delete" : "Confirm");
+    }
+
+    /** One field for {@code text}, or several when it is longer than a field: "Body", "Body (2)", ... */
+    private static void fields(java.util.List<JSONObject> rows, String label, String text) throws Exception {
+        String name = cap(clean(label).isEmpty() ? "Value" : clean(label), 70);
+        for (int start = 0, part = 1; start < text.length(); part++) {
+            int end = Math.min(start + FIELD_CHARS, text.length());
+            // Never split a character outside the basic plane across two fields.
+            if (end < text.length() && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+            rows.add(new JSONObject().put("label", part == 1 ? name : name + " (" + part + ")").put("value", text.substring(start, end)).put("style", "fact"));
+            start = end;
+        }
+    }
+
+    /** An argument's value as the card shows it; empty for no value. */
+    private static String shown(Object value) {
+        return value == null || JSONObject.NULL.equals(value) ? "" : clean(value instanceof String ? (String) value : value.toString());
+    }
+
+    /**
+     * Why a tool of this risk may not run in a conversation of this permission mode, or null when
+     * it may. A read-only conversation still reads from connected apps but changes nothing in them.
+     */
+    static String refusal(String mode, String risk, Connectors.App app) {
+        return "readOnly".equals(mode) && !risk.equals("read")
+                ? "This conversation is read-only; the " + app.name + " action was blocked. Nothing was run" : null;
     }
 
     /** {@code GMAIL_SEND_EMAIL} as "Send email": the tool name without its app prefix, in plain words. */
@@ -159,12 +205,27 @@ final class ConnectorTools {
         return words.isEmpty() ? key : words.substring(0, 1).toUpperCase(Locale.ROOT) + words.substring(1);
     }
 
-    private static String clean(String value, int limit) {
+    /**
+     * Text as one line of plain characters: line breaks, other control characters and
+     * direction overrides (which can reorder what is displayed) become spaces, runs of space collapse.
+     */
+    private static String clean(String value) {
         StringBuilder text = new StringBuilder();
-        value.codePoints().forEach(point -> text.appendCodePoint(Character.isISOControl(point) ? ' ' : point));
-        String result = text.toString().trim();
-        if (result.codePointCount(0, result.length()) <= limit) return result;
-        return result.substring(0, result.offsetByCodePoints(0, limit - 1)) + "…";
+        value.codePoints().forEach(point -> {
+            boolean space = Character.isISOControl(point) || Character.isWhitespace(point) || Character.isSpaceChar(point)
+                    || point >= 0x202A && point <= 0x202E || point >= 0x2066 && point <= 0x2069;
+            if (!space) text.appendCodePoint(point);
+            else if (text.length() > 0 && text.charAt(text.length() - 1) != ' ') text.append(' ');
+        });
+        return text.toString().trim();
+    }
+
+    /** At most {@code limit} UTF-16 units, as {@code PhoneConfirmation} counts them; a cut ends in an ellipsis. */
+    private static String cap(String value, int limit) {
+        if (value.length() <= limit) return value;
+        int end = limit - 1;
+        if (Character.isHighSurrogate(value.charAt(end - 1))) end--;
+        return value.substring(0, end).trim() + "…";
     }
 
     /** What the model reads when a connectors call fails: the stable code and what to do about it. */
