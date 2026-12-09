@@ -249,7 +249,11 @@ class FetchTest(unittest.TestCase):
 
 
 class FakeDevice:
-    """adb double: `sync` copies the staged partition tree, `sha256sum` hashes what it holds."""
+    """adb double: `sync` copies the staged partition tree, `sha256sum` hashes what it holds.
+
+    Like a userdebug device, adbd starts (and comes back after a reboot) as the shell UID:
+    remount, sync, kill and stop/start are refused until `adb root`.
+    """
 
     def __init__(self, remount_output='remount succeeded\n'):
         self.calls = []
@@ -262,18 +266,27 @@ class FakeDevice:
         self.pids = {'com.android.systemui': ['100'], 'system_server': ['50'],
                      'com.android.launcher3': ['200']}
         self.remount_output = remount_output
+        self.rooted = False
         self.props = {'ro.product.device': 'tokay', 'ro.build.type': 'userdebug',
                       'sys.boot_completed': '1'}
 
     def __call__(self, *args, check=True, env=None):
         self.calls.append((args, env))
+        if args[0] == 'root':
+            self.rooted = True
+            return 'restarting adbd as root\n'
         if args[0] == 'remount':
+            if not self.rooted:
+                return 'Not running as root. Try "adb root" first.\n'
             return self.remount_output  # A reboot request repeats until the device reboots.
         if args[0] == 'reboot':
             self.remount_output = 'remount succeeded\n'
+            self.rooted = False
         if args[0] == 'get-state':
             return 'device\n'
         if args[0] == 'sync':
+            if not self.rooted:
+                raise RuntimeError('adb sync exited 1: remote couldn\'t create file: Permission denied')
             if self.sync_failures:
                 self.sync_failures -= 1
                 raise RuntimeError('adb sync exited 1: protocol fault (could not read status)')
@@ -298,6 +311,9 @@ class FakeDevice:
             return self.props[command.split()[1]]
         if command.startswith('pidof '):
             return ' '.join(self.pids.get(command.split()[1], []))
+        if (command.startswith('kill ') or command in ('stop', 'start')) and not self.rooted:
+            # shell (UID 2000) may not signal app/system processes or write ctl.stop/ctl.start.
+            raise RuntimeError(f'adb shell {command} exited 1: Operation not permitted')
         if command.startswith('kill ') and self.kill_failures:
             self.kill_failures -= 1
             raise RuntimeError("adb exited 1: error: device '%s' not found" % 'X')
@@ -346,7 +362,9 @@ class DeviceFlowTest(unittest.TestCase):
         device = FakeDevice()
         manifest = {'files': [{'path': 'system_ext/priv-app/SystemUI/SystemUI.apk'},
                               {'path': 'system_ext/priv-app/SystemUI/oat/arm64/SystemUI.odex'}]}
+        l2.ensure_root(device)  # remount() always roots first
         self.assertEqual(l2.sync(device, Path('/staging/SystemUI'), manifest), ['system_ext'])
+        device.rooted = False  # restart() must not depend on that
         sync_call, = [c for c in device.calls if c[0][0] == 'sync']
         self.assertEqual(sync_call, (('sync', 'system_ext'), {'ANDROID_PRODUCT_OUT': '/staging/SystemUI'}))
         self.assertEqual(l2.restart(device, 'SystemUI', 5), ['101'])
@@ -371,6 +389,7 @@ class RetryFlowTest(Workspace):
 
     def setUp(self):
         super().setUp()
+        self.module = 'SystemUI'
         self.module_info({'SystemUI': {'installed': [f'{PRODUCT}/{self.APK}']}})
         self.write(self.APK, 'v1', age=7200)
         self.write(self.ODEX, 'v1 odex', age=7200)
@@ -399,7 +418,7 @@ class RetryFlowTest(Workspace):
         select.export(args.module, marker, Path(PRODUCT), Path(builder.export_dir), 1.0)
 
     def main(self, *extra):
-        return l2.main(['SystemUI', '--serial', 'X', '--export-dir', str(self.root / 'export'),
+        return l2.main([self.module, '--serial', 'X', '--export-dir', str(self.root / 'export'),
                         '--staging', str(self.root / 'staging'), '--timeout', '2', *extra])
 
     def device_actions(self):
@@ -458,7 +477,7 @@ class RetryFlowTest(Workspace):
         before = self.device.pids['com.android.systemui']
         report = self.root / 'report.json'
         self.assertEqual(self.main('--report', str(report)), 0)
-        self.assertEqual(self.device_actions(), [], 'no root/remount/sync when every sha256 matches')
+        self.assertEqual(self.device_actions(), ['root'], 'no remount/sync when every sha256 matches')
         self.assertNotEqual(self.device.pids['com.android.systemui'], before)
         result = json.loads(report.read_text())
         self.assertEqual(result['pending'], [])
@@ -484,6 +503,40 @@ class RetryFlowTest(Workspace):
                 self.assertNotIn('sync', self.device_actions())
                 self.assertEqual(json.loads(report.read_text())['newPid'],
                                  self.device.pids['com.android.systemui'])
+
+    def test_restart_only_rerun_regains_root_after_adbd_falls_back_to_shell(self):
+        for module, apk, odex, process in (
+                ('SystemUI', self.APK, self.ODEX, 'com.android.systemui'),
+                ('services', 'system/framework/services.jar', 'system/framework/oat/arm64/services.odex',
+                 'system_server')):
+            with self.subTest(module=module):
+                self.module, self.APK, self.ODEX = module, apk, odex
+                self.module_info({module: {'installed': [f'{PRODUCT}/{apk}']}})
+                self.write(apk, 'v1', age=7200)
+                self.write(odex, 'v1 odex', age=7200)
+                self.builds = ['v2', 'v2']
+                self.device.kill_failures = int(module == 'SystemUI')  # files land, restart fails
+                if module == 'services':
+                    real_shell = FakeDevice.shell
+
+                    def stop_drops(device, command, check=True, state={'failed': False}):
+                        if command == 'stop' and not state['failed']:
+                            state['failed'] = True
+                            raise RuntimeError("adb exited 1: error: device 'X' not found")
+                        return real_shell(device, command, check)
+                    self.device.shell = stop_drops.__get__(self.device)
+                with self.assertRaises(RuntimeError):
+                    self.main()
+                self.assert_delivered('v2')
+                self.device.rooted = False  # USB reconnect / adbd restart: back to the shell UID
+                self.device.calls.clear()
+                before = self.device.pids[process]
+                report = self.root / 'report.json'
+                self.assertEqual(self.main('--report', str(report)), 0)
+                self.assertEqual(self.device_actions(), ['root'])
+                self.assertNotEqual(self.device.pids[process], before)
+                self.assertEqual(json.loads(report.read_text())['newPid'], self.device.pids[process])
+                self.device.shell = FakeDevice.shell.__get__(self.device)
 
     def test_interrupted_export_is_carried_in_full_by_a_no_op_rerun(self):
         self.builds = ['v1']  # nothing rebuilt: a valid, empty previous manifest

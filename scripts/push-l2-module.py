@@ -205,9 +205,14 @@ def check_device(device, expect):
         raise ValueError(f'adb remount needs a userdebug/eng build, found {build_type}')
 
 
-def remount(device, allow_reboot):
+def ensure_root(device):
+    """adbd falls back to the shell UID after a reconnect or reboot; kill/stop/start need root."""
     device('root')
     device('wait-for-device')
+
+
+def remount(device, allow_reboot):
+    ensure_root(device)
     output = device('remount', check=False)
     if 'reboot' in output.lower() and 'remount succeeded' not in output.lower():
         if not allow_reboot:
@@ -218,8 +223,7 @@ def remount(device, allow_reboot):
         device('reboot')
         device('wait-for-device')
         device.wait(lambda: device.shell('getprop sys.boot_completed', check=False) == '1', 300, 'boot')
-        device('root')
-        device('wait-for-device')
+        ensure_root(device)
         output = device('remount')
     if 'remount succeeded' not in output.lower():
         raise ValueError('adb remount failed: ' + output.strip()[-500:])
@@ -251,6 +255,8 @@ def sync(device, staging, manifest):
 
 def restart(device, module, timeout):
     strategy, process = MODULES[module]
+    # A restart-only rerun skips remount, so it must not rely on remount having rooted adbd.
+    ensure_root(device)
     before = device.pid(process)
     if strategy == 'framework':
         device.shell('stop')
