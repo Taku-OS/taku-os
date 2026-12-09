@@ -88,7 +88,7 @@
     "system/audio-engine/src/org/agentos/audio/LiveConnectHttp.kt": "d95e416fc7c4af5fd48f0a3e79959de9784c594581f0a2e9f6c21692de32730a",
     "system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt": "219477b01d3edf79ee5885f175611fee0ead906efc041836a2c6ce3b939a5d42",
     "system/audio-engine/src/org/agentos/audio/LiveLink.kt": "019d9648fee6fd8afc1490a7ef00da881d8e844a0da6b5049ef414949ee5ac9d",
-    "system/audio-engine/src/org/agentos/audio/LiveSecureMask.kt": "d468534a3f6d68b34df30ab4f7eca5a62faeedc76c32746f7d63d050d8f92b6f",
+    "system/audio-engine/src/org/agentos/audio/LiveSecureMask.kt": "221dfcd1de7500aadbc6144571b78a4e35ca2e1dd8147b5bfbc05caba5ae0412",
     "system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt": "447b8637f53786e7b45ed2f4c9e8d292c87587ef3b73d33d7ac36a87f28cfbcc",
     "system/audio-engine/src/org/agentos/audio/LiveTransitionLog.kt": "e069949cbe654dd8686f6106876f0790b416c4dc7306fc3537a1878dfe8cf3ab",
     "system/audio-engine/src/org/agentos/audio/LiveVideoIo.kt": "c69c41873ec0dae4b99b3b72c43fc6555a79972084f0019222a64fef52f761cf",
@@ -126,12 +126,12 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "3ba4aebc731ab0d3a0efef1c428e7fd2e21df4635be50d29e83e729d54a614c6",
+      "sha256": "20a1851760e0ab5473bf153c46d1c1b6f84eda6218c7011b05a5e785def8094a",
       "bytes": 34908140
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "bfdd339e9c7991e356da3ae2d11553fa10472ca511f30ee6164f3c2790b6c704",
+      "sha256": "c883228dc20608a615906f7bb580398786ffec138bdf453ffc84f0ca48a2ece1",
       "bytes": 1812179
     },
     {
@@ -2119,7 +2119,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "22c3544cc972671c202ccca2ee403af9c74a38d9725f4bd4d719a4d1c94a2e41",
+    "classes.dex": "d3ba7e97994fb5ead333c188627e89097a96a019a735c7e795b3232f805480ad",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
     "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f",
