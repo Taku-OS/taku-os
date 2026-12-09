@@ -33,3 +33,9 @@ b515282f7f0b0b2a85fa6d3d46cb0ba0ce9f6ef4:image/runtime-assets.lock.json:generic-
 1f368f6bbb098f7bca1bd62a0a051118f58b63f1:system/tryon/app/src/org/taku/tryon/data/FalKeyStore.java:generic-api-key:17
 # Live Talk open fixture: `requestKey` is a synthetic RFC 4122 example UUID, not a credential.
 f41c82e5cb260df9a6559be95da3e3ac4a0ecf4b:system/audio-engine/tests/AudioParametersLiveTest.kt:generic-api-key:59
+# CON-579: SHA-256 digests of AudioOpenAccessProvider.kt / RobotOpenAccess.kt in the audio ROM input lock.
+2020cfc9b416134b0fee76b66762ebc9c66aae6b:system/audio-engine/rom-input-lock.json:generic-api-key:59
+42f5db6335eb7c16083514c455e83804bc9ee2b0:system/audio-engine/rom-input-lock.json:generic-api-key:114
+42f5db6335eb7c16083514c455e83804bc9ee2b0:system/audio-engine/rom-input-lock.json:generic-api-key:59
+9febd1e19da59c098e242a43231acad3d65eeada:system/audio-engine/rom-input-lock.json:generic-api-key:112
+9febd1e19da59c098e242a43231acad3d65eeada:system/audio-engine/rom-input-lock.json:generic-api-key:59
