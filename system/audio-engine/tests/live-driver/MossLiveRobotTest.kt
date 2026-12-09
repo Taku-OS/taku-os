@@ -64,6 +64,12 @@ private class FakeLink : RobotLink {
   var beforeStart: ((String) -> Unit)? = null
   /** A recovery brings MOZI back to STAND; off models one that fails. */
   var recoverStands = true
+  /** Answers the long-poll of a task itself (and may block first); null leaves it to the script below. */
+  var poll: ((String) -> RobotReply?)? = null
+  /** A finished task as the gateway reports it, with the robot state [state] or the current one. */
+  fun finished(taskId: String, outcome: String, state: JSONObject? = null) = RobotReply("", JSONObject().put("ok", true).put("task", JSONObject()
+    .put("task_id", taskId).put("kind", "execute_motion").put("status", "done").put("outcome", outcome).put("ok", outcome == "arrived")
+    .put("steps_completed", 1).put("steps_total", 1).put("plan_summary", "plan").put("state", state ?: robotState())))
   private var tasks = 0
   private fun robotState(): JSONObject = JSONObject().put("mozi_mode", mode).put("is_moving", moving).put("fallen", mode == "FALLEN").put("stop_epoch", epoch)
     .put("cmd_seq", 1).put("vision_only", true).put("nav_status", "idle")
@@ -103,6 +109,7 @@ private class FakeLink : RobotLink {
     return answer(JSONObject().put("gesture", args.optString("gesture")).put("state", robotState()))
   }
   override fun awaitTask(taskId: String, budgetMs: Long, cancelled: () -> Boolean): RobotReply {
+    poll?.invoke(taskId)?.let { return it }
     if(pollFail.isNotEmpty()) return RobotReply(pollFail, error = "scripted")
     val kind = started.last().first
     val result = if(outcome != "arrived") outcome else if(kind == "recover") "recovered" else if(kind == "play_motion") "finished" else "arrived"
@@ -359,9 +366,115 @@ private fun submissionOrder() {
   println("PASS submission order (M4): reversed scheduling, a slow state read and a slow submit never let an older command land after a newer one; a stop does not queue")
 }
 
+/** Tasks on threads of their own, like production. A stop runs where it is issued, so it is over before the call that caused it is answered. */
+private class TaskThreads : RobotFastPath.Runner {
+  override fun stop(block: () -> Unit) = block()
+  override fun task(block: () -> Unit) { Thread(block).apply { isDaemon = true }.start() }
+  override fun heartbeat(intervalMs: Long, beat: () -> Boolean) {}
+  override fun pause(ms: Long) {}
+}
+
+/** The real fast path on real threads over a gateway whose long-polls the test holds and answers one by one. */
+private class Bench {
+  class Poll {
+    val entered = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    @Volatile var reply: (() -> RobotReply)? = null
+  }
+  val link = FakeLink()
+  val outputs = java.util.concurrent.LinkedBlockingQueue<RobotFastPath.Signal.Output>()
+  val states = java.util.Collections.synchronizedList(ArrayList<LiveAudioEvent.Robot>())
+  val fast = RobotFastPath(RobotMode(link, 4, TaskThreads())) {
+    if(it is RobotFastPath.Signal.Output) outputs.add(it) else if(it is RobotFastPath.Signal.State) states.add(it.event)
+  }
+  private val polls = java.util.concurrent.ConcurrentHashMap<String, Poll>()
+  private fun poll(task: String) = polls.getOrPut(task) { Poll() }
+  init {
+    link.poll = { task -> poll(task).let { it.entered.countDown(); check(it.release.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "poll of $task never answered" }; it.reply!!() } }
+  }
+  /** Waits until the gateway is being polled for [task]. */
+  fun polled(task: String) = check(poll(task).entered.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "fixture: $task is not being followed" }
+  /** The poll of [task] ends with [reply] now. */
+  fun answer(task: String, reply: () -> RobotReply) { poll(task).let { it.reply = reply; it.release.countDown() } }
+  fun lose(task: String) = answer(task) { RobotReply(RobotCodes.UNREACHABLE, error = "SocketTimeoutException") }
+  fun output(id: String): RobotFastPath.Signal.Output =
+    (outputs.poll(5, java.util.concurrent.TimeUnit.SECONDS) ?: error("no answer for $id within 5 s")).also { check(it.callId == id) { "expected the answer of $id, got ${it.callId}: ${it.result.output}" } }
+  /** "Forward" is under way and followed; "no, turn left" replaced it at the gateway and is followed too. */
+  fun replaced() {
+    fast.toolCall(1L, "old", MossRobotProtocol.EXECUTE_MOTION, """{"intent":"drive","distance_cm":30}"""); polled("t-1")
+    fast.toolCall(1L, "new", MossRobotProtocol.EXECUTE_MOTION, """{"intent":"turn","angle_deg":-30}"""); polled("t-2")
+    check(link.order == listOf("execute_motion:drive", "execute_motion:turn")) { "fixture: both reached the gateway in order: ${link.order}" }
+  }
+}
+
+/** CON579-R2-M1: what comes back late for a task a newer one replaced ends that call only. */
+private fun replacedTaskPoll() {
+  // The old task's poll connection times out while the new task runs.
+  val late = Bench(); late.replaced()
+  val shown = late.fast.status()
+  check(shown == LiveAudioEvent.Robot("moving", "", MossRobotProtocol.EXECUTE_MOTION)) { "fixture: the page shows the robot moving: $shown" }
+  late.lose("t-1")
+  val old = late.output("old")
+  check(late.link.stops == 0 && late.link.order == listOf("execute_motion:drive", "execute_motion:turn")) { "the replaced task's lost poll does not stop the new task: ${late.link.order}" }
+  check(old.result.output.getString("outcome") == "preempted" && !old.reply) { "the old call ends quietly as replaced: ${old.result.output}" }
+  check(late.fast.moving() && late.fast.status() == shown && late.states.none { it.state == "unreachable" }) { "the link state is still the new task's: ${late.states}" }
+  late.answer("t-2") { late.link.finished("t-2", "arrived") }
+  val done = late.output("new")
+  check(done.result.output.getBoolean("ok") && done.result.output.getString("outcome") == "arrived" && done.reply && late.link.stops == 0) { "the new task ends normally and is reported: ${done.result.output}" }
+
+  // The task that owns the robot loses its poll: that still stops the robot.
+  val own = Bench(); own.replaced()
+  own.lose("t-2")
+  val lost = own.output("new")
+  check(own.link.stops == 1 && own.link.order.last() == "stop") { "the running task's lost poll stops the robot: ${own.link.order}" }
+  check(lost.result.output.getString("code") == RobotCodes.UNREACHABLE && lost.reply) { "and is reported as it is: ${lost.result.output}" }
+  own.answer("t-1") { own.link.finished("t-1", "preempted") }
+  check(!own.output("old").reply && own.link.stops == 1) { "the replaced call's answer adds nothing" }
+
+  // The old poll answers after the new task is over: neither its state nor its result is the robot's any more.
+  val after = Bench(); after.replaced()
+  after.answer("t-2") { after.link.finished("t-2", "arrived") }
+  val arrived = after.output("new")
+  after.fast.delivered(arrived, SystemClock.now)
+  val idle = after.fast.status()
+  check(idle.state == "ready" && !after.fast.moving()) { "fixture: the new task arrived: $idle" }
+  val stale = JSONObject().put("mozi_mode", "FALLEN").put("fallen", true).put("is_moving", true).put("stop_epoch", after.link.epoch)
+  after.answer("t-1") { after.link.finished("t-1", "preempted", stale) }
+  val quiet = after.output("old")
+  after.fast.delivered(quiet, SystemClock.now)
+  check(after.fast.status() == idle && !after.fast.moving() && after.states.none { it.state == "fallen" }) { "a replaced task's last state is not published: ${after.states}" }
+  check(after.fast.nudge(SystemClock.now + RobotStallGuard.MOVE_SILENCE_MS + 1, speaking = false) == MossRobotProtocol.NUDGE_MOVE) { "the new task's result is still the one being watched" }
+  val gone = Bench(); gone.replaced()
+  gone.answer("t-2") { gone.link.finished("t-2", "arrived") }; gone.output("new")
+  gone.lose("t-1"); gone.output("old")
+  check(gone.link.stops == 0 && gone.states.none { it.state == "unreachable" }) { "a poll lost after the new task ended stops nothing: ${gone.states}" }
+
+  // The old poll fails while the new command is on its way to the gateway: the new command decides.
+  fun onTheWay(): Pair<Bench, java.util.concurrent.CountDownLatch> {
+    val bench = Bench()
+    bench.fast.toolCall(1L, "old", MossRobotProtocol.EXECUTE_MOTION, """{"intent":"drive","distance_cm":30}"""); bench.polled("t-1")
+    val sending = java.util.concurrent.CountDownLatch(1); val arrive = java.util.concurrent.CountDownLatch(1)
+    bench.link.beforeStart = { bench.link.beforeStart = null; sending.countDown(); check(arrive.await(5, java.util.concurrent.TimeUnit.SECONDS)) }
+    bench.fast.toolCall(1L, "new", MossRobotProtocol.EXECUTE_MOTION, """{"intent":"turn","angle_deg":-30}""")
+    check(sending.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "fixture: the new command left the phone" }
+    bench.lose("t-1")
+    check(!bench.output("old").reply && bench.link.stops == 0) { "no stop while the new command is on its way: ${bench.link.order}" }
+    return bench to arrive
+  }
+  val (taken, takenArrives) = onTheWay()
+  takenArrives.countDown(); taken.polled("t-2")
+  taken.answer("t-2") { taken.link.finished("t-2", "arrived") }
+  check(taken.output("new").result.output.getBoolean("ok") && taken.link.stops == 0) { "accepted by the gateway: it replaced the old task, nothing is stopped: ${taken.link.order}" }
+  val (refused, refusedArrives) = onTheWay()
+  refused.link.mode = "ESTOP"; refusedArrives.countDown()
+  check(refused.output("new").result.output.getString("code") == RobotCodes.NOT_READY) { "fixture: the gateway refused the new command" }
+  check(refused.link.stops == 1 && refused.link.order == listOf("execute_motion:drive", "stop")) { "refused: the old task is still running unfollowed, so it is stopped: ${refused.link.order}" }
+  println("PASS replaced task (R2-M1): its lost poll, late state and late result end that call only; the running task's lost poll still stops the robot; a new command on its way decides for the old one")
+}
+
 fun main(args: Array<String>) {
   if(args.isNotEmpty()) {
-    for(name in args) when(name) { "m1" -> sightLoss(); "m2" -> gestureEpoch(); "m3" -> terminalOutcomes(); "m4" -> submissionOrder(); else -> error("unknown section $name") }
+    for(name in args) when(name) { "m1" -> sightLoss(); "m2" -> gestureEpoch(); "m3" -> terminalOutcomes(); "m4" -> submissionOrder(); "r2m1" -> replacedTaskPoll(); else -> error("unknown section $name") }
     return
   }
   // --- Robot mode off: nothing robot-related exists ---
@@ -860,6 +973,6 @@ fun main(args: Array<String>) {
     fps(driver(robot = false, handshake = true)) == MossWireProtocol.SCREEN_FPS) { "a session without robot mode asks for what it always did" }
   println("PASS small rules: gesture fenced by stops, arguments checked before any request, recover's advanced epoch used, camera rate advertised from the start")
   check(live.none { it is LiveAudioEvent.Tool }) { "no robot call ever became a Tool event" }
-  sightLoss(); gestureEpoch(); terminalOutcomes(); submissionOrder()
+  sightLoss(); gestureEpoch(); terminalOutcomes(); submissionOrder(); replacedTaskPoll()
   println("PASS MossLiveRobotTest")
 }
