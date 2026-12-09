@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.audio
 
+import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
@@ -19,17 +29,19 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.Display
+import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.WindowManager
+import java.util.concurrent.Executor
 
-/** The audio host changes its foreground-service types as projection capture starts and stops. */
+/** The audio host changes its foreground-service types as camera or projection capture starts and stops. */
 internal interface LiveVideoHost {
-    fun videoForeground(projection: Boolean)
+    fun videoForeground(camera: Boolean, projection: Boolean)
 }
 
 /**
- * Screen frames for one Live Talk lease, hardware encoded for the provider. All capture and codec work
- * runs serially on one video thread; restarting capture fully releases the previous pipeline first.
+ * Screen or camera frames for one Live Talk lease, hardware encoded for the provider. All capture and
+ * codec work runs serially on one video thread; switching sources fully releases the previous one first.
  *
  * Screen capture mirrors the default display into a non-secure virtual display, so SurfaceFlinger
  * leaves `FLAG_SECURE` windows (passwords, payments, DRM) black. The platform-signed system build holds
@@ -37,6 +49,12 @@ internal interface LiveVideoHost {
  * MediaProjection consent. Rotation or display-size changes (e.g. entering a full-screen landscape game)
  * rebuild the encoder and resize the virtual display automatically, and protected black screens are
  * reported explicitly via [Listener.masked].
+ *
+ * Camera capture goes through [LiveCameraGl]: the stream has no rotation flag, so every frame is drawn
+ * upright (sensor mounting angle plus how the phone is held) before it is encoded, a few frames per
+ * second. The same picture is drawn onto a viewfinder surface while one is attached ([attachPreview]).
+ * A camera that is missing, lost or cannot be opened ends capture with `CAMERA_UNAVAILABLE`; no frame
+ * is ever made up.
  */
 internal class LiveVideoIo(private val context: Context, private val listener: Listener) {
     interface Listener {
@@ -46,7 +64,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         fun frame(source: String, monotonicUs: Long, keyFrame: Boolean, data: ByteArray)
         /** Privacy masking changed for [source] (e.g. `FLAG_SECURE`, `DISPLAY_PAUSED`). Video thread. */
         fun masked(source: String, masked: Boolean, reason: String) {}
-        /** Capture ended without being asked (projection revoked, codec error). Video thread. */
+        /** Capture ended without being asked (projection revoked, camera lost, codec error). Video thread. */
         fun stopped(source: String, reason: String)
     }
 
@@ -54,6 +72,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
 
     private val thread = HandlerThread("audio-live-video").apply { start() }
     private val handler = Handler(thread.looper)
+    private val executor = Executor { handler.post(it) }
     private val displayManager by lazy { context.getSystemService(DisplayManager::class.java) }
     private val powerManager by lazy { context.getSystemService(PowerManager::class.java) }
     private val keyguardManager by lazy { context.getSystemService(android.app.KeyguardManager::class.java) }
@@ -61,6 +80,32 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
     private var input: Surface? = null
     private var display: VirtualDisplay? = null
     private var projection: MediaProjection? = null
+    private var camera: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
+    private var gl: LiveCameraGl? = null
+    private var cameraWidth = 0
+    private var cameraHeight = 0
+    private var cameraFps = MossWireProtocol.CAMERA_FPS
+    private var cameraFront = false
+    private var sensorOrientation = 0
+    /** How the phone is held (snapped quarter turns); decides the encoded picture. */
+    private var deviceOrientation = 0
+    /** How the UI is laid out; decides the viewfinder, which is looked at through that UI. */
+    private var displayOrientation = 0
+    private var orientationSensor: OrientationEventListener? = null
+    private var cameraRotation = 0
+    private var encodeWidth = 0
+    private var encodeHeight = 0
+    private var encodeTurn = FloatArray(4)
+    private var encodeDueNs = 0L
+    private var cameraStarted = false
+    private var cameraWatchdog: Runnable? = null
+    private var previewSurface: Surface? = null
+    private var previewWidth = 0
+    private var previewHeight = 0
+    private var previewPictureWidth = 0
+    private var previewPictureHeight = 0
+    private var previewTurn = FloatArray(4)
     private var config: ByteArray? = null
     private var mime = MediaFormat.MIMETYPE_VIDEO_AVC
     private var generation = 0L
@@ -79,16 +124,22 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
     @Volatile var source = "none"
         private set
 
-    /** Starts [source] (only `screen`) encoded as [codecName] (`h264` or `vp8`), replacing any current capture. */
-    fun start(source: String, codecName: String) {
-        require(source == "screen")
+    init { LiveViewfinder.bind(this) }
+
+    /**
+     * Starts [source] (`screen` or `camera`) encoded as [codecName] (`h264` or `vp8`), replacing any
+     * current source. [fps] applies to the camera only; the screen stays at [MAX_FPS].
+     */
+    fun start(source: String, codecName: String, fps: Int = MossWireProtocol.CAMERA_FPS) {
+        require(source == "screen" || source == "camera")
         handler.post {
             stopNow()
             val current = ++generation
             this.source = source
             try {
                 mime = if(codecName == "vp8") MediaFormat.MIMETYPE_VIDEO_VP8 else MediaFormat.MIMETYPE_VIDEO_AVC
-                startScreen(current)
+                cameraFps = fps.coerceIn(MossWireProtocol.CAMERA_FPS_RANGE)
+                if(source == "screen") startScreen(current) else startCamera(current, bridged = false)
             } catch(error: Exception) {
                 fail(current, (error as? AudioFailure)?.code ?: "CAPTURE_FAILED", error)
             }
@@ -103,6 +154,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
 
     /** Stops capture and waits (at most 1 s) until its resources and foreground types are released. */
     fun release() {
+        LiveViewfinder.unbind(this)
         val done = java.util.concurrent.CountDownLatch(1)
         if(!handler.post { try { stopNow() } finally { done.countDown() } }) done.countDown()
         runCatching { done.await(1, java.util.concurrent.TimeUnit.SECONDS) }
@@ -156,7 +208,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
                 if(current != generation) return@post
                 if(grant == null) { fail(current, "PERMISSION_DENIED"); return@post }
                 try {
-                    declare(projection = true)
+                    declare(camera = false, projection = true)
                     val manager = context.getSystemService(MediaProjectionManager::class.java)
                     val granted = manager.getMediaProjection(grant.first, grant.second)
                         ?: throw AudioFailure("PERMISSION_DENIED", "Screen sharing was not allowed")
@@ -182,9 +234,9 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) = Unit
             override fun onDisplayChanged(displayId: Int) {
-                if(displayId != Display.DEFAULT_DISPLAY || current != generation || source != "screen") return
+                if(displayId != Display.DEFAULT_DISPLAY || current != generation || source == "none") return
                 resizeTask?.let(handler::removeCallbacks)
-                val task = Runnable { rebuildScreenIfChanged(current) }
+                val task = Runnable { if(source == "screen") rebuildScreenIfChanged(current) else rebuildCameraIfChanged(current) }
                 resizeTask = task
                 handler.postDelayed(task, RESIZE_DEBOUNCE_MS)
             }
@@ -229,14 +281,264 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         }
     }
 
-    /** A surface-input hardware encoder whose output is delivered on the video thread. */
-    private fun encoder(current: Long, width: Int, height: Int): Surface {
+    /**
+     * Opens the back camera (any camera when there is none) into the renderer's texture. Without the
+     * runtime permission, or when the camera foreground type is refused because another app is in
+     * front, [LiveCameraBridgeActivity] asks once and promotes the service from the top state.
+     */
+    private fun startCamera(current: Long, bridged: Boolean) {
+        if(context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            if(bridged) throw AudioFailure("PERMISSION_DENIED", "Allow Taku Audio to use the camera")
+            requestCameraBridge(current, needPermission = true)
+            return
+        }
+        try {
+            declare(camera = true, projection = false)
+        } catch(error: AudioFailure) {
+            if(error.code == "PERMISSION_DENIED" && !bridged) {
+                requestCameraBridge(current, needPermission = false)
+                return
+            }
+            throw error
+        }
+        try {
+            val manager = context.getSystemService(CameraManager::class.java) ?: throw AudioFailure("CAMERA_UNAVAILABLE", "No camera is available")
+            val ids = manager.cameraIdList
+            val id = ids.firstOrNull { manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK }
+                ?: ids.firstOrNull() ?: throw AudioFailure("CAMERA_UNAVAILABLE", "No camera is available")
+            val traits = manager.getCameraCharacteristics(id)
+            val sizes = traits.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputSizes(android.graphics.SurfaceTexture::class.java).orEmpty().map { it.width to it.height }
+            val size = LiveCameraPolicy.chooseSize(sizes, MAX_LONG_SIDE) ?: throw AudioFailure("CAMERA_UNAVAILABLE", "No camera size is available")
+            cameraWidth = size.first; cameraHeight = size.second
+            sensorOrientation = traits.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+            cameraFront = traits.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+            // Until the orientation sensor reports, the phone is taken to be held the way the UI is laid out.
+            displayOrientation = LiveCameraPolicy.deviceOrientation(screenMetrics(context).rotation)
+            deviceOrientation = displayOrientation
+            cameraRotation = LiveCameraPolicy.rotationDegrees(sensorOrientation, deviceOrientation, cameraFront)
+            val (width, height) = LiveCameraPolicy.encodedSize(cameraWidth, cameraHeight, cameraRotation, MAX_LONG_SIDE)
+            encodeWidth = width; encodeHeight = height
+            updateCameraTurn()
+            val renderer = LiveCameraGl().also { gl = it }
+            val target = renderer.open(encoder(current, width, height, cameraFps), cameraWidth, cameraHeight, handler) { cameraFrame(current) }
+            previewSurface?.let { if(!renderer.attachPreview(it)) detachPreviewNow() }
+            trackOrientation(current)
+            val fpsRange = traits.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
+                .filter { it.upper <= PREVIEW_FPS }.sortedWith(compareBy({ -it.upper }, { it.lower })).firstOrNull()
+            manager.openCamera(id, executor, object : CameraDevice.StateCallback() {
+                override fun onOpened(device: CameraDevice) {
+                    if(current != generation) { device.close(); return }
+                    camera = device
+                    try {
+                        // Mirroring off: left and right in the picture stay those of the scene, for either lens.
+                        val output = OutputConfiguration(target).apply { mirrorMode = OutputConfiguration.MIRROR_MODE_NONE }
+                        device.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(output), executor,
+                            object : CameraCaptureSession.StateCallback() {
+                                override fun onConfigured(configured: CameraCaptureSession) {
+                                    if(current != generation) { configured.close(); return }
+                                    session = configured
+                                    try {
+                                        val request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                                            addTarget(target)
+                                            fpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                                        }.build()
+                                        configured.setRepeatingRequest(request, null, handler)
+                                        // Capture is reported started by its first real frame; none within the limit is a dead camera.
+                                        val watchdog = Runnable { if(!cameraStarted) fail(current, "CAMERA_UNAVAILABLE") }
+                                        cameraWatchdog = watchdog
+                                        handler.postDelayed(watchdog, CAMERA_FIRST_FRAME_MS)
+                                    } catch(error: Exception) { fail(current, "CAMERA_UNAVAILABLE", error) }
+                                }
+                                override fun onConfigureFailed(failed: CameraCaptureSession) { fail(current, "CAMERA_UNAVAILABLE") }
+                            }))
+                    } catch(error: Exception) { fail(current, "CAMERA_UNAVAILABLE", error) }
+                }
+                override fun onDisconnected(device: CameraDevice) { device.close(); fail(current, "CAMERA_UNAVAILABLE") }
+                override fun onError(device: CameraDevice, error: Int) {
+                    Log.w("AudioLive", "video camera error=$error")
+                    device.close(); fail(current, "CAMERA_UNAVAILABLE")
+                }
+            })
+        } catch(error: CameraAccessException) {
+            throw AudioFailure("CAMERA_UNAVAILABLE", "The camera could not be opened")
+        } catch(error: SecurityException) {
+            throw AudioFailure("PERMISSION_DENIED", "Allow Taku Audio to use the camera")
+        }
+    }
+
+    private fun requestCameraBridge(current: Long, needPermission: Boolean) {
+        LiveCameraBridge.request(context, needPermission) { ok ->
+            handler.post {
+                if(current != generation) return@post
+                if(!ok) { fail(current, "PERMISSION_DENIED"); return@post }
+                try { startCamera(current, bridged = true) }
+                catch(error: Exception) { fail(current, (error as? AudioFailure)?.code ?: "CAPTURE_FAILED", error) }
+            }
+        }
+    }
+
+    /**
+     * Follows how the phone is physically held: the UI may be rotation-locked while the phone lies on
+     * its side, and the encoded picture must still be upright. Sensor callbacks arrive on the main
+     * thread; only a changed quarter turn is posted to the video thread. Without an orientation
+     * sensor the display rotation is used instead.
+     */
+    private fun trackOrientation(current: Long) {
+        registerDisplayListener(current)
+        val start = deviceOrientation
+        val sensor = object : OrientationEventListener(context) {
+            private var snapped = start
+            override fun onOrientationChanged(degrees: Int) {
+                val next = LiveCameraPolicy.snap(snapped, degrees)
+                if(next == snapped) return
+                snapped = next
+                handler.post {
+                    if(current != generation || source != "camera") return@post
+                    deviceOrientation = next
+                    resizeTask?.let(handler::removeCallbacks)
+                    val task = Runnable { rebuildCameraIfChanged(current) }
+                    resizeTask = task
+                    handler.postDelayed(task, RESIZE_DEBOUNCE_MS)
+                }
+            }
+        }
+        if(!sensor.canDetectOrientation()) return
+        sensor.enable()
+        orientationSensor = sensor
+    }
+
+    /** Rebuilds the encoder with swapped sides when the phone is turned a quarter; a half turn only redraws. */
+    private fun rebuildCameraIfChanged(current: Long) {
+        if(current != generation || source != "camera") return
+        val renderer = gl ?: return
+        displayOrientation = LiveCameraPolicy.deviceOrientation(screenMetrics(context).rotation)
+        if(orientationSensor == null) deviceOrientation = displayOrientation
+        val rotation = LiveCameraPolicy.rotationDegrees(sensorOrientation, deviceOrientation, cameraFront)
+        val (width, height) = LiveCameraPolicy.encodedSize(cameraWidth, cameraHeight, rotation, MAX_LONG_SIDE)
+        try {
+            if(width != encodeWidth || height != encodeHeight) {
+                renderer.setEncoder(null)
+                runCatching { codec?.stop() }; runCatching { codec?.release() }
+                runCatching { input?.release() }
+                codec = null; input = null; config = null
+                renderer.setEncoder(encoder(current, width, height, cameraFps))
+                encodeWidth = width; encodeHeight = height
+            }
+            if(rotation != cameraRotation) Log.i("AudioLive", "video camera turned rotation=$rotation size=${width}x$height")
+            cameraRotation = rotation
+            encodeDueNs = 0L
+            updateCameraTurn()
+            requestKeyframe()
+        } catch(error: Exception) {
+            fail(current, (error as? AudioFailure)?.code ?: "CAPTURE_FAILED", error)
+        }
+    }
+
+    /**
+     * Texture transforms for the current orientation. The encoder gets the picture upright for how the
+     * phone is held; the viewfinder gets the same picture upright for how the UI is laid out, which is
+     * what a person looking at that UI sees upright.
+     */
+    private fun updateCameraTurn() {
+        val turned = cameraRotation % 180 != 0
+        val (cropX, cropY) = LiveCameraPolicy.crop(if(turned) cameraHeight else cameraWidth, if(turned) cameraWidth else cameraHeight, encodeWidth, encodeHeight)
+        val encoded = LiveCameraPolicy.textureRotation(sensorOrientation, deviceOrientation, cameraFront)
+        encodeTurn = LiveCameraPolicy.transform(encoded, cropX, cropY)
+        val shown = LiveCameraPolicy.textureRotation(sensorOrientation, displayOrientation, cameraFront)
+        val sideways = (shown - encoded) % 180 != 0
+        previewTurn = LiveCameraPolicy.transform(shown, if(sideways) cropY else cropX, if(sideways) cropX else cropY)
+        previewPictureWidth = if(sideways) encodeHeight else encodeWidth
+        previewPictureHeight = if(sideways) encodeWidth else encodeHeight
+    }
+
+    /** One camera frame: always latched, encoded when its turn has come, and shown on the viewfinder. */
+    private fun cameraFrame(current: Long) {
+        if(current != generation) return
+        val renderer = gl ?: return
+        try {
+            renderer.latch()
+            val now = System.nanoTime()
+            if(!cameraStarted) {
+                cameraStarted = true
+                cameraWatchdog?.let(handler::removeCallbacks); cameraWatchdog = null
+                Log.i("AudioLive", "video camera size=${cameraWidth}x$cameraHeight encoded=${encodeWidth}x$encodeHeight sensor=$sensorOrientation " +
+                    "device=$deviceOrientation front=$cameraFront fps=$cameraFps matrix=${renderer.matrixSummary()}")
+                listener.started("camera")
+            }
+            val due = LiveCameraPolicy.pace(encodeDueNs, now, cameraFps)
+            if(due >= 0L) {
+                encodeDueNs = due
+                // The same monotonic clock the microphone samples are stamped with.
+                renderer.drawEncoder(encodeWidth, encodeHeight, encodeTurn, now)
+            }
+        } catch(error: Exception) {
+            fail(current, "CAPTURE_FAILED", error)
+            return
+        }
+        val target = previewSurface ?: return
+        val drawn = runCatching { target.isValid && renderer.previewAttached &&
+            renderer.drawPreview(previewPictureWidth, previewPictureHeight, previewTurn, previewWidth, previewHeight) }.getOrDefault(false)
+        if(!drawn) {
+            // The viewfinder's surface was destroyed or abandoned; encoding carries on.
+            Log.i("AudioLive", "video camera viewfinder dropped")
+            detachPreviewNow()
+        }
+    }
+
+    /**
+     * Shows the camera picture on [surface] (the viewfinder) while `camera` is the source. Any thread;
+     * waits for the video thread and returns null, or `CAMERA_UNAVAILABLE` when the camera is not the
+     * source or the surface cannot be drawn to. The surface is released when the viewfinder is
+     * detached, the source changes or stops, or the surface itself goes away.
+     */
+    fun attachPreview(surface: Surface, width: Int, height: Int): String? {
+        val result = java.util.concurrent.atomic.AtomicReference<String?>("CAMERA_UNAVAILABLE")
+        // 0 waiting, 1 taken by the video thread, 2 given up by the caller.
+        val state = java.util.concurrent.atomic.AtomicInteger(0)
+        val done = java.util.concurrent.CountDownLatch(1)
+        val posted = handler.post {
+            try {
+                if(!state.compareAndSet(0, 1)) { runCatching { surface.release() }; return@post }
+                detachPreviewNow()
+                if(source != "camera") { runCatching { surface.release() }; return@post }
+                previewSurface = surface; previewWidth = width; previewHeight = height
+                // Before the camera is open (permission prompt) the surface waits for the renderer.
+                val renderer = gl
+                if(renderer != null && !runCatching { renderer.attachPreview(surface) }.getOrDefault(false)) { detachPreviewNow(); return@post }
+                result.set(null)
+            } finally { done.countDown() }
+        }
+        if(!posted) { runCatching { surface.release() }; return "CAMERA_UNAVAILABLE" }
+        if(!runCatching { done.await(PREVIEW_ATTACH_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+            if(state.compareAndSet(0, 2)) return "CAMERA_UNAVAILABLE"
+            runCatching { done.await(PREVIEW_ATTACH_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        }
+        return result.get()
+    }
+
+    fun detachPreview() { handler.post { detachPreviewNow() } }
+
+    private fun detachPreviewNow() {
+        runCatching { gl?.detachPreview() }
+        previewSurface?.let { runCatching { it.release() } }
+        previewSurface = null
+    }
+
+    /**
+     * A surface-input hardware encoder whose output is delivered on the video thread. [fps] above 0 is
+     * the camera: the renderer already paces its frames, and a stalled camera must not have its last
+     * frame repeated as if it were new.
+     */
+    private fun encoder(current: Long, width: Int, height: Int, fps: Int = 0): Surface {
         val format = MediaFormat.createVideoFormat(mime, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
-            setInteger(MediaFormat.KEY_FRAME_RATE, MAX_FPS.toInt())
-            setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, MAX_FPS)
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_US)
+            setInteger(MediaFormat.KEY_FRAME_RATE, if(fps > 0) fps else MAX_FPS.toInt())
+            if(fps <= 0) {
+                setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, MAX_FPS)
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_US)
+            }
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_INTERVAL_S)
             if(mime == MediaFormat.MIMETYPE_VIDEO_AVC) {
                 // Baseline has no B-frames, as the provider requires.
@@ -335,9 +637,9 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         handler.postDelayed(task, SECURE_PROBE_INTERVAL_MS)
     }
 
-    private fun declare(projection: Boolean) {
+    private fun declare(camera: Boolean, projection: Boolean) {
         declared = true
-        (context as? LiveVideoHost)?.videoForeground(projection)
+        (context as? LiveVideoHost)?.videoForeground(camera, projection)
     }
 
     private fun stopNow() {
@@ -346,13 +648,21 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         secureRecheckTask?.let(handler::removeCallbacks); secureRecheckTask = null
         secureMasked = false; smallFrameStreak = 0; blackProbeStreak = 0
         screenWidth = 0; screenHeight = 0; screenRotation = -1
+        runCatching { orientationSensor?.disable() }; orientationSensor = null
+        cameraWatchdog?.let(handler::removeCallbacks); cameraWatchdog = null
+        runCatching { session?.close() }; session = null
+        runCatching { camera?.close() }; camera = null
+        detachPreviewNow()
+        // The renderer goes before the encoder: its window surface is the encoder's input.
+        runCatching { gl?.release() }; gl = null
+        cameraStarted = false; encodeDueNs = 0L; encodeWidth = 0; encodeHeight = 0
         runCatching { display?.release() }; display = null
         runCatching { projection?.stop() }; projection = null
         runCatching { codec?.stop() }; runCatching { codec?.release() }; codec = null
         runCatching { input?.release() }; input = null
         config = null
         source = "none"
-        if(declared) { declared = false; runCatching { (context as? LiveVideoHost)?.videoForeground(projection = false) } }
+        if(declared) { declared = false; runCatching { (context as? LiveVideoHost)?.videoForeground(camera = false, projection = false) } }
     }
 
     companion object {
@@ -362,8 +672,12 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         const val REPEAT_US = 3_000_000L
         const val BIT_RATE = 400_000
         const val KEY_INTERVAL_S = 10
+        /** The camera runs no faster than this; the viewfinder shows every frame, the encoder a few. */
+        const val PREVIEW_FPS = 30
         const val SNAPSHOT_LONG_SIDE = 1280
         private const val RESIZE_DEBOUNCE_MS = 150L
+        private const val CAMERA_FIRST_FRAME_MS = 5_000L
+        private const val PREVIEW_ATTACH_MS = 1_500L
         private const val SECURE_PROBE_INTERVAL_MS = 1_500L
         private const val SECURE_PROBE_CONFIRM_COUNT = 2
         private const val SECURE_TINY_DELTA_BYTES = 512
@@ -523,6 +837,98 @@ class LiveProjectionActivity : Activity() {
 
     override fun onDestroy() {
         if(isFinishing) LiveProjection.deliver(RESULT_CANCELED, null)
+        super.onDestroy()
+    }
+}
+
+/**
+ * The viewfinder entry for the open-access provider: the one [LiveVideoIo] of the running Live Talk
+ * lease, if any. A surface offered while no camera is running is refused, never parked.
+ */
+internal object LiveViewfinder {
+    @Volatile private var io: LiveVideoIo? = null
+
+    fun bind(video: LiveVideoIo) { io = video }
+    fun unbind(video: LiveVideoIo) { if(io === video) io = null }
+
+    /** Null when attached, else the error code. Takes ownership of [surface] either way. */
+    fun attach(surface: Surface, width: Int, height: Int): String? {
+        val video = io
+        if(video == null) { runCatching { surface.release() }; return "CAMERA_UNAVAILABLE" }
+        return video.attachPreview(surface, width, height)
+    }
+
+    fun detach() { io?.detachPreview() }
+}
+
+/**
+ * Hands the runtime CAMERA permission and the top-state foreground promotion from
+ * [LiveCameraBridgeActivity] back to [LiveVideoIo] when camera capture starts without the permission
+ * or while another app is in front.
+ */
+internal object LiveCameraBridge {
+    private var pending: ((Boolean) -> Unit)? = null
+
+    @Synchronized fun request(context: Context, needPermission: Boolean, result: (Boolean) -> Unit) {
+        pending?.invoke(false)
+        pending = result
+        val intent = Intent(context, LiveCameraBridgeActivity::class.java)
+            .putExtra("needPermission", needPermission)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        runCatching { context.startActivity(intent) }.onFailure { deliver(false) }
+    }
+
+    @Synchronized fun deliver(granted: Boolean) {
+        val result = pending ?: return
+        pending = null
+        result(granted)
+    }
+}
+
+/**
+ * Brief transparent Activity of `org.agentos.audio` that enters the top state to ask for `CAMERA`
+ * when needed and to promote [AudioEngineService] with `FOREGROUND_SERVICE_TYPE_CAMERA`.
+ */
+class LiveCameraBridgeActivity : Activity() {
+    private var settled = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if(checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            promoteAndFinish(true)
+        } else if(savedInstanceState == null) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 2)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        val granted = requestCode == 2 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        promoteAndFinish(granted)
+    }
+
+    private fun promoteAndFinish(granted: Boolean) {
+        if(settled) return
+        settled = true
+        if(granted) {
+            runCatching {
+                startForegroundService(Intent().setComponent(ComponentName(this, AudioEngineService::class.java))
+                    .setAction(AudioClient.ACTION_PROMOTE_LIVE).putExtra("camera", true))
+            }
+            // Keep this Activity in the top state briefly so onStartCommand runs startForeground with while-in-use allowed.
+            android.os.Handler(mainLooper).postDelayed({
+                LiveCameraBridge.deliver(true)
+                finish()
+                overridePendingTransition(0, 0)
+            }, 150)
+            return
+        }
+        LiveCameraBridge.deliver(false)
+        finish()
+        overridePendingTransition(0, 0)
+    }
+
+    override fun onDestroy() {
+        if(isFinishing && !settled) { settled = true; LiveCameraBridge.deliver(false) }
         super.onDestroy()
     }
 }

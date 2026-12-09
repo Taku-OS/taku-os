@@ -54,7 +54,8 @@ internal class LiveVideoIo(context: Context, private val listener: Listener) {
     fun started(source: String); fun frame(source: String, us: Long, key: Boolean, data: ByteArray)
     fun masked(source: String, value: Boolean, reason: String); fun stopped(source: String, reason: String)
   }
-  fun start(source: String, codec: String) { listener.started(source) }
+  var fps = 0
+  fun start(source: String, codec: String, fps: Int = 0) { this.fps = fps; listener.started(source) }
   fun requestKeyframe() {}; fun stop() {}; fun release() {}
   companion object { const val CAPTURE_VIDEO_OUTPUT = "android.permission.CAPTURE_VIDEO_OUTPUT"; var hash: Long? = 0L; fun screenHash(context: Context): Long? = hash }
 }

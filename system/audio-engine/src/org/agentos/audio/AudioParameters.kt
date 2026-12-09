@@ -51,7 +51,7 @@ object AudioParameters {
                 }
                 if(length>12000)invalid("History may contain at most 12000 characters")
             }
-            if(params.has("video") && (purpose!="LIVE_TALK" || params.opt("video") !in listOf("none","screen")))invalid("Initial video applies only to Live Talk and must be none or screen")
+            if(params.has("video") && (purpose!="LIVE_TALK" || params.opt("video") !in listOf("none","screen","camera")))invalid("Initial video applies only to Live Talk and must be none, screen or camera")
             if(params.has("interruptible") && (params.opt("interruptible") !is Boolean || purpose!="SPEAK"))invalid("Voice interruption accepts a boolean only for the reading purpose")
             val language=string(params,"language","zh-CN")
             val call=purpose=="CALL_TRANSLATE"
@@ -112,7 +112,7 @@ object AudioParameters {
                     if(result.length>12000)invalid("Tool result is too long")
                     try{JSONObject(result)}catch(_: Exception){invalid("Tool result must be a JSON object encoded as a string")}
                 }
-                "audio.live.video" -> if(string(params,"source","") !in listOf("none","screen"))invalid("Video source must be none or screen")
+                "audio.live.video" -> if(string(params,"source","") !in listOf("none","screen","camera"))invalid("Video source must be none, screen or camera")
                 "audio.live.standby" -> {
                     if(string(params,"mode","") !in listOf("hot","cold","wake"))invalid("Standby mode must be hot, cold or wake")
                     if(params.has("callId") && string(params,"callId","").let { it.isBlank() || it.length>256 })invalid("Invalid tool call identifier")

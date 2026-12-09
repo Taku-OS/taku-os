@@ -202,7 +202,7 @@ class AudioEngineService : Service(), LiveVideoHost {
             .addAction(android.app.Notification.Action.Builder(null,getString(resources.getIdentifier(if(wakePaused)"audio_home_wake_resume" else "audio_home_wake_pause","string",packageName)),action(if(wakePaused)AlwaysOnWake.RESUME else AlwaysOnWake.PAUSE,2)).build())
             .addAction(android.app.Notification.Action.Builder(null,AlwaysOnWake.label(this,"stop"),action(AlwaysOnWake.STOP,3)).build()).build()
         synchronized(foregroundLock) {
-            foreground=n;foregroundTitle=AlwaysOnWake.label(this,"title");foregroundMicrophone=true;foregroundProjection=false
+            foreground=n;foregroundTitle=AlwaysOnWake.label(this,"title");foregroundMicrophone=true;foregroundCamera=false;foregroundProjection=false
             try { startForeground(100,n,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) }
             catch(_:Exception) { wakeArmed=false;AlwaysOnWake.armed=false;earStore.clear();stopWakeListener();AlwaysOnWake.state="foreground_unavailable";transitions.record("wake","foreground_unavailable");stopForeground(STOP_FOREGROUND_REMOVE);stopSelf() }
         }
@@ -310,7 +310,7 @@ class AudioEngineService : Service(), LiveVideoHost {
             AlwaysOnWake.RESUME -> { if(wakeArmed) {wakePaused=false;earStore.resume();reconcileWake()} }
         }
         if(intent?.action == AudioClient.ACTION_PROMOTE_LIVE) {
-            promoteLiveForeground()
+            promoteLiveForeground(intent.getBooleanExtra("camera", false))
         }
         return startMode()
     }
@@ -676,7 +676,8 @@ class AudioEngineService : Service(), LiveVideoHost {
         main.removeCallbacks(promotionTimeout)
         if(speechSession==null && synchronized(foregroundLock){foreground!=null})endForeground()
     }
-    private fun promoteLiveForeground() {
+    /** [camera] comes from the camera bridge Activity, which is in the top state so the camera type may be added. */
+    private fun promoteLiveForeground(camera: Boolean) {
         val notifications=getSystemService(android.app.NotificationManager::class.java)
         notifications.createNotificationChannel(android.app.NotificationChannel("audio-reading","Read aloud",android.app.NotificationManager.IMPORTANCE_LOW))
         synchronized(foregroundLock) {
@@ -684,7 +685,11 @@ class AudioEngineService : Service(), LiveVideoHost {
                 foreground=it;foregroundTitle="Taku Live Talk";liveStandbyText=LIVE_LISTENING;liveVideoText=null
             }
             foregroundMicrophone=true
-            if(runCatching { startForeground(100,active,foregroundTypes()) }.isFailure) {
+            if(camera)foregroundCamera=true
+            var started=runCatching { startForeground(100,active,foregroundTypes()) }.isSuccess
+            // The camera type is the first to go: Live Talk keeps its voice when the camera cannot be added.
+            if(!started && foregroundCamera) { foregroundCamera=false;started=runCatching { startForeground(100,active,foregroundTypes()) }.isSuccess }
+            if(!started) {
                 foregroundMicrophone=false
                 runCatching { startForeground(100,active,foregroundTypes()) }
             }
@@ -697,7 +702,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         val live=title=="Taku Live Talk"
         val notification=foregroundNotification(title,if(live)LIVE_LISTENING else "Tap to stop",live)
         synchronized(foregroundLock) {
-            foreground=notification;foregroundTitle=title;foregroundMicrophone=microphone;foregroundProjection=false
+            foreground=notification;foregroundTitle=title;foregroundMicrophone=microphone;foregroundCamera=false;foregroundProjection=false
             liveStandbyText=LIVE_LISTENING;liveVideoText=null
             startForeground(100,notification,foregroundTypes())
         }
@@ -715,38 +720,40 @@ class AudioEngineService : Service(), LiveVideoHost {
     private var foreground: android.app.Notification?=null
     private var foregroundTitle=""
     private var foregroundMicrophone=false
+    private var foregroundCamera=false
     private var foregroundProjection=false
     private var liveStandbyText=LIVE_LISTENING
     private var liveVideoText: String?=null
     private fun foregroundTypes()=android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
         (if(foregroundMicrophone)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+        (if(foregroundCamera)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0) or
         (if(foregroundProjection)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
     /** Leaves the foreground; afterwards no late video callback can bring the notification back. */
     private fun endForeground() {
         if(wakeArmed && !destroying) { showWakeNotification();main.removeCallbacks(wakeTick);main.post(wakeTick);return }
         synchronized(foregroundLock) {
-            foreground=null;foregroundProjection=false;liveVideoText=null
+            foreground=null;foregroundCamera=false;foregroundProjection=false;liveVideoText=null
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
         stopSelf()
     }
     /**
-     * Adds the media-projection foreground type only while screen capture runs and drops it as soon
-     * as it stops. Once the session's foreground has ended this never starts it again: a
+     * Adds the camera or media-projection foreground type only while that capture runs and drops it
+     * as soon as it stops. Once the session's foreground has ended this never starts it again: a
      * request to add a type fails, and a request to drop one is a no-op.
      */
-    override fun videoForeground(projection: Boolean) {
+    override fun videoForeground(camera: Boolean,projection: Boolean) {
         synchronized(foregroundLock) {
             if(foreground==null || speechSession==null) {
-                if(projection)throw AudioFailure("SESSION_CHANGED","Live Talk has ended")
+                if(camera || projection)throw AudioFailure("SESSION_CHANGED","Live Talk has ended")
                 return
             }
-            foregroundProjection=projection
+            foregroundCamera=camera;foregroundProjection=projection
             try { startForeground(100,foreground!!,foregroundTypes()) }
             catch(e: Exception) {
-                foregroundProjection=false
+                foregroundCamera=false;foregroundProjection=false
                 runCatching { startForeground(100,foreground!!,foregroundTypes()) }
-                if(projection)throw AudioFailure("PERMISSION_DENIED","Video capture is not allowed right now")
+                if(camera || projection)throw AudioFailure("PERMISSION_DENIED","Video capture is not allowed right now")
             }
         }
     }
@@ -762,7 +769,7 @@ class AudioEngineService : Service(), LiveVideoHost {
                     event.state==LiveStandbyPolicy.COLD -> "Standing by on this phone · speak to reconnect"
                     else -> LIVE_LISTENING
                 }
-                is LiveAudioEvent.Video -> liveVideoText=if(!event.active)null else "Sharing your screen"
+                is LiveAudioEvent.Video -> liveVideoText=if(!event.active)null else if(event.source=="camera")"Camera on" else "Sharing your screen"
                 else -> return
             }
             val notification=foregroundNotification(foregroundTitle,listOfNotNull(liveVideoText,liveStandbyText).joinToString(" · "),true)
@@ -801,7 +808,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         }
         val resource=runtime.resources(owner)
         val permissions=JSONObject()
-        for(name in listOf("RECORD_AUDIO","CAPTURE_AUDIO_OUTPUT","CAPTURE_VIDEO_OUTPUT","MODIFY_AUDIO_ROUTING","CALL_AUDIO_INTERCEPTION","POST_NOTIFICATIONS"))permissions.put(name,checkSelfPermission("android.permission.$name")==PackageManager.PERMISSION_GRANTED)
+        for(name in listOf("RECORD_AUDIO","CAMERA","CAPTURE_AUDIO_OUTPUT","CAPTURE_VIDEO_OUTPUT","MODIFY_AUDIO_ROUTING","CALL_AUDIO_INTERCEPTION","POST_NOTIFICATIONS"))permissions.put(name,checkSelfPermission("android.permission.$name")==PackageManager.PERMISSION_GRANTED)
         val mode=getSystemService(android.media.AudioManager::class.java).mode
         val inCall=mode==android.media.AudioManager.MODE_IN_CALL || mode==android.media.AudioManager.MODE_IN_COMMUNICATION
         val common=mutableListOf<String>()
@@ -867,7 +874,8 @@ class AudioEngineService : Service(), LiveVideoHost {
             .put("dictation",JSONObject().put("assistant-entry",dictationView.toJson()))
             .put("live",JSONObject().put("configured",liveConfigured(snapshot)).put("profileId",liveProfile(snapshot)).put("echoCancelerAvailable",android.media.audiofx.AcousticEchoCanceler.isAvailable()).put("qualityVerified",false)
                 .put("video",JSONObject().put("providers",org.json.JSONArray().put(AudioProfiles.LIVE_MOSS))
-                    .put("screen",if(checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT)==PackageManager.PERMISSION_GRANTED)"system" else "consent")))
+                    .put("screen",if(checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT)==PackageManager.PERMISSION_GRANTED)"system" else "consent")
+                    .put("cameraPermission",checkSelfPermission("android.permission.CAMERA")==PackageManager.PERMISSION_GRANTED)))
             .put("resourceState",JSONObject().put("busy",resource.busy).put("purpose",resource.purpose).put("profileId",resource.profileId).put("phase",resource.phase?.name ?: "Idle")
                 .put("ownedByCaller",resource.ownedByCaller).put("previousRestoreConfirmed",resource.previousRestoreConfirmed ?: JSONObject.NULL))
             .put("availabilityScope","Local prerequisites only; source, remote authorization and connectivity are checked at open")

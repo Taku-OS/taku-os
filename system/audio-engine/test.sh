@@ -79,6 +79,9 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$KOTLINC" system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/LiveCaptureClock.kt \
   system/audio-engine/tests/LiveCaptureClockTest.kt -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-capture-clock.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/live-capture-clock.jar org.agentos.audio.LiveCaptureClockTestKt
+# Live camera: upright rotation for every sensor and grip, orientation snapping, sizes, framing, pacing (pure policy).
+"$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveCameraPolicy.kt system/audio-engine/tests/LiveCameraPolicyTest.kt -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/live-camera.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/live-camera.jar org.agentos.audio.LiveCameraPolicyTestKt
 # MOSS-Live connection state machine (pure reducer).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/LiveLinkTest.kt -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/live-link.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/live-link.jar org.agentos.audio.LiveLinkTestKt

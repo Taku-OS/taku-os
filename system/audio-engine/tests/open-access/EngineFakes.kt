@@ -46,8 +46,19 @@ class LiveTransitionLog {
     fun read(): org.json.JSONObject = org.json.JSONObject().put("transitions", org.json.JSONArray())
     companion object { fun shared(context: Context) = LiveTransitionLog() }
 }
-/** The CLI socket transport has its own tests; openFile is not exercised here. */
-internal object AudioSocket { fun isCallerAuthorized(uid: Int) = false }
+/** The CLI socket transport has its own tests; openFile is not exercised here. The rule is the real one. */
+internal object AudioSocket { fun isCallerAuthorized(uid: Int) = uid == 0 || uid == 2000 }
+/** The camera pipeline needs a device; this records what the provider hands to the viewfinder. */
+internal object LiveViewfinder {
+    var code: String? = null
+    val attached = ArrayList<Triple<android.view.Surface, Int, Int>>()
+    var detached = 0
+    fun attach(surface: android.view.Surface, width: Int, height: Int): String? {
+        if (code != null) { surface.release(); return code }
+        attached.add(Triple(surface, width, height)); return null
+    }
+    fun detach() { detached++ }
+}
 internal object AudioCliHost {
     fun attachPipe(context: Context, uid: Int): android.os.ParcelFileDescriptor = error("CLI attach not under test")
 }

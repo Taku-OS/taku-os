@@ -55,14 +55,19 @@ class EntryPointSecurityTest(unittest.TestCase):
         for forbidden in ('startForegroundService', 'startService', 'AudioRecord', 'StandbyVadEngine'):
             self.assertNotIn(forbidden, body)
 
-    def test_engine_has_no_camera_entry(self):
-        # Live video is screen sharing only.
+    def test_engine_camera_entry_is_complete(self):
+        # The Live camera needs the runtime permission, the foreground type and its permission together.
         requested = {p.get(ANDROID + 'name') for p in self.engine.findall('uses-permission')}
-        self.assertNotIn('android.permission.CAMERA', requested)
-        self.assertNotIn('camera', self.component('service', '.AudioEngineService').get(ANDROID + 'foregroundServiceType'))
+        self.assertIn('android.permission.CAMERA', requested)
+        self.assertIn('android.permission.FOREGROUND_SERVICE_CAMERA', requested)
+        self.assertIn('camera', self.component('service', '.AudioEngineService').get(ANDROID + 'foregroundServiceType').split('|'))
+        granted = ET.parse(ROOT / 'system/audio-engine/permissions/default-permissions-org.agentos.audio.xml').getroot()
+        self.assertIn('android.permission.CAMERA', {p.get('name') for p in granted.iter('permission')})
 
     def test_capture_bridges_are_not_an_unprotected_promotion_entry(self):
-        self.assertEqual(self.component('activity', '.LiveProjectionActivity').get(ANDROID + 'exported'), 'false')
+        for name in ('.LiveCameraBridgeActivity', '.LiveProjectionActivity'):
+            with self.subTest(name=name):
+                self.assertEqual(self.component('activity', name).get(ANDROID + 'exported'), 'false')
 
 
 if __name__ == '__main__':

@@ -125,6 +125,10 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     /** The source chosen earlier in this conversation, restored on a replacement connection; null applies the default. */
     private val initialVideo = request.video?.takeIf { it in MossWireProtocol.VIDEO_SOURCES }
     private var initialVideoApplied = false
+    /** Camera frames per second (1..5), asked of the provider and drawn by the capture; the screen keeps its own rate. */
+    @Volatile var cameraFps = MossWireProtocol.CAMERA_FPS
+    /** The stream rate this connection asked the provider for; a camera switched on later stays within it. */
+    private var streamFps = MossWireProtocol.SCREEN_FPS
     private var videoSending = false
     /** A capture was asked to start and has not reported started yet; only then is a `started` callback accepted. */
     private var videoStarting = false
@@ -248,7 +252,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(!connected) throw AudioFailure("LIVE_CONNECTING", "Wait for Live Talk to connect")
         if(command is LiveAudioCommand.SetVideo && command.source != "none") {
             if(videoCodec == null) throw AudioFailure("VIDEO_UNSUPPORTED", "The provider did not accept a video stream for this connection")
-            if(deviceLocked()) throw AudioFailure("DEVICE_LOCKED", "Unlock the device before sharing the screen")
+            if(deviceLocked()) throw AudioFailure("DEVICE_LOCKED", "Unlock the device before sharing the screen or camera")
         }
         if(command is LiveAudioCommand.ToolResult) {
             val call = calls[command.callId] ?: throw AudioFailure("SESSION_CHANGED", "The provider tool call is no longer active")
@@ -668,7 +672,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 send(MossWireProtocol.mediaMode())
                 handshake = Handshake.Configuring
                 timing?.mark("configureSent")
-                send(MossWireProtocol.mediaConfigure(48000))
+                // The rate follows the source this connection restores or starts with; without a camera it is the screen's.
+                streamFps = MossWireProtocol.streamFps(if(videoWanted != "none" || initialVideoApplied) videoWanted else initialVideo ?: defaultVideo(), cameraFps)
+                send(MossWireProtocol.mediaConfigure(48000, streamFps))
                 if(resumed) Log.i("AudioLive", "provider=moss-live resumed session")
             }
             is MossWireProtocol.Event.MediaConfigured -> {
@@ -844,8 +850,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(!initialVideoApplied) {
             initialVideoApplied = true
             val codec = videoCodec
-            val source = initialVideo ?: if(context.checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED) "screen" else "none"
+            val source = initialVideo ?: defaultVideo()
             if(videoWanted == "none" && source != "none" && codec != null) {
                 videoWanted = source
                 if(deviceLocked()) {
@@ -1349,6 +1354,10 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         startVideo(source, codec)
     }
 
+    /** What a new conversation shares when nothing was chosen earlier: the screen on system builds. */
+    private fun defaultVideo(): String = if(context.checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED) "screen" else "none"
+
     private fun startVideo(source: String, codec: String) {
         screenShared = false
         videoMasked = false
@@ -1359,7 +1368,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         emit(LiveAudioEvent.Video(source, false, masked = false, reason = "", phase = "switching"))
         // The default share starts inside ready(), before the connect is published: mark the same tracker.
         (connectedTiming ?: timing)?.takeIf { !it.has("videoStart") }?.mark("videoStart")
-        video.start(source, codec)
+        video.start(source, codec, minOf(cameraFps, streamFps))
         Log.i("AudioLive", "provider=moss-live video source=$source codec=$codec")
     }
 

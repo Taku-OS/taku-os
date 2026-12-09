@@ -22,6 +22,12 @@ fun main() {
     val stream = media.getJSONObject("video").getJSONObject("stream")
     check(stream.getJSONArray("codecs").getString(0) == "h264" && stream.getJSONArray("codecs").getString(1) == "vp8", "video codec preference")
     check(stream.getInt("fps") in 1..30 && stream.getInt("max_long_side") == 720 && stream.getInt("keyframe_interval_ms") in 1000..60000, "video stream within provider bounds")
+    // A screen or audio-only connection asks for exactly what it did before the camera existed; a camera one for its own rate.
+    check(stream.getInt("fps") == 2 && MossWireProtocol.mediaConfigure(48000) == MossWireProtocol.mediaConfigure(48000, MossWireProtocol.streamFps("screen")) &&
+        MossWireProtocol.streamFps("none") == 2, "screen stream rate unchanged")
+    check(MossWireProtocol.streamFps("camera") == 4 && MossWireProtocol.streamFps("camera", 5) == 5 && MossWireProtocol.streamFps("camera", 9) == 5 &&
+        MossWireProtocol.streamFps("camera", 1) == 2 && MossWireProtocol.streamFps("screen", 5) == 2, "camera stream rate 4 by default, at most 5, never below the screen's")
+    check(json(MossWireProtocol.mediaConfigure(48000, 4)).getJSONObject("video").getJSONObject("stream").getInt("fps") == 4, "camera stream rate advertised")
 
     val update = json(MossWireProtocol.sessionUpdate(listOf(LiveHistoryTurn("user", "hello"), LiveHistoryTurn("model", "hi there"))))
     val session = update.getJSONObject("session")
@@ -49,7 +55,7 @@ fun main() {
     val toolProperties = tool.getJSONObject("parameters").getJSONObject("properties")
     check(toolProperties.has("taskId") && toolProperties.getJSONObject("optionIndex").getString("type") == "integer", "task and option arguments")
     check(!toolProperties.has("attachScreen"), "attachScreen belongs to taku_agent_submit")
-    check(toolProperties.getJSONObject("videoSource").getJSONArray("enum").let { a -> (0 until a.length()).map(a::getString) == listOf("screen", "none") }, "videoSource enum")
+    check(toolProperties.getJSONObject("videoSource").getJSONArray("enum").let { a -> (0 until a.length()).map(a::getString) == listOf("screen", "camera", "none") }, "videoSource enum")
     check(toolProperties.getJSONObject("standbyMode").getJSONArray("enum").let { a -> (0 until a.length()).map(a::getString) == listOf("hot", "cold", "wake") }, "standbyMode enum")
     check(tool.getJSONObject("parameters").getJSONArray("required").length() == 1, "status needs no text")
     check(toolProperties.getJSONObject("scope").getJSONArray("enum").toString() == "[\"threads\",\"session\",\"task\"]" &&
@@ -59,6 +65,7 @@ fun main() {
     val instructions = session.getString("instructions")
     check(instructions.contains("User: hello") && instructions.contains("Assistant: hi there"), "fresh session carries confirmed history")
     check(instructions.contains("action=status"), "instructions prefer direct status tool query over screen reading")
+    check(instructions.contains("(screen, camera, none)") && tool.getString("description").contains("videoSource (screen, camera, none)"), "the model is told it can switch to the camera")
     check(instructions.contains("call taku_agent_submit once") && !instructions.contains("action=submit"), "instructions route new tasks to the async tool")
     check(instructions.contains("action=history") && instructions.contains("nextCursor") && instructions.contains("while the phone is locked"), "instructions explain paged history and locked reads")
     check(MossWireProtocol.instructions(List(24) { LiveHistoryTurn("user", "y".repeat(499) + "|") }).endsWith("|"), "a full history still fits after the instructions")
@@ -137,7 +144,10 @@ fun main() {
     for(i in 0 until 8) samples = samples or ((video[1 + i].toLong() and 0xff) shl (8 * i))
     check(samples == 48007L, "capture time in 16 kHz samples, little endian")
     check(MossWireProtocol.encodeVideo("screen", 0, false, ByteArray(0))[9] == 0.toByte(), "non-key flags")
-    check(runCatching { MossWireProtocol.encodeVideo("camera", 0, false, ByteArray(0)) }.exceptionOrNull() is IllegalArgumentException, "only screen video is framed")
+    val camera = MossWireProtocol.encodeVideo("camera", 16000L, true, byteArrayOf(7))
+    check(camera.size == 11 && camera[0] == 0x05.toByte() && MossWireProtocol.TAG_CAMERA == 0x05.toByte() && camera[9] == 1.toByte() && camera[10] == 7.toByte(), "camera video header")
+    check(MossWireProtocol.encodeVideo("camera", 0, false, ByteArray(0))[9] == 0.toByte(), "camera non-key flags")
+    check(runCatching { MossWireProtocol.encodeVideo("none", 0, false, ByteArray(0)) }.exceptionOrNull() is IllegalArgumentException, "only screen and camera video is framed")
     check(MossWireProtocol.decodeAudio(byteArrayOf(1, 2)).size == 2, "downstream audio has no prefix")
     rejects("odd PCM") { MossWireProtocol.decodeAudio(byteArrayOf(1, 2, 3)) }
 
@@ -156,6 +166,8 @@ fun main() {
     check((event("media.configured", JSONObject().put("output_audio", JSONObject().put("format", "pcm16").put("sample_rate", 48000)))
         as MossWireProtocol.Event.MediaConfigured).videoCodec == null, "no stream means no video")
     check(json(MossWireProtocol.videoState("screen", false)).let { it.getString("action") == "video.state" && !it.getBoolean("enabled") && it.getString("source") == "screen" }, "video.state")
+    check(json(MossWireProtocol.videoState("camera", true)).let { it.getString("action") == "video.state" && it.getBoolean("enabled") && it.getString("source") == "camera" }, "camera video.state")
+    check(runCatching { MossWireProtocol.videoState("none", true) }.exceptionOrNull() is IllegalArgumentException, "video.state names a real source")
     rejects("opus output") { event("media.configured", JSONObject().put("output_audio", JSONObject().put("format", "opus").put("sample_rate", 48000))) }
     rejects("16 kHz output") { event("media.configured", JSONObject().put("output_audio", JSONObject().put("format", "pcm16").put("sample_rate", 16000))) }
     check(event("session.updated", JSONObject().put("error", "")) == MossWireProtocol.Event.SessionUpdated(null), "empty error is success")
