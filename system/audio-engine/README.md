@@ -22,7 +22,9 @@ The existing `org.agentos.audio` package has the **Taku Audio** launcher entry. 
 
 The icon uses Memory's original Taku brand vector. The hub, reading, translation, and status pages follow `MemoryUi` and Memory's settings layout through the app-local `AudioUi`: the same colors, typography, cards, actions, and system-bar treatment. Labels use English defaults and Chinese resources selected by Android's app locale.
 
-The GUI and the standard Agent endpoint use the same settings commands and root configuration owner. While the Taku Audio page is in front it subscribes to the configuration service and reads the settings again whenever a pushed snapshot differs from the last one, so a change made by the Agent or a `content call` shows up on the open page; it also reads them when it returns to the front. A switch or dialog on that page whose command carries several fields (`configureLiveStandby`, `configureWake`) reads the saved settings again and builds the command from that read plus the one value the user changed. That read and the write are two requests, so a change landing between them can still be overwritten; the robot section has no such gap because its command is a patch (below).
+The GUI and the standard Agent endpoint use the same settings commands and root configuration owner. `configureLiveStandby`, `configureWake` and `configureLiveRobot` are patches. `configureLiveStandby` takes any non-empty subset of `enabled` (Boolean), `hotTimeoutSec` (Integer 5-120), `coldTimeoutSec` (Integer 15-600) and `lockScreenWakeEnabled` (Boolean); `configureWake` takes any non-empty subset of `alwaysOnWake` (Boolean), `wakeMode` (`keyword` or `speech`) and `keywords` (one or both of `Hey Taku` and `嘿 Taku`; when present it replaces the whole list). A field left out keeps its saved value: the configuration service merges under its own lock, validates the merged settings and returns the full snapshot, so sending every field still works. No field, an unknown field, or a field that is `null`, of another type or outside its own range is `INVALID_ARGUMENT`. Every switch and dialog of the Taku Audio page sends one request carrying only what the user changed (the standby timeouts are one choice and travel as a pair), so a page left open cannot put back a value the Agent saved meanwhile. `configureWake` also arms or disarms the listener to match the merged `alwaysOnWake`; when arming fails, only the fields that command changed are set back.
+
+While the Taku Audio page is in front it follows the configuration service's subscription. Each pushed snapshot, the first one after subscribing included, is compared with the `systemRevision` and `audioRevision` of the settings the page shows; when they differ the page reads the settings again, at once or after the request it is busy with, so a change made by the Agent or a `content call` shows up on the open page. A repeated push (the service's keepalive) and the push for the page's own save cause no read. The page also reads when it returns to the front. The configuration service has four subscriber slots and notices a closed subscriber only at its next write (the 10 s keepalive at the latest), so the page keeps one subscription per engine process: a page that returns within 12 s (rotation, a child page and back) takes over the open stream, and the stream is closed 12 s after the last page left. The page therefore holds at most two slots, one live and one the service has yet to notice.
 
 ```sh
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"read"}'
@@ -213,7 +215,8 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   (`NETWORK_THROTTLED`), a privacy mask withholds the frames, or no frame was sent for 3 s although
   the camera is on. Each loss sends one stop. "Moving"
   includes what the gateway reports (`is_moving`, `active_task`): a looping routine, a walk that
-  outlasted its call. A task that can no longer be polled is stopped. A heartbeat is not sent while
+  outlasted its call. A task that can no longer be polled is stopped, when it is the task the
+  gateway accepted last (see Order). A heartbeat is not sent while
   the driver's worker thread is dead or has not gone round its loop for 2 s.
 - Stop delivery: every stop is tried up to three times, 250 ms apart, on its own thread and
   connection. From the moment a stop is issued no heartbeat is sent until the gateway has
@@ -224,7 +227,12 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
 - Order: robot commands are sent to the gateway one at a time in the order the model issued them. A
   `robot_execute_motion`, `robot_recover` or `robot_play_motion` call that a newer one replaced before
   it was sent is never sent (its answer is `outcome:"preempted"`). Following a started task to its
-  end, heartbeats and stops do not wait in that line. `robot_gesture` carries `expected_stop_epoch`
+  end, heartbeats and stops do not wait in that line. Only the task the gateway accepted last
+  speaks for the robot. When the poll of a task that a newer one has replaced at the gateway fails
+  or answers late, that call ends as `outcome:"preempted"` and nothing else happens: no stop is
+  sent, the published link state does not change and no reminder is armed. If the poll fails while
+  the newer command is still on its way, that command decides: once the gateway accepts it nothing
+  is stopped, and if the gateway refuses it the unfollowed task is stopped. `robot_gesture` carries `expected_stop_epoch`
   like the task routes, so the gateway refuses one that arrives after a stop (`409
   superseded_by_stop`, answered as `ROBOT_STOPPED`).
 - Results: how a task ended comes before the robot's posture. `stopped`, `superseded_by_stop`,
@@ -258,7 +266,8 @@ scheme outside `RobotSettings.kt`, appears in `src/`, `client/` or `contract/`.
 
 Host tests: `tests/robot/` (gateway client against a local gateway, rules, prompt, stall guard),
 `tests/live-driver/MossLiveRobotTest.kt`, `tests/open-access/RobotOpenAccessTest.kt` and
-`tests/open-access/AudioSettingsEditsTest.kt` (what each control of the Taku Audio page sends), all
+`tests/open-access/AudioSettingsEditsTest.kt` (what each control of the Taku Audio page sends, when
+the page reads again after a push, and how its subscription is kept across visits), all
 run by `test.sh`. The page's views, dialogs and its subscription socket are not run on the host. `tests/robot/RobotContractProbe.kt` runs the same client against a real gateway:
 
 ```sh
