@@ -11,15 +11,24 @@ import java.util.UUID
  * A query is projected once into readable text and kept as a snapshot; its pages are cut from that
  * snapshot through an opaque cursor (`<snapshot>:<offset>`), so later pages never mix changing
  * records. A few snapshots are kept per Live Talk session; an evicted one asks for a new query.
+ * A projection longer than [MAX_SNAPSHOT_CHARS] keeps only its beginning: every page of it then says
+ * `truncated` with the projection's full length, so the cut JSON is never presented as complete.
  */
 internal class LiveHistoryContext {
-  private val snapshots = LinkedHashMap<String, String>()
+  private class Snapshot(val text: String, val fullLength: Int) {
+    val truncated get() = text.length < fullLength
+  }
+  private val snapshots = LinkedHashMap<String, Snapshot>()
 
   fun start(text: String): JSONObject {
     val token = UUID.randomUUID().toString()
-    while (snapshots.size >= MAX_SNAPSHOTS || snapshots.isNotEmpty() && snapshots.values.sumOf { it.length } + text.length > MAX_SNAPSHOT_CHARS)
+    var end = minOf(text.length, MAX_SNAPSHOT_CHARS)
+    // Never keep half of a surrogate pair at the cut.
+    if (end < text.length && Character.isHighSurrogate(text[end - 1])) end--
+    val kept = text.substring(0, end)
+    while (snapshots.size >= MAX_SNAPSHOTS || snapshots.isNotEmpty() && snapshots.values.sumOf { it.text.length } + kept.length > MAX_SNAPSHOT_CHARS)
       snapshots.remove(snapshots.keys.first())
-    snapshots[token] = text.take(MAX_SNAPSHOT_CHARS)
+    snapshots[token] = Snapshot(kept, text.length)
     return page(token, 0)
   }
 
@@ -30,7 +39,8 @@ internal class LiveHistoryContext {
   }
 
   private fun page(token: String, offset: Int): JSONObject {
-    val text = snapshots[token] ?: throw IllegalArgumentException("History cursor expired")
+    val snapshot = snapshots[token] ?: throw IllegalArgumentException("History cursor expired")
+    val text = snapshot.text
     require(offset in 0..text.length) { "Invalid history cursor" }
     var end = minOf(text.length, offset + PAGE_CHARS)
     // Never split a surrogate pair across pages.
@@ -39,12 +49,15 @@ internal class LiveHistoryContext {
     return JSONObject().put("content", text.substring(offset, end)).put("hasMore", more)
       .put("nextCursor", if (more) "$token:$end" else JSONObject.NULL)
       .put("offset", offset).put("totalLength", text.length)
+      .put("truncated", snapshot.truncated)
+      .apply { if (snapshot.truncated) put("fullLength", snapshot.fullLength) }
   }
 
   companion object {
     const val PAGE_CHARS = 2_400
     private const val MAX_SNAPSHOTS = 4
-    private const val MAX_SNAPSHOT_CHARS = 1_000_000
+    /** Characters of one history query kept for paging (and of all kept queries together). */
+    const val MAX_SNAPSHOT_CHARS = 1_000_000
     /** What one Live Talk open restores: the Audio Engine accepts at most 24 turns and 12,000 characters. */
     const val MAX_TURNS = 24
     const val MAX_CHARS = 12_000

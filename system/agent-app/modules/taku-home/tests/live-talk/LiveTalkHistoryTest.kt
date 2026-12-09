@@ -248,4 +248,50 @@ fun main() = runBlocking {
       } finally { close() }
     }
   }
+
+  // 8. R8-m3: a projection longer than the snapshot limit is never presented as complete JSON.
+  run {
+    val limit = LiveHistoryContext.MAX_SNAPSHOT_CHARS
+    fun lastPage(context: LiveHistoryContext, first: JSONObject): JSONObject {
+      var page = first
+      while (page.getBoolean("hasMore")) page = context.page(page.getString("nextCursor"))
+      return page
+    }
+    // Exactly at the limit: whole, not truncated.
+    val exact = LiveHistoryContext()
+    val whole = lastPage(exact, exact.start("a".repeat(limit)))
+    check(!whole.getBoolean("truncated") && !whole.has("fullLength") && whole.getInt("totalLength") == limit) { "at the limit: $whole" }
+    // Over the limit with an emoji across the cut: the kept text ends before the pair and says truncated.
+    val over = LiveHistoryContext()
+    val source = "a".repeat(limit - 1) + "😀" + "tail"
+    val first = over.start(source)
+    check(first.getBoolean("truncated") && first.getInt("fullLength") == source.length && first.getInt("totalLength") == limit - 1) { "over: ${first.toString().take(200)}" }
+    var joined = first.getString("content"); var page = first
+    while (page.getBoolean("hasMore")) { page = over.page(page.getString("nextCursor")); joined += page.getString("content") }
+    check(page.getBoolean("truncated") && joined.length == limit - 1 && !Character.isHighSurrogate(joined.last())) { "kept text: ${joined.length}" }
+    println("PASS R8-m3: a history at the limit is whole; one over it keeps a clean prefix and every page says truncated with the full length")
+  }
+  HistoryFixture().run {
+    try {
+      // A task result near TaskDetails' 1 MiB bound, in Chinese: its projection is over the snapshot limit.
+      val body = "结果段落".repeat(300_000) + " END"
+      delivery.onGateway = { method, _ ->
+        if (method == "readTaskDetail") JSONObject().put("taskId", "88").put("state", "completed").put("resultAvailable", true).put("reply", body)
+        else JSONObject()
+      }
+      input("u1", "Read me the whole report")
+      tool("big", "u1", "history", JSONObject().put("scope", "task").put("taskId", "88"))
+      val first = reply("big")
+      check(first.getJSONObject("page").getBoolean("truncated") && first.getString("message").contains("too large")) { first.toString().take(300) }
+      val total = first.getJSONObject("page").getInt("totalLength")
+      val token = first.getJSONObject("page").getString("nextCursor").substringBeforeLast(':')
+      tool("big-last", "u1", "history", JSONObject().put("cursor", "$token:${total - 10}"))
+      val last = reply("big-last")
+      check(!last.getJSONObject("page").getBoolean("hasMore") && last.getJSONObject("page").getBoolean("truncated")) { "$last" }
+      check(last.getString("code") == "HISTORY_TRUNCATED" && last.getString("message").contains("incomplete") &&
+        last.getString("message") != "The history (JSON text), complete.") { "a cut history was called complete: $last" }
+      check(AudioClient.latest.calls.filter { it.method == "audio.live.tool" }.all { it.params.getString("result").length <= 12_000 })
+      println("PASS R8-m3: a task history over the limit is paged with truncated set, and its last page says incomplete (HISTORY_TRUNCATED), never complete")
+    } finally { close() }
+  }
 }

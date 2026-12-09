@@ -229,6 +229,13 @@ internal class LiveTalk(
     var muteId: String? = null
     var engineSequence = 0L
     var connected = false
+    /**
+     * The provider connection that pending provider calls (`status`, `history`, async results) belong
+     * to. It changes whenever that connection is retired: a reconnect inside the Audio Engine or cold
+     * standby, neither of which changes [LiveTalkSnapshot.generation]. Session-level Agent work is not
+     * bound to it.
+     */
+    var link = 0L
     var everConnected = false
     /** Automatic reconnects used by this conversation; only a user's reconnect or a stable connection restores them. */
     var reconnectAttempts = 0
@@ -812,7 +819,7 @@ internal class LiveTalk(
       val mode = value.optString("wakeMode").takeIf { cold && it in setOf("keyword", "speech") }
       val word = value.optString("wakeWord").takeIf { mode == "keyword" && it.isNotBlank() && it.length <= 64 }
       // Cold standby closed the provider connection and every call waiting on it.
-      if (cold) clearAsyncCalls(s)
+      if (cold && s.view.standby != "cold_standby") retireLink(s)
       // A refusal (COLD_UNAVAILABLE) repeats the unchanged state with its code as the reason.
       val reason = value.optString("reason").takeIf { it.isNotBlank() && it.length <= 64 }
       update(s) { it.copy(standby = state, wakeMode = mode, wakeWord = word, standbyReason = reason) }
@@ -834,8 +841,12 @@ internal class LiveTalk(
           task.notedState = null; task.notedProgress = null; task.lastProgressNotedAt = 0L
         }
         // Calls of the old connection died with it.
-        clearAsyncCalls(s)
+        retireLink(s)
       }
+      // A conversation the engine reconnected by itself is ready again: results its old connection
+      // could not confirm are announced now, the ordinary way.
+      val reconnected = phase == "connected" && s.view.provider in ENGINE_RECONNECT_PROVIDERS &&
+        s.view.lifecycle == "active" && s.view.connection.phase in ENGINE_RECONNECT_PHASES
       update(s) {
         val retrying = s.reconnecting && phase != "connected"
         it.copy(connection = LiveConnectionView(
@@ -848,6 +859,7 @@ internal class LiveTalk(
           timings = it.connection.timings,
         ))
       }
+      if (reconnected) { maybeAnnounce(s); ensureWork(s) }
       return
     }
     if (kind == "Video") {
@@ -1586,7 +1598,8 @@ internal class LiveTalk(
    */
   private fun handleHistoryTool(s: Session, callId: String, args: JSONObject) {
     val generation = s.view.generation
-    fun current() = session === s && s.view.open && s.connected && s.view.generation == generation
+    val link = s.link
+    fun current() = session === s && s.view.open && s.connected && s.view.generation == generation && s.link == link
     val cursor = (args.opt("cursor") as? String)?.takeIf(String::isNotBlank)
     if (cursor != null) {
       val page = runCatching { s.historical.page(cursor) }.getOrNull()
@@ -1617,9 +1630,14 @@ internal class LiveTalk(
   }
 
   private fun historyReply(s: Session, callId: String, page: JSONObject) {
-    toolReply(s, callId, "history", if (page.optBoolean("hasMore"))
-      "One page of the history (JSON text). More follows: call history again with cursor=nextCursor; never treat this page as complete."
-      else "The history (JSON text), complete.", page = page)
+    val truncated = page.optBoolean("truncated")
+    toolReply(s, callId, "history", when {
+      page.optBoolean("hasMore") -> "One page of the history (JSON text). More follows: call history again with cursor=nextCursor; never treat this page as complete." +
+        (if (truncated) " This history is too large and was cut at totalLength of fullLength characters, so even its last page is incomplete." else "")
+      truncated -> "The last returned page of a history too large to return whole: it was cut at totalLength of fullLength characters, " +
+        "so this JSON is incomplete and the rest was not returned. Ask a narrower query (a smaller limit, or scope=task for one task)."
+      else -> "The history (JSON text), complete."
+    }, code = if (truncated && !page.optBoolean("hasMore")) "HISTORY_TRUNCATED" else null, page = page)
   }
 
   /**
@@ -1639,6 +1657,7 @@ internal class LiveTalk(
     // meantime ends the call, so nothing is sent or marked reported for it.
     val permit = s.permit
     val generation = s.view.generation
+    val link = s.link
     scope.launch {
       kotlinx.coroutines.withTimeoutOrNull(STATUS_REFRESH_TIMEOUT_MS) {
         for (task in refreshable) {
@@ -1654,7 +1673,7 @@ internal class LiveTalk(
           applyTaskRead(task, status, background = task !== s.task)
         }
       }
-      if (session !== s || !s.view.open || !s.connected || !permit.valid || s.view.generation != generation) return@launch
+      if (session !== s || !s.view.open || !s.connected || !permit.valid || s.view.generation != generation || s.link != link) return@launch
       s.task?.let { showTask(s, it, it.state) }
       publishTasks(s)
       statusReply(s, callId, statusSummary(s, requested))
@@ -1713,6 +1732,17 @@ internal class LiveTalk(
   /** Every async call ended with its connection; outcomes are announced as ordinary task updates. */
   private fun clearAsyncCalls(s: Session) {
     (listOfNotNull(s.task) + s.background).forEach { it.asyncCall = null }
+  }
+
+  /**
+   * The provider connection is gone (an engine reconnect or cold standby): every call waiting on it
+   * ended, so held `status`/async results are released at once instead of after [STATUS_CONFIRM_MS],
+   * and replies still being prepared for it are not sent. Tasks and confirmed results are kept.
+   */
+  private fun retireLink(s: Session) {
+    s.link++
+    clearAsyncCalls(s)
+    clearStatusReplies(s)
   }
 
   /** The reply did not (or may not have) reached the model: its results become announceable again. */

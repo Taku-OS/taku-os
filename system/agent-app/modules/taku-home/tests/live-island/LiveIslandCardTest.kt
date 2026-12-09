@@ -28,6 +28,8 @@ fun main() {
     base.copy(videoSource = "screen", videoActive = false, videoMasked = true),
     base.copy(videoSource = "screen", videoActive = false, videoMasked = true, videoReason = "FLAG_SECURE"),
     base.copy(lifecycle = "connecting", connectionPhase = "reconnecting"),
+    base.copy(connectionPhase = "reconnecting", output = "An old caption", playback = "speaking"),
+    base.copy(connectionPhase = "reconnecting", standby = "hot_standby"),
     base.copy(lifecycle = "failed", error = "PROVIDER_BILLING"),
     base.copy(lifecycle = "failed", error = "PROVIDER_AUTH_FAILED"),
   )
@@ -108,6 +110,29 @@ fun main() {
   check(LiveIslandCard.body(cold.copy(wakeMode = "speech", zh = true)) == "待机中。开口即可重新连接。", "cold speech zh")
   check(LiveIslandCard.body(cold) == "Standing by. Say \"Hey Taku\" to reconnect.", "cold without a reported mode defaults to the keyword")
   check(LiveIslandCard.body(cold.copy(wakeMode = "keyword", wakeWord = "Hi Mochi", input = "hello")) == "hello", "captions still win")
+  // R8-m1: a reconnect inside the Audio Engine keeps the conversation active and reports only the
+  // connection phase; the capsule shows it as reconnecting, not as listening, live or standby.
+  val engineRetry = base.copy(connectionPhase = "reconnecting", output = "An old caption", playback = "speaking", standby = "hot_standby")
+  check(LiveIslandCard.status(engineRetry) == "Reconnecting", "engine reconnect capsule text: ${LiveIslandCard.status(engineRetry)}")
+  check(LiveIslandCard.title(engineRetry) == "Taku Live · reconnecting", "engine reconnect title")
+  check(LiveIslandCard.body(engineRetry) == "Reconnecting to Live Talk…", "engine reconnect hides the old caption")
+  check(LiveIslandCard.status(engineRetry.copy(zh = true)) == "重连中" && LiveIslandCard.body(engineRetry.copy(zh = true)) == "正在重新连接实时语音…", "engine reconnect zh")
+  for (view in listOf(engineRetry, engineRetry.copy(zh = true))) {
+    val compact = LiveIslandCard.payload(view).getJSONObject("compact")
+    check(compact.getJSONObject("a").getString("type") == "icon", "no listening animation while reconnecting")
+    check(compact.getJSONObject("b").getString("text").length in 1..16, "reconnect capsule text bound")
+  }
+  // The conversation is still active: the mic can be paused and the session ended, as before the drop.
+  check(LiveIslandCard.actions(engineRetry) == listOf(LiveIslandCard.OPEN, LiveIslandCard.MUTE, LiveIslandCard.STOP), "engine reconnect keeps the actions")
+  // Lock screen still hides everything but the state and End; a failed session still says disconnected.
+  val lockedRetry = engineRetry.copy(locked = true)
+  check(!LiveIslandCard.payload(lockedRetry).toString().contains("old caption") && LiveIslandCard.actions(lockedRetry) == listOf(LiveIslandCard.STOP), "locked reconnect stays private")
+  check(LiveIslandCard.status(engineRetry.copy(lifecycle = "failed")) == "Disconnected", "a failed session is not reconnecting")
+  // Control: once connected again the capsule animates and shows the caption as before.
+  val back = engineRetry.copy(connectionPhase = "connected", standby = "active")
+  check(LiveIslandCard.status(back) == "Speaking" && LiveIslandCard.body(back) == "An old caption", "connected again")
+  check(LiveIslandCard.payload(back).getJSONObject("compact").getJSONObject("a").getString("type") == "animation", "listening animation after reconnect")
+  println("PASS R8-m1: engine reconnect shows Reconnecting (en/zh) without the listening animation; lock, failure and reconnected states unchanged")
   println("PASS LiveIslandCardTest cold standby: keyword and speech wake hints in English and Simplified Chinese")
   println("PASS LiveIslandCardTest zh: Simplified Chinese capsule, card and buttons; short labels fit one row")
   println("PASS LiveIslandCardTest: ${states.size * 3} Live states (with thread, threadless, locked) pass IslandPayload, separate tag, actions and capsule text bounds")

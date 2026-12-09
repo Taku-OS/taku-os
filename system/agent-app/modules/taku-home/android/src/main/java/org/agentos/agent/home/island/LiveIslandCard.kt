@@ -53,11 +53,16 @@ internal object LiveIslandCard {
   ) {
     /** The screen is being sent right now; the capsule must always say so (D1). */
     val sharing get() = !locked && videoActive && !videoMasked && videoSource != "none"
+    /**
+     * The conversation is reconnecting: Live Talk's own retry (`connecting`) or a reconnect inside the
+     * Audio Engine, which keeps the conversation `active` and reports it only as [connectionPhase].
+     */
+    val reconnecting get() = connectionPhase == "reconnecting" && lifecycle in setOf("connecting", "active")
   }
 
   /** Short capsule text (SystemUI allows 1–16 characters). */
   fun status(view: View): String = view.text(when {
-    view.lifecycle == "connecting" && view.connectionPhase == "reconnecting" -> "Reconnecting" to "重连中"
+    view.reconnecting -> "Reconnecting" to "重连中"
     view.lifecycle == "connecting" -> "Connecting" to "连接中"
     view.lifecycle == "disconnected" || view.lifecycle == "failed" -> "Disconnected" to "已断开"
     view.sharing -> "Sharing" to "共享中"
@@ -69,7 +74,7 @@ internal object LiveIslandCard {
   })
 
   fun title(view: View): String = view.text(when {
-    view.lifecycle == "connecting" && view.connectionPhase == "reconnecting" -> "Taku Live · reconnecting" to "Taku 实时语音 · 重连中"
+    view.reconnecting -> "Taku Live · reconnecting" to "Taku 实时语音 · 重连中"
     view.lifecycle == "disconnected" || view.lifecycle == "failed" -> "Taku Live disconnected" to "Taku 实时语音已断开"
     view.sharing -> "Taku Live · sharing screen" to "Taku 实时语音 · 正在共享屏幕"
     view.videoMasked && view.videoReason == "FLAG_SECURE" -> "Taku Live · protected screen" to "Taku 实时语音 · 受保护画面"
@@ -83,7 +88,7 @@ internal object LiveIslandCard {
       "Live Talk unavailable (${view.error ?: "ENGINE_UNAVAILABLE"}). Unlock to check Taku Audio." to
         "实时语音不可用（${view.error ?: "ENGINE_UNAVAILABLE"}）。解锁后到 Taku Audio 查看。")
     view.locked -> view.text("Voice only while locked. Unlock to view the conversation." to "锁屏时仅限语音。解锁后可查看对话。")
-    view.lifecycle == "connecting" && view.connectionPhase == "reconnecting" -> view.text("Reconnecting to Live Talk…" to "正在重新连接实时语音…")
+    view.reconnecting -> view.text("Reconnecting to Live Talk…" to "正在重新连接实时语音…")
     view.lifecycle == "disconnected" || view.lifecycle == "failed" -> view.text(when (view.error) {
       "PROVIDER_BILLING" -> "Insufficient Live credits. Open Taku Audio to check your account." to "实时语音额度不足。请到 Taku Audio 查看账户。"
       "PROVIDER_AUTH_FAILED" -> "Live API key was rejected. Open Taku Audio to update your key." to "实时语音 API 密钥被拒绝。请到 Taku Audio 更新密钥。"
@@ -136,7 +141,8 @@ internal object LiveIslandCard {
   private fun View.text(choice: Pair<String, String>) = if (zh) choice.second else choice.first
 
   fun payload(view: View): JSONObject {
-    val listening = view.lifecycle == "active" && !view.muted
+    // Nothing is heard while the connection is being rebuilt, so the capsule does not animate as listening.
+    val listening = view.lifecycle == "active" && !view.muted && !view.reconnecting
     val body = bounded(body(view), 600)
     return JSONObject().put("version", 2).put("timeoutS", 28800)
       .put("compact", JSONObject()
