@@ -684,5 +684,68 @@ fun main() {
     println("PASS starting share ($path): a screen share still starting is withdrawn and its late start ignored")
   }
 
+  // R11-m1: every capture callback is bound to the capture instance it came from. On the same connection
+  // and the same source, a stopped instance's late started/masked/stopped/frame changes nothing, while the
+  // current instance's own callbacks still do.
+  run {
+    liveEvents.clear()
+    val share = readyDriver("none")
+    share.invoke("setVideo", "screen"); share.drain()
+    val io = LiveVideoIo.last!!
+    val first = io.captures.last()
+    check(share.get("videoSending") == true && share.get("videoCapture") == first) { "first share not active" }
+    share.invoke("setVideo", "none"); share.drain()
+    check(share.get("videoCapture") == 0L) { "stop kept the capture token" }
+    // The fake reports `started` synchronously; hold the new instance in its starting state instead.
+    share.invoke("setVideo", "screen")
+    val second = io.captures.last()
+    check(second != first)
+    @Suppress("UNCHECKED_CAST") (share.get("work") as ArrayBlockingQueue<Any>).clear()
+    share.set("videoSending", false); share.set("videoStarting", true)
+    val sentBefore = share.sent().size
+    // Stale: the first instance starts, is masked, delivers a frame and stops after the second was asked for.
+    io.listener.started(first, "screen")
+    io.listener.masked(first, "screen", true, "FLAG_SECURE")
+    io.listener.frame(first, "screen", 1L, true, byteArrayOf(1))
+    io.listener.stopped(first, "screen", "PROJECTION_STOPPED")
+    liveEvents.clear(); share.drain()
+    check(share.get("videoStarting") == true && share.get("videoSending") == false && share.get("videoWanted") == "screen") {
+      "stale callback changed the new share: starting=${share.get("videoStarting")} sending=${share.get("videoSending")} wanted=${share.get("videoWanted")}" }
+    check(liveEvents.none { it is LiveAudioEvent.Video } && share.sent().size == sentBefore) { "stale callback reported: $liveEvents" }
+    // The current instance's own callbacks still drive the state.
+    io.listener.started(second, "screen"); share.drain()
+    check(share.get("videoSending") == true && liveEvents.filterIsInstance<LiveAudioEvent.Video>().last().phase == "active") { "current start ignored" }
+    io.listener.masked(first, "screen", true, "FLAG_SECURE"); share.drain()
+    check(share.get("videoProtectedMasked") == false) { "stale mask applied to the active share" }
+    io.listener.masked(second, "screen", true, "FLAG_SECURE"); share.drain()
+    check(share.get("videoProtectedMasked") == true && liveEvents.filterIsInstance<LiveAudioEvent.Video>().last().phase == "masked") { "current mask ignored" }
+    io.listener.masked(second, "screen", false, ""); share.drain()
+    io.listener.stopped(first, "screen", "PROJECTION_STOPPED"); share.drain()
+    check(share.get("videoSending") == true && share.get("videoWanted") == "screen") { "stale stop ended the active share" }
+    io.listener.stopped(second, "screen", "PROJECTION_STOPPED"); share.drain()
+    check(share.get("videoSending") == false && share.get("videoWanted") == "none" && share.get("videoCapture") == 0L &&
+      liveEvents.filterIsInstance<LiveAudioEvent.Video>().last().reason == "PROJECTION_STOPPED") { "current stop ignored" }
+    println("PASS R11-m1: a stopped capture instance's late callbacks are ignored on the same connection and source; the current instance still drives started/masked/stopped")
+  }
+
+  // R11-m2: diagnostic provider fields reach logs only as their local class.
+  run {
+    android.util.Log.lines.clear()
+    val diag = readyDriver()
+    diag.invoke("handleEvent", MossWireProtocol.parse("""{"action":"response.audio.stop","data":{"run_id":"r","reason":"SECRET stop words"}}"""))
+    diag.invoke("handleEvent", MossWireProtocol.parse("""{"action":"response.interrupted","data":{"run_id":"r","reason":"SECRET interrupt words"}}"""))
+    diag.invoke("handleEvent", MossWireProtocol.parse("""{"action":"response.ended","data":{"run_id":"r","status":"SECRET status words"}}"""))
+    diag.invoke("handleEvent", MossWireProtocol.parse("""{"action":"SECRET.unknown.action","data":{}}"""))
+    diag.invoke("conversation", MossWireProtocol.Event.InputTranscript("d1", "turn on sharing", true))
+    diag.invoke("handleEvent", MossWireProtocol.parse(
+      """{"action":"response.function_call_arguments.done","data":{"call_id":"d-1","name":"taku_agent","arguments":"{\"action\":\"status\"}","execution_mode":"SECRET mode"}}"""))
+    val lines = android.util.Log.lines.toList()
+    check(lines.none { "SECRET" in it }) { "remote diagnostic text logged: ${lines.filter { "SECRET" in it }}" }
+    check(lines.any { "audioStop" in it && "reason=other" in it } && lines.any { "interrupted" in it && "reason=other" in it } &&
+      lines.any { "responseEnded status=other" in it } && lines.any { "toolCall action=status" in it && "mode=other" in it } &&
+      lines.any { "ignored unknownAction len=" in it }) { "diagnostic log lines: $lines" }
+    println("PASS R11-m2: playback stop/interrupt reasons, response status, tool execution mode and unknown actions are logged only as local classes")
+  }
+
   println("PASS MossLiveDriverTest: standby receipts, video restore on reconnect, pong pairing, empty-id audio, task completion commentary")
 }

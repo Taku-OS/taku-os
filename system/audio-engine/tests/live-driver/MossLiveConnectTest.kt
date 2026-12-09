@@ -74,7 +74,7 @@ fun main() {
   check(shared.field("videoSending") == true)
   tick(120)
   val video = shared.javaClass.declaredClasses.first { it.simpleName == "Work" }.declaredClasses.first { it.simpleName == "Video" }
-  shared.call("handle", video.declaredConstructors.single().newInstance(shared.field("connectionGeneration"), "screen", 1L, true, ByteArray(10)))
+  shared.call("handle", video.declaredConstructors.single().newInstance(shared.field("connectionGeneration"), shared.field("videoCapture"), "screen", 1L, true, ByteArray(10)))
   val withVideo = sharedSink.events.filterIsInstance<LiveAudioEvent.Connection>().last { it.timings?.get("update") == "video" }.timings!!
   check(withVideo["videoStartMs"] == 120L) { "first key frame completes the same tracker: $withVideo" }
   println("PASS R1-m2: default share started in ready() reports videoStartMs on its first key frame")

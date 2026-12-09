@@ -49,14 +49,18 @@ internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, 
   companion object { var captureUpload = false; var ackOnStop = false; var emitSpeech = false }
   fun enqueue(turn: LiveOutputTurn, data: ByteArray, ack: PlaybackChunkAck? = null) { turn.pendingBytes += data.size }
 }
-internal class LiveVideoIo(context: Context, private val listener: Listener) {
+internal class LiveVideoIo(context: Context, val listener: Listener) {
   interface Listener {
-    fun started(source: String); fun frame(source: String, us: Long, key: Boolean, data: ByteArray)
-    fun masked(source: String, value: Boolean, reason: String); fun stopped(source: String, reason: String)
+    fun started(capture: Long, source: String); fun frame(capture: Long, source: String, us: Long, key: Boolean, data: ByteArray)
+    fun masked(capture: Long, source: String, value: Boolean, reason: String); fun stopped(capture: Long, source: String, reason: String)
   }
-  fun start(source: String, codec: String) { listener.started(source) }
+  /** Tokens of every start, in order, so tests can replay callbacks of an earlier capture instance. */
+  val captures = mutableListOf<Long>()
+  init { last = this }
+  fun start(source: String, codec: String, capture: Long) { captures.add(capture); listener.started(capture, source) }
   fun requestKeyframe() {}; fun stop() {}; fun release() {}
-  companion object { const val CAPTURE_VIDEO_OUTPUT = "android.permission.CAPTURE_VIDEO_OUTPUT"; var hash: Long? = 0L; fun screenHash(context: Context): Long? = hash }
+  companion object { const val CAPTURE_VIDEO_OUTPUT = "android.permission.CAPTURE_VIDEO_OUTPUT"; var hash: Long? = 0L; fun screenHash(context: Context): Long? = hash
+    var last: LiveVideoIo? = null }
 }
 internal object EngineConfig {
   /** A fixture key lets openConnection() run; no network is used (newWebSocket is a fake). */

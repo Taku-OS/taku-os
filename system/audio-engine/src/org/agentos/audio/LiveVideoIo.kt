@@ -39,15 +39,19 @@ internal interface LiveVideoHost {
  * reported explicitly via [Listener.masked].
  */
 internal class LiveVideoIo(private val context: Context, private val listener: Listener) {
+    /**
+     * Every callback carries the `capture` token its [start] was given, so the owner can tell one capture
+     * instance from the next even when both share the same source and connection.
+     */
     interface Listener {
         /** Capture pipeline is active and producing frames for [source]. Video thread. */
-        fun started(source: String) {}
+        fun started(capture: Long, source: String) {}
         /** One encoded frame (H.264 Annex B with SPS/PPS on key frames, or a raw VP8 frame). Video thread. */
-        fun frame(source: String, monotonicUs: Long, keyFrame: Boolean, data: ByteArray)
+        fun frame(capture: Long, source: String, monotonicUs: Long, keyFrame: Boolean, data: ByteArray)
         /** Privacy masking changed for [source] (e.g. `FLAG_SECURE`, `DISPLAY_PAUSED`). Video thread. */
-        fun masked(source: String, masked: Boolean, reason: String) {}
+        fun masked(capture: Long, source: String, masked: Boolean, reason: String) {}
         /** Capture ended without being asked (projection revoked, codec error). Video thread. */
-        fun stopped(source: String, reason: String)
+        fun stopped(capture: Long, source: String, reason: String)
     }
 
     internal data class ScreenMetrics(val width: Int, val height: Int, val dpi: Int, val rotation: Int)
@@ -64,6 +68,8 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
     private var config: ByteArray? = null
     private var mime = MediaFormat.MIMETYPE_VIDEO_AVC
     private var generation = 0L
+    /** The owner's token for the running capture; 0 while stopped. Every callback is gated on [generation] first. */
+    private var capture = 0L
     /** Foreground types this instance asked for; released even when capture failed before it had a handle. */
     private var declared = false
     private var screenWidth = 0
@@ -79,12 +85,16 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
     @Volatile var source = "none"
         private set
 
-    /** Starts [source] (only `screen`) encoded as [codecName] (`h264` or `vp8`), replacing any current capture. */
-    fun start(source: String, codecName: String) {
-        require(source == "screen")
+    /**
+     * Starts [source] (only `screen`) encoded as [codecName] (`h264` or `vp8`), replacing any current capture.
+     * [capture] is the owner's token for this start; every callback of this capture instance carries it.
+     */
+    fun start(source: String, codecName: String, capture: Long) {
+        require(source == "screen" && capture != 0L)
         handler.post {
             stopNow()
             val current = ++generation
+            this.capture = capture
             this.source = source
             try {
                 mime = if(codecName == "vp8") MediaFormat.MIMETYPE_VIDEO_VP8 else MediaFormat.MIMETYPE_VIDEO_AVC
@@ -113,8 +123,9 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         if(current != generation) return
         Log.w("AudioLive", "video source=$source failure=$reason detail=${error?.javaClass?.simpleName ?: ""}")
         val stoppedSource = source
+        val stoppedCapture = capture
         stopNow()
-        listener.stopped(stoppedSource, reason)
+        listener.stopped(stoppedCapture, stoppedSource, reason)
     }
 
     private fun startScreen(current: Long) {
@@ -127,7 +138,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
             override fun onPaused() {
                 if(current == generation && source == "screen" && !secureMasked) {
                     secureMasked = true
-                    listener.masked("screen", true, "FLAG_SECURE")
+                    listener.masked(capture, "screen", true, "FLAG_SECURE")
                 }
             }
             override fun onResumed() {
@@ -135,7 +146,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
                     secureMasked = false
                     smallFrameStreak = 0
                     blackProbeStreak = 0
-                    listener.masked("screen", false, "")
+                    listener.masked(capture, "screen", false, "")
                     requestKeyframe()
                 }
             }
@@ -147,7 +158,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
                 ?: throw AudioFailure("CAPTURE_FAILED", "Screen mirroring is unavailable")
             registerDisplayListener(current)
             Log.i("AudioLive", "video screen path=system size=${width}x$height rotation=${metrics.rotation}")
-            listener.started("screen")
+            listener.started(capture, "screen")
             return
         }
         // Development install: ask once with the standard MediaProjection consent.
@@ -168,7 +179,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
                         ?: throw AudioFailure("CAPTURE_FAILED", "Screen sharing is unavailable")
                     registerDisplayListener(current)
                     Log.i("AudioLive", "video screen path=projection size=${width}x$height rotation=${metrics.rotation}")
-                    listener.started("screen")
+                    listener.started(capture, "screen")
                 } catch(error: Exception) {
                     fail(current, (error as? AudioFailure)?.code ?: "CAPTURE_FAILED", error)
                 }
@@ -221,7 +232,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
             Log.i("AudioLive", "video screen resized size=${width}x$height rotation=${metrics.rotation}")
             if(secureMasked) {
                 secureMasked = false
-                listener.masked("screen", false, "")
+                listener.masked(capture, "screen", false, "")
             }
             requestKeyframe()
         } catch(error: Exception) {
@@ -261,7 +272,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
                 val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                 val data = if(key && mime == MediaFormat.MIMETYPE_VIDEO_AVC) config?.plus(bytes) ?: bytes else bytes
                 if(source == "screen") inspectSecureFrame(current, key, data.size)
-                listener.frame(source, info.presentationTimeUs, key, data)
+                listener.frame(capture, source, info.presentationTimeUs, key, data)
             }
             override fun onError(codec: MediaCodec, error: MediaCodec.CodecException) { fail(current, "CAPTURE_FAILED", error) }
             override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) = Unit
@@ -288,7 +299,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
             if(secureMasked) {
                 secureRecheckTask?.let(handler::removeCallbacks); secureRecheckTask = null
                 secureMasked = false
-                listener.masked("screen", false, "")
+                listener.masked(capture, "screen", false, "")
                 requestKeyframe()
             }
             return
@@ -312,7 +323,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
             if(blackProbeStreak >= SECURE_PROBE_CONFIRM_COUNT && !secureMasked) {
                 secureMasked = true
                 Log.i("AudioLive", "video screen masked=true reason=FLAG_SECURE")
-                listener.masked("screen", true, "FLAG_SECURE")
+                listener.masked(capture, "screen", true, "FLAG_SECURE")
             }
             scheduleSecureRecheck(current)
         } else {
@@ -322,7 +333,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
                 secureMasked = false
                 smallFrameStreak = 0
                 Log.i("AudioLive", "video screen masked=false")
-                listener.masked("screen", false, "")
+                listener.masked(capture, "screen", false, "")
                 requestKeyframe()
             }
         }
@@ -352,6 +363,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         runCatching { input?.release() }; input = null
         config = null
         source = "none"
+        capture = 0L
         if(declared) { declared = false; runCatching { (context as? LiveVideoHost)?.videoForeground(projection = false) } }
     }
 
