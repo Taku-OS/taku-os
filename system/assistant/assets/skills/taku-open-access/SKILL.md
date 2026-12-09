@@ -512,14 +512,14 @@ Use `$V`, method `settings`, JSON `action`. Supply only the fields listed for ea
 Third-party apps need `taku.control` for these actions, and `saveFalKey`, `removeFalKey`,
 `saveLiveKey`, `removeLiveKey`, `saveMossKey`, `removeMossKey`, `saveRobotToken` and `removeRobotToken` are for trusted callers only (root, system, shell,
 platform-signed): an app gets `PERMISSION_DENIED` for them whatever it is granted. The same holds for a
-`configureLiveRobot` whose `endpoint` differs from the saved one.
+`configureLiveRobot` that carries an `endpoint` different from the saved one.
 
 | Action | Fields |
 |---|---|
 | `read`, `removeFalKey`, `removeLiveKey`, `removeMossKey`, `removeRobotToken` | none |
 | `saveFalKey`, `saveLiveKey`, `saveMossKey` | `key` (trimmed 1–4096 characters, no internal whitespace, control characters or commas) |
 | `saveRobotToken` | `key`, the robot gateway's bearer token: 1–256 printable ASCII characters (`0x21`–`0x7E`) without commas, not trimmed |
-| `configureLiveRobot` | boolean `enabled`, string `endpoint` (`http(s)://host[:port]`, at most 200 characters, `""` clears it) and integer `fps` (1–5), all three every time; see [Live Talk camera and robot remote control](#live-talk-camera-and-robot-remote-control) |
+| `configureLiveRobot` | boolean `enabled`, string `endpoint` (`http(s)://host[:port]`, at most 200 characters, `""` clears it) and integer `fps` (1–5): any one, two or all three of them, and a field left out keeps its saved value; see [Live Talk camera and robot remote control](#live-talk-camera-and-robot-remote-control) |
 | `selectLiveProvider` | `profileId` (`moss-live`, `fal-grok` or `gemini-live`), effective on next open |
 | `configureLiveStandby` | booleans `enabled` and `lockScreenWakeEnabled`, integers `hotTimeoutSec` (5–120) and `coldTimeoutSec` (15–600) |
 | `configureWake` | boolean `alwaysOnWake`, `wakeMode` (`keyword` or `speech`; `speech` applies to cold standby only) and `keywords`, a unique nonempty subset of `["Hey Taku","嘿 Taku"]` (each preset accepts several common pronunciations); see Always-on wake below |
@@ -1370,7 +1370,10 @@ Audio page and these commands build the same settings commands, so the validatio
 # Settings: result.live.robot = {enabled, endpoint, tokenConfigured, tokenMasked, fps}
 taku_call "$V" settings '{"action":"read"}'
 taku_call "$V" settings '{"action":"configureLiveRobot","enabled":true,"endpoint":"http://192.168.1.20:8785","fps":4}'
-taku_call "$V" settings '{"action":"configureLiveRobot","enabled":false,"endpoint":"","fps":4}'   # off, address cleared
+taku_call "$V" settings '{"action":"configureLiveRobot","enabled":false}'                         # only the switch
+taku_call "$V" settings '{"action":"configureLiveRobot","fps":2}'                                 # only the frame rate
+taku_call "$V" settings '{"action":"configureLiveRobot","endpoint":"http://192.168.1.20:8785"}'   # only the address; trusted callers only when it differs from the saved one
+taku_call "$V" settings '{"action":"configureLiveRobot","enabled":false,"endpoint":""}'           # off, address cleared
 taku_call "$V" settings '{"action":"saveRobotToken","key":"ROBOT_GATEWAY_TOKEN"}'                 # trusted callers only
 taku_call "$V" settings '{"action":"removeRobotToken"}'                                           # trusted callers only
 # Link state and emergency stop, with or without a Live Talk session:
@@ -1384,12 +1387,15 @@ taku_call "$A" assistant/live-robot-stop                                        
 
 #### Settings
 
-`configureLiveRobot` takes exactly `enabled`, `endpoint` and `fps`. Send all three, with the values of the
-last `read` for the ones you are not changing; the result is the new settings snapshot.
+`configureLiveRobot` is a patch: it takes any one, two or all three of `enabled`, `endpoint` and `fps`,
+and a field left out keeps its saved value. Send only the field you are changing. Sending back the
+others from an earlier `read` can undo a change the user made on the Taku Audio page in between. The
+merged value is validated as a whole and saved in one step, and the result is the new settings snapshot.
+A command with none of the three fields, or with any other field, is `INVALID_ARGUMENT`.
 
 | Field | Rule |
 |---|---|
-| `enabled` | JSON boolean. `true` with an empty `endpoint` is `INVALID_ARGUMENT`. Default `false`. |
+| `enabled` | JSON boolean. `true` is `INVALID_ARGUMENT` while the address, sent or saved, is empty; so is clearing the address while robot control stays on. Default `false`. |
 | `endpoint` | `http://` or `https://`, a host and an optional port (1–65535), at most 200 printable ASCII characters without spaces. The host is a DNS name, an IPv4 address or a bracketed IPv6 address. A path other than a single trailing `/`, a query, a fragment or a `user@` part is refused. `""` clears it. Plain `http` is accepted only for this phone and the local network: loopback (`127.0.0.0/8`, `localhost`, `[::1]`), `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, link-local (`169.254.0.0/16`, `[fe80::…]`) and `.local` names, judged from the text of the host, never from a DNS lookup. `https` is accepted for any host. Default `""`. |
 | `fps` | JSON integer 1–5, the camera frames per second sent in robot mode. Default 4. |
 | `key` (`saveRobotToken`) | The bearer token the gateway prints at startup: 1–256 printable ASCII characters (`0x21`–`0x7E`) without commas. It is not trimmed, so a leading or trailing space or line break is `INVALID_ARGUMENT`. |
@@ -1415,7 +1421,9 @@ session. A running robot session stops the robot and ends its robot mode when ro
 off, another Live provider is selected, the address changes, or the token is saved or removed. In robot
 mode MOSS-Live also gets the tools `robot_execute_motion`, `robot_recover`, `robot_play_motion`,
 `robot_gesture` and `robot_stop`; the Audio Engine runs them against the gateway itself, so they are not
-Agent tasks and do not appear in `result.liveTalk.tasks`. A robot-mode conversation started from the
+Agent tasks and do not appear in `result.liveTalk.tasks`. Agents have no command that moves the robot:
+the gateway's motion routes, `gesture` included, are called only by the Audio Engine for the model, and
+`robot status` and the two stops below are all these interfaces send. A robot-mode conversation started from the
 chat while unlocked opens with the camera as its video source; one started locked or by the wake word
 opens with no video.
 
@@ -1530,8 +1538,8 @@ default `deny`):
 | Call | Third-party app |
 |---|---|
 | `$V` `settings` `read`, `robot status`, `robot stop` | `taku.control` |
-| `$V` `configureLiveRobot` with `endpoint` equal to the saved address (changes `enabled` and `fps`) | `taku.control` |
-| `$V` `configureLiveRobot` that sets, changes or clears the address | `PERMISSION_DENIED` whatever it is granted; the address decides where the token is sent |
+| `$V` `configureLiveRobot` without `endpoint`, or with `endpoint` equal to the saved address (changes `enabled` and `fps`) | `taku.control` |
+| `$V` `configureLiveRobot` whose `endpoint` sets, changes or clears the saved address | `PERMISSION_DENIED` whatever it is granted; the address decides where the token is sent |
 | `$V` `saveRobotToken`, `removeRobotToken` | `PERMISSION_DENIED` whatever it is granted |
 | `$V` `preview` | `PERMISSION_DENIED` whatever it is granted |
 | `$A` `assistant/live-robot-stop` | `taku.control`; the result holds UI state and `robotStop`, no conversation content |

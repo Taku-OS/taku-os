@@ -258,7 +258,7 @@ of the running engine process (reset when it restarts): `source`
 | `removeLiveKey` | None. Removes only the Gemini key. |
 | `saveMossKey` | `key`, one string containing a MOSS-Live API key. |
 | `removeMossKey` | None. Removes only the MOSS-Live key. |
-| `configureLiveRobot` | `enabled` (boolean), `endpoint` (string) and `fps` (integer 1–5), all three every time. Changing `endpoint` is for trusted callers only. See Live Talk camera and robot remote control below. |
+| `configureLiveRobot` | Any one, two or all three of `enabled` (boolean), `endpoint` (string) and `fps` (integer 1–5); a field left out keeps its saved value. An `endpoint` that differs from the saved address is for trusted callers only. See Live Talk camera and robot remote control below. |
 | `saveRobotToken` | `key`, one string containing the robot gateway's bearer token (1–256 printable ASCII characters, no commas, not trimmed). Trusted callers only. |
 | `removeRobotToken` | None. Removes only the robot gateway token. Trusted callers only. |
 | `configureLiveStandby` | `enabled`, `lockScreenWakeEnabled` (booleans), `hotTimeoutSec` (integer 5–120), `coldTimeoutSec` (integer 15–600). |
@@ -337,7 +337,10 @@ commands build the same settings commands, so the validation is the same.
 ```sh
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"read"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","enabled":true,"endpoint":"http://192.168.1.20:8785","fps":4}'
-content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","enabled":false,"endpoint":"","fps":4}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","enabled":false}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","fps":2}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","endpoint":"http://192.168.1.20:8785"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","enabled":false,"endpoint":""}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"saveRobotToken","key":"ROBOT_GATEWAY_TOKEN"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeRobotToken"}'
 content call --uri content://org.agentos.audio.open-access --method robot --arg status
@@ -348,13 +351,16 @@ content call --uri content://org.agentos.agent.home-assistant --method assistant
 ```
 
 `live.robot` in the snapshot is `{enabled, endpoint, tokenConfigured, tokenMasked, fps}`,
-by default `false`, `""`, `false`, null and 4. `configureLiveRobot` takes exactly
-`enabled`, `endpoint` and `fps`; send all three, with the values of the last
-read for the ones you are not changing:
+by default `false`, `""`, `false`, null and 4. `configureLiveRobot` is a patch:
+it takes any one, two or all three of `enabled`, `endpoint` and `fps`, and a
+field left out keeps its saved value. Send only the field you are changing;
+sending back the others from an earlier read can undo a change made on the Taku
+Audio page in between. The merged value is validated as a whole and saved in one
+step. A command with none of the three fields is `INVALID_ARGUMENT`:
 
 | Field | Rule |
 | --- | --- |
-| `enabled` | JSON boolean. `true` with an empty `endpoint` returns `INVALID_ARGUMENT`. |
+| `enabled` | JSON boolean. `true` returns `INVALID_ARGUMENT` while the address, sent or saved, is empty; so does clearing the address while robot control stays on. |
 | `endpoint` | `http://` or `https://`, a host (DNS name, IPv4 address or bracketed IPv6 address) and an optional port (1–65535); at most 200 printable ASCII characters without spaces; `""` clears it. A path other than a single trailing `/`, a query, a fragment or a `user@` part is refused. Plain `http` only for loopback (`127.0.0.0/8`, `localhost`, `[::1]`), `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, link-local (`169.254.0.0/16`, `[fe80::…]`) and `.local` names; `https` for any host. Saved and returned in canonical form: scheme and host in lower case, the trailing `/` dropped. |
 | `fps` | JSON integer 1–5: camera frames per second sent in robot mode. |
 
@@ -385,7 +391,9 @@ table. `stop` sends the gateway's stop now (up to three tries, 250 ms apart) and
 returns `{ok:true,result:{action:"stop",state}}` once the gateway confirmed it;
 there `state` is the gateway's robot state object (`mozi_mode`, `is_moving`,
 `fallen`, `active_motion`, `active_gesture`, `vision_only`, `nav_status`, as
-sent) or null. An unconfirmed stop is `{ok:false,code,message}`.
+sent) or null. An unconfirmed stop is `{ok:false,code,message}`. Agents have no
+command that moves the robot: the gateway's motion routes, `gesture` included,
+are called only by the Audio Engine for the model.
 
 `assistant/live-robot-stop` is the same emergency stop through Taku Agent.
 `sessionId` is optional. Success adds `result.robotStop` as `{ok:true,via,state}`:
@@ -418,11 +426,11 @@ UID 0, 1000 and 2000 and platform-signed components call these directly. A
 third-party app (UID 10000 or higher without the platform signature) needs a
 `taku.control` grant from App Permission Center
 (`content://org.agentos.assistant.permissions`, default `deny`) for `read`,
-`robot` `status` / `stop` and for a `configureLiveRobot` that keeps the saved
-address and changes only `enabled` or `fps`. It always gets `PERMISSION_DENIED`
-for `saveRobotToken`, `removeRobotToken` and a `configureLiveRobot` that sets,
-changes or clears the address, because the address decides where the token is
-sent. `assistant/live-robot-stop` needs `taku.control`; `assistant/live-get`,
+`robot` `status` / `stop` and for a `configureLiveRobot` that has no `endpoint`
+or repeats the saved address, changing only `enabled` or `fps`. It always gets
+`PERMISSION_DENIED` for `saveRobotToken`, `removeRobotToken` and a
+`configureLiveRobot` whose `endpoint` sets, changes or clears the saved address,
+because the address decides where the token is sent. `assistant/live-robot-stop` needs `taku.control`; `assistant/live-get`,
 `assistant/live-set-video` and the other `assistant/live-*` actions need
 `taku.root`.
 
