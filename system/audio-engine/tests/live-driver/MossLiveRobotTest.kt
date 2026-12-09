@@ -472,9 +472,162 @@ private fun replacedTaskPoll() {
   println("PASS replaced task (R2-M1): its lost poll, late state and late result end that call only; the running task's lost poll still stops the robot; a new command on its way decides for the old one")
 }
 
+private val fastCalls = RobotFastPath::class.java.getDeclaredField("calls").apply { isAccessible = true }
+private val fastLock = RobotFastPath::class.java.getDeclaredField("lock").apply { isAccessible = true }
+/** Waits until the call [id] is over: nothing follows it any more and the fast path has forgotten it. */
+private fun Bench.ended(id: String) {
+  val calls = fastCalls.get(fast) as Map<*, *>; val lock = fastLock.get(fast)
+  val until = System.nanoTime() + 5_000_000_000L
+  while(synchronized(lock) { calls.containsKey(id) }) { check(System.nanoTime() < until) { "$id never ended" }; Thread.sleep(2) }
+}
+/** "Forward" is under way at the gateway and followed. */
+private fun Bench.walking() { fast.toolCall(1L, "old", MossRobotProtocol.EXECUTE_MOTION, """{"intent":"drive","distance_cm":30}"""); polled("t-1") }
+/** The model asks for a routine the gateway does not know: refused there, and "forward" goes on. */
+private fun Bench.refusedReplacement() {
+  link.beforeStart = { link.beforeStart = null; link.fail = RobotCodes.REJECTED }
+  fast.toolCall(1L, "new", MossRobotProtocol.PLAY_MOTION, """{"motion_name":"unavailable-motion"}""")
+  val refused = output("new"); link.fail = ""
+  check(refused.result.output.getString("code") == RobotCodes.REJECTED && link.order == listOf("execute_motion:drive") && link.stops == 0) { "fixture: the gateway refused the new command and the old task runs on: ${link.order}" }
+}
+/** "No, turn left" has left the phone and not reached the gateway; the returned latch lets it arrive. */
+private fun Bench.replacementOnTheWay(): java.util.concurrent.CountDownLatch {
+  val sending = java.util.concurrent.CountDownLatch(1); val arrive = java.util.concurrent.CountDownLatch(1)
+  link.beforeStart = { link.beforeStart = null; sending.countDown(); check(arrive.await(5, java.util.concurrent.TimeUnit.SECONDS)) }
+  fast.toolCall(1L, "new", MossRobotProtocol.EXECUTE_MOTION, """{"intent":"turn","angle_deg":-30}""")
+  check(sending.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "fixture: the new command left the phone" }
+  return arrive
+}
+
+/**
+ * CON579-R3-M1: the task the gateway accepted last has the robot, whatever became of the calls made
+ * since. Cancelling it stops the robot, also after the gateway refused a newer command; cancelling a
+ * task a newer one replaced there stops nothing. [only] runs one case by name.
+ */
+private fun cancelledTask(only: String? = null) {
+  val cases = linkedMapOf<String, () -> Unit>(
+    // The reported sequence: A runs, B is refused by the gateway, the provider cancels A.
+    "refused" to {
+      val bench = Bench(); bench.walking(); bench.refusedReplacement()
+      check(bench.fast.cancel("old")) { "a robot call" }
+      check(bench.link.stops == 1 && bench.link.order == listOf("execute_motion:drive", "stop")) { "cancelling the task that still runs after a refused replacement stops the robot: ${bench.link.order}" }
+      bench.answer("t-1") { bench.link.finished("t-1", "stopped") }; bench.ended("old")
+      check(bench.outputs.isEmpty() && bench.link.stops == 1) { "the cancelled call is not answered, and one stop was enough" }
+    },
+    // B replaced A at the gateway: cancelling A ends A's call and leaves B alone.
+    "replaced" to {
+      val bench = Bench(); bench.replaced()
+      check(bench.fast.cancel("old") && bench.link.stops == 0) { "cancelling a replaced task does not stop the new one: ${bench.link.order}" }
+      bench.answer("t-1") { bench.link.finished("t-1", "preempted") }; bench.ended("old")
+      check(bench.outputs.isEmpty() && bench.fast.moving()) { "the old call just ends; the new task still runs" }
+      bench.answer("t-2") { bench.link.finished("t-2", "arrived") }
+      check(bench.output("new").let { it.result.output.getBoolean("ok") && it.reply } && bench.link.stops == 0) { "the new task ends normally: ${bench.link.order}" }
+    },
+    // A is cancelled while B is on its way to the gateway: B decides. Accepted: nothing is stopped.
+    "onTheWayAccepted" to {
+      val bench = Bench(); bench.walking(); val arrive = bench.replacementOnTheWay()
+      check(bench.fast.cancel("old") && bench.link.stops == 0) { "no stop while the new command is on its way: ${bench.link.order}" }
+      bench.answer("t-1") { bench.link.finished("t-1", "preempted") }; bench.ended("old")
+      arrive.countDown(); bench.polled("t-2")
+      bench.answer("t-2") { bench.link.finished("t-2", "arrived") }
+      check(bench.output("new").result.output.getBoolean("ok") && bench.link.stops == 0 && bench.link.order == listOf("execute_motion:drive", "execute_motion:turn")) {
+        "accepted by the gateway: it replaced the cancelled task, nothing is stopped: ${bench.link.order}" }
+    },
+    // Refused: the cancelled task still runs, with nobody following it, so it is stopped.
+    "onTheWayRefused" to {
+      val bench = Bench(); bench.walking(); val arrive = bench.replacementOnTheWay()
+      check(bench.fast.cancel("old") && bench.link.stops == 0) { "no stop while the new command is on its way: ${bench.link.order}" }
+      bench.answer("t-1") { bench.link.finished("t-1", "running") }; bench.ended("old")
+      bench.link.mode = "ESTOP"; arrive.countDown()
+      check(bench.output("new").result.output.getString("code") == RobotCodes.NOT_READY) { "fixture: the gateway refused the new command" }
+      check(bench.link.stops == 1 && bench.link.order == listOf("execute_motion:drive", "stop")) { "refused: the cancelled task is stopped: ${bench.link.order}" }
+    },
+    // No replacement at all: cancelling the running task stops it, as before.
+    "current" to {
+      val bench = Bench(); bench.walking()
+      check(bench.fast.cancel("old") && bench.link.stops == 1 && bench.link.order == listOf("execute_motion:drive", "stop")) { "cancelling the running task stops the robot: ${bench.link.order}" }
+      bench.answer("t-1") { bench.link.finished("t-1", "stopped") }; bench.ended("old")
+      check(bench.outputs.isEmpty() && !bench.fast.cancel("old")) { "not answered, and gone" }
+    },
+    // Cancelled while its own command is on its way: the stop is out before the command arrives, so it never starts.
+    "unsent" to {
+      val bench = Bench()
+      val sending = java.util.concurrent.CountDownLatch(1); val arrive = java.util.concurrent.CountDownLatch(1)
+      bench.link.beforeStart = { bench.link.beforeStart = null; sending.countDown(); check(arrive.await(5, java.util.concurrent.TimeUnit.SECONDS)) }
+      bench.fast.toolCall(1L, "old", MossRobotProtocol.EXECUTE_MOTION, """{"intent":"drive","distance_cm":30}""")
+      check(sending.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "fixture: the command left the phone" }
+      check(bench.fast.cancel("old") && bench.link.order == listOf("stop")) { "a command cancelled on its way is fenced by a stop: ${bench.link.order}" }
+      arrive.countDown(); bench.ended("old")
+      check(bench.link.started.isEmpty() && bench.outputs.isEmpty()) { "and does not start behind it: ${bench.link.order}" }
+    },
+    // The running task's own lost poll still stops the robot, with and without a refused replacement.
+    "pollLost" to {
+      val bench = Bench(); bench.walking()
+      bench.lose("t-1")
+      check(bench.output("old").result.output.getString("code") == RobotCodes.UNREACHABLE && bench.link.stops == 1) { "the running task's lost poll stops the robot: ${bench.link.order}" }
+      val after = Bench(); after.walking(); after.refusedReplacement()
+      after.lose("t-1")
+      check(after.output("old").result.output.getString("code") == RobotCodes.UNREACHABLE && after.link.stops == 1 && after.link.order.last() == "stop") {
+        "after a refused replacement the old task still owns the robot: its lost poll stops it: ${after.link.order}" }
+    },
+    // After a refused replacement the robot still moves under the old task: it counts as moving and is shown so.
+    "moving" to {
+      val bench = Bench(); bench.walking()
+      val shown = bench.fast.status()
+      check(shown == LiveAudioEvent.Robot("moving", "", MossRobotProtocol.EXECUTE_MOTION) && bench.fast.moving()) { "fixture: the walk is under way: $shown" }
+      bench.refusedReplacement()
+      check(bench.fast.moving()) { "the old task is still the robot's motion after the refusal" }
+      check(bench.fast.status() == shown && bench.states.none { it.state == "ready" }) { "the published state stays moving with the old task's tool: ${bench.states}" }
+      check(bench.fast.busy(SystemClock.now + RobotFastPath.GRACE_MS + 1)) { "and Live Talk does not go to standby under it" }
+      bench.answer("t-1") { bench.link.finished("t-1", "arrived") }; bench.output("old")
+      check(!bench.fast.moving() && bench.fast.status().state == "ready") { "over once the old task ended: ${bench.fast.status()}" }
+    },
+    // The local voice stop acts on it too.
+    "voice" to {
+      val bench = Bench(); bench.walking(); bench.refusedReplacement()
+      bench.fast.heard("停", SystemClock.now, final = true)
+      check(bench.link.stops == 1 && bench.fast.stoppedByUser) { "a stop word stops the old task after a refused replacement: ${bench.link.order}" }
+      bench.answer("t-1") { bench.link.finished("t-1", "stopped") }; bench.output("old")
+    },
+    // In the driver: losing the picture, and hot standby, stop the old task after a refused replacement.
+    "sight" to {
+      fun refused(): Pair<Rig, () -> Unit> {
+        val rig = driver(); rig.driver.say("往前走")
+        val entered = java.util.concurrent.CountDownLatch(1); val release = java.util.concurrent.CountDownLatch(1)
+        rig.link.poll = { entered.countDown(); check(release.await(5, java.util.concurrent.TimeUnit.SECONDS)); null }
+        rig.driver.call("v-old", MossRobotProtocol.EXECUTE_MOTION, """{"intent":"drive","distance_cm":100}""")
+        val walk = rig.runner.tasks.removeFirst()
+        val thread = Thread(walk).apply { isDaemon = true; start() }
+        check(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "fixture: the walk is under way and followed" }
+        rig.link.beforeStart = { rig.link.beforeStart = null; rig.link.fail = RobotCodes.REJECTED }
+        rig.driver.call("v-new", MossRobotProtocol.PLAY_MOTION, """{"motion_name":"unavailable-motion"}"""); rig.runner.run(); rig.link.fail = ""; rig.driver.drain()
+        check(rig.driver.outputFor("v-new")!!.getString("code") == RobotCodes.REJECTED && rig.link.stops == 0 && rig.link.started.size == 1) { "fixture: the replacement was refused: ${rig.driver.outputFor("v-new")}" }
+        return rig to { release.countDown(); thread.join(5_000); check(!thread.isAlive) { "the walk's thread ended" }; rig.driver.drain() }
+      }
+      val (dark, darkEnd) = refused()
+      dark.driver.live(LiveAudioCommand.SetVideo("none")); dark.driver.drain()
+      check(dark.link.stops == 1) { "losing the picture stops the old task after a refused replacement: ${dark.link.stops}" }
+      darkEnd()
+      val (hot, hotEnd) = refused()
+      tick(600_000); hot.driver.invoke("checkStandby", SystemClock.now)
+      check(hot.driver.get("standbyState") == "active" && hot.link.stops == 0) { "no standby under the old task" }
+      hot.driver.invoke("enterHot", "manual")
+      // Hot standby also ends the capture, which stops a call still under way once more; the stop is idempotent.
+      check(hot.link.stops >= 1) { "hot standby stops the old task after a refused replacement: ${hot.link.stops}" }
+      hotEnd()
+    })
+  if(only != null) { (cases[only] ?: error("unknown r3m1 case $only"))(); println("PASS r3m1:$only"); return }
+  for(case in cases.values) case()
+  println("PASS cancelled task (R3-M1): cancelling the task that has the robot stops it, also after a refused replacement; a replaced task's cancel stops nothing; " +
+    "a command on its way decides; the old task counts as moving for status, voice stop, picture loss and standby")
+}
+
 fun main(args: Array<String>) {
   if(args.isNotEmpty()) {
-    for(name in args) when(name) { "m1" -> sightLoss(); "m2" -> gestureEpoch(); "m3" -> terminalOutcomes(); "m4" -> submissionOrder(); "r2m1" -> replacedTaskPoll(); else -> error("unknown section $name") }
+    for(name in args) when {
+      name == "m1" -> sightLoss(); name == "m2" -> gestureEpoch(); name == "m3" -> terminalOutcomes(); name == "m4" -> submissionOrder()
+      name == "r2m1" -> replacedTaskPoll(); name == "r3m1" -> cancelledTask(); name.startsWith("r3m1:") -> cancelledTask(name.substringAfter(':'))
+      else -> error("unknown section $name")
+    }
     return
   }
   // --- Robot mode off: nothing robot-related exists ---
@@ -973,6 +1126,6 @@ fun main(args: Array<String>) {
     fps(driver(robot = false, handshake = true)) == MossWireProtocol.SCREEN_FPS) { "a session without robot mode asks for what it always did" }
   println("PASS small rules: gesture fenced by stops, arguments checked before any request, recover's advanced epoch used, camera rate advertised from the start")
   check(live.none { it is LiveAudioEvent.Tool }) { "no robot call ever became a Tool event" }
-  sightLoss(); gestureEpoch(); terminalOutcomes(); submissionOrder(); replacedTaskPoll()
+  sightLoss(); gestureEpoch(); terminalOutcomes(); submissionOrder(); replacedTaskPoll(); cancelledTask()
   println("PASS MossLiveRobotTest")
 }
