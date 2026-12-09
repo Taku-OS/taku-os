@@ -202,7 +202,8 @@ class AssistantSession private constructor(private val context: Context, private
     refreshLiveIsland()
   }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } }, { entry -> LiveStartCue.play(context, entry) },
     // The model's stop takes the close button's path: island hidden, voice and microphone released.
-    endRequested = { endLiveTalk() })
+    endRequested = { endLiveTalk() },
+    robotMode = { withContext(Dispatchers.IO) { LiveRobotMode.active(LiveTalkSetup.readAudioSettings(context)) } })
   private var voiceStartSequence = 0L
   internal var voiceStartPending = false
     private set
@@ -259,7 +260,11 @@ class AssistantSession private constructor(private val context: Context, private
       override fun onActivityStopped(activity: android.app.Activity) {
         if (activity.javaClass.name != CHAT_ACTIVITY) return
         startedChats.remove(activity)
-        if (!activity.isChangingConfigurations && startedChats.isEmpty()) releaseLiveHost()
+        if (!activity.isChangingConfigurations && startedChats.isEmpty()) {
+          // The viewfinder and the E-Stop button left the screen: a robot does not keep moving unwatched.
+          live.robotStop("app_background", onlyActive = true)
+          releaseLiveHost()
+        }
         refreshLiveIsland()
       }
       override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit
@@ -386,6 +391,8 @@ class AssistantSession private constructor(private val context: Context, private
   private fun voiceDeviceUnavailable(): Boolean = !org.agentos.agent.home.ScreenState.usable(context)
 
   private fun interruptVoiceForScreenOff() {
+    // Stops a robot at once instead of on the next lock poll.
+    live.refreshLock()
     ChatVoiceSession.interrupt()
     // A connected Live Talk session keeps listening with the screen off or locked; the Audio Engine
     // masks video, goes to standby and ends it when "Keep listening when locked" is off.
@@ -626,13 +633,26 @@ class AssistantSession private constructor(private val context: Context, private
     live.setStandby(mode)
   }
 
-  /** Shares `screen` frames in the open Live Talk session, or stops with `none`. Unlocked devices only. */
+  /** Shares `screen` or back `camera` frames in the open Live Talk session, or stops with `none`. Unlocked devices only. */
   fun setLiveVideo(sessionId: String, source: String) {
-    if (source !in LiveTalk.VIDEO_SOURCES) throw AssistantException("INVALID_ARGUMENT", "source must be none or screen")
+    if (source !in LiveTalk.VIDEO_SOURCES) throw AssistantException("INVALID_ARGUMENT", "source must be none, screen or camera")
     val current = requireLiveSession(null, sessionId)?.takeIf { it.open } ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
-    if (source != "none" && voiceDeviceUnavailable()) throw AssistantException("DEVICE_LOCKED", "Unlock the device before sharing the screen")
+    if (source != "none" && voiceDeviceUnavailable()) throw AssistantException("DEVICE_LOCKED", "Unlock the device before sharing video")
     if (current.video.source == source && (source == "none" && current.video.phase == "off" || current.video.active)) return
     live.setVideo(source)
+  }
+
+  /**
+   * Emergency stop for the robot of Live Talk [sessionId]: the GUI's E-Stop button and the Agent's
+   * `assistant/live-robot-stop`. It is sent to the Audio Engine at once and is valid whatever the
+   * conversation is doing (muted, locked, standby, reconnecting). When this conversation has no engine
+   * session any more, Taku Audio's own `robot stop` is asked instead, so a press is never dropped.
+   * The outcome is the snapshot's `robot` (`stopped`, or `reason` with the engine's code).
+   */
+  fun stopLiveRobot(sessionId: String) {
+    requireLiveSession(null, sessionId) ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
+    if (live.robotStop("user")) return
+    scope.launch(Dispatchers.IO) { LiveTalkSetup.stopRobot(context) }
   }
 
   /** Returns once Taku Audio accepted the text; a refusal (e.g. `LIVE_CONNECTING` while waking) is thrown. */

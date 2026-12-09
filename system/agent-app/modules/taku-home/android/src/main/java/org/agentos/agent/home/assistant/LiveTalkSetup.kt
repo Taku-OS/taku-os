@@ -38,4 +38,13 @@ internal object LiveTalkSetup {
     val envelope = JSONObject(bundle?.getString("result") ?: "{}")
     if (envelope.optBoolean("ok")) envelope.optJSONObject("result") else null
   } catch (_: Exception) { null }
+
+  /**
+   * Taku Audio's own emergency stop (`robot` / `stop`), for when no Live Talk engine session is left
+   * to carry it. Returns the engine's envelope (`ok`, or `code` such as `ROBOT_UNREACHABLE`); null
+   * when Taku Audio did not answer. Blocking.
+   */
+  fun stopRobot(context: Context): JSONObject? = try {
+    context.contentResolver.call(Uri.parse(AUDIO), "robot", "stop", null)?.getString("result")?.let(::JSONObject)
+  } catch (_: Exception) { null }
 }
