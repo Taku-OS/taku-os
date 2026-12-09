@@ -61,6 +61,19 @@ public final class AudioConfigSubscriptionTest {
     AudioConfigBridge.settings(new JSONObject().put("op", "settings").put("action", "configureLiveRobot")
       .put("enabled", true).put("endpoint", "http://192.168.1.20:8785").put("fps", 4));
     check(engine.isEmpty() && secondary.isEmpty() && third.isEmpty(), "an unchanged robot write pushes nothing");
+    // Standby and wake patches: a change is pushed once to every subscriber, an unchanged merged value pushes nothing.
+    for (JSONObject patch : new JSONObject[]{
+        new JSONObject().put("op", "settings").put("action", "configureLiveStandby").put("hotTimeoutSec", 30),
+        new JSONObject().put("op", "settings").put("action", "configureWake").put("alwaysOnWake", true)}) {
+      long revision = AudioConfigBridge.settings(new JSONObject(patch.toString())).getLong("audioRevision");
+      String frame = engine.poll();
+      check(frame != null && frame.equals(secondary.poll()) && frame.equals(third.poll()), "a " + patch.getString("action") + " patch reaches every subscriber");
+      JSONObject standby = new JSONObject(frame).getJSONObject("live").getJSONObject("standby");
+      check(new JSONObject(frame).getLong("audioRevision") == revision && standby.getInt("hotTimeoutSec") == 30 && standby.getInt("coldTimeoutSec") == 60
+        && standby.getBoolean("lockScreenWakeEnabled") && standby.getJSONArray("keywords").length() == 2, "the pushed frame holds the merged value");
+      check(AudioConfigBridge.settings(new JSONObject(patch.toString())).getLong("audioRevision") == revision
+        && engine.isEmpty() && secondary.isEmpty() && third.isEmpty(), "an unchanged " + patch.getString("action") + " patch keeps the revision and pushes nothing");
+    }
     check(!engineSocket.closed && !secondarySocket.closed, "subscribers stay open");
     check(AudioConfigBridge.KEEPALIVE_SECONDS >= 10, "keepalive is not a 2-second poll");
     System.out.println("AudioConfigSubscriptionTest passed");

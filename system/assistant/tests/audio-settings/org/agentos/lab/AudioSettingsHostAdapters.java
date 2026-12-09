@@ -12,7 +12,12 @@ final class SystemAi {
     catch (Exception e) { throw new ExceptionInInitializerError(e); } }
   static JSONObject config() { return new JSONObject().put("enabled", true).put("audioEnabled", true)
     .put("revision", 1).put("apps", new JSONObject()); }
-  static void save(File file, JSONObject value) throws Exception { Files.writeString(file.toPath(), value.toString()); }
+  /** Temp file then rename, as the broker's SystemAi.save does: the snapshot read after a write runs outside the writers' monitor and must never see a half-written file. */
+  static synchronized void save(File file, JSONObject value) throws Exception {
+    var temp = file.toPath().resolveSibling(file.getName() + ".tmp");
+    Files.writeString(temp, value.toString());
+    Files.move(temp, file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+  }
   static void control(JSONObject request) { throw new AssertionError("unrelated policy write"); }
 }
 final class TaskBroker { static String read(File file) throws Exception { return Files.readString(file.toPath()); } }

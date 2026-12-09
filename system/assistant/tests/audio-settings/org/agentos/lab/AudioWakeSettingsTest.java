@@ -42,9 +42,11 @@ public final class AudioWakeSettingsTest {
         catch (AudioConfigFailure expected) { check(expected.code.equals("INVALID_ARGUMENT"), "strict error code"); }
         check(Arrays.equals(before, Files.readAllBytes(file)), "invalid request leaves disk unchanged");
       }
-      JSONObject missing = request(true); missing.remove("keywords");
-      try { AudioConfigBridge.settings(missing); throw new AssertionError("missing keywords accepted"); }
-      catch (AudioConfigFailure expected) { check(expected.code.equals("INVALID_ARGUMENT"), "missing field rejected"); }
+      // A field left out keeps its saved value (AudioStandbyPatchTest covers the patch contract).
+      AudioConfigBridge.settings(request(true).put("keywords", new JSONArray().put("嘿 Taku")));
+      JSONObject partial = request(false); partial.remove("keywords");
+      JSONObject kept = AudioConfigBridge.settings(partial).getJSONObject("live").getJSONObject("standby");
+      check(!kept.getBoolean("alwaysOnWake") && kept.getJSONArray("keywords").similar(new JSONArray().put("嘿 Taku")), "omitted keywords keep the saved list");
       System.out.println("PASS AudioWakeSettingsTest: configureWake accepts booleans/arrays, persists and rejects invalid input atomically");
     } finally { Files.deleteIfExists(file); Files.delete(SystemAi.ROOT.toPath()); }
   }
