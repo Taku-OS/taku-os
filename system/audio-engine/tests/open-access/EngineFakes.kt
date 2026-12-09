@@ -5,20 +5,34 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Stands in for the broker socket: records every forwarded request and answers with a settings snapshot. */
+/**
+ * Stands in for the broker socket: records every forwarded request and answers with a settings
+ * snapshot. Like the broker, configureLiveStandby and configureWake are patches: a field the request
+ * carries replaces the stored one, every other stored field stays.
+ */
 class EngineConfig {
     companion object {
         val requests = ArrayList<JSONObject>()
         internal var standby = AudioLiveStandby()
+        /** Runs when a request has reached the broker and is not applied yet: another client's write landing just before it. */
+        var before: ((JSONObject) -> Unit)? = null
         fun control(request: JSONObject): JSONObject {
+            before?.invoke(request)
             requests.add(JSONObject(request.toString()))
             RobotFakes.apply(request)
-            if (request.optString("action") == "configureLiveStandby")
-                standby = standby.copy(enabled = request.getBoolean("enabled"), hotTimeoutSec = request.getInt("hotTimeoutSec"),
-                    coldTimeoutSec = request.getInt("coldTimeoutSec"), lockScreenWakeEnabled = request.getBoolean("lockScreenWakeEnabled"))
-            if (request.optString("action") == "configureWake")
-                standby = standby.copy(alwaysOnWake = request.getBoolean("alwaysOnWake"), wakeMode = request.getString("wakeMode"),
-                    keywords = WakeKeywords.parse(request.getJSONArray("keywords"))!!)
+            if (request.optString("action") == "configureLiveStandby") {
+                check(STANDBY.any(request::has)) { "the broker refuses a patch without a field" }
+                standby = standby.copy(enabled = if (request.has("enabled")) request.getBoolean("enabled") else standby.enabled,
+                    hotTimeoutSec = if (request.has("hotTimeoutSec")) request.getInt("hotTimeoutSec") else standby.hotTimeoutSec,
+                    coldTimeoutSec = if (request.has("coldTimeoutSec")) request.getInt("coldTimeoutSec") else standby.coldTimeoutSec,
+                    lockScreenWakeEnabled = if (request.has("lockScreenWakeEnabled")) request.getBoolean("lockScreenWakeEnabled") else standby.lockScreenWakeEnabled)
+            }
+            if (request.optString("action") == "configureWake") {
+                check(WAKE.any(request::has)) { "the broker refuses a patch without a field" }
+                standby = standby.copy(alwaysOnWake = if (request.has("alwaysOnWake")) request.getBoolean("alwaysOnWake") else standby.alwaysOnWake,
+                    wakeMode = if (request.has("wakeMode")) request.getString("wakeMode") else standby.wakeMode,
+                    keywords = if (request.has("keywords")) WakeKeywords.parse(request.getJSONArray("keywords"))!! else standby.keywords)
+            }
             return JSONObject().put("enabled", true).put("audioEnabled", true).put("systemRevision", 1).put("audioRevision", requests.size)
                 .put("reading", JSONObject()).put("dictation", JSONObject())
                 .put("fal", JSONObject().put("configured", false).put("masked", JSONObject.NULL).put("model", "m")
@@ -27,6 +41,8 @@ class EngineConfig {
                     .put("gemini", JSONObject().put("configured", false).put("masked", JSONObject.NULL).put("error", JSONObject.NULL))
                     .put("standby", standby.toJson()).put("robot", RobotFakes.robot.toJson()))
         }
+        val STANDBY = listOf("enabled", "hotTimeoutSec", "coldTimeoutSec", "lockScreenWakeEnabled")
+        val WAKE = listOf("alwaysOnWake", "wakeMode", "keywords")
     }
 }
 /** Arming needs the real service and notification; this host test covers the settings boundary only. */
@@ -39,7 +55,12 @@ internal object AlwaysOnWake {
     fun visible(context: Context) = true
     fun requireForeground() {}
     fun pauseResume(context: Context, pause: Boolean) { state = if (pause) "paused" else "listening" }
-    fun control(context: Context, enabled: Boolean) { controlled.add(enabled); armed = enabled; state = if (enabled) "listening" else "off" }
+    /** The code arming fails with (the page is not in front, the phone is locked), or null. */
+    var refuse: String? = null
+    fun control(context: Context, enabled: Boolean) {
+        if (enabled) refuse?.let { throw AudioFailure(it, "scripted") }
+        controlled.add(enabled); armed = enabled; state = if (enabled) "listening" else "off"
+    }
 }
 internal class DictationResolver(private val context: Context) {
     fun inspect(snapshot: JSONObject) = DictationSettingsView(null, null, null, null, true, null, emptyList())

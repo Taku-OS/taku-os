@@ -58,8 +58,9 @@ fun main() {
     val before = EngineConfig.requests.size
     val keywords = JSONArray(listOf("Hey Taku"))
     val invalid = listOf(
-        wake(), wake("alwaysOnWake" to false, "wakeMode" to "speech"), wake("keywords" to keywords),
-        wake("wakeMode" to "speech", "keywords" to keywords), wake("alwaysOnWake" to "true", "wakeMode" to "speech", "keywords" to keywords), wake("alwaysOnWake" to false, "wakeMode" to "loud", "keywords" to keywords),
+        wake(), wake("alwaysOnWake" to "true", "wakeMode" to "speech", "keywords" to keywords), wake("alwaysOnWake" to false, "wakeMode" to "loud", "keywords" to keywords),
+        wake("alwaysOnWake" to JSONObject.NULL), wake("wakeMode" to "loud"), wake("wakeMode" to 1), wake("keywords" to "Hey Taku"), wake("keywords" to JSONArray()),
+        wake("keywords" to JSONObject.NULL), wake("wakeMode" to "speech", "mode" to "speech"), wake("hotTimeoutSec" to 30),
         wake("alwaysOnWake" to false, "wakeMode" to "speech", "keywords" to JSONArray()), wake("alwaysOnWake" to false, "wakeMode" to "speech", "keywords" to JSONArray(listOf("Hello"))),
         wake("alwaysOnWake" to false, "wakeMode" to "speech", "keywords" to JSONArray(listOf("Hey Taku", "Hey Taku"))),
         wake("alwaysOnWake" to false, "wakeMode" to "speech", "keywords" to keywords, "enabled" to true),
@@ -83,6 +84,65 @@ fun main() {
     AlwaysOnWake.armed = false
     check(call(2000, JSONObject().put("action", "wakeControl").put("mode", "resume").toString()).getString("code") == "WAKE_NOT_ARMED") { "wakeControl without an armed listener" }
     println("PASS AudioOpenAccessProviderTest: configureWake and wakeControl are gated by taku.control and validated before the broker")
+
+    // configureLiveStandby and configureWake are patches: every non-empty subset of their fields decodes to a command
+    // with exactly those fields, and exactly those reach the broker. Nothing else is read into the request.
+    fun subsets(fields: List<Pair<String, Any>>) = (1 until (1 shl fields.size)).map { mask -> fields.filterIndexed { index, _ -> mask and (1 shl index) != 0 } }
+    AlwaysOnWake.armed = false
+    val standbyFields = listOf<Pair<String, Any>>("enabled" to false, "hotTimeoutSec" to 30, "coldTimeoutSec" to 120, "lockScreenWakeEnabled" to false)
+    check(subsets(standbyFields).size == 15)
+    for (subset in subsets(standbyFields)) {
+        val arg = JSONObject().put("action", "configureLiveStandby").apply { subset.forEach { (k, v) -> put(k, v) } }
+        val given = subset.toMap()
+        check(AudioSettings.decode(arg.toString()) == AudioSettingsCommand.ConfigureLiveStandby(given["enabled"] as Boolean?, given["hotTimeoutSec"] as Int?,
+            given["coldTimeoutSec"] as Int?, given["lockScreenWakeEnabled"] as Boolean?)) { "decode $arg" }
+        EngineConfig.standby = AudioLiveStandby(enabled = true, hotTimeoutSec = 15, coldTimeoutSec = 60, lockScreenWakeEnabled = true)
+        val sent = EngineConfig.requests.size
+        answer = call(2000, arg.toString())
+        check(answer.getBoolean("ok") && EngineConfig.requests.size == sent + 1) { "one request for $arg: $answer" }
+        check(EngineConfig.requests.last().let { it.keySet() == given.keys + setOf("op", "action") && given.all { (k, v) -> it.get(k) == v } }) { "only the given fields are forwarded: ${EngineConfig.requests.last()}" }
+        val saved = answer.getJSONObject("result").getJSONObject("live").getJSONObject("standby")
+        for ((field, old) in listOf<Pair<String, Any>>("enabled" to true, "hotTimeoutSec" to 15, "coldTimeoutSec" to 60, "lockScreenWakeEnabled" to true))
+            check(saved.get(field) == (given[field] ?: old)) { "$field after $arg: $saved" }
+    }
+    val wakeFields = listOf<Pair<String, Any>>("alwaysOnWake" to true, "wakeMode" to "speech", "keywords" to JSONArray(listOf("嘿 Taku")))
+    check(subsets(wakeFields).size == 7)
+    for (subset in subsets(wakeFields)) {
+        val arg = JSONObject().put("action", "configureWake").apply { subset.forEach { (k, v) -> put(k, v) } }
+        val given = subset.toMap()
+        check(AudioSettings.decode(arg.toString()) == AudioSettingsCommand.ConfigureWake(given["alwaysOnWake"] as Boolean?, given["wakeMode"] as String?,
+            if ("keywords" in given) listOf("嘿 Taku") else null)) { "decode $arg" }
+        EngineConfig.standby = AudioLiveStandby(alwaysOnWake = false, wakeMode = "keyword", keywords = WakeKeywords.defaults)
+        val sent = EngineConfig.requests.size
+        answer = call(2000, arg.toString())
+        check(answer.getBoolean("ok")) { "$arg: $answer" }
+        // The engine reads the stored wake settings first (what a failed arming goes back to), then sends the patch.
+        check(EngineConfig.requests.drop(sent).map { it.getString("action") } == listOf("read", "configureWake")) { "requests for $arg" }
+        check(EngineConfig.requests.last().keySet() == given.keys + setOf("op", "action")) { "only the given fields are forwarded: ${EngineConfig.requests.last()}" }
+        val saved = answer.getJSONObject("result").getJSONObject("live").getJSONObject("standby")
+        check(saved.getBoolean("alwaysOnWake") == ("alwaysOnWake" in given) && saved.getString("wakeMode") == (if ("wakeMode" in given) "speech" else "keyword") &&
+            saved.getJSONArray("keywords").toString() == JSONArray(if ("keywords" in given) listOf("嘿 Taku") else WakeKeywords.defaults).toString()) { "merged after $arg: $saved" }
+        check(AlwaysOnWake.controlled.last() == ("alwaysOnWake" in given)) { "the listener follows the merged switch after $arg" }
+    }
+    // No field, an unknown field, a wrong type or null, and a value out of its own range are refused before the broker.
+    val reached = EngineConfig.requests.size
+    fun standby(vararg pairs: Pair<String, Any>) = JSONObject().put("action", "configureLiveStandby").apply { pairs.forEach { (k, v) -> put(k, v) } }.toString()
+    for (arg in listOf(standby(), standby("alwaysOnWake" to true), standby("enabled" to true, "fps" to 4), standby("enabled" to "true"), standby("enabled" to JSONObject.NULL),
+        standby("hotTimeoutSec" to 4), standby("hotTimeoutSec" to 121), standby("coldTimeoutSec" to 14), standby("coldTimeoutSec" to 601), standby("hotTimeoutSec" to 15.5),
+        standby("hotTimeoutSec" to "15"), standby("lockScreenWakeEnabled" to 1), standby("enabled" to true, "hotTimeoutSec" to 15, "coldTimeoutSec" to 60, "lockScreenWakeEnabled" to true, "extra" to 1))) {
+        answer = call(2000, arg)
+        check(answer.getString("code") == "INVALID_ARGUMENT") { "rejected $arg: $answer" }
+    }
+    for (build in listOf({ AudioSettings.liveStandby() }, { AudioSettings.wake() }, { AudioSettings.liveStandby(hotTimeoutSec = 200) }, { AudioSettings.wake(mode = "loud") },
+        { AudioSettings.wake(keywords = emptyList()) }, { AudioSettings.wake(keywords = listOf("Hello")) }))
+        try { build(); error("accepted") } catch (e: AudioSettingsFailure) { check(e.code == "INVALID_ARGUMENT") }
+    check(EngineConfig.requests.size == reached) { "refused patches never reach the broker" }
+    // The caller rule is the one of every ordinary setting: a granted app may send a patch, an app without the grant may not.
+    permissions.allowed = true
+    check(call(thirdParty, standby("hotTimeoutSec" to 20)).getBoolean("ok") && call(thirdParty, wake("wakeMode" to "keyword")).getBoolean("ok")) { "granted app" }
+    permissions.allowed = false
+    check(call(thirdParty, standby("hotTimeoutSec" to 20)).getString("code") == "PERMISSION_DENIED" && call(thirdParty, wake("wakeMode" to "keyword")).getString("code") == "PERMISSION_DENIED") { "app without the grant" }
+    println("PASS standby and wake patches: all 15 and 7 field subsets decode and are forwarded exactly; an empty, unknown, mistyped or out-of-range patch is INVALID_ARGUMENT")
 
     // `live` / `ear`: the cold-standby listener counters, under the same caller rule; unknown views are refused.
     fun live(uid: Int, arg: String?): JSONObject {

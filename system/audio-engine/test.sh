@@ -68,7 +68,8 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveConnectTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveReconnectTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveCueTestKt
-# Robot fast path in the driver against a scripted gateway: immediate stop, async results, lifecycle stops, standby, voice stop, stall guard.
+# Robot fast path in the driver against a scripted gateway: immediate stop, async results, lifecycle stops, standby, voice stop, stall guard,
+# and late poll answers of a task a newer one replaced.
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveRobotTestKt
 # Gemini Live and Grok Voice: late silent context and silent stop against the same socket/media fakes (CON509-M2/M3).
 "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver-basic/fakes/*.kt \
@@ -93,7 +94,7 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 # MOSS-Live connection state machine (pure reducer).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/LiveLinkTest.kt -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/live-link.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/live-link.jar org.agentos.audio.LiveLinkTestKt
-# Open-access provider gate, settings decode (configureWake, wakeControl) and `live` diagnostics against Android/broker fakes.
+# Open-access provider gate, settings decode (configureWake, wakeControl, the standby and wake patches) and `live` diagnostics against Android/broker fakes.
 "$KOTLINC" system/audio-engine/tests/open-access/*.kt \
   system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt \
   system/audio-engine/src/org/agentos/audio/AudioSettings.kt system/audio-engine/src/org/agentos/audio/AudioSettingsEdits.kt system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt \
@@ -104,8 +105,8 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.AudioOpenAccessProviderTestKt
 # Robot settings (configureLiveRobot, saveRobotToken, removeRobotToken) and the `robot` method through the same provider gate.
 "$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.RobotOpenAccessTestKt
-# The Taku Audio page left open while settings change elsewhere: one field per robot control, a fresh read before
-# a multi-field write, and following the configuration service's pushes.
+# The Taku Audio page left open while settings change elsewhere: one field per robot, standby and wake control,
+# following the configuration service's pushes from the first one on, and one subscription across visits.
 "$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.AudioSettingsEditsTestKt
 # audio.capabilities before the first settings snapshot: bounded wait, then the saved settings or CONFIG_UNAVAILABLE with the cause.
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/ConfigurationGate.kt system/audio-engine/tests/ConfigurationGateTest.kt \
