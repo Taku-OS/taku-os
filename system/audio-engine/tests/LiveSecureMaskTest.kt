@@ -70,6 +70,39 @@ fun main() {
     }
     println("PASS secure mask: platform pause/resume is authoritative over probes")
 
+    // Both reasons at once: each source clears only its own reason; the union is reported once per flip.
+    LiveSecureMask().let { m ->
+        m.probed(Probe.BLACK, 0)
+        check(m.probed(Probe.BLACK, 1_500) == Change.MASK)
+        check(m.platform(paused = true) == null && m.masked) { "a platform pause over a probe mask reports nothing new" }
+        check(m.platform(paused = false) == null && m.masked) { "a platform resume never clears the probe's mask" }
+        check(m.probed(Probe.CONTENT, 3_000) == Change.UNMASK && !m.masked)
+        // Probe mask confirmed while the platform pause is in force, then the pause ends first.
+        check(m.platform(paused = true) == Change.MASK)
+        m.probed(Probe.BLACK, 4_500)
+        check(m.probed(Probe.BLACK, 6_000) == null && m.masked) { "a probe mask under a platform pause reports nothing new" }
+        check(m.platform(paused = false) == null && m.masked) { "resume leaves the probe-confirmed mask in place" }
+        check(m.delayMs(6_000) == LiveSecureMask.MASKED_PROBE_MS)
+        check(m.probed(Probe.CONTENT, 7_500) == Change.UNMASK)
+        // Content probe during a pause clears only the probe reason; the resume then unmasks.
+        m.probed(Probe.BLACK, 9_000); m.probed(Probe.BLACK, 10_500)
+        check(m.platform(paused = true) == null)
+        check(m.probed(Probe.CONTENT, 12_000) == null && m.masked) { "content does not override the pause" }
+        check(m.platform(paused = false) == Change.UNMASK && !m.masked)
+    }
+    // Rotation with both reasons held: both survive; a resume after the resize still waits for the new layout's probe.
+    LiveSecureMask().let { m ->
+        m.probed(Probe.BLACK, 0); m.probed(Probe.BLACK, 1_500); m.platform(paused = true)
+        m.restart(keepMask = true)
+        check(m.masked && m.due(1_600))
+        check(m.platform(paused = false) == null && m.masked) { "resume after rotation keeps the probe mask pending the new layout" }
+        check(m.probed(Probe.CONTENT, 1_600) == Change.UNMASK)
+        m.probed(Probe.BLACK, 3_100); m.probed(Probe.BLACK, 4_600); m.platform(paused = true)
+        m.restart(keepMask = false)
+        check(!m.masked && m.platform(paused = false) == null) { "a stopped capture clears both reasons" }
+    }
+    println("PASS secure mask: probe verdict and platform pause are separate reasons; each clears only its own, rotation keeps both")
+
     // Rotation keeps an existing mask until a probe of the new layout clears it; a new capture starts unmasked.
     LiveSecureMask().let { m ->
         m.probed(Probe.BLACK, 0); m.probed(Probe.BLACK, 1_500)
