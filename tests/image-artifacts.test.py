@@ -98,7 +98,7 @@ class ArtifactBoundary(unittest.TestCase):
             assistant_permissions='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
             if omit!=assistant_permissions:
                 z.writestr(assistant_permissions,(ROOT/'system/assistant/default-permissions.xml').read_bytes())
-            for name in ['SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk','SYSTEM_EXT/etc/default-permissions/taku-notebook.xml']:
+            for name in ['SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk','SYSTEM_EXT/etc/default-permissions/taku-notebook.xml','SYSTEM_EXT/app/TakuMusic/TakuMusic.apk']:
                 if omit!=name:z.writestr(name,b'contract fixture only')
             for name in (ROOT / 'image/app-kit-files.txt').read_text().splitlines():
                 entry = 'SYSTEM_EXT/etc/taku/app-kit/' + name
@@ -159,6 +159,13 @@ class ArtifactBoundary(unittest.TestCase):
                 self.assertNotEqual(result.returncode,0)
                 self.assertIn('Missing Taku integration: '+entry,result.stderr)
                 self.assertFalse((results/'baseline-receipt.json').exists())
+
+    def test_music_widgets_are_part_of_the_image(self):
+        entry='SYSTEM_EXT/app/TakuMusic/TakuMusic.apk'
+        result,results=self.invoke(omit=entry)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('Missing Taku integration: '+entry,result.stderr)
+        self.assertFalse((results/'baseline-receipt.json').exists())
 
     def test_declared_new_home_cannot_be_omitted_from_the_rom(self):
         product,results=self.fixture()

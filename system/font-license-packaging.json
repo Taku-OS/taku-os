@@ -41,6 +41,16 @@
       "source": "system/agent-app/src/theme/licenses/JetBrainsMono-OFL.txt",
       "packagedSource": "system/agent-app/modules/taku-home/android/src/main/assets/licenses/fonts/JetBrainsMono-OFL.txt",
       "sha256": "a76abf002c49097d146e86740a3105a5d00450b1592e820a1109a8c5680cd697"
+    },
+    {
+      "source": "system/desktop-widgets/music/notices/HankenGrotesk-OFL.txt",
+      "packagedSource": "system/desktop-widgets/music/assets/licenses/fonts/HankenGrotesk-OFL.txt",
+      "sha256": "e02ccb89a86839b22feff7872ff5cc355cc0f58318d29eee20e2cf83a612f16d"
+    },
+    {
+      "source": "system/desktop-widgets/music/notices/SpaceGrotesk-OFL.txt",
+      "packagedSource": "system/desktop-widgets/music/assets/licenses/fonts/SpaceGrotesk-OFL.txt",
+      "sha256": "564ce565c371c5e5bbf286006565a7c9aa55a9f56e7ca58d56e05d649dd61a72"
     }
   ],
   "scope": "License texts only; unrelated Figma images and brands are not covered."

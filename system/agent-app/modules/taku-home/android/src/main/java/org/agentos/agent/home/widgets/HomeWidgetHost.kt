@@ -57,11 +57,19 @@ class HomeWidgetHost private constructor(val context: Context) {
       if (v is android.view.ViewGroup) o.put("children", JSONArray((0 until v.childCount).map { i -> node(v.getChildAt(i), if (path.isEmpty()) "$i" else "$path/$i", visible) }))
       return o
     }
-    return JSONObject().put("appWidgetId", id).put("view", node(contentView(id), ""))
+    val hosted = contentView(id)
+    val result = JSONObject().put("appWidgetId", id).put("view", node(hosted, ""))
+    org.agentos.agent.home.ui.InlineVideoHost.transport(hosted)?.let {
+      result.put("inlineTransport", node(it, "inline/toggle"))
+    }
+    return result
   }
   fun action(id: Int, path: String): JSONObject {
     var view: android.view.View = contentView(id)
-    if (path.isNotEmpty()) for (part in path.split('/')) {
+    if (path == "inline/toggle") {
+      view = org.agentos.agent.home.ui.InlineVideoHost.transport(view as android.appwidget.AppWidgetHostView)
+        ?: throw FeedException("ACTION_UNAVAILABLE", "show Video Window with an available player")
+    } else if (path.isNotEmpty()) for (part in path.split('/')) {
       val parent = view as? android.view.ViewGroup ?: throw FeedException("NOT_FOUND", "view path no longer exists; read widgets/content again")
       if (parent.visibility != android.view.View.VISIBLE || !parent.isEnabled) throw FeedException("ACTION_UNAVAILABLE", "ancestor is not visible or enabled")
       val index = part.toIntOrNull() ?: throw FeedException("INVALID_ARGUMENT", "path must contain child indices")

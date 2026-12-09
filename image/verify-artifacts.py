@@ -137,6 +137,7 @@ with zipfile.ZipFile(packages[0]) as archive:
         'SYSTEM_EXT/etc/default-permissions/taku-assistant.xml',
         'SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk',
         'SYSTEM_EXT/etc/default-permissions/taku-notebook.xml',
+        'SYSTEM_EXT/app/TakuMusic/TakuMusic.apk',
     ):
         if entry not in names:
             raise SystemExit('Missing Taku integration: '+entry)

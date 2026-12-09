@@ -1,0 +1,12 @@
+android_app {
+    name: "TakuMusic",
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    asset_dirs: ["assets"],
+    manifest: "AndroidManifest.xml",
+    certificate: "platform",
+    sdk_version: "current",
+    min_sdk_version: "31",
+    system_ext_specific: true,
+    optimize: { enabled: false },
+}
