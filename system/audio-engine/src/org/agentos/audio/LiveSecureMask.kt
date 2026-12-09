@@ -4,7 +4,7 @@ package org.agentos.audio
 /**
  * Decides when Live screen sharing reports a `FLAG_SECURE` mask.
  *
- * Only the content-region probe can change the masked state. The probe mirrors Display 0 into a tiny
+ * Apart from the platform pausing the mirror, only the content-region probe can change the masked state. The probe mirrors Display 0 into a tiny
  * non-secure display and looks at the content area only (status and navigation bars excluded), so the
  * Live capsule or any other UI animating outside the protected window cannot hide or fake a mask.
  * Encoded frame sizes are hints to probe sooner, never a verdict: a protected window with an animated
@@ -12,23 +12,33 @@ package org.agentos.audio
  * Probes also run on a bounded schedule of their own whether or not frames hint, and a failed probe
  * leaves the state unchanged and is retried on that schedule.
  *
+ * The mask has two independent reasons, each owned by its own source: the probe's verdict and the
+ * platform pausing the mirror. [masked] is their union, and a [Change] is reported only when that union
+ * actually flips, so a platform resume never clears a mask the probe still holds, and a content probe
+ * never clears a platform pause.
+ *
  * Not thread safe; the video thread owns it.
  */
 internal class LiveSecureMask {
     enum class Probe { BLACK, CONTENT, FAILED }
     enum class Change { MASK, UNMASK }
 
-    var masked = false
-        private set
+    /** True while either reason holds. */
+    val masked: Boolean get() = probeMasked || platformPaused
+    /** The content-region probe confirmed a protected window; only a content probe clears it. */
+    private var probeMasked = false
+    /** The platform paused the mirror; only its resume clears it. */
+    private var platformPaused = false
     private var blackStreak = 0
     private var hintStreak = 0
     private var lastProbeMs: Long? = null
-    /** The platform paused the mirror; only its resume clears that mask. */
-    private var platformPaused = false
 
-    /** A new capture or a resized one: probes start over; an existing mask stays until a probe clears it. */
+    /**
+     * A new capture ([keepMask] false: both reasons cleared) or a resized one ([keepMask] true: both reasons
+     * stay until their own source clears them). Probes start over either way.
+     */
     fun restart(keepMask: Boolean) {
-        if(!keepMask) { masked = false; platformPaused = false }
+        if(!keepMask) { probeMasked = false; platformPaused = false }
         blackStreak = 0
         hintStreak = 0
         lastProbeMs = null
@@ -37,7 +47,7 @@ internal class LiveSecureMask {
     /** One encoded screen frame. Returns true when it is worth probing now rather than at the next scheduled check. */
     fun frame(keyFrame: Boolean, size: Int, nowMs: Long): Boolean {
         val normal = size > if(keyFrame) NORMAL_KEY_BYTES else NORMAL_DELTA_BYTES
-        if(masked) {
+        if(probeMasked) {
             // Real content coming back is the common way out of a mask: confirm it promptly.
             return normal && rateAllows(nowMs)
         }
@@ -57,31 +67,38 @@ internal class LiveSecureMask {
     /** A probe was skipped (device locked or screen off); the schedule moves on without changing state. */
     fun skipped(nowMs: Long) { lastProbeMs = nowMs }
 
-    /** Applies a probe result; returns the state change to report, if any. */
+    /**
+     * Applies a probe result; returns the change of [masked] to report, if any. The probe reason is set
+     * after [CONFIRM_PROBES] black results with no content result in between (failed or skipped probes
+     * neither count nor reset the run) and cleared by one content result.
+     */
     fun probed(result: Probe, nowMs: Long): Change? {
         lastProbeMs = nowMs
         return when(result) {
             Probe.FAILED -> null
             Probe.BLACK -> {
                 blackStreak++
-                if(!masked && blackStreak >= CONFIRM_PROBES) { masked = true; Change.MASK } else null
+                update { if(blackStreak >= CONFIRM_PROBES) probeMasked = true }
             }
             Probe.CONTENT -> {
                 blackStreak = 0
                 hintStreak = 0
-                if(masked && !platformPaused) { masked = false; Change.UNMASK } else null
+                update { probeMasked = false }
             }
         }
     }
 
-    /** The platform paused or resumed the mirror itself; that is authoritative in both directions. */
-    fun platform(paused: Boolean): Change? {
-        platformPaused = paused
-        if(paused == masked) return null
-        masked = paused
-        blackStreak = 0
-        hintStreak = 0
-        return if(paused) Change.MASK else Change.UNMASK
+    /** The platform paused or resumed the mirror; that sets or clears only the platform reason. */
+    fun platform(paused: Boolean): Change? = update { platformPaused = paused }
+
+    private inline fun update(change: () -> Unit): Change? {
+        val before = masked
+        change()
+        return when {
+            masked == before -> null
+            masked -> Change.MASK
+            else -> Change.UNMASK
+        }
     }
 
     private fun rateAllows(nowMs: Long): Boolean {
