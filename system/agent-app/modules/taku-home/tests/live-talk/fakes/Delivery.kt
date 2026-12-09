@@ -37,7 +37,10 @@ internal class LiveTalkDelivery {
     return LiveHistoryContext.recent(onGateway("readSession", args))
   }
   suspend fun reconcileArchived(thread: String, session: String): LiveRequest? = null
-  suspend fun reconcile(request: LiveRequest) = LiveReceipt("notSent")
+  /** Read-only receipt lookups (never a resend); the default finds nothing was sent. */
+  val reconciled = mutableListOf<LiveRequest>()
+  var onReconcile: (LiveRequest) -> LiveReceipt = { LiveReceipt("notSent") }
+  suspend fun reconcile(request: LiveRequest): LiveReceipt { reconciled.add(request); return onReconcile(request) }
   suspend fun task(method: String, request: LiveRequest, taskId: String, allowed: () -> Boolean = { true }): JSONObject {
     if (!allowed()) throw GatewayException("INPUT_REVOKED", "request revoked before dispatch")
     return onTask(method, request, taskId)

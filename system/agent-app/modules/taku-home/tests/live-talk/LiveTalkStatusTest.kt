@@ -64,6 +64,12 @@ private suspend fun LiveTalk.processCurrent() = suspendCoroutine<Any?> { continu
   } catch (failure: java.lang.reflect.InvocationTargetException) { continuation.resumeWithException(failure.targetException) }
 }
 
+/** The status of every tracked task at once (the summary path; a tool status without taskId names the latest task). */
+private fun LiveTalk.statusAll(callId: String) {
+  val method = javaClass.declaredMethods.single { it.name == "handleLiveStatusTool" }
+  method.apply { isAccessible = true }.invoke(this, session(), callId, null)
+}
+
 private fun ack() = event(JSONObject().put("kind", "TaskResult")
   .put("offerId", results().last().params.getString("offerId")).put("sent", true))
 
@@ -215,5 +221,95 @@ fun main() = runBlocking {
       println("PASS R10-M1: status reply with $timing, then mute/resume before provider confirmation: completion announced once")
     } finally { f.close() }
   }
+  // A task whose delivery receipt is still unknown when the next request moves it to the background
+  // keeps being reconciled read-only there: once accepted it is followed to its result; a request found
+  // not sent ends; one still unknown stays tracked. It is never sent a second time.
+  for (outcome in listOf("accepted", "notSent", "unknown")) {
+    val f = StatusFixture()
+    try {
+      var lookup = LiveReceipt("deliveryUnknown")
+      f.delivery.onSubmit = {
+        if (f.delivery.submitted.size == 1) LiveReceipt("deliveryUnknown")
+        else { val id = "t-${f.delivery.submitted.size}"; f.states[id] = status(id); LiveReceipt("accepted", id) }
+      }
+      f.delivery.onReconcile = { request -> if (request.callId == "submit-a") lookup else LiveReceipt("notSent") }
+      f.submit("a"); f.talk.step("observe")
+      f.submit("b"); f.talk.step("observe")
+      val background = f.talk.session().field("background") as Collection<*>
+      check(f.delivery.submitted.size == 2 && background.size == 1) { "A did not move to the background" }
+      f.talk.step("observeBackground")
+      val before = f.delivery.reconciled.count { it.callId == "submit-a" }
+      lookup = when (outcome) {
+        "accepted" -> LiveReceipt("accepted", "t-a")
+        "notSent" -> LiveReceipt("notSent", code = "THREAD_BUSY")
+        else -> LiveReceipt("deliveryUnknown")
+      }
+      f.states["t-a"] = status("t-a", "completed").put("reply", "Result of the first request")
+      repeat(2) { f.talk.step("observeBackground") }
+      check(f.delivery.submitted.size == 2) { "$outcome: an unknown delivery was sent again" }
+      check(f.delivery.reconciled.count { it.callId == "submit-a" } > before) { "$outcome: the background receipt was not reconciled" }
+      val announced = results().map { it.params.getString("text") }
+      when (outcome) {
+        "accepted" -> {
+          check(announced == listOf("Result of the first request")) { "accepted: background result not announced: $announced" }
+          check(f.talk.snapshot!!.tasks.any { it.taskId == "t-a" && it.state == "completed" }) { "accepted: ${f.talk.snapshot!!.tasks}" }
+        }
+        "notSent" -> check(background.isEmpty() && announced.isEmpty()) { "notSent: A still occupies a task slot" }
+        else -> {
+          check(background.size == 1 && announced.isEmpty()) { "unknown: A left tracking" }
+          check(f.talk.snapshot!!.tasks.any { it.taskId == null && it.state == "deliveryUnknown" }) { "unknown: ${f.talk.snapshot!!.tasks}" }
+        }
+      }
+      println("PASS R3-M1: a background task with an unknown receipt that is later $outcome is reconciled, never resent")
+    } finally { f.close() }
+  }
+
+  // A status of several tasks shortens each result; a shortened result is not counted as reported when
+  // the provider confirms the reply, and is still announced in full afterwards.
+  val multi = StatusFixture()
+  try {
+    multi.submit("a"); multi.talk.step("observe")
+    multi.submit("b"); multi.talk.step("observe")
+    val first = "First task detail. ".repeat(64) + "END_ONE"
+    val second = "Second task detail. ".repeat(60) + "END_TWO"
+    check(first.length in 601..2400 && second.length in 601..2400)
+    multi.states["t-1"] = status("t-1", "completed").put("reply", first)
+    multi.states["t-2"] = status("t-2", "completed").put("reply", second)
+    multi.talk.statusAll("multi-status")
+    val reply = statusReply("multi-status")!!.params.getString("result")
+    check(reply.contains(first.take(600)) && reply.contains(second.take(600))) { "multi-task status lost a summary: $reply" }
+    check(!reply.contains("END_ONE") && !reply.contains("END_TWO") && reply.contains("shortened")) { "results were not shortened: $reply" }
+    event(JSONObject().put("kind", "ToolDelivered").put("callId", "multi-status"))
+    repeat(2) {
+      multi.talk.step("observe"); multi.talk.step("observeBackground")
+      if (results().size > it) ack()
+    }
+    val announced = results().map { it.params.getString("text") }
+    check(announced == listOf(second, first)) { "shortened results were marked reported: ${announced.map { it.takeLast(7) }}" }
+    println("PASS R3-M2: a multi-task status with long results leaves both unreported, and both are announced in full")
+  } finally { multi.close() }
+
+  // Results that fit their per-task share but fall past the reply's overall limit are not reported either.
+  val many = StatusFixture()
+  try {
+    val ids = (1..6).map { "t-$it" }
+    ids.forEachIndexed { index, _ -> many.submit("m$index"); many.talk.step("observe") }
+    check(many.delivery.submitted.size == 6)
+    val bodies = ids.associateWith { id -> "x".repeat(580) + "END_$id" }
+    for (id in ids) many.states[id] = status(id, "completed").put("reply", bodies.getValue(id))
+    many.talk.statusAll("many-status")
+    val reply = statusReply("many-status")!!.params.getString("result")
+    val whole = ids.filter { reply.contains("END_$it") }
+    check(whole.isNotEmpty() && whole.size < ids.size) { "fixture does not reach the overall limit: $whole" }
+    event(JSONObject().put("kind", "ToolDelivered").put("callId", "many-status"))
+    repeat(ids.size) {
+      many.talk.step("observe"); many.talk.step("observeBackground")
+      if (results().size > it) ack()
+    }
+    val announced = results().map { it.params.getString("text").substringAfter("END_") }.sorted()
+    check(announced == (ids - whole.toSet()).sorted()) { "announced $announced; whole in reply $whole" }
+    println("PASS R3-M2: results cut by the status reply's overall limit (${ids.size - whole.size} of ${ids.size}) stay unreported and are announced")
+  } finally { many.close() }
+
   println("PASS LiveTalkStatusTest: status replies follow the connection, count as reported only when accepted, and carry whole results")
 }

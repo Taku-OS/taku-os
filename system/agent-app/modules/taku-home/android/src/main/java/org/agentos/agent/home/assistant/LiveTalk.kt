@@ -1221,15 +1221,25 @@ internal class LiveTalk(
     }
   }
 
+  /** [task]'s verified receipt, or a read-only lookup of one still unknown. An unknown delivery is never resent. */
+  private suspend fun reconcile(task: Task): LiveReceipt =
+    task.receipt?.takeUnless { it.pending } ?: delivery.reconcile(task.request).also { task.receipt = it }
+
+  /** A task whose delivery is not (yet) verified: still unknown, or definitely not sent, which ends it. */
+  private fun unaccepted(task: Task, receipt: LiveReceipt) {
+    task.state = receipt.state
+    task.terminal = receipt.state == "notSent"
+  }
+
   private suspend fun observe(s: Session): Boolean {
     val task = s.task ?: return false
-    val receipt = task.receipt?.takeUnless { it.pending } ?: delivery.reconcile(task.request).also { task.receipt = it }
+    val receipt = reconcile(task)
     if (!s.view.open || session !== s || s.command != null || s.task !== task) return false
     // Every tracked task reports: a task stops reporting only by leaving tracking, which happens when a
     // correction replaces it or after its final outcome was announced. Commands in flight pause
     // observation (above) instead of disowning the task.
     if (!receipt.accepted) {
-      task.terminal = receipt.state == "notSent"
+      unaccepted(task, receipt)
       showTask(s, task, receipt.state, receipt.code)
       return receipt.pending
     }
@@ -1599,9 +1609,10 @@ internal class LiveTalk(
    */
   private fun handleLiveStatusTool(s: Session, callId: String, requested: Task?) {
     val tasks = if (requested != null) listOf(requested) else (s.background + listOfNotNull(s.task))
-    val refreshable = tasks.filter { !it.terminal && it.receipt?.accepted == true && it.receipt?.taskId != null }
+    // A task whose delivery is still unverified is reconciled read-only first, then read like any other.
+    val refreshable = tasks.filter { !it.terminal }
     if (refreshable.isEmpty()) {
-      statusReply(s, callId, tasks, statusSummary(s, requested))
+      statusReply(s, callId, statusSummary(s, requested))
       return
     }
     // The reply answers this provider call on this connection only; a mute, reconnect or close in the
@@ -1612,6 +1623,11 @@ internal class LiveTalk(
       kotlinx.coroutines.withTimeoutOrNull(STATUS_REFRESH_TIMEOUT_MS) {
         for (task in refreshable) {
           if (session !== s || !s.view.open || !s.connected || !permit.valid) break
+          if (task.receipt?.accepted != true) {
+            val receipt = runCatching { reconcile(task) }.getOrNull() ?: continue
+            if (session !== s || !s.view.open) break
+            if (!receipt.accepted) { unaccepted(task, receipt); continue }
+          }
           val id = task.receipt?.taskId ?: continue
           val status = runCatching { delivery.task("live/task-read", task.request, id) }.getOrNull() ?: continue
           if (session !== s || !s.view.open) break
@@ -1621,7 +1637,7 @@ internal class LiveTalk(
       if (session !== s || !s.view.open || !s.connected || !permit.valid || s.view.generation != generation) return@launch
       s.task?.let { showTask(s, it, it.state) }
       publishTasks(s)
-      statusReply(s, callId, tasks, statusSummary(s, requested))
+      statusReply(s, callId, statusSummary(s, requested))
     }
   }
 
@@ -1630,9 +1646,10 @@ internal class LiveTalk(
    * until the provider confirms the reply (see [StatusOffer]); other providers send no confirmation, so
    * their results are still announced afterwards.
    */
-  private fun statusReply(s: Session, callId: String, tasks: List<Task>, summary: String) {
-    val delivered = tasks.filter { it.terminal && !it.result.isNullOrBlank() && it.unreported }.map { it to it.outcomeKey }
-    val id = toolReply(s, callId, "status", summary) ?: return
+  private fun statusReply(s: Session, callId: String, summary: StatusSummary) {
+    // Only results the reply carries whole count as reported once confirmed; a shortened one is still announced.
+    val delivered = summary.complete.filter { it.terminal && !it.result.isNullOrBlank() && it.unreported }.map { it to it.outcomeKey }
+    val id = toolReply(s, callId, "status", summary.text) ?: return
     if (delivered.isEmpty() || s.view.provider !in VIDEO_PROVIDERS) return
     holdOffer(s, id, StatusOffer(callId, delivered))
   }
@@ -1717,28 +1734,40 @@ internal class LiveTalk(
     }
   }
 
+  /** A `status` reply's [text] and the tasks whose stored result it carries in full. */
+  private class StatusSummary(val text: String, val complete: Set<Task>)
+
   /** Authoritative progress and result summary for the model, returned directly by `status`. */
-  private fun statusSummary(s: Session, requested: Task? = null): String {
+  private fun statusSummary(s: Session, requested: Task? = null): StatusSummary {
     val tasks = if (requested != null) listOf(requested) else (s.background + listOfNotNull(s.task))
     // Asked about the latest task (a status without taskId), it also names the tasks already reported.
     val earlier = if (requested != null && requested !== s.task || s.completed.isEmpty()) "" else s.completed.asReversed()
       .joinToString("; ", " Earlier reported tasks (status with taskId, or history scope=task, for details): ") {
         "${it.receipt?.taskId ?: "unconfirmed"} ${it.state.replace('_', ' ')}"
       }.take(600)
-    if (tasks.isEmpty()) return if (earlier.isEmpty()) "No task has been delegated in this Live Talk session." else "No task is running.$earlier"
+    if (tasks.isEmpty()) return StatusSummary(if (earlier.isEmpty()) "No task has been delegated in this Live Talk session." else "No task is running.$earlier", emptySet())
     // A single task's status carries its whole stored result (at most 2,400 characters); a summary of
     // several tasks stays short, and the model asks for one taskId to get that task's full result.
+    // A result shortened here, or cut by the overall limit, is not complete: it stays unreported and is
+    // announced in full afterwards.
     val perTaskLimit = if (tasks.size == 1) 2_400 else 600
-    return tasks.joinToString("; ", "Tasks: ") { task ->
+    val complete = mutableSetOf<Task>()
+    val text = StringBuilder("Tasks: ")
+    tasks.forEachIndexed { index, task ->
       val id = task.receipt?.taskId ?: "unconfirmed"
       val state = task.state.replace('_', ' ')
+      val result = task.result?.takeIf { task.terminal && it.isNotBlank() }
       val detail = when {
         !task.terminal && !task.progress.isNullOrBlank() -> " — live progress: ${task.progress}"
-        task.terminal && !task.result.isNullOrBlank() -> " — result: ${task.result!!.take(perTaskLimit)}"
-        else -> ""
+        result == null -> ""
+        result.length <= perTaskLimit -> " — result: $result"
+        else -> " — result (shortened; the full result is reported separately): ${result.take(perTaskLimit)}…"
       }
-      "$id is $state$detail"
-    }.take(3_600) + ". Report only these observed states, progress, and results." + earlier
+      if (index > 0) text.append("; ")
+      text.append("$id is $state$detail")
+      if (result != null && result.length <= perTaskLimit && text.length <= STATUS_TEXT_LIMIT) complete.add(task)
+    }
+    return StatusSummary(text.take(STATUS_TEXT_LIMIT).toString() + ". Report only these observed states, progress, and results." + earlier, complete)
   }
 
   /** Polls older tasks that still run beside the newest one; returns whether any still needs work. */
@@ -1746,6 +1775,16 @@ internal class LiveTalk(
     var pending = false
     for (task in s.background.toList()) {
       if (!s.view.open || session !== s || s.command != null) return pending
+      // A task that moved here before its delivery was verified keeps being reconciled read-only, exactly
+      // as the session's own task is: it is never resent, and is followed by its task once accepted.
+      if (!task.terminal && task.receipt?.accepted != true) {
+        val receipt = try { reconcile(task) } catch (failure: GatewayException) { pending = true; continue }
+        if (!s.view.open || session !== s || s.command != null) return pending
+        if (!receipt.accepted) {
+          unaccepted(task, receipt)
+          if (!task.terminal) { pending = true; continue }
+        }
+      }
       val id = task.receipt?.taskId
       if (!task.terminal && id != null) {
         val status = try { delivery.task("live/task-read", task.request, id) } catch (failure: GatewayException) { pending = true; continue }
@@ -1903,6 +1942,8 @@ internal class LiveTalk(
     const val LOCKED_QUESTION_NOTICE = "A task needs your input. Unlock your phone to answer it."
     private const val PROGRESS_NOTE_INTERVAL_MS = 2_000L
     private const val STATUS_REFRESH_TIMEOUT_MS = 2_500L
+    /** Characters of task states and results one `status` reply carries. */
+    private const val STATUS_TEXT_LIMIT = 3_600
     private const val SNAPSHOT_TIMEOUT_MS = 2_500L
     private const val MAX_AUTO_RECONNECT = 3
     /** How long a prewarmed engine connection waits to be adopted before it is closed. */
