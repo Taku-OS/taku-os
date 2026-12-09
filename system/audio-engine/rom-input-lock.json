@@ -98,7 +98,7 @@
     "system/audio-engine/src/org/agentos/audio/MediaTranslationDriver.kt": "bd336e590558a21367754b8c03f1ab62dc7f6a6edf93c3201852368f1b9fc355",
     "system/audio-engine/src/org/agentos/audio/MediaTranslationOverlay.kt": "fb9606297a28c99dc28945cce646553fc90fb62f63c3c3be15c396ebc3bd2983",
     "system/audio-engine/src/org/agentos/audio/ModelResources.kt": "7d9ddc79cfc5c16031ac42263f5dc22706f9fd75c3eeeb407f5b684ff5f1bba1",
-    "system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt": "2f27a1fa5efc9181b73b0bf34a3cf9e1cb48e036d2483cb104bd58dde2667b1e",
+    "system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt": "24b03f9c13c6ebd934b1ccdbd822efa8526d23caa6239b1cea61c7214cd0b098",
     "system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt": "6213327df7e7588ee5ba80d6a89b0cde875e9a2c170e14310abc3174da21d812",
     "system/audio-engine/src/org/agentos/audio/OverlayHost.kt": "1e7f6c2f5d1827bd33c5fe2899dc1a1bde3e4e09ce2c60a832b7e71d7aa805ce",
     "system/audio-engine/src/org/agentos/audio/OverlayPreference.kt": "a8ca6575d483778373f17110861101b1f4399bb03706a0d8dd68d770c968b6e1",
@@ -126,12 +126,12 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "b6aac77c845ab0a5e97929fb521566fc9457d6c405480a98bae5eefea1ef503a",
+      "sha256": "ca24686726259ecc74e44e9d3a43b8a76418ba7e8b45d3052610faf13d992c48",
       "bytes": 34908140
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "ca16bd5c5fa86f89f7baf82aeeaca27aab0edb90a00ab2086c0c7dcd84d58ca0",
+      "sha256": "1a097b66b81157910e6d1c987d5d6bc76b3ec6e83464ccf94c6cb220a94b0a24",
       "bytes": 1812179
     },
     {
@@ -2119,7 +2119,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "00ea292ee74513f8fb147c539f90e516faa5640014af321be75534b1e33eddd8",
+    "classes.dex": "a2201430bfb6c93254cad3169ec3849cb7560f9dd6ddbcc73bca5595abb5c77e",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
     "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f",
