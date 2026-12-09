@@ -28,6 +28,116 @@ public final class AudioRobotSettingsTest {
     }
   }
 
+  static JSONObject patch(String field, Object value) {
+    return new JSONObject().put("op", "settings").put("action", "configureLiveRobot").put(field, value);
+  }
+  static void stored(java.nio.file.Path file, boolean enabled, String endpoint, int fps, String label) throws Exception {
+    JSONObject state = robot(read()), disk = new JSONObject(Files.readString(file)).getJSONObject("liveRobot");
+    for (JSONObject value : new JSONObject[]{state, disk})
+      check(value.getBoolean("enabled") == enabled && value.getString("endpoint").equals(endpoint) && value.getInt("fps") == fps, label + ": " + value);
+    check(disk.length() == 3, label + ": disk holds enabled, endpoint and fps only");
+  }
+
+  /** configureLiveRobot is a field patch: a field the request leaves out keeps the saved value. Enters with (true, good, 5) saved. */
+  static void patches(java.nio.file.Path file, String good) throws Exception {
+    String other = "https://robot.example.com:8443";
+    stored(file, true, good, 5, "start");
+    // Each single-field patch leaves the other two as stored, and its response is the new snapshot.
+    JSONObject answer = AudioConfigBridge.settings(patch("fps", 2));
+    check(robot(answer).similar(robot(read())), "the patch response is the saved snapshot");
+    stored(file, true, good, 2, "fps only");
+    AudioConfigBridge.settings(patch("enabled", false));
+    stored(file, false, good, 2, "enabled only");
+    AudioConfigBridge.settings(patch("endpoint", other));
+    stored(file, false, other, 2, "endpoint only");
+    AudioConfigBridge.settings(patch("enabled", true));
+    stored(file, true, other, 2, "enabled back on");
+    // Two fields, and all three as before.
+    AudioConfigBridge.settings(patch("enabled", false).put("fps", 3));
+    stored(file, false, other, 3, "two fields");
+    AudioConfigBridge.settings(request(true, good, 5));
+    stored(file, true, good, 5, "all three");
+
+    // A writer holding an old snapshot: A reads, B turns the robot off and moves the address, A changes only the frame rate.
+    JSONObject stale = robot(read());
+    check(stale.getBoolean("enabled") && stale.getString("endpoint").equals(good), "A's snapshot");
+    AudioConfigBridge.settings(patch("enabled", false).put("endpoint", other));
+    AudioConfigBridge.settings(patch("fps", 1));
+    stored(file, false, other, 1, "B's switch and address survive A's fps patch");
+    // The reverse order: A's fps survives B's later switch and address.
+    AudioConfigBridge.settings(patch("fps", 4));
+    AudioConfigBridge.settings(patch("enabled", true).put("endpoint", good));
+    stored(file, true, good, 4, "A's fps survives B's switch and address");
+
+    // An unchanged merged value neither bumps the revision nor rewrites the file.
+    long revision = read().getLong("audioRevision");
+    byte[] disk = Files.readAllBytes(file);
+    for (JSONObject same : new JSONObject[]{patch("fps", 4), patch("enabled", true), patch("endpoint", good), patch("enabled", true).put("fps", 4)})
+      AudioConfigBridge.settings(same);
+    check(read().getLong("audioRevision") == revision && Arrays.equals(disk, Files.readAllBytes(file)), "an unchanged patch keeps the revision and the file");
+    AudioConfigBridge.settings(patch("fps", 5));
+    check(read().getLong("audioRevision") == revision + 1, "a changed patch bumps the revision once");
+
+    // The merged value is what is validated. Saved here: (true, good, 5).
+    stored(file, true, good, 5, "saved before the refusals");
+    byte[] kept = Files.readAllBytes(file);
+    JSONObject[] refusedPatches = {
+      new JSONObject().put("op", "settings").put("action", "configureLiveRobot"),
+      patch("endpoint", ""), patch("fps", 0), patch("fps", 6), patch("fps", 4.0), patch("fps", "4"), patch("fps", JSONObject.NULL),
+      patch("enabled", "true"), patch("enabled", JSONObject.NULL), patch("endpoint", 8785), patch("endpoint", JSONObject.NULL),
+      patch("endpoint", "http://example.com:8785"), patch("endpoint", good + "/"),
+      patch("token", TOKEN), patch("extra", true), patch("fps", 3).put("extra", true), patch("fps", 3).put("key", TOKEN),
+      patch("fps", 3).put("endpoint", "http://example.com:8785"), patch("enabled", true).put("endpoint", "")
+    };
+    for (JSONObject bad : refusedPatches) {
+      rejected(bad, bad.toString());
+      check(Arrays.equals(kept, Files.readAllBytes(file)), "a refused patch leaves disk unchanged: " + bad);
+    }
+    // Clearing the address needs the switch off, in the same patch or already saved.
+    AudioConfigBridge.settings(patch("enabled", false).put("endpoint", ""));
+    stored(file, false, "", 5, "off and cleared in one patch");
+    byte[] cleared = Files.readAllBytes(file);
+    rejected(patch("enabled", true), "on with no saved address");
+    rejected(patch("enabled", true).put("fps", 2), "on with no saved address, with fps");
+    check(Arrays.equals(cleared, Files.readAllBytes(file)), "turning on without an address leaves disk unchanged");
+    AudioConfigBridge.settings(patch("fps", 2));
+    stored(file, false, "", 2, "fps while off and without an address");
+    AudioConfigBridge.settings(patch("endpoint", good));
+    AudioConfigBridge.settings(patch("endpoint", ""));
+    stored(file, false, "", 2, "the address alone can be cleared while off");
+    AudioConfigBridge.settings(patch("enabled", true).put("endpoint", good));
+    stored(file, true, good, 2, "on with its address in one patch");
+
+    // A saved value that no longer passes validation is patched from the defaults a read reports.
+    Files.writeString(file, "{\"revision\":7,\"profiles\":{},\"liveRobot\":{\"enabled\":true,\"endpoint\":\"http://example.com:8785\",\"fps\":4}}");
+    rejected(patch("enabled", true), "on over a damaged saved value");
+    AudioConfigBridge.settings(patch("fps", 3));
+    stored(file, false, "", 3, "damaged saved value patched from the defaults");
+    // No saved robot value at all.
+    Files.writeString(file, "{\"revision\":7,\"profiles\":{\"zh-CN\":{\"voiceId\":\"zh-CN-local-1\",\"speed\":1}}}");
+    AudioConfigBridge.settings(patch("endpoint", good));
+    stored(file, false, good, 4, "first patch starts from the defaults");
+    JSONObject whole = new JSONObject(Files.readString(file));
+    check(whole.getLong("revision") == 8 && whole.getJSONObject("profiles").has("zh-CN"), "a patch keeps the other voice settings");
+
+    // Two writers patching different fields at the same moment: both land, every round.
+    int rounds = 300;
+    for (int round = 0; round < rounds; round++) {
+      int fps = 1 + round % 5; boolean enabled = round % 2 == 0;
+      long started = read().getLong("audioRevision");
+      boolean fpsChanges = robot(read()).getInt("fps") != fps, enabledChanges = robot(read()).getBoolean("enabled") != enabled;
+      var gate = new java.util.concurrent.CyclicBarrier(2);
+      Throwable[] failed = new Throwable[1];
+      Thread gui = new Thread(() -> { try { gate.await(); AudioConfigBridge.settings(patch("fps", fps)); } catch (Throwable e) { failed[0] = e; } });
+      Thread agent = new Thread(() -> { try { gate.await(); AudioConfigBridge.settings(patch("enabled", enabled)); } catch (Throwable e) { failed[0] = e; } });
+      gui.start(); agent.start(); gui.join(); agent.join();
+      if (failed[0] != null) throw new AssertionError("concurrent patch failed", failed[0]);
+      stored(file, enabled, good, fps, "concurrent round " + round);
+      check(read().getLong("audioRevision") == started + (fpsChanges ? 1 : 0) + (enabledChanges ? 1 : 0), "one revision per changed patch in round " + round);
+    }
+    AudioConfigBridge.settings(request(true, good, 5));
+  }
+
   public static void main(String[] args) throws Exception {
     var file = SystemAi.ROOT.toPath().resolve("audio-settings.json");
     try {
@@ -97,10 +207,7 @@ public final class AudioRobotSettingsTest {
         rejected(bad, bad.toString());
         check(Arrays.equals(before, Files.readAllBytes(file)), "an invalid request leaves disk unchanged");
       }
-      for (String field : new String[]{"enabled", "endpoint", "fps"}) {
-        JSONObject missing = request(true, good, 4); missing.remove(field);
-        rejected(missing, "missing " + field);
-      }
+      patches(file, good);
 
       // Token: saved through the credential owner, reported masked, never present in any snapshot or on this disk.
       rejected(new JSONObject().put("op", "settings").put("action", "saveRobotToken"), "saveRobotToken without key");
@@ -132,7 +239,7 @@ public final class AudioRobotSettingsTest {
       catch (AudioConfigFailure expected) { check(expected.code.equals("SETTINGS_UNREADABLE"), "unreadable settings are not overwritten"); }
       check(Files.readString(file).equals("not json"), "unreadable settings stay as they were");
       System.out.println("PASS AudioRobotSettingsTest: " + accepted.length + " accepted and " + refused.length
-        + " refused gateway addresses, fps 1..5, atomic rejection, disk readback, masked token and removal");
+        + " refused gateway addresses, fps 1..5, field patches (single field, stale writer, merged validation, concurrent writers), atomic rejection, disk readback, masked token and removal");
     } finally { Files.deleteIfExists(file); Files.delete(SystemAi.ROOT.toPath()); }
   }
 }

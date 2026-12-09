@@ -12,3 +12,4 @@ mkdir -p "$out/classes"
  system/assistant/broker/org/agentos/lab/AudioConfigFailure.java \
  system/assistant/tests/audio-config/org/agentos/lab/*.java
 "$JDK/bin/java" -cp "$out/classes:$task_json:$ANDROID_JAR" org.agentos.lab.AudioConfigSubscriptionTest
+"$JDK/bin/java" -cp "$out/classes:$task_json:$ANDROID_JAR" org.agentos.lab.AudioConfigCallerCheckTest
