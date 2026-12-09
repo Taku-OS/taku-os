@@ -45,8 +45,13 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         data class VideoStarted(val generation: Long, val capture: Long, val source: String) : Work
         data class VideoMasked(val generation: Long, val capture: Long, val source: String, val masked: Boolean, val reason: String) : Work
         data class VideoStopped(val generation: Long, val capture: Long, val source: String, val reason: String) : Work
-        class Wake(val reason: String, val preroll: ByteArray? = null) : Work
-        data class StandbyPaused(val reason: String?) : Work
+        /**
+         * [listener] is the cold-standby listener that heard the speech, or null for a wake that is not a
+         * listener's (a task event or typed text). A listener's wake counts only while it is still [standbyVad].
+         */
+        class Wake(val reason: String, val preroll: ByteArray? = null, val listener: StandbyVadEngine? = null) : Work
+        /** From the cold-standby [listener] that paused or failed; it counts only while that listener is still [standbyVad]. */
+        class StandbyPaused(val listener: StandbyVadEngine, val reason: String?) : Work
         class Robot(val signal: RobotFastPath.Signal) : Work
     }
     private enum class Handshake { Attaching, Mode, Configuring, Updating, Ready }
@@ -658,8 +663,12 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                     if(item.command is LiveAudioCommand.ToolResult && calls[item.command.callId]?.async == true) markActivity()
                     handleCommand(item.command)
                 }
-            is Work.Wake -> wake(item.reason, item.preroll)
-            is Work.StandbyPaused -> if(standbyState == LiveStandbyPolicy.COLD) {
+            // A listener that was stopped or replaced (mute, wake, a fresh cold standby) may still have a
+            // notification queued; it belongs to no current listener and changes nothing.
+            is Work.Wake -> if(item.listener == null || item.listener === standbyVad) wake(item.reason, item.preroll)
+                else Log.i("AudioLive", "provider=moss-live standby=wake dropped=stale_listener")
+            is Work.StandbyPaused -> if(item.listener !== standbyVad) Log.i("AudioLive", "provider=moss-live standby=paused dropped=stale_listener")
+            else if(standbyState == LiveStandbyPolicy.COLD) {
                 // A real call or other media keeps the microphone free; a listener failure returns to a live connection.
                 // Cold standby bumped the generation, so emit() would drop this; it is still this lease's state.
                 if(item.reason == null || item.reason == "CALL" || item.reason == "MEDIA") {
@@ -1524,8 +1533,10 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         backpressure.resetVideo()
         val keywords = LiveStandbyPolicy.current.takeIf { it.wakeMode == "keyword" }?.keywords
         coldWake = if(keywords != null) "keyword" to keywords.firstOrNull().orEmpty() else "speech" to ""
-        val engine = StandbyVadEngine(context, ModelResources.vadModel(ModelResources.root(context)),
-            onWake = { pcm -> offer(Work.Wake("speech_wake", pcm)) }, onPaused = { why -> offer(Work.StandbyPaused(why)) },
+        // Each notification names the listener that sent it, so a stopped or replaced one is told apart.
+        lateinit var engine: StandbyVadEngine
+        engine = StandbyVadEngine(context, ModelResources.vadModel(ModelResources.root(context)),
+            onWake = { pcm -> offer(Work.Wake("speech_wake", pcm, engine)) }, onPaused = { why -> offer(Work.StandbyPaused(engine, why)) },
             keywords = keywords)
         standbyVad = engine
         engine.start()
