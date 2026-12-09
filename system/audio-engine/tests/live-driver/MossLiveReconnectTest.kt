@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.lang.reflect.InvocationTargetException
 
 private fun MossLiveDriver.field(name: String): Any? = javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this)
+private fun MossLiveDriver.set(name: String, value: Any?) = javaClass.getDeclaredField(name).apply { isAccessible = true }.set(this, value)
 private fun MossLiveDriver.call(name: String, vararg args: Any?): Any? = try {
   javaClass.declaredMethods.single { it.name == name }.apply { isAccessible = true }.invoke(this, *args)
 } catch(error: InvocationTargetException) { throw error.cause!! }
@@ -220,6 +221,91 @@ fun main() {
     println("PASS retry budget (${if(coldPossible) "cold" else "no cold"}): the last attempt is cut at the 60 s budget, not 20 s later")
   }
   ModelResources.ready = true
+
+  // R16-m1: the attempt deadline decides before the handshake does. A session.updated handled at or after
+  // the deadline, or one whose audio preparation runs past it, is a CONNECT_TIMEOUT (next retry / cold / end),
+  // never a late connection that stretches the outage. One handled before the deadline connects.
+  fun queueUpdated(d: MossLiveDriver) {
+    val message = d.javaClass.declaredClasses.first { it.simpleName == "Work" }.declaredClasses.first { it.simpleName == "Message" }
+    @Suppress("UNCHECKED_CAST") val queue = d.field("work") as java.util.concurrent.BlockingQueue<Any>
+    queue.offer(message.declaredConstructors.single().newInstance(
+      (d.field("generation") as java.util.concurrent.atomic.AtomicLong).get(), JSONObject().put("action", "session.updated").put("data", JSONObject()).toString()))
+  }
+  fun reconnectingToUpdate(): Pair<MossLiveDriver, Sink> {
+    val (d, s) = driver()
+    d.drop(); d.call("iterate"); tick(1_000); d.call("iterate")
+    check(d.field("link") is LiveLink.State.Reconnecting)
+    val open = d.javaClass.declaredClasses.first { it.simpleName == "Work" }.declaredClasses.first { it.simpleName == "Open" }
+    d.call("handle", open.declaredConstructors.single().newInstance(d.field("connectionGeneration"), d.field("socket")))
+    d.call("handleEvent", MossWireProtocol.Event.SessionAttached("provider-1"))
+    d.call("handleEvent", MossWireProtocol.Event.MediaConfigured(48000, null, null))
+    return d to s
+  }
+  for(timing in listOf("before", "at", "across")) {
+    val (d, s) = reconnectingToUpdate()
+    val deadline = d.field("connectDeadline") as Long
+    val io = d.field("io") as LiveAudioIo
+    when(timing) {
+      "before" -> tick(deadline - 1 - SystemClock.now)
+      "at" -> tick(deadline - SystemClock.now)
+      "across" -> { tick(deadline - 1 - SystemClock.now); io.release(); LiveAudioIo.prepareMs = 5 }
+    }
+    queueUpdated(d); d.call("iterate")
+    LiveAudioIo.prepareMs = 0
+    if(timing == "before") check(d.field("connected") == true && d.field("link") == LiveLink.State.Connected()) { "$timing: ${d.field("link")}" }
+    else {
+      check(d.field("connected") == false && s.failures.isEmpty()) { "$timing: a late handshake connected" }
+      check((d.field("link") as? LiveLink.State.Retrying)?.attempt == 2) { "$timing: ${d.field("link")}" }
+      check(s.phases().last() == "reconnecting" && d.field("socket") == null) { "$timing: ${s.phases()}" }
+    }
+    println("PASS R16-m1 ($timing deadline): ${if(timing == "before") "the handshake connects" else "the late handshake is a CONNECT_TIMEOUT and the next retry is scheduled"}")
+  }
+  // At the very end of the budget: the last attempt's deadline is the budget's end; a handshake handled there goes cold.
+  run {
+    val (d, s) = reconnectingToUpdate()
+    val budgetEnd = (d.field("link") as LiveLink.State.Reconnecting).budgetEnd
+    d.set("connectDeadline", budgetEnd)
+    tick(budgetEnd - SystemClock.now)
+    queueUpdated(d); d.call("iterate")
+    check(d.field("connected") == false && d.field("link") == LiveLink.State.Cold && s.failures.isEmpty()) { "budget end: ${d.field("link")}" }
+    println("PASS R16-m1 (budget end): a handshake at the 60 s budget's end goes to cold standby instead of connecting")
+  }
+
+  // R16-m2: a pause and a resume both queued before the worker handles either. The old link state (connected,
+  // retrying or rotating, possibly hot) is retired; only the resume's new connection opens, and once it is
+  // ready nothing from the old link (retry timer, rotation, hot start, outage budget) acts on it.
+  for(path in listOf("connected", "retrying", "rotating")) {
+    val (d, _) = driver()
+    d.call("enterHot", "quiet")
+    when(path) {
+      "retrying" -> { d.drop(); d.call("iterate"); check(d.field("link") is LiveLink.State.Retrying) }
+      "rotating" -> { d.call("handleEvent", MossWireProtocol.Event.Closing("session_rotation", true)); check(d.field("link") is LiveLink.State.Rotating) }
+    }
+    val requests = http.requests.size
+    d.live(LiveAudioCommand.Mute(true)); d.live(LiveAudioCommand.Mute(false))
+    d.call("iterate")
+    check(d.field("link") == LiveLink.State.Connecting(true) && http.requests.size == requests + 1) { "$path: ${d.field("link")}" }
+    d.call("iterate")
+    check(d.field("link") == LiveLink.State.Connecting(true) && http.requests.size == requests + 1) { "$path: the second queued change reopened the connection" }
+    d.connect()
+    check(d.field("connected") == true && d.field("link") == LiveLink.State.Connected()) { "$path: ${d.field("link")}" }
+    // Past the old retry time (1 s) and rotation grace (5 s), short of the 15 s quiet that turns active into hot.
+    tick(LiveLink.ROTATE_GRACE_MS + 1_000); d.call("iterate")
+    check(d.field("connected") == true && d.field("link") == LiveLink.State.Connected() && http.requests.size == requests + 1) { "$path: old link acted on the new connection: ${d.field("link")}" }
+    println("PASS R16-m2 ($path): a queued pause+resume retires the old link; the new connection is not reopened or reconnected by it")
+  }
+  // Handled one at a time, the same pair still pauses and then reconnects once.
+  run {
+    val (d, _) = driver()
+    d.drop(); d.call("iterate")
+    val requests = http.requests.size
+    d.live(LiveAudioCommand.Mute(true)); d.call("iterate")
+    check(d.field("link") == LiveLink.State.Paused && http.requests.size == requests)
+    d.live(LiveAudioCommand.Mute(false)); d.call("iterate")
+    check(d.field("link") == LiveLink.State.Connecting(true) && http.requests.size == requests + 1)
+    d.connect(); check(d.field("link") == LiveLink.State.Connected())
+    println("PASS R16-m2 (sequential): pause then resume handled separately reconnects once")
+  }
 
   EngineConfig.credential = null
   println("PASS MossLiveReconnectTest: retries, rotation, budget, cold fallback, hot cap")

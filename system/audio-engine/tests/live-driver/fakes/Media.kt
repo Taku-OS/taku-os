@@ -22,7 +22,7 @@ internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, 
   var routeMs: Long? = null; var recordAecMs: Long? = null; var trackMs: Long? = null
   val outputs = ArrayDeque<LiveOutputTurn>()
   val capturedFrames = 0L; val uploadedFrames = 0L; val playbackFrames = 0L
-  fun prepare() { check(!prepared) { "prepared twice" }; prepared = true; active = true; prepares++; routeMs = 5; recordAecMs = 7; trackMs = 3 }
+  fun prepare() { check(!prepared) { "prepared twice" }; prepared = true; active = true; prepares++; routeMs = 5; recordAecMs = 7; trackMs = 3; android.os.SystemClock.now += prepareMs }
   fun startCapture() { if(!prepared) prepare(); capturing = true }
   fun reconfigureOutputRate(rate: Int) { if(rate != outputRate) { check(!capturing) { "rate change after capture" }; outputRate = rate; reconfigures++ } }
   fun start() { if(!prepared) prepare(); startCapture() }
@@ -46,7 +46,9 @@ internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, 
     outputs.clear(); return 0L
   }
   /** MossLiveDriver tests predate Speech events from the fake; the Gemini/Grok tests turn them on. */
-  companion object { var captureUpload = false; var ackOnStop = false; var emitSpeech = false }
+  companion object { var captureUpload = false; var ackOnStop = false; var emitSpeech = false
+    /** How long [prepare] blocks (advances the fake clock), as opening the real route and echo canceller can. */
+    var prepareMs = 0L }
   fun enqueue(turn: LiveOutputTurn, data: ByteArray, ack: PlaybackChunkAck? = null) { turn.pendingBytes += data.size }
 }
 internal class LiveVideoIo(context: Context, val listener: Listener) {
