@@ -805,7 +805,12 @@
         "system/island/src/org/agentos/island/DotMatrixLoader.java": "e31ff795618eb0e51ae3a94ed4fbd100db1e8114d5a001f7a66cafa57e564169",
         "system/island/src/org/agentos/island/IslandContentProtocol.java": "ae06229ea52b65c0b155ae4e3140d5eb7457e321499356d3ca67e8e8bc32f0b7"
       },
-      "publication": "unpublished: upload these bytes unchanged to an immutable Taku-OS/taku-os release tag, then add url and githubRelease"
+      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.30-code43-ff7ca678/TakuAgent-0.5.30-code43-arm64.apk",
+      "githubRelease": {
+        "repo": "Taku-OS/taku-os",
+        "tag": "agent-ui-0.5.30-code43-ff7ca678",
+        "asset": "TakuAgent-0.5.30-code43-arm64.apk"
+      }
     }
   ],
   "credentialFilesIncluded": false
