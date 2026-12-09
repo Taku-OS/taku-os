@@ -71,6 +71,15 @@
     <data android:scheme="taku-account" android:host="auth" android:path="/callback"/>
    </intent-filter>
   </activity>
+  <!-- Where the connector gateway returns the browser after an outside app's sign-in (Connectors.CALLBACK_URL). -->
+  <activity android:name=".ConnectorCallbackActivity" android:exported="true" android:launchMode="singleTask" android:noHistory="true" android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay">
+   <intent-filter>
+    <action android:name="android.intent.action.VIEW"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <category android:name="android.intent.category.BROWSABLE"/>
+    <data android:scheme="taku-account" android:host="composio" android:path="/callback"/>
+   </intent-filter>
+  </activity>
   <activity android:name=".SystemAiActivity" android:exported="true" android:theme="@android:style/Theme.NoDisplay">
    <intent-filter android:priority="-1">
     <action android:name="org.agentos.action.AI_SETTINGS"/>

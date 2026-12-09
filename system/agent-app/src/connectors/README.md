@@ -11,5 +11,5 @@ logos on one page never share a mask, gradient or filter id. To add an app, fetc
 
 The broker's `Connectors.CATALOG` is the one list of apps. Four things follow it and
 `model.test.mjs` fails until each does: the logo here, the description in `model.ts`, the copy in
-`fixtureGateway.ts` (same id, name, category and kind, in order) and the `App ids:` line of the
+`fixtureGateway.ts` (same id, name and category, in order) and the `App ids:` line of the
 `taku-open-access` skill.

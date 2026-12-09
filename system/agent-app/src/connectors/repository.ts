@@ -7,7 +7,7 @@ import {AppState} from 'react-native';
 import {AgentGatewayError, callAgent} from '../native/agent';
 import {parseConnectorList, type ConnectorApp, type ConnectorList} from './model';
 
-export type ConnectResult = {state: 'connected' | 'authorizing'; authorizeUrl?: string};
+export type ConnectResult = {state: 'authorizing'; authorizeUrl?: string};
 export type ConnectorGateway = {
   list(): Promise<ConnectorList>;
   connect(id: string): Promise<ConnectResult>;
@@ -18,8 +18,7 @@ export const connectorGateway: ConnectorGateway = {
   list: async () => parseConnectorList(await callAgent('connectors', {operation: 'list'})),
   connect: async id => {
     const result = await callAgent<{state?: string; authorizeUrl?: string}>('connectors', {operation: 'connect', id});
-    return {state: result.state === 'connected' ? 'connected' : 'authorizing',
-      ...(typeof result.authorizeUrl === 'string' ? {authorizeUrl: result.authorizeUrl} : {})};
+    return {state: 'authorizing', ...(typeof result.authorizeUrl === 'string' ? {authorizeUrl: result.authorizeUrl} : {})};
   },
   disconnect: async id => { await callAgent('connectors', {operation: 'disconnect', id}); },
 };

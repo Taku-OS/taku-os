@@ -26,6 +26,8 @@ test('other assistant links keep their own destinations and validated parameters
   assert.equal(open('taku-agent://plugin-market'), '/plugin-market');
   assert.equal(open('taku-agent://connectors'), '/connectors');
   assert.equal(open('taku-agent://connectors?code=abc&state=xyz'), '/connectors');
+  assert.equal(open('taku-agent:///connectors?status=failed'), '/connectors?status=failed');
+  assert.equal(open('taku-agent:///connectors?status=failed&reason=x'), '/connectors');
   assert.equal(open('taku-agent://proactive-events'), '/proactive-events');
   assert.equal(open('taku-agent:///proactive-events?source=calendar'), '/proactive-events?source=calendar');
   assert.equal(open('taku-agent:///proactive-events?source=../etc&source=calendar'), '/proactive-events');

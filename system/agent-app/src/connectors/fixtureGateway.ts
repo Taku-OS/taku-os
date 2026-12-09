@@ -3,16 +3,15 @@ import type {ConnectorApp, ConnectorList} from './model';
 import type {ConnectorGateway} from './repository';
 
 /** A copy of the broker's catalog (`Connectors.CATALOG`) for off-device use; `model.test.mjs` fails when it differs. */
-const catalog: [id: string, name: string, category: string, kind?: 'instant'][] = [
+const catalog: [id: string, name: string, category: string][] = [
   ['gmail', 'Gmail', 'communication'], ['slack', 'Slack', 'communication'], ['discord', 'Discord', 'communication'],
   ['zoom', 'Zoom', 'communication'], ['google-meet', 'Google Meet', 'communication'],
   ['notion', 'Notion', 'productivity'], ['google-calendar', 'Google Calendar', 'productivity'], ['google-docs', 'Google Docs', 'productivity'],
   ['google-sheets', 'Google Sheets', 'productivity'], ['google-slides', 'Google Slides', 'productivity'],
   ['google-drive', 'Google Drive', 'productivity'], ['google-tasks', 'Google Tasks', 'productivity'],
   ['instagram', 'Instagram', 'social'], ['reddit', 'Reddit', 'social'], ['youtube', 'YouTube', 'social'],
-  ['figma', 'Figma', 'creative'], ['higgsfield', 'Higgsfield', 'creative'], ['google-photos', 'Google Photos', 'creative'],
+  ['figma', 'Figma', 'creative'], ['google-photos', 'Google Photos', 'creative'],
   ['github', 'GitHub', 'work'], ['google-ads', 'Google Ads', 'work'],
-  ['google-maps', 'Google Maps', 'life'], ['yelp', 'Yelp', 'life', 'instant'],
 ];
 
 /**
@@ -21,7 +20,7 @@ const catalog: [id: string, name: string, category: string, kind?: 'instant'][] 
  * while the connector service fails, so nothing is known about the connections.
  */
 export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'signed-out' | 'unavailable' = 'connected'): ConnectorGateway {
-  const apps: ConnectorApp[] = catalog.map(([id, name, category, kind]) => ({id, name, category, kind: kind ?? 'oauth', state: 'available'}));
+  const apps: ConnectorApp[] = catalog.map(([id, name, category]) => ({id, name, category, state: 'available'}));
   const find = (id: string) => apps.find(app => app.id === id);
   if (variant === 'connected') {
     Object.assign(find('gmail')!, {state: 'connected', accountLabel: 'ada@example.com'});
@@ -38,7 +37,7 @@ export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'si
     async connect(id) {
       const app = find(id);
       if (!app) throw new Error('UNKNOWN_CONNECTOR');
-      app.state = app.kind === 'instant' ? 'connected' : 'authorizing';
+      app.state = 'authorizing';
       return {state: app.state};
     },
     async disconnect(id) {

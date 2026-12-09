@@ -24,7 +24,7 @@ final class ConnectorTools {
                         + " Only connected apps can be used. If the app a request needs is not connected, tell the user to connect it on the Connector page; you cannot connect it for them.",
                 new JSONObject()));
         tools.put(tool("search_tools",
-                "Find the tools of one connected app. Returns each tool's name, what it does, its risk (read, write or destructive) and its input schema."
+                "Find the tools of one connected app. Returns each tool's name, what it does, its risk (read, write or high_risk) and its input schema."
                         + " Search with a few words for what you need, such as \"send email\" or \"list events\". Read the input schema before running a tool.",
                 new JSONObject()
                         .put("app", new JSONObject().put("type", "string").put("maxLength", 40).put("description", "App id from list_apps, e.g. gmail"))
@@ -129,9 +129,9 @@ final class ConnectorTools {
      */
     static JSONObject card(Connectors.App app, String tool, String risk, JSONObject arguments) throws Exception {
         String action = action(app, tool);
-        boolean destructive = risk.equals("destructive");
-        // A destructive action keeps one field for its warning.
-        int capacity = destructive ? CARD_FIELDS - 1 : CARD_FIELDS;
+        boolean highRisk = risk.equals("high_risk");
+        // A high-risk action keeps one field for its warning.
+        int capacity = highRisk ? CARD_FIELDS - 1 : CARD_FIELDS;
         java.util.List<String> keys = new java.util.ArrayList<>();
         long size = 0;
         for (java.util.Iterator<String> names = arguments.keys(); names.hasNext();) {
@@ -161,10 +161,10 @@ final class ConnectorTools {
                 + capacity + " fields of " + FIELD_CHARS + " characters). Nothing was run. Shorten it or split it into smaller actions");
         JSONArray fields = new JSONArray();
         for (JSONObject row : rows) fields.put(row);
-        if (destructive) fields.put(new JSONObject().put("label", "Note").put("value", "This removes something and may not be reversible").put("style", "notice"));
+        if (highRisk) fields.put(new JSONObject().put("label", "Note").put("value", "This sends, publishes or deletes something and may not be reversible").put("style", "notice"));
         return new JSONObject().put("title", cap(clean(app.name + ": " + action), 120))
                 .put("summary", cap(clean("Taku will do this in your " + app.name + " account."), 300))
-                .put("fields", fields).put("confirmLabel", destructive ? "Delete" : "Confirm");
+                .put("fields", fields).put("confirmLabel", "Confirm");
     }
 
     /** One field for {@code text}, or several when it is longer than a field: "Body", "Body (2)", ... */

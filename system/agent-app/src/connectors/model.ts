@@ -7,7 +7,7 @@ export type ConnectorState = 'connected' | 'authorizing' | 'available';
 
 /** One app as the broker lists it (`Connectors.list`). */
 export type ConnectorApp = {
-  id: string; name: string; category: string; kind: 'oauth' | 'instant'; state: ConnectorState;
+  id: string; name: string; category: string; state: ConnectorState;
   readOnly?: boolean; needsAttention?: boolean; accountLabel?: string;
 };
 
@@ -27,7 +27,6 @@ const categories: {key: string; en: string; zh: string}[] = [
   {key: 'social', en: 'Social', zh: '社交'},
   {key: 'creative', en: 'Creative', zh: '创作'},
   {key: 'work', en: 'Work', zh: '工作'},
-  {key: 'life', en: 'Life', zh: '生活'},
 ];
 const other = {key: 'other', en: 'Other', zh: '其他'};
 
@@ -49,12 +48,9 @@ export const connectorDescriptions: Record<string, {en: string; zh: string}> = {
   'reddit': {en: 'Browse and post to communities', zh: '浏览社区和发帖'},
   'youtube': {en: 'Videos, playlists and channels', zh: '视频、播放列表和频道'},
   'figma': {en: 'Read designs and comments', zh: '查看设计和评论'},
-  'higgsfield': {en: 'Generate images and video', zh: '生成图片和视频'},
   'google-photos': {en: 'Albums and photos', zh: '相册和照片'},
   'github': {en: 'Repos, issues and pull requests', zh: '仓库、议题和拉取请求'},
   'google-ads': {en: 'View campaigns and results', zh: '查看广告系列和效果'},
-  'google-maps': {en: 'Places, routes and travel times', zh: '地点、路线和行程时间'},
-  'yelp': {en: 'Find local businesses', zh: '查找本地商家'},
 };
 
 export function connectorDescription(app: Pick<ConnectorApp, 'id'>, language: Language): string {
@@ -95,7 +91,7 @@ export function parseConnectorList(value: unknown): ConnectorList {
     if (typeof id !== 'string' || !id || typeof name !== 'string' || !name) return [];
     if (state !== 'connected' && state !== 'authorizing' && state !== 'available') return [];
     return [{
-      id, name, category: typeof category === 'string' ? category : '', kind: item.kind === 'instant' ? 'instant' : 'oauth', state,
+      id, name, category: typeof category === 'string' ? category : '', state,
       ...(item.readOnly === true ? {readOnly: true} : {}),
       ...(item.needsAttention === true ? {needsAttention: true} : {}),
       ...(typeof item.accountLabel === 'string' && item.accountLabel ? {accountLabel: item.accountLabel} : {}),

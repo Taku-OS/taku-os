@@ -411,35 +411,36 @@ Connectors link the signed-in Taku account to outside apps and services (Gmail, 
 A=content://org.agentos.assistant.open-access
 # Every app with its state: connected | authorizing | available. Scope taku.control.
 content call --uri $A --method connectors/list
-# {signedIn, code?, gateway?:{status,code?,ray?}, stale?, statesKnown?, apps:[{id,name,category,kind:"oauth"|"instant",state,readOnly?,needsAttention?,accountLabel?}]}
+# {signedIn, code?, gateway?:{status,code?,ray?}, stale?, statesKnown?, apps:[{id,name,category,state,readOnly?,needsAttention?,accountLabel?}]}
 # Start or resume connecting. Trusted callers only (root, system, shell, platform-signed).
 content call --uri $A --method connectors/connect --arg '{"id":"gmail"}'
-# {id,state:"authorizing",authorizeUrl} for a sign-in app: the user must open authorizeUrl and sign in.
-# {id,state:"connected"} for a no-sign-in app (kind "instant", e.g. yelp).
+# {id,state:"authorizing",authorizeUrl}: the user must open authorizeUrl and sign in.
 content call --uri $A --method connectors/disconnect --arg '{"id":"gmail"}'
-# Tools of a connected app: [{tool,name,description,risk:"read"|"write"|"destructive",input}]. Scope taku.root.
+# Tools of a connected app matching the query, best match first: {tools:[{tool,name,description,risk:"read"|"write"|"high_risk",input}],total}. Scope taku.root.
 content call --uri $A --method connectors/tools --arg '{"id":"gmail","query":"send email","limit":10}'
 # Run a tool. Scope taku.root. A read runs at once.
 content call --uri $A --method connectors/execute --arg '{"id":"gmail","tool":"GMAIL_FETCH_EMAILS","arguments":{"max_results":5}}'
 # {id,tool,risk,successful,data?,error?,truncated?}
 ```
 
-App ids: `gmail`, `slack`, `discord`, `zoom`, `google-meet`, `notion`, `google-calendar`, `google-docs`, `google-sheets`, `google-slides`, `google-drive`, `google-tasks`, `instagram`, `reddit`, `youtube`, `figma`, `higgsfield`, `google-photos`, `github`, `google-ads`, `google-maps`, `yelp`.
+App ids: `gmail`, `slack`, `discord`, `zoom`, `google-meet`, `notion`, `google-calendar`, `google-docs`, `google-sheets`, `google-slides`, `google-drive`, `google-tasks`, `instagram`, `reddit`, `youtube`, `figma`, `google-photos`, `github`, `google-ads`.
 
 - `connectors/list` always answers with the catalog. `code` says why it is not a fresh signed-in list: `SIGN_IN_REQUIRED` or `ACCOUNT_SETUP_REQUIRED` with `signedIn:false`, or a service failure (`GATEWAY_ERROR`, `RATE_LIMITED`, `OFFLINE`, `GATEWAY_UNAVAILABLE`) with `signedIn:true`. After a service failure `gateway` carries the failed answer's HTTP `status`, the gateway's own error `code` and the Cloudflare request id `ray` (quote these when reporting the failure), and the states are either the gateway's last stored ones (`stale:true`) or unknown (`statesKnown:false`, every app `available`; do not conclude an app is disconnected). Tool calls then fail with the same code rather than `NOT_CONNECTED`.
-- `authorizing` means a sign-in was started and not finished, or (`needsAttention`) the connection expired and the user must sign in again. `connect` returns the same `authorizeUrl` for 15 minutes; after that the app is `available` again. You cannot finish a sign-in for the user. Show them the Connector page or open the URL: `am start -a android.intent.action.VIEW -d "<authorizeUrl>"`.
-- A tool with risk `write` or `destructive` needs the user's agreement. In a conversation, `taku_connectors` `execute` shows the confirmation card itself and runs the tool only if the user confirms. Over open access, pass `"confirmed":true` only after the user agreed to that exact action; without it the answer is `CONFIRMATION_REQUIRED`. Third-party apps can never pass `confirmed`.
-- The confirmation card shows every argument the tool will run with, in full: a long value continues over several fields and extra arguments are shown as JSON. An action that does not fit the card (8 fields of 500 characters, 7 for a `destructive` tool) answers `TOO_LARGE_TO_CONFIRM` and nothing runs; shorten it or split it into smaller actions.
-- A conversation in read-only mode still reads from connected apps; a `write` or `destructive` tool is refused there without a card.
-- `OUTCOME_UNKNOWN` means a `write` or `destructive` tool was sent and no clear answer came back (timeout, dropped connection, server failure): it may or may not have happened. Do not run it again; check first with a read tool. `RESULT_TOO_LARGE` on such a tool means the change was made and only its result could not be read.
+- `authorizing` means a sign-in was started and not finished, or (`needsAttention`) the connection expired and the user must sign in again. `connect` returns the same `authorizeUrl` for 10 minutes; after that the app is `available` again. When the sign-in ends, the gateway sends the browser to `taku-account://composio/callback?status=success|failed&toolkit=...`, which opens the Connector page; the link itself proves nothing, and the state is only ever read from the gateway with `connectors/list`. You cannot finish a sign-in for the user. Show them the Connector page or open the URL: `am start -a android.intent.action.VIEW -d "<authorizeUrl>"`.
+- Risk is the gateway's: `read`, `write`, or `high_risk` (sends, publishes or deletes). A tool with risk `write` or `high_risk` needs the user's agreement. In a conversation, `taku_connectors` `execute` shows the confirmation card itself and runs the tool only if the user confirms. Over open access, pass `"confirmed":true` only after the user agreed to that exact action; without it the answer is `CONFIRMATION_REQUIRED`. Third-party apps can never pass `confirmed`.
+- The confirmation card shows every argument the tool will run with, in full: a long value continues over several fields and extra arguments are shown as JSON. An action that does not fit the card (8 fields of 500 characters, 7 for a `high_risk` tool) answers `TOO_LARGE_TO_CONFIRM` and nothing runs; shorten it or split it into smaller actions.
+- A conversation in read-only mode still reads from connected apps; a `write` or `high_risk` tool is refused there without a card.
+- `OUTCOME_UNKNOWN` means a `write` or `high_risk` tool was sent and no clear answer came back (timeout, dropped connection, server failure): it may or may not have happened. Do not run it again; check first with a read tool. `RESULT_TOO_LARGE` on such a tool means the change was made and only its result could not be read.
 - `google-ads` is read-only: any change answers `ACTION_BLOCKED`.
-- A started sign-in and the switched-on no-sign-in apps belong to the Taku account that made them. After another account signs in, every app starts from `available`.
+- A started sign-in belongs to the Taku account that made it. After another account signs in, every app starts from `available`.
 - A tool call trusts a list from the last minute that showed its app connected; otherwise it reads the gateway's connections first. A connection removed elsewhere in that minute is still refused by the gateway (`NOT_CONNECTED`).
+- `NOT_CONNECTED` on a tool of an app listed as `connected` means the app refused its stored sign-in (expired or withdrawn); the user reconnects it on the Connector page.
+- The gateway limits each account to 60 tool runs a minute, 500 a day and 20 connect links an hour; beyond that the answer is `RATE_LIMITED`.
 - Results above 200,000 characters come back cut with `truncated:true`; ask the tool for less.
 
-Errors (`code`): `SIGN_IN_REQUIRED` (no Taku account signed in; see `taku_account/status`), `ACCOUNT_SETUP_REQUIRED` (the account must finish registration or accept terms in the browser), `NOT_CONNECTED`, `UNKNOWN_CONNECTOR`, `TOOL_NOT_FOUND`, `CONFIRMATION_REQUIRED`, `ACTION_BLOCKED`, `RATE_LIMITED`, `CREDITS_EXHAUSTED`, `OFFLINE`, `GATEWAY_UNAVAILABLE`, `GATEWAY_ERROR`, `OUTCOME_UNKNOWN`, `TOO_LARGE_TO_CONFIRM` (conversation card only), `RESULT_TOO_LARGE`, `INVALID_ARGUMENT`, `UNSUPPORTED_PARAMETER`, `PERMISSION_DENIED`.
+Errors (`code`): `SIGN_IN_REQUIRED` (no Taku account signed in; see `taku_account/status`), `ACCOUNT_SETUP_REQUIRED` (the account must finish registration or accept terms in the browser), `NOT_CONNECTED`, `UNKNOWN_CONNECTOR`, `TOOL_NOT_FOUND`, `CONFIRMATION_REQUIRED`, `ACTION_BLOCKED`, `RATE_LIMITED`, `CREDITS_EXHAUSTED`, `OFFLINE`, `GATEWAY_UNAVAILABLE`, `GATEWAY_ERROR`, `GATEWAY_INVALID_RESPONSE` (the service answered in a form this device does not understand), `OUTCOME_UNKNOWN`, `TOO_LARGE_TO_CONFIRM` (conversation card only), `RESULT_TOO_LARGE`, `INVALID_ARGUMENT`, `UNSUPPORTED_PARAMETER`, `PERMISSION_DENIED`.
 
-Not available: TikTok, Spotify and Lark (planned; they need Taku's own OAuth apps at the gateway first), event triggers (nothing pushes to the device; read on demand), and reading a connection's tokens (they never leave the gateway).
+Not available: Yelp and Google Maps (not connectors; Taku reaches them through its own services), Higgsfield (no managed sign-in), TikTok, Spotify and Lark (planned; they need Taku's own OAuth apps at the gateway first), event triggers (nothing pushes to the device; read on demand), and reading a connection's tokens (they never leave the gateway).
 
 ## Screen suggestions
 

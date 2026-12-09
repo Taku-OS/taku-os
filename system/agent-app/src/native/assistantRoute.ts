@@ -21,8 +21,9 @@ export function redirectSystemPath({path}: {path: string; initial: boolean}): st
   if (!match) return path;
   const [, name, query] = match;
   const route = `/${name}`;
-  // The Connector page takes no parameters: the browser returns here after an app is authorized.
-  if (name === 'plugin-market' || name === 'connectors') return route;
+  if (name === 'plugin-market') return route;
+  // The browser returns to the Connector page after an app's sign-in; only a failed one is passed on.
+  if (name === 'connectors') return query === 'status=failed' ? `${route}?status=failed` : route;
   if (name === 'task-detail') {
     const taskId = /^taskId=([0-9]{1,20})$/.exec(query ?? '')?.[1];
     return taskId ? `${route}?taskId=${taskId}` : route;

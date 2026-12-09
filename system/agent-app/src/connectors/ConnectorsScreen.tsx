@@ -6,7 +6,7 @@
  */
 import React, {useEffect, useState} from 'react';
 import {ActivityIndicator, BackHandler, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
-import {useRouter} from 'expo-router';
+import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useLocales} from 'expo-localization';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {GlassBackdropHost} from '../chat/GlassBackdrop';
@@ -42,7 +42,10 @@ export function ConnectorsScreen({gateway = connectorGateway}: {gateway?: Connec
   const searching = query.trim() !== '';
   const [height, setHeight] = useState(0);
   const [busyId, setBusyId] = useState('');
+  // `taku-agent://connectors?status=failed`: the browser came back from a sign-in that did not finish.
+  const returned = useLocalSearchParams<{status?: string}>().status === 'failed';
   const [notice, setNotice] = useState('');
+  const [dismissedReturn, setDismissedReturn] = useState(false);
   const [disconnecting, setDisconnecting] = useState<ConnectorApp | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
   const [dialogError, setDialogError] = useState('');
@@ -58,7 +61,7 @@ export function ConnectorsScreen({gateway = connectorGateway}: {gateway?: Connec
   const connect = async (app: ConnectorApp) => {
     if (busyId) return;
     if (!connectors.signedIn) { openAccount(); return; }
-    setBusyId(app.id); setNotice('');
+    setBusyId(app.id); setNotice(''); setDismissedReturn(true);
     try {
       const result = await gateway.connect(app.id);
       if (result.authorizeUrl) await Linking.openURL(result.authorizeUrl);
@@ -82,6 +85,8 @@ export function ConnectorsScreen({gateway = connectorGateway}: {gateway?: Connec
       void connectors.refresh();
     }
   };
+  // A failed action, or a sign-in that came back unfinished; it sits above the list, in the page's flow.
+  const message = notice || (returned && !dismissedReturn ? t('connectorAuthorizeFailed') : '');
   const connected = connectedApps(connectors.apps, query, language);
   const sections = connectorSections(connectors.apps, query, language);
   const headerBottom = insets.top + 64;
@@ -101,6 +106,10 @@ export function ConnectorsScreen({gateway = connectorGateway}: {gateway?: Connec
       bottomSharp={height > 0 ? searchTop - 32 : -1} bottomFull={height > 0 ? searchTop + 16 : 0} sigma={chatBlur.edgeSigma} fade uniformSigma={0}>
       <ScrollView testID="connectors-overview" keyboardShouldPersistTaps="handled"
         contentContainerStyle={[styles.content, {paddingTop: headerBottom + 8, paddingBottom: searchBottom + 48 + 32}]}>
+        {!!message && <Pressable testID="connectors-notice" accessibilityRole="button" onPress={() => { setNotice(''); setDismissedReturn(true); }}
+          style={({pressed}) => [styles.signIn, pressed && styles.pressed]}>
+          <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.grow]}>{message}</Text>
+        </Pressable>}
         {!connectors.loading && !connectors.signedIn && <Pressable testID="connectors-sign-in" accessibilityRole="button" onPress={openAccount}
           style={({pressed}) => [styles.signIn, pressed && styles.pressed]}>
           <Text style={[chatType.bodyMd(language === 'zh'), styles.secondary, styles.grow]}>
@@ -130,9 +139,6 @@ export function ConnectorsScreen({gateway = connectorGateway}: {gateway?: Connec
         {status}
       </ScrollView>
     </GlassBackdropHost>
-    {!!notice && <Pressable accessibilityRole="button" onPress={() => setNotice('')} style={[styles.notice, {top: headerBottom}]}>
-      <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error]}>{notice}</Text>
-    </Pressable>}
     <PageHeader top={insets.top} title={t('connectorsTitle')} left={{icon: 'chevron', label: t('back'), onPress: back, testID: 'connectors-back'}}/>
     <View style={[styles.searchField, {bottom: searchBottom}]}>
       <GlassRim radius={24}/>
@@ -193,7 +199,6 @@ const styles = themedStyles(() => StyleSheet.create({
   signIn: {flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 24, backgroundColor: chatColors.reactionFill},
   status: {paddingVertical: 24, textAlign: 'center', alignSelf: 'center'},
   center: {textAlign: 'center'},
-  notice: {position: 'absolute', left: 16, right: 16, paddingVertical: 8},
   // Figma 1725:4571: 364 dp of the 412 dp frame, #202020 / 64 % glass pill.
   searchField: {position: 'absolute', left: 24, right: 24, height: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 8,
     borderRadius: 9999, backgroundColor: chatColors.glass},

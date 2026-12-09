@@ -28,7 +28,7 @@ public final class ConnectorsTest {
         final JSONArray items = new JSONArray();
         int revision = 1, status = 200, staleOnce;
         String expectedToken = "token-1";
-        boolean dropExecute, hugeExecute, failRefresh;
+        boolean dropExecute, hugeExecute, failRefresh, flatLink, expiredUpstream;
 
         synchronized int count(String part) {
             int count = 0;
@@ -58,7 +58,7 @@ public final class ConnectorsTest {
                 int code = 200;
                 if (!("Bearer " + expectedToken).equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
                     code = 401; answer = new JSONObject().put("error", "Unauthorized");
-                } else if (dropExecute && path.contains("/tools/execute/")) {
+                } else if (dropExecute && path.endsWith("/tools/execute")) {
                     // The request arrived and the connection dies without an answer.
                     exchange.close();
                     return;
@@ -85,18 +85,38 @@ public final class ConnectorsTest {
                 } else if (path.startsWith("/integrations/composio/v1/projection")) {
                     answer = new JSONObject().put("projection", new JSONObject().put("revision", revision).put("items", items));
                 } else if (path.equals("/integrations/composio/v1/connections/link")) {
-                    answer = new JSONObject().put("redirectUrl", "https://connect.example/" + new JSONObject(body).getString("toolkit") + "/" + requests.size());
-                } else if (path.startsWith("/integrations/composio/v3/tools/execute/")) {
-                    answer = new JSONObject().put("successful", true).put("data", new JSONObject().put("echo", new JSONObject(body)));
-                    if (hugeExecute) answer.put("padding", "p".repeat(3 * 1024 * 1024));
-                } else if (path.startsWith("/integrations/composio/v3/tools/")) {
-                    String slug = path.substring("/integrations/composio/v3/tools/".length());
-                    answer = tool(slug);
-                    if (answer == null) { code = 404; answer = new JSONObject().put("error", "not found"); }
-                } else if (path.startsWith("/integrations/composio/v3/tools?")) {
-                    answer = path.contains("toolkit_slug=notion") ? new JSONObject().put("items", new JSONArray().put(tool("NOTION_SEARCH")))
-                            : new JSONObject().put("items", new JSONArray().put(tool("GMAIL_FETCH_EMAILS")).put(tool("GMAIL_SEND_EMAIL"))
-                            .put(tool("SLACK_SEND_MESSAGE")));
+                    String toolkit = new JSONObject(body).getString("toolkit");
+                    if (!new JSONObject(body).optString("returnTo", "taku-account://composio/callback").equals("taku-account://composio/callback")) {
+                        code = 400; answer = error("arg_error", "Unsupported callback deep link target", "invalid_return_to");
+                    } else if (toolkit.equals("yelp")) {
+                        code = 400; answer = error("arg_error", "Toolkit yelp is not enabled", "unsupported_toolkit");
+                    } else answer = flatLink ? new JSONObject().put("redirectUrl", "https://connect.example/flat")
+                            : ok(new JSONObject().put("toolkit", toolkit).put("redirectUrl", "https://connect.example/" + toolkit + "/" + requests.size()).put("connectionRef", "cr_new"));
+                } else if (path.equals("/integrations/composio/v1/tools/execute")) {
+                    JSONObject request = new JSONObject(body);
+                    JSONObject tool = tool(request.getString("toolSlug"));
+                    JSONObject connection = null;
+                    for (int index = 0; index < items.length(); index++)
+                        if (items.getJSONObject(index).getString("connectionRef").equals(request.optString("connectionRef"))
+                                && items.getJSONObject(index).getString("status").equals("connected")) connection = items.getJSONObject(index);
+                    if (tool == null) { code = 404; answer = error("not_found", "Composio tool not found", null); }
+                    else if (!tool.getString("toolkit").equals(request.optString("toolkit"))) { code = 400; answer = error("arg_error", "wrong toolkit", "tool_toolkit_mismatch"); }
+                    else if (tool.getString("risk").equals("high_risk") && !request.optBoolean("confirm")) { code = 428; answer = error("confirmation_required", "needs confirmation", null); }
+                    else if (connection == null) { code = 404; answer = error("not_found", "Connected account not found or inactive for current user", "connected_account_not_found_or_inactive"); }
+                    else if (expiredUpstream) { code = 403; answer = error("auth_expired", "Composio upstream returned 403", null); }
+                    else {
+                        answer = ok(new JSONObject().put("successful", true).put("data", new JSONObject().put("echo", request.optJSONObject("arguments"))).put("error", JSONObject.NULL));
+                        if (hugeExecute) answer.put("padding", "p".repeat(5 * 1024 * 1024));
+                    }
+                } else if (path.startsWith("/integrations/composio/v1/tools?toolkit=")) {
+                    String toolkit = path.substring(path.indexOf('=') + 1);
+                    JSONArray tools = new JSONArray();
+                    for (String slug : SLUGS) if (tool(slug).getString("toolkit").equals(toolkit)) tools.put(tool(slug));
+                    // A list the gateway got wrong: a tool of another toolkit among Gmail's.
+                    if (toolkit.equals("gmail")) tools.put(tool("SLACK_SEND_MESSAGE"));
+                    answer = ok(new JSONObject().put("toolkit", toolkit).put("tools", tools));
+                } else if (path.startsWith("/integrations/composio/v3/")) {
+                    code = 410; answer = error("blocked_action", "Composio v3 proxy is retired", null);
                 } else {
                     code = 404; answer = new JSONObject();
                 }
@@ -111,25 +131,37 @@ public final class ConnectorsTest {
             }
         }
 
+        static final String[] SLUGS = {"GMAIL_FETCH_EMAILS", "GMAIL_CREATE_LABEL", "GMAIL_SEND_EMAIL", "GMAIL_MYSTERY", "SLACK_SEND_MESSAGE",
+                "GOOGLEADS_CREATE_CAMPAIGN", "GOOGLEADS_LIST_CAMPAIGNS", "NOTION_SEARCH"};
+
         private static JSONObject tool(String slug) throws Exception {
             switch (slug) {
-                case "GMAIL_FETCH_EMAILS": return make(slug, "gmail", "readOnlyHint");
-                case "GMAIL_SEND_EMAIL": return make(slug, "gmail", "createHint");
-                case "GMAIL_DELETE_MESSAGE": return make(slug, "gmail", "destructiveHint");
-                case "GMAIL_MYSTERY": return make(slug, "gmail", "important");
-                case "SLACK_SEND_MESSAGE": return make(slug, "slack", "createHint");
-                case "GOOGLEADS_CREATE_CAMPAIGN": return make(slug, "googleads", "createHint");
-                case "GOOGLEADS_LIST_CAMPAIGNS": return make(slug, "googleads", "readOnlyHint");
-                case "YELP_SEARCH_BUSINESSES": return make(slug, "yelp", "readOnlyHint");
-                case "NOTION_SEARCH": { JSONObject bare = make(slug, "notion", "readOnlyHint"); bare.remove("toolkit"); return bare; }
+                case "GMAIL_FETCH_EMAILS": return make(slug, "gmail", "read");
+                case "GMAIL_CREATE_LABEL": return make(slug, "gmail", "write");
+                case "GMAIL_SEND_EMAIL": return make(slug, "gmail", "high_risk");
+                case "GMAIL_MYSTERY": return make(slug, "gmail", "unheard_of");
+                case "SLACK_SEND_MESSAGE": return make(slug, "slack", "high_risk");
+                case "GOOGLEADS_CREATE_CAMPAIGN": return make(slug, "googleads", "write");
+                case "GOOGLEADS_LIST_CAMPAIGNS": return make(slug, "googleads", "read");
+                case "NOTION_SEARCH": return make(slug, "notion", "read");
                 default: return null;
             }
         }
 
-        private static JSONObject make(String slug, String toolkit, String tag) throws Exception {
-            return new JSONObject().put("slug", slug).put("name", slug).put("description", "does " + slug)
-                    .put("toolkit", new JSONObject().put("slug", toolkit)).put("tags", new JSONArray().put(tag))
-                    .put("input_parameters", new JSONObject().put("type", "object"));
+        private static JSONObject make(String slug, String toolkit, String risk) throws Exception {
+            return new JSONObject().put("slug", slug).put("name", slug.replace('_', ' ')).put("description", "does " + slug)
+                    .put("toolkit", toolkit).put("risk", risk).put("requiresConfirmation", risk.equals("high_risk"))
+                    .put("tags", new JSONArray()).put("inputParameters", new JSONObject().put("type", "object"));
+        }
+
+        private static JSONObject ok(JSONObject data) throws Exception {
+            return new JSONObject().put("ok", true).put("kind", "ok").put("data", data);
+        }
+
+        private static JSONObject error(String kind, String message, String hint) throws Exception {
+            JSONObject error = new JSONObject().put("message", message);
+            if (hint != null) error.put("hint", hint);
+            return new JSONObject().put("ok", false).put("kind", kind).put("error", error);
         }
 
         void connected(String toolkit, String ref, String label) throws Exception {
@@ -183,14 +215,13 @@ public final class ConnectorsTest {
         };
         Connectors connectors = new Connectors(gateway.base(), tokens, directory, () -> now[0]);
         try {
-            // The catalog: 22 apps, unique ids and toolkits, Composio's slugs for the odd ones.
-            check(Connectors.CATALOG.size() == 22, "v1 lists 22 apps");
+            // The catalog: the 19 apps the gateway has a managed sign-in for, unique ids and toolkits.
+            check(Connectors.CATALOG.size() == 19, "v1 lists 19 apps");
             java.util.Set<String> ids = new java.util.HashSet<>(), toolkits = new java.util.HashSet<>();
             for (Connectors.App entry : Connectors.CATALOG) { ids.add(entry.id); toolkits.add(entry.toolkit); }
-            check(ids.size() == 22 && toolkits.size() == 22, "ids and toolkits are unique");
-            check(Connectors.find("google-maps").toolkit.equals("google_maps") && Connectors.find("higgsfield").toolkit.equals("higgsfield_mcp")
-                    && Connectors.find("google-calendar").toolkit.equals("googlecalendar"), "toolkit slugs");
-            check(Connectors.find("yelp").kind == Connectors.Kind.INSTANT && Connectors.find("google-ads").readOnly, "Yelp needs no sign-in; Google Ads is read-only");
+            check(ids.size() == 19 && toolkits.size() == 19, "ids and toolkits are unique");
+            check(Connectors.find("google-calendar").toolkit.equals("googlecalendar") && Connectors.find("google-ads").readOnly, "toolkit slugs; Google Ads is read-only");
+            check(Connectors.find("yelp") == null && Connectors.find("google-maps") == null && Connectors.find("higgsfield") == null, "apps the gateway does not offer are not listed");
 
             // Signed out: the list still answers, nothing is connected, nothing reaches the gateway.
             token[0] = null;
@@ -202,10 +233,10 @@ public final class ConnectorsTest {
 
             // Connect starts an authorization; the same page is reopened until it expires.
             JSONObject started = call(connectors, "connect", "gmail");
-            check(started.getString("state").equals("authorizing") && started.getString("authorizeUrl").startsWith("https://connect.example/gmail/"), "connect returns the page");
+            check(started.getString("state").equals("authorizing") && started.getString("authorizeUrl").startsWith("https://connect.example/gmail/"), "connect returns the page from the envelope");
             JSONObject linkBody = gateway.bodies.get(gateway.bodies.size() - 1);
-            check(linkBody.getString("toolkit").equals("gmail") && linkBody.getString("callbackUrl").equals("taku-agent://connectors")
-                    && !linkBody.has("user_id"), "link names the toolkit and the callback, never a user");
+            check(linkBody.getString("toolkit").equals("gmail") && linkBody.getString("returnTo").equals("taku-account://composio/callback")
+                    && linkBody.length() == 2, "link names the toolkit and where to return, never a user");
             check(app(call(connectors, "list", null), "gmail").getString("state").equals("authorizing"), "authorizing while unfinished");
             check(call(connectors, "connect", "gmail").getString("authorizeUrl").equals(started.getString("authorizeUrl")), "Authorize reopens the same page");
             check(new File(directory, "state.json").isFile(), "the started sign-in is stored");
@@ -213,11 +244,16 @@ public final class ConnectorsTest {
             check(app(call(connectors, "list", null), "gmail").getString("state").equals("available"), "an abandoned sign-in expires");
             String second = call(connectors, "connect", "gmail").getString("authorizeUrl");
             check(!second.equals(started.getString("authorizeUrl")), "a new page after expiry");
+            // An answer that is not the gateway's envelope is named as such, not passed off as a server failure.
+            gateway.flatLink = true;
+            check(code(() -> call(connectors, "connect", "slack")).equals("GATEWAY_INVALID_RESPONSE"), "an unreadable link answer has its own code");
+            gateway.flatLink = false;
 
             // The gateway reports the connection: connected, with the account label, and the pending entry is dropped.
             gateway.connected("gmail", "cr_gmail", "ada@example.com");
             list = call(connectors, "list", null);
             check(app(list, "gmail").getString("state").equals("connected") && app(list, "gmail").getString("accountLabel").equals("ada@example.com"), "connected with label");
+            check(!app(list, "gmail").has("kind"), "every app signs in the same way");
             check(!new String(Files.readAllBytes(new File(directory, "state.json").toPath()), StandardCharsets.UTF_8).contains("connect.example"), "pending page forgotten once connected");
 
             // An expired connection asks the user to authorize again.
@@ -225,40 +261,49 @@ public final class ConnectorsTest {
             JSONObject slack = app(call(connectors, "list", null), "slack");
             check(slack.getString("state").equals("authorizing") && slack.getBoolean("needsAttention"), "expired connection needs authorizing");
 
-            // A no-sign-in app is switched on locally, and only while signed in.
-            check(app(call(connectors, "list", null), "yelp").getString("state").equals("available"), "Yelp starts off");
-            check(call(connectors, "connect", "yelp").getString("state").equals("connected"), "Yelp connects at once");
-            check(app(call(connectors, "list", null), "yelp").getString("state").equals("connected"), "Yelp stays on");
-
-            // Tools: only the app's own, each with a risk.
-            JSONObject tools = connectors.control(new JSONObject().put("action", "tools").put("id", "gmail").put("query", "email"));
-            check(tools.getJSONArray("tools").length() == 2, "another toolkit's tool is dropped");
-            check(tools.getJSONArray("tools").getJSONObject(0).getString("risk").equals("read")
-                    && tools.getJSONArray("tools").getJSONObject(1).getString("risk").equals("write"), "risk from hints");
+            // Tools: the toolkit's own list, matched against the query here, each with the gateway's risk.
+            JSONObject tools = connectors.control(new JSONObject().put("action", "tools").put("id", "gmail").put("query", "send email"));
+            check(tools.getJSONArray("tools").length() == 2 && tools.getJSONArray("tools").getJSONObject(0).getString("tool").equals("GMAIL_SEND_EMAIL"), "the best match first; another toolkit's tool is dropped");
+            check(tools.getJSONArray("tools").getJSONObject(0).getString("risk").equals("high_risk")
+                    && tools.getJSONArray("tools").getJSONObject(1).getString("risk").equals("read")
+                    && tools.getJSONArray("tools").getJSONObject(0).getJSONObject("input").getString("type").equals("object"), "risk and input schema from the gateway");
+            check(connectors.control(new JSONObject().put("action", "tools").put("id", "gmail")).getJSONArray("tools").length() == 4, "no query lists them all");
+            check(connectors.control(new JSONObject().put("action", "tools").put("id", "gmail").put("query", "zebra")).getJSONArray("tools").length() == 0, "no match, no tools");
+            check(connectors.control(new JSONObject().put("action", "tools").put("id", "gmail").put("limit", 1)).getInt("total") == 4, "a limited answer says how many there are");
+            check(gateway.count("/v1/tools?toolkit=gmail") == 1, "the toolkit's list is fetched once");
             check(code(() -> connectors.control(new JSONObject().put("action", "tools").put("id", "discord"))).equals("NOT_CONNECTED"), "tools need a connection");
 
-            // Reads run; writes and destructive tools wait for the user's confirmation; unknown hints count as writes.
+            // Reads run; every change waits for the user's confirmation; an unknown risk counts as a change.
             JSONObject read = connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "GMAIL_FETCH_EMAILS")
                     .put("arguments", new JSONObject().put("max", 3)));
-            check(read.getBoolean("successful") && read.getString("risk").equals("read"), "read executes");
-            check(!gateway.bodies.get(gateway.bodies.size() - 1).has("confirm"), "a read sends no confirm");
-            for (String slug : new String[] {"GMAIL_SEND_EMAIL", "GMAIL_DELETE_MESSAGE", "GMAIL_MYSTERY"}) {
+            check(read.getBoolean("successful") && read.getString("risk").equals("read") && read.getJSONObject("data").getJSONObject("echo").getInt("max") == 3, "read executes and returns the tool's data");
+            JSONObject readBody = gateway.bodies.get(gateway.bodies.size() - 1);
+            check(readBody.getString("toolSlug").equals("GMAIL_FETCH_EMAILS") && readBody.getString("toolkit").equals("gmail")
+                    && readBody.getString("connectionRef").equals("cr_gmail") && !readBody.has("confirm"), "execute names the tool, the toolkit and the connection; a read sends no confirm");
+            for (String slug : new String[] {"GMAIL_SEND_EMAIL", "GMAIL_CREATE_LABEL", "GMAIL_MYSTERY"}) {
                 int before = gateway.requests.size();
                 check(code(() -> connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", slug))).equals("CONFIRMATION_REQUIRED"), slug + " needs confirmation");
-                for (String request : gateway.requests.subList(before, gateway.requests.size())) check(!request.contains("/execute/"), "unconfirmed write never reaches execute");
+                for (String request : gateway.requests.subList(before, gateway.requests.size())) check(!request.contains("/execute"), "unconfirmed change never reaches execute");
             }
             JSONObject sent = connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "gmail_send_email")
                     .put("arguments", new JSONObject().put("to", "a@b.c")).put("confirmed", true));
-            check(sent.getBoolean("successful") && sent.getString("risk").equals("write"), "confirmed write executes");
-            check(gateway.bodies.get(gateway.bodies.size() - 1).getBoolean("confirm"), "a confirmed write tells the gateway");
-            check(connectors.riskOf("gmail", "gmail_delete_message").equals("destructive"), "destructive risk");
+            check(sent.getBoolean("successful") && sent.getString("risk").equals("high_risk") && sent.getString("tool").equals("GMAIL_SEND_EMAIL"), "confirmed change executes");
+            check(gateway.bodies.get(gateway.bodies.size() - 1).getBoolean("confirm"), "a confirmed change tells the gateway");
+            check(connectors.riskOf("gmail", "gmail_create_label").equals("write") && connectors.riskOf("gmail", "GMAIL_MYSTERY").equals("write"), "write risk; unknown counts as write");
             check(code(() -> connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "SLACK_SEND_MESSAGE").put("confirmed", true))).equals("TOOL_NOT_FOUND"), "a tool of another app is refused");
             check(code(() -> connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "../x"))).equals("INVALID_ARGUMENT"), "tool slug is validated");
+            // The outside app refusing its own credentials is a connection to make again, not a Taku sign-in.
+            gateway.expiredUpstream = true;
+            int refreshed = refreshes[0];
+            check(code(() -> connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "GMAIL_FETCH_EMAILS"))).equals("NOT_CONNECTED") && refreshes[0] == refreshed, "an expired app sign-in asks to reconnect and refreshes no Taku token");
+            gateway.expiredUpstream = false;
+            call(connectors, "list", null);
 
             // Google Ads stays read-only even when confirmed.
             gateway.connected("googleads", "cr_ads", "");
             check(code(() -> connectors.control(new JSONObject().put("action", "execute").put("id", "google-ads").put("tool", "GOOGLEADS_CREATE_CAMPAIGN").put("confirmed", true))).equals("ACTION_BLOCKED"), "Google Ads writes are blocked");
             check(connectors.control(new JSONObject().put("action", "execute").put("id", "google-ads").put("tool", "GOOGLEADS_LIST_CAMPAIGNS")).getBoolean("successful"), "Google Ads reads run");
+            check(connectors.control(new JSONObject().put("action", "tools").put("id", "google-ads")).getJSONArray("tools").length() == 1, "and only its reads are listed");
 
             // The model's tools: three under one namespace, all inputs required, and a call routed by name.
             JSONObject definition = ConnectorTools.definition();
@@ -274,10 +319,10 @@ public final class ConnectorsTest {
                     && ConnectorTools.name(new JSONObject().put("tool", "taku_connectors__execute")).equals("execute")
                     && ConnectorTools.name(new JSONObject().put("tool", "taku_connectors.rm")).isEmpty(), "tool names");
             JSONObject listed = ConnectorTools.run(connectors, "list_apps", new JSONObject(), false);
-            check(listed.getJSONArray("connected").length() == 3 && listed.getJSONArray("connected").getJSONObject(0).getString("app").equals("gmail")
+            check(listed.getJSONArray("connected").length() == 2 && listed.getJSONArray("connected").getJSONObject(0).getString("app").equals("gmail")
                     && listed.getJSONArray("connected").getJSONObject(0).getString("account").equals("ada@example.com"), "list_apps shows what is connected");
-            check(listed.getJSONArray("notConnected").length() == 19, "and what is not");
-            check(ConnectorTools.run(connectors, "search_tools", new JSONObject().put("app", "gmail").put("query", "send"), false).getJSONArray("tools").length() == 2, "search_tools");
+            check(listed.getJSONArray("notConnected").length() == 17, "and what is not");
+            check(ConnectorTools.run(connectors, "search_tools", new JSONObject().put("app", "gmail").put("query", "send"), false).getJSONArray("tools").length() == 1, "search_tools");
             check(ConnectorTools.run(connectors, "execute", new JSONObject().put("app", "gmail").put("tool", "GMAIL_FETCH_EMAILS").put("arguments", "{\"max\":2}"), false)
                     .getBoolean("successful"), "execute takes its arguments as a JSON string");
             check(gateway.bodies.get(gateway.bodies.size() - 1).getJSONObject("arguments").getInt("max") == 2, "and passes them on as an object");
@@ -288,7 +333,7 @@ public final class ConnectorsTest {
 
             // The confirmation card shows the app, the action and the arguments the tool will run with.
             Connectors.App gmail = Connectors.find("gmail");
-            check(ConnectorTools.action(gmail, "GMAIL_SEND_EMAIL").equals("Send email") && ConnectorTools.action(Connectors.find("google-maps"), "GOOGLE_MAPS_GET_ROUTE").equals("Get route"), "action in plain words");
+            check(ConnectorTools.action(gmail, "GMAIL_SEND_EMAIL").equals("Send email") && ConnectorTools.action(Connectors.find("google-calendar"), "GOOGLECALENDAR_CREATE_EVENT").equals("Create event"), "action in plain words");
             JSONObject card = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write",
                     new JSONObject().put("recipient_email", "bob@example.com").put("subject", "Lunch").put("body", "Noon?\nSee you").put("empty", "")));
             check(card.getString("title").equals("Gmail: Send email") && card.getString("confirmLabel").equals("Confirm"), "card title");
@@ -303,9 +348,9 @@ public final class ConnectorsTest {
             // Everything the tool will run with is on the card: arguments beyond its fields share fields as JSON.
             JSONObject many = new JSONObject();
             for (int index = 0; index < 12; index++) many.put("field" + index, "value " + index);
-            JSONObject crowded = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_DELETE_MESSAGE", "destructive", many));
+            JSONObject crowded = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_DELETE_MESSAGE", "high_risk", many));
             JSONArray crowdedFields = crowded.getJSONArray("fields");
-            check(crowdedFields.length() <= 8 && crowded.getString("confirmLabel").equals("Delete"), "a crowded destructive card still fits");
+            check(crowdedFields.length() <= 8 && crowded.getString("confirmLabel").equals("Confirm"), "a crowded high-risk card still fits");
             StringBuilder crowdedText = new StringBuilder();
             for (int index = 0; index < crowdedFields.length(); index++) crowdedText.append(crowdedFields.getJSONObject(index).getString("value")).append('\n');
             for (int index = 0; index < 12; index++)
@@ -325,10 +370,10 @@ public final class ConnectorsTest {
             check(code(() -> ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", wide)).equals("TOO_LARGE_TO_CONFIRM"), "so are too many arguments");
             check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("body", "a\u202Eb"))).getJSONArray("fields").getJSONObject(0).getString("value").equals("a b"), "direction overrides are removed");
             // A read-only conversation reads from connected apps and changes nothing in them.
-            check(ConnectorTools.refusal("readOnly", "write", gmail) != null && ConnectorTools.refusal("readOnly", "destructive", gmail) != null, "read-only blocks changes");
+            check(ConnectorTools.refusal("readOnly", "write", gmail) != null && ConnectorTools.refusal("readOnly", "high_risk", gmail) != null, "read-only blocks changes");
             check(ConnectorTools.refusal("readOnly", "read", gmail) == null && ConnectorTools.refusal("full", "write", gmail) == null && ConnectorTools.refusal("ask", "write", gmail) == null, "and nothing else");
             check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_CREATE_LABEL", "write", new JSONObject())).getJSONArray("fields").length() == 1, "a card without arguments names the action");
-            check(connectors.riskOf("gmail", "GMAIL_SEND_EMAIL").equals("write"), "risk before a card");
+            check(connectors.riskOf("gmail", "GMAIL_SEND_EMAIL").equals("high_risk"), "risk before a card");
             check(code(() -> connectors.riskOf("discord", "DISCORD_SEND")).equals("NOT_CONNECTED"), "no card for an app that is not connected");
             check(code(() -> connectors.riskOf("google-ads", "GOOGLEADS_CREATE_CAMPAIGN")).equals("ACTION_BLOCKED"), "no card for a change to a read-only app");
 
@@ -377,17 +422,13 @@ public final class ConnectorsTest {
                 Connectors accounts = new Connectors(gateway.base(), force -> signedIn[0] == null ? TakuProxyRelay.TokenResult.error("ERR_AUTH_STATE_INVALID") : TakuProxyRelay.TokenResult.ok(signedIn[0]), accountDirectory, () -> now[0]);
                 gateway.expectedToken = ada;
                 String adaPage = call(accounts, "connect", "discord").getString("authorizeUrl");
-                call(accounts, "connect", "yelp");
                 signedIn[0] = adaRefreshed; gateway.expectedToken = adaRefreshed;
-                JSONObject sameAccount = call(accounts, "list", null);
-                check(app(sameAccount, "discord").getString("state").equals("authorizing") && app(sameAccount, "yelp").getString("state").equals("connected"), "a refreshed token keeps the account's state");
+                check(app(call(accounts, "list", null), "discord").getString("state").equals("authorizing"), "a refreshed token keeps the account's state");
                 signedIn[0] = null;
                 check(app(call(accounts, "list", null), "discord").getString("state").equals("available"), "signed out shows no started sign-in");
-                check(code(() -> call(accounts, "disconnect", "yelp")).equals("SIGN_IN_REQUIRED"), "and changes nothing");
+                check(code(() -> call(accounts, "disconnect", "discord")).equals("SIGN_IN_REQUIRED"), "and changes nothing");
                 signedIn[0] = bob; gateway.expectedToken = bob;
-                JSONObject otherAccount = call(accounts, "list", null);
-                check(app(otherAccount, "discord").getString("state").equals("available") && app(otherAccount, "yelp").getString("state").equals("available"), "another account starts from nothing");
-                check(code(() -> accounts.control(new JSONObject().put("action", "tools").put("id", "yelp"))).equals("NOT_CONNECTED"), "and cannot use what the first switched on");
+                check(app(call(accounts, "list", null), "discord").getString("state").equals("available"), "another account starts from nothing");
                 check(!call(accounts, "connect", "discord").getString("authorizeUrl").equals(adaPage), "and gets its own authorization page");
             } finally {
                 gateway.expectedToken = "token-1";
@@ -405,17 +446,6 @@ public final class ConnectorsTest {
             check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("\uD83D\uDE00".repeat(60), "x"))).getJSONArray("fields").length() == 1, "a long emoji label fits too");
             check(ConnectorTools.handedOver("The user declined", null).equals("The user declined")
                     && ConnectorTools.handedOver("The user declined", new JSONObject().put("returnTo", "chat")).contains("handedOver: {\"returnTo\":\"chat\"}"), "a hand-over note goes back with the answer");
-
-            // A tool the search returned can run, even when the list entry names no toolkit; ownership still holds.
-            gateway.connected("notion", "cr_notion_tools", "ada@example.com");
-            JSONObject found = connectors.control(new JSONObject().put("action", "tools").put("id", "notion"));
-            check(found.getJSONArray("tools").length() == 1, "an entry without a toolkit belongs to the app searched");
-            check(connectors.riskOf("notion", "NOTION_SEARCH").equals("read")
-                    && connectors.control(new JSONObject().put("action", "execute").put("id", "notion").put("tool", "NOTION_SEARCH")).getBoolean("successful"), "and runs");
-            check(code(() -> connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "NOTION_SEARCH"))).equals("TOOL_NOT_FOUND"), "but not as another app's tool");
-            now[0] += 11 * 60_000L;
-            check(code(() -> connectors.riskOf("notion", "NOTION_SEARCH")).equals("TOOL_NOT_FOUND"), "fetched by name, a tool that names no toolkit is refused");
-            connectors.control(new JSONObject().put("action", "tools").put("id", "notion"));
 
             // An expired access token is refreshed once and the request retried.
             gateway.expectedToken = "token-2";
@@ -435,9 +465,6 @@ public final class ConnectorsTest {
             check(inactive, "the gateway connection is removed after the stale retry");
             JSONObject afterDisconnect = app(call(connectors, "list", null), "gmail");
             check(afterDisconnect.getString("state").equals("available") && !afterDisconnect.has("needsAttention"), "a disconnected app offers Connect, not Authorize");
-            check(call(connectors, "disconnect", "yelp").getString("state").equals("available")
-                    && app(call(connectors, "list", null), "yelp").getString("state").equals("available"), "Yelp switches off");
-
             // Gateway failures keep their meaning.
             gateway.status = 428;
             JSONObject setup = call(connectors, "list", null);
@@ -446,10 +473,10 @@ public final class ConnectorsTest {
             gateway.connected("notion", "cr_notion", "ada@example.com");
             gateway.status = 429;
             JSONObject limited = call(connectors, "list", null);
-            check(limited.getBoolean("signedIn") && limited.getString("code").equals("RATE_LIMITED") && limited.getJSONArray("apps").length() == 22, "rate limit keeps the catalog");
+            check(limited.getBoolean("signedIn") && limited.getString("code").equals("RATE_LIMITED") && limited.getJSONArray("apps").length() == 19, "rate limit keeps the catalog");
             gateway.status = 500;
             JSONObject failing = call(connectors, "list", null);
-            check(failing.getString("code").equals("GATEWAY_ERROR") && !failing.getBoolean("statesKnown") && failing.getJSONArray("apps").length() == 22, "gateway error keeps the catalog");
+            check(failing.getString("code").equals("GATEWAY_ERROR") && !failing.getBoolean("statesKnown") && failing.getJSONArray("apps").length() == 19, "gateway error keeps the catalog");
             check(failing.getJSONObject("gateway").getInt("status") == 500 && failing.getJSONObject("gateway").getString("code").equals("failed")
                     && failing.getJSONObject("gateway").getString("ray").equals("ray-test"), "and says which answer failed");
             check(app(failing, "notion").getString("state").equals("available"), "unknown states show as available");
@@ -463,11 +490,11 @@ public final class ConnectorsTest {
             check(connectors.control(new JSONObject().put("action", "tools").put("id", "notion")).has("tools"), "and tools still work from them");
             gateway.failRefresh = false;
             check(!call(connectors, "list", null).has("code"), "a working gateway reports no failure");
-            check(code(() -> call(connectors, "connect", "nope")).equals("UNKNOWN_CONNECTOR"), "unknown app");
+            check(code(() -> call(connectors, "connect", "nope")).equals("UNKNOWN_CONNECTOR") && code(() -> call(connectors, "connect", "yelp")).equals("UNKNOWN_CONNECTOR"), "unknown app");
             check(code(() -> call(connectors, "frobnicate", null)).equals("UNSUPPORTED_CONNECTOR_ACTION"), "unknown action");
             gateway.server.stop(0);
             JSONObject unreachable = call(connectors, "list", null);
-            check(unreachable.getString("code").equals("OFFLINE") && unreachable.getBoolean("signedIn") && unreachable.getJSONArray("apps").length() == 22, "unreachable gateway keeps the catalog");
+            check(unreachable.getString("code").equals("OFFLINE") && unreachable.getBoolean("signedIn") && unreachable.getJSONArray("apps").length() == 19, "unreachable gateway keeps the catalog");
             check(code(() -> call(connectors, "connect", "gmail")).equals("OFFLINE"), "and connecting says it is unreachable");
         } finally {
             gateway.server.stop(0);
