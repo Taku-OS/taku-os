@@ -165,9 +165,10 @@ final class VideoUnderstandClient {
     }
 
     static synchronized JSONObject configure(Path path, JSONObject patch) throws Exception {
-        if (patch.length() == 0 ||
-                !Set.of("supadataApiKey", "geminiApiKey", "geminiModel").containsAll(patch.keySet()))
-            throw new IOException("VIDEO_UNDERSTAND_CONFIG_INVALID");
+        if (patch.length() == 0) throw new IOException("VIDEO_UNDERSTAND_CONFIG_INVALID");
+        Set<String> fields = Set.of("supadataApiKey", "geminiApiKey", "geminiModel");
+        for (Iterator<String> keys = patch.keys(); keys.hasNext();)
+            if (!fields.contains(keys.next())) throw new IOException("VIDEO_UNDERSTAND_CONFIG_INVALID");
         Config current = loadConfig(path);
         String supadata = setting(patch, "supadataApiKey", current.supadataApiKey(), "[\\x21-\\x7e]{8,1024}");
         String gemini = setting(patch, "geminiApiKey", current.geminiApiKey(), "[\\x21-\\x7e]{8,1024}");

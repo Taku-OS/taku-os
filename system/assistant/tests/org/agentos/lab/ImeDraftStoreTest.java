@@ -79,9 +79,11 @@ public final class ImeDraftStoreTest {
         check(until.get() == 0, "last consumption clears presence");
 
         // Expiration prunes draft
-        store.stage(owner, "com.zhiliaoapp.musically", "Expiring draft", "", "", t0);
-        check(!store.peek("com.zhiliaoapp.musically", t0 + ImeDraftStore.DEFAULT_TTL_MS).getBoolean("available"),
+        store.stage(owner, "com.example.expiring", "Expiring draft", "", "", t0);
+        check(!store.peek("com.example.expiring", t0 + ImeDraftStore.DEFAULT_TTL_MS).getBoolean("available"),
                 "expired draft is pruned");
+        for (String pkg : new String[]{"com.zhiliaoapp.musically", "com.ss.android.ugc.trill"})
+            expectError(() -> store.stage(owner, pkg, "TikTok draft", "", "", t0), "DRAFT_TARGET_URL_REQUIRED");
 
         JSONObject owned = store.stage(owner, "com.example.one", "First", "", "", t0);
         String draftId = owned.getString("draftId");

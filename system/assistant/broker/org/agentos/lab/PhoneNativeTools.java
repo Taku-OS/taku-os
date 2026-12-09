@@ -23,7 +23,7 @@ final class PhoneNativeTools {
     .put("returnTo",new JSONObject().put("type","string").put("maxLength",300))));
   tools.put(tool("prepare_foreground_draft","Only when the user explicitly requested an unsent reply draft: set text in the already open original conversation on display 0. Exact foreground package and visible conversation title must match; an existing different draft is preserved. This does not navigate, click Send, press Enter, invoke an IME action, or send a message. Report success only when draftPrepared is true and sent is false. If the conversation cannot be verified, ask the user to open it; do not work around the check.",new JSONObject()
     .put("packageName",string(200)).put("conversationTitle",string(160)).put("text",string(4000))));
-  JSONObject stageDraft=tool("stage_draft","Stage a single-line unsent text draft for the Taku input method. A targetUrl requires the user to review the link, copy the draft and paste into the verified composer. Package-only drafts can be inserted by the user. Pair with hand_over_screen for manual handoff.",new JSONObject()
+  JSONObject stageDraft=tool("stage_draft","Stage a single-line unsent text draft for the Taku input method. TikTok requires targetUrl. A targetUrl requires the user to review the link, copy the draft and paste into the verified composer. Other package-only drafts can be inserted by the user. Pair with hand_over_screen for manual handoff.",new JSONObject()
     .put("packageName",string(200)).put("text",string(4000))
     .put("targetUrl",string(2048)).put("label",string(120)));
   stageDraft.getJSONObject("inputSchema").put("required",new JSONArray().put("packageName").put("text"));

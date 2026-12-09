@@ -16,6 +16,7 @@ final class ImeDraftStore {
     static final int MAX_TEXT_LENGTH = 4000;
     static final int MAX_LABEL_LENGTH = 120;
     static final int MAX_URL_LENGTH = 2048;
+    private static final Set<String> TIKTOK_PACKAGES = Set.of("com.zhiliaoapp.musically", "com.ss.android.ugc.trill");
 
     interface Presence {
         void update(long untilMs) throws Exception;
@@ -36,6 +37,7 @@ final class ImeDraftStore {
         String pkg = validPackage(packageName);
         String body = validText(text);
         String url = validTargetUrl(targetUrl);
+        if (url.isEmpty() && TIKTOK_PACKAGES.contains(pkg)) throw new IOException("DRAFT_TARGET_URL_REQUIRED");
         String title = validLabel(label);
         Draft previous = byPackage.get(pkg);
         if (previous != null && !previous.owner().equals(owner)) throw new IOException("DRAFT_PACKAGE_BUSY");
