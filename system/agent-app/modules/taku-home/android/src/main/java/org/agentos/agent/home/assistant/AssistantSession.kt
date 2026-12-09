@@ -1173,9 +1173,9 @@ class AssistantSession private constructor(private val context: Context, private
         current.sending || current.needsUser || current.pollRetryOperation != null || openingConversation ||
         current.draftAttachmentNames.isNotEmpty() || pendingCharacterInputRequest != null ||
         (current.characterTryOn != null && current.characterTryOn.phase != CharacterTryOnPhase.Failed)) return false
-    val context = activeCharacterInvocation?.takeIf { it.id == invocation } ?: return false
+    val characterInvocation = activeCharacterInvocation?.takeIf { it.id == invocation } ?: return false
     if (!CharacterTryOnPolicy.isPointingCommand(text) ||
-        (context.capture.isCompleted && characterTryOn.reference()?.id != invocation)) return false
+        (characterInvocation.capture.isCompleted && characterTryOn.reference()?.id != invocation)) return false
     val inputEditor = editor
     val submittedEdit = inputEditor.edit?.takeIf { it.text == text }
     if (composer.savedRequest(inputEditor.threadId) != null || inputEditor.saved?.pending != null) return false
@@ -1192,7 +1192,7 @@ class AssistantSession private constructor(private val context: Context, private
     }
     scope.launch {
       // Only pointing commands wait briefly for the independently encoded reference.
-      withTimeoutOrNull(1_000L) { context.capture.await() }
+      withTimeoutOrNull(1_000L) { characterInvocation.capture.await() }
       if (!ownsInput()) {
         if (pendingCharacterInputRequest == invocation) discardPendingCharacterInputRequest()
         return@launch
