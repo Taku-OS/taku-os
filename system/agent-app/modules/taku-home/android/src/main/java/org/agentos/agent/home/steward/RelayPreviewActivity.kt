@@ -44,8 +44,10 @@ class RelayPreviewProvider : ContentProvider() {
     if (method != "redeem" || android.os.Binder.getCallingUid() != android.os.Process.myUid()) return null
     val p = synchronized(pending) { pending.remove(arg) } ?: return null
     val context = context ?: return null
-    if (p.until <= SystemClock.elapsedRealtime() || StewardBridge.get(context).relay.account() != p.route.account) return null
-    if (StewardComputers.relay(context).none { it.scope == p.route.account.scope && it.machineId == p.route.machineId }) return null
+    val account = runCatching { StewardBridge.get(context).relay.account() }.getOrNull()
+    if (p.until <= SystemClock.elapsedRealtime() || account != p.route.account) return null
+    val bindings = runCatching { StewardComputers.relay(context) }.getOrNull() ?: return null
+    if (bindings.none { it.scope == p.route.account.scope && it.machineId == p.route.machineId }) return null
     return Bundle().apply {
       putString("url", p.url)
       putString("origin", p.route.origin.toString())
@@ -67,14 +69,19 @@ class RelayPreviewProvider : ContentProvider() {
       val ticket = bridge.relay.cookieTicket(route)
       val url = route.origin.newBuilder().encodedPath("/_taku/session/attach")
         .addQueryParameter("ticket", ticket.value).addQueryParameter("next", next).build()
+      val key = stagePending(route, url.toString(), ticket.expiresAt)
+      context.startActivity(Intent(context, RelayPreviewActivity::class.java)
+        .putExtra("handle", key).putExtra("machineId", machineId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    internal fun stagePending(route: RelaySessionStore.Route, url: String, until: Long): String {
       val key = UUID.randomUUID().toString()
       synchronized(pending) {
         pending.values.removeAll { it.until <= SystemClock.elapsedRealtime() }
         while (pending.size >= 4) pending.remove(pending.keys.first())
-        pending[key] = Pending(route, url.toString(), ticket.expiresAt)
+        pending[key] = Pending(route, url, until)
       }
-      context.startActivity(Intent(context, RelayPreviewActivity::class.java)
-        .putExtra("handle", key).putExtra("machineId", machineId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      return key
     }
 
     internal fun clear(context: Context, machineId: String? = null) {
