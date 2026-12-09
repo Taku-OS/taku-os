@@ -102,8 +102,8 @@
     "system/audio-engine/src/org/agentos/audio/MediaTranslationDriver.kt": "bd336e590558a21367754b8c03f1ab62dc7f6a6edf93c3201852368f1b9fc355",
     "system/audio-engine/src/org/agentos/audio/MediaTranslationOverlay.kt": "fb9606297a28c99dc28945cce646553fc90fb62f63c3c3be15c396ebc3bd2983",
     "system/audio-engine/src/org/agentos/audio/ModelResources.kt": "7d9ddc79cfc5c16031ac42263f5dc22706f9fd75c3eeeb407f5b684ff5f1bba1",
-    "system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt": "72c3c51a2cbef2e5fe71863adfbdcc6c4f8bcbc683be272b3e86f880989371ee",
-    "system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt": "87df310e0a689b154450a5fb01d4f1d40783bd5bbaf253514d1a38382d0c584c",
+    "system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt": "ec854f71050249ebd1051a44b6d3a401d237a18e9f33ccfffd27047e71001d55",
+    "system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt": "3ab69ebb4d91fd920251f5713bae4e09855153a00a7ad45e6d9ed5b37780d27e",
     "system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt": "b1927eb3e3264519855a712970f9f1d8c3eb95649f8226cac3b624560525d94e",
     "system/audio-engine/src/org/agentos/audio/OverlayHost.kt": "1e7f6c2f5d1827bd33c5fe2899dc1a1bde3e4e09ce2c60a832b7e71d7aa805ce",
     "system/audio-engine/src/org/agentos/audio/OverlayPreference.kt": "a8ca6575d483778373f17110861101b1f4399bb03706a0d8dd68d770c968b6e1",
@@ -112,12 +112,12 @@
     "system/audio-engine/src/org/agentos/audio/PlatformCallCapture.kt": "a081be19abe86b7961d6a34a13c6b6f281888cc5b2ed40fd15bffa5689f67982",
     "system/audio-engine/src/org/agentos/audio/PlatformMediaCapture.kt": "e870cd179976c4995dc289433e0c8881d54739903ecdadb6b6f1b7d3289143cf",
     "system/audio-engine/src/org/agentos/audio/RobotControlBridge.kt": "cfcb7809a4ae8c2b787bf94903a5a67463bce6f59b8cad6df52c0b877770857c",
-    "system/audio-engine/src/org/agentos/audio/RobotFastPath.kt": "fb3a616618c1d8ea2b830be2dd4397d6baa8a59d623060f2ca6151973feaeaeb",
+    "system/audio-engine/src/org/agentos/audio/RobotFastPath.kt": "b8b09c986db3effb6f8b90e38b5b59eb8b1eb80599ad73509b7b772f485420cb",
     "system/audio-engine/src/org/agentos/audio/RobotLink.kt": "e6cecbb9444bf8a9c59afbc1f784b9e9a9354bf76c1884e2bc4cc8f3a95a8597",
     "system/audio-engine/src/org/agentos/audio/RobotOpenAccess.kt": "9c5c46506cdbf8f804a6f3d993f435e34796da54b859b1fec3a6e5197d4dbe2c",
-    "system/audio-engine/src/org/agentos/audio/RobotOwnership.kt": "79655c1c84362bc92479e06bed7b388c6725f83272b0f32c9e19de80dd20bfaa",
+    "system/audio-engine/src/org/agentos/audio/RobotOwnership.kt": "714fb4a40e7de102cce5c56991f66e68a2b08b70f901d0c68c364e9740763934",
     "system/audio-engine/src/org/agentos/audio/RobotSettings.kt": "0fdb2309d1665d2d7049c6c7ca5c98d8c6ac7580b3f767ed5b79e2c693739af4",
-    "system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt": "1597c64f2c580a2666b030ef70fc74ad56583380ae964008e76a3aec3ac091a1",
+    "system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt": "f651aa67dfcb2fe9564e953f8f63f1d1f4a673ebf2fe4ae44514db6df7385eb5",
     "system/audio-engine/src/org/agentos/audio/RouteGate.kt": "8577320f60b2394e5b788a2a4bc6990e2495d40df2242830ef02cdd5ef2c833a",
     "system/audio-engine/src/org/agentos/audio/StandbyKeywordSpotter.kt": "5740aac248f0392c7d67062c15f14fc08707b49f5595e5aafe0270354e9ebdf1",
     "system/audio-engine/src/org/agentos/audio/StandbyVadEngine.kt": "1b3413a9121fd50ca8c7930b66514e67827ca50f90a6ed955ce1ff5d687f9b0a",
@@ -138,12 +138,12 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "900b9169c72528f372797747259f7c314a916fdf23e623da1454172f0a09f96b",
+      "sha256": "4604a08d8d1213c3ab19d2aad9fb794e3ea11eb493a7ed2faf32e1bcfc85751a",
       "bytes": 35026924
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "da16b226d8b68a575d8f77a0075ec1d443914ab67c0cd1ed600184a79c8a53f9",
+      "sha256": "8ddc0cc6747005619c39e7ceb10773cd5df53b3e262a449fadb495f894b78183",
       "bytes": 1812417
     },
     {
@@ -2131,7 +2131,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "806947681bbe5d435715a35dd65ee714983473773acc518c481e7e69c5c43939",
+    "classes.dex": "882bbf679bba840790cc744eefd78ec3a61f3f20a0eefd8c4b4cc7e4bebcd843",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
