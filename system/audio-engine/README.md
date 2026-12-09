@@ -252,10 +252,9 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   A call and the motion it started end at different times. The call ends when the provider has its
   answer or gives up on it; the motion ends at the gateway, when it finishes, is replaced or is
   stopped. A Detached call holds the robot exactly like an Owning one and is as healthy: it runs
-  because the user asked for it, and nothing that happens to another call stops it. Nobody polls
-  it, so its end is learned from the heartbeat: a heartbeat sent after the call was answered that
-  shows no `active_task` and `is_moving:false` ends it, silently (a fall then shows as the
-  `fallen` robot state; no tool result exists to carry it to the model).
+  because the user asked for it, and nothing that happens to another call stops it. Its end is
+  learned from the heartbeat: a heartbeat sent after the call was answered that shows no
+  `active_task` and `is_moving:false` ends it. The model then gets a late result (next item).
 
   A newer task command that is queued or on the wire is the "command on its way". Two things wait
   for its outcome and nothing else: a stop that is owed, and the answers of older task calls.
@@ -271,7 +270,7 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   | the provider cancels the holder | unchanged | owed | none |
   | the provider cancels a command on the wire | unchanged | sent at once when no healthy task (followed or Detached) holds the robot and nothing is on its way; else owed once the gateway accepts it or its answer is lost | none |
   | a call is answered while its task runs on | unchanged: it is Detached and holds on | none | "looping" or "still executing", aloud |
-  | a heartbeat shows a Detached call's motion over | nobody | none | none |
+  | a heartbeat shows a Detached call's motion over | nobody | none | no tool answer; its late result is told to the model once (below), unless a stop, a replacement, a cancel or a lost connection came first |
   | the provider cancels a queued command | unchanged; the command is dropped | none of its own (it did nothing at the gateway); a stop already owed that waited for this command is sent now | none |
   | the provider cancels the id of a Detached call | unchanged | none once its answer was sent (the call is not pending any more; `robot_stop` ends the motion); owed, as for the holder, while its answer is still held back | none |
   | the provider cancels a Replaced or finished call | unchanged | none | none |
@@ -298,15 +297,47 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   way or a command that will decide; no stop is owed to an event of a call that does not hold the
   robot while a healthy one does; a cancelled call never keeps the robot; the gateway sees commands
   in order and never a dropped one; the holder's end is answered aloud once and a replaced task's
-  end quietly; the active call is a pending one and the Detached holder is known until a heartbeat
-  saw it end. The sweep is bounded, per configuration: two calls (either may loop, two waits may
+  end quietly; a Detached motion that ends by itself while it still holds the robot is told to the
+  model exactly once, and never after a stop, a replacement, a cancel, the user's stop or a lost
+  connection, whichever of its two reports (the heartbeat's state, the task's record) arrives
+  first or again; the active call is a pending one and the Detached holder is known until its end
+  was reported. The sweep is bounded, per configuration: two calls (either may loop, two waits may
   run out, four losses); three calls without Detached events (three losses); three calls with one
-  loop and one wait running out (one loss, tasks end in a fall); and two calls with stops that
-  travel, get lost and are sent again (with the user's and the model's stop, or with a connection
-  loss). It covers those orderings of the model, not the threads of `RobotFastPath`, the driver or
+  loop and one wait running out (one loss, tasks end in a fall, the end reported by the heartbeat
+  only); and two calls with stops that travel, get lost and are sent again (with the user's and
+  the model's stop, or with a connection loss). In the two-call configurations a Detached motion
+  ends as arrived, fallen or stopped at the robot, and both reports travel independently. It covers those orderings of the model, not the threads of `RobotFastPath`, the driver or
   a real gateway; `tests/live-driver/MossLiveRobotTest.kt` runs the reported sequences on real
   threads. One ordering it shows and does not forbid: a stop still on its way can end a command
   that was sent after it was issued.
+- Late results: a looping routine is answered when it starts and a task still running after the
+  100 s wait is answered "still executing", so when such a motion later ends there is no tool call
+  left to answer. When the heartbeat finds nothing running any more, the engine reads the task once
+  (`GET /api/robot/tasks/{id}`, no waiting; the gateway keeps a finished task among its last 64) and
+  builds the same result a tool call would have had: `outcome`, steps, the `state` fields, `code`,
+  and the same `next` hint. It reaches the model in two messages on the connection the call was
+  answered on. First the whole result as `session.thinking.append` (silent, trusted context: "Robot
+  control note, not said by the user: ... Its final result: {...}"). Then, when the result needs
+  acting on, one `session.commentary.append` that names the outcome and repeats `next`; MOSS-Live
+  has no text input, and commentary is its one message that gives the model a turn. That covers a
+  fall (`robot_recover`), a walk that arrived, was blocked or stood up again (look at the picture,
+  next segment), and a stop made at the robot or a failed walk (tell the user; no retry). From
+  that turn on the stall reminders run exactly as after a tool result with the same hint, at most
+  twice. A routine that simply finished is context only. The turn waits while the user or the
+  model is speaking or the camera picture is not reaching the provider; if the user says something
+  new or the model calls a robot tool first, the context stays and the extra turn is dropped. When
+  the task's record cannot be had (`unknown_task`, or three heartbeats in a row could not read it)
+  only what the robot state shows is said, marked `outcome_source: robot_state`: the watchdog's
+  stop, motors off, MOZI on the floor (treated as a fall), or `outcome: unknown` with "do not claim
+  MOZI arrived". A task the gateway reports as `preempted` is not told. A late result is told
+  once and only for the motion that still held the robot when it ended: never after a stop of any
+  kind (the user's, `robot_stop`, picture, lock, standby, one owed for a lost command), after the
+  gateway accepted a newer command, for a cancelled call, on another connection or while muted.
+  These conditions are checked when the end is decided (`RobotOwnership.ended`, with the lock held)
+  and again when the worker sends it. A command on its way when the motion ends decides as for
+  any result: refused or never sent, the late result is told after that command's answer;
+  accepted, it is dropped. How the real provider reacts to the commentary turn is not covered by
+  the host tests.
 - Results: how a task ended comes before the robot's posture. `stopped`, `superseded_by_stop`,
   `watchdog_stopped`, `recover_failed`, `failed`, `timeout`, `estop` and `disarm` are reported to the
   user and the model waits for an instruction, also when MOZI is lying on the floor; none of them
