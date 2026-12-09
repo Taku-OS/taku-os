@@ -227,6 +227,9 @@ internal object MossRobotProtocol {
     private val STATE_KEYS = listOf("mozi_mode", "is_moving", "fallen", "active_motion", "active_gesture", "vision_only", "nav_status")
     private val OK_OUTCOMES = setOf("arrived", "idle", "recovered", "finished")
     private val STOP_OUTCOMES = setOf("stopped", "superseded_by_stop", "watchdog_stopped")
+    /** The task ran and did not make it; trying again is the user's call. */
+    private val FAILED_OUTCOMES = setOf("recover_failed", "failed", "timeout")
+    private val MOTORS_OFF_OUTCOMES = setOf("estop", "disarm")
 
     /** The state fields the model can use; counters and anything not listed stay on the phone. */
     fun state(state: JSONObject?): JSONObject? = state?.let { source -> JSONObject().apply { for(key in STATE_KEYS) if(source.has(key)) put(key, source.get(key)) } }
@@ -248,31 +251,46 @@ internal object MossRobotProtocol {
     const val NEXT_RECOVERED = "MOZI is standing again; standing up may have changed its facing. Look at the newest camera picture and, if the user's goal is not reached, " +
         "call $EXECUTE_MOTION right now."
     const val NEXT_STOPPED = "MOZI was stopped. Tell the user briefly and do not move it again until the user asks."
+    const val NEXT_RECOVER_FAILED = "MOZI could not stand up and is still on the floor. Tell the user; do not call $RECOVER again unless the user asks."
+    /** Added to a stopped or failed result whose state says MOZI is down: reported, never retried by the model alone. */
+    const val NEXT_LYING = " MOZI is lying on the floor: say so, and call $RECOVER only when the user asks."
     /** After a stop the user (or the phone on the user's behalf) made: every robot command waits for the user's next words. */
     const val NEXT_USER_STOPPED = "The user stopped MOZI. Do not call any robot tool again until the user gives a new instruction; this command was not executed."
     const val STOPPED_BY_USER = "stopped_by_user"
     const val CAMERA_UNAVAILABLE = "CAMERA_UNAVAILABLE"
 
-    /** The answer for a finished gateway task of [tool]; [task] is the gateway's `Task` object. */
+    /**
+     * The answer for a finished gateway task of [tool]; [task] is the gateway's `Task` object.
+     *
+     * How the task ended comes first. A task that was stopped ([STOP_OUTCOMES]), that failed
+     * ([FAILED_OUTCOMES]) or that found the motors off is over: the model reports it and waits for the
+     * user, also when the state says MOZI is lying on the floor. Only a walk that ended in a fall
+     * (`fallen`, or any other outcome with a fallen state) asks for `robot_recover` by itself.
+     */
     fun taskResult(tool: String, task: JSONObject): Result {
         val outcome = task.optString("outcome")
         val state = task.optJSONObject("state")
-        val ok = task.optBoolean("ok") && outcome in OK_OUTCOMES
-        val fell = outcome == "fallen" || fallen(state)
-        val out = JSONObject().put("ok", ok && !fell).put("tool", tool).put("outcome", outcome).put("motion_finished", true)
+        val down = fallen(state)
+        val stopped = outcome in STOP_OUTCOMES
+        val over = stopped || outcome in FAILED_OUTCOMES || outcome in MOTORS_OFF_OUTCOMES
+        val fell = !over && (outcome == "fallen" || down)
+        val ok = task.optBoolean("ok") && outcome in OK_OUTCOMES && !fell
+        val out = JSONObject().put("ok", ok).put("tool", tool).put("outcome", outcome).put("motion_finished", true)
         for(key in listOf("steps_completed", "steps_total", "plan_summary")) if(task.has(key) && !task.isNull(key)) out.put(key, task.get(key))
         state(state)?.let { out.put("state", it) }
         val code = if(fell) RobotCodes.NOT_READY else outcomeCode(outcome)
         if(code.isNotEmpty()) out.put("code", code)
+        val lying = if(down) NEXT_LYING else ""
         val (next, follow) = when {
+            stopped -> (NEXT_STOPPED + lying) to Follow.None
+            outcome == "recover_failed" -> NEXT_RECOVER_FAILED to Follow.None
+            outcome in MOTORS_OFF_OUTCOMES -> "MOZI's motors are switched off ($outcome). Tell the user it has to be re-enabled at the robot." to Follow.None
+            over -> ("The motion did not complete ($outcome). Tell the user what happened; do not claim MOZI arrived." + lying) to Follow.None
             fell -> NEXT_RECOVER to Follow.Recover
             outcome == "recovered" -> NEXT_RECOVERED to Follow.Move
             ok && tool == EXECUTE_MOTION -> NEXT_MOVE to Follow.Move
             ok -> "Done. Tell the user in one short sentence." to Follow.None
-            outcome in STOP_OUTCOMES -> NEXT_STOPPED to Follow.None
             outcome == "blocked" -> (LOOK + "The path was blocked: plan a detour and call $EXECUTE_MOTION with intent=custom, or tell the user if there is no way round.") to Follow.Move
-            outcome == "recover_failed" -> "MOZI could not stand up. Tell the user; call $RECOVER again only if they ask." to Follow.None
-            outcome == "estop" || outcome == "disarm" -> "MOZI's motors are switched off ($outcome). Tell the user it has to be re-enabled at the robot." to Follow.None
             outcome == "noop" -> "Nothing was executed. If the user's goal still needs movement, call $EXECUTE_MOTION with explicit angles and distances." to Follow.None
             else -> "The motion did not complete ($outcome). Tell the user what happened; do not claim MOZI arrived." to Follow.None
         }
