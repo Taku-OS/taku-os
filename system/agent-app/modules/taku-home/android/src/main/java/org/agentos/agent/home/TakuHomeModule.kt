@@ -50,6 +50,8 @@ class TakuHomeModule : Module() {
     View(LiveViewfinderExpoView::class) {
       Events("onPreviewState")
       Prop("active") { view: LiveViewfinderExpoView, value: Boolean -> view.viewfinder.active = value }
+      // The engine reported the camera starting or running again: sync lends the Surface once more.
+      Prop("epoch") { view: LiveViewfinderExpoView, value: Int -> view.viewfinder.epoch = value }
       // Changing it runs sync again, which asks the engine once more after a refusal.
       Prop("attempt") { _: LiveViewfinderExpoView, _: Int -> }
       OnViewDidUpdateProps { view: LiveViewfinderExpoView -> view.viewfinder.sync() }

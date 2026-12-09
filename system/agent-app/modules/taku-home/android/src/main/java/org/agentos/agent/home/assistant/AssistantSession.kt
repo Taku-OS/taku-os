@@ -203,7 +203,8 @@ class AssistantSession private constructor(private val context: Context, private
   }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } }, { entry -> LiveStartCue.play(context, entry) },
     // The model's stop takes the close button's path: island hidden, voice and microphone released.
     endRequested = { endLiveTalk() },
-    robotMode = { withContext(Dispatchers.IO) { LiveRobotMode.active(LiveTalkSetup.readAudioSettings(context)) } })
+    robotMode = { withContext(Dispatchers.IO) { LiveRobotMode.active(LiveTalkSetup.readAudioSettings(context)) } },
+    robotFallback = { withContext(Dispatchers.IO) { LiveTalkSetup.stopRobot(context) } })
   private var voiceStartSequence = 0L
   internal var voiceStartPending = false
     private set
@@ -643,17 +644,14 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   /**
-   * Emergency stop for the robot of Live Talk [sessionId]: the GUI's E-Stop button and the Agent's
-   * `assistant/live-robot-stop`. It is sent to the Audio Engine at once and is valid whatever the
-   * conversation is doing (muted, locked, standby, reconnecting). When this conversation has no engine
-   * session any more, Taku Audio's own `robot stop` is asked instead, so a press is never dropped.
-   * The outcome is the snapshot's `robot` (`stopped`, or `reason` with the engine's code).
+   * Emergency stop for the robot: the GUI's E-Stop button and the Agent's `assistant/live-robot-stop`.
+   * It is valid whatever the conversation is doing (muted, locked, standby, reconnecting) and is never
+   * refused for bookkeeping: [sessionId] is optional, and a stale one, or no Live Talk at all, still
+   * stops the robot through Taku Audio's own `robot stop`. Returns how the stop got through; throws
+   * the real code (`ROBOT_UNREACHABLE`, ...) when it did not (see [LiveTalk.stopRobot]). Suspends
+   * for the answer without blocking the main thread.
    */
-  fun stopLiveRobot(sessionId: String) {
-    requireLiveSession(null, sessionId) ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
-    if (live.robotStop("user")) return
-    scope.launch(Dispatchers.IO) { LiveTalkSetup.stopRobot(context) }
-  }
+  internal suspend fun stopLiveRobot(sessionId: String? = null): LiveRobotStop = live.stopRobot(sessionId?.takeIf(String::isNotBlank))
 
   /** Returns once Taku Audio accepted the text; a refusal (e.g. `LIVE_CONNECTING` while waking) is thrown. */
   suspend fun sendLiveText(sessionId: String, text: String) {

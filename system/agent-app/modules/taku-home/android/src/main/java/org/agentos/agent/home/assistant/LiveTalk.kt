@@ -46,6 +46,16 @@ internal data class LiveRobotView(val state: String, val reason: String = "", va
   fun json() = JSONObject().put("state", state).put("reason", reason).put("motion", motion)
 }
 
+/**
+ * An emergency stop that got through. [via] is `session` when this conversation's engine session took
+ * it (the engine sends the gateway's stop at once; what the gateway answered follows as the snapshot's
+ * `robot`), or `provider` when Taku Audio's own `robot stop` sent it and the gateway confirmed, with
+ * the robot [state] it returned.
+ */
+internal data class LiveRobotStop(val via: String, val state: JSONObject? = null) {
+  fun json() = JSONObject().put("ok", true).put("via", via).put("state", state ?: JSONObject.NULL)
+}
+
 /** Connection phase, auto-reconnect progress and measured signal quality shared by GUI and Agent. */
 internal data class LiveConnectionView(
   val phase: String = "connecting",
@@ -114,6 +124,18 @@ internal data class LiveTalkSnapshot(
   val lockScreenMode: Boolean = false,
   /** The robot link the Audio Engine reported in this connection; null outside robot mode or before its first report. */
   val robot: LiveRobotView? = null,
+  /**
+   * This conversation runs in robot mode: Taku Audio's robot mode read for this entry said so, or the
+   * engine reported a robot link. It holds across reconnects and lost connections, where [robot] is null.
+   */
+  val robotMode: Boolean = false,
+  /**
+   * The code of the last emergency stop that did not get through (`ROBOT_UNREACHABLE`,
+   * `ENGINE_UNAVAILABLE`, ...); null once a later stop gets through or the engine reports another robot state.
+   */
+  val robotStopError: String? = null,
+  /** Bumped by every engine report that the camera is starting or running: a viewfinder lends its surface again. */
+  val cameraEpoch: Long = 0,
 ) {
   val open get() = lifecycle != "closed"
   val disclosure get() = when (provider.takeIf { lifecycle == "connecting" || lifecycle == "active" }) {
@@ -135,7 +157,8 @@ internal data class LiveTalkSnapshot(
     .put("tasks", JSONArray(tasks.map(LiveTaskView::json))).put("standbyState", standby).put("lockScreenMode", lockScreenMode)
     .put("wakeMode", wakeMode ?: JSONObject.NULL).put("wakeWord", wakeWord ?: JSONObject.NULL)
     .put("standbyReason", standbyReason ?: JSONObject.NULL)
-    .put("robot", robot?.json() ?: JSONObject.NULL)
+    .put("robot", robot?.json() ?: JSONObject.NULL).put("robotMode", robotMode)
+    .put("robotStopError", robotStopError ?: JSONObject.NULL).put("cameraEpoch", cameraEpoch)
 }
 
 internal class LiveTalk(
@@ -156,6 +179,12 @@ internal class LiveTalk(
    * once per entry beside the connection. A robot-mode conversation opens with the back camera.
    */
   private val robotMode: suspend () -> Boolean = { false },
+  /**
+   * Taku Audio's own emergency stop (its provider's `robot` `stop`): the envelope it answered
+   * (`ok` with `result`, or `code`), null when it did not answer. Used when this conversation's
+   * engine session cannot carry the stop.
+   */
+  private val robotFallback: suspend () -> JSONObject? = { null },
 ) {
   private class Permit {
     @Volatile var valid = true
@@ -254,12 +283,15 @@ internal class LiveTalk(
     var reconnecting = false
     /** When the current connection became ready (elapsed realtime), or 0 while not connected. */
     var connectedAt = 0L
-    /** The video source the user (GUI, Agent or model) chose in this conversation; null keeps the engine default. */
+    /**
+     * The video source the user (GUI, Agent or model) chose in this conversation; null opens with the
+     * default, which is the back camera in robot mode (decided from each entry's read, never stored here).
+     */
     var videoIntent: String? = null
     /** This entry's robot mode read (see [robotMode]); the engine open waits for it, briefly. */
     var robotProbe: kotlinx.coroutines.Deferred<Boolean>? = null
-    /** The latest emergency stop sent, so a refusal is shown instead of lost. */
-    var robotStopId: String? = null
+    /** Emergency stops awaiting the engine's reply, by IPC id: null for a lifecycle stop, else the caller's waiter (null on success, else the error code). */
+    val robotStops = HashMap<String, kotlinx.coroutines.CompletableDeferred<String?>?>()
     /** When the robot was last reported to start moving (elapsed realtime). */
     var robotMovingAt = 0L
     /** The stop for the current lock was sent; the next lock sends another. */
@@ -352,7 +384,12 @@ internal class LiveTalk(
   private fun probeRobot(s: Session) {
     s.robotProbe?.cancel()
     s.robotProbe = scope.async {
-      try { robotMode() } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { false }
+      val on = try { robotMode() } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { false }
+      if (!isActive) throw CancellationException()
+      // This entry's answer replaces the last one; a robot link the engine has reported keeps the mode on.
+      val mode = on || s.view.robot != null
+      if (session === s && s.view.open && s.view.robotMode != mode) update(s) { it.copy(robotMode = mode) }
+      on
     }
   }
 
@@ -362,7 +399,7 @@ internal class LiveTalk(
     s.robotProbe?.takeIf { it.isCompleted && !it.isCancelled }?.let { runCatching { it.getCompleted() }.getOrDefault(false) } == true
 
   /** Robot mode is on for [s], or its engine session reported a robot link. */
-  private fun robotActive(s: Session): Boolean = s.view.robot != null || robotOn(s)
+  private fun robotActive(s: Session): Boolean = s.view.robotMode || s.view.robot != null || robotOn(s)
 
   /** A reported motion still within the provider's wait for its tool call: the turn is not over. */
   private fun robotBusy(s: Session): Boolean = s.view.robot?.state == "moving" &&
@@ -444,7 +481,8 @@ internal class LiveTalk(
 
       private fun open() {
         // Robot mode aims the back camera at the robot unless the user (or a locked entry) chose otherwise.
-        if (attachTo == null && s.videoIntent == null && robotOn(s)) s.videoIntent = "camera"
+        // The default is this entry's read: it is not kept as a choice, so turning robot mode off ends it.
+        val video = s.videoIntent ?: "camera".takeIf { attachTo == null && robotOn(s) }
         // The conversation's earlier turns (when already read) come first, then what was said in this Live Talk.
         s.preloadInOpen = attachTo == null && s.preloaded.isNotEmpty()
         val restored = LiveHistoryContext.bounded((if (s.preloadInOpen) s.preloaded else emptyList()) + s.history)
@@ -456,7 +494,7 @@ internal class LiveTalk(
         // The start was cued when the entry was accepted (a reconnect is no new start): never again here.
         else send(s, "audio.session.open", JSONObject().put("purpose", "LIVE_TALK")
           .put("requestKey", UUID.randomUUID().toString()).put("muted", s.view.muted).put("history", history).put("startCue", false)
-          .apply { s.videoIntent?.let { put("video", it) } })
+          .apply { video?.let { put("video", it) } })
       }
 
       override fun event(event: String) {
@@ -578,7 +616,7 @@ internal class LiveTalk(
     release(s)
     s.handoff = false
     s.handoffText = null
-    update(s) { it.copy(lifecycle = "closed", robot = null, capturing = false, speech = false, playback = "stopped", input = null,
+    update(s) { it.copy(lifecycle = "closed", robot = null, robotMode = false, robotStopError = null, capturing = false, speech = false, playback = "stopped", input = null,
       output = null, responseId = null, levels = emptyList(), error = null, lastError = it.error ?: it.lastError, setup = null,
       video = LiveVideoView(), connection = LiveConnectionView(phase = "idle", timings = it.connection.timings)) }
     dropSpare()
@@ -639,7 +677,8 @@ internal class LiveTalk(
     // The engine session id is process-local: after this connection is gone the same id may name a new session.
     s.attachTo = null
     s.muteId = null
-    s.robotStopId = null
+    s.robotStops.values.forEach { it?.complete("SESSION_CHANGED") }
+    s.robotStops.clear()
     s.afterInput = ""
     s.announcement = null
   }
@@ -763,10 +802,12 @@ internal class LiveTalk(
         }
         // An Agent request has no tool call to answer; its refusal is kept where live-get reads it.
         in s.standbyRequests -> { s.standbyRequests.remove(id); if (!ok) update(s) { it.copy(standbyReason = code) } }
-        s.robotStopId -> {
-          s.robotStopId = null
-          // A refused stop is shown with the engine's code; the robot state itself stays as last reported.
-          if (!ok && s.view.robot != null) update(s) { it.copy(robot = it.robot?.copy(reason = code.take(64))) }
+        in s.robotStops.keys -> {
+          val waiter = s.robotStops.remove(id)
+          // A caller waiting for the answer tries Taku Audio's own stop next and reports what that says.
+          // A refused lifecycle stop is shown as it is; the robot state itself stays as last reported.
+          if (waiter != null) waiter.complete(if (ok) null else code)
+          else if (!ok && s.view.robotMode) update(s) { it.copy(robotStopError = code.take(64)) }
         }
         s.videoId -> {
           s.videoId = null
@@ -925,7 +966,11 @@ internal class LiveTalk(
       val wasMoving = s.view.robot?.state == "moving"
       val moving = state == "moving"
       if (moving && !wasMoving) s.robotMovingAt = android.os.SystemClock.elapsedRealtime()
-      if (s.view.robot != next) update(s) { it.copy(robot = next) }
+      // A robot link means robot mode, whatever the settings read said. `stopped` or a change of state
+      // is news after a stop that did not get through; the same state leaves that failure on screen.
+      if (s.view.robot != next || !s.view.robotMode) update(s) {
+        it.copy(robot = next, robotMode = true, robotStopError = it.robotStopError.takeIf { _ -> state != "stopped" && (it.robot == null || it.robot.state == state) })
+      }
       // The motion's result has just gone back to the model: its reaction is awaited like a reply to
       // speech, so a task announcement does not cut in between the result and the next step.
       if (wasMoving && !moving && s.connected && !s.view.muted) {
@@ -949,7 +994,9 @@ internal class LiveTalk(
         }
       }
       val nextVideo = LiveVideoView(source, active, masked, reason, phase)
-      update(s) { it.copy(video = nextVideo) }
+      // The engine lets go of a viewfinder surface whenever the camera (re)starts; each such report asks for it again.
+      val camera = source == "camera" && phase in setOf("switching", "active")
+      update(s) { it.copy(video = nextVideo, cameraEpoch = if (camera) it.cameraEpoch + 1 else it.cameraEpoch) }
       noteVideo(s, nextVideo)
       return
     }
@@ -2039,18 +2086,58 @@ internal class LiveTalk(
    * handing off, reconnecting or in standby. [reason] is a short lowercase word for the engine's log
    * (`user`, `live_closed`, `app_background`, `locked`). With [onlyActive] nothing is sent outside
    * robot mode. Returns whether the request left; false when this conversation has no engine session,
-   * where the engine has already stopped the robot with the session.
+   * where the engine has already stopped the robot with the session. This is the lifecycle stop (close,
+   * background, lock); the GUI's and the Agent's stop is [stopRobot], which reports the outcome.
    */
   fun robotStop(reason: String = "user", onlyActive: Boolean = false): Boolean {
     require(ROBOT_WORD.matches(reason))
     val s = session?.takeIf { it.view.open } ?: return false
     if (onlyActive && !robotActive(s)) return false
+    return sendRobotStop(s, reason, null)
+  }
+
+  private fun sendRobotStop(s: Session, reason: String, waiter: kotlinx.coroutines.CompletableDeferred<String?>?): Boolean {
     val engine = s.engineId ?: return false
     val client = s.client ?: return false
     return try {
-      s.robotStopId = client.call("audio.live.robot", JSONObject().put("sessionId", engine).put("action", "stop").put("reason", reason))
+      s.robotStops[client.call("audio.live.robot", JSONObject().put("sessionId", engine).put("action", "stop").put("reason", reason))] = waiter
       true
     } catch (_: Exception) { false }
+  }
+
+  /**
+   * The emergency stop of the GUI's E-Stop button and the Agent's `assistant/live-robot-stop`. It is
+   * never refused for bookkeeping: [sessionId] may be null, stale or name no conversation at all.
+   * The conversation's engine session carries the stop when [sessionId] is null or names it; when
+   * there is none, it is another one, or the engine refuses or does not answer in time, Taku Audio's
+   * own `robot stop` is asked ([robotFallback]). Returns how the stop got through; throws the real
+   * code (`ROBOT_UNREACHABLE`, `ROBOT_DISABLED`, ..., `ENGINE_UNAVAILABLE` when Taku Audio did not
+   * answer) when it did not, and keeps that code as the snapshot's `robotStopError`.
+   */
+  suspend fun stopRobot(sessionId: String? = null): LiveRobotStop {
+    val s = session?.takeIf { it.view.open && (sessionId == null || it.view.sessionId == sessionId) }
+    val waiter = kotlinx.coroutines.CompletableDeferred<String?>()
+    if (s != null && sendRobotStop(s, "user", waiter)) {
+      val refusal = kotlinx.coroutines.withTimeoutOrNull(ROBOT_STOP_REPLY_MS) { waiter.await() }
+      if (waiter.isCompleted && refusal == null) {
+        noteRobotStop(null)
+        return LiveRobotStop("session")
+      }
+    }
+    val envelope = try { robotFallback() } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
+    if (envelope?.optBoolean("ok") == true) {
+      noteRobotStop(null)
+      return LiveRobotStop("provider", envelope.optJSONObject("result")?.optJSONObject("state"))
+    }
+    val code = envelope?.optString("code").orEmpty().take(64).ifBlank { "ENGINE_UNAVAILABLE" }
+    noteRobotStop(code)
+    throw AssistantException(code, envelope?.optString("message").orEmpty().take(200).ifBlank { "The emergency stop did not get through ($code)" })
+  }
+
+  /** Keeps (or clears with null) the failed emergency stop on whatever conversation is open now. */
+  private fun noteRobotStop(code: String?) {
+    val s = session?.takeIf { it.view.open } ?: return
+    if (s.view.robotStopError != code) update(s) { it.copy(robotStopError = code) }
   }
 
   private fun toolReply(s: Session, callId: String, state: String, message: String, code: String? = null, page: JSONObject? = null): String? {
@@ -2068,6 +2155,8 @@ internal class LiveTalk(
     private val ROBOT_WORD = Regex("[a-z_]{1,32}")
     /** How long the engine open waits for the robot mode read before using the default video. */
     private const val ROBOT_PROBE_MS = 1_500L
+    /** How long an emergency stop waits for the engine session's answer before Taku Audio's own stop is asked. */
+    private const val ROBOT_STOP_REPLY_MS = 1_500L
     /** A reported motion holds announcements at most this long: the provider waits 120 s for a tool call. */
     private const val ROBOT_HOLD_MS = 120_000L
     /** Providers whose engine driver accepts video and silent context. */
