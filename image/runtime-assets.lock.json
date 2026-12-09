@@ -83,17 +83,17 @@
     {
       "path": "system/agent-app/out/TakuAgent.apk",
       "bytes": 66175755,
-      "sha256": "b0062b2c03849dbf3f347767fe4298d21c2e3919dfb7b6fe44a1c24ae747a08d",
+      "sha256": "16a72214aa755c330adbb70dd91c29a4b0388f2a395e163bc1b995bad762bcba",
       "package": "org.agentos.agent",
-      "versionCode": 43,
-      "versionName": "0.5.30",
+      "versionCode": 44,
+      "versionName": "0.5.31",
       "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
       "homeActivity": "org.agentos.agent.home.HomeActivity",
-      "sourceCommit": "ff7ca6787f7be25d49dfab125a1ccbb5055325d0",
+      "sourceCommit": "6c8043ac2520f21d4185166f67e86cb643cc993d",
       "sourceInputs": {
         "system/agent-app/.gitignore": "dcabecbba3d00a4b785b977b894fdfb2ac1f59b6a6efa1750646473694de228b",
         "system/agent-app/.npmrc": "d1c42404143c006922404cbb43573a3e217b2fe9700d9cfb72cd6d8689e4ad26",
-        "system/agent-app/app.json": "d6afcfd17816f74a221a2bdc8920a11172c76b0e09b884948aac10bf50b037ea",
+        "system/agent-app/app.json": "32170dc4518e187d11168d501f54d5152ff4e3e1c1b8a957f4d5f9b9fb4613d5",
         "system/agent-app/eslint.config.js": "391bb1853efe6c398a1fe974c415f15a08bf1dd1c2e035b752f222dcfddb5e63",
         "system/agent-app/index.ts": "ad670449bb75ac5682ced50be97963aaa4bfcef99e0036ca7c3e8af098ba3d3f",
         "system/agent-app/metro.config.js": "52d8cdc543a4f606a479c1b684f0060c45d8adb8ed69ea58cfd10e03207b67c3",
@@ -280,7 +280,7 @@
         "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/apps/LauncherPresentation.kt": "ad10124edfbc7f029f8e63c8518924ae3805ef2f3b708a49f3005596628e6ebf",
         "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/AgentGateway.kt": "019a97b724e7b5a896328155376d0434f424af378c11201e7f596223ab817193",
         "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/AssistantOverlayActivity.kt": "1bb1d94820bb78fbcca776f9a0528f5e3814aa2febee8b8cc85c30e137701f89",
-        "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/AssistantSession.kt": "59212fd339f4f2bd936f1c16eaf55af71ded6e82c53a075b078f74aedaa0f2a3",
+        "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/AssistantSession.kt": "da9a071bd6e1815151ff1e16b34e6b049c4c3c2fd44b2296f93872aa91b0a5ca",
         "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/CandidateRequestOwnership.kt": "76059f0814e55ec440c7bba7bdb93dd9787586122194cf722177396ed320f360",
         "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/ChatVoiceSession.kt": "81a349b1a83d8c72e1ff0e460b2da1f3ed02dc3bb5f20b9bb62656c96fd376fd",
         "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/EngineVoiceInput.kt": "cb9b383878b433215793a1799375181da7c0493004d335828e4d24ed4069b94f",
@@ -290,7 +290,7 @@
         "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/IslandHandoff.kt": "bf248df6849c3a74632062e0b2163a49c146c2a18f3f833e50fc356fbe424990",
         "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/LiveHistoryContext.kt": "fec0aa02fc9bfb103e0e60e3be5c5aa9494c8a6d53d3cc4fabe3b9ee1349d821",
         "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/LiveStartCue.kt": "463ec8f0b76ef871751d7b9c8f472e9761075968c7c92c034e2c5fa6c0ba06b1",
-        "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/LiveTalk.kt": "1f2025834cc82eeefe0f2e327621e4d6afe3f6bf745a6140b60d7a1fd6bbe66a",
+        "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/LiveTalk.kt": "5607efc3ddae033294816661f1d22e123db7827b72a08cf7787fe6cfcfecda40",
         "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/LiveTalkDelivery.kt": "4e4a2c6b8c7648a7a4990ed084dfaf99e49b06976c9e5dec5bbf53f8b8377f47",
         "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/LiveTalkEndpoint.kt": "588ee8e2157bb21439cdc5d62bd7d9e97899f0ede6591cf9d804d3d516ee23cd",
         "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/LiveTalkSetup.kt": "cfdea969ac268e3a9ad4bf0bb258693e202cb930acc4f6f44b03d97ded65e99f",
@@ -805,12 +805,7 @@
         "system/island/src/org/agentos/island/DotMatrixLoader.java": "e31ff795618eb0e51ae3a94ed4fbd100db1e8114d5a001f7a66cafa57e564169",
         "system/island/src/org/agentos/island/IslandContentProtocol.java": "ae06229ea52b65c0b155ae4e3140d5eb7457e321499356d3ca67e8e8bc32f0b7"
       },
-      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.30-code43-ff7ca678/TakuAgent-0.5.30-code43-arm64.apk",
-      "githubRelease": {
-        "repo": "Taku-OS/taku-os",
-        "tag": "agent-ui-0.5.30-code43-ff7ca678",
-        "asset": "TakuAgent-0.5.30-code43-arm64.apk"
-      }
+      "publication": "unpublished: upload these bytes unchanged to an immutable Taku-OS/taku-os release tag, then add url and githubRelease"
     }
   ],
   "credentialFilesIncluded": false
