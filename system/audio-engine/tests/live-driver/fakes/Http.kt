@@ -12,7 +12,9 @@ open class WebSocket {
   val binary = mutableListOf<ByteArray>()
   /** A dead socket refuses sends (OkHttp returns false), as in production. */
   var acceptSends = true
-  fun send(value: String): Boolean { if(!acceptSends) return false; messages.add(value); return true }
+  /** Runs inside a text send (e.g. to let the clock advance while it blocks); may refuse it by returning false. */
+  var onSend: ((String) -> Boolean)? = null
+  fun send(value: String): Boolean { if(!acceptSends) return false; if(onSend?.invoke(value) == false) return false; messages.add(value); return true }
   fun send(value: ByteString): Boolean { if(!acceptSends) return false; binary.add(value.toByteArray()); return true }
   /** Bytes OkHttp would report as still queued for upload; tests raise it to model a congested socket. */
   var queuedBytes = 0L

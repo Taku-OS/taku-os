@@ -12,11 +12,11 @@ import org.json.JSONObject
  */
 class EngineConfig {
     companion object {
-        val requests = ArrayList<JSONObject>()
-        internal var standby = AudioLiveStandby()
+        val requests: MutableList<JSONObject> = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
+        @Volatile internal var standby = AudioLiveStandby()
         /** Runs when a request has reached the broker and is not applied yet: another client's write landing just before it. */
         var before: ((JSONObject) -> Unit)? = null
-        fun control(request: JSONObject): JSONObject {
+        @Synchronized fun control(request: JSONObject): JSONObject {
             before?.invoke(request)
             requests.add(JSONObject(request.toString()))
             RobotFakes.apply(request)
@@ -49,7 +49,9 @@ class EngineConfig {
 internal object AlwaysOnWake {
     var armed = false
     var state = "off"
-    var controlled = ArrayList<Boolean>()
+    var controlled: MutableList<Boolean> = java.util.Collections.synchronizedList(ArrayList<Boolean>())
+    /** Lets a test hold or fail the service step after the preference is saved. */
+    @Volatile var onControl: ((Boolean) -> Unit)? = null
     fun effectiveState(enabled: Boolean) = if (enabled) "listening" else "off"
     fun locked(context: Context) = false
     fun visible(context: Context) = true
@@ -59,6 +61,7 @@ internal object AlwaysOnWake {
     var refuse: String? = null
     fun control(context: Context, enabled: Boolean) {
         if (enabled) refuse?.let { throw AudioFailure(it, "scripted") }
+        onControl?.invoke(enabled)
         controlled.add(enabled); armed = enabled; state = if (enabled) "listening" else "off"
     }
 }

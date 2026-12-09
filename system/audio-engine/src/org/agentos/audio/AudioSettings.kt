@@ -248,27 +248,10 @@ internal object AudioSettings {
                 AlwaysOnWake.pauseResume(context,command.mode=="pause")
                 return snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")),context)
             }
-            // The stored wake settings before the change: what a failed arming goes back to, and whether a
-            // patch that leaves `alwaysOnWake` out changes the mode or the keywords of a listener that is on.
-            val previous = if(command is AudioSettingsCommand.ConfigureWake) {
-                if(command.enabled == true) wakeAllowed(context)
-                snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
-                    .also { if(command.enabled == null && it.alwaysOnWake) wakeAllowed(context) }
-            } else null
-            val request = encode(command).put("op", "settings")
-            val result = snapshot(EngineConfig.control(request), context)
+            if(command is AudioSettingsCommand.ConfigureWake) return synchronized(wakeWrites) { configureWake(context, command) }
+            val result = snapshot(EngineConfig.control(encode(command).put("op", "settings")), context)
             // A session already running holds the old token in memory: it stops the robot and gives robot mode up.
             if(command is AudioSettingsCommand.SaveRobotToken || command === AudioSettingsCommand.RemoveRobotToken) RobotRemote.tokenChanged()
-            if(command is AudioSettingsCommand.ConfigureWake && previous != null) {
-                // The listener follows the merged setting, which is the command's own switch when it carries one.
-                try { AlwaysOnWake.control(context, result.live.standby.alwaysOnWake) }
-                catch(error: Exception) {
-                    // Only what this command changed goes back.
-                    EngineConfig.control(encode(AudioSettingsCommand.ConfigureWake(previous.alwaysOnWake.takeIf { command.enabled != null },
-                        previous.wakeMode.takeIf { command.mode != null }, previous.keywords.takeIf { command.keywords != null })).put("op","settings"))
-                    throw error
-                }
-            }
             return result
         } catch (error: AudioSettingsFailure) {
             throw error
@@ -284,6 +267,31 @@ internal object AudioSettings {
         if(AlwaysOnWake.locked(context)) throw failure("DEVICE_LOCKED")
         if(!AlwaysOnWake.visible(context)) throw failure("PERMISSION_DENIED")
         AlwaysOnWake.requireForeground()
+    }
+
+    // The GUI, the open-access provider and the service's own STOP all configure wake through here. One lock
+    // orders each read -> save -> arm -> rollback, so a failed request only restores what it read itself and
+    // never overwrites a later successful write. AlwaysOnWake.control only posts a service intent.
+    // The rollback is still a patch of the fields this command changed: the lock orders this process only,
+    // and the configuration service has other clients whose writes to the other fields must stay.
+    private val wakeWrites = Any()
+
+    private fun configureWake(context: Context, command: AudioSettingsCommand.ConfigureWake): AudioSettingsSnapshot {
+        if(command.enabled == true) wakeAllowed(context)
+        // The stored wake settings before the change: what a failed arming goes back to, and whether a
+        // patch that leaves `alwaysOnWake` out changes the mode or the keywords of a listener that is on.
+        val previous = snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
+        if(command.enabled == null && previous.alwaysOnWake) wakeAllowed(context)
+        val result = snapshot(EngineConfig.control(encode(command).put("op", "settings")), context)
+        // The listener follows the merged setting, which is the command's own switch when it carries one.
+        try { AlwaysOnWake.control(context, result.live.standby.alwaysOnWake) }
+        catch(error: Exception) {
+            // Only what this command changed goes back.
+            EngineConfig.control(encode(AudioSettingsCommand.ConfigureWake(previous.alwaysOnWake.takeIf { command.enabled != null },
+                previous.wakeMode.takeIf { command.mode != null }, previous.keywords.takeIf { command.keywords != null })).put("op","settings"))
+            throw error
+        }
+        return result
     }
 
     fun failure(code: String): AudioSettingsFailure = when (code) {

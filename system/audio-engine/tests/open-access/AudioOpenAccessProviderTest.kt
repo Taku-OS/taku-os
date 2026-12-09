@@ -144,6 +144,87 @@ fun main() {
     check(call(thirdParty, standby("hotTimeoutSec" to 20)).getString("code") == "PERMISSION_DENIED" && call(thirdParty, wake("wakeMode" to "keyword")).getString("code") == "PERMISSION_DENIED") { "app without the grant" }
     println("PASS standby and wake patches: all 15 and 7 field subsets decode and are forwarded exactly; an empty, unknown, mistyped or out-of-range patch is INVALID_ARGUMENT")
 
+    // A failed arm rolls back only what that request read: alone it restores the previous wake settings, and
+    // when another caller (GUI vs Agent) saves wake settings meanwhile, the later successful write survives.
+    val original = AudioSettingsCommand.ConfigureWake(false, "keyword", WakeKeywords.defaults)
+    AudioSettings.execute(context, original)
+    AlwaysOnWake.onControl = { enabled -> if (enabled) throw IllegalStateException("service refused") }
+    val refusedArm = runCatching { AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "speech", listOf("Hey Taku"))) }
+    check((refusedArm.exceptionOrNull() as? AudioSettingsFailure)?.code == "CONFIG_UNAVAILABLE") { "refused arm reported: $refusedArm" }
+    check(EngineConfig.standby.let { !it.alwaysOnWake && it.wakeMode == "keyword" && it.keywords == WakeKeywords.defaults }) {
+        "refused arm leaves the previous settings: ${EngineConfig.standby}"
+    }
+    val failingInControl = java.util.concurrent.CountDownLatch(1)
+    val laterSaved = java.util.concurrent.CountDownLatch(1)
+    AlwaysOnWake.onControl = { enabled ->
+        if (enabled) {
+            failingInControl.countDown()
+            // Without serialization the later write lands now; with it the later write waits for this rollback.
+            laterSaved.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            throw IllegalStateException("service refused")
+        }
+    }
+    val failing = Thread { runCatching { AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "keyword", listOf("Hey Taku"))) } }
+    failing.start()
+    check(failingInControl.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "first request reached the service step" }
+    val later = AudioSettingsCommand.ConfigureWake(false, "speech", listOf("Hey Taku"))
+    val laterWriter = Thread { AudioSettings.execute(context, later); laterSaved.countDown() }
+    laterWriter.start()
+    failing.join(5_000); laterWriter.join(5_000)
+    check(!failing.isAlive && !laterWriter.isAlive) { "both wake requests finished" }
+    AlwaysOnWake.onControl = null
+    check(EngineConfig.standby.let { !it.alwaysOnWake && it.wakeMode == "speech" && it.keywords == listOf("Hey Taku") }) {
+        "failed request must not roll back the later successful write: ${EngineConfig.standby}"
+    }
+    println("PASS AudioOpenAccessProviderTest: a failed wake arm restores its own read and never a later caller's saved settings")
+
+    // The same with patches. `failing` is refused at the service step while `later` is sent by another caller;
+    // only the first request's arming is refused. Whatever `later` saved stays, and the listener ends where the
+    // saved switch is.
+    fun race(start: AudioLiveStandby, failing: AudioSettingsCommand.ConfigureWake, later: AudioSettingsCommand.ConfigureWake, expect: AudioLiveStandby, what: String) {
+        EngineConfig.standby = start; AlwaysOnWake.armed = start.alwaysOnWake
+        val inControl = java.util.concurrent.CountDownLatch(1)
+        val saved = java.util.concurrent.CountDownLatch(1)
+        val first = java.util.concurrent.atomic.AtomicReference<Thread>()
+        AlwaysOnWake.onControl = { enabled ->
+            if (enabled && Thread.currentThread() === first.get()) {
+                inControl.countDown()
+                saved.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                throw IllegalStateException("service refused")
+            }
+        }
+        val outcome = java.util.concurrent.atomic.AtomicReference<Result<AudioSettingsSnapshot>>()
+        val laterOutcome = java.util.concurrent.atomic.AtomicReference<Result<AudioSettingsSnapshot>>()
+        val a = Thread { outcome.set(runCatching { AudioSettings.execute(context, failing) }) }
+        first.set(a); a.start()
+        check(inControl.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "$what: the first request reached the service step" }
+        val b = Thread { laterOutcome.set(runCatching { AudioSettings.execute(context, later) }); saved.countDown() }
+        b.start()
+        a.join(5_000); b.join(5_000)
+        check(!a.isAlive && !b.isAlive) { "$what: both wake requests finished" }
+        AlwaysOnWake.onControl = null
+        check((outcome.get().exceptionOrNull() as? AudioSettingsFailure)?.code == "CONFIG_UNAVAILABLE") { "$what: the refused arm is reported: ${outcome.get()}" }
+        check(laterOutcome.get().isSuccess) { "$what: the later request succeeds: ${laterOutcome.get()}" }
+        check(EngineConfig.standby.let { it.alwaysOnWake == expect.alwaysOnWake && it.wakeMode == expect.wakeMode && it.keywords == expect.keywords }) { "$what: ${EngineConfig.standby}" }
+        check(AlwaysOnWake.controlled.last() == expect.alwaysOnWake && AlwaysOnWake.armed == expect.alwaysOnWake) { "$what: the listener matches the saved switch" }
+    }
+    val off = AudioLiveStandby(alwaysOnWake = false, wakeMode = "keyword", keywords = WakeKeywords.defaults)
+    val on = off.copy(alwaysOnWake = true)
+    // A refused patch that also set the mode, while another caller saves the mode and the keywords.
+    race(off, AudioSettings.wake(enabled = true, mode = "speech"), AudioSettings.wake(mode = "speech", keywords = listOf("Hey Taku")),
+        off.copy(wakeMode = "speech", keywords = listOf("Hey Taku")), "a refused switch-and-mode patch against a later mode-and-keywords patch")
+    // Two patches of different fields: the keywords stay, and the later patch does not arm from the switch that is going back.
+    race(off, AudioSettings.wake(enabled = true), AudioSettings.wake(keywords = listOf("嘿 Taku")),
+        off.copy(keywords = listOf("嘿 Taku")), "a refused switch patch against a later keywords patch")
+    // A single-field patch refused on a listener that is on, while an old client sends every field.
+    race(on, AudioSettings.wake(mode = "speech"), AudioSettingsCommand.ConfigureWake(true, "speech", listOf("Hey Taku")),
+        on.copy(wakeMode = "speech", keywords = listOf("Hey Taku")), "a refused mode patch against a later full save")
+    // An old client's full save refused, while a single field is patched.
+    race(off, AudioSettingsCommand.ConfigureWake(true, "speech", listOf("嘿 Taku")), AudioSettings.wake(keywords = listOf("Hey Taku")),
+        off.copy(keywords = listOf("Hey Taku")), "a refused full save against a later keywords patch")
+    AlwaysOnWake.armed = false
+    println("PASS AudioOpenAccessProviderTest: a refused wake patch or full save never undoes what a later patch or full save stored, and the listener follows the saved switch")
+
     // `live` / `ear`: the cold-standby listener counters, under the same caller rule; unknown views are refused.
     fun live(uid: Int, arg: String?): JSONObject {
         Binder.caller = uid

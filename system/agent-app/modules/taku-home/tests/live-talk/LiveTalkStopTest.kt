@@ -108,6 +108,40 @@ fun main() = runBlocking {
     println("PASS a delayed stop for a closed session is dropped")
   } finally { stale.close() }
 
+  // The model's pause: the receipt goes first, then the microphone pauses within the mute grace.
+  val paused = StopFixture()
+  try {
+    input("m", "pause the mic")
+    tool("pause", "m", "mute")
+    check(replies("pause").single().params.getString("result").let { JSONObject(it).getString("state") } == "applied") { "pause got no receipt" }
+    check(!paused.talk.snapshot!!.muted) { "pause applied before its receipt could be sent" }
+    withTimeout(2_000) { while (!paused.talk.snapshot!!.muted) delay(20) }
+    println("PASS mute: receipt first, then the microphone pauses within the mute grace")
+  } finally { paused.close() }
+
+  // A model pause belongs to the connection it arrived on: a pause/resume, cold standby or engine
+  // reconnect within the grace retires that connection, and the late pause must not override it.
+  val overtaken = listOf<Pair<String, (StopFixture) -> Unit>>(
+    "user pause and resume" to { f -> f.talk.setMuted(true); f.talk.setMuted(false); event(JSONObject().put("kind", "Mic").put("muted", false)) },
+    "cold standby" to { _ -> event(JSONObject().put("kind", "Standby").put("state", "cold_standby").put("reason", "quiet")) },
+    "engine reconnect" to { _ ->
+      event(JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
+      event(JSONObject().put("kind", "Connection").put("phase", "connected"))
+    },
+  )
+  for ((name, overtake) in overtaken) {
+    val f = StopFixture()
+    try {
+      input("o", "pause the mic")
+      tool("late-pause", "o", "mute")
+      check(replies("late-pause").size == 1) { "$name: pause got no receipt" }
+      overtake(f)
+      delay(600)
+      check(!f.talk.snapshot!!.muted && f.talk.snapshot!!.open) { "$name: a late model pause overrode the newer state: ${f.talk.snapshot}" }
+    } finally { f.close() }
+  }
+  println("PASS mute: a pause/resume, cold standby or engine reconnect within the grace drops the old model pause")
+
   // Without an owner, the model's stop is LiveTalk's own close.
   val ownerless = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   try {
