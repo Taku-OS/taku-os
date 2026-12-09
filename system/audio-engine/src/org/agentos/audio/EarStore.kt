@@ -17,7 +17,8 @@ import android.util.Log
 
 /**
  * The armed always-on wake survives its process, not a reboot. Stored in device-protected storage
- * with the boot it was armed in; see [EarRestore] for how the two are compared.
+ * with the boot it was armed in (and, if the user paused it, the boot it was paused in); see
+ * [EarRestore] for how they are compared.
  */
 internal class EarStore(context: Context) {
     private val prefs = context.createDeviceProtectedStorageContext().getSharedPreferences("ear", Context.MODE_PRIVATE)
@@ -25,8 +26,12 @@ internal class EarStore(context: Context) {
     val boot: Int get() = prefs.getInt("boot", -1)
     /** The boot in which the re-enable reminder was last shown. */
     val reminded: Int get() = prefs.getInt("reminded", -1)
-    fun arm(boot: Int) { prefs.edit().putBoolean("armed", true).putInt("boot", boot).remove("reminded").commit() }
-    fun clear() { prefs.edit().putBoolean("armed", false).remove("boot").remove("reminded").commit() }
+    /** The boot in which the user paused the armed wake (-1 none); see [EarRestore.restorePaused]. */
+    val pausedBoot: Int get() = prefs.getInt("paused", -1)
+    fun arm(boot: Int) { prefs.edit().putBoolean("armed", true).putInt("boot", boot).remove("reminded").remove("paused").commit() }
+    fun clear() { prefs.edit().putBoolean("armed", false).remove("boot").remove("reminded").remove("paused").commit() }
+    fun pause(boot: Int) { prefs.edit().putInt("paused", boot).commit() }
+    fun resume() { prefs.edit().remove("paused").commit() }
     fun markReminded(boot: Int) { prefs.edit().putInt("reminded", boot).commit() }
 
     /** After a reboot: remind once in this boot; never arms. Returns whether a reminder was posted. */

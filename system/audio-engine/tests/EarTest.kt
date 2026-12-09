@@ -57,7 +57,14 @@ fun main() {
     check(!EarRestore.remind(rearm, 8, 8), "a process restart in the same boot does not remind twice")
     check(EarRestore.remind(rearm, 8, 9), "an ignored reminder comes back after the next reboot")
     check(!EarRestore.remind(EarRestore.Decision.Off, -1, 9) && !EarRestore.remind(EarRestore.Decision.Restore, -1, 9), "nothing to remind")
-    println("PASS Ear restore: killed process re-arms in the same boot; reboot asks the user again")
+    // A user Pause survives a process restart in the same boot; never a reboot or an unknown boot count.
+    val restore = EarRestore.Decision.Restore
+    check(EarRestore.restorePaused(restore, 7, 7), "paused in this boot: restored paused, microphone stays closed")
+    check(!EarRestore.restorePaused(restore, -1, 7), "not paused: restored listening")
+    check(!EarRestore.restorePaused(restore, 6, 7), "a pause from an earlier boot is forgotten")
+    check(!EarRestore.restorePaused(restore, -1, -1), "unknown boot count: no recorded pause matches")
+    check(!EarRestore.restorePaused(rearm, 8, 8) && !EarRestore.restorePaused(EarRestore.Decision.Off, 8, 8), "nothing restored")
+    println("PASS Ear restore: killed process re-arms in the same boot; reboot asks the user again; a user pause is kept")
 
     // Hit cue follows the ringer and Do Not Disturb.
     check(WakeFeedback.cue(2, 1) == WakeFeedback.Cue.Tone, "normal ringer: short tone")

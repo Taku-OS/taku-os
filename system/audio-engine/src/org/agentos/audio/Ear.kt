@@ -81,6 +81,14 @@ internal object EarRestore {
      */
     fun remind(decision: Decision, remindedBoot: Int, currentBoot: Int): Boolean =
         decision == Decision.RearmRequired && (currentBoot < 0 || remindedBoot != currentBoot)
+
+    /**
+     * A Pause the user chose earlier in this boot outlives the process with the arm: a restored
+     * wake comes back paused (microphone closed) until Resume. [pausedBoot] is the boot the pause
+     * was recorded in (-1 none); a reboot, a new arm or turning wake off forgets it.
+     */
+    fun restorePaused(decision: Decision, pausedBoot: Int, currentBoot: Int): Boolean =
+        decision == Decision.Restore && currentBoot >= 0 && pausedBoot == currentBoot
 }
 
 /** The local cue played the moment the wake word is heard, before the provider has connected. */

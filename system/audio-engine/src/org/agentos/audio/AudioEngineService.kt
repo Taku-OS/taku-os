@@ -80,13 +80,16 @@ class AudioEngineService : Service(), LiveVideoHost {
      * restarted by `START_STICKY`); after a reboot it waits for the user and reminds them once.
      */
     private fun restoreWake() {
-        when(EarRestore.decide(earStore.armed,earStore.boot,EarStore.bootCount(this))) {
+        val boot=EarStore.bootCount(this)
+        val decision=EarRestore.decide(earStore.armed,earStore.boot,boot)
+        when(decision) {
             EarRestore.Decision.Off -> Unit
             // Kept (not cleared) so a reminder ignored now comes back after the next reboot.
             EarRestore.Decision.RearmRequired -> earStore.remindIfNeeded(this)
             EarRestore.Decision.Restore -> {
-                wakeArmed=true;AlwaysOnWake.armed=true;wakePaused=false;wakeRetryAt=0
-                transitions.record("wake","restored")
+                // A user Pause survives the process: restored paused, the microphone stays closed until Resume.
+                wakeArmed=true;AlwaysOnWake.armed=true;wakePaused=EarRestore.restorePaused(decision,earStore.pausedBoot,boot);wakeRetryAt=0
+                transitions.record("wake","restored",if(wakePaused)"paused" else "")
                 // Become a started foreground service again; only a bind may have created this process.
                 try { startForegroundService(AlwaysOnWake.action(this,AlwaysOnWake.RESTORE)) }
                 catch(error: Exception) {
@@ -300,8 +303,11 @@ class AudioEngineService : Service(), LiveVideoHost {
                     runCatching { AudioSettings.execute(this,AudioSettingsCommand.ConfigureWake(false,settings.wakeMode,settings.keywords)) }
                 }.start()
             }
-            AlwaysOnWake.PAUSE -> { wakePaused=true;stopWakeListener();wakeState("paused") }
-            AlwaysOnWake.RESUME -> { if(wakeArmed) {wakePaused=false;reconcileWake()} }
+            AlwaysOnWake.PAUSE -> {
+                wakePaused=true;if(wakeArmed)earStore.pause(EarStore.bootCount(this))
+                stopWakeListener();wakeState("paused")
+            }
+            AlwaysOnWake.RESUME -> { if(wakeArmed) {wakePaused=false;earStore.resume();reconcileWake()} }
         }
         if(intent?.action == AudioClient.ACTION_PROMOTE_LIVE) {
             promoteLiveForeground()
