@@ -747,5 +747,50 @@ fun main() {
     println("PASS R11-m2: playback stop/interrupt reasons, response status, tool execution mode and unknown actions are logged only as local classes")
   }
 
+  // R12-m1: a cold-standby listener's wake and paused notifications count only while it is the current
+  // listener. A listener stopped by a wake and replaced by a new cold standby may still have them queued.
+  run {
+    fun MossLiveDriver.drainExpectingConnect() {
+      try { drain(); error("wake must reconnect") }
+      catch(error: java.lang.reflect.InvocationTargetException) { check(error.cause?.message == "No credentials or network are used by this harness") { "${error.cause}" } }
+    }
+    val owner = readyDriver("none")
+    owner.invoke("enterHot", "manual"); owner.invoke("enterCold", "manual")
+    val first = owner.get("standbyVad") as StandbyVadEngine
+    // Typed text is not a listener's wake: it still wakes cold standby and stops the listener.
+    try { owner.live(LiveAudioCommand.Text("hello")); error("cold text must report LIVE_CONNECTING") }
+    catch(error: AudioFailure) { check(error.code == "LIVE_CONNECTING") }
+    owner.drainExpectingConnect()
+    check(first.stopped && owner.get("standbyVad") == null && owner.get("standbyState") == "active") { "task_event wake" }
+    owner.set("socket", WebSocket()); owner.invoke("ready")
+    owner.invoke("enterHot", "manual"); owner.invoke("enterCold", "manual")
+    val second = owner.get("standbyVad") as StandbyVadEngine
+    check(second !== first)
+    liveEvents.clear(); android.util.Log.lines.clear()
+    // Late notifications of the stopped listener: a failure would otherwise force hot standby, speech a reconnect.
+    first.onPaused("ERROR"); first.onPaused("CALL"); first.onWake(byteArrayOf(9, 9))
+    owner.drain()
+    check(owner.get("standbyState") == "cold_standby" && owner.get("coldUnavailable") == false && owner.get("standbyVad") === second && !second.stopped) {
+      "stale listener changed the session: ${owner.get("standbyState")} unavailable=${owner.get("coldUnavailable")}"
+    }
+    check(liveEvents.isEmpty()) { "stale listener reported: $liveEvents" }
+    check(android.util.Log.lines.count { "dropped=stale_listener" in it } == 3) { "${android.util.Log.lines}" }
+    // The current listener still drives cold standby: a yield is reported, its speech wakes with the preroll.
+    second.onPaused("CALL"); owner.drain()
+    check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>().single().let { it.state == "cold_standby" && it.reason == "call" }) { "$liveEvents" }
+    second.onWake(byteArrayOf(7, 7)); owner.drainExpectingConnect()
+    check(owner.get("standbyState") == "active" && owner.get("standbyVad") === second) { "current listener did not wake" }
+    // Its failure, in a second cold standby, still returns to hot standby for the rest of the lease.
+    owner.set("socket", WebSocket()); owner.invoke("ready")
+    owner.invoke("enterHot", "manual"); owner.invoke("enterCold", "manual")
+    val third = owner.get("standbyVad") as StandbyVadEngine
+    second.onPaused("ERROR"); owner.drain()
+    check(owner.get("standbyState") == "cold_standby" && owner.get("coldUnavailable") == false) { "consumed listener's failure applied" }
+    third.onPaused("ERROR")
+    try { owner.drain() } catch(error: java.lang.reflect.InvocationTargetException) { check(error.cause?.message == "No credentials or network are used by this harness") }
+    check(owner.get("coldUnavailable") == true && owner.get("standbyState") == "active" && third.stopped) { "current listener failure ignored" }
+    println("PASS R12-m1: stopped or replaced cold listeners' late wake/paused notifications change nothing; typed text and the current listener still wake, yield and fail as before")
+  }
+
   println("PASS MossLiveDriverTest: standby receipts, video restore on reconnect, pong pairing, empty-id audio, task completion commentary")
 }

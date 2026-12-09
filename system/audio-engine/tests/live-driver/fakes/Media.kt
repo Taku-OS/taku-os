@@ -79,13 +79,13 @@ internal object EngineConfig {
   }
 }
 internal object ModelResources { var ready = true; fun kwsReady(root: String) = ready; fun vadReady(root: String) = ready; fun root(context: Context) = ""; fun vadModel(root: String) = "" }
-internal class StandbyVadEngine(context: Context, model: String, onWake: (ByteArray) -> Unit, onPaused: (String?) -> Unit, keywords: List<String>? = null) {
-  var taken=false; var expired=false; var blocked: String?=null
+internal class StandbyVadEngine(context: Context, model: String, val onWake: (ByteArray) -> Unit, val onPaused: (String?) -> Unit, keywords: List<String>? = null) {
+  var taken=false; var expired=false; var blocked: String?=null; var stopped=false
   /** Trailing quiet of the kept command; tests move it as if the user spoke or paused. */
   var quietMs=0L
   fun yieldReason(): String? = blocked
   fun handoffQuietMs(): Long = quietMs
-  fun start() {}; fun stop() {}; fun takeWakeAudio(): ByteArray { check(!taken);taken=true;if(expired)throw AudioFailure("WAKE_CAPTURE_EXPIRED","expired");return byteArrayOf(1,2,3,4) }
+  fun start() {}; fun stop() { stopped=true }; fun takeWakeAudio(): ByteArray { check(!taken);taken=true;if(expired)throw AudioFailure("WAKE_CAPTURE_EXPIRED","expired");return byteArrayOf(1,2,3,4) }
 }
 /** The real hooks need the OkHttp jar; LiveConnectHttpTest exercises them. */
 internal object LiveConnectHttp { fun sharedClient() = okhttp3.OkHttpClient.Builder().build() }
