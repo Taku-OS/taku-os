@@ -2,6 +2,7 @@
 <exceptions>
     <exception package="org.agentos.audio">
         <permission name="android.permission.RECORD_AUDIO" fixed="false" />
+        <permission name="android.permission.CAMERA" fixed="false" />
         <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
     </exception>
 </exceptions>
