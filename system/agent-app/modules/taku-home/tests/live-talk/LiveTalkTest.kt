@@ -122,6 +122,44 @@ fun main() {
   check(refusal.method == "audio.live.tool" && refusal.params.getString("callId") == "sb-1" && refusal.params.getString("result").contains("failed"))
   println("PASS M1: standby tool request carries callId, no LiveTalk receipt; an engine refusal is answered as failed")
 
+  // An Agent's live-standby has no tool call: an applied transition, an engine refusal and a refused cold
+  // standby (COLD_UNAVAILABLE) are each readable from the snapshot, and no tool receipt is sent.
+  val engineClient = AudioClient.latest
+  val toolsBefore = engineClient.calls.count { it.method == "audio.live.tool" }
+  talk.setStandby("hot")
+  val agentHot = engineClient.calls.last()
+  check(agentHot.method == "audio.live.standby" && !agentHot.params.has("callId") && talk.snapshot!!.standbyReason == null)
+  respond(engineClient, agentHot.id, true)
+  check(talk.snapshot!!.standby == "active" && talk.snapshot!!.standbyReason == null) { "an accepted request is only queued" }
+  live(engineClient, JSONObject().put("kind", "Standby").put("state", "hot_standby").put("reason", "manual"))
+  check(talk.snapshot!!.standby == "hot_standby" && talk.snapshot!!.standbyReason == "manual")
+  check(talk.snapshot!!.json().getString("standbyReason") == "manual")
+  talk.setStandby("cold")
+  check(talk.snapshot!!.standbyReason == null) { "a new request clears the previous outcome" }
+  respond(engineClient, engineClient.calls.last().id, false, "REQUEST_CONFLICT")
+  check(talk.snapshot!!.standby == "hot_standby" && talk.snapshot!!.standbyReason == "REQUEST_CONFLICT") { talk.snapshot.toString() }
+  talk.setStandby("cold")
+  respond(engineClient, engineClient.calls.last().id, true)
+  live(engineClient, JSONObject().put("kind", "Standby").put("state", "hot_standby").put("reason", "COLD_UNAVAILABLE"))
+  check(talk.snapshot!!.standby == "hot_standby" && talk.snapshot!!.standbyReason == "COLD_UNAVAILABLE")
+  check(engineClient.calls.count { it.method == "audio.live.tool" } == toolsBefore) { "an Agent request is never answered as a tool call" }
+  println("PASS Agent standby: Agent live-standby applied / refused / COLD_UNAVAILABLE are readable as standbyState + standbyReason")
+
+  live(engineClient, JSONObject().put("kind", "Standby").put("state", "active").put("reason", "activity"))
+  check(talk.snapshot!!.standby == "active" && talk.snapshot!!.standbyReason == "activity")
+
+  // Providers without standby refuse it at once instead of reporting success for a request the engine drops.
+  val other = LiveTalk(Context(), scope, LiveTalkDelivery(), {}, {})
+  other.begin(null)
+  open(other, "gemini-live")
+  val geminiClient = AudioClient.latest
+  val unsupported = runCatching { other.setStandby("cold") }.exceptionOrNull() as? AssistantException
+  check(unsupported?.code == "UNSUPPORTED_PROFILE") { "got $unsupported" }
+  check(geminiClient.calls.none { it.method == "audio.live.standby" })
+  other.close()
+  AudioClient.latest = engineClient
+  println("PASS Agent standby: non-MOSS providers refuse live-standby with UNSUPPORTED_PROFILE and send nothing")
+
   // m1: 12,000-character bound, the engine's actual reply, and cold standby's LIVE_CONNECTING.
   suspend fun attempt(text: String): String = try { talk.sendText(text); "ok" } catch (e: AssistantException) { e.code }
   fun sendAndReply(text: String, ok: Boolean, code: String? = null): String {

@@ -1240,7 +1240,15 @@ restores the attempts. Reconnecting keeps the video source last chosen (`none` s
 Billing/auth/config/protocol failures never auto-retry. `standbyState` is `active`,
 `hot_standby` (connected, video paused) or `cold_standby` (disconnected, listening on the phone;
 speaking reconnects and keeps the words that woke it); `live-standby` with `sessionId` and `mode`
-(`hot`, `cold` or `wake`) changes it. In `cold_standby`, `wakeMode` says what reconnects it, as the
+(`hot`, `cold` or `wake`) changes it. Only MOSS-Live supports standby: with another provider it fails with
+`UNSUPPORTED_PROFILE`; it also fails with `LIVE_CONNECTING` before the session connects, `MIC_MUTED` while
+muted, `SESSION_CHANGED` for a stale `sessionId` and `INVALID_ARGUMENT` for another `mode`. `ok:true` only
+means the request was queued: read `standbyState` with `live-get` for the state actually reached, and
+`standbyReason`, which is cleared by the request and then says what happened: a lowercase reason when the
+state changed (`manual` for a request, otherwise e.g. `quiet`, `locked`, `speech`), or an uppercase code
+when the request was refused and the state stayed (`COLD_UNAVAILABLE` when the phone cannot listen
+locally, or the engine's error code). A request for the state already reached changes nothing and leaves
+`standbyReason` null. In `cold_standby`, `wakeMode` says what reconnects it, as the
 Audio Engine started listening: `keyword` (only the wake word in `wakeWord`, such as `Hey Taku`; the
 default) or `speech` (any speech); both are `null` outside cold standby. The chat shows no RTT then
 (the connection is closed) and its hint names the wake word in keyword mode. Opening or returning to

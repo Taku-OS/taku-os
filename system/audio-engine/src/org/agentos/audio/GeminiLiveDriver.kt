@@ -107,7 +107,9 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
             offer(Work.MuteChanged)
             return
         }
-        if(command is LiveAudioCommand.SetVideo || command is LiveAudioCommand.RequestKeyframe || command is LiveAudioCommand.SetStandby)
+        if(command is LiveAudioCommand.SetStandby)
+            throw AudioFailure("UNSUPPORTED_PROFILE", "This Live Talk provider does not support standby")
+        if(command is LiveAudioCommand.SetVideo || command is LiveAudioCommand.RequestKeyframe)
             throw AudioFailure("UNSUPPORTED_PROFILE", "This Live Talk provider does not support video")
         if(muted.get()) throw AudioFailure("MIC_MUTED", "Resume Live Talk before sending input")
         // Context that races a goAway replacement joins the history the new connection opens with.

@@ -615,7 +615,11 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
-  /** `hot` or `cold` puts the open Live Talk session into that standby now; `wake` resumes the conversation. */
+  /**
+   * `hot` or `cold` puts the open Live Talk session into that standby now; `wake` resumes the conversation.
+   * Returns once queued (MOSS-Live only, else `UNSUPPORTED_PROFILE`); the outcome is the snapshot's
+   * `standbyState` and `standbyReason`.
+   */
   fun setLiveStandby(sessionId: String, mode: String) {
     if (mode !in setOf("hot", "cold", "wake")) throw AssistantException("INVALID_ARGUMENT", "mode must be hot, cold or wake")
     requireLiveSession(null, sessionId)?.takeIf { it.open } ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")

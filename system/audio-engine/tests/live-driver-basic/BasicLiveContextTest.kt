@@ -178,4 +178,12 @@ fun main() {
     driver.close()
   }
   println("PASS Grok silent stop: delivered while local speech is active (Speech(true) precedes the Tool event)")
+
+  // Neither provider implements standby: the request is refused at once, naming standby, not video.
+  for ((name, driver) in listOf("gemini-live" to gemini().first, "fal-grok" to grok().first)) {
+    val refused = runCatching { driver.live(LiveAudioCommand.SetStandby("cold", null)) }.exceptionOrNull() as? AudioFailure
+    check(refused?.code == "UNSUPPORTED_PROFILE" && refused.message.orEmpty().contains("standby")) { "$name: $refused" }
+    driver.close()
+  }
+  println("PASS Gemini/Grok: standby requests are refused with UNSUPPORTED_PROFILE naming standby")
 }

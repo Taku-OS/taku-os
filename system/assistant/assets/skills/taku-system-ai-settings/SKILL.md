@@ -264,6 +264,31 @@ selected language's override. Missing fields, extra fields, unknown actions,
 wrong JSON types, invalid voices, and invalid values fail before any write.
 The API cannot select arbitrary operations, providers, files, or runtime sessions.
 
+Always-on wake (`configureWake` with `alwaysOnWake:true`) starts microphone
+listening, so it has preconditions the other actions do not. The phone must be
+unlocked with the screen on (otherwise `DEVICE_LOCKED`), and Taku Audio must hold
+the microphone permission with notifications enabled (otherwise
+`PERMISSION_DENIED`). Arming a listener that is not already running also needs
+Taku Audio's settings page to be visible, because Android grants background
+microphone access only from the foreground; otherwise it fails with
+`FOREGROUND_REQUIRED`, and the user turns it on in Taku Audio. Changing `wakeMode`
+or `keywords` of an armed listener needs no visible page (it still must be
+unlocked, with both permissions), and `alwaysOnWake:false` always works. A refused
+enable keeps the previous wake settings. `wakeControl` works only on an
+armed listener; otherwise it fails with `WAKE_NOT_ARMED`.
+
+`live.standby.alwaysOnWake` is only the saved preference. Read the actual state
+from `live.standby.alwaysOnState`: `listening`; `paused` (the user paused it; this
+holds for the rest of the boot, even if the Audio Engine process restarts, until
+`wakeControl` `resume`); `rearm_required` (the preference is on but the listener
+is not armed, as after a reboot: the phone shows one reminder notification, and
+the user turns it on again in Taku Audio); `off`; a temporary yield (`call`,
+`media`, `battery`, `locked`, `audio_busy`) that resumes by itself; or a reason it
+cannot listen (`permission_unavailable`, `configuration_unavailable`, `disabled`,
+`provider_unavailable`, `aec_unavailable`, `model_unavailable`, `capture_failed`,
+`foreground_unavailable`). An armed listener that is not paused comes back by
+itself if the Audio Engine process is killed or restarted.
+
 `Bundle.result` contains `{ok:true,result:Snapshot}` on success. The snapshot has
 `enabled`, `audioEnabled`, `systemRevision`, `audioRevision`, `reading`, `fal`, `live`,
 and `dictation`.
@@ -353,7 +378,8 @@ restarts the observer, within about a minute, or when another voice client conne
 
 Failures contain `{ok:false,code,message}`. Codes include `INVALID_ARGUMENT`,
 `UNSUPPORTED_OPERATION`, `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`,
-`SETTINGS_NOT_SAVED`, and `CONFIG_UNAVAILABLE`. A failed or interrupted save can have an unknown outcome.
+`SETTINGS_NOT_SAVED`, and `CONFIG_UNAVAILABLE`, plus `DEVICE_LOCKED`,
+`PERMISSION_DENIED`, `FOREGROUND_REQUIRED` and `WAKE_NOT_ARMED` for always-on wake. A failed or interrupted save can have an unknown outcome.
 Read the current state before trying a mutation again. Report the failure and
 keep the last observed state separate from a confirmed save.
 
