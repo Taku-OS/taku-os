@@ -100,8 +100,17 @@ internal sealed class AudioSettingsCommand {
     object RemoveRobotToken : AudioSettingsCommand() { override val isCredential get() = true }
     data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand()
     data class SetAudioEnabled(val enabled: Boolean) : AudioSettingsCommand()
-    data class ConfigureLiveStandby(val standby: AudioLiveStandby) : AudioSettingsCommand()
-    data class ConfigureWake(val enabled: Boolean, val mode: String, val keywords: List<String>) : AudioSettingsCommand()
+    /**
+     * Live Talk standby, as a patch like [ConfigureLiveRobot]: only the fields that are not null are
+     * sent and the configuration service keeps the stored value of every other one. At least one is set.
+     */
+    data class ConfigureLiveStandby(val enabled: Boolean? = null, val hotTimeoutSec: Int? = null, val coldTimeoutSec: Int? = null,
+        val lockScreenWakeEnabled: Boolean? = null) : AudioSettingsCommand()
+    /**
+     * Wake listening, as a patch of the same kind: [enabled] is `alwaysOnWake`, [mode] `wakeMode`, and
+     * [keywords], when set, replaces the whole list. At least one is set.
+     */
+    data class ConfigureWake(val enabled: Boolean? = null, val mode: String? = null, val keywords: List<String>? = null) : AudioSettingsCommand()
     data class WakeControl(val mode: String) : AudioSettingsCommand()
     data class ConfigureReading(val language: String, val voiceId: String, val speed: Double) : AudioSettingsCommand()
     data class ResetReading(val language: String) : AudioSettingsCommand()
@@ -141,8 +150,8 @@ internal object AudioSettings {
                 else -> throw failure("UNSUPPORTED_OPERATION")
             }
             val given = request.keys().asSequence().toSet()
-            // configureLiveRobot is a patch: any non-empty subset of its fields. Every other action takes exactly its fields.
-            if (action == "configureLiveRobot") { if (!fields.containsAll(given) || given.size < 2) invalid() }
+            // These three are patches: any non-empty subset of their fields. Every other action takes exactly its fields.
+            if (action in PATCHES) { if (!fields.containsAll(given) || given.size < 2) invalid() }
             else if (given != fields) invalid()
             return when (action) {
                 "read" -> AudioSettingsCommand.Read
@@ -163,16 +172,15 @@ internal object AudioSettings {
                 "selectLiveProvider" -> AudioSettingsCommand.SelectLiveProvider(liveProvider(string(request, "profileId")) ?: invalid())
                 "setAudioEnabled" -> AudioSettingsCommand.SetAudioEnabled(request.opt("enabled") as? Boolean ?: invalid())
                 "wakeControl" -> AudioSettingsCommand.WakeControl(string(request,"mode").takeIf { it in setOf("pause","resume") } ?: invalid())
-                "configureWake" -> AudioSettingsCommand.ConfigureWake(request.opt("alwaysOnWake") as? Boolean ?: invalid(),
-                    string(request, "wakeMode").takeIf { it in setOf("keyword", "speech") } ?: invalid(),
-                    WakeKeywords.parse(request.optJSONArray("keywords")) ?: invalid())
-                "configureLiveStandby" -> {
-                    val hot = request.opt("hotTimeoutSec") as? Int ?: invalid()
-                    val cold = request.opt("coldTimeoutSec") as? Int ?: invalid()
-                    if (hot !in AudioLiveStandby.HOT_RANGE || cold !in AudioLiveStandby.COLD_RANGE) invalid()
-                    AudioSettingsCommand.ConfigureLiveStandby(AudioLiveStandby(request.opt("enabled") as? Boolean ?: invalid(), hot, cold,
-                        request.opt("lockScreenWakeEnabled") as? Boolean ?: invalid()))
-                }
+                "configureWake" -> wake(
+                    if (request.has("alwaysOnWake")) request.opt("alwaysOnWake") as? Boolean ?: invalid() else null,
+                    if (request.has("wakeMode")) string(request, "wakeMode") else null,
+                    if (request.has("keywords")) WakeKeywords.parse(request.optJSONArray("keywords")) ?: invalid() else null)
+                "configureLiveStandby" -> liveStandby(
+                    if (request.has("enabled")) request.opt("enabled") as? Boolean ?: invalid() else null,
+                    if (request.has("hotTimeoutSec")) request.opt("hotTimeoutSec") as? Int ?: invalid() else null,
+                    if (request.has("coldTimeoutSec")) request.opt("coldTimeoutSec") as? Int ?: invalid() else null,
+                    if (request.has("lockScreenWakeEnabled")) request.opt("lockScreenWakeEnabled") as? Boolean ?: invalid() else null)
                 "configureReading" -> {
                     val speed = (request.opt("speed") as? Number)?.toDouble() ?: invalid()
                     if (!speed.isFinite()) invalid()
@@ -207,33 +215,57 @@ internal object AudioSettings {
         return AudioSettingsCommand.ConfigureLiveRobot(enabled, address, fps)
     }
 
+    /**
+     * The standby command for the GUI and the Agent alike, carrying only the fields to change (at
+     * least one). Each timeout is checked against its own range here; the configuration service
+     * validates the merged settings.
+     */
+    fun liveStandby(enabled: Boolean? = null, hotTimeoutSec: Int? = null, coldTimeoutSec: Int? = null,
+        lockScreenWakeEnabled: Boolean? = null): AudioSettingsCommand.ConfigureLiveStandby {
+        if (enabled == null && hotTimeoutSec == null && coldTimeoutSec == null && lockScreenWakeEnabled == null) invalid()
+        if (hotTimeoutSec != null && hotTimeoutSec !in AudioLiveStandby.HOT_RANGE || coldTimeoutSec != null && coldTimeoutSec !in AudioLiveStandby.COLD_RANGE) invalid()
+        return AudioSettingsCommand.ConfigureLiveStandby(enabled, hotTimeoutSec, coldTimeoutSec, lockScreenWakeEnabled)
+    }
+
+    /**
+     * The wake command for the GUI and the Agent alike, carrying only the fields to change (at least
+     * one): the mode is `keyword` or `speech`, and the keywords are one or both presets, each once.
+     */
+    fun wake(enabled: Boolean? = null, mode: String? = null, keywords: List<String>? = null): AudioSettingsCommand.ConfigureWake {
+        if (enabled == null && mode == null && keywords == null) invalid()
+        if (mode != null && mode !in WAKE_MODES || keywords != null && WakeKeywords.parse(JSONArray(keywords)) != keywords) invalid()
+        return AudioSettingsCommand.ConfigureWake(enabled, mode, keywords)
+    }
+
     /** The robot token command for the GUI and the Agent alike: 1 to 256 visible ASCII characters. */
     fun robotToken(token: String): AudioSettingsCommand.SaveRobotToken =
         AudioSettingsCommand.SaveRobotToken(token.takeIf(RobotEndpoint::tokenValid) ?: invalid())
 
     fun execute(context: Context, command: AudioSettingsCommand): AudioSettingsSnapshot {
         try {
-            if(command is AudioSettingsCommand.ConfigureWake && command.enabled && AlwaysOnWake.locked(context))
-                throw failure("DEVICE_LOCKED")
-            if(command is AudioSettingsCommand.ConfigureWake && command.enabled && !AlwaysOnWake.visible(context)) throw failure("PERMISSION_DENIED")
             if(command is AudioSettingsCommand.WakeControl) {
                 if(!AlwaysOnWake.armed) throw failure("WAKE_NOT_ARMED")
                 AlwaysOnWake.pauseResume(context,command.mode=="pause")
                 return snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")),context)
             }
-            if(command is AudioSettingsCommand.ConfigureWake && command.enabled) AlwaysOnWake.requireForeground()
-            val previous = if(command is AudioSettingsCommand.ConfigureWake)
+            // The stored wake settings before the change: what a failed arming goes back to, and whether a
+            // patch that leaves `alwaysOnWake` out changes the mode or the keywords of a listener that is on.
+            val previous = if(command is AudioSettingsCommand.ConfigureWake) {
+                if(command.enabled == true) wakeAllowed(context)
                 snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
-                else null
+                    .also { if(command.enabled == null && it.alwaysOnWake) wakeAllowed(context) }
+            } else null
             val request = encode(command).put("op", "settings")
             val result = snapshot(EngineConfig.control(request), context)
             // A session already running holds the old token in memory: it stops the robot and gives robot mode up.
             if(command is AudioSettingsCommand.SaveRobotToken || command === AudioSettingsCommand.RemoveRobotToken) RobotRemote.tokenChanged()
-            if(command is AudioSettingsCommand.ConfigureWake) {
-                try { AlwaysOnWake.control(context, command.enabled) }
+            if(command is AudioSettingsCommand.ConfigureWake && previous != null) {
+                // The listener follows the merged setting, which is the command's own switch when it carries one.
+                try { AlwaysOnWake.control(context, result.live.standby.alwaysOnWake) }
                 catch(error: Exception) {
-                    if(previous!=null) EngineConfig.control(encode(AudioSettingsCommand.ConfigureWake(
-                        previous.alwaysOnWake,previous.wakeMode,previous.keywords)).put("op","settings"))
+                    // Only what this command changed goes back.
+                    EngineConfig.control(encode(AudioSettingsCommand.ConfigureWake(previous.alwaysOnWake.takeIf { command.enabled != null },
+                        previous.wakeMode.takeIf { command.mode != null }, previous.keywords.takeIf { command.keywords != null })).put("op","settings"))
                     throw error
                 }
             }
@@ -245,6 +277,13 @@ internal object AudioSettings {
         } catch (_: Exception) {
             throw failure("CONFIG_UNAVAILABLE")
         }
+    }
+
+    /** Wake listening may be on only on an unlocked phone, with the microphone and notifications allowed, set from the open page or while already armed. */
+    private fun wakeAllowed(context: Context) {
+        if(AlwaysOnWake.locked(context)) throw failure("DEVICE_LOCKED")
+        if(!AlwaysOnWake.visible(context)) throw failure("PERMISSION_DENIED")
+        AlwaysOnWake.requireForeground()
     }
 
     fun failure(code: String): AudioSettingsFailure = when (code) {
@@ -280,8 +319,15 @@ internal object AudioSettings {
             is AudioSettingsCommand.SelectLiveProvider -> put("action", "selectLiveProvider").put("profileId", command.provider.profileId)
             is AudioSettingsCommand.SetAudioEnabled -> put("action", "setAudioEnabled").put("enabled", command.enabled)
             is AudioSettingsCommand.WakeControl -> error("WakeControl is service-local")
-            is AudioSettingsCommand.ConfigureWake -> { put("action", "configureWake"); put("alwaysOnWake", command.enabled); put("wakeMode", command.mode); put("keywords", JSONArray(command.keywords)) }
-            is AudioSettingsCommand.ConfigureLiveStandby -> { put("action", "configureLiveStandby"); command.standby.toJson().let { v -> listOf("enabled","hotTimeoutSec","coldTimeoutSec","lockScreenWakeEnabled").forEach { put(it, v.get(it)) } } }
+            is AudioSettingsCommand.ConfigureWake -> {
+                put("action", "configureWake")
+                command.enabled?.let { put("alwaysOnWake", it) }; command.mode?.let { put("wakeMode", it) }; command.keywords?.let { put("keywords", JSONArray(it)) }
+            }
+            is AudioSettingsCommand.ConfigureLiveStandby -> {
+                put("action", "configureLiveStandby")
+                command.enabled?.let { put("enabled", it) }; command.hotTimeoutSec?.let { put("hotTimeoutSec", it) }
+                command.coldTimeoutSec?.let { put("coldTimeoutSec", it) }; command.lockScreenWakeEnabled?.let { put("lockScreenWakeEnabled", it) }
+            }
             is AudioSettingsCommand.ConfigureReading -> put("action", "configureReading").put("language", command.language)
                 .put("voiceId", command.voiceId).put("speed", command.speed)
             is AudioSettingsCommand.ResetReading -> put("action", "resetReading").put("language", command.language)
@@ -337,6 +383,8 @@ internal object AudioSettings {
 
     private fun liveProvider(profileId: String): AudioLiveProvider? = AudioLiveProvider.entries.firstOrNull { it.profileId == profileId }
 
+    private val PATCHES = setOf("configureLiveRobot", "configureLiveStandby", "configureWake")
+    private val WAKE_MODES = setOf("keyword", "speech")
     private fun string(request: JSONObject, key: String): String = request.opt(key) as? String ?: invalid()
     private fun invalid(): Nothing = throw failure("INVALID_ARGUMENT")
 }

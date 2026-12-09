@@ -38,7 +38,10 @@ class EngineConfig(private val update: (JSONObject) -> Unit, private val unavail
             while (!closed.get()) {
                 try {
                     LocalSocket().use { local ->
-                        socket = local; local.connect(LocalSocketAddress("taku-audio-config"))
+                        socket = local
+                        // close() ran before it could see this socket: no subscription is opened for a closed stream.
+                        if (closed.get()) return@use
+                        local.connect(LocalSocketAddress("taku-audio-config"))
                         val peerUid = local.peerCredentials.uid
                         check(peerUid == 0 || peerUid == Process.SYSTEM_UID)
                         local.outputStream.write("{\"op\":\"subscribe\"}\n".toByteArray())

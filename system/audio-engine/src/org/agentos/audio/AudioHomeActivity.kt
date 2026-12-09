@@ -23,8 +23,9 @@ class AudioHomeActivity : Activity() {
     private var notice = ""
     private var keyDialog: AlertDialog? = null
     /** While the page is in front it follows the configuration service's pushes, so a change made elsewhere (the Agent, a command line) shows up. */
-    private var watch: EngineConfig? = null
+    private var watching = false
     private val follow = AudioSettingsFollow()
+    private val pushed: (String) -> Unit = ::settingsPushed
     private lateinit var state: TextView
     private lateinit var globalState: TextView
     private lateinit var audioEnabled: Switch
@@ -117,16 +118,16 @@ class AudioHomeActivity : Activity() {
         removeMossKey = ui.action(live, ui.s("audio_home_remove_moss_key"), "audio_remove_moss_key") { confirmRemoveKey(AudioLiveProvider.MOSS) }
         ui.rule(live)
         standby = ui.toggle(live, ui.s("audio_home_live_standby"), ui.s("audio_home_live_standby_summary"), "audio_live_standby") { enabled ->
-            if (!rendering && snapshot != null) edit(AudioSettingsEdits.standbyEnabled(enabled))
+            if (!rendering && snapshot != null) request(AudioSettingsEdits.standbyEnabled(enabled))
         }
         lockWake = ui.toggle(live, ui.s("audio_home_live_lock_wake"), ui.s("audio_home_live_lock_wake_summary"), "audio_live_lock_wake") { enabled ->
-            if (!rendering && snapshot != null) edit(AudioSettingsEdits.standbyLockWake(enabled))
+            if (!rendering && snapshot != null) request(AudioSettingsEdits.standbyLockWake(enabled))
         }
         alwaysWake = ui.toggle(live, ui.s("audio_home_always_wake"), ui.s("audio_home_always_wake_summary"), "audio_always_wake") { enabled ->
             if(!rendering && snapshot?.live?.standby != null) {
                 if(enabled && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),11);render()
-                } else edit(AudioSettingsEdits.wakeEnabled(enabled))
+                } else request(AudioSettingsEdits.wakeEnabled(enabled))
             }
         }
         wakeStatus=ui.text("",12);ui.add(live,wakeStatus,bottom=4)
@@ -134,15 +135,15 @@ class AudioHomeActivity : Activity() {
             request(AudioSettingsCommand.WakeControl(if(AlwaysOnWake.state=="paused")"resume" else "pause"))
         }
         wakeMode = ui.action(live, ui.s("audio_home_wake_mode"), "audio_wake_mode") {
-            // The mode the user asked for is the other one than the page shows; the rest comes from the saved settings.
-            snapshot?.live?.standby?.let { edit(AudioSettingsEdits.wakeMode(if(it.wakeMode=="keyword") "speech" else "keyword")) }
+            // The mode the user asked for is the other one than the page shows; only the mode travels.
+            snapshot?.live?.standby?.let { request(AudioSettingsEdits.wakeMode(if(it.wakeMode=="keyword") "speech" else "keyword")) }
         }
         wakeWords = ui.action(live, "Hey Taku / 嘿 Taku", "audio_wake_words") {
             val current=snapshot?.live?.standby ?: return@action
             val choices=listOf(WakeKeywords.defaults,listOf("Hey Taku"),listOf("嘿 Taku"))
             AlertDialog.Builder(this).setTitle(ui.s("audio_home_wake_words")).setSingleChoiceItems(
                 choices.map { it.joinToString(" / ") }.toTypedArray(), choices.indexOf(current.keywords)) { dialog,index ->
-                dialog.dismiss();edit(AudioSettingsEdits.wakeKeywords(choices[index]))
+                dialog.dismiss();request(AudioSettingsEdits.wakeKeywords(choices[index]))
             }.show()
         }
         standbyTimeouts = ui.action(live, ui.s("audio_home_live_standby_timeouts"), "audio_live_standby_timeouts") { selectStandbyTimeouts() }
@@ -194,7 +195,7 @@ class AudioHomeActivity : Activity() {
         if(!pendingRearm || busy)return
         val standby=snapshot?.live?.standby ?: return
         pendingRearm=false
-        if(standby.alwaysOnWake && !AlwaysOnWake.armed)edit(AudioSettingsEdits.rearm { AlwaysOnWake.armed })
+        if(standby.alwaysOnWake && !AlwaysOnWake.armed)submit(read = false, quiet = false) { AudioSettingsEdits.rearm(applicationContext) { AlwaysOnWake.armed } }
     }
 
     private val wakeStatusHandler=android.os.Handler(android.os.Looper.getMainLooper())
@@ -219,19 +220,23 @@ class AudioHomeActivity : Activity() {
         render()
         if (!busy && failure == null) request(AudioSettingsCommand.Read)
         follow.reset()
-        watch = EngineConfig({ next -> val frame = next.toString(); runOnUiThread { settingsPushed(frame) } }, {}).also { it.start() }
+        watching = true
+        watch.attach(pushed)
     }
 
-    /** The configuration service pushed a snapshot: when it differs from the last one, the page reads the settings again. */
+    /** The revisions of the settings the page shows, or null while it shows none. */
+    private fun shown(): AudioSettingsRevisions? = snapshot?.let { it.systemRevision to it.audioRevision }
+
+    /** The configuration service pushed a snapshot: when the page is not level with it, the page reads the settings again. */
     private fun settingsPushed(frame: String) {
-        if (watch == null || isFinishing || isDestroyed) return
-        if (follow.pushed(frame, busy)) request(AudioSettingsCommand.Read, quiet = true)
+        if (!watching || isFinishing || isDestroyed) return
+        if (follow.pushed(frame, shown(), busy)) request(AudioSettingsCommand.Read, quiet = true)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if(requestCode==11 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED) {
-            if(snapshot?.live?.standby != null) edit(AudioSettingsEdits.wakeEnabled(true))
+            if(snapshot?.live?.standby != null) request(AudioSettingsEdits.wakeEnabled(true))
         }
         if (requestCode == 10) {
             if (grantResults.isNotEmpty()) getPreferences(MODE_PRIVATE).edit().putBoolean("microphoneAsked", true).apply()
@@ -261,12 +266,6 @@ class AudioHomeActivity : Activity() {
     private fun request(command: AudioSettingsCommand, quiet: Boolean = false) =
         submit(command === AudioSettingsCommand.Read, quiet) { AudioSettings.execute(applicationContext, command) }
 
-    /**
-     * A change to a command that carries several fields: the saved settings are read again first and
-     * the command is built from that read, so nothing the page showed from an earlier read is written back.
-     */
-    private fun edit(change: AudioSettingsEdits.Edit) = submit(read = false, quiet = false) { AudioSettingsEdits.write(applicationContext, change) }
-
     private fun submit(read: Boolean, quiet: Boolean, work: () -> AudioSettingsSnapshot) {
         if (busy || isFinishing || isDestroyed) return
         busy = true
@@ -283,8 +282,8 @@ class AudioHomeActivity : Activity() {
                     if (!quiet) notice = ui.s(if (read) "audio_home_refreshed" else "audio_home_saved")
                     render()
                     if (read) rearmIfPending()
-                    // A change made elsewhere arrived while this request ran: show it.
-                    if (!busy && follow.idle()) request(AudioSettingsCommand.Read, quiet = true)
+                    // A change made elsewhere arrived while this request ran and its answer is older than that: show it.
+                    if (!busy && follow.idle(shown())) request(AudioSettingsCommand.Read, quiet = true)
                 }
             } catch (error: AudioSettingsFailure) {
                 runOnUiThread {
@@ -294,6 +293,8 @@ class AudioHomeActivity : Activity() {
                     failure = error
                     notice = ui.s("audio_home_retry_notice")
                     render()
+                    // The page shows an error, not settings; a later push asks for a read by itself.
+                    follow.idle(null)
                 }
             }
         }
@@ -540,8 +541,9 @@ class AudioHomeActivity : Activity() {
             .setSingleChoiceItems(choices.map { (hot, cold) -> ui.s("audio_home_live_standby_timeouts_value", hot, cold) }.toTypedArray(),
                 choices.indexOf(current.hotTimeoutSec to current.coldTimeoutSec)) { dialog, index ->
                 dialog.dismiss()
+                // The pair the user picked is sent as picked, also when the dialog (opened earlier) showed it as selected.
                 val (hot, cold) = choices[index]
-                if (hot != current.hotTimeoutSec || cold != current.coldTimeoutSec) edit(AudioSettingsEdits.standbyTimeouts(hot, cold))
+                request(AudioSettingsEdits.standbyTimeouts(hot, cold))
             }.setNegativeButton(ui.s("audio_home_cancel"), null).show()
     }
 
@@ -559,7 +561,8 @@ class AudioHomeActivity : Activity() {
     override fun onPause() {
         AlwaysOnWake.settingsForeground=false
         wakeStatusHandler.removeCallbacks(wakeStatusTick)
-        watch?.close(); watch = null
+        watching = false
+        watch.detach(pushed)
         super.onPause()
     }
 
@@ -567,5 +570,13 @@ class AudioHomeActivity : Activity() {
         keyDialog?.dismiss()
         io.shutdownNow()
         super.onDestroy()
+    }
+
+    private companion object {
+        private val main = android.os.Handler(android.os.Looper.getMainLooper())
+        /** The page's one subscription in this process; it outlives a single visit, see [AudioSettingsWatch]. */
+        val watch = AudioSettingsWatch(
+            open = { deliver -> EngineConfig({ next -> deliver(next.toString()) }, {}).also { it.start() } },
+            post = { block -> main.post(block) }, later = { ms, block -> main.postDelayed(block, ms) })
     }
 }
