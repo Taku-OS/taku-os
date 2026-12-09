@@ -1,25 +1,57 @@
 package org.agentos.lab;
 
 import java.io.*;
+import java.util.UUID;
 import java.util.concurrent.*;
 import org.json.JSONObject;
 
 /** Native phone tool adapter to the Assistant's permission-checked media delivery provider. */
 final class MediaDeliveryBridge {
-    static JSONObject save(JSONObject args) throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(450);
-        // A separate method prevents sending a network job to older synchronous providers.
-        String id = call("submit", args.toString(), deadline).getString("jobId");
-        while (System.nanoTime() < deadline) {
-            Thread.sleep(1000);
-            JSONObject status = call("status", id, deadline);
-            switch (status.getString("state")) {
-                case "complete": return status.getJSONObject("receipt");
-                case "pending": break;
-                default: throw new IOException("MEDIA_DELIVERY_UNAVAILABLE");
+    static JSONObject save(String thread, JSONObject args) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(16);
+        // Use an ID known before Binder submission so a timed-out submit can also be canceled.
+        String id = UUID.randomUUID().toString();
+        JSONObject request = new JSONObject(args.toString()).put("thread", thread).put("jobId", id);
+        boolean complete = false;
+        try {
+            JSONObject submitted = call("submit_native", request.toString(), deadline);
+            if (!id.equals(submitted.optString("jobId"))) throw new IOException("MEDIA_DELIVERY_UNAVAILABLE");
+            long delayMs = 1_000;
+            while (deadline - System.nanoTime() > 0) {
+                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (remainingMs <= 0) break;
+                Thread.sleep(Math.min(delayMs, remainingMs));
+                JSONObject status = call("status", id, deadline);
+                switch (status.getString("state")) {
+                    case "complete" -> {
+                        JSONObject receipt = status.getJSONObject("receipt");
+                        complete = true;
+                        return receipt;
+                    }
+                    case "pending" -> delayMs = Math.min(10_000, delayMs * 2);
+                    default -> throw new IOException("MEDIA_DELIVERY_UNAVAILABLE");
+                }
             }
+            throw new IOException("MEDIA_DELIVERY_TIMEOUT");
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            throw stopped;
+        } finally {
+            if (!complete) cancel(id);
         }
-        throw new IOException("MEDIA_DELIVERY_TIMEOUT");
+    }
+
+    private static void cancel(String id) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            call("cancel_native", id, System.nanoTime() + TimeUnit.SECONDS.toNanos(3));
+        } catch (InterruptedException stopped) {
+            interrupted = true;
+        } catch (Exception unavailable) {
+            // The provider may already have completed the job or rejected the submission.
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 
     private static JSONObject call(String method, String arg, long deadline) throws Exception {
@@ -44,9 +76,8 @@ final class MediaDeliveryBridge {
                 throw new IOException("MEDIA_DELIVERY_TIMEOUT");
             }
             String output = reader.get(2, TimeUnit.SECONDS);
-            int start = output.indexOf("result="), end = output.lastIndexOf("}]");
-            if (process.exitValue() != 0 || start < 0 || end < start) throw new IOException("MEDIA_DELIVERY_UNAVAILABLE");
-            JSONObject envelope = new JSONObject(output.substring(start + 7, end).trim());
+            JSONObject envelope = MemoryBridge.contentResult(output);
+            if (process.exitValue() != 0 || envelope == null) throw new IOException("MEDIA_DELIVERY_UNAVAILABLE");
             if (!envelope.optBoolean("ok")) throw new IOException(envelope.optString("code", "MEDIA_DELIVERY_FAILED"));
             return envelope.getJSONObject("result");
         } finally { process.destroyForcibly(); reader.cancel(true); }

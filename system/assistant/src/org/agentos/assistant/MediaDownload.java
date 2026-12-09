@@ -10,6 +10,8 @@ import java.util.concurrent.TimeUnit;
 /** Bounded HTTPS MP4 transfer. No Android dependencies; URLs and response bodies never appear in errors. */
 final class MediaDownload {
     static final long MAX_BYTES = 256L * 1024 * 1024;
+    private static final long TRANSFER_NANOS = TimeUnit.MINUTES.toNanos(15);
+    private static final int IDLE_TIMEOUT_MS = 25_000;
     interface Resolver { InetAddress[] resolve(String host) throws UnknownHostException; }
     interface Connection { HttpURLConnection open(URL url, List<InetAddress> addresses) throws IOException; }
     interface Pause { void sleep(long millis) throws InterruptedException; }
@@ -90,35 +92,44 @@ final class MediaDownload {
     static void fetch(URL address, long max, Target target, Resolver resolver, Connection connector,
                       Pause pause) throws IOException, InterruptedException {
         limit(max);
+        long deadline = System.nanoTime() + TRANSFER_NANOS;
         for (int attempt = 1; attempt <= 3; attempt++) {
+            checkProgress(deadline);
             long bytes;
             try {
-                bytes = transfer(address, target, max, resolver, connector);
+                bytes = transfer(address, target, max, resolver, connector, deadline);
             } catch (Rejected permanent) { throw permanent; }
             catch (IOException transientFailure) {
+                checkProgress(deadline);
                 if (attempt == 3) throw new IOException("MEDIA_TRANSFER_FAILED");
                 pause.sleep(attempt * 1000L);
                 continue;
             }
+            checkProgress(deadline);
             target.verify(bytes);
             return;
         }
     }
+    private static void checkProgress(long deadline) throws InterruptedException, IOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        if (deadline - System.nanoTime() <= 0) throw new Rejected("MEDIA_TRANSFER_TIMEOUT");
+    }
+
     private static long transfer(URL address, Target target, long max, Resolver resolver,
-                                 Connection connector) throws IOException {
-        long deadline = System.nanoTime() + 120_000_000_000L;
+                                 Connection connector, long deadline) throws IOException, InterruptedException {
         for (int redirect = 0; redirect <= 5; redirect++) {
-            if (System.nanoTime() >= deadline) throw new IOException("MEDIA_TRANSFER_TIMEOUT");
+            checkProgress(deadline);
             HttpURLConnection connection = connector.open(address, publicAddresses(address, resolver));
             try {
                 connection.setInstanceFollowRedirects(false);
                 connection.setUseCaches(false);
                 long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
-                if (remaining <= 0) throw new IOException("MEDIA_TRANSFER_TIMEOUT");
-                connection.setConnectTimeout((int) Math.min(15_000, remaining));
-                connection.setReadTimeout((int) Math.min(30_000, remaining));
+                checkProgress(deadline);
+                connection.setConnectTimeout((int) Math.min(15_000, Math.max(1, remaining)));
+                connection.setReadTimeout((int) Math.min(IDLE_TIMEOUT_MS, Math.max(1, remaining)));
                 connection.setRequestProperty("Accept-Encoding", "identity");
                 int status = connection.getResponseCode();
+                checkProgress(deadline);
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                     String location = connection.getHeaderField("Location");
                     if (location == null) throw new Rejected("MEDIA_REDIRECT_INVALID");
@@ -131,9 +142,11 @@ final class MediaDownload {
                 long bytes = 0;
                 try (InputStream input = connection.getInputStream(); OutputStream output = target.open()) {
                     byte[] buffer = new byte[64 * 1024]; int count;
-                    while ((count = input.read(buffer)) != -1) {
-                        if (Thread.currentThread().isInterrupted()) throw new Rejected("MEDIA_CANCELLED");
-                        if (System.nanoTime() > deadline) throw new IOException("MEDIA_TRANSFER_TIMEOUT");
+                    while (true) {
+                        checkProgress(deadline);
+                        count = input.read(buffer);
+                        checkProgress(deadline);
+                        if (count == -1) break;
                         bytes += count;
                         if (bytes > max) throw new Rejected("MEDIA_TOO_LARGE");
                         output.write(buffer, 0, count);

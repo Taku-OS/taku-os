@@ -64,6 +64,7 @@ public final class MediaDownloadTest {
         Response good = response(200);
         Target target = fetch((u, ips) -> good, millis -> {});
         check(target.verified && target.output.size()==24, "verified transfer");
+        check(good.getReadTimeout() == 25_000, "a per-read idle limit replaces the short total attempt timeout");
         AtomicInteger calls = new AtomicInteger(), pauses = new AtomicInteger();
         for (int status : new int[]{408,429,500,502,503,599}) {
             calls.set(0); pauses.set(0); Response retry=response(status);
@@ -106,6 +107,7 @@ public final class MediaDownloadTest {
 
         resolvedRoutes(good);
         jobAdmission();
+        jobCancellation();
         System.out.println("MediaDownloadTest: " + checks + " checks passed");
     }
 
@@ -149,30 +151,67 @@ public final class MediaDownloadTest {
 
     private static void jobAdmission() throws Exception {
         MediaDeliveryJobs<String> jobs = new MediaDeliveryJobs<>();
+        var threadA = new MediaDeliveryJobs.Caller(0, "thread-a");
+        var threadB = new MediaDeliveryJobs.Caller(0, "thread-b");
+        var shell = new MediaDeliveryJobs.Caller(2000, "");
         CountDownLatch release = new CountDownLatch(1);
-        String first = jobs.start(10, () -> {release.await(); return "receipt";});
+        String first = jobs.start(threadA, "job-1", "shared/video-a", () -> {release.await(); return "receipt";});
         String secondCaller;
         try {
-            check(jobs.status(10, first) == null, "submit returns before work finishes");
+            check(jobs.status(0, first) == null, "submit returns before work finishes");
             rejects("MEDIA_JOB_NOT_FOUND", () -> jobs.status(11, first));
-            rejects("MEDIA_CALLER_BUSY", () -> jobs.start(10, () -> "duplicate"));
+            rejects("MEDIA_CALLER_BUSY", () -> jobs.start(threadA, "duplicate", "shared/video-c", () -> "duplicate"));
+            rejects("MEDIA_TARGET_BUSY", () -> jobs.start(threadB, "dupe-thread", "shared/video-a", () -> "duplicate"));
+            rejects("MEDIA_TARGET_BUSY", () -> jobs.start(shell, "dupe-shell", "shared/video-a", () -> "duplicate"));
             CountDownLatch otherStarted = new CountDownLatch(1);
-            secondCaller = jobs.start(11, () -> {otherStarted.countDown(); release.await(); return "another receipt";});
-            check(otherStarted.await(5, TimeUnit.SECONDS), "a separate caller runs concurrently");
-            jobs.start(12, () -> {release.await(); return "another receipt";});
-            jobs.start(13, () -> {release.await(); return "another receipt";});
-            rejects("MEDIA_DELIVERY_BUSY", () -> jobs.start(14, () -> "excess"));
+            secondCaller = jobs.start(threadB, "job-2", "shared/video-b",
+                    () -> {otherStarted.countDown(); release.await(); return "another receipt";});
+            check(otherStarted.await(5, TimeUnit.SECONDS), "different broker threads can run independently under root");
+            jobs.start(new MediaDeliveryJobs.Caller(12, ""), "job-3", "uid12/video-a",
+                    () -> {release.await(); return "another receipt";});
+            jobs.start(new MediaDeliveryJobs.Caller(13, ""), "job-4", "uid13/video-a",
+                    () -> {release.await(); return "another receipt";});
+            rejects("MEDIA_DELIVERY_BUSY", () -> jobs.start(shell, "excess", "shared/video-c", () -> "excess"));
         } finally {
             release.countDown();
         }
-        MediaDeliveryJobs.Outcome<String> outcome = await(jobs, 10, first);
-        check(outcome != null && "receipt".equals(outcome.result()) && outcome.failure() == null, "completion releases caller and exposes receipt");
+        MediaDeliveryJobs.Outcome<String> outcome = await(jobs, 0, first);
+        check(outcome != null && "receipt".equals(outcome.result()) && outcome.failure() == null,
+                "completion releases caller and exposes receipt");
         for (int i = 0; i < 8; i++) {
-            String id = jobs.start(10, () -> "another receipt");
-            check(await(jobs, 10, id) != null, "receipt history does not prevent new work");
+            String id = jobs.start(threadA, "ready-" + i, "shared/another-video", () -> "another receipt");
+            check(await(jobs, 0, id) != null, "receipt history does not prevent new work");
         }
-        rejects("MEDIA_JOB_NOT_FOUND", () -> jobs.status(10, first));
-        check(await(jobs, 11, secondCaller) != null, "one caller's receipt history does not evict another caller's receipt");
+        rejects("MEDIA_JOB_NOT_FOUND", () -> jobs.status(0, first));
+        check(await(jobs, 0, secondCaller) != null, "receipt history is independent for threads sharing a UID");
+    }
+
+    private static void jobCancellation() throws Exception {
+        MediaDeliveryJobs<String> jobs = new MediaDeliveryJobs<>();
+        var thread = new MediaDeliveryJobs.Caller(0, "thread");
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch cleanup = new CountDownLatch(1);
+        String id = jobs.start(thread, "cancel", "shared/target", () -> {
+            try {
+                started.countDown();
+                new CountDownLatch(1).await();
+                return "unexpected";
+            } finally {
+                cleanup.countDown();
+            }
+        });
+        check(started.await(5, TimeUnit.SECONDS), "cancellable worker starts");
+        rejects("MEDIA_JOB_NOT_FOUND", () -> jobs.cancel(2000, id));
+        check(jobs.cancel(0, id), "owner can request cancellation");
+        check(cleanup.await(5, TimeUnit.SECONDS), "cancellation interrupts in-flight work and runs cleanup");
+        var outcome = await(jobs, 0, id);
+        check(outcome != null && outcome.result() == null && "MEDIA_CANCELLED".equals(outcome.failure().getMessage()),
+                "cancelled work reports a stable terminal error");
+        check(!jobs.cancel(0, id), "finished outcomes are not erased");
+        check(jobs.cancel(0, "early", true), "broker can cancel before the submit reaches the provider");
+        rejects("MEDIA_CANCELLED", () -> jobs.start(thread, "early", "shared/target", () -> "unexpected"));
+        String retry = jobs.start(thread, "retry", "shared/target", () -> "done");
+        check("done".equals(await(jobs, 0, retry).result()), "cleanup releases the slot and target for retry");
     }
 
     private static MediaDeliveryJobs.Outcome<String> await(MediaDeliveryJobs<String> jobs, int uid, String id) throws Exception {
