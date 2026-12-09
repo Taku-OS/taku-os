@@ -12,6 +12,8 @@ ANDROID_NS = '{http://schemas.android.com/apk/res/android}'
 SKIP_PATH_PARTS = frozenset({'build', 'test', 'tests', 'demo', 'node_modules', 'device-tests'})
 SKIP_SRC_VARIANTS = ('/src/debug/', '/src/debugOptimized/')
 APPWIDGET_UPDATE_ACTION = 'android.appwidget.action.APPWIDGET_UPDATE'
+LAUNCHER_MAIN_ACTION = 'android.intent.action.MAIN'
+LAUNCHER_CATEGORY = 'android.intent.category.LAUNCHER'
 DEVICE_CONTEXT_PROTECTED_ACTIONS = frozenset({
     'android.intent.action.ACTION_POWER_CONNECTED',
     'android.intent.action.ACTION_POWER_DISCONNECTED',
@@ -126,6 +128,10 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/notebook/src/org/agentos/notebook/NotebookProvider.java',
     },
+    ('system/notebook/AndroidManifest.xml', 'activity-alias', '.NotebookLauncher'): {
+        'kind': 'launcher_activity_alias',
+        'target': '.NotebookLibraryActivity',
+    },
     ('system/proactivity/AndroidManifest.xml', 'service', '.ProactivityService'): {
         'kind': 'messenger_service',
         'source': 'system/proactivity/src/org/agentos/proactivity/HostRuntime.java',
@@ -160,7 +166,7 @@ def collect_permissionless_exports(root: pathlib.Path):
         app = tree.getroot().find('application')
         if app is None:
             continue
-        for tag in ('provider', 'service', 'receiver'):
+        for tag in ('provider', 'service', 'receiver', 'activity-alias'):
             for element in app.findall(tag):
                 if element.attrib.get(f'{ANDROID_NS}exported') != 'true':
                     continue
@@ -172,10 +178,19 @@ def collect_permissionless_exports(root: pathlib.Path):
                     for intent_filter in element.findall('intent-filter')
                     for action in intent_filter.findall('action')
                 ]
+                categories = [
+                    category.attrib.get(f'{ANDROID_NS}name', '')
+                    for intent_filter in element.findall('intent-filter')
+                    for category in intent_filter.findall('category')
+                ]
                 key = (rel, tag, name)
                 if key in found:
                     raise AssertionError(f'Duplicate exported component entry: {key}')
-                found[key] = actions
+                found[key] = {
+                    'actions': actions,
+                    'categories': categories,
+                    'target': element.attrib.get(f'{ANDROID_NS}targetActivity'),
+                }
     return found
 
 
@@ -189,7 +204,8 @@ def validate_exported_components(root: pathlib.Path, registry=AUDITED_PERMISSION
         raise AssertionError(f'Stale registry entries no longer present in manifests: {missing}')
 
     for key, spec in registry.items():
-        actions = actual[key]
+        info = actual[key]
+        actions = info['actions']
         kind = spec['kind']
         if kind in ('provider', 'taku_home_provider'):
             source_rel = spec['source']
@@ -227,6 +243,11 @@ def validate_exported_components(root: pathlib.Path, registry=AUDITED_PERMISSION
             text = source_path.read_text(encoding='utf-8')
             if not re.search(r'\bdefault\s*:\s*return\s+null\s*;', text):
                 raise AssertionError(f'{source_rel} must ignore non-allowlisted actions by returning null in default branch')
+        elif kind == 'launcher_activity_alias':
+            if info['target'] != spec['target']:
+                raise AssertionError(f'Launcher activity-alias {key} unexpected targetActivity: {info["target"]!r}')
+            if set(actions) != {LAUNCHER_MAIN_ACTION} or LAUNCHER_CATEGORY not in info['categories']:
+                raise AssertionError(f'Launcher activity-alias {key} unexpected intent-filter: {info}')
         else:
             raise AssertionError(f'Unknown component category {kind!r} for {key}')
 
@@ -242,7 +263,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 28)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 29)
         validate_exported_components(ROOT)
 
     def test_rejects_new_unreviewed_permissionless_exported_component(self):
@@ -288,6 +309,21 @@ class ExportedComponentSecurityTests(unittest.TestCase):
                 encoding='utf-8',
             )
             with self.assertRaisesRegex(AssertionError, 'Fail-open null-context guard'):
+                validate_exported_components(tmp)
+
+    def test_rejects_new_unreviewed_permissionless_activity_alias(self):
+        with tempfile.TemporaryDirectory(prefix='taku-exported-test-') as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            copy_audited_tree(tmp)
+            manifest = tmp / 'system/notebook/AndroidManifest.xml'
+            manifest.write_text(
+                manifest.read_text(encoding='utf-8').replace(
+                    '</application>',
+                    '  <activity-alias android:name=".ExposedAlias" android:targetActivity=".NotebookActionActivity" android:exported="true"/>\n </application>',
+                ),
+                encoding='utf-8',
+            )
+            with self.assertRaisesRegex(AssertionError, 'Unreviewed permissionless exported="true"'):
                 validate_exported_components(tmp)
 
 
