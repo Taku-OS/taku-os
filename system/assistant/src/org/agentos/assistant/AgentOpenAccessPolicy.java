@@ -14,7 +14,7 @@ public final class AgentOpenAccessPolicy {
             "interrupt", "cancelQueued", "readTaskDetail");
     private static final Set<String> CONTROL_READS = Set.of(
             "requests/list", "requests/read", "accounts/read", "accounts/keys", "accounts/agyRead",
-            "taku_account/status", "taku_account_status",
+            "taku_account/status", "taku_account_status", "connectors/list",
             "taku_relay/status", "taku_relay/regions", "taku_relay/quota", "taku_relay/machines", "taku_relay/client-keys",
             "composer/read", "composer/receipt", "composer/options/read",
             "skills/read", "skills/community/catalog", "skills/community/detail",
@@ -29,6 +29,8 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("capture/") || method.startsWith("jev/")
                 || method.startsWith("account/login/") || method.startsWith("dining/poll/")
                 || method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/")
+                // Connecting, disconnecting and running tools act on the user's accounts in other services.
+                || method.startsWith("connectors/")
                 // Event bindings can let an event start an agent turn, and buffers hold outside content.
                 || method.startsWith("events/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)

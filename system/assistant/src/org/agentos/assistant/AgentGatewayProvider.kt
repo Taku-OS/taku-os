@@ -360,6 +360,12 @@ class AgentGatewayProvider : ContentProvider() {
                 return JSONObject().put("opened", true)
             }
             "pluginManager" -> return PluginManagerBridge.execute(input)
+            "connectors" -> {
+                val operation = input.getString("operation")
+                val params = JSONObject()
+                if (input.has("id")) params.put("id", input.get("id"))
+                return ConnectorsBridge.execute(context!!, operation, params, false)
+            }
             "decide" -> {
                 // The same `jev` scene binding the Jev settings page writes (the old `jevModel` pref is migrated away).
                 // No binding: Jev was never set up (e.g. skipped in onboarding), so the card offers its setup page.

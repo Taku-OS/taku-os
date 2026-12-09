@@ -220,6 +220,7 @@ final class NativeBridge {
    case "systemAi":answer=SystemAi.control(input);break;
    case "byok":answer=byok.control(input);break;
    case "takuAccount":answer=TakuProxyRelay.control(input);break;
+   case "connectors":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");answer=Connectors.shared().control(input);break;
    case "ui":answer=SystemAi.ui(input);break;
    case "matter":answer=MatterBridge.control(input);break;
    case "matterAudio":answer=AudioBridge.control(input);break;
@@ -256,6 +257,7 @@ final class NativeBridge {
    Throwable cause=failure;
    while(cause.getCause()!=null)cause=cause.getCause();
    if(cause instanceof SteerNotSubmitted)error.put("code","STEER_NOT_SUBMITTED");
+   if(cause instanceof Connectors.Failure connector)error.put("code",connector.code);
    if("systemAi".equals(input.optString("op")) && cause instanceof ImeReplyError ai
            && "rate_limited".equals(ai.code))error.put("code",ai.code);
    s.getOutputStream().write(error.toString().getBytes(StandardCharsets.UTF_8));
