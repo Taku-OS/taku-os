@@ -53,12 +53,12 @@
     "system/audio-engine/src/org/agentos/audio/AlwaysOnWake.kt": "62648377942f69f52379c1f80853a8fee21ab987d88c4ab13c3d48dcea50cd47",
     "system/audio-engine/src/org/agentos/audio/AudioBridgeReceiver.kt": "9d0284d8543d05e43b990a7ce41531789d0093b28cb960a04b58c8cc4f6d7975",
     "system/audio-engine/src/org/agentos/audio/AudioEngineService.kt": "2a6457cd0ee66a2414a86cc4ae14afe03d8c8176ccffa1f7e6edf370d1207583",
-    "system/audio-engine/src/org/agentos/audio/AudioHomeActivity.kt": "604c1e6e795e8147605df3868aec2b8607f46b51ede16a7398725df7af5837eb",
+    "system/audio-engine/src/org/agentos/audio/AudioHomeActivity.kt": "21dc911151350ebe4748e8f7f4fe19c50aeeb1c740ed366f1b1e95606b312a5d",
     "system/audio-engine/src/org/agentos/audio/AudioHostActivity.kt": "66a0055b78c0186f739e290473b2032d281fdee0ba6cccb1df0f045fe33b2c93",
     "system/audio-engine/src/org/agentos/audio/AudioJson.kt": "925f423bd60803cfbc0331bad1f6479980887eb99888ea95d76104295a4860ab",
     "system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt": "19cc5e15c9a30c7b2b0d5824fed16f61003b27b9197566eb004ed6fe05614f82",
     "system/audio-engine/src/org/agentos/audio/AudioParameters.kt": "37992025553f868b744de0b65b81a1fd3c0a8e03d02c3765e7f937f65e0fb46a",
-    "system/audio-engine/src/org/agentos/audio/AudioSettings.kt": "447febb1afc78ca2e8d8842491b73e425e592d6e264ebba7ae7d114801b177c5",
+    "system/audio-engine/src/org/agentos/audio/AudioSettings.kt": "9814d186c3a98c003604077bd12e6e7ceec9e0c6a682754fe191e733bb57cddb",
     "system/audio-engine/src/org/agentos/audio/AudioSettingsActivity.kt": "478575b26c21fcdb78dc94de2a38f22d949d3616dec39d965fde4ff6e3e7f555",
     "system/audio-engine/src/org/agentos/audio/AudioSocket.kt": "083c061b76ff36e2c0638ba3b5697a8b2958947831a0e4cfbe5c8890bf139d57",
     "system/audio-engine/src/org/agentos/audio/AudioStatusActivity.kt": "0dd27d9284294047764566c85dbf9fff08657e408b6cf1438e54439d6e011435",
@@ -126,12 +126,12 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "1959ccb9dca5e5faec5a52abf36e0c0d361a4685124a8313c8ceb93a98fa5a0a",
+      "sha256": "54371bd687f8dd895009e1037fd089eed3db0eb5636c615a6ce24994cb858650",
       "bytes": 34908140
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "b9c310ac6f6117a6c05954c956cfc3de061f9a36286730f2294767e09e937554",
+      "sha256": "0def03098a866a03a3651b3a658974ba84879a4a09c1570173dc6e013905eba2",
       "bytes": 1812179
     },
     {
@@ -2119,7 +2119,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "446d628b46b91a24735aae03bf40c0e1c0fa539a98ce81b5a8ae8529ed5c5674",
+    "classes.dex": "d0b4457038df335f527e8ae933dcf6ffde3fa925e3206000143ced9cc8b07d65",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
     "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f",
