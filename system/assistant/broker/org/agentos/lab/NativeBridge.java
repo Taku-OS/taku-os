@@ -216,6 +216,7 @@ final class NativeBridge {
    case "proactiveEvents":if(uid!=0&&uid!=1000&&uid!=2000)throw new SecurityException("PERMISSION_DENIED");answer=ProactiveEvents.shared().control(input);break;
    // First-party event producers: only the Assistant's signature-checked event-source provider (UID 1000) or root names a producer.
    case "proactiveEventSource":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");answer=ProactiveEvents.shared().produce(input);break;
+   case "proactiveAlbumPhotoEnabled":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");answer=ProactiveEvents.shared().albumPhotoEnabled();break;
    case "imeReplies":answer=ImeReplies.control(input,uid);break;
    case "systemAi":answer=SystemAi.control(input);break;
    case "byok":answer=byok.control(input);break;

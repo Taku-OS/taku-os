@@ -308,6 +308,10 @@ final class ProactiveEvents {
         return ProactiveEventSources.publish(bus, deviceContext, producer, input.optString("source"), fields, clock.getAsLong());
     }
 
+    JSONObject albumPhotoEnabled() throws Exception {
+        return new JSONObject().put("enabled", bus.hasActiveBinding(ProactiveEventSources.ALBUM_PHOTO));
+    }
+
     /** A TaskBroker task reached a terminal state: publish a `subagent` event (loop guards in ProactiveEventSources). */
     JSONObject taskFinished(File directory, String outcome) throws Exception {
         long now = clock.getAsLong();

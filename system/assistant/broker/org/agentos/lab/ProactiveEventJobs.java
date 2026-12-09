@@ -78,7 +78,8 @@ final class ProactiveEventJobs {
 
     /** Show the user's binding label on the confirmation card/notification without interpreting event data. */
     static String proposalMessage(JSONObject wake) {
-        String label = wake.optJSONObject("binding") == null ? "" : wake.optJSONObject("binding").optString("label");
+        JSONObject binding = wake.optJSONObject("binding");
+        String label = binding != null && "user".equals(binding.optString("createdBy")) ? binding.optString("label") : "";
         return label.isEmpty() ? PROPOSED : label + "\n" + PROPOSED;
     }
 

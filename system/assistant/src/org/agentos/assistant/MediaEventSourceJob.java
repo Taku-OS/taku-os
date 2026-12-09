@@ -5,6 +5,7 @@ import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
 import android.app.job.JobService;
 import android.content.ComponentName;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -35,15 +36,15 @@ import org.json.JSONObject;
  */
 public final class MediaEventSourceJob extends JobService {
     static final int JOB_ID = 0x45564e54;
-    private static final int IMAGE_RETRY_JOB_ID = 0x45564e55;
+    private static final int MEDIA_RETRY_JOB_ID = 0x45564e55;
     private static final long QUERY_RETRY_MS = 60_000;
+    private static final int MAX_PHOTOS_PER_SCAN = 24;
     private static final ExecutorService SCANS = Executors.newSingleThreadExecutor(worker -> {
         Thread thread = new Thread(worker, "media-events");
         thread.setDaemon(true);
         return thread;
     });
     static final String PHOTOS = "album_photos", SHOTS = "screenshots", DOWNLOADS = "downloads", CALLS = "missed_calls";
-    static final long PENDING_DOWNLOAD_SECONDS = 6 * 3600;
     private static final String[] IMAGE = {
             MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.RELATIVE_PATH,
             MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.WIDTH,
@@ -69,12 +70,12 @@ public final class MediaEventSourceJob extends JobService {
         schedule(jobs, job);
     }
 
-    private static void scheduleImageRetry(Context context, long retryAt) {
+    private static void scheduleMediaRetry(Context context, long retryAt) {
         if (retryAt == MediaImageRows.NO_RETRY) return;
         JobScheduler jobs = context.getSystemService(JobScheduler.class);
         if (jobs == null) return;
         long delay = Math.max(0, retryAt - System.currentTimeMillis());
-        JobInfo job = new JobInfo.Builder(IMAGE_RETRY_JOB_ID, new ComponentName(context, MediaEventSourceJob.class))
+        JobInfo job = new JobInfo.Builder(MEDIA_RETRY_JOB_ID, new ComponentName(context, MediaEventSourceJob.class))
                 .setPersisted(true).setMinimumLatency(delay).setOverrideDeadline(delay + 5_000).build();
         schedule(jobs, job);
     }
@@ -90,7 +91,7 @@ public final class MediaEventSourceJob extends JobService {
 
     @Override public boolean onStartJob(JobParameters params) {
         Context app = getApplicationContext();
-        boolean retry = params.getJobId() == IMAGE_RETRY_JOB_ID;
+        boolean retry = params.getJobId() == MEDIA_RETRY_JOB_ID;
         SCANS.execute(() -> {
             long retryAt = MediaImageRows.NO_RETRY;
             try {
@@ -98,11 +99,9 @@ public final class MediaEventSourceJob extends JobService {
                 if (users != null && !users.isUserUnlocked()) {
                     if (retry) retryAt = System.currentTimeMillis() + QUERY_RETRY_MS;
                 } else {
-                    retryAt = Math.min(images(app, false), images(app, true));
-                    if (!retry) {
-                        downloads(app);
-                        missedCalls(app);
-                    }
+                    retryAt = Math.min(images(app, false), downloads(app));
+                    if (!retry) missedCalls(app);
+                    retryAt = Math.min(retryAt, images(app, true));
                 }
             }
             catch (Exception failure) { Log.w(DeviceEventSources.TAG, "Media event scan failed", failure); }
@@ -110,14 +109,14 @@ public final class MediaEventSourceJob extends JobService {
                 jobFinished(params, false);
                 // A content-trigger job fires once; arm it again for the next change.
                 if (!retry) schedule(app);
-                scheduleImageRetry(app, retryAt);
+                scheduleMediaRetry(app, retryAt);
             }
         });
         return true;
     }
 
     @Override public boolean onStopJob(JobParameters params) {
-        return params.getJobId() == IMAGE_RETRY_JOB_ID;
+        return params.getJobId() == MEDIA_RETRY_JOB_ID;
     }
 
     private static long images(Context context, boolean photos) {
@@ -128,23 +127,26 @@ public final class MediaEventSourceJob extends JobService {
             DeviceEventSources.setWatermark(context, collection, lastId(context, uri, MediaStore.Images.Media._ID));
             return MediaImageRows.NO_RETRY;
         }
-        MediaImageRows.Scan scan = new MediaImageRows.Scan(mark);
+        MediaImageRows.Scan scan = new MediaImageRows.Scan(mark, MediaImageRows.PENDING_IMAGE_SECONDS);
+        Boolean enabled = photos ? null : Boolean.TRUE;
         // MediaStore hides pending rows by default. Include them explicitly, otherwise a newer finished
         // row can advance the watermark past an unfinished camera photo that later becomes visible.
-        Bundle query = new Bundle();
-        query.putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, MediaStore.Images.Media._ID + ">?");
-        query.putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[]{Long.toString(mark)});
-        query.putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER, MediaStore.Images.Media._ID + " ASC");
-        query.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
-        try (Cursor row = context.getContentResolver().query(uri, IMAGE, query, null)) {
+        try (Cursor row = context.getContentResolver().query(uri, IMAGE, after(mark, MediaStore.Images.Media._ID), null)) {
             if (row == null) return System.currentTimeMillis() + QUERY_RETRY_MS;
+            int sent = 0;
             while (row.moveToNext()) {
-                MediaImageRows.Decision decision = scan.visit(row.getLong(0), row.getInt(9) != 0,
-                        row.getLong(4), System.currentTimeMillis() / 1000);
+                String path = DeviceEventSources.text(row, 2);
+                if (enabled == null && !MediaImageRows.screenshot(path))
+                    enabled = DeviceEventSources.albumPhotoEnabled();
+                if (Boolean.FALSE.equals(enabled)) {
+                    scan.watermark = row.getLong(0);
+                    continue;
+                }
+                long previous = scan.watermark;
+                MediaImageRows.Decision decision = scan.visitImage(row.getLong(0), row.getInt(9) != 0,
+                        row.getLong(4), System.currentTimeMillis() / 1000, path, photos);
                 if (decision == MediaImageRows.Decision.HOLD) break;
                 if (decision == MediaImageRows.Decision.SKIP) continue;
-                String path = DeviceEventSources.text(row, 2);
-                if (MediaImageRows.screenshot(path) == photos) continue;
                 String name = DeviceEventSources.text(row, 1);
                 long taken = row.isNull(3) ? row.getLong(4) * 1000 : row.getLong(3);
                 JSONObject fields = new JSONObject().put("mediaId", scan.watermark).put("displayName", name).put("relativePath", path).put("takenAt", taken)
@@ -156,7 +158,16 @@ public final class MediaEventSourceJob extends JobService {
                     String pkg = packageForLabel(context, label);
                     if (!pkg.isEmpty()) fields.put("appPackage", pkg);
                 }
-                DeviceEventSources.publish(photos ? "album_photo" : "screenshot", fields);
+                boolean delivered = DeviceEventSources.publish(photos ? "album_photo" : "screenshot", fields);
+                if (photos && !delivered) {
+                    scan.watermark = previous;
+                    scan.retryAt = System.currentTimeMillis() + QUERY_RETRY_MS;
+                    break;
+                }
+                if (photos && ++sent == MAX_PHOTOS_PER_SCAN) {
+                    scan.retryAt = System.currentTimeMillis() + QUERY_RETRY_MS;
+                    break;
+                }
             }
         } catch (Exception unavailable) {
             Log.w(DeviceEventSources.TAG, "Images unavailable: " + unavailable.getMessage());
@@ -166,25 +177,40 @@ public final class MediaEventSourceJob extends JobService {
         return scan.retryAt;
     }
 
-    private static void downloads(Context context) {
+    private static Bundle after(long mark, String idColumn) {
+        Bundle query = new Bundle();
+        query.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, idColumn + ">?");
+        query.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[]{Long.toString(mark)});
+        query.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, idColumn + " ASC");
+        query.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+        return query;
+    }
+
+    private static long downloads(Context context) {
         long mark = DeviceEventSources.watermark(context, DOWNLOADS);
         Uri uri = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
-        if (mark < 0) { DeviceEventSources.setWatermark(context, DOWNLOADS, lastId(context, uri, MediaStore.Downloads._ID)); return; }
-        long handled = mark;
-        try (Cursor row = context.getContentResolver().query(uri, DOWNLOAD, MediaStore.Downloads._ID + ">?", new String[]{Long.toString(mark)},
-                MediaStore.Downloads._ID + " ASC")) {
-            while (row != null && row.moveToNext()) {
-                if (row.getInt(7) != 0 && System.currentTimeMillis() / 1000 - row.getLong(5) < PENDING_DOWNLOAD_SECONDS) break;
-                if (row.getInt(7) != 0) { handled = row.getLong(0); continue; }
-                handled = row.getLong(0);
-                DeviceEventSources.publish("file_download", new JSONObject().put("mediaId", handled).put("displayName", DeviceEventSources.text(row, 1))
+        if (mark < 0) {
+            DeviceEventSources.setWatermark(context, DOWNLOADS, lastId(context, uri, MediaStore.Downloads._ID));
+            return MediaImageRows.NO_RETRY;
+        }
+        MediaImageRows.Scan scan = new MediaImageRows.Scan(mark, MediaImageRows.PENDING_DOWNLOAD_SECONDS);
+        try (Cursor row = context.getContentResolver().query(uri, DOWNLOAD, after(mark, MediaStore.Downloads._ID), null)) {
+            if (row == null) return System.currentTimeMillis() + QUERY_RETRY_MS;
+            while (row.moveToNext()) {
+                MediaImageRows.Decision decision = scan.visit(row.getLong(0), row.getInt(7) != 0, row.getLong(5),
+                        System.currentTimeMillis() / 1000);
+                if (decision == MediaImageRows.Decision.HOLD) break;
+                if (decision == MediaImageRows.Decision.SKIP) continue;
+                DeviceEventSources.publish("file_download", new JSONObject().put("mediaId", scan.watermark).put("displayName", DeviceEventSources.text(row, 1))
                         .put("mimeType", DeviceEventSources.text(row, 2)).put("sizeBytes", row.getLong(3)).put("relativePath", DeviceEventSources.text(row, 4))
                         .put("addedAt", row.getLong(5) * 1000).put("ownerPackage", DeviceEventSources.text(row, 6)));
             }
         } catch (Exception unavailable) {
             Log.w(DeviceEventSources.TAG, "Downloads unavailable: " + unavailable.getMessage());
+            scan.retryAt = System.currentTimeMillis() + QUERY_RETRY_MS;
         }
-        if (handled != mark) DeviceEventSources.setWatermark(context, DOWNLOADS, handled);
+        if (scan.watermark != mark) DeviceEventSources.setWatermark(context, DOWNLOADS, scan.watermark);
+        return scan.retryAt;
     }
 
     private static void missedCalls(Context context) {

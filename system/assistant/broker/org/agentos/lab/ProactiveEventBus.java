@@ -307,6 +307,16 @@ final class ProactiveEventBus {
         });
     }
 
+    synchronized boolean hasActiveBinding(String source) throws Exception {
+        JSONObject bindings = state.getJSONObject("bindings");
+        for (Iterator<String> it = bindings.keys(); it.hasNext(); ) {
+            JSONObject binding = bindings.getJSONObject(it.next());
+            if (source.equals(binding.optString("source")) && binding.optBoolean("enabled") && !binding.optBoolean("consumed"))
+                return true;
+        }
+        return false;
+    }
+
     synchronized JSONArray listBindings(Caller caller, String threadFilter) throws Exception {
         List<JSONObject> rows = new ArrayList<>();
         JSONObject bindings = state.getJSONObject("bindings");
