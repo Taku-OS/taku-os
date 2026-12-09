@@ -95,6 +95,9 @@ integrate_taku() {
     mkdir -p vendor/taku
     # Snapshots may predate cached Ninja outputs. Refresh changed inputs only.
     rsync -a --checksum --no-times --delete /taku/ vendor/taku/
+    if [ -f /taku/image/ime_signer.py ]; then
+        python3 /taku/image/ime_signer.py apply --source-root /src --results-dir /results
+    fi
     integrate_pixel_camera
     python3 - <<'PY'
 from pathlib import Path
@@ -167,6 +170,9 @@ elif [[ "${1:-}" = "--resume" || "${1:-}" = "--verify-only" ]]; then
     if [ -f /taku/image/lockscreen/manifest.json ]; then
         python3 /taku/image/apply-lockscreen-patches.py --source-root /src --results-dir /results --verify-only
     fi
+    if [ -f /taku/image/ime_signer.py ]; then
+        python3 /taku/image/ime_signer.py verify-source --source-root /src --results-dir /results
+    fi
 else
 manifest_commit=$(python3 - <<'PY'
 import hashlib,json,pathlib,re
@@ -238,6 +244,10 @@ verify_artifacts() {
     if [ -f /taku/system/camera-pipeline/pixel/integration/runtime.py ]; then
         python3 /taku/system/camera-pipeline/pixel/integration/runtime.py verify-image \
             --product out/target/product/tokay
+    fi
+    if [ -f /taku/image/ime_signer.py ]; then
+        python3 /taku/image/ime_signer.py verify-apk --product out/target/product/tokay \
+            --aapt2 "$PWD/out/host/linux-x86/bin/aapt2" --results-dir /results
     fi
     python3 /taku/image/verify-artifacts.py out/target/product/tokay /results
 }

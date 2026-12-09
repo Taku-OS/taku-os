@@ -23,6 +23,7 @@ PER_RUN_OUTPUTS = (
     'pixel-camera-framework.json',
     'carrier-defaults-source.json', 'carrier-defaults-apk.json',
     'carrier-defaults-apk-signature.txt', 'carrier-defaults-apk-badging.txt',
+    'ime-signer.json',
 )
 RUN_EVIDENCE = (
     'build.log', 'status.json', 'run-input.json', 'resolved-manifest.xml',
@@ -607,6 +608,27 @@ def pixel_build_variant(snapshot, recorded=None):
     return variant
 
 
+def pixel_ime_signer(recorded=None):
+    recorded_val = recorded.get('imeSignerSha256') if recorded is not None else None
+    env_val = os.environ.get('TAKU_IME_SIGNER_SHA256', '').strip() or None
+    if recorded is not None:
+        if env_val is not None and env_val != recorded_val:
+            raise SystemExit('Resume/verify needs the recorded IME signer SHA-256')
+        selected = recorded_val
+    else:
+        selected = env_val
+    if selected is None:
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ime_signer', ROOT / 'image/ime_signer.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        return module.validate_release_cert_sha256(selected)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+
+
 def recorded_camera_snapshot(inputs):
     path = inputs.get('snapshotPath')
     snap = pathlib.Path(path) if isinstance(path, str) and path else None
@@ -659,6 +681,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
         build_number=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d%H%M%S')
     build_variant=pixel_build_variant(snapshot_input[0] if snapshot_input else ROOT,
                                       previous if camera_snapshot else None)
+    ime_signer=pixel_ime_signer(previous if (resume or verify) else None)
     if subprocess.run(['docker','container','inspect',NAME],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
         raise SystemExit('Builder already exists. Inspect status/logs; do not overwrite its inputs.')
     if not resume and not verify and any((OUT/name).exists() or (OUT/name).is_symlink() for name in PER_RUN_OUTPUTS):
@@ -707,6 +730,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
         inputs['googleApps']={k:v for k,v in apps.items() if k!='path'}
         inputs['distribution']='internal-test-only'
     inputs['buildVariant']=build_variant
+    if ime_signer is not None:inputs['imeSignerSha256']=ime_signer
     inputs['previousSourceVolume']=PREVIOUS
     cache_mount=[]
     launch_image=IMAGE
@@ -728,6 +752,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     (OUT/'run-input.json').write_text(json.dumps(inputs,indent=2)+'\n')
     (OUT/'status.json').write_text(json.dumps({'phase':'initialize','updatedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'romBuilt':False,'physicalDeviceVerified':False},indent=2)+'\n')
     host_timing=['--env',f'TAKU_HOST_PREPARE_SECONDS={time.monotonic()-prepare_started}','--env',f'TAKU_BUILD_VARIANT={build_variant}']
+    if ime_signer is not None:host_timing+=['--env',f'TAKU_IME_SIGNER_SHA256={ime_signer}']
     run('docker','run','-d','--name',NAME,'--platform','linux/amd64','--cpus='+str(cpus),'--memory='+str(memory),'--memory-swap='+str(swap),
         '--mount',f'type=volume,source={VOLUME},target=/src',
         '--mount',f'type=volume,source={REFERENCE},target=/reference,readonly',
