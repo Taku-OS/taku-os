@@ -577,8 +577,13 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 incomingBytes.addAndGet(-item.bytes.size)
                 if(item.generation == generation.get()) handleAudio(item.bytes)
             }
-            is Work.Command -> if(item.command is LiveAudioCommand.SetStandby) setStandby(item.command.mode, item.command.callId)
-                else if(item.generation == generation.get()) {
+            is Work.Command -> if(item.command is LiveAudioCommand.SetStandby) {
+                    // An Agent request (no callId) is about the session and outlives a reconnect; a model control
+                    // belongs to the connection whose call it answers and retires with it, like any tool receipt.
+                    val id = item.command.callId
+                    if(id == null || item.generation == generation.get() && calls.containsKey(id)) setStandby(item.command.mode, id)
+                    else Log.i("AudioLive", "provider=moss-live standby=${item.command.mode} dropped=stale_call")
+                } else if(item.generation == generation.get()) {
                     // Typed text, a task result and a video request are the user's or a task's activity; tool
                     // receipts, silent context and keyframe requests never end standby.
                     if(item.command is LiveAudioCommand.Text || item.command is LiveAudioCommand.Result || item.command is LiveAudioCommand.SetVideo) markActivity()
@@ -708,7 +713,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 }
                 val mapped = MossWireProtocol.classifyServerError(event.code, event.type)
                 Log.w("AudioLive", "provider=moss-live serverError code=${event.code} type=${event.type} mapped=$mapped")
-                throw AudioFailure(mapped, event.message.ifBlank { "Live provider rejected the session" })
+                // Provider messages may quote request content: the failure (logged by run()) carries only a local message.
+                throw AudioFailure(mapped, "Live provider rejected the session")
             }
             is MossWireProtocol.Event.Pong -> pings.received(event.clientTimestamp, SystemClock.elapsedRealtime())?.let { rtt ->
                 lastRttMs = rtt
@@ -1271,11 +1277,14 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         standbyState = LiveStandbyPolicy.ACTIVE
         link(LiveLink.Input.Active)
         lastActivity = SystemClock.elapsedRealtime()
-        if(videoStandby) {
+        // While reconnecting the paused share stays pending: ready() resumes it with the new connection's codec.
+        if(videoStandby && connected) {
             videoStandby = false
-            if(!deviceLocked()) videoCodec?.let { startVideo(videoWanted, it) }
+            if(!deviceLocked() && videoWanted != "none") videoCodec?.let { startVideo(videoWanted, it) }
         }
-        emit(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE, reason))
+        // The standby state belongs to the session, not to one connection: sent directly so a wake
+        // during a reconnect (connection generation already moved on) still reaches Live Talk.
+        if(!stopped.get()) sink.live(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE, reason))
         Log.i("AudioLive", "provider=moss-live standby=active reason=$reason")
     }
 

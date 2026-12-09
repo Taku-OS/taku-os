@@ -206,6 +206,69 @@ fun main() {
   // The cold->wake path is unchanged: wake from cold reports active/manual.
   println("PASS R5-M1: Agent standby cold->hot WAKE_REQUIRED, hot/cold while connecting LIVE_CONNECTING, COLD_UNAVAILABLE as events; same-state requests unchanged")
 
+  // R6-M1: a wake from hot standby while the connection is retrying is reported at once (active/manual), and
+  // a screen share paused by hot standby stays pending until the new connection is ready, then resumes
+  // with that connection's codec. Locked: it stays paused. Without a share nothing starts.
+  fun reconnectAgain(driver: MossLiveDriver, codec: String?) {
+    driver.set("socket", WebSocket()); driver.set("videoCodec", codec)
+    driver.set("connectionGeneration", (driver.get("generation") as java.util.concurrent.atomic.AtomicLong).get())
+    driver.invoke("ready"); driver.drain()
+  }
+  for(path in listOf("no-video", "video", "locked")) {
+    val hot = readyDriver(if(path == "no-video") "none" else "screen")
+    check(hot.get("videoSending") == (path != "no-video")) { "$path: initial share" }
+    hot.invoke("enterHot", "manual")
+    hot.invoke("dropConnection")
+    liveEvents.clear()
+    hot.live(LiveAudioCommand.SetStandby("wake", null)); hot.drain()
+    check(hot.get("standbyState") == "active") { "$path: wake while reconnecting stays hot" }
+    check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>() == listOf(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE, "manual"))) {
+      "$path: wake while reconnecting not reported: ${liveEvents.filterIsInstance<LiveAudioEvent.Standby>()}"
+    }
+    check(hot.get("videoSending") == false && hot.get("videoStarting") == false) { "$path: share started without a connection" }
+    check(hot.get("videoStandby") == (path != "no-video")) { "$path: pending share lost" }
+    if(path == "locked") android.app.KeyguardManager.locked = true
+    reconnectAgain(hot, "vp8")
+    android.app.KeyguardManager.locked = false
+    when(path) {
+      "video" -> check(hot.get("videoSending") == true && hot.get("videoStandby") == false) { "share not resumed after ready" }
+      else -> check(hot.get("videoSending") == false) { "$path: share started" }
+    }
+    check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>().none { it.state == LiveStandbyPolicy.HOT }) { "$path: ready restated hot" }
+    println("PASS R6-M1 ($path): hot standby woken while reconnecting reports active/manual; share waits for ready")
+  }
+
+  // R6-m1: a model standby control retires with the connection whose call it answers; an Agent request
+  // (no callId) still crosses the reconnect, and a current-connection model receipt still applies.
+  val stale = readyDriver("none")
+  stale.invoke("conversation", MossWireProtocol.Event.InputTranscript("input-old", "Wake up", true))
+  stale.invoke("conversation", MossWireProtocol.Event.ToolCall("old-wake", "taku_agent", """{"action":"standby","standbyMode":"wake"}"""))
+  stale.invoke("enterHot", "manual") // e.g. the hot timeout, before the call's control was handled
+  stale.live(LiveAudioCommand.SetStandby("wake", "old-wake")) // queued, then the connection drops
+  val staleSocket = stale.get("socket") as WebSocket
+  stale.invoke("dropConnection")
+  liveEvents.clear(); stale.drain()
+  check(stale.get("standbyState") == "hot_standby") { "a stale model control changed standby" }
+  check(liveEvents.none { it is LiveAudioEvent.Standby }) { "stale control emitted ${liveEvents.filterIsInstance<LiveAudioEvent.Standby>()}" }
+  check(staleSocket.messages.map(::JSONObject).outputsFor("old-wake").isEmpty()) { "stale control answered on the retired socket" }
+  stale.live(LiveAudioCommand.SetStandby("wake", null)); stale.drain()
+  check(stale.get("standbyState") == "active") { "Agent wake across the reconnect lost" }
+  val current = readyDriver("none")
+  current.standbyCall("cur-hot", "hot")
+  check(current.get("standbyState") == "hot_standby" && current.sent().outputsFor("cur-hot").size == 1) { "current model receipt" }
+  println("PASS R6-m1: model standby control from a retired connection is dropped; Agent wake crosses it; current receipt applies")
+
+  // R6-m2: a provider error message may quote the request; the failure that run() logs never carries it.
+  val rejected = readyDriver("none")
+  try {
+    rejected.invoke("handleEvent", MossWireProtocol.Event.Failure("session_rejected", "fatal", "user said: SECRET-REQUEST-TEXT"))
+    error("fatal provider error did not fail")
+  } catch(error: java.lang.reflect.InvocationTargetException) {
+    val failure = error.cause as AudioFailure
+    check(failure.message?.contains("SECRET-REQUEST-TEXT") == false) { "provider text in failure: ${failure.message}" }
+  }
+  println("PASS R6-m2: provider error text never enters the logged failure")
+
   // M3: the replacement connection restores the conversation's video choice.
   check(readyDriver().get("videoWanted") == "screen")
   val none = readyDriver("none")
