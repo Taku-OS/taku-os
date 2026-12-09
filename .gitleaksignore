@@ -51,3 +51,5 @@ a7baea216221f5737f3d164fa6561a54be33b61a:image/runtime-assets.lock.json:generic-
 # CON-579: SHA-256 source digests in the audio ROM lock after the second-round review fixes.
 0ed07d1a0f8b4dfb29447f8f2f7c8135f8b41a27:system/audio-engine/rom-input-lock.json:generic-api-key:117
 0ed07d1a0f8b4dfb29447f8f2f7c8135f8b41a27:system/audio-engine/rom-input-lock.json:generic-api-key:59
+aeddeb00fcaab098d3d24a191ea49e713a318244:system/audio-engine/rom-input-lock.json:generic-api-key:117
+aeddeb00fcaab098d3d24a191ea49e713a318244:system/audio-engine/rom-input-lock.json:generic-api-key:59
