@@ -49,6 +49,7 @@ type NativeSteward = {
   notificationsAllowed(): boolean;
   requestNotifications(): Promise<boolean>;
   deviceName(): string;
+  pairingCode?(): string;
 };
 
 const native = requireOptionalNativeModule<NativeSteward>('TakuSteward');
@@ -200,3 +201,11 @@ export async function requestNotifications(): Promise<boolean> {
   try { return (await native?.requestNotifications()) ?? false; } catch { return false; }
 }
 export const deviceName = (): string => { try { return native?.deviceName() || 'Taku phone'; } catch { return 'Taku phone'; } };
+export const nativePairingCode = (): string | null => {
+  try {
+    const code = native?.pairingCode?.();
+    return code && /^[0-9]{6}$/.test(code) ? code : null;
+  } catch {
+    return null;
+  }
+};

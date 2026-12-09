@@ -321,22 +321,23 @@ internal class StewardBridge private constructor(private val context: Context) {
     if (version(id, account) != expected) fail("ERR_SESSION_REPLACED")
     selections[id]?.takeIf { it.version == expected && it.until > SystemClock.elapsedRealtime() }?.let { return it.transport }
     val local = StewardComputers.local(context).firstOrNull { it.id == id }
+    val links = account?.let { active ->
+      StewardComputers.relay(context).filter { it.scope == active.scope && it.computer.id == id }
+    }.orEmpty()
     var problem: Exception = BridgeException("UNREACHABLE")
     fun tryPeer(transport: StewardTransport, computer: StewardComputers.Computer): StewardTransport? {
       return try { verify(transport, computer); transport }
       catch (e: Exception) { problem = e; null }
     }
-    for (url in local?.urls.orEmpty()) {
-      val origin = StewardComputers.localOrigin(url) ?: continue
-      tryPeer(DirectBridgeTransport(origin, local?.token), local!!)?.let { return remember(id, expected, it) }
-    }
-    if (account != null) {
-      for (link in StewardComputers.relay(context).filter { it.scope == account.scope && it.computer.id == id }) {
-        try {
-          val route = relay.route(account, machine(account, link.machineId), "steward")
-          tryPeer(RelayBridgeTransport(relay, route, link.computer.token), link.computer)?.let { return remember(id, expected, it) }
-        } catch (e: Exception) { problem = e }
+    for (candidate in orderedCandidates(local, links)) {
+      val transport = when (candidate) {
+        is TransportCandidate.Direct -> tryPeer(DirectBridgeTransport(candidate.origin, local!!.token), local)
+        is TransportCandidate.Relay -> try {
+          val route = relay.route(account!!, machine(account, candidate.binding.machineId), "steward")
+          tryPeer(RelayBridgeTransport(relay, route, candidate.binding.computer.token), candidate.binding.computer)
+        } catch (e: Exception) { problem = e; null }
       }
+      if (transport != null) return remember(id, expected, transport)
     }
     throw problem
   }
@@ -551,7 +552,22 @@ internal class StewardBridge private constructor(private val context: Context) {
     return relay.route(account, machine(account, machineId), "preview")
   }
 
+  internal sealed interface TransportCandidate {
+    data class Direct(val origin: HttpUrl) : TransportCandidate
+    data class Relay(val binding: StewardComputers.Binding) : TransportCandidate
+  }
+
   companion object {
+    internal fun orderedCandidates(
+      local: StewardComputers.Computer?,
+      links: List<StewardComputers.Binding>,
+    ): List<TransportCandidate> {
+      val origins = local?.urls.orEmpty().mapNotNull(StewardComputers::localOrigin)
+      val (loopback, lan) = origins.partition(StewardComputers::loopback)
+      return loopback.map(TransportCandidate::Direct) +
+        links.map(TransportCandidate::Relay) +
+        lan.map(TransportCandidate::Direct)
+    }
     internal fun <T> confirmOpenPairing(info: JSONObject, code: String?, confirm: (String) -> T): T {
       val pin = code ?: fail("STEWARD_PAIR_REQUIRED")
       val active = info.opt("pairingActive") as? Boolean
