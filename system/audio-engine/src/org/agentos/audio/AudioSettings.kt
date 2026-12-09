@@ -82,7 +82,11 @@ internal sealed class AudioSettingsCommand {
         override fun toString() = "SaveMossKey([redacted])"
     }
     object RemoveMossKey : AudioSettingsCommand() { override val isCredential get() = true }
-    /** Robot remote control for Live Talk; [endpoint] is already in the canonical form of [RobotEndpoint.normalize]. */
+    /**
+     * Robot remote control for Live Talk; [endpoint] is already in the canonical form of [RobotEndpoint.normalize].
+     * Changing the address decides where the pairing token is sent, so the open-access provider lets only
+     * trusted callers do that; `enabled` and `fps` with the saved address are ordinary settings.
+     */
     data class ConfigureLiveRobot(val enabled: Boolean, val endpoint: String, val fps: Int) : AudioSettingsCommand()
     /** The robot gateway's pairing token: a credential like the provider keys. */
     class SaveRobotToken(private val key: String) : AudioSettingsCommand() {
@@ -211,6 +215,8 @@ internal object AudioSettings {
                 else null
             val request = encode(command).put("op", "settings")
             val result = snapshot(EngineConfig.control(request), context)
+            // A session already running holds the old token in memory: it stops the robot and gives robot mode up.
+            if(command is AudioSettingsCommand.SaveRobotToken || command === AudioSettingsCommand.RemoveRobotToken) RobotRemote.tokenChanged()
             if(command is AudioSettingsCommand.ConfigureWake) {
                 try { AlwaysOnWake.control(context, command.enabled) }
                 catch(error: Exception) {

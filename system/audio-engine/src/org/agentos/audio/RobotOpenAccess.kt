@@ -26,18 +26,20 @@ internal object RobotOpenAccess {
     /** [arg] is `status` or `stop`; the caller has already passed the provider's caller rule. */
     fun call(context: Context, arg: String?): JSONObject {
         if(arg != "status" && arg != "stop") throw AudioSettings.failure("INVALID_ARGUMENT")
+        fun stopped(reply: RobotReply) = if(!reply.ok) refusal(reply.code) else JSONObject().put("ok", true).put("result", JSONObject().put("action", "stop")
+            .put("state", MossRobotProtocol.state(reply.state) ?: JSONObject.NULL))
+        // A running session stops first, on its warm connection with its token in memory: no settings read comes before the stop.
+        if(arg == "stop") RobotRemote.session?.let { return stopped(it.stopNow("agent")) }
         val live = AudioSettings.execute(context, AudioSettingsCommand.Read).live
         val robot = live.robot
         val off = robot.unavailable(live.provider.profileId)
         val running = RobotRemote.session
         if(arg == "stop") {
-            if(running == null && off.isNotEmpty()) return refusal(off)
-            val reply = running?.stopNow("agent") ?: RobotControlBridge.oneShot(robot.endpoint, ::token).let { bridge ->
-                try { bridge.stop() } finally { bridge.close() }
-            }
-            if(!reply.ok) return refusal(reply.code)
-            return JSONObject().put("ok", true).put("result", JSONObject().put("action", "stop")
-                .put("state", MossRobotProtocol.state(reply.state) ?: JSONObject.NULL))
+            if(running != null) return stopped(running.stopNow("agent"))
+            if(off.isNotEmpty()) return refusal(off)
+            return stopped(RobotControlBridge.oneShot(robot.endpoint, ::token).let { bridge ->
+                try { RobotStop.retry({ ms -> try { Thread.sleep(ms) } catch(_: InterruptedException) { Thread.currentThread().interrupt() } }) { bridge.stop() } } finally { bridge.close() }
+            })
         }
         val (state, reason) = when {
             running != null -> running.status().let { it.state to it.reason }

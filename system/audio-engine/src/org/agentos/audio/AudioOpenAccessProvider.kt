@@ -79,6 +79,13 @@ class AudioOpenAccessProvider : ContentProvider() {
                 if (!isControlGranted(appContext, callerUid)) {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice access denied by App Permission Center"))
                 }
+                // The robot address decides where the saved pairing token is sent (`robot status` alone would carry it
+                // there), so setting, changing or clearing it is a credential change. A granted app may switch robot
+                // control on or off and set the frame rate, with the address exactly as it is saved.
+                if (command is AudioSettingsCommand.ConfigureLiveRobot &&
+                    command.endpoint != AudioSettings.execute(appContext, AudioSettingsCommand.Read).live.robot.endpoint) {
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Robot address changes require Taku Audio settings"))
+                }
             }
             val result = AudioSettings.execute(appContext, command)
             return envelope(JSONObject().put("ok", true).put("result", result.toJson()))
@@ -99,11 +106,11 @@ class AudioOpenAccessProvider : ContentProvider() {
      * CLI callers of [AudioSocket.isCallerAuthorized] and platform components may attach.
      */
     private fun preview(context: Context, callerUid: Int, arg: String?, extras: Bundle?): JSONObject {
-        val surface = if (arg == "attach") extras?.getParcelable("surface", Surface::class.java) else null
+        // The caller is checked before anything in its bundle is unparcelled: a refused caller's extras are never read.
         if (!AudioSocket.isCallerAuthorized(callerUid) && !isTrustedCaller(context, callerUid)) {
-            surface?.release()
             return JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "The camera viewfinder is limited to Taku system components")
         }
+        val surface = if (arg == "attach") extras?.getParcelable("surface", Surface::class.java) else null
         if (arg == "detach" && (extras == null || extras.isEmpty)) {
             LiveViewfinder.detach()
             return JSONObject().put("ok", true)

@@ -115,8 +115,8 @@ class AudioEngineService : Service(), LiveVideoHost {
         if(!geminiConfigured(next))runtime.revokeProfiles(setOf(AudioProfiles.LIVE_GEMINI),"PROVIDER_REMOVED")
         if(!mossConfigured(next))runtime.revokeProfiles(setOf(AudioProfiles.LIVE_MOSS),"PROVIDER_REMOVED")
         LiveStandbyPolicy.current=AudioLiveStandby.from(next.optJSONObject("live")?.optJSONObject("standby"))
-        // Robot control turned off, or its address or token removed: a running session stops the robot and lets go of it.
-        if(!AudioRobotSettings.from(next.optJSONObject("live")?.optJSONObject("robot")).active(liveProfile(next)))RobotRemote.session?.revoke("settings")
+        // Robot control turned off, or its address or token removed or changed: a running session stops the robot and lets go of it.
+        RobotRemote.settingsChanged(AudioRobotSettings.from(next.optJSONObject("live")?.optJSONObject("robot")),liveProfile(next))
         if(wakeArmed && (!LiveStandbyPolicy.current.alwaysOnWake || !next.optBoolean("enabled") || !next.optBoolean("audioEnabled")))disarmWake()
         // A reboot leaves the arm record for its reminder; turning wake off ends that too.
         else if(!wakeArmed && !LiveStandbyPolicy.current.alwaysOnWake && earStore.armed) { earStore.clear();EarReminder.dismiss(this) }
@@ -131,12 +131,12 @@ class AudioEngineService : Service(), LiveVideoHost {
 
     /**
      * Robot remote control for a MOSS-Live session about to open, or null when it is off, has no
-     * address or no saved token. The token is read from the configuration service when first needed.
+     * address or no saved token. The token is read from the configuration service when the session connects.
      */
     private fun robotMode(): RobotMode? {
         val settings=AudioRobotSettings.from(config?.optJSONObject("live")?.optJSONObject("robot"))
         if(!settings.active(liveProfile(config)))return null
-        return RobotMode(RobotControlBridge(liveHttp,settings.endpoint,RobotOpenAccess::token),settings.fps)
+        return RobotMode(RobotControlBridge(liveHttp,settings.endpoint,RobotOpenAccess::token),settings.fps,key=settings.sessionKey())
     }
 
     private fun liveProfile(snapshot: JSONObject?): String =
