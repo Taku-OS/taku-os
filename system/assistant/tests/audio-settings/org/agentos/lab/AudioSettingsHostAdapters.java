@@ -29,6 +29,16 @@ final class ByokProviders {
   JSONObject falCredential() { throw new AssertionError("credential read"); }
   JSONObject liveCredential() { throw new AssertionError("credential read"); }
   JSONObject mossCredential() { throw new AssertionError("credential read"); }
+  /** Stands in for the 0600 token file: the bridge is only ever handed configured/masked. */
+  String robotToken;
+  JSONObject robotSettings() {
+    return new JSONObject().put("configured", robotToken != null).put("error", JSONObject.NULL)
+      .put("masked", robotToken == null ? JSONObject.NULL : "•••• " + robotToken.substring(robotToken.length() - 4));
+  }
+  void robotControl(JSONObject request) {
+    robotToken = request.getString("action").equals("saveRobotToken") ? request.getString("key") : null;
+  }
+  JSONObject robotCredential() { throw new AssertionError("credential read"); }
 }
 final class MagpieSettings { static String binding(String app, String type) { return ""; } }
 final class AudioTextTranslation {

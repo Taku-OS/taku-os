@@ -48,6 +48,19 @@ public final class AudioConfigSubscriptionTest {
     BlockingQueue<String> third = new ArrayBlockingQueue<>(16);
     AudioConfigBridge.attach(new Socket(), third);
     check(engine.isEmpty() && secondary.isEmpty(), "an attach with nothing new does not resend to others");
+
+    // A robot settings write is pushed like any other change, with the token only masked.
+    third.clear();
+    AudioConfigBridge.settings(new JSONObject().put("op", "settings").put("action", "configureLiveRobot")
+      .put("enabled", true).put("endpoint", "http://192.168.1.20:8785").put("fps", 4));
+    String robotFrame = engine.poll();
+    check(robotFrame != null && robotFrame.equals(secondary.poll()) && robotFrame.equals(third.poll()), "robot settings reach every subscriber");
+    JSONObject robot = new JSONObject(robotFrame).getJSONObject("live").getJSONObject("robot");
+    check(robot.getBoolean("enabled") && robot.getString("endpoint").equals("http://192.168.1.20:8785") && robot.getInt("fps") == 4
+      && robot.getBoolean("tokenConfigured") && robot.getString("tokenMasked").equals("•••• wxyz") && robot.length() == 5, "pushed robot settings");
+    AudioConfigBridge.settings(new JSONObject().put("op", "settings").put("action", "configureLiveRobot")
+      .put("enabled", true).put("endpoint", "http://192.168.1.20:8785").put("fps", 4));
+    check(engine.isEmpty() && secondary.isEmpty() && third.isEmpty(), "an unchanged robot write pushes nothing");
     check(!engineSocket.closed && !secondarySocket.closed, "subscribers stay open");
     check(AudioConfigBridge.KEEPALIVE_SECONDS >= 10, "keepalive is not a 2-second poll");
     System.out.println("AudioConfigSubscriptionTest passed");
