@@ -12,39 +12,77 @@ import java.util.*;
 import org.json.*;
 
 public final class ClockData {
-    private static volatile MediaController media;
+    private static volatile List<MediaController> sessions = Collections.emptyList();
+    private static final Map<MediaSession.Token, MediaController.Callback> listeners = new HashMap<>();
     private static Context context;
-    private static final Handler main = new Handler(Looper.getMainLooper());
-    private static final MediaController.Callback callback = new MediaController.Callback() {
-        @Override public void onMetadataChanged(MediaMetadata m) { Widgets.update(context, MusicWidget.class); }
-        @Override public void onPlaybackStateChanged(PlaybackState p) { Widgets.update(context, MusicWidget.class); }
-        @Override public void onSessionDestroyed() { bind(null); }
-    };
-    public static void init(Context c) {
+    private static Handler sessionEvents;
+
+    public static synchronized void init(Context c) {
+        HandlerThread thread = new HandlerThread("MusicShelfSessions");
+        thread.start();
+        sessionEvents = new Handler(thread.getLooper());
         context = c.getApplicationContext();
-        MediaSessionManager m = c.getSystemService(MediaSessionManager.class);
-        try { m.addOnActiveSessionsChangedListener(ClockData::choose, null, main); choose(m.getActiveSessions(null)); }
-        catch (SecurityException e) { android.util.Log.w("TakuClock", "Media control permission unavailable", e); }
+        MediaSessionManager manager = c.getSystemService(MediaSessionManager.class);
+        try {
+            manager.addOnActiveSessionsChangedListener(ClockData::bind, null, sessionEvents);
+            bind(manager.getActiveSessions(null));
+        } catch (SecurityException e) { android.util.Log.w("TakuClock", "Media control permission unavailable", e); }
+        sessionEvents.post(() -> MusicShelfStore.resumeMissingMetadata(context));
     }
-    private static void choose(List<MediaController> controllers) {
-        MediaController next = null;
-        for (MediaController m: controllers) { if (next==null) next=m; if (m.getPlaybackState()!=null && m.getPlaybackState().getState()==PlaybackState.STATE_PLAYING) { next=m; break; } }
-        bind(next);
+
+    // Android orders active sessions by priority. Prefer the first playing session within that order.
+    static MediaController controller(MusicSource source) {
+        MediaController first = null;
+        for (MediaController session : sessions) {
+            if (source != null && !source.packageName.equals(session.getPackageName())) continue;
+            if (playing(session)) return session;
+            if (first == null) first = session;
+        }
+        return first;
     }
-    private static void bind(MediaController next) {
-        if (media != null) media.unregisterCallback(callback);
-        media=next;
-        if (media!=null) media.registerCallback(callback,main);
-        if (context!=null) Widgets.update(context, MusicWidget.class);
+
+    private static boolean playing(MediaController session) {
+        PlaybackState state = session.getPlaybackState();
+        return state != null && state.getState() == PlaybackState.STATE_PLAYING;
     }
-    public static MediaController media() { return media; }
+
+    private static synchronized void bind(List<MediaController> active) {
+        for (MediaController old : sessions) old.unregisterCallback(listeners.get(old.getSessionToken()));
+        listeners.clear();
+        sessions = active == null ? Collections.emptyList() : new ArrayList<>(active);
+        for (MediaController session : sessions) {
+            MusicSource source = MusicSource.forPackage(session.getPackageName());
+            MediaController.Callback callback = new MediaController.Callback() {
+                @Override public void onMetadataChanged(MediaMetadata metadata) { changed(true); }
+                @Override public void onQueueChanged(List<MediaSession.QueueItem> queue) { changed(true); }
+                @Override public void onPlaybackStateChanged(PlaybackState playback) { changed(false); }
+                @Override public void onSessionDestroyed() {
+                    try { bind(context.getSystemService(MediaSessionManager.class).getActiveSessions(null)); }
+                    catch (SecurityException unavailable) { bind(Collections.emptyList()); }
+                }
+                private void changed(boolean metadataChanged) {
+                    if (source == null) return;
+                    MediaController selected = controller(source);
+                    MusicShelfStore.refresh(context, source, selected,
+                            metadataChanged && selected != null && selected.getSessionToken().equals(session.getSessionToken()));
+                    MusicShelfStore.notifyChanged(context);
+                }
+            };
+            session.registerCallback(callback, sessionEvents);
+            listeners.put(session.getSessionToken(), callback);
+        }
+        for (MusicSource source : MusicSource.values()) MusicShelfStore.refresh(context, source, controller(source), false);
+        MusicShelfStore.notifyChanged(context);
+    }
+
+    public static MediaController media() { return controller(null); }
     public static JSONObject read(Context c) throws JSONException {
         ZonedDateTime now=ZonedDateTime.now();
         long seconds=Duration.between(now,now.toLocalDate().plusDays(1).atStartOfDay(now.getZone())).getSeconds();
         AlarmManager.AlarmClockInfo alarm=c.getSystemService(AlarmManager.class).getNextAlarmClock();
         JSONObject o=new JSONObject().put("epochMs",System.currentTimeMillis()).put("timezone",now.getZone().getId())
             .put("remainingSeconds",seconds).put("remainingHours",(seconds+3599)/3600).put("nextAlarmEpochMs",alarm==null?JSONObject.NULL:alarm.getTriggerTime());
-        MediaController active=media;
+        MediaController active=media();
         JSONObject music=new JSONObject().put("available",active!=null);
         if(active!=null) { MediaMetadata m=active.getMetadata(); PlaybackState p=active.getPlaybackState();
             music.put("package",active.getPackageName()).put("title",m==null?"":m.getString(MediaMetadata.METADATA_KEY_TITLE))
@@ -81,7 +119,7 @@ public final class ClockData {
         c.startActivity(intent);
     }
     private static void openMusic(Context c) {
-        MediaController active = media;
+        MediaController active = media();
         if (active != null) {
             PendingIntent session = active.getSessionActivity();
             if (session != null) try {
@@ -101,14 +139,14 @@ public final class ClockData {
     }
     public static boolean requiresActivity(String action) {
         return "clock".equals(action) || "alarms".equals(action) || "calendar".equals(action) || "music".equals(action)
-            || ("play-pause".equals(action) && media == null);
+            || ("play-pause".equals(action) && media() == null);
     }
     public static void command(Context c,String action) {
         if ("clock".equals(action)) { c.startActivity(clockIntent(c)); return; }
         if ("alarms".equals(action)) { c.startActivity(alarmIntent(c)); return; }
         if ("calendar".equals(action)) { openCategory(c, Intent.CATEGORY_APP_CALENDAR, "NO_CALENDAR_APPLICATION"); return; }
         if ("music".equals(action)) { openMusic(c); return; }
-        MediaController active=media;
+        MediaController active=media();
         if (active==null && "play-pause".equals(action)) { openMusic(c); return; }
         if (!"play-pause".equals(action) && !"previous".equals(action) && !"next".equals(action))
             throw new IllegalArgumentException("INVALID_ARGUMENT: unknown widget command");

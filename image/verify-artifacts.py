@@ -133,12 +133,19 @@ with zipfile.ZipFile(packages[0]) as archive:
         if 'u:r:su:s0' in rc_text or 'seclabel u:r:su:' in rc_text:
             raise SystemExit('Hardened init rc must not reference u:r:su:s0: '+init_rc)
     for entry in (
+        'SYSTEM_EXT/bin/taku-display-host',
         'SYSTEM_EXT/etc/default-permissions/taku-assistant.xml',
         'SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk',
         'SYSTEM_EXT/etc/default-permissions/taku-notebook.xml',
+        'SYSTEM_EXT/app/TakuMusic/TakuMusic.apk',
     ):
         if entry not in names:
             raise SystemExit('Missing Taku integration: '+entry)
+    fs_config = archive.read('META/system_ext_filesystem_config.txt').decode().splitlines()
+    host_modes = [fields[3] for line in fs_config if len(fields := line.split()) >= 4
+                  and fields[0] == 'system_ext/bin/taku-display-host']
+    if len(host_modes) != 1 or int(host_modes[0], 8) != 0o755:
+        raise SystemExit('Expected mode 0755 for system_ext/bin/taku-display-host')
     # Gesture navigation (one bottom handle) is the default mode; TakuGestureOverlay moves the
     # assistant from the corner swipe to the handle's double tap (image/taku-core.mk).
     if 'com.android.internal.systemui.navbar.gestural' not in product_props.get('ro.boot.vendor.overlay.theme','').split(';'):

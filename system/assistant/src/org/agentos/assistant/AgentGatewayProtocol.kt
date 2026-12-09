@@ -42,6 +42,13 @@ internal class AgentGatewayProtocol private constructor() {
         const val LIVE_TASK_READ = "live/task-read"
         const val LIVE_TASK_REPLACE = "live/task-replace"
         const val LIVE_TASK_CANCEL = "live/task-cancel"
+        /** `sendMessage` from Live Talk with the shared screen as a read-only PNG descriptor in extras `screenshot`. */
+        const val LIVE_SEND_MESSAGE = "live/sendMessage"
+        /**
+         * Live Talk's silent judge ([LiveProactiveJudge]): the settled screen as a read-only PNG descriptor in
+         * extras `screenshot`. It runs in its own single flight, never in the shared call slots.
+         */
+        const val LIVE_PROACTIVE_EVALUATE = "live/proactiveEvaluate"
         private val DRAFT_ACTIONS: Set<String> = java.util.Set.of(COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE)
         private val UUID_PATTERN = Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
         @JvmField val ACTIONS: Set<String> = java.util.Set.of("listThreads", "markThreadRead", "readMainThread", "setMainThread", "readSession", "createThread",
@@ -56,11 +63,11 @@ internal class AgentGatewayProtocol private constructor() {
             "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "readAccount", "openAssistantConnection",
             "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
-            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
+            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events", "foreground",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
-            LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL,
+            LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL, LIVE_SEND_MESSAGE, LIVE_PROACTIVE_EVALUATE,
             "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev")
         /**
          * What the Proactivity page and the chat's proposal cards do on the event bus's user surface
@@ -85,6 +92,10 @@ internal class AgentGatewayProtocol private constructor() {
         }
 
         fun isDraftAction(action: String): Boolean = action in DRAFT_ACTIONS
+
+        /** Whether [method] takes one of the provider's shared call slots; the proactive judge has its own. */
+        @JvmStatic
+        fun usesSharedSlots(method: String): Boolean = method != LIVE_PROACTIVE_EVALUATE
 
         private fun draftRequest(action: String, json: String): JSONObject {
             val input = try { JSONObject(json) } catch (_: org.json.JSONException) { throw IOException("INVALID_ARGUMENT") }
@@ -115,6 +126,8 @@ internal class AgentGatewayProtocol private constructor() {
         @Throws(Exception::class)
         fun request(action: String, json: String?): JSONObject {
             if (!ACTIONS.contains(action)) throw IOException("UNSUPPORTED_ACTION")
+            // Every field of the judge's arguments is bounded, so an oversized one is simply invalid.
+            if (action == LIVE_PROACTIVE_EVALUATE) return LiveProactiveJudge.request(json?.takeIf { it.length <= MAX_REQUEST })
             val jsonText = json ?: "{}"
             if (jsonText.length > limit(action)) throw IOException("REQUEST_TOO_LARGE")
             if (isDraftAction(action)) return draftRequest(action, jsonText)
@@ -276,8 +289,8 @@ internal class AgentGatewayProtocol private constructor() {
                 "audioCommand" -> java.util.Set.of("matterId", "requestId", "operation", "sessionId", "purpose", "language", "profileId", "targetLanguage", "targetPackage", "recordAudio")
                 "getWorkspaces" -> if (input.has("scope")) java.util.Set.of("scope") else java.util.Set.of("threadId")
                 "resumeThread", "markThreadRead" -> java.util.Set.of("threadId")
-                "sendMessage" -> java.util.Set.of("threadId", "text", "requestId")
-                "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId")
+                "sendMessage", LIVE_SEND_MESSAGE -> java.util.Set.of("threadId", "text", "requestId")
+                "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId", "sameTurn")
                 "interrupt" -> java.util.Set.of("threadId", "turnId")
                 "cancelQueued" -> java.util.Set.of("threadId", "taskId")
                 "readTaskDetail" -> setOf("taskId")
@@ -293,7 +306,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
                 "decide" -> java.util.Set.of("state", "questions")
                 "generateUi" -> java.util.Set.of("requestId", "instructions", "prompt", "catalogVersion")
-                "panels", "cardView", "events" -> java.util.Set.of("operation", "args")
+                "panels", "cardView", "events", "foreground" -> java.util.Set.of("operation", "args")
                 "setSystemAi" -> java.util.Set.of("enabled")
                 "bindSystemAi" -> java.util.Set.of("scene", "group")
                 "bindSystemAiModel" -> java.util.Set.of("scene", "model")
@@ -319,6 +332,7 @@ internal class AgentGatewayProtocol private constructor() {
             if (fields.contains("subscriptionId")) requireId(input, "subscriptionId")
             if (fields.contains("taskId") && !Pattern.matches("[0-9]{1,20}", text(input, "taskId", 20))) throw IOException("INVALID_TASK_ID")
             if (fields.contains("expectedTurnId")) text(input, "expectedTurnId", 160)
+            if (input.has("sameTurn") && input.get("sameTurn") !is Boolean) throw IOException("INVALID_ARGUMENT")
             if (fields.contains("turnId")) text(input, "turnId", 160)
             if (action == "answer") {
                 requireId(input, "key")
@@ -348,6 +362,10 @@ internal class AgentGatewayProtocol private constructor() {
             }
             if (action == "panels" || action == "cardView") {
                 text(input, "operation", 32)
+                input.getJSONObject("args")
+            }
+            if (action == "foreground") {
+                if (text(input, "operation", 16) !in setOf("status", "audit", "stop")) throw IOException("UNSUPPORTED_OPERATION")
                 input.getJSONObject("args")
             }
             if (action == "events") {

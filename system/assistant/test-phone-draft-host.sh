@@ -13,6 +13,9 @@ mkdir -p "$task_out/classes" "$task_out/android-classes"
   system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
   system/assistant/broker/org/agentos/lab/PhoneDraftTarget.java \
   system/assistant/broker/org/agentos/lab/PhoneDraftHandoff.java \
+  system/assistant/broker/org/agentos/lab/ForegroundPlatform.java \
+ system/assistant/broker/org/agentos/lab/BrokerUiAutomation.java \
+ system/assistant/broker/org/agentos/lab/PhoneTextInput.java \
   system/assistant/tests/org/agentos/lab/PhoneDraftRootAvailabilityTest.java
 "$JDK/bin/java" -cp "$task_out/android-classes:$ANDROID_JAR" org.agentos.lab.PhoneDraftRootAvailabilityTest
 echo 'Foreground draft host tests and Android adapter compilation passed; no device was changed.'

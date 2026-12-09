@@ -6,7 +6,7 @@ import {
 } from './appPermissions.ts';
 import {permissionTextFor} from '../i18n/permissions.ts';
 
-const none = {'memory.read': false, 'memory.write': false, 'taku.control': false, 'taku.root': false, 'taku.agent.invoke': false};
+const none = {'memory.read': false, 'memory.write': false, 'taku.control': false, 'taku.root': false, 'taku.agent.invoke': false, 'hardware.camera.read': false, 'hardware.peripheral.io': false, 'hardware.sensor.read': false};
 const scopes = (partial = {}) => ({...none, ...partial});
 const app = (packageName, overrides = {}) => ({
   packageName, label: packageName.split('.').pop(), versionName: '1.0', versionCode: 1, enabled: true, certSha256: 'abc',
@@ -16,7 +16,8 @@ const snapshot = (overrides = {}) => ({revision: 3, mode: 'manual', allowRootInY
 
 test('contract constants match the gateway literals', () => {
   assert.deepEqual(PERMISSION_MODES, ['deny', 'manual', 'auto', 'yolo']);
-  assert.deepEqual(PERMISSION_SCOPES, ['memory.read', 'memory.write', 'taku.control', 'taku.agent.invoke', 'taku.root']);
+  assert.deepEqual(PERMISSION_SCOPES, ['memory.read', 'memory.write', 'taku.control', 'taku.agent.invoke',
+    'hardware.camera.read', 'hardware.peripheral.io', 'hardware.sensor.read', 'taku.root']);
 });
 
 test('a valid snapshot is normalized and unknown fields are dropped', () => {
@@ -113,7 +114,7 @@ test('Block mode shows the AI-actions exception and lets the user revoke it, not
   assert.equal(scopeEditable(deny, 'taku.agent.invoke', app('com.none')), false, 'Block mode grants nothing from here');
   assert.equal(scopeNote(deny, excepted, 'taku.agent.invoke'), 'blockException');
   assert.equal(scopeNote(deny, excepted, 'memory.read'), 'savedPaused', 'other stored grants are shown as inactive');
-  assert.deepEqual(accessSummary(excepted.effectiveScopes), {memory: 'none', control: false, agent: true, root: false});
+  assert.deepEqual(accessSummary(excepted.effectiveScopes), {memory: 'none', control: false, agent: true, hardware: false, root: false});
   assert.deepEqual(filterApps([excepted, app('com.none')], '', 'allowed').map(entry => entry.packageName), ['com.chat']);
   const en = permissionTextFor('en'), zh = permissionTextFor('zh');
   assert.ok(en('note.blockException').includes('blocked'));
@@ -141,7 +142,8 @@ test('scope notes explain every gap between the explicit choice and the enforced
 });
 
 test('summaries, root exposure, mode bodies and audit actors', () => {
-  assert.deepEqual(accessSummary(scopes({'memory.read': true, 'taku.control': true})), {memory: 'read', control: true, agent: false, root: false});
+  assert.deepEqual(accessSummary(scopes({'memory.read': true, 'taku.control': true})), {memory: 'read', control: true, agent: false, hardware: false, root: false});
+  assert.equal(accessSummary(scopes({'hardware.peripheral.io': true})).hardware, true);
   assert.equal(accessSummary(scopes({'taku.agent.invoke': true})).agent, true);
   assert.equal(accessSummary(scopes({'memory.read': true, 'memory.write': true})).memory, 'readWrite');
   assert.equal(accessSummary(scopes({'memory.write': true})).memory, 'write');

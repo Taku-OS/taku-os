@@ -21,8 +21,14 @@ final class SystemAi {
 final class TaskBroker { static String read(File file) throws Exception { return Files.readString(file.toPath()); } }
 final class NativeBridge { static final ByokProviders byok = new ByokProviders(); }
 final class ByokProviders {
+  static final String GEMINI_FILE = "gemini-live.json";
+  static final String MOSS_FILE = "moss.json";
+  boolean hasKeyFile(String name) { return false; }
   JSONObject falSettings() { return new JSONObject().put("configured", false); }
   JSONObject geminiSettings() { return falSettings(); }
+  JSONObject mossSettings() { return falSettings(); }
+  void mossControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
+  JSONObject mossCredential() { throw new AssertionError("credential read"); }
   JSONObject falControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   void liveControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   JSONObject falCredential() { throw new AssertionError("credential read"); }

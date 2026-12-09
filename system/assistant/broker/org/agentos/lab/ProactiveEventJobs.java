@@ -57,6 +57,7 @@ final class ProactiveEventJobs {
                 .put("foreground", FOREGROUND).put("screenshot", "").put("createdAt", now)
                 .put("conversationId", wake.getString("threadId")).put("permissionMode", permission)
                 .put("eventWake", new JSONObject().put("taskId", wake.getString("taskId")).put("kind", wake.getString("kind"))
+                        .put("originTurnId", binding.optString("originTurnId"))
                         .put("bindingId", binding.getString("id")).put("source", binding.getString("source"))
                         .put("matchKey", binding.getString("matchKey")).put("cadence", binding.getString("cadence"))
                         .put("eventIds", wake.getJSONArray("eventIds")));
@@ -69,11 +70,17 @@ final class ProactiveEventJobs {
         if (!request.isFile()) write(request, request(wake, now).toString());
         JSONObject saved = new JSONObject(read(request));
         boolean auto = wake.getString("kind").equals("wake");
-        if (!new File(directory, "state.json").isFile()) state(directory, saved, auto ? "queued" : "needs_user", auto ? QUEUED : PROPOSED);
+        if (!new File(directory, "state.json").isFile()) state(directory, saved, auto ? "queued" : "needs_user", auto ? QUEUED : proposalMessage(wake));
         // TaskBroker announces a queued job itself when it starts; only a proposal needs the user now.
         if (auto) {
             if (!new File(directory, "ready").exists()) write(new File(directory, "ready"), "1");
         } else notify.accept(wake.getString("taskId"));
+    }
+
+    /** Show the user's binding label on the confirmation card/notification without interpreting event data. */
+    static String proposalMessage(JSONObject wake) {
+        String label = wake.optJSONObject("binding") == null ? "" : wake.optJSONObject("binding").optString("label");
+        return label.isEmpty() ? PROPOSED : label + "\n" + PROPOSED;
     }
 
     /** The user confirmed a proposal: apply the permission they chose and let TaskBroker run it. */
@@ -111,7 +118,7 @@ final class ProactiveEventJobs {
         File request = new File(directory, "request.json");
         JSONObject saved = request.isFile() ? new JSONObject(read(request)) : request(wake, now);
         if (new File(directory, "ready").exists() || new File(directory, "done").exists()) return;
-        state(directory, saved, "needs_user", PROPOSED);
+        state(directory, saved, "needs_user", proposalMessage(wake));
         notify.accept(wake.getString("taskId"));
     }
 

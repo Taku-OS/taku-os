@@ -21,6 +21,24 @@ final class PhoneNativeTools {
     .put("fields",new JSONObject().put("type","array").put("minItems",1).put("maxItems",8).put("items",field))
     .put("confirmLabel",string(40))
     .put("returnTo",new JSONObject().put("type","string").put("maxLength",300))));
+  tools.getJSONObject(1).getJSONObject("inputSchema").getJSONObject("properties")
+    .put("foregroundActionId",string(100).put("description","Exact proposal ID returned by foreground_act; copy its confirm_action card unchanged."));
+  tools.put(tool("foreground_observe","Observe the current main-screen App: screenshot, redacted UI tree and short-lived frameId. Protected or locked screens are denied. This does not acquire control.",new JSONObject()));
+  tools.put(tool("foreground_start","Start main-screen control with visible glow and Take Over. Pass explicit true when the user asked you to open, show or use an App for them (e.g. \"open Xiaohongshu\"): that is an explicit main-screen request even without the words \"main screen\". Do not start it for work you do on your own to reach a goal; use request_apps/open_app on a background screen. Requires a fresh observed frame. Navigation or manual App changes end ownership; observe and start again on the destination.",new JSONObject().put("frameId",string(100)).put("explicit",new JSONObject().put("type","boolean"))));
+  JSONObject foregroundAction=new JSONObject().put("frameId",string(100))
+    .put("action",new JSONObject().put("type","string").put("enum",new JSONArray(java.util.List.of("tap","swipe","type","back","home","recents","switch","open"))))
+    .put("x",new JSONObject().put("type","integer")).put("y",new JSONObject().put("type","integer"))
+    .put("toX",new JSONObject().put("type","integer")).put("toY",new JSONObject().put("type","integer"))
+    .put("durationMs",new JSONObject().put("type","integer").put("minimum",50).put("maximum",2000))
+    .put("nodeId",string(200)).put("text",string(500).put("minLength",0)).put("packageName",string(200))
+    .put("taskId",new JSONObject().put("type","integer")).put("confirmationId",string(100))
+    .put("effect",new JSONObject().put("type","string").put("enum",new JSONArray(java.util.List.of("navigate","edit","payment","send","delete"))))
+    .put("confirmationDetails",string(500));
+  tools.put(tool("foreground_act","Act on the current main-screen frame. For tap/swipe/type, declare effect: navigate/edit for ordinary interaction; payment/send/delete for consequential actions, including image-only buttons and swipe-to-delete. Consequential actions need confirmationDetails with the actual target, amount/message/items and material terms. Never label them navigate/edit to skip confirmation. Known pay/send/delete controls independently require confirmation. Ask mode also confirms other actions. When a confirm_action card is returned, pass it unchanged and await the real response; observe/start again, then send the identical action with its confirmationId. Never invent a receipt. Dispatch consumes the frame; stale frames are rejected. Coordinates are full-display pixels; screenshot origin locates the app image.",foregroundAction,"frameId","action"));
+  tools.put(tool("open_foreground_app","Open a launchable App on the MAIN display, after foreground_observe and foreground_start. Default for \"open X\" / \"show me X\" requests the user wants to see. This is separate from open_app, which operates on held background displays. Opening a new App ends the old foreground ownership; observe the destination before acting. APP_ON_BACKGROUND_DISPLAY: the App is still on a background screen; if this conversation holds it, release_apps it, then observe/start/open again; otherwise tell the user (screen_status) instead of retrying. Ask mode returns a confirm_action proposal; after the real response, observe/start again and pass its confirmationId.",new JSONObject().put("frameId",string(100)).put("packageName",string(200)).put("confirmationId",string(100)),"frameId","packageName"));
+  tools.put(tool("foreground_stop","Immediately return main-screen control to the user.",new JSONObject()));
+  tools.put(tool("foreground_status","Read main-screen ownership, protection settings and optionally Android recent tasks.",new JSONObject().put("recents",new JSONObject().put("type","boolean")),new String[0]));
+  tools.put(tool("foreground_audit","Read seven-day main-screen audit records. Screenshots and typed content are never stored in the audit.",new JSONObject().put("limit",new JSONObject().put("type","integer").put("minimum",1).put("maximum",1000)),new String[0]));
   tools.put(tool("prepare_foreground_draft","Only when the user explicitly requested an unsent reply draft: set text in the already open original conversation on display 0. Exact foreground package and visible conversation title must match; an existing different draft is preserved. This does not navigate, click Send, press Enter, invoke an IME action, or send a message. Report success only when draftPrepared is true and sent is false. If the conversation cannot be verified, ask the user to open it; do not work around the check.",new JSONObject()
     .put("packageName",string(200)).put("conversationTitle",string(160)).put("text",string(4000))));
   tools.put(tool("device_info","Read actual Android version, model and independent display id.",new JSONObject()));
@@ -30,6 +48,9 @@ final class PhoneNativeTools {
     .put("limit",new JSONObject().put("type","integer").put("minimum",1).put("maximum",50))));
   JSONObject packages = new JSONObject().put("type", "array").put("minItems", 1)
     .put("maxItems", DedicatedScreens.MAX_APPS_PER_REQUEST).put("items", string(200));
+  tools.put(tool("save_video", "Download an authorized HTTPS MP4 to Movies/Taku, verify bytes and header, scan into the gallery and post a completion notification. No screen required. Use the same stableId (app/job/output) on every resume: repeats return the same mediaUri without another download. One delivery per caller at a time, with a 1 GiB and 128-video gallery quota per caller. maxBytes defaults to 268435456 and cannot exceed it. Retries transient transfers at most three attempts; never generates or purchases media. Returns mediaUri, devicePath, bytes, reused, scanned and notificationPosted (false when notifications are disabled). Signed URLs are private; never include them in receipts.",
+    new JSONObject().put("url",string(8192)).put("stableId",string(200))
+      .put("maxBytes",new JSONObject().put("type","integer").put("minimum",16).put("maximum",268435456)),new String[]{"url","stableId"}));
   tools.put(tool("request_apps",
     "Get the Apps a step needs before touching the phone: every App the step keeps open at once (e.g. X and the Y"
       + " you share into). You get all or none; if another thread holds one, the call queues until you hold them all."
@@ -75,7 +96,7 @@ final class PhoneNativeTools {
       + " (10–1800 seconds; default 600). Stop, release and existing ownership rules still apply. Verify the visible viewer; dispatch alone is not proof.",
     new JSONObject().put("durationSeconds",new JSONObject().put("type","integer")
       .put("minimum",10).put("maximum",1800)),new String[0]));
-  tools.put(tool("open_app","Open an App you hold from request_apps on this exact background screen. A successful turn that leaves the App open without later screen actions keeps it available for preview or takeover; observe_background does not change this. release_apps closes Apps you no longer need.",new JSONObject().put("packageName",new JSONObject().put("type","string"))));
+  tools.put(tool("open_app","Open an App you hold from request_apps on this exact background screen, for work you do yourself to reach a goal. When the user just asks to open or see an App, use open_foreground_app on the main screen instead. A successful turn that leaves the App open without later screen actions keeps it available for preview or takeover; observe_background does not change this. release_apps closes Apps you no longer need.",new JSONObject().put("packageName",new JSONObject().put("type","string"))));
   tools.put(tool("open_yelp_search",
     "Open Yelp's native search for an exact query and location on the independent execution screen. "
       + "Use when the visible Yelp search form cannot complete the query. Requires holding Yelp from request_apps. "
@@ -160,7 +181,7 @@ final class PhoneNativeTools {
   tools.put(ProactiveEvents.definition());
   tools.put(AudioBridge.definition());
   tools.put(PhoneSurf.definition());
-  return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Actions use the server-assigned per-thread execution screen; the model cannot select another thread's screen. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",tools));
+  return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Pick the screen by who the App is for: a user request to open, show or use an App for them (e.g. \"open Xiaohongshu\") is an explicit main-screen request and runs on display 0 via foreground_observe/start/act and open_foreground_app, with fresh frames and visible Take Over; work you do yourself to reach a goal (lookups, comparisons, editing, background collection) runs on the server-assigned BScreen via request_apps/open_app. A screen the user names wins. Never select another thread's screen. open_app remains a BScreen operation. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",tools));
  }
  static JSONObject string(int max)throws Exception{return new JSONObject().put("type","string").put("minLength",1).put("maxLength",max);}
  private static JSONObject notebookEntryId()throws Exception{return string(64).put("minLength",64).put("pattern","^[0-9a-f]{64}$");}
@@ -211,6 +232,12 @@ final class PhoneNativeTools {
  static Dispatch bindForDispatch(JSONObject call,boolean approved) {
   DiningBookingInput.Request booking = bookingTurns.scope(call, CodexAppServer.currentRequest, CodexAppServer.activeThread);
   return () -> {
+   if(ForegroundControl.tool(toolName(call))) {
+    JSONObject result=ForegroundControl.nativeCall(call);
+    JSONObject screenshot=result.optJSONObject("screenshot");
+    if(screenshot!=null){result.remove("screenshot");return image(result,"image/png",Base64.getDecoder().decode(screenshot.getString("base64")));}
+    return text(result.toString());
+   }
    PhoneActionObservation observation=observedAction(call)?new PhoneActionObservation(call,approved,ACTION_RECEIPTS):null;
    try{return execute(call,booking,observation);}
    catch(Exception error){
@@ -247,6 +274,7 @@ final class PhoneNativeTools {
    catch(InterruptedException stopped){throw stopped;}
    catch(Exception invalid){return PhoneSurf.failure(invalid);}
   }
+  if(name.equals("save_video"))return text(MediaDeliveryBridge.save(args).toString());
   if(name.equals("apps"))return text(PhoneAppCatalog.query(args).toString());
   if(name.equals("notebook_recall")){
    if(args.has("purpose")){
@@ -268,7 +296,7 @@ final class PhoneNativeTools {
   if(name.equals("memory_get"))return text(MemoryBridge.provider("get",new JSONObject().put("id",args.getString("id"))).toString());
   if(name.equals("matter"))return text(MatterBridge.control(new JSONObject(args.toString()).put("threadId",p.getString("threadId"))).toString());
   if(name.equals("events")){
-   try{return text(ProactiveEvents.shared().tool(p.getString("threadId"),args).toString());}
+   try{return text(ProactiveEvents.shared().tool(p.getString("threadId"),p.optString("turnId"),args).toString());}
    catch(IllegalArgumentException|IllegalStateException|SecurityException|IOException refused){return failure(refused.getMessage()==null?"EVENT_REQUEST_REJECTED":refused.getMessage());}
   }
   if(name.equals("audio"))return text(AudioBridge.control(new JSONObject(args.toString()).put("threadId",p.getString("threadId"))).toString());

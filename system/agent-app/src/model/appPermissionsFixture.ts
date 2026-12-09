@@ -74,10 +74,9 @@ export function fixtureEffectiveScopes(mode: PermissionMode, allowRootInYolo: bo
       if (manual) return {...manual};
       return grant ? {...emptyScopes(), 'memory.read': grant.scopes['memory.read'], 'taku.control': grant.scopes['taku.control']} : emptyScopes();
     case 'yolo': {
-      const open: ScopeGrantMap = {'memory.read': true, 'memory.write': true, 'taku.control': true, 'taku.root': allowRootInYolo, 'taku.agent.invoke': true};
+      const open: ScopeGrantMap = {...emptyScopes(), 'memory.read': true, 'memory.write': true, 'taku.control': true, 'taku.root': allowRootInYolo, 'taku.agent.invoke': true};
       if (!manual) return open;
-      return {'memory.read': manual['memory.read'], 'memory.write': manual['memory.write'], 'taku.control': manual['taku.control'],
-        'taku.root': allowRootInYolo || manual['taku.root'], 'taku.agent.invoke': manual['taku.agent.invoke']};
+      return {...manual, 'taku.root': allowRootInYolo || manual['taku.root']};
     }
   }
 }

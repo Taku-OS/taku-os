@@ -52,10 +52,11 @@ public final class SystemAiConfigCacheTest {
         check(!racing.get(loader).getBoolean("enabled"), "the next caller reads again instead of the stale value");
         check(loads.get() == before + 1, "the value read during the write was not cached");
 
-        // A failing load is not cached.
+        // Failures are not cached.
         SystemAiConfigCache failing = new SystemAiConfigCache(2000, () -> now[0]);
         boolean failed = false;
-        try { failing.get(() -> { throw new RuntimeException("settings down"); }); } catch (RuntimeException expected) { failed = true; }
+        try { failing.get(() -> { throw new java.io.IOException("settings unavailable"); }); }
+        catch (java.io.IOException expected) { failed = true; }
         check(failed, "a failed load propagates");
         check(failing.get(loader) != null, "and the next read tries again");
 

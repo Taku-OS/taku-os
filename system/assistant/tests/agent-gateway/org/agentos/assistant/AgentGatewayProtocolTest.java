@@ -129,6 +129,11 @@ public final class AgentGatewayProtocolTest {
             rejects(() -> AgentGatewayProtocol.request(action, new JSONObject(live.toString()).put("text", " ").toString()));
             rejects(() -> AgentGatewayProtocol.request(action, new JSONObject(live.toString()).put("text", "x".repeat(16001)).toString()));
         }
+        // Live Talk's proactive judge: whitelisted, exact arguments only (full coverage in LiveProactiveJudgeTest).
+        JSONObject judge = new JSONObject().put("sessionId", "live-1").put("style", "helpful").put("seq", 0);
+        check(AgentGatewayProtocol.request("live/proactiveEvaluate", judge.toString()).similar(judge));
+        rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("live/proactiveEvaluate", new JSONObject(judge.toString()).put("threadId", THREAD).toString()));
+        check(!AgentGatewayProtocol.usesSharedSlots("live/proactiveEvaluate") && AgentGatewayProtocol.usesSharedSlots("live/sendMessage"));
         rejects(() -> AgentGatewayProtocol.request("rpc", "{}"));
         rejects(() -> AgentGatewayProtocol.request("sendMessage", new JSONObject(send.toString()).put("command", "sh").toString()));
         rejects(() -> AgentGatewayProtocol.request("sendMessage", new JSONObject(send.toString()).put("text", " ").toString()));
@@ -193,6 +198,11 @@ public final class AgentGatewayProtocolTest {
         check(AgentGatewayProtocol.request("reorderSystemAi", "{\"group\":\"memory\",\"members\":[\"a\",\"b\"]}").getJSONArray("members").length()==2);
         rejects(() -> AgentGatewayProtocol.request("steer", new JSONObject().put("threadId", THREAD)
                 .put("expectedTurnId", "turn-1").put("text", "extra").toString()));
+        // CON-518: sameTurn (optional boolean) limits a steer to its expected turn, with no publish-after-turn fallback.
+        check(AgentGatewayProtocol.request("steer", new JSONObject().put("threadId", THREAD).put("expectedTurnId", "turn-1")
+                .put("text", "extra").put("requestId", THREAD).put("sameTurn", true).toString()).getBoolean("sameTurn"));
+        rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("steer", new JSONObject().put("threadId", THREAD)
+                .put("expectedTurnId", "turn-1").put("text", "extra").put("requestId", THREAD).put("sameTurn", "yes").toString()));
         rejects(() -> AgentGatewayProtocol.request("cancelQueued", new JSONObject().put("threadId", THREAD)
                 .put("taskId", "../ready").toString()));
         check(AgentGatewayProtocol.request("cancelQueued", new JSONObject().put("threadId", THREAD)

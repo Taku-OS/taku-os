@@ -41,12 +41,13 @@ Responses over 256 KiB return `{ok:true,resultUri:"content://org.agentos.assista
 | `composer/restoreTask` | `{threadId,expectedRevision,taskId,afresh?}` | Restore the failed task's prompt and attachments into that conversation's empty draft. With `afresh:true`, restore into the empty new-conversation draft and pass that draft's revision. `threadId` still identifies the failed task's conversation. |
 | `composer/options/read`, `composer/options/write` | `{threadId}` or `{threadId,options}` | `{threadId,options,effective,models}`. `null` removes a thread override. |
 | `sendMessage` | `{threadId,text,requestId}` | `{threadId,requestId,taskId?,state,code?,replayed,createdAt}` |
-| `steer` | `{threadId,text,expectedTurnId,requestId}` | Durable `{requestId,threadId,state,code?,result?,replayed,createdAt}`; exact current turn required |
+| `steer` | `{threadId,text,expectedTurnId,requestId,sameTurn?}` | Durable `{requestId,threadId,state,code?,result?,replayed,createdAt}`; exact current turn required |
 | `interrupt` | `{threadId,turnId}` | Native `turn/interrupt` result; pauses an active goal before interruption |
 | `cancelQueued` | `{threadId,taskId}` | `{threadId,taskId,cancellationRequested:true}`; same-thread queued task only; a started turn requires `interrupt` |
-| `live/task-read` | `{threadId,taskId,requestId,text}` | `{taskId,state,terminal,needsUser,cancellationRequested,turnId?,goalActive?,reply?,replyTruncated?}` for the exact published `sendMessage` receipt |
+| `live/task-read` | `{threadId,taskId,requestId,text}` | `{taskId,state,terminal,needsUser,cancellationRequested,turnId?,goalActive?,progress?,stepCount?,reply?,replyTruncated?}` for the exact published `sendMessage` receipt |
 | `live/task-replace` | `{threadId,taskId,requestId,text}` | Same task snapshot after requesting cancellation of an owned read-only query. It never submits the replacement. |
 | `live/task-cancel` | `{threadId,taskId,requestId,text}` | Same task snapshot after explicit cancellation of an owned task, regardless of its permission mode. A finished task returns its actual terminal snapshot. |
+| `live/sendMessage` | `{threadId,text,requestId}` plus extras `screenshot` (read-only `ParcelFileDescriptor` of a PNG) | Same durable receipt as `sendMessage`; the image becomes the task's context image |
 | `answer` | `{threadId,key,response}` | Native response receipt; supported pending request must belong to the same thread |
 | `getWorkspaces` | `{threadId}` or `{scope:"home"}` | `{schema:"taku.agent-workspaces/1",screens:[lease with previewUri]}` |
 | `openWorkspace` | `{threadId,screenKey,generation,source?,allocationId?,takeControl?}` | `{opened:true}` after the viewer launch. Home can pass `takeControl:true` with `source:"home"` and `allocationId`. |
@@ -118,7 +119,9 @@ The server rejects a new publication while this session has a published TaskBrok
 
 The Live Talk task actions require the original `sendMessage` text and request ID. The gateway checks their immutable receipt and the published task request. The broker checks the task state, terminal marker, and task/thread/turn runtime binding. Composer submissions, panel continuations, and steer receipts do not establish Live Talk ownership. All three actions require unlocked Android user 0 and the existing signed Agent caller.
 
-`live/task-read` leaves the task unchanged. `terminal:true` requires the task's matching `done` marker. `needsUser` reports a pending request from the bound turn or the terminal `needs_user` state. `goalActive` is present when the broker has a goal observation. A completed task can return its final public `reply`, limited to 4000 UTF-16 code units without splitting a surrogate pair. `replyTruncated` reports truncation. Failed and cancelled tasks do not return a completion reply.
+`live/sendMessage` is Live Talk's `sendMessage` with the screen the user is sharing. The descriptor must be opened read-only and decode as an image of at most 16 MiB and 16,777,216 pixels; otherwise it fails with `INVALID_CAPTURE`. Without the descriptor, while `assist_screenshot_enabled` is 0, or while the device is locked it fails with `SCREENSHOT_UNAVAILABLE` before any receipt is written. The image is stored as the request's screenshot and the message follows the ordinary `sendMessage` receipt, replay and `composer/receipt` lookup, so the live task actions apply unchanged. A rejected or queued request discards the screenshot; other request screenshots are swept after an hour.
+
+`live/task-read` leaves the task unchanged. `terminal:true` requires the task's matching `done` marker. `needsUser` reports a pending request from the bound turn or the terminal `needs_user` state. `goalActive` is present when the broker has a goal observation. While a bound turn is non-terminal, `progress` (bounded to 400 UTF-16 code units) summarizes the live execution step, plan hint, latest intermediate note, or non-secret pending user question (`isSecret` questions report only that private input is needed on screen), and `stepCount` counts observed tool steps for that turn. A completed task can return its final public `reply`, limited to 4000 UTF-16 code units without splitting a surrogate pair. `replyTruncated` reports truncation. Failed and cancelled tasks do not return a completion reply.
 
 `live/task-cancel` explicitly requests cancellation of an owned Live Talk task, regardless of its saved permission mode or current phone policy. `live/task-replace` requires saved `permissionMode:"readOnly"` and, for a running task, the current read-only phone policy. Neither action submits a replacement.
 
@@ -130,7 +133,7 @@ Live task errors include `LIVE_TASK_UNCONFIRMED` for a missing or unresolved rec
 
 Same-thread preflight and publication are serialized through a session gate. Receipt reservation/finalization hold only the receipt lock; MatterRuntime releases its monitor before submission callbacks. Audio invalidations use an asynchronous serial dispatcher, so observer callbacks do not retain the audio owner's monitor.
 
-`steer` also requires a stable UUID `requestId`. Its receipt is persisted before calling `turn/steer`; an accepted reply returns `state:"accepted"` and the original result. If the preflight proves the expected turn changed, or the pinned native runtime explicitly returns JSON-RPC `-32600` / `no active turn to steer`, the gateway first confirms the thread is idle and the previous queued task is finished, then publishes the same message as the next task. Its durable receipt retains the original request ID and records the queued task ID. A repeated call reconciles a published task through its `ready` marker without publishing twice. A transport error or other native error remains `deliveryUnknown`; repeating that same ID returns the receipt without issuing the mutation again. Existing unknown receipts cannot be converted to a new task without evidence that the old mutation was not delivered. Reusing an ID with different text or turn fails.
+`steer` also requires a stable UUID `requestId`. Its receipt is persisted before calling `turn/steer`; an accepted reply returns `state:"accepted"` and the original result. If the preflight proves the expected turn changed, or the pinned native runtime explicitly returns JSON-RPC `-32600` / `no active turn to steer`, the gateway first confirms the thread is idle and the previous queued task is finished, then publishes the same message as the next task. Its durable receipt retains the original request ID and records the queued task ID. A repeated call reconciles a published task through its `ready` marker without publishing twice. A transport error or other native error remains `deliveryUnknown`; repeating that same ID returns the receipt without issuing the mutation again. Existing unknown receipts cannot be converted to a new task without evidence that the old mutation was not delivered. Reusing an ID with different text or turn fails. With `sameTurn:true` (a boolean; Live Talk uses it for a revised MOSS-Live async task), there is no such fallback: a changed or ended turn returns `state:"notSent",code:"TURN_CHANGED"` and nothing is published.
 
 Use `{scope:"home"}` by itself to list all eligible Home screens in broker order. The
 broker publishes `homePreviewEligible` on its workspace rows. Home uses this list for
@@ -205,3 +208,22 @@ to read the session list in the same run. Compare `homeScreens` by screen identi
 status with the eligible rows from the Agent's `workspaces/list` command.
 
 `previewSamples` accepts 1–10 (default 1) and records per-sample catalog/JPEG timings, verified counts and failure phase without conversation contents. Save the instrumentation JSON with the APK hashes and device build fingerprint. `passed:true` covers only the reported checks. `previewVerified:false` or `workspaceCount:0` means frame transport remains unverified. `largeResultPipeExercised:false` means the actual history did not exercise the oversized-result path. These are not UI layout, live streaming, mutation, Pixel or ROM acceptance; those need separate evidence from the actual APK.
+
+Live event continuations: a `taku_phone.events` one-shot wait records its origin from the
+native calling turn, not from tool arguments. `live/task-read` follows only that exact
+wait chain in the same conversation (at most 32 links), preserving the original
+`taskId` and `turnId`. A pending timer/materialization returns `state:"waiting_event"`,
+`terminal:false`, `continued:true`; a materialized continuation also supplies
+`continuationTaskId` and `continuationTurnId`, with its real progress, pending question
+and final reply. An intermediate "wait registered" reply is not a completed outcome.
+A read-only event wake stays read-only. `live/task-cancel` / `live/task-replace` return
+`LIVE_TASK_CONTINUED` for this chain: control the new task in its original chat.
+Live voice may relay only the already-supported non-secret question choices to the
+reported continuation turn; it cannot approve a spend/proposal or grant write access.
+When a wait exceeds its automatic-wake budget, its proposal has no `ready` marker
+or native turn. The bus's `proposed`/`snoozed` state projects as `needs_user` with a
+stable `pendingKey` and `continuationTaskId`; confirmation stays on screen in the
+original chat. `declined`/`expired` projects as terminal `cancelled`, with a reply
+explaining that automatic follow-up stopped and the provider job may still run.
+Confirming the proposal resumes observation of its queued task under the original
+receipt. Reading any of these states never starts or authorizes the follow-up.

@@ -14,6 +14,8 @@ final class ModelConnection {
     static final String BASE = "http://127.0.0.1:3425/v1";
     static final String WORKER_BASE = MagpieWorkerRelay.BASE_URL;
     private static String installedVersion;
+    static final long STREAM_IDLE_TIMEOUT_MS = 120_000;
+    static final int STREAM_MAX_RETRIES = 5, REQUEST_MAX_RETRIES = 4;
 
     static String version() {
         if (installedVersion == null) try {
@@ -145,6 +147,12 @@ final class ModelConnection {
             option(command, "model_providers.magpie.env_key", "TAKU_MAGPIE_WORKER_TOKEN");
             command.addAll(Arrays.asList("-c", "model_providers.magpie.requires_openai_auth=false",
                     "-c", "model_providers.magpie.supports_websockets=false"));
+            // A stream that goes quiet after 200 OK is dropped and retried after 2 minutes instead
+            // of the Codex default; retry counts are pinned so a Codex upgrade cannot change them.
+            command.addAll(Arrays.asList(
+                    "-c", "model_providers.magpie.stream_idle_timeout_ms=" + STREAM_IDLE_TIMEOUT_MS,
+                    "-c", "model_providers.magpie.stream_max_retries=" + STREAM_MAX_RETRIES,
+                    "-c", "model_providers.magpie.request_max_retries=" + REQUEST_MAX_RETRIES));
         }
         return command;
     }

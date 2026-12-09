@@ -24,7 +24,9 @@ class LicensePackaging(unittest.TestCase):
             self.assertTrue('/assets/licenses/fonts/' in entry['packagedSource'])
         bp = (ROOT / 'Android.bp').read_text()
         self.assertIn('"system/assistant/assets"', bp)
-        self.assertEqual(len(manifest['files']), 8)
+        music_bp = (ROOT / 'system/desktop-widgets/music/Android.bp').read_text()
+        self.assertIn('asset_dirs: ["assets"]', music_bp)
+        self.assertEqual(len(manifest['files']), 10)
 
     def test_runtime_archive_contains_exact_notices_and_is_immutable(self):
         with tempfile.TemporaryDirectory() as directory:

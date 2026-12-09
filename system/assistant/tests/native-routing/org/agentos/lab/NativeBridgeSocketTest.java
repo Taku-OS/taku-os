@@ -15,6 +15,9 @@ public final class NativeBridgeSocketTest {
         IntPredicate unexpected = uid -> { throw new AssertionError("Unexpected policy lookup: " + uid); };
         IntPredicate policy = uid -> uid == 10042;
         JSONObject state = new JSONObject().put("op", "state").put("uid", 0);
+        JSONObject foreground = new JSONObject().put("op", "foreground").put("callerUid",0);
+        check(NativeBridge.isCallerAuthorized(2000,foreground,unexpected),"shell foreground API");
+        check(!NativeBridge.isCallerAuthorized(10042,foreground,policy),"a granted app cannot forge foreground UID through the socket");
         JSONObject plugin = new JSONObject().put("op", "rpc").put("method", "plugin/list");
         check(NativeBridge.isCallerAuthorized(0, state, unexpected), "root");
         check(NativeBridge.isCallerAuthorized(1000, state, unexpected), "system");
@@ -50,6 +53,6 @@ public final class NativeBridgeSocketTest {
                 "unrecognized system service is refused without reading or a policy lookup");
         check(NativeBridge.readAuthorizedRequest(new ByteArrayInputStream(pluginBytes), 2000, unexpected) != null,
                 "shell plugin request needs no policy lookup");
-        System.out.println("NativeBridgeSocketTest passed (17 checks)");
+        System.out.println("NativeBridgeSocketTest passed (19 checks)");
     }
 }

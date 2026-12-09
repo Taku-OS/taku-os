@@ -1,0 +1,650 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "content://org.agentos.hardware.open-access/schema",
+  "title": "Taku hardware open-access contract",
+  "description": "ContentProvider.call(method, arg=json) returns Bundle.result JSON with ok. Camera frames never travel in JSON: they come from openFile pipes listed in `uri`, read with `content read --uri`. Implemented: status, camera/*, lease/*, estop, estop/clear. Planned (not implemented): usb/list, confirm/request, serial/*. Agents and ADB (UID 0/1000/2000) and platform-signed components pass; other apps need the user's App Permission Center grant.",
+  "$defs": {
+    "error": {
+      "type": "object",
+      "required": [
+        "ok",
+        "code",
+        "message"
+      ],
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "code": {
+          "enum": [
+            "CAMERA_UNAVAILABLE",
+            "CONFIRMATION_REQUIRED",
+            "DEVICE_LOCKED",
+            "DEVICE_NOT_FOUND",
+            "ESTOP_ACTIVE",
+            "INVALID_ARGUMENT",
+            "IO_ERROR",
+            "LEASE_EXPIRED",
+            "LEASE_NOT_FOUND",
+            "PERMISSION_DENIED",
+            "RESOURCE_BUSY",
+            "SENSOR_PRIVACY",
+            "UNSUPPORTED_DEVICE"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "leaseId": {
+      "type": "string",
+      "pattern": "^L[0-9]+$"
+    },
+    "ttlMs": {
+      "type": "integer",
+      "minimum": 200,
+      "maximum": 10000,
+      "default": 1000
+    },
+    "lease": {
+      "type": "object",
+      "required": [
+        "leaseId",
+        "kind",
+        "resource",
+        "uid",
+        "expiresInMs"
+      ],
+      "properties": {
+        "leaseId": {
+          "$ref": "#/$defs/leaseId"
+        },
+        "kind": {
+          "enum": [
+            "camera.stream",
+            "serial",
+            "ble.gatt",
+            "rfcomm",
+            "sensor.stream"
+          ]
+        },
+        "resource": {
+          "type": "string"
+        },
+        "uid": {
+          "type": "integer"
+        },
+        "expiresInMs": {
+          "type": "integer"
+        }
+      }
+    },
+    "usbDevice": {
+      "type": "object",
+      "required": [
+        "device",
+        "vendorId",
+        "productId",
+        "driver"
+      ],
+      "properties": {
+        "device": {
+          "type": "string",
+          "description": "Stable key usb:<vid>:<pid>:<serial or bus path>",
+          "pattern": "^usb:[0-9a-f]{4}:[0-9a-f]{4}:.+$"
+        },
+        "vendorId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{4}$"
+        },
+        "productId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{4}$"
+        },
+        "serial": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driver": {
+          "enum": [
+            "cdc-acm",
+            "ch34x",
+            "cp210x",
+            "ftdi",
+            null
+          ]
+        },
+        "interfaces": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
+  "methods": {
+    "status": {
+      "scope": "hardware.camera.read or hardware.peripheral.io",
+      "request": {
+        "type": "object"
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok",
+          "estop",
+          "locked",
+          "leases",
+          "camera"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "estop": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reason while latched"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "leases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/lease"
+            }
+          },
+          "camera": {
+            "type": "object",
+            "properties": {
+              "open": {
+                "type": "boolean"
+              },
+              "consumers": {
+                "type": "integer"
+              },
+              "readers": {
+                "type": "integer"
+              },
+              "lastLoss": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              }
+            }
+          },
+          "lastStop": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "reason, revoked, failed, elapsedMs (revocation), cameraClosedMs (camera released)"
+          }
+        }
+      }
+    },
+    "camera/info": {
+      "scope": "hardware.camera.read",
+      "request": {
+        "type": "object"
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok",
+          "consumerSizes",
+          "sensorOrientation"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "consumerSizes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9]+x[0-9]+$"
+            },
+            "description": "Sizes a consumer surface must use exactly"
+          },
+          "maxReaderLongSide": {
+            "type": "integer"
+          },
+          "sensorOrientation": {
+            "type": "integer",
+            "description": "Clockwise degrees to the natural orientation"
+          },
+          "timestampSource": {
+            "enum": [
+              "realtime",
+              "unknown",
+              "not-open"
+            ]
+          }
+        }
+      }
+    },
+    "camera/snapshot": {
+      "scope": "hardware.camera.read",
+      "request": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "enum": [
+              "jpeg",
+              "yuv"
+            ],
+            "default": "jpeg"
+          },
+          "settle": {
+            "type": "boolean",
+            "default": true,
+            "description": "On a cold camera, wait a few frames for exposure"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok",
+          "uri",
+          "width",
+          "height",
+          "timestampNanos"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "uri": {
+            "type": "string",
+            "description": "One-shot pipe, single frame record"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "timestampNanos": {
+            "type": "integer"
+          },
+          "format": {
+            "enum": [
+              "jpeg",
+              "yuv"
+            ]
+          },
+          "bytes": {
+            "type": "integer"
+          }
+        }
+      },
+      "notes": "The uri is readable once, by the same UID, for 60 s. A stop or lock while the snapshot waits fails it (ESTOP_ACTIVE / DEVICE_LOCKED); nothing taken afterwards is handed out. The reader picks the largest YUV size with a long side of at most 1280."
+    },
+    "camera/stream/open": {
+      "scope": "hardware.camera.read",
+      "request": {
+        "type": "object",
+        "properties": {
+          "fps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30,
+            "default": 10
+          },
+          "format": {
+            "enum": [
+              "jpeg",
+              "yuv"
+            ],
+            "default": "jpeg"
+          },
+          "queue": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "default": 2
+          },
+          "ttlMs": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 10000,
+            "default": 2000
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok",
+          "leaseId",
+          "uri"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "leaseId": {
+            "$ref": "#/$defs/leaseId"
+          },
+          "uri": {
+            "type": "string"
+          }
+        }
+      },
+      "notes": "Open the uri within max(ttlMs, 10 s). While the reader is open and keeps up, the lease stays alive even without frames; a reader holding the pipe without draining it expires after ttlMs; closing the reader ends the lease and releases the camera. Oldest frames drop when the queue is full. A stop or lock during camera start fails the call (ESTOP_ACTIVE / DEVICE_LOCKED)."
+    },
+    "camera/consumer/attach": {
+      "scope": "UID 0/1000/2000, platform-signed or same-certificate system components",
+      "request": {
+        "description": "extras: surface (Surface, one of camera/info consumerSizes), token (IBinder, death notification), events (optional Messenger, what=1 with data.reason on loss)"
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok",
+          "consumerId"
+        ],
+        "properties": {
+          "consumerId": {
+            "type": "string"
+          }
+        }
+      },
+      "notes": "The broker drops a consumer when its process dies, when it stops taking buffers (three lost buffers or 2.5 s without agent frames), when the phone locks, on emergency stop or camera loss; reasons CONSUMER_DIED, CONSUMER_STALLED, DEVICE_LOCKED, ESTOP or the loss code."
+    },
+    "camera/consumer/detach": {
+      "scope": "the consumer's own UID",
+      "request": {
+        "type": "object",
+        "required": [
+          "consumerId"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    "lease/heartbeat": {
+      "scope": "lease owner",
+      "request": {
+        "type": "object",
+        "required": [
+          "leaseId"
+        ],
+        "properties": {
+          "leaseId": {
+            "$ref": "#/$defs/leaseId"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok",
+          "expiresInMs"
+        ]
+      }
+    },
+    "lease/close": {
+      "scope": "lease owner",
+      "request": {
+        "type": "object",
+        "required": [
+          "leaseId"
+        ],
+        "properties": {
+          "leaseId": {
+            "$ref": "#/$defs/leaseId"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    "estop": {
+      "scope": "hardware.camera.read or hardware.peripheral.io",
+      "request": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok",
+          "revoked",
+          "failed",
+          "elapsedMs"
+        ]
+      },
+      "notes": "Revokes every lease (actuator safe stops first), drops every consumer, then releases the camera. Latched until the user confirms Clear on screen. P1 will also end the controlling turn's processes."
+    },
+    "estop/clear": {
+      "scope": "UID 0/1000/2000 or platform-signed",
+      "request": {
+        "type": "object"
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok",
+          "confirmed",
+          "pending"
+        ]
+      },
+      "notes": "Shows the on-screen confirmation (or its notification); the stop clears only when the user taps Clear."
+    },
+    "usb/list": {
+      "scope": "hardware.peripheral.io",
+      "request": {
+        "type": "object"
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok",
+          "devices",
+          "hostMode"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "hostMode": {
+            "type": "boolean",
+            "description": "false while the single USB-C port is a device port (wired ADB)"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/usbDevice"
+            }
+          }
+        }
+      },
+      "status": "planned (P1), not implemented"
+    },
+    "confirm/request": {
+      "scope": "hardware.peripheral.io",
+      "request": {
+        "type": "object",
+        "required": [
+          "resource",
+          "reason"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 200
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok",
+          "confirmed"
+        ],
+        "properties": {
+          "confirmed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "notes": "Shows the user a confirm_action prompt; physical control of a resource needs a confirmation for that caller and resource. Cleared by an emergency stop.",
+      "status": "planned (P1), not implemented"
+    },
+    "serial/open": {
+      "scope": "hardware.peripheral.io",
+      "request": {
+        "type": "object",
+        "required": [
+          "device",
+          "baud",
+          "safeStopHex"
+        ],
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "baud": {
+            "type": "integer",
+            "minimum": 300,
+            "maximum": 6000000
+          },
+          "ttlMs": {
+            "$ref": "#/$defs/ttlMs"
+          },
+          "safeStopHex": {
+            "type": "string",
+            "pattern": "^([0-9A-Fa-f]{2} ?){1,256}$",
+            "description": "Written before the port closes on close, expiry or emergency stop"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok",
+          "leaseId",
+          "rxUri",
+          "txUri"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "leaseId": {
+            "$ref": "#/$defs/leaseId"
+          },
+          "rxUri": {
+            "type": "string",
+            "description": "content read: raw bytes from the device"
+          },
+          "txUri": {
+            "type": "string",
+            "description": "content write: raw bytes to the device"
+          }
+        }
+      },
+      "status": "planned (P1), not implemented"
+    },
+    "serial/write": {
+      "scope": "lease owner",
+      "request": {
+        "type": "object",
+        "required": [
+          "leaseId",
+          "hex"
+        ],
+        "properties": {
+          "leaseId": {
+            "$ref": "#/$defs/leaseId"
+          },
+          "hex": {
+            "type": "string",
+            "maxLength": 8192
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "ok",
+          "written"
+        ]
+      },
+      "notes": "Low-rate convenience for one command; control loops use txUri.",
+      "status": "planned (P1), not implemented"
+    }
+  },
+  "streamRecord": {
+    "description": "Big-endian, repeated until the pipe closes",
+    "fields": [
+      {
+        "name": "magic",
+        "type": "u32",
+        "value": "0x544B4631 'TKF1'"
+      },
+      {
+        "name": "sequence",
+        "type": "u64"
+      },
+      {
+        "name": "timestampNanos",
+        "type": "i64"
+      },
+      {
+        "name": "width",
+        "type": "u32"
+      },
+      {
+        "name": "height",
+        "type": "u32"
+      },
+      {
+        "name": "format",
+        "type": "u32",
+        "values": {
+          "0x23": "YUV_420_888 (I420 packed)",
+          "0x100": "JPEG"
+        }
+      },
+      {
+        "name": "length",
+        "type": "u32",
+        "maximum": 16777216
+      },
+      {
+        "name": "payload",
+        "type": "bytes"
+      }
+    ]
+  }
+}

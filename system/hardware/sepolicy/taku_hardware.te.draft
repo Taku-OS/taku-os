@@ -1,0 +1,26 @@
+# DRAFT, not built: an optional dedicated domain for org.agentos.hardware, if it should later be
+# isolated from other platform apps. Today the broker runs as platform_app_all and needs no new rule:
+# taku_agent_worker reaches it through binder_call(taku_agent_worker, platform_app_all) (which includes
+# `fd use`) and reads the pipe ends it returns, the same path as the Live screen snapshot. The guards
+# that keep the worker away from camera, USB and Bluetooth are live in image/sepolicy/taku_agent_worker.te
+# and are compiled against an API 37 policy by system/hardware/sepolicy/check-neverallow.py.
+#
+# seapp_contexts:
+#   user=system seinfo=platform isPrivApp=true name=org.agentos.hardware domain=taku_hardware type=system_app_data_file levelFrom=user
+type taku_hardware, domain, coredomain;
+app_domain(taku_hardware)
+allow taku_hardware app_api_service:service_manager find;
+allow taku_hardware system_api_service:service_manager find;
+binder_call(taku_agent_worker, taku_hardware)
+binder_call(taku_hardware, taku_agent_worker)
+binder_call({ platform_app_all taku_system_app }, taku_hardware)
+binder_call(taku_hardware, { platform_app_all taku_system_app })
+# Frames and serial bytes leave on pipes created by the broker.
+allow taku_agent_worker taku_hardware:fifo_file { read write getattr };
+
+# The existing guarantees must cover the new domain as well.
+neverallow taku_hardware taku_secret_file:{ dir file lnk_file sock_file fifo_file } *;
+neverallow taku_hardware taku_system_app:unix_stream_socket connectto;
+# No filesystem socket for the data plane: the worker gets pipe ends over Binder only.
+neverallow taku_agent_worker taku_hardware:unix_stream_socket connectto;
+neverallow taku_hardware { usb_device camera_device }:chr_file *;

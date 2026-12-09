@@ -18,10 +18,9 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
-/** Display-scoped Unicode input. A bounded helper isolates framework accessibility failures. */
+/** Display-scoped Unicode input using the broker-owned accessibility connection. */
 public final class PhoneTextInput {
-    // Android permits one UiAutomation connection; screens remain independent while
-    // this short input helper (and foreground draft helper) takes the shared lock.
+    // Android permits one UiAutomation connection. All display-scoped clients share its lock.
     static final java.util.concurrent.locks.ReentrantLock AUTOMATION_LOCK=new java.util.concurrent.locks.ReentrantLock();
     static void enter(int display, String text) throws Exception {
         enter(display, -1, text);
@@ -38,103 +37,13 @@ public final class PhoneTextInput {
         finally {AUTOMATION_LOCK.unlock();}
     }
     private static void enterLocked(int display, int webUser, String text) throws Exception {
-        ProcessBuilder builder = new ProcessBuilder("/system/bin/app_process", "/system/bin", PhoneTextInput.class.getName());
-        builder.environment().put("CLASSPATH", System.getProperty("java.class.path"));
-        if (webUser >= 0) builder.command().add("web");
-        java.lang.Process helper = builder.redirectErrorStream(true).start();
-        OutputStream input = helper.getOutputStream();
-        try {
-            input.write(new JSONObject().put("displayId", display).put("webUser", webUser)
-                    .put("text", text).toString().getBytes(StandardCharsets.UTF_8));
-            if (webUser >= 0) {
-                input.write('\n');
-                input.flush();
-            } else input.close();
-            if (!helper.waitFor(15, TimeUnit.SECONDS)) throw new IOException("The Unicode input helper timed out and was terminated");
-            String result;
-            try (InputStream output = helper.getInputStream()) {
-                result = new String(output.readNBytes(4096), StandardCharsets.UTF_8).trim();
-            }
-            if (helper.exitValue() != 0 || !result.equals("OK")) throw new IOException("The Unicode input helper failed (" + (result.matches("ERROR: [A-Z_]+") ? result.substring(7) : "FRAMEWORK_ERROR") + "). Focus the background screen input field again");
-        } finally {
-            boolean interrupted=Thread.interrupted();
-            try {
-                try { input.close(); } catch (IOException ignored) { }
-                // EOF cancels the web helper, giving it time to return the borrowed clipboard.
-                if (webUser >= 0 && helper.isAlive()) {
-                    long cleanupDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-                    while (helper.isAlive() && System.nanoTime() < cleanupDeadline) {
-                        try { helper.waitFor(Math.max(1, cleanupDeadline - System.nanoTime()), TimeUnit.NANOSECONDS); }
-                        catch (InterruptedException cancelled) { interrupted = true; }
-                    }
-                }
-                if(helper.isAlive())helper.destroyForcibly();
-                long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(1);
-                while(helper.isAlive()&&System.nanoTime()<deadline)try{helper.waitFor(Math.max(1,deadline-System.nanoTime()),TimeUnit.NANOSECONDS);}catch(InterruptedException ignored){interrupted=true;}
-                if(helper.isAlive())throw new IOException("TEXT_HELPER_EXIT_UNVERIFIED");
-            }finally{if(interrupted)Thread.currentThread().interrupt();}
-        }
-    }
-
-    public static void main(String[] args) {
-        int exit = 1;
-        try {
-            // AccessibilityInteractionClient needs a main Looper even when callbacks use a HandlerThread.
-            Looper.prepareMainLooper();
-            boolean web = args.length == 1 && "web".equals(args[0]);
-            byte[] bytes = web ? readWebRequest() : System.in.readNBytes(32769);
-            if (bytes.length > 32768) throw new IOException("Input limit");
-            JSONObject request = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
-            int display = request.getInt("displayId");
-            int webUser = request.optInt("webUser", -1);
-            String text = request.getString("text");
-            if (display <= 0 || text.length() > 4000) throw new IOException("INVALID_INPUT");
-            if (web != (webUser >= 0)) throw new IOException("INVALID_WEB_INPUT");
-            if (web) {
-                // Older development brokers run as root. The confined broker already runs as system.
-                if (Process.myUid() == Process.ROOT_UID) Os.setuid(Process.SHELL_UID);
-                Thread requestThread = Thread.currentThread();
-                Thread cancellation = new Thread(() -> {
-                    try { System.in.read(); } catch (IOException ignored) { }
-                    requestThread.interrupt();
-                }, "phone-web-input-cancellation");
-                cancellation.setDaemon(true);
-                cancellation.start();
-            }
-            enterWindow(display, webUser, text);
-            System.out.println("OK");
-            exit = 0;
-        } catch (Exception error) {
-            System.out.println("ERROR: " + (error.getMessage() != null && error.getMessage().matches("[A-Z_]+") ? error.getMessage() : "FRAMEWORK_ERROR"));
-        }
-        System.exit(exit);
-    }
-
-    private static byte[] readWebRequest() throws IOException {
-        var request = new ByteArrayOutputStream();
-        while (request.size() <= 32768) {
-            int next = System.in.read();
-            if (next == '\n') return request.toByteArray();
-            if (next < 0) break;
-            request.write(next);
-        }
-        throw new IOException("INVALID_WEB_INPUT");
+        if (display <= 0 || text.length() > 4000) throw new IOException("INVALID_INPUT");
+        enterWindow(display, webUser, text);
     }
 
     private static void enterWindow(int display, int webUser, String text) throws Exception {
-        HandlerThread callbacks = new HandlerThread("phone-unicode-input");
-        callbacks.start();
-        UiAutomation automation = null;
-        try {
-            Class<?> binder = Class.forName("android.app.IUiAutomationConnection");
-            Object connection = Class.forName("android.app.UiAutomationConnection").getConstructor().newInstance();
-            java.lang.reflect.Constructor<UiAutomation> constructor = UiAutomation.class.getDeclaredConstructor(Looper.class, binder);
-            constructor.setAccessible(true);
-            automation = constructor.newInstance(callbacks.getLooper(), connection);
-            UiAutomation.class.getMethod("connect", int.class).invoke(automation, 1);
-            AccessibilityServiceInfo service = automation.getServiceInfo();
-            service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
-            automation.setServiceInfo(service);
+        UiAutomation automation = BrokerUiAutomation.get();
+        {
             // Let newly connected application accessibility clients publish their windows.
             try { automation.waitForIdle(100, 1500); } catch (java.util.concurrent.TimeoutException ignored) {}
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -172,9 +81,6 @@ public final class PhoneTextInput {
                 Thread.sleep(150);
             }
             throw new IOException(failure);
-        } finally {
-            if (automation != null) try { UiAutomation.class.getMethod("disconnect").invoke(automation); } catch (Exception ignored) {}
-            callbacks.quitSafely();
         }
     }
 

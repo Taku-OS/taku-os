@@ -106,12 +106,12 @@ final class SystemAiSettings {
   if(!groups.toString().equals(store.get(GROUPS))||!scenes.toString().equals(store.get(SCENES)))throw new IllegalStateException("Card and voice scene migration was not saved");
   store.put(marker,"1");
  }
- // Bind the assistant text scene once when migrateSlots ran before an assistant app toggle was persisted.
+ // The assistant is enabled by default without a persisted app toggle, so migrateSlots never bound its text scene.
  static void ensureAssistantTextRoute(Store store)throws Exception{
   String marker="taku_magpie_assistant_text_route_v1";if("1".equals(store.get(marker)))return;
   JSONArray groups=new JSONArray(Optional.ofNullable(store.get(GROUPS)).orElse("[]"));
   JSONObject scenes=new JSONObject(Optional.ofNullable(store.get(SCENES)).orElse("{}"));
-  String scene="org.agentos.assistant.text";
+  String scene=AiPolicy.ASSISTANT+".text";
   if(!scenes.has(scene)){
    scenes.put(scene,legacyGroup(groups,scenes.optString("assistant","codex/gpt-6-luna"),"route-assistant"));
    store.put(GROUPS,groups.toString());store.put(SCENES,scenes.toString());

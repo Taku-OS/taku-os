@@ -65,7 +65,7 @@ final class HarnessContext {
                 .put("placement","session-developer").put("source","public-device-probes").put("content","Environment observed when this session started; subsequent environment updates take precedence.").put("data",data);
         environment.put("hash",HarnessStore.hash(HarnessStore.canonical(environment)));modules.put(environment);
         JSONObject skills=new JSONObject().put("id","skills-catalog").put("title","Skill catalog").put("version","observed-1")
-                .put("placement","session-developer").put("source","native-skills/list").put("content","Load skills on demand only for relevant tasks. Verify dependencies and tool availability in practice.")
+                .put("placement","session-developer").put("source","native-skills/list").put("content","Load skills on demand only for relevant tasks. LibTV requests use taku-libtv; Higgsfield requests use taku-higgsfield. Preserve the supplied local paths, photo constraints, generation settings and existing project/job IDs. This is Taku OS Android: use observed native tools and background Chrome; never assume an iPhone screen or invented coordinates. Verify dependencies and tool availability in practice.")
                 .put("data",new JSONObject().put("skills",AgentSkills.manifest()));
         skills.put("hash",HarnessStore.hash(HarnessStore.canonical(skills)));modules.put(skills);
         return new JSONObject().put("modules",modules).put("text",HarnessCatalog.compose(modules));
