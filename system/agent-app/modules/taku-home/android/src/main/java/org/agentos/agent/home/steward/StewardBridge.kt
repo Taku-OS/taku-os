@@ -30,7 +30,36 @@ object StewardComputers {
   internal data class Binding(val computer: Computer, val scope: String, val machineId: String)
 
   private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-  private fun read(context: Context, key: String) = objects(JSONArray(prefs(context).getString(key, "[]") ?: "[]"))
+
+  @Synchronized private fun read(context: Context, key: String): List<JSONObject> {
+    val raw = prefs(context).getString(key, null) ?: return emptyList()
+    if (StewardSecretBox.isEncrypted(raw)) {
+      return runCatching {
+        objects(JSONArray(StewardSecretBox.decrypt(raw, key)))
+      }.getOrElse {
+        throw StewardBridge.BridgeException("STORAGE_ERROR")
+      }
+    }
+    val rows = runCatching { objects(JSONArray(raw)) }.getOrElse {
+      throw StewardBridge.BridgeException("STORAGE_ERROR")
+    }
+    write(context, key, rows)
+    return rows
+  }
+
+  private fun seal(key: String, values: Collection<JSONObject>): String = runCatching {
+    StewardSecretBox.encrypt(JSONArray(values).toString(), key)
+  }.getOrElse {
+    throw StewardBridge.BridgeException("STORAGE_ERROR")
+  }
+
+  private fun ensureEncrypted(context: Context) {
+    for (key in listOf(LOCAL, RELAY)) {
+      val raw = prefs(context).getString(key, null) ?: continue
+      if (!StewardSecretBox.isEncrypted(raw)) read(context, key)
+    }
+  }
+
   internal fun local(context: Context) = read(context, LOCAL).mapNotNull(::localRecord)
   internal fun relay(context: Context) = read(context, RELAY).mapNotNull { value ->
     val computer = parseComputer(value, emptyList()) ?: return@mapNotNull null
@@ -42,7 +71,9 @@ object StewardComputers {
     fun publish() {
       val generation = android.provider.Settings.Global.getString(context.contentResolver, RelaySessionStore.ACCOUNT_SETTING)
         ?.let { runCatching { JSONObject(it).optString("relayGeneration") }.getOrNull() }
-      trySend(local(context).isNotEmpty() || (prefs.getString(ACTIVE, null).let { it != null && it == generation }))
+      val hasLocal = runCatching { local(context).isNotEmpty() }.getOrDefault(false)
+      val active = prefs.getString(ACTIVE, null).let { it != null && it == generation }
+      trySend(hasLocal || active)
     }
     val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key -> if (key == LOCAL || key == ACTIVE) publish() }
     prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -58,6 +89,7 @@ object StewardComputers {
   // The Phase 1 mirror has most pairings. Merge any records committed to legacy AsyncStorage
   // before the mirror became available. Re-import after a crash does not overwrite native data.
   @Synchronized internal fun migrateLegacy(context: Context) {
+    ensureEncrypted(context)
     val prefs = prefs(context)
     if (prefs.getBoolean(MIGRATED, false)) return
     // Phase 1 used AsyncStorage 2.x's Android legacy SQLite store. The one-time import
@@ -114,13 +146,13 @@ object StewardComputers {
     val (removed, kept) = read(context, RELAY).partition {
       scope != null && it.optString("scope") == scope && it.optString("computerId") == id
     }
-    if (!prefs(context).edit().putString(LOCAL, JSONArray(local).toString())
-        .putString(RELAY, JSONArray(kept).toString()).commit()) throw StewardBridge.BridgeException("STORAGE_ERROR")
+    if (!prefs(context).edit().putString(LOCAL, seal(LOCAL, local))
+        .putString(RELAY, seal(RELAY, kept)).commit()) throw StewardBridge.BridgeException("STORAGE_ERROR")
     return removed.map { it.getString("machineId") }
   }
 
   private fun write(context: Context, key: String, values: Collection<JSONObject>) {
-    if (!prefs(context).edit().putString(key, JSONArray(values).toString()).commit()) {
+    if (!prefs(context).edit().putString(key, seal(key, values)).commit()) {
       throw StewardBridge.BridgeException("STORAGE_ERROR")
     }
   }
