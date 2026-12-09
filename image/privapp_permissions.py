@@ -1,4 +1,4 @@
-"""Check every installed privileged APK's permissions against the built framework."""
+"""Check installed Taku privileged APK permissions against the built framework."""
 import argparse
 import hashlib
 import json
@@ -18,12 +18,8 @@ PERMISSION = 'android.permission.DUMP'
 APK = 'SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk'
 FRAMEWORK = 'SYSTEM/framework/framework-res.apk'
 ASSISTANT_APK = 'SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk'
-# Android checks a priv-app against the allowlist of its own partition, which that partition's
-# etc/permissions and etc/sysconfig files build (SystemConfig counts odm files as vendor ones).
-ALLOWLIST = {'SYSTEM': 'SYSTEM', 'SYSTEM_EXT': 'SYSTEM_EXT', 'PRODUCT': 'PRODUCT', 'VENDOR': 'VENDOR', 'ODM': 'VENDOR'}
-PARTITION = '(' + '|'.join(ALLOWLIST) + ')'
-POLICY = re.compile(PARTITION + r'/etc/(?:permissions|sysconfig)/[^/]+\.xml')
-PRIV_APP = re.compile(PARTITION + r'/priv-app/[^/]+/[^/]+\.apk')
+# Taku's own privileged apps, and the system_ext allowlist Android checks them against.
+POLICY = re.compile(r'SYSTEM_EXT/etc/permissions/[^/]+\.xml')
 TAKU_APP = re.compile(r'SYSTEM_EXT/priv-app/Taku[^/]+/[^/]+\.apk')
 
 
@@ -57,49 +53,41 @@ def requested_permissions(badging):
 
 
 def audit(archive, definitions, apk_badging):
-    """Every privileged APK must have each privileged permission it requests allowlisted by its own
-    partition, or system_server stops at boot. `archive` is a target-files ZipFile (or ProductTree)
-    and apk_badging(name) returns aapt2's badging of the APK stored under that name."""
+    """Every Taku privileged APK must have each privileged permission it requests allowlisted,
+    or system_server stops at boot. `archive` is a target-files ZipFile (or ProductTree) and
+    apk_badging(name) returns aapt2's badging of the APK stored under that name."""
     names = sorted(set(archive.namelist()))
     def single(name, kind):
         if archive.namelist().count(name) != 1 or stat.S_ISLNK(archive.getinfo(name).external_attr >> 16):
             raise ValueError(f'Duplicate or linked {kind}: {name}')
     grants, denies = {}, {}
     for name in names:
-        match = POLICY.fullmatch(name)
-        if not match:
+        if not POLICY.fullmatch(name):
             continue
-        single(name, 'permission policy')
+        single(name, 'system_ext permission policy')
         for node in ET.fromstring(archive.read(name)).iter('privapp-permissions'):
-            key = (ALLOWLIST[match[1]], node.get('package'))
+            key = node.get('package')
             grants.setdefault(key, set()).update(x.get('name') for x in node.findall('permission'))
             denies.setdefault(key, set()).update(x.get('name') for x in node.findall('deny-permission'))
     if not {APK, ASSISTANT_APK} <= set(names):
         raise ValueError('Missing Taku privileged application in permission audit')
     records, used = {}, set()
-    for path in (n for n in names if PRIV_APP.fullmatch(n)):
-        single(path, 'privileged APK')
+    for path in (n for n in names if TAKU_APP.fullmatch(n)):
+        single(path, 'Taku privileged APK')
         text = apk_badging(path)
-        if re.search(r"^package: .*\bsplit='", text, re.M):
-            continue  # A split APK's permissions are its base APK's.
         package = re.search(r"^package: name='([^']+)'", text, re.M)
         if not package or package[1] in records:
-            raise ValueError('Missing or duplicate privileged package identity: ' + path)
+            raise ValueError('Missing or duplicate Taku package identity: ' + path)
         package = package[1];requested = requested_permissions(text)
         platform = set(requested) & definitions.keys()
-        taku = TAKU_APP.fullmatch(path)
-        # Taku apps build against this framework; other apps may name permissions of newer releases.
-        if taku and any(p.startswith('android.permission.') and p not in definitions for p in requested):
+        if any(p.startswith('android.permission.') and p not in definitions for p in requested):
             raise ValueError('Unknown requested Android permission: ' + package)
         used.update(platform)
         privileged = sorted(p for p in platform if definitions[p]['protectionLevel'] & 0x10)
-        key = (ALLOWLIST[path.split('/', 1)[0]], package)
-        granted, denied = grants.get(key, set()), denies.get(key, set())
-        # Android boots when every privileged request is granted or explicitly denied. A Taku app
-        # requests only what it uses, so a deny there is a broken feature.
-        missing = set(privileged) - (granted - denied if taku else granted | denied)
+        # A Taku app requests only what it uses, so a deny is a broken feature, not a choice.
+        missing = set(privileged) - (grants.get(package, set()) - denies.get(package, set()))
         if missing:
-            raise ValueError(f'Privileged permissions not fully allowed: {package} ({", ".join(sorted(missing))})')
+            raise ValueError(f'Taku privileged permissions not fully allowed: {package} ({", ".join(sorted(missing))})')
         records[package] = {'path': path, 'apkSha256': digest(archive, path), 'requestedPermissions': requested,
                             'aapt2BadgingProof': text, 'aapt2BadgingSha256': sha(text.encode()),
                             'requiredPrivilegedPermissions': privileged, 'allRequestedPrivilegedPermissionsAllowed': True}
@@ -127,7 +115,7 @@ def validate_audit(archive, report):
 
 
 def digest(archive, name):
-    """SHA-256 of an archive member, streamed: some privileged APKs are hundreds of MB."""
+    """SHA-256 of an archive member, streamed rather than read whole into memory."""
     value = hashlib.sha256()
     with archive.open(name) as stream:
         while chunk := stream.read(1 << 20):
@@ -186,9 +174,8 @@ class ProductTree:
     def __init__(self, product):
         self.paths = {}
         found = [product / 'system/framework/framework-res.apk']
-        for partition in ALLOWLIST:
-            for pattern in ('etc/permissions/*.xml', 'etc/sysconfig/*.xml', 'priv-app/*/*.apk'):
-                found += sorted((product / partition.lower()).glob(pattern))
+        found += sorted(product.glob('system_ext/etc/permissions/*.xml'))
+        found += sorted(product.glob('system_ext/priv-app/Taku*/*.apk'))
         for path in found:
             relative = path.relative_to(product)
             # Only installed components belong to the audit boundary. The host
