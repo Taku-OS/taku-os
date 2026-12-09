@@ -27,7 +27,8 @@ internal interface RobotLink {
     fun executeMotion(args: JSONObject, expectedStopEpoch: Long): RobotReply
     fun recover(expectedStopEpoch: Long): RobotReply
     fun playMotion(args: JSONObject, expectedStopEpoch: Long): RobotReply
-    fun gesture(args: JSONObject): RobotReply
+    /** Like the task routes, refused with `superseded_by_stop` once a stop moved the gateway past [expectedStopEpoch]. */
+    fun gesture(args: JSONObject, expectedStopEpoch: Long): RobotReply
     /** Long-polls [taskId] until it is done, [cancelled] turns true, a call fails or [budgetMs] has passed; returns the last answer. */
     fun awaitTask(taskId: String, budgetMs: Long, cancelled: () -> Boolean): RobotReply
     /** Cancels calls in flight; later calls fail fast. */

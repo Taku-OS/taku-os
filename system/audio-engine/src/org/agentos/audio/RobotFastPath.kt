@@ -20,6 +20,10 @@ internal class RobotMode(val link: RobotLink, val fps: Int, val runner: RobotFas
  * before a stop from starting after it. Results and state changes return to the driver as [Signal]s
  * through [post]; the driver's worker sends them on.
  *
+ * Commands reach the gateway in the order the model issued them, one at a time ([submitOrder]): a
+ * command replaced by a newer one before it was sent is never sent. Following a started task to its
+ * end runs beside that, and a stop never waits for any of it.
+ *
  * A stop is repeated until the gateway acknowledges it ([RobotStop]); from the moment one is issued
  * no heartbeat is sent until then, so a stop that cannot get through ends in the robot's watchdog
  * instead of being outlived by heartbeats. A stop the user made (GUI, Agent, voice, locking the
@@ -82,6 +86,14 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     private val stopGeneration = AtomicLong()
     private val calls = LinkedHashMap<String, Call>()
     private var current: Call? = null
+    /**
+     * Accepted calls still to be sent, oldest first, each with its arguments. Every [Runner.task] takes
+     * the head while it holds [submitOrder], so whichever thread the runner starts first sends the
+     * oldest call: the gateway sees them in the model's order however the threads are scheduled.
+     */
+    private val unsent = ArrayDeque<Pair<Call, JSONObject>>()
+    /** Held from taking a call off [unsent] until the gateway accepted or refused it. Never held by a stop or a heartbeat. */
+    private val submitOrder = Any()
     /** `robot_stop` calls already acted on; `response.done` repeats them. */
     private val stopCalls = LinkedHashSet<String>()
     private var linked = false
@@ -302,15 +314,28 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
             if(closed || calls.size >= PENDING_MAX) false else {
                 if(name in MossRobotProtocol.TASK_TOOLS) { current?.superseded = true; current = call; held = false }
                 calls[callId] = call
+                unsent.addLast(call to checked.args)
                 true
             }
         }
         if(!accepted) { refuse(RobotCodes.REJECTED, "too_many_pending_robot_calls"); return }
         publish()
-        runner.task {
-            val result = try { execute(call, checked.args) } catch(error: Exception) { Answer(MossRobotProtocol.failure(name, RobotCodes.UNREACHABLE, error.javaClass.simpleName)) }
-            finish(call, result)
+        // One task per accepted call; which call a task carries is decided when it runs (see [unsent]).
+        runner.task(::next)
+    }
+
+    /** Sends the oldest call not sent yet, then follows it to its end. Runs on [runner]. */
+    private fun next() {
+        var call: Call? = null
+        val sent = synchronized(submitOrder) {
+            val (head, args) = synchronized(lock) { unsent.removeFirstOrNull() } ?: return
+            call = head
+            try { submit(head, args) } catch(error: Exception) { Sent(Answer(MossRobotProtocol.failure(head.tool, RobotCodes.UNREACHABLE, error.javaClass.simpleName))) }
         }
+        val owner = call ?: return
+        val answer = sent.answer ?: try { follow(owner, sent.taskId) }
+            catch(error: Exception) { Answer(MossRobotProtocol.failure(owner.tool, RobotCodes.UNREACHABLE, error.javaClass.simpleName)) }
+        finish(owner, answer)
     }
 
     /** The provider stopped waiting for [callId]. True when it was a robot call; cancelling the running motion stops the robot. */
@@ -326,40 +351,61 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
 
     private class Answer(val result: MossRobotProtocol.Result, val reply: Boolean = true)
 
-    private fun execute(call: Call, args: JSONObject): Answer {
+    /** What sending a call came to: its [answer], or the gateway task ([taskId]) that still has to be followed. */
+    private class Sent(val answer: Answer?, val taskId: String = "")
+
+    private fun failed(tool: String, reply: RobotReply) =
+        Answer(MossRobotProtocol.failure(tool, reply.code, reply.error, reply.state ?: synchronized(lock) { lastState }))
+
+    /** The answer for a call a newer command replaced: it is not the model's current wish, and says nothing aloud. */
+    private fun replaced(tool: String) = Answer(MossRobotProtocol.Result(JSONObject().put("ok", false).put("tool", tool).put("outcome", "preempted")
+        .put("next", "Replaced by your newer robot command; nothing more to do for this call.")), reply = false)
+
+    /**
+     * Sends [call] to the gateway. Called with [submitOrder] held, so nothing accepted later can reach
+     * the gateway first; a call that a newer command replaced meanwhile is not sent at all.
+     */
+    private fun submit(call: Call, args: JSONObject): Sent {
         val tool = call.tool
-        fun failed(reply: RobotReply) = Answer(MossRobotProtocol.failure(tool, reply.code, reply.error, reply.state ?: synchronized(lock) { lastState }))
-        fun stopped() = Answer(MossRobotProtocol.failure(tool, RobotCodes.STOPPED, "stopped_before_start"))
+        fun stopped() = Sent(Answer(MossRobotProtocol.failure(tool, RobotCodes.STOPPED, "stopped_before_start")))
         // A stop that did not get through yet: starting something new now would be undone by it, or worse, outrun it.
-        if(synchronized(lock) { stopAcked < stopIssued && stopCode.isNotEmpty() }) return Answer(MossRobotProtocol.failure(tool, RobotCodes.UNREACHABLE, "stop_unconfirmed"))
-        if(tool == MossRobotProtocol.GESTURE) {
-            // The gateway's gesture route takes no epoch, so the phone's own stop generation is the fence.
-            if(call.stopGeneration != stopGeneration.get() || call.cancelled) return stopped()
-            val reply = link.gesture(args).also(::absorb)
-            return if(reply.ok) Answer(MossRobotProtocol.done(tool, reply.state, JSONObject().put("gesture", reply.body.optString("gesture")))) else failed(reply)
-        }
+        if(synchronized(lock) { stopAcked < stopIssued && stopCode.isNotEmpty() }) return Sent(Answer(MossRobotProtocol.failure(tool, RobotCodes.UNREACHABLE, "stop_unconfirmed")))
+        if(call.superseded) return Sent(replaced(tool))
         // Read the epoch first, then check for a stop: whichever way a stop interleaves, either this
-        // check sees it or the gateway refuses the stale epoch.
+        // check sees it or the gateway refuses the stale epoch. A gesture is fenced exactly like a task.
         val expected = synchronized(lock) { epoch?.takeIf { SystemClock.elapsedRealtime() - epochAt <= EPOCH_FRESH_MS } } ?: run {
             val reply = link.state().also(::absorb)
-            if(!reply.ok) return failed(reply)
-            (reply.state?.opt("stop_epoch") as? Number)?.toLong() ?: return Answer(MossRobotProtocol.failure(tool, RobotCodes.UNREACHABLE, "invalid_response"))
+            if(!reply.ok) return Sent(failed(tool, reply))
+            (reply.state?.opt("stop_epoch") as? Number)?.toLong() ?: return Sent(Answer(MossRobotProtocol.failure(tool, RobotCodes.UNREACHABLE, "invalid_response")))
         }
         if(call.stopGeneration != stopGeneration.get() || call.cancelled) return stopped()
+        // A newer command may have been accepted while the state was read; it is still behind this one in line.
+        if(call.superseded) return Sent(replaced(tool))
+        if(tool == MossRobotProtocol.GESTURE) {
+            val reply = link.gesture(args, expected).also(::absorb)
+            return Sent(if(reply.ok) Answer(MossRobotProtocol.done(tool, reply.state, JSONObject().put("gesture", reply.body.optString("gesture")))) else failed(tool, reply))
+        }
         val started = when(tool) {
             MossRobotProtocol.EXECUTE_MOTION -> link.executeMotion(args, expected)
             MossRobotProtocol.RECOVER -> link.recover(expected)
             else -> link.playMotion(args, expected)
         }.also(::absorb)
-        if(!started.ok) return failed(started)
+        if(!started.ok) return Sent(failed(tool, started))
         val taskId = started.body.optString("task_id")
-        if(taskId.isEmpty()) return Answer(MossRobotProtocol.failure(tool, RobotCodes.UNREACHABLE, "invalid_response"))
+        if(taskId.isEmpty()) return Sent(Answer(MossRobotProtocol.failure(tool, RobotCodes.UNREACHABLE, "invalid_response")))
         if(tool == MossRobotProtocol.PLAY_MOTION && args.opt("loop") == true) {
             // A looping routine never finishes by itself; the model is told so instead of waiting for it.
             val result = MossRobotProtocol.done(tool, synchronized(lock) { lastState }, JSONObject().put("started", true).put("looping", true))
             result.output.put("next", "MOZI keeps repeating this routine until you call ${MossRobotProtocol.STOP}.")
-            return Answer(result)
+            return Sent(Answer(result))
         }
+        return Sent(null, taskId)
+    }
+
+    /** Follows the started task [taskId] of [call] to its end. Not serialised: a newer command is sent while this waits. */
+    private fun follow(call: Call, taskId: String): Answer {
+        val tool = call.tool
+        fun failed(reply: RobotReply) = failed(tool, reply)
         val waited = link.awaitTask(taskId, TASK_BUDGET_MS) { call.cancelled || synchronized(lock) { closed } }.also(::absorb)
         if(!waited.ok) {
             // The task was started and can no longer be followed: nobody would notice how it ends, so it ends now.
@@ -374,8 +420,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
         if(task.optString("outcome") == "preempted") {
             // Replaced by a stop: that is a stop. Replaced by the model's own newer command: nothing to report.
             if(call.stopGeneration != stopGeneration.get()) return Answer(MossRobotProtocol.failure(tool, RobotCodes.STOPPED, "preempted", task.optJSONObject("state")))
-            return Answer(MossRobotProtocol.Result(JSONObject().put("ok", false).put("tool", tool).put("outcome", "preempted")
-                .put("next", "Replaced by your newer robot command; nothing more to do for this call.")), reply = false)
+            return replaced(tool)
         }
         val result = MossRobotProtocol.taskResult(tool, task)
         // Let a few frames of the robot standing still reach the model before it decides the next step.

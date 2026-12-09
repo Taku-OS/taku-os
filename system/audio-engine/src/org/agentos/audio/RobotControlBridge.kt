@@ -53,7 +53,7 @@ internal class RobotControlBridge(base: OkHttpClient, endpoint: String, private 
     override fun executeMotion(args: JSONObject, expectedStopEpoch: Long) = call(submit, "POST", "/api/robot/execute_motion", task(args, expectedStopEpoch))
     override fun recover(expectedStopEpoch: Long) = call(submit, "POST", "/api/robot/recover", task(JSONObject(), expectedStopEpoch))
     override fun playMotion(args: JSONObject, expectedStopEpoch: Long) = call(submit, "POST", "/api/robot/play_motion", task(args, expectedStopEpoch))
-    override fun gesture(args: JSONObject) = call(submit, "POST", "/api/robot/gesture", args)
+    override fun gesture(args: JSONObject, expectedStopEpoch: Long) = call(submit, "POST", "/api/robot/gesture", task(args, expectedStopEpoch))
 
     override fun awaitTask(taskId: String, budgetMs: Long, cancelled: () -> Boolean): RobotReply {
         if(!TASK_ID.matches(taskId)) return RobotReply(RobotCodes.REJECTED, error = "unknown_task")
@@ -75,7 +75,7 @@ internal class RobotControlBridge(base: OkHttpClient, endpoint: String, private 
         }
     }
 
-    /** The body of a task route: only the caller's fields plus the epoch this command was planned under. */
+    /** The body of a task or gesture route: only the caller's fields plus the epoch this command was planned under. */
     private fun task(args: JSONObject, expectedStopEpoch: Long) = JSONObject(args.toString()).put("expected_stop_epoch", expectedStopEpoch)
 
     private class TokenUnavailable(val error: String) : Exception()
