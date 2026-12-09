@@ -403,6 +403,38 @@ Pending requests use `/assistant-management?section=requests`. List returns `{th
 
 `readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` or `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it. `thread/step` returns `{threadId,working,activeTurnId,step}`: what the running turn is doing now, as the chat's pinned Task capsules show it. `step` is null with no turn running; otherwise `type` (the item at work: a tool type such as `webSearch`, `commandExecution`, `fileChange`, `mcpToolCall`, `dynamicToolCall`, or `reasoning`, or `agentMessage` while the reply is written), the tool call's own `tool`, `server` and `namespace` when it has them, and `title`, the heading of the turn's latest reasoning summary (≤60 characters), kept while later tools run. Copied from the runtime's items; nothing is inferred.
 
+## Connectors
+
+Connectors link the signed-in Taku account to outside apps and services (Gmail, Slack, Notion, Google Calendar and others) through Taku's Composio gateway. The Connector page (sidebar > Connector, or `taku-agent://connectors`) and these methods share one source of truth; in a conversation the same operations are the `taku_connectors` tools (`list_apps`, `search_tools`, `execute`). No Composio key or service token is stored on the device.
+
+```sh
+A=content://org.agentos.assistant.open-access
+# Every app with its state: connected | authorizing | available. Scope taku.control.
+content call --uri $A --method connectors/list
+# {signedIn, code?, apps:[{id,name,category,kind:"oauth"|"instant",state,readOnly?,needsAttention?,accountLabel?}]}
+# Start or resume connecting. Trusted callers only (root, system, shell, platform-signed).
+content call --uri $A --method connectors/connect --arg '{"id":"gmail"}'
+# {id,state:"authorizing",authorizeUrl} for a sign-in app: the user must open authorizeUrl and sign in.
+# {id,state:"connected"} for a no-sign-in app (kind "instant", e.g. yelp).
+content call --uri $A --method connectors/disconnect --arg '{"id":"gmail"}'
+# Tools of a connected app: [{tool,name,description,risk:"read"|"write"|"destructive",input}]. Scope taku.root.
+content call --uri $A --method connectors/tools --arg '{"id":"gmail","query":"send email","limit":10}'
+# Run a tool. Scope taku.root. A read runs at once.
+content call --uri $A --method connectors/execute --arg '{"id":"gmail","tool":"GMAIL_FETCH_EMAILS","arguments":{"max_results":5}}'
+# {id,tool,risk,successful,data?,error?,truncated?}
+```
+
+App ids: `gmail`, `slack`, `discord`, `zoom`, `google-meet`, `notion`, `google-calendar`, `google-docs`, `google-sheets`, `google-slides`, `google-drive`, `google-tasks`, `instagram`, `reddit`, `youtube`, `figma`, `higgsfield`, `google-photos`, `github`, `google-ads`, `google-maps`, `yelp`.
+
+- `authorizing` means a sign-in was started and not finished, or (`needsAttention`) the connection expired and the user must sign in again. `connect` returns the same `authorizeUrl` for 15 minutes; after that the app is `available` again. You cannot finish a sign-in for the user. Show them the Connector page or open the URL: `am start -a android.intent.action.VIEW -d "<authorizeUrl>"`.
+- A tool with risk `write` or `destructive` needs the user's agreement. In a conversation, `taku_connectors` `execute` shows the confirmation card itself and runs the tool only if the user confirms. Over open access, pass `"confirmed":true` only after the user agreed to that exact action; without it the answer is `CONFIRMATION_REQUIRED`. Third-party apps can never pass `confirmed`.
+- `google-ads` is read-only: any change answers `ACTION_BLOCKED`.
+- Results above 200,000 characters come back cut with `truncated:true`; ask the tool for less.
+
+Errors (`code`): `SIGN_IN_REQUIRED` (no Taku account signed in; see `taku_account/status`), `ACCOUNT_SETUP_REQUIRED` (the account must finish registration or accept terms in the browser), `NOT_CONNECTED`, `UNKNOWN_CONNECTOR`, `TOOL_NOT_FOUND`, `CONFIRMATION_REQUIRED`, `ACTION_BLOCKED`, `RATE_LIMITED`, `CREDITS_EXHAUSTED`, `OFFLINE`, `GATEWAY_UNAVAILABLE`, `GATEWAY_ERROR`, `RESULT_TOO_LARGE`, `INVALID_ARGUMENT`, `UNSUPPORTED_PARAMETER`, `PERMISSION_DENIED`.
+
+Not available: Spotify and X (no managed sign-in at the gateway), event triggers (nothing pushes to the device; read on demand), and reading a connection's tokens (they never leave the gateway).
+
 ## Screen suggestions
 
 ```sh

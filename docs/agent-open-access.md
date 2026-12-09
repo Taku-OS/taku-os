@@ -136,6 +136,18 @@ returns `PERMISSION_DENIED`; local agent/root/system/shell and the signed gatewa
 retain access. `account/login/start` and `jev/connect` also retain their trusted-caller
 credential restriction. `account/status` remains a redacted `taku.control` read.
 
+## Connectors
+
+Connectors link the signed-in Taku account to outside apps (Gmail, Slack, Notion, Google Calendar and others) through the Composio gateway in Taku Workers. The Connector page, the open-access `connectors/*` methods and the model's `taku_connectors` tools all go through one broker class (`Connectors`), so they read and change the same state. No Composio key is stored on the device: each request carries the account's short-lived access token.
+
+| Method | Scope | Notes |
+| --- | --- | --- |
+| `connectors/list` | `taku.control` | Every app and its state: `connected`, `authorizing`, `available` |
+| `connectors/connect`, `connectors/disconnect` | trusted callers only | Changes which outside accounts the Agent can act in |
+| `connectors/tools`, `connectors/execute` | `taku.root` | A tool that changes something needs `"confirmed":true`, which only root, system and shell callers may pass |
+
+Commands, parameters and error codes are in the preinstalled `taku-open-access` skill ([Connectors](../system/assistant/assets/skills/taku-open-access/SKILL.md#connectors)). Host regression: `bash system/assistant/test-connectors-host.sh`.
+
 ## Taku Relay
 
 The owner’s Relay account and computer bindings are shared with My projects.
