@@ -17,7 +17,7 @@ import {
 } from './ComputerKit';
 import {Icon, ProviderTile} from './icons';
 import {FadeIn} from './Motion';
-import {relayPair, requestNotifications, watchPairings} from './native.ts';
+import {nativePairingCode, relayPair, requestNotifications, watchPairings} from './native.ts';
 import {panelFeedbackBottom} from './presentation.ts';
 import {
   approvePrompt, nextArrival, bindRetry, CODE_LIFETIME_MS, computerRows, DEVICE_LOGIN_COMMAND, deviceCodeInput, deviceCodeReady,
@@ -31,6 +31,8 @@ import {useForegroundSignal, type RelayAccount} from './useRelayAccount.ts';
 
 /** D: this phone's approval on a computer that is set up but hasn't paired this phone. */
 interface Approval {machineId: string; name: string; code: string; issuedAt: number; mode: 'copy' | 'enter'; copied: boolean; pin: string; error: string}
+
+const freshPairingCode = (): string => nativePairingCode() ?? newPairingCode();
 
 export function RelayHub({relay, adding, closable, pairMachine, bottomInset, keyboardVisible, onClose, onAdd, onShowComputers, onManage, onOpen, onBound}: {
   relay: RelayAccount; adding: boolean; closable: boolean; pairMachine: string | null; bottomInset: number; keyboardVisible: boolean;
@@ -49,7 +51,7 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
   const say = (value: string) => setToast({id: Date.now(), value});
 
   // ---- B: setup with the phone's code ----
-  const [code, setCode] = useState(() => ({value: newPairingCode(), issuedAt: Date.now()}));
+  const [code, setCode] = useState(() => ({value: freshPairingCode(), issuedAt: Date.now()}));
   const [attempt, setAttempt] = useState<ReturnType<typeof setupAttempt> | null>(null);
   const copied = attempt !== null;
   const [excerptOpen, setExcerptOpen] = useState(false);
@@ -102,7 +104,7 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
   useEffect(() => {
     const timer = setInterval(() => {
       if (Date.now() - code.issuedAt < CODE_LIFETIME_MS) return;
-      setCode({value: newPairingCode(), issuedAt: Date.now()});
+      setCode({value: freshPairingCode(), issuedAt: Date.now()});
       setAttempt(null); setArriving(null); setSetupError('');
     }, 15_000);
     return () => clearInterval(timer);
@@ -113,7 +115,7 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
     const timer = setInterval(() => {
       if (Date.now() - approvalIssued < CODE_LIFETIME_MS) return;
       setApproval(current => current?.issuedAt === approvalIssued
-        ? {...current, code: newPairingCode(), issuedAt: Date.now(), copied: false} : current);
+        ? {...current, code: freshPairingCode(), issuedAt: Date.now(), copied: false} : current);
     }, 15_000);
     return () => clearInterval(timer);
   }, [approvalIssued]);
@@ -170,7 +172,7 @@ export function RelayHub({relay, adding, closable, pairMachine, bottomInset, key
   }, [approvalId, approvalCode, approvalIssued, foreground, screen, bound, fail]);
 
   const startApproval = useCallback((machine: RelayMachine) => {
-    setApproval({machineId: machine.id, name: machineName(machine), code: newPairingCode(), issuedAt: Date.now(), mode: 'copy', copied: false, pin: '', error: ''});
+    setApproval({machineId: machine.id, name: machineName(machine), code: freshPairingCode(), issuedAt: Date.now(), mode: 'copy', copied: false, pin: '', error: ''});
   }, []);
 
   // Manage computers sent a computer that needs this phone approved; it opens once the account has loaded.
