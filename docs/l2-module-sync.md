@@ -36,7 +36,10 @@ touching the builder or the device.
    contains anything other than partition trees and the manifest, the export stops instead of
    deleting it; an unreadable previous manifest also stops the export. The new file list is written
    to the manifest (marked incomplete) before the export is cleared, so an interrupted export is
-   carried in full by the next run and is never fetched as is.
+   carried in full by the next run and is never fetched as is. If a run stopped while moving a
+   manifest into place, `l2-manifest.json.tmp` is left behind: when the manifest in place is that
+   run's incomplete one the leftover is dropped; otherwise the export stops and tells you to move
+   the leftover into place (or clear the export directory and rebuild the module).
 3. **fetch**: `rsync -az --delete <builder>:<export-dir>/<module>/ out/l2-staging/<module>/`, then
    checks that the manifest names this module and is complete (so `--skip-build` never pushes
    another module's or an interrupted export) and that the staged files exactly match it and its

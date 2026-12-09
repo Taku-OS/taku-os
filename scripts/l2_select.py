@@ -11,7 +11,13 @@ so the full ANDROID_PRODUCT_OUT never leaves the builder.
 Files listed by the previous export of the same module are carried into the new
 export (copied again from the current product output). A rerun after a failed or
 interrupted delivery therefore still exports them even when `m` rebuilt nothing;
-the host compares sha256 sums with the device and leaves it untouched when they match.
+when every sha256 already matches the device, the host skips remount and sync but
+still restarts the module's process.
+
+A leftover l2-manifest.json.tmp means an earlier export stopped while replacing its
+manifest. When the manifest in place is that export's incomplete one, it already lists
+the whole selection and the leftover is dropped; otherwise the leftover may be the only
+record of the selection, so the export stops and says how to recover.
 
 Usage: l2_select.py MODULE MARKER PRODUCT_OUT EXPORT [--build-seconds N]
 """
@@ -99,11 +105,28 @@ def carried(module, target, paths, product_out):
             and (product_out / path).is_file() and not (product_out / path).is_symlink()]
 
 
+def superseded(module, target):
+    """True when l2-manifest.json is this module's incomplete manifest: it lists the selection."""
+    try:
+        manifest = json.loads((target / 'l2-manifest.json').read_text())
+    except (OSError, ValueError):
+        return False
+    return (isinstance(manifest, dict) and manifest.get('schema') == 'taku.l2-export/1'
+            and manifest.get('module') == module and manifest.get('complete') is False)
+
+
 def export(module, marker, product_out, target, build_seconds=None):
     product_out, target, marker = Path(product_out), Path(target), Path(marker)
     paths = candidates(module, product_out)
     fresh = changed(paths, product_out, marker)
     target.mkdir(parents=True, exist_ok=True)
+    pending = target / 'l2-manifest.json.tmp'
+    if (pending.exists() or pending.is_symlink()) and not superseded(module, target):
+        # It may hold the only record of an undelivered selection; never delete or ignore it.
+        raise ValueError(
+            f'Interrupted export: {pending} was not moved into place. If it is valid JSON, '
+            f'run `mv {pending} {target / "l2-manifest.json"}` on the builder and rerun to deliver '
+            f'its files; otherwise remove {target} and rebuild the module so `m` rewrites it.')
     managed = set(SYNC_PARTITIONS) | {'l2-manifest.json', 'l2-manifest.json.tmp'}
     unmanaged = sorted(child.name for child in target.iterdir() if child.name not in managed)
     if unmanaged:

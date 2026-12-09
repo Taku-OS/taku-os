@@ -149,6 +149,37 @@ class SelectTest(Workspace):
                     select.export('SystemUI', marker, self.product, export)
                 self.assertEqual((export / 'system_ext/pending').read_text(), 'undelivered')
 
+    def test_leftover_manifest_tmp_stops_unless_the_incomplete_manifest_lists_the_selection(self):
+        apk = 'system_ext/priv-app/SystemUI/SystemUI.apk'
+        self.module_info({'SystemUI': {'installed': [f'{PRODUCT}/{apk}']}})
+        self.write(apk, 'v2', age=3600)
+        marker = self.root / 'marker'
+        marker.touch()
+        export = self.root / 'export'
+        export.mkdir()
+        tmp = export / 'l2-manifest.json.tmp'
+        for formal, stops in ((None, True), ('{', True),
+                              ({'complete': True, 'files': []}, True),
+                              ({'complete': False, 'files': [], 'module': 'services'}, True),
+                              ({'complete': False, 'files': [{'path': apk}]}, False)):
+            with self.subTest(formal=formal):
+                manifest = export / 'l2-manifest.json'
+                if formal is None:
+                    manifest.unlink(missing_ok=True)
+                else:
+                    manifest.write_text(formal if isinstance(formal, str) else json.dumps(
+                        {'schema': 'taku.l2-export/1', 'module': 'SystemUI', **formal}))
+                tmp.write_text(json.dumps({'schema': 'taku.l2-export/1', 'module': 'SystemUI',
+                                           'complete': False, 'files': [{'path': apk}]}))
+                if stops:
+                    with self.assertRaisesRegex(ValueError, 'Interrupted export'):
+                        select.export('SystemUI', marker, self.product, export)
+                    self.assertTrue(tmp.is_file())
+                else:
+                    result = select.export('SystemUI', marker, self.product, export)
+                    self.assertEqual([f['path'] for f in result['files']], [apk])
+                    self.assertFalse(tmp.exists())
+
     def test_rejects_missing_module_and_paths_outside_syncable_partitions(self):
         marker = self.root / 'marker'
         marker.touch()
@@ -389,7 +420,7 @@ class RetryFlowTest(Workspace):
 
     def setUp(self):
         super().setUp()
-        self.module = 'SystemUI'
+        self.module, self.export_name = 'SystemUI', 'export'
         self.module_info({'SystemUI': {'installed': [f'{PRODUCT}/{self.APK}']}})
         self.write(self.APK, 'v1', age=7200)
         self.write(self.ODEX, 'v1 odex', age=7200)
@@ -418,7 +449,7 @@ class RetryFlowTest(Workspace):
         select.export(args.module, marker, Path(PRODUCT), Path(builder.export_dir), 1.0)
 
     def main(self, *extra):
-        return l2.main([self.module, '--serial', 'X', '--export-dir', str(self.root / 'export'),
+        return l2.main([self.module, '--serial', 'X', '--export-dir', str(self.root / self.export_name),
                         '--staging', str(self.root / 'staging'), '--timeout', '2', *extra])
 
     def device_actions(self):
@@ -537,6 +568,56 @@ class RetryFlowTest(Workspace):
                 self.assertNotEqual(self.device.pids[process], before)
                 self.assertEqual(json.loads(report.read_text())['newPid'], self.device.pids[process])
                 self.device.shell = FakeDevice.shell.__get__(self.device)
+
+    def test_failed_manifest_rename_never_ends_in_a_partial_delivery(self):
+        real_replace = Path.replace
+        for previous in ('empty', 'apk only'):
+            for failing in (1, 2):  # 1: the pending (incomplete) manifest, 2: the complete one
+                with self.subTest(previous=previous, failing_rename=failing):
+                    self.export_name = f'export-{previous.replace(" ", "-")}-{failing}'
+                    export = self.root / self.export_name / 'SystemUI'
+                    export.mkdir(parents=True)
+                    self.write(self.APK, 'v1', age=7200)
+                    self.write(self.ODEX, 'v1 odex', age=7200)
+                    self.device.files = {'/' + self.APK: b'v1', '/' + self.ODEX: b'v1 odex'}
+                    files = [] if previous == 'empty' else [
+                        {'path': self.APK, 'bytes': 2, 'sha256': hashlib.sha256(b'v1').hexdigest()}]
+                    (export / 'l2-manifest.json').write_text(json.dumps(
+                        {'schema': 'taku.l2-export/1', 'module': 'SystemUI', 'complete': True,
+                         'files': files, 'carried': [], 'buildSeconds': 1.0}))
+                    renames = []
+
+                    def flaky_replace(path, target):
+                        if path.name == 'l2-manifest.json.tmp':
+                            renames.append(path)
+                            if len(renames) == failing:
+                                raise OSError(5, 'Input/output error', str(target))
+                        return real_replace(path, target)
+
+                    self.builds = ['v2']
+                    with mock.patch.object(Path, 'replace', flaky_replace):
+                        with self.assertRaises(OSError):
+                            self.main()
+                    pending = export / 'l2-manifest.json.tmp'
+                    self.assertTrue(pending.is_file())
+                    self.device.calls.clear()
+                    with self.assertRaisesRegex(ValueError, 'Staging differs|export is incomplete'):
+                        self.main('--skip-build')  # never fetch a half-written export
+                    if failing == 1:
+                        # The leftover is the only record of the v2 selection: stop, keep it.
+                        self.builds = ['v2']  # `m` rebuilds nothing now
+                        with self.assertRaisesRegex(ValueError, 'Interrupted export'):
+                            self.main()
+                        self.assertTrue(pending.is_file(), 'the pending selection must survive the rerun')
+                        # The documented recovery: move the manifest into place and rerun.
+                        pending.rename(export / 'l2-manifest.json')
+                    self.assertNotIn('sync', self.device_actions())
+                    self.assertEqual(self.device.files['/' + self.APK], b'v1')
+                    before = self.device.pids['com.android.systemui']
+                    self.builds = ['v2']
+                    self.assertEqual(self.main(), 0)
+                    self.assert_delivered('v2')
+                    self.assertNotEqual(self.device.pids['com.android.systemui'], before)
 
     def test_interrupted_export_is_carried_in_full_by_a_no_op_rerun(self):
         self.builds = ['v1']  # nothing rebuilt: a valid, empty previous manifest
