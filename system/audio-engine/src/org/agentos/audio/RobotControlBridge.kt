@@ -21,7 +21,8 @@ import java.util.concurrent.TimeUnit
  * put into a reply, a log line, an exception or [toString].
  *
  * [base] lends its connection settings; three derived clients differ only in their timeouts. Stop
- * has its own dispatcher and connection pool, so it never waits for a long-poll or a heartbeat.
+ * has its own dispatcher and connection pool, so it never waits for a long-poll or a heartbeat. One
+ * [stop] is one request; the callers repeat it ([RobotStop.retry]) and hold heartbeats back meanwhile.
  */
 internal class RobotControlBridge(base: OkHttpClient, endpoint: String, private val token: () -> String,
     /** A client made for this bridge alone is shut down with it. */
@@ -40,6 +41,10 @@ internal class RobotControlBridge(base: OkHttpClient, endpoint: String, private 
     private val active = ConcurrentHashMap.newKeySet<Call>()
     @Volatile private var closed = false
     @Volatile private var bearer: String? = null
+
+    override fun prepare() {
+        if(bearer == null) root?.let { base -> runCatching { authorized(Request.Builder().url(base)) } }
+    }
 
     override fun health() = call(quick, "GET", "/api/robot/health", null, auth = false)
     override fun state() = call(quick, "GET", "/api/robot/state", null)

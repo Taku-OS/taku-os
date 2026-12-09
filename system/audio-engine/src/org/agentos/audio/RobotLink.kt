@@ -16,6 +16,8 @@ internal data class RobotReply(val code: String, val body: JSONObject = JSONObje
 
 /** The robot gateway (`taku-robot/1`) as Live Talk uses it; [RobotControlBridge] is the HTTP client. Every call blocks. */
 internal interface RobotLink {
+    /** Reads whatever the first call would have to fetch (the pairing token), so a later stop does not wait for it. */
+    fun prepare() {}
     fun health(): RobotReply
     fun state(): RobotReply
     /** Refreshes the robot's 2.5 s dead-man watchdog. */
@@ -30,6 +32,29 @@ internal interface RobotLink {
     fun awaitTask(taskId: String, budgetMs: Long, cancelled: () -> Boolean): RobotReply
     /** Cancels calls in flight; later calls fail fast. */
     fun close()
+}
+
+/**
+ * An emergency stop is not given up after one lost request: up to [ATTEMPTS] tries, [RETRY_MS] apart.
+ * Whoever sends heartbeats must hold them back until a stop was acknowledged, so the robot's own
+ * watchdog stops it when none of the tries gets through.
+ */
+internal object RobotStop {
+    const val ATTEMPTS = 3
+    const val RETRY_MS = 250L
+
+    /** Runs [attempt] until it succeeds or cannot succeed; returns the first success, else the last failure. */
+    fun retry(pause: (Long) -> Unit, attempt: () -> RobotReply): RobotReply {
+        var reply = attempt()
+        var tries = 1
+        // No address or no token: another try changes nothing.
+        while(!reply.ok && reply.code != RobotCodes.NOT_CONFIGURED && tries < ATTEMPTS) {
+            pause(RETRY_MS)
+            reply = attempt()
+            tries++
+        }
+        return reply
+    }
 }
 
 /** What Live Talk shows for the robot link ([LiveAudioEvent.Robot.state] and its reason). */
@@ -54,11 +79,26 @@ internal object RobotStatus {
 /** The Live Talk robot session running in this process, for callers outside it (the open-access `robot` method). */
 internal object RobotRemote {
     interface Session {
+        /** The address and token this session was opened with ([AudioRobotSettings.sessionKey]). */
+        val key: String
         fun status(): LiveAudioEvent.Robot
         /** Stops the robot on the calling thread and returns the gateway's answer. */
         fun stopNow(reason: String): RobotReply
-        /** Robot control was switched off in settings: stop the robot and end robot mode for this session. */
+        /** Robot control was switched off or its address or token changed: stop the robot and end robot mode for this session. */
         fun revoke(reason: String)
     }
     @Volatile var session: Session? = null
+
+    /**
+     * The settings are now [next] with Live provider [liveProfileId]. A running session keeps the
+     * gateway address and token it started with, so it ends (robot stopped, robot mode over) when
+     * robot control was turned off or when either of them changed; the next session uses the new ones.
+     */
+    fun settingsChanged(next: AudioRobotSettings, liveProfileId: String) {
+        val running = session ?: return
+        if(!next.active(liveProfileId) || running.key != next.sessionKey()) running.revoke("settings")
+    }
+
+    /** The pairing token was saved or removed: whatever the masked tail shows, the running session's token is no longer the saved one. */
+    fun tokenChanged() { session?.revoke("token") }
 }

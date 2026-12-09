@@ -30,6 +30,9 @@ internal data class AudioRobotSettings(val enabled: Boolean = false, val endpoin
         else -> ""
     }
 
+    /** Identifies the gateway and token a Live session was opened with; a change of either ends that session's robot mode. */
+    fun sessionKey(): String = "$endpoint|${tokenMasked.orEmpty()}"
+
     fun toJson(): JSONObject = JSONObject().put("enabled", enabled).put("endpoint", endpoint)
         .put("tokenConfigured", tokenConfigured).put("tokenMasked", tokenMasked ?: JSONObject.NULL).put("fps", fps)
 

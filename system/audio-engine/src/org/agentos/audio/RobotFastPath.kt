@@ -6,8 +6,11 @@ import android.util.Log
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
 
-/** Robot mode of one Live Talk session: the gateway, the camera frame rate and how its work is run. */
-internal class RobotMode(val link: RobotLink, val fps: Int, val runner: RobotFastPath.Runner = RobotFastPath.Threads)
+/**
+ * Robot mode of one Live Talk session: the gateway, the camera frame rate, how its work is run, and
+ * [key], the address and token it was opened with ([AudioRobotSettings.sessionKey]).
+ */
+internal class RobotMode(val link: RobotLink, val fps: Int, val runner: RobotFastPath.Runner = RobotFastPath.Threads, val key: String = "")
 
 /**
  * Runs MOSS-Live's `robot_*` tool calls against the robot gateway, inside the engine process and off
@@ -16,8 +19,17 @@ internal class RobotMode(val link: RobotLink, val fps: Int, val runner: RobotFas
  * whenever the session can no longer see or hear, and a stop generation that keeps a command issued
  * before a stop from starting after it. Results and state changes return to the driver as [Signal]s
  * through [post]; the driver's worker sends them on.
+ *
+ * A stop is repeated until the gateway acknowledges it ([RobotStop]); from the moment one is issued
+ * no heartbeat is sent until then, so a stop that cannot get through ends in the robot's watchdog
+ * instead of being outlived by heartbeats. A stop the user made (GUI, Agent, voice, locking the
+ * phone) also latches: every robot command is refused until the user says or types something new.
+ *
+ * [supervised] tells whether the driver's worker is still running its loop; without it nobody
+ * hears a stop word or sees a lost picture, so the heartbeat pauses and the watchdog takes over.
  */
-internal class RobotFastPath(private val mode: RobotMode, private val post: (Signal) -> Unit) : RobotRemote.Session {
+internal class RobotFastPath(private val mode: RobotMode, private val supervised: () -> Boolean = { true },
+    private val post: (Signal) -> Unit) : RobotRemote.Session {
     /** How the blocking gateway calls are run; host tests run them inline. */
     interface Runner {
         fun stop(block: () -> Unit)
@@ -43,8 +55,15 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
 
     sealed interface Signal {
         class State(val event: LiveAudioEvent.Robot) : Signal
-        /** The answer to [callId], owned by connection [generation]. [reply] asks the model to continue once the provider holds it. */
-        class Output(val generation: Long, val callId: String, val result: MossRobotProtocol.Result, val reply: Boolean = true) : Signal
+        /**
+         * The answer to [callId], owned by connection [generation]. [reply] asks the model to continue
+         * once the provider holds it. [stopGeneration] is the stop generation the call ran under, or
+         * null for an answer no stop can outdate; see [settle].
+         */
+        class Output(val generation: Long, val callId: String, val result: MossRobotProtocol.Result, val reply: Boolean = true,
+            val stopGeneration: Long? = null) : Signal
+        /** Silent context for the model (not a turn): sent on the current connection, or the next one. */
+        class Note(val text: String) : Signal
     }
 
     private class Call(val generation: Long, val id: String, val tool: String, val stopGeneration: Long) {
@@ -57,6 +76,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
     private val link = mode.link
     private val runner = mode.runner
     val fps: Int get() = mode.fps
+    override val key: String get() = mode.key
     private val lock = Any()
     /** Bumped by every stop. A call accepted before a stop never starts a motion after it. */
     private val stopGeneration = AtomicLong()
@@ -74,6 +94,23 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
     private var held = false
     private var graceUntil = 0L
     private var voiceStopAt = 0L
+    /** Stops issued and the newest one the gateway acknowledged; while they differ no heartbeat is sent. */
+    private var stopIssued = 0L
+    private var stopAcked = 0L
+    private var stopsInFlight = 0
+    /** Why the last try of an unacknowledged stop failed, or "". */
+    private var stopCode = ""
+    /** The user stopped the robot and has not said anything new since: robot commands are refused. */
+    private var latched = false
+    /** Counts the user's utterances; [inUtterance] while one has begun and its final text is still to come. */
+    private var utterance = 0L
+    private var inUtterance = false
+    /** The utterance under way when the latch closed: it began before the stop, so its final text does not open the latch. */
+    private var latchedIn = -1L
+    /** The stop generation at the moment a call's frame arrived on the socket thread, by call id. */
+    private val seen = LinkedHashMap<String, Long>()
+    private var prepared = false
+    private var unsupervised = false
     private var published: LiveAudioEvent.Robot? = null
     /** Worker thread only. */
     private val guard = RobotStallGuard()
@@ -93,12 +130,26 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
         runner.heartbeat(HEARTBEAT_MS) { heartbeat(id) }
     }
 
+    private fun beating(id: Long) = synchronized(lock) { linked && !closed && id == beat }
+
     /** One heartbeat; false ends the loop. Also callable by host tests. */
     fun heartbeat(id: Long = synchronized(lock) { beat }): Boolean {
-        if(!synchronized(lock) { linked && !closed && id == beat }) return false
+        if(!beating(id)) return false
+        val (pending, flying) = synchronized(lock) { (stopAcked < stopIssued) to (stopsInFlight > 0) }
+        if(pending) {
+            // A stop is out and unconfirmed: a heartbeat now would keep a robot alive that was told to stop.
+            // Once the stop's own tries are spent, this tick repeats it instead, until the gateway confirms.
+            if(!flying) send("retry", once = true)
+            return beating(id)
+        }
+        val watched = supervised()
+        if(synchronized(lock) { (unsupervised != !watched).also { unsupervised = !watched } })
+            Log.w("AudioLive", "robot heartbeat ${if(watched) "resumed" else "paused: the Live Talk worker is not running"}")
+        if(!watched) return true
+        if(!synchronized(lock) { prepared.also { prepared = true } }) runCatching { link.prepare() }
         val reply = link.heartbeat()
         // A reply that lands after the link went down is stale: the stop that followed it decides the state.
-        if(!synchronized(lock) { linked && !closed && id == beat }) return false
+        if(!beating(id)) return false
         absorb(reply)
         return true
     }
@@ -106,10 +157,12 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
     /**
      * The session can no longer supervise the robot (connection lost, cold standby, mute, lock, close):
      * stop it now and end the heartbeat, leaving the robot's watchdog as the backstop. Any thread.
+     * True when that cut off a robot command or a robot the gateway reported moving.
      */
-    fun disconnected(reason: String) {
-        synchronized(lock) { linked = false; drop() }
-        stop(reason)
+    fun disconnected(reason: String): Boolean {
+        val cut = synchronized(lock) { linked = false; (calls.isNotEmpty() || gatewayMoving()).also { drop() } }
+        stop(reason, latch = false)
+        return cut
     }
 
     /** Ends robot mode for this session with a last stop. Any thread; idempotent. */
@@ -121,7 +174,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
         }
         stopGeneration.incrementAndGet()
         runner.stop {
-            val reply = runCatching { link.stop() }.getOrElse { RobotReply(RobotCodes.UNREACHABLE, error = it.javaClass.simpleName) }
+            val reply = RobotStop.retry(runner::pause, ::attempt)
             Log.i("AudioLive", "robot stop reason=$reason code=${reply.code.ifEmpty { "ok" }} final=true")
             if(RobotRemote.session === this) RobotRemote.session = null
             runCatching { link.close() }
@@ -138,19 +191,50 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
 
     // --- Stop ---
 
-    /** Sends the stop on its own thread and returns at once. Any thread. */
-    fun stop(reason: String, done: ((RobotReply) -> Unit)? = null) {
+    /**
+     * Sends the stop on its own thread and returns at once. Any thread. [latch]: the user asked for it
+     * (GUI, Agent, voice, locking the phone), so robot commands wait for the user's next words.
+     */
+    fun stop(reason: String, latch: Boolean, done: ((RobotReply) -> Unit)? = null) {
         if(synchronized(lock) { closed }) { done?.invoke(RobotReply(RobotCodes.DISABLED)); return }
-        stopGeneration.incrementAndGet()
-        runner.stop { val reply = stopNow(reason, counted = true); done?.invoke(reply) }
+        issue(latch)
+        runner.stop { val reply = send(reason); done?.invoke(reply) }
     }
 
-    /** Sends the stop on the calling thread and returns the gateway's real answer. */
-    override fun stopNow(reason: String): RobotReply = stopNow(reason, counted = false)
+    /** Sends the stop on the calling thread and returns the gateway's real answer. An outside caller's stop is the user's. */
+    override fun stopNow(reason: String): RobotReply {
+        issue(latch = true)
+        return send(reason)
+    }
 
-    private fun stopNow(reason: String, counted: Boolean): RobotReply {
-        if(!counted) stopGeneration.incrementAndGet()
+    /** A stop exists from here on: commands accepted before it never start, and no heartbeat leaves until it is confirmed. */
+    private fun issue(latch: Boolean) {
+        stopGeneration.incrementAndGet()
+        val note = synchronized(lock) {
+            stopIssued++; stopCode = ""
+            if(!latch) false else {
+                if(inUtterance) latchedIn = utterance else if(!latched) latchedIn = -1L
+                !latched.also { latched = true }
+            }
+        }
+        if(note) post(Signal.Note(MossRobotProtocol.NOTE_USER_STOPPED))
+    }
+
+    /** One stop request. An answer confirms every stop issued before this request left. */
+    private fun attempt(): RobotReply {
+        val issued = synchronized(lock) { stopIssued }
         val reply = runCatching { link.stop() }.getOrElse { RobotReply(RobotCodes.UNREACHABLE, error = it.javaClass.simpleName) }
+        synchronized(lock) {
+            if(reply.ok) { if(issued > stopAcked) stopAcked = issued }
+            else if(issued == stopIssued) stopCode = reply.code
+        }
+        return reply
+    }
+
+    /** Sends the stop until it is acknowledged or its tries are spent ([once]: a single try), and takes in the answer. */
+    private fun send(reason: String, once: Boolean = false): RobotReply {
+        synchronized(lock) { stopsInFlight++ }
+        val reply = try { if(once) attempt() else RobotStop.retry(runner::pause, ::attempt) } finally { synchronized(lock) { stopsInFlight-- } }
         Log.i("AudioLive", "robot stop reason=$reason code=${reply.code.ifEmpty { "ok" }}")
         absorb(reply, stopped = true)
         return reply
@@ -158,17 +242,29 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
 
     /**
      * Called on the socket thread with every provider text frame, before it is queued for the worker:
-     * a `robot_stop` call stops the robot right here, ahead of whatever the worker still has to do.
+     * a `robot_stop` call stops the robot right here, ahead of whatever the worker still has to do, and
+     * every other robot call is stamped with the stop generation of this moment. A call that was on
+     * its way when a stop was issued therefore never runs, however late the worker gets to it.
      */
     fun peek(generation: Long, frame: String) {
-        if(!frame.contains(MossRobotProtocol.STOP)) return
+        if(!frame.contains("robot_")) return
         val event = runCatching { MossWireProtocol.parse(frame) }.getOrNull() ?: return
         val found = when(event) {
             is MossWireProtocol.Event.ToolCall -> listOf(event)
             is MossWireProtocol.Event.ToolCalls -> event.calls
             else -> emptyList()
         }
-        for(call in found) if(call.name == MossRobotProtocol.STOP && call.callId.isNotBlank() && call.callId.length <= 256) stopCall(generation, call.callId)
+        for(call in found) {
+            if(!MossRobotProtocol.isRobotTool(call.name) || call.callId.isBlank() || call.callId.length > 256) continue
+            if(call.name == MossRobotProtocol.STOP) stopCall(generation, call.callId)
+            else synchronized(lock) {
+                // `response.done` repeats a call: the first sighting counts.
+                if(call.callId !in seen) {
+                    seen[call.callId] = stopGeneration.get()
+                    if(seen.size > SEEN_MAX) seen.remove(seen.keys.first())
+                }
+            }
+        }
     }
 
     /** Acts on `robot_stop` call [callId] once, whoever sees it first, and answers it with the real outcome. */
@@ -177,7 +273,8 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
             stopCalls.add(callId).also { if(stopCalls.size > STOP_CALLS_MAX) stopCalls.remove(stopCalls.first()) }
         }
         if(!fresh) return
-        stop("tool") { reply ->
+        // The model's own stop does not latch: it may well stop and then move again in one plan.
+        stop("tool", latch = false) { reply ->
             val result = if(reply.ok) MossRobotProtocol.done(MossRobotProtocol.STOP, reply.state, JSONObject().put("action", "stop"))
                 else MossRobotProtocol.failure(MossRobotProtocol.STOP, reply.code, reply.error)
             post(Signal.Output(generation, callId, result))
@@ -190,11 +287,17 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
     fun toolCall(generation: Long, callId: String, name: String, arguments: String) {
         guard.toolCalled(stop = name == MossRobotProtocol.STOP)
         if(name == MossRobotProtocol.STOP) { stopCall(generation, callId); return }
-        fun refuse(code: String, error: String) = post(Signal.Output(generation, callId, MossRobotProtocol.failure(name, code, error)))
+        fun refuse(code: String, error: String, detail: String = "") =
+            post(Signal.Output(generation, callId, MossRobotProtocol.failure(name, code, error, detail = detail)))
         if(name !in MossRobotProtocol.TOOLS) { refuse(RobotCodes.REJECTED, "unknown_tool"); return }
-        val args = runCatching { JSONObject(arguments.ifBlank { "{}" }) }.getOrNull() ?: run { refuse(RobotCodes.REJECTED, "invalid_json"); return }
-        val call = Call(generation, callId, name, stopGeneration.get())
-        if(synchronized(lock) { closed }) { refuse(RobotCodes.DISABLED, ""); return }
+        val given = runCatching { JSONObject(arguments.ifBlank { "{}" }) }.getOrNull() ?: run { refuse(RobotCodes.REJECTED, "invalid_json"); return }
+        val (shut, user, stamped) = synchronized(lock) { Triple(closed, latched, seen[callId]) }
+        if(shut) { refuse(RobotCodes.DISABLED, ""); return }
+        // The user stopped the robot: nothing moves, a fallen robot included, until the user speaks again.
+        if(user) { refuse(RobotCodes.STOPPED, MossRobotProtocol.STOPPED_BY_USER); return }
+        val checked = MossRobotProtocol.checked(name, given)
+        if(checked.error.isNotEmpty()) { refuse(RobotCodes.REJECTED, checked.error, checked.detail); return }
+        val call = Call(generation, callId, name, stamped ?: stopGeneration.get())
         val accepted = synchronized(lock) {
             if(closed || calls.size >= PENDING_MAX) false else {
                 if(name in MossRobotProtocol.TASK_TOOLS) { current?.superseded = true; current = call; held = false }
@@ -205,7 +308,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
         if(!accepted) { refuse(RobotCodes.REJECTED, "too_many_pending_robot_calls"); return }
         publish()
         runner.task {
-            val result = try { execute(call, args) } catch(error: Exception) { Answer(MossRobotProtocol.failure(name, RobotCodes.UNREACHABLE, error.javaClass.simpleName)) }
+            val result = try { execute(call, checked.args) } catch(error: Exception) { Answer(MossRobotProtocol.failure(name, RobotCodes.UNREACHABLE, error.javaClass.simpleName)) }
             finish(call, result)
         }
     }
@@ -217,7 +320,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
             call.cancelled = true
             call === current
         }
-        if(running) stop("provider_cancel")
+        if(running) stop("provider_cancel", latch = false)
         return true
     }
 
@@ -226,8 +329,13 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
     private fun execute(call: Call, args: JSONObject): Answer {
         val tool = call.tool
         fun failed(reply: RobotReply) = Answer(MossRobotProtocol.failure(tool, reply.code, reply.error, reply.state ?: synchronized(lock) { lastState }))
+        fun stopped() = Answer(MossRobotProtocol.failure(tool, RobotCodes.STOPPED, "stopped_before_start"))
+        // A stop that did not get through yet: starting something new now would be undone by it, or worse, outrun it.
+        if(synchronized(lock) { stopAcked < stopIssued && stopCode.isNotEmpty() }) return Answer(MossRobotProtocol.failure(tool, RobotCodes.UNREACHABLE, "stop_unconfirmed"))
         if(tool == MossRobotProtocol.GESTURE) {
-            val reply = link.gesture(pick(args, "gesture", "duration_s")).also(::absorb)
+            // The gateway's gesture route takes no epoch, so the phone's own stop generation is the fence.
+            if(call.stopGeneration != stopGeneration.get() || call.cancelled) return stopped()
+            val reply = link.gesture(args).also(::absorb)
             return if(reply.ok) Answer(MossRobotProtocol.done(tool, reply.state, JSONObject().put("gesture", reply.body.optString("gesture")))) else failed(reply)
         }
         // Read the epoch first, then check for a stop: whichever way a stop interleaves, either this
@@ -237,11 +345,11 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
             if(!reply.ok) return failed(reply)
             (reply.state?.opt("stop_epoch") as? Number)?.toLong() ?: return Answer(MossRobotProtocol.failure(tool, RobotCodes.UNREACHABLE, "invalid_response"))
         }
-        if(call.stopGeneration != stopGeneration.get() || call.cancelled) return Answer(MossRobotProtocol.failure(tool, RobotCodes.STOPPED, "stopped_before_start"))
+        if(call.stopGeneration != stopGeneration.get() || call.cancelled) return stopped()
         val started = when(tool) {
-            MossRobotProtocol.EXECUTE_MOTION -> link.executeMotion(pick(args, "intent", "instruction", "distance_cm", "angle_deg", "direction", "speed"), expected)
+            MossRobotProtocol.EXECUTE_MOTION -> link.executeMotion(args, expected)
             MossRobotProtocol.RECOVER -> link.recover(expected)
-            else -> link.playMotion(pick(args, "motion_name", "loop"), expected)
+            else -> link.playMotion(args, expected)
         }.also(::absorb)
         if(!started.ok) return failed(started)
         val taskId = started.body.optString("task_id")
@@ -253,7 +361,11 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
             return Answer(result)
         }
         val waited = link.awaitTask(taskId, TASK_BUDGET_MS) { call.cancelled || synchronized(lock) { closed } }.also(::absorb)
-        if(!waited.ok) return failed(waited)
+        if(!waited.ok) {
+            // The task was started and can no longer be followed: nobody would notice how it ends, so it ends now.
+            if(!call.cancelled && !synchronized(lock) { closed }) stop("task_poll_failed", latch = false)
+            return failed(waited)
+        }
         val task = waited.body.optJSONObject("task")
         if(task == null || task.optString("status") != "done") {
             return Answer(MossRobotProtocol.Result(JSONObject().put("ok", false).put("tool", tool).put("status", "running").put("motion_finished", false)
@@ -271,8 +383,6 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
         return Answer(result)
     }
 
-    private fun pick(args: JSONObject, vararg keys: String) = JSONObject().apply { for(key in keys) if(args.has(key) && !args.isNull(key)) put(key, args.get(key)) }
-
     private fun finish(call: Call, answer: Answer) {
         val owned = synchronized(lock) {
             graceUntil = SystemClock.elapsedRealtime() + GRACE_MS
@@ -281,7 +391,21 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
         }
         publish()
         // A call dropped with its connection, or one the provider gave up on, has nobody to answer.
-        if(owned && !call.cancelled) post(Signal.Output(call.generation, call.id, answer.result, answer.reply && !call.superseded))
+        if(owned && !call.cancelled) post(settle(Signal.Output(call.generation, call.id, answer.result, answer.reply && !call.superseded, call.stopGeneration)))
+    }
+
+    /**
+     * [output] as it may be sent now. A result that tells the model to go on ("call robot_execute_motion
+     * now", "call robot_recover now") is only true while no stop came after the call: if one did, between
+     * the task's end and this moment, the answer is `ROBOT_STOPPED` with the stop hint instead.
+     */
+    fun settle(output: Signal.Output): Signal.Output {
+        val ran = output.stopGeneration ?: return output
+        if(ran == stopGeneration.get() || output.result.follow == MossRobotProtocol.Follow.None) return output
+        val (user, state) = synchronized(lock) { latched to lastState }
+        val result = MossRobotProtocol.failure(output.result.output.optString("tool"), RobotCodes.STOPPED,
+            if(user) MossRobotProtocol.STOPPED_BY_USER else "stopped_after_finish", state)
+        return Signal.Output(output.generation, output.callId, result, output.reply, ran)
     }
 
     // --- What the driver's worker reports ---
@@ -289,21 +413,35 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
     /** The provider holds the answer [output] and the model was asked to go on: watch that it does. */
     fun delivered(output: Signal.Output, now: Long) {
         synchronized(lock) { graceUntil = now + GRACE_MS }
+        // A stop since the call ran: whatever the result asked for is void, and nothing is watched.
+        if(output.stopGeneration != null && output.stopGeneration != stopGeneration.get()) { guard.disarm(); return }
         guard.arm(output.result.follow, stopGeneration.get(), now)
     }
 
+    /** The user started to speak (any thread's view of it is fine: it only marks an utterance as begun). */
+    fun speechStarted() { synchronized(lock) { utterance++; inUtterance = true } }
+
     /**
-     * The user's words so far in this turn. While the robot moves, a stop command stops it here, at
-     * once, without waiting for the model. Any new input also ends the stall guard's episode.
+     * The user's words so far in this turn ([final]: the turn's complete text; [typed]: typed, not
+     * spoken). While the robot moves, a stop command stops it here, at once, without waiting for the
+     * model. Any new input also ends the stall guard's episode. A complete new instruction that began
+     * after the user's stop, and is not itself a stop, lets robot commands through again.
      */
-    fun heard(text: String, now: Long) {
+    fun heard(text: String, now: Long, final: Boolean, typed: Boolean = false) {
         if(text.isBlank()) return
         guard.userInput()
-        val moving = synchronized(lock) { current != null || lastState?.let { it.optBoolean("is_moving") || it.optJSONObject("active_task") != null } == true }
-        if(!moving || !MossRobotProtocol.isActiveStopCommand(text)) return
+        val stopWord = MossRobotProtocol.isActiveStopCommand(text)
+        val moving = synchronized(lock) {
+            if(!final) { if(!inUtterance) { utterance++; inUtterance = true } } else {
+                if(latched && !stopWord && (typed || !(inUtterance && latchedIn == utterance))) latched = false
+                if(!typed) inUtterance = false
+            }
+            current != null || gatewayMoving()
+        }
+        if(!moving || !stopWord) return
         // Partial transcripts repeat the same words; one stop per utterance is enough.
         if(synchronized(lock) { (voiceStopAt != 0L && now - voiceStopAt < VOICE_STOP_REPEAT_MS).also { if(!it) voiceStopAt = now } }) return
-        stop("voice")
+        stop("voice", latch = true)
     }
 
     fun replyStarted() = guard.replyStarted()
@@ -318,11 +456,24 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
         return guard.due(now, stopGeneration.get(), speaking, moving, fallen)
     }
 
-    /** A robot command is running or just finished: Live Talk must not go to standby under it. */
-    fun busy(now: Long): Boolean = synchronized(lock) { calls.isNotEmpty() || now < graceUntil }
+    /**
+     * A robot command is running or just finished, or the gateway says the robot is still moving (a
+     * looping routine, a walk that outlasted its call): Live Talk must not go to standby under it.
+     */
+    fun busy(now: Long): Boolean = synchronized(lock) { calls.isNotEmpty() || now < graceUntil || linked && linkCode.isEmpty() && gatewayMoving() }
 
-    /** A motion is running right now. */
-    fun moving(): Boolean = synchronized(lock) { current != null }
+    /**
+     * The robot is moving right now: a call of ours runs, or the gateway's last state says so. The
+     * second covers what no call tracks any more: a looping routine, a task past its wait, a task whose
+     * polling failed.
+     */
+    fun moving(): Boolean = synchronized(lock) { current != null || gatewayMoving() }
+
+    /** Call with [lock] held. */
+    private fun gatewayMoving(): Boolean = lastState?.let { it.optBoolean("is_moving") || it.optJSONObject("active_task") != null } == true
+
+    /** Robot commands are refused until the user says something new. */
+    val stoppedByUser: Boolean get() = synchronized(lock) { latched }
 
     override fun status(): LiveAudioEvent.Robot = synchronized(lock) { published } ?: LiveAudioEvent.Robot("connecting")
 
@@ -347,7 +498,9 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
     private fun publish() {
         val event = synchronized(lock) {
             if(closed) return
-            val (state, reason) = RobotStatus.of(linkCode, lastState, current != null, held)
+            // A stop the gateway never confirmed is the truth about the link, whatever answered since.
+            val code = if(stopAcked < stopIssued && stopCode.isNotEmpty()) stopCode.takeIf { it == RobotCodes.UNAUTHORIZED } ?: RobotCodes.UNREACHABLE else linkCode
+            val (state, reason) = RobotStatus.of(code, lastState, current != null, held)
             LiveAudioEvent.Robot(state, reason, current?.tool.orEmpty()).takeIf { it != published }?.also { published = it }
         } ?: return
         Log.i("AudioLive", "robot state=${event.state} reason=${event.reason.ifEmpty { "none" }} motion=${event.motion.ifEmpty { "none" }}")
@@ -365,6 +518,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val post: (Sig
         const val SETTLE_MS = 400L
         const val PENDING_MAX = 8
         const val STOP_CALLS_MAX = 64
+        const val SEEN_MAX = 256
         const val VOICE_STOP_REPEAT_MS = 1_500L
 
         /** The answer for a robot call while robot mode is off. */

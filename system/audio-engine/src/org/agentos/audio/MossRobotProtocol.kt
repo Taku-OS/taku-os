@@ -48,15 +48,16 @@ internal object MossRobotProtocol {
                 "(for example '先向右转35度，然后往前走85厘米，再向左转35度'). Use drive only for a clear straight lane (negative distance_cm backs up). " +
                 "Runs while you keep talking; the result arrives when MOZI has stopped and already carries its state.",
             JSONObject()
-                .put("intent", string("custom for a multi-step sequence written in instruction; drive, turn or side_step for one single step.", INTENTS))
+                .put("intent", string("custom for a multi-step sequence written in instruction (instruction is then required); drive, turn or side_step for one single step. " +
+                    "drive requires distance_cm; turn requires angle_deg; side_step requires direction and distance_cm.", INTENTS))
                 .put("instruction", string("For custom (required, at most 256 characters): short relative steps with explicit angles and distances, " +
                     "e.g. '先向右转35度，然后往前走85厘米，再向左转35度' or '先后退25厘米，再向左转40度，然后往前走75厘米'."))
                 .put("distance_cm", JSONObject().put("type", "number").put("description",
-                    "For drive: centimetres, positive forward and negative backward, -120 to 120. For side_step: 5 to 40."))
+                    "Required for drive: centimetres, positive forward and negative backward, -120 to 120. Required for side_step: 5 to 40."))
                 .put("angle_deg", JSONObject().put("type", "number").put("description",
-                    "For turn: degrees from -180 to 180; negative turns to MOZI's own left, positive to MOZI's own right."))
-                .put("direction", string("For side_step: the side MOZI steps to, in its own body frame.", listOf("left", "right")))
-                .put("speed", JSONObject().put("type", "integer").put("description", "Walking speed percentage, 30 to 100. Default 70.")),
+                    "Required for turn: degrees from -180 to 180; negative turns to MOZI's own left, positive to MOZI's own right."))
+                .put("direction", string("Required for side_step: the side MOZI steps to, in its own body frame.", listOf("left", "right")))
+                .put("speed", JSONObject().put("type", "integer").put("description", "Walking speed percentage, a whole number from 30 to 100. Default 70.")),
             listOf("intent")),
         tool(RECOVER, "async_effect",
             "Stand MOZI back up after a fall. The result arrives only once MOZI is really standing again and carries its state.", JSONObject()),
@@ -68,7 +69,7 @@ internal object MossRobotProtocol {
         tool(GESTURE, "sync",
             "Perform an upper-body gesture or posture right away. Raised or pointing hands stay held until lower_hands or stand.",
             JSONObject().put("gesture", string("The gesture or posture.", GESTURES))
-                .put("duration_s", JSONObject().put("type", "number").put("description", "Seconds for animated gestures such as wave, nod, bow or cheer. Default 2.6.")),
+                .put("duration_s", JSONObject().put("type", "number").put("description", "Seconds for animated gestures such as wave, nod, bow or cheer, 0.8 to 10. Default 2.6.")),
             listOf("gesture")),
         tool(STOP, "sync",
             "Stop MOZI at once: cancels walking and any routine. Call it the moment the user says stop.", JSONObject()))
@@ -105,13 +106,20 @@ internal object MossRobotProtocol {
 
     private val ZH_ACTIVE_STOP = listOf("停下", "停止", "暂停", "停一下", "停一停", "停停", "马上停", "立刻停", "立即停", "赶紧停", "快停", "停住", "站住", "刹车",
         "别动", "不要动", "不许动", "不准动")
-    /** A whole utterance that is just "stop": 停, 停啊, 停吧. */
+    /** A whole clause that is just "stop": 停, 停啊, 停吧. */
     private val ZH_BARE_STOP = Regex("停(?:啊|呀|吧|了)?")
+    /** A clause that ends in "stop": 不要走了停, 让它停, 快给我停吧. */
+    private val ZH_FINAL_STOP = Regex("停(?:啊|呀|吧)?$")
     /** Spoken to a moving robot, any plain "stop" counts; a wrong stop is the safe mistake. */
     private val EN_ACTIVE_STOP = Regex("\\b(?:stop|halt|freeze|brake|(?:don'?t|do\\s+not)\\s+move|hold\\s+still|stay\\s+still)\\b")
-    private val EN_NEGATED_STOP = Regex("\\b(?:never|do\\s+not|don'?t|cannot|can'?t|won'?t)\\b.{0,14}\\b(?:stop|halt|freeze|brake)\\b")
-    private val ZH_NEGATED_STOP = Regex("(?:别|不要|不用|不必|千万别|千万不要|不许|不准|不能)[\\u4e00-\\u9fff]{0,3}(?:停|刹车)|不停(?:地|的)")
+    /** The negation has to govern the stop itself ("don't stop", "don't ever stop"), not an earlier verb ("don't go there stop"). */
+    private val EN_NEGATED_STOP = Regex("\\b(?:never|do\\s+not|don'?t|cannot|can'?t|won'?t)(?:\\s+\\w+)?\\s+(?:stop|halt|freeze|brake)\\b")
+    private val ZH_NEGATED_STOP = Regex("(?:千万别|千万不要|别|不要|不用|不必|不许|不准|不能)(?:再|老是|总是|老|总|急着|马上|立刻|现在|突然|给我|在这里|在这儿|在这|让它)?(?:停|刹车)|不停(?:地|的)")
     private val EDGE_PUNCTUATION = Regex("^[\\s\\p{P}]+|[\\s\\p{P}]+$")
+    /** Sentence and clause breaks. Whitespace alone is not one: "please stop" and "don't stop" stay whole. */
+    private val STOP_CLAUSE_END = Regex("[，,。．.!！?？;；、:：…~～\\n\\r]+")
+    /** Speech recognition often puts a space between Chinese words ("不要 停", "停 停"): it carries no meaning there. */
+    private val CJK_GAP = Regex("(?<=[\\u4e00-\\u9fff])\\s+(?=[\\u4e00-\\u9fff])")
 
     private fun normalize(text: String): String {
         var value = text.trim().lowercase()
@@ -119,15 +127,34 @@ internal object MossRobotProtocol {
         return value
     }
 
-    /** The text forbids stopping ("don't stop", "不要停下"). */
-    fun isNegatedStop(text: String): Boolean = normalize(text).let { it.isNotEmpty() && (EN_NEGATED_STOP.containsMatchIn(it) || ZH_NEGATED_STOP.containsMatchIn(it)) }
+    private fun stopClauses(text: String): List<String> =
+        CJK_GAP.replace(normalize(text), "").split(STOP_CLAUSE_END).map { EDGE_PUNCTUATION.replace(it, "") }.filter { it.isNotEmpty() }
 
-    /** What the user said is a command to stop now ("停", "停下", "别动", "stop", "halt"), and not its negation. */
+    private fun negated(clause: String) = EN_NEGATED_STOP.containsMatchIn(clause) || ZH_NEGATED_STOP.containsMatchIn(clause)
+
+    /** What is left of [clause] once its negated stops are taken out still orders a stop. */
+    private fun orders(clause: String): Boolean {
+        val rest = EDGE_PUNCTUATION.replace(ZH_NEGATED_STOP.replace(EN_NEGATED_STOP.replace(clause, " "), " "), "")
+        return ZH_ACTIVE_STOP.any { it in rest } || ZH_BARE_STOP.matches(rest) || ZH_FINAL_STOP.containsMatchIn(rest) || EN_ACTIVE_STOP.containsMatchIn(rest)
+    }
+
+    /** The text forbids stopping ("don't stop", "不要停下"). */
+    fun isNegatedStop(text: String): Boolean = stopClauses(text).any(::negated)
+
+    /**
+     * What the user said is a command to stop now ("停", "停下", "别动", "stop", "halt"), and not its
+     * negation. Judged clause by clause: the last clause that says anything about stopping decides
+     * ("Don't go there, stop!" stops, "停，不对，不要停" does not), and a bare stop said twice
+     * ("停！停！") always stops. A wrong stop is the safe mistake; a missed one is not.
+     */
     fun isActiveStopCommand(text: String): Boolean {
-        val value = normalize(text)
-        if(value.isEmpty() || isNegatedStop(value)) return false
-        if(ZH_ACTIVE_STOP.any { it in value } || ZH_BARE_STOP.matches(EDGE_PUNCTUATION.replace(value, ""))) return true
-        return EN_ACTIVE_STOP.containsMatchIn(value)
+        val clauses = stopClauses(text)
+        if(clauses.count { ZH_BARE_STOP.matches(it) || it == "stop" } >= 2) return true
+        for(clause in clauses.asReversed()) {
+            if(orders(clause)) return true
+            if(negated(clause)) return false
+        }
+        return false
     }
 
     // --- A reply that talks about moving without calling the tool (port of moss_live.detect_unexecuted_*_intent) ---
@@ -221,6 +248,10 @@ internal object MossRobotProtocol {
     const val NEXT_RECOVERED = "MOZI is standing again; standing up may have changed its facing. Look at the newest camera picture and, if the user's goal is not reached, " +
         "call $EXECUTE_MOTION right now."
     const val NEXT_STOPPED = "MOZI was stopped. Tell the user briefly and do not move it again until the user asks."
+    /** After a stop the user (or the phone on the user's behalf) made: every robot command waits for the user's next words. */
+    const val NEXT_USER_STOPPED = "The user stopped MOZI. Do not call any robot tool again until the user gives a new instruction; this command was not executed."
+    const val STOPPED_BY_USER = "stopped_by_user"
+    const val CAMERA_UNAVAILABLE = "CAMERA_UNAVAILABLE"
 
     /** The answer for a finished gateway task of [tool]; [task] is the gateway's `Task` object. */
     fun taskResult(tool: String, task: JSONObject): Result {
@@ -249,23 +280,101 @@ internal object MossRobotProtocol {
     }
 
     /** The answer for a call that failed before or without a task outcome. [error] is the gateway's own code, never the token. */
-    fun failure(tool: String, code: String, error: String = "", state: JSONObject? = null): Result {
+    fun failure(tool: String, code: String, error: String = "", state: JSONObject? = null, detail: String = ""): Result {
         val out = JSONObject().put("ok", false).put("tool", tool).put("code", code)
         if(error.isNotEmpty()) out.put("error", error.take(120))
+        if(detail.isNotEmpty()) out.put("detail", detail.take(240))
         state(state)?.let { out.put("state", it) }
         val fell = fallen(state) || error == "robot_not_ready:fallen"
         val next = when {
             code == RobotCodes.NOT_READY && fell && tool != RECOVER -> NEXT_RECOVER
             code == RobotCodes.NOT_READY -> "MOZI is not ready to move${if(error.isNotEmpty()) " ($error)" else ""}. Tell the user; do not claim it moved."
+            code == RobotCodes.STOPPED && error == STOPPED_BY_USER -> NEXT_USER_STOPPED
             code == RobotCodes.STOPPED -> NEXT_STOPPED
+            code == RobotCodes.UNREACHABLE && error == "stop_unconfirmed" -> "A stop was sent but the robot has not confirmed it, so nothing new is started. " +
+                "Tell the user the robot cannot be reached; do not retry until they ask."
             code == RobotCodes.UNREACHABLE -> "The robot cannot be reached from the phone. Tell the user; do not retry until they ask."
             code == RobotCodes.UNAUTHORIZED -> "The robot refused the phone's pairing token. Tell the user to check the robot token in Taku Audio settings."
-            code == "CAMERA_UNAVAILABLE" -> "The phone is not sending a picture${if(error == "device_locked") " because it is locked" else ""}, so MOZI must not move. " +
-                "Tell the user to unlock the phone and turn the camera on in Live Talk."
+            code == CAMERA_UNAVAILABLE -> "MOZI must not move, because you cannot see it: " + when(error) {
+                "device_locked" -> "the phone is locked. Tell the user to unlock the phone."
+                "camera_not_active" -> "the phone's camera is not the picture being shared. Tell the user to switch Live Talk to the camera and point it at MOZI."
+                "camera_starting" -> "the camera is still starting. Wait a moment, then call the tool again once you see the camera picture."
+                "camera_masked" -> "the picture is withheld for privacy right now. Tell the user."
+                "camera_backlogged" -> "the network is too slow to send the camera picture right now. Tell the user and try again shortly."
+                else -> "the camera picture is paused. Tell the user to bring Live Talk back to the camera."
+            }
             code == RobotCodes.DISABLED || code == RobotCodes.NOT_CONFIGURED -> "Robot control is not set up on this phone. Tell the user to turn it on in Taku Audio settings."
-            else -> "The robot rejected this command${if(error.isNotEmpty()) " ($error)" else ""}. Correct the arguments and call again, or tell the user."
+            else -> "The robot rejected this command${if(detail.isNotEmpty()) ": $detail" else if(error.isNotEmpty()) " ($error)" else ""}. Correct the arguments and call again, or tell the user."
         }
         return Result(out.put("next", next), if(next == NEXT_RECOVER) Follow.Recover else Follow.None)
+    }
+
+    /** The arguments to send for a call, or why the gateway would refuse them ([error] is its `invalid_argument:<field>` code). */
+    class Checked(val args: JSONObject, val error: String = "", val detail: String = "")
+
+    private fun number(value: Any?): Double? = when(value) {
+        is Number -> value.toDouble()
+        is String -> value.trim().toDoubleOrNull()
+        else -> null
+    }?.takeIf { it.isFinite() }
+
+    /**
+     * Checks a call against the gateway's rules (`robot_gateway.py`) before anything is sent, so a
+     * plausible but incomplete call gets a precise answer at once. Only the gateway's own fields are
+     * kept. A walking speed or a gesture duration outside its range is brought to the nearest allowed
+     * value; a distance, an angle or a direction is never changed, only refused.
+     */
+    fun checked(tool: String, args: JSONObject): Checked {
+        fun keep(vararg keys: String) = JSONObject().apply { for(key in keys) if(args.has(key) && !args.isNull(key)) put(key, args.get(key)) }
+        fun bad(out: JSONObject, field: String, detail: String) = Checked(out, "invalid_argument:$field", detail)
+        when(tool) {
+            EXECUTE_MOTION -> {
+                val out = keep("intent", "instruction", "distance_cm", "angle_deg", "direction", "speed")
+                val intent = (out.opt("intent") ?: "custom") as? String
+                if(intent == null || intent !in INTENTS) return bad(out, "intent", "intent must be one of ${INTENTS.joinToString(", ")}")
+                if(out.has("instruction")) {
+                    val instruction = out.opt("instruction") as? String
+                    if(instruction == null || instruction.length > 256) return bad(out, "instruction", "instruction must be text of at most 256 characters")
+                }
+                if(intent == "custom" && out.optString("instruction").isBlank()) return bad(out, "instruction", "intent=custom needs instruction with the steps to walk")
+                if(out.has("speed")) {
+                    val speed = number(out.opt("speed")) ?: return bad(out, "speed", "speed must be a whole number from 30 to 100")
+                    out.put("speed", Math.round(speed).coerceIn(30L, 100L).toInt())
+                }
+                fun ranged(field: String, lo: Double, hi: Double, what: String): Checked? {
+                    val value = number(out.opt(field))
+                    if(value == null || value < lo || value > hi) return bad(out, field, "intent=$intent needs $field, $what" +
+                        if(out.has(field)) " (got ${out.opt(field)})" else "")
+                    if(out.opt(field) !is Number) out.put(field, value)
+                    return null
+                }
+                when(intent) {
+                    "drive" -> ranged("distance_cm", -120.0, 120.0, "a number of centimetres from -120 to 120")?.let { return it }
+                    "turn" -> ranged("angle_deg", -180.0, 180.0, "a number of degrees from -180 to 180")?.let { return it }
+                    "side_step" -> {
+                        if(out.opt("direction") !in setOf("left", "right")) return bad(out, "direction", "intent=side_step needs direction left or right")
+                        ranged("distance_cm", 5.0, 40.0, "a number of centimetres from 5 to 40")?.let { return it }
+                    }
+                }
+                return Checked(out)
+            }
+            PLAY_MOTION -> {
+                val out = keep("motion_name", "loop")
+                if((out.opt("motion_name") as? String).isNullOrBlank()) return bad(out, "motion_name", "motion_name is required")
+                if(out.has("loop") && out.opt("loop") !is Boolean) return bad(out, "loop", "loop must be true or false")
+                return Checked(out)
+            }
+            GESTURE -> {
+                val out = keep("gesture", "duration_s")
+                if((out.opt("gesture") as? String).isNullOrBlank()) return bad(out, "gesture", "gesture is required")
+                if(out.has("duration_s")) {
+                    val seconds = number(out.opt("duration_s")) ?: return bad(out, "duration_s", "duration_s must be a number of seconds from 0.8 to 10")
+                    out.put("duration_s", seconds.coerceIn(0.8, 10.0))
+                }
+                return Checked(out)
+            }
+            else -> return Checked(JSONObject())
+        }
     }
 
     /** The answer for `robot_stop` and `robot_gesture`, which finish inside one request. */
@@ -280,5 +389,11 @@ internal object MossRobotProtocol {
 
     const val NUDGE_MOVE = "Robot control note, not said by the user: MOZI has stopped and is standing still, and you did not call a tool. " +
         "Look at the newest camera picture. If the user's goal is not reached, call $EXECUTE_MOTION now instead of talking; if it is reached, say so in one short sentence."
+    /** Silent context after a stop the user made (GUI, Agent, voice, locking the phone). */
+    const val NOTE_USER_STOPPED = "Robot control note, not said by the user: the user stopped MOZI. Every robot command is refused until the user gives a new instruction. " +
+        "Do not call robot tools and do not continue the earlier goal by yourself; wait for what the user says next."
+    /** Silent context once a replacement connection is ready and a robot command was lost with the old one. */
+    const val NOTE_LINK_DROPPED = "Robot control note, not said by the user: the connection dropped for a moment, so MOZI was stopped and the robot command that was running " +
+        "was cancelled without a result. Look at the camera picture, tell the user briefly, and move MOZI again only if the user's goal still needs it."
     const val NUDGE_RECOVER = "Robot control note, not said by the user: MOZI is still lying on the floor. Call $RECOVER now to stand it back up; do not just talk about it."
 }
