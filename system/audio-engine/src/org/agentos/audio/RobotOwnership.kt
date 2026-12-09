@@ -12,17 +12,31 @@ package org.agentos.audio
  * commands ([last]). What the model asked for locally only decides whether a command that was not
  * sent yet is still worth sending ([Call.superseded]).
  *
+ * Two lifetimes are kept apart. A call lives until the provider has its answer or gave up on it
+ * ([pending]). The motion it started lives at the gateway until it ends there, is replaced or is
+ * stopped. Usually the answer is the motion's end. Two answers come earlier: a looping routine is
+ * answered when it starts, and a task still running when the wait for it ends is answered "still
+ * executing". Such a call is Detached: answered, and holding the robot exactly as before.
+ *
  * ## The life of a call ([Phase])
  *
  * ```
  * Queued ──launch──▶ Submitting ──accepted──▶ Owning ──a later task call accepted──▶ Replaced
  *   │                    │                      ├──────── a stop is issued ────────▶ Stopped
- *   │                    │                      └──────── its task is over ────────▶ Done
+ *   │                    │                      ├──────── its task is over ────────▶ Done
+ *   │                    │                      └─ answered while its task runs on ─▶ Detached
+ *   │                    │                           (then Replaced, Stopped or Done like Owning)
  *   │                    ├──refused──▶ Refused        (whatever held the robot before still does)
  *   │                    ├──no answer─▶ Lost          (it may hold the robot: treated as unfollowed)
  *   │                    └──accepted after a stop──▶ Stopped
  *   └──never sent──▶ Dropped    (replaced while queued, cancelled, or a stop came first)
  * ```
+ *
+ * A Detached call holds the robot like an Owning one, at the user's request, and is healthy: nothing
+ * that happens to another call stops it. It differs in two ways. Nobody polls it, so the end of its
+ * motion is learned from a heartbeat sent after it detached that shows no task and no movement
+ * ([rested]); that end is not spoken about. And once its answer is posted the provider has nothing
+ * left to cancel: a cancel for its id is not a robot call's any more ([cancel] returns null).
  *
  * `robot_gesture` is not a task: it goes Queued, Submitting, Done or Refused, never holds the robot
  * and is always answered at once and aloud.
@@ -33,8 +47,8 @@ package org.agentos.audio
  * path: robot calls are refused before they get here until the user says something new).
  *
  * Two debts are carried between events:
- * - [orphan]: the robot is, or may be, moving under a task nobody follows to its end (its poll
- *   failed, its call was cancelled, or the answer to its submit was lost). It is paid by a stop or by
+ * - [orphan]: the robot is, or may be, moving under a task nobody answers for (its poll failed, its
+ *   call was cancelled, or the answer to its submit was lost). It is paid by a stop or by
  *   the gateway accepting a later task command (that replaces the task there), by nothing else.
  * - [parked]: answers of task calls that are over while a later task command is still on its way.
  *
@@ -56,13 +70,28 @@ package org.agentos.audio
  * | [submitted] Lost (transport error, unusable answer) | unknown: it becomes the orphan | owed | its failure, aloud |
  * | [followed] Over (the gateway says the task is done) | nobody if it held the robot | none (a cancelled holder keeps its debt) | holder: its result, aloud; Replaced: quiet |
  * | [followed] Lost (the poll failed) | unchanged; if it held the robot it is the orphan | owed | holder: the failure, aloud; Replaced: quiet `preempted` |
- * | [followed] Detached (still running when the wait ended) | nobody is tracked; the model was told | none (a cancelled holder keeps its debt) | "still executing", aloud |
+ * | [followed] Detached (a loop was started, or the task still runs when the wait ended) | unchanged: a holder is Detached and holds on | none (a cancelled holder keeps its debt) | "looping" or "still executing", aloud |
  * | [cancel] Owning | unchanged; it is the orphan | owed | none, ever |
  * | [cancel] Submitting | unchanged | sent as soon as nothing else is at stake (no healthy holder, no successor); otherwise decided when its submit resolves (Accepted or Lost: orphan; Refused: nothing) | none |
- * | [cancel] Queued | unchanged; the call will be Dropped | sent at once when nothing else is at stake, as above; otherwise none | none |
+ * | [cancel] Queued | unchanged; the call will be Dropped | none of its own: it has done nothing at the gateway. A stop already owed that was waiting for this command is sent now | none |
  * | [cancel] Replaced, Stopped, over | unchanged | none | none (a parked answer is dropped) |
  * | [stop] (user, lifecycle, model, or one owed here) | nobody: the holder is Stopped | this is the stop; the debt is cleared | calls stamped before it are Dropped when taken; parked answers are released |
  * | [drop] (connection gone) | unchanged until the stop that follows | the caller stops | none: every call is cancelled |
+ *
+ * The same events while the holder is Detached:
+ *
+ * | Event | Who holds the robot afterwards | Stop | Answer |
+ * |---|---|---|---|
+ * | [cancel] of its id after its answer was posted | unchanged | none | none: the call is not pending, the cancel is not taken (null) |
+ * | [cancel] of its id while its answer is parked behind a command on its way | unchanged; it is the orphan, like a cancelled Owning call | owed | none: the parked answer is dropped |
+ * | [rested] (a heartbeat sent after it detached shows no task and no movement: it finished, fell or was halted by the robot) | nobody: it is Done | none | none; the fall shows in the published robot state |
+ * | [accept], [cancel] or [launch] drop of another call that was never sent | unchanged | none | none for the Detached call: it has its answer |
+ * | [submitted] Accepted for a later command | that command; the Detached call is Replaced | none | none for the Detached call; a held-back answer of it is released quietly |
+ * | [submitted] Refused for a later command | unchanged: it holds on | none | the refusal, aloud |
+ * | [submitted] Lost for a later command | unknown | owed, as for any lost submit | the failure, aloud |
+ * | [cancel] of a later command on the wire | unchanged | none now; that command's outcome decides (Accepted or Lost: orphan; Refused: nothing) | none |
+ * | [stop] (user, model, lifecycle, picture lost, lock, standby) | nobody: it is Stopped | this is the stop | none of its own |
+ * | [drop] (connection gone) | unchanged until the stop that follows | the caller stops | none |
  *
  * "Owed" means: sent now when there is no [successor], else left to its outcome. "Aloud" means
  * `reply` (the driver sends `response.create` and arms the stall guard from the result's follow);
@@ -73,24 +102,27 @@ package org.agentos.audio
  *
  * ## Invariants (checked exhaustively)
  *
- * - I1 no orphan motion: a task the gateway runs is followed by a call that may stop it, or a stop
- *   was issued, or a command on its way will decide.
+ * - I1 no orphan motion: a task the gateway runs is held by a healthy call (followed, or Detached
+ *   and known here as such), or a stop was issued and is still to arrive, or a command on its way
+ *   will decide.
  * - I2 no wrong stop: no stop is owed because of a call that does not hold the robot while a
- *   different, healthy call does; an owed stop never fences a command that was to replace the task.
+ *   different, healthy call (followed or Detached) does; an owed stop never fences a command that
+ *   was to replace the task.
  * - I3 cancel honoured: a cancelled call never keeps the robot.
  * - I4 order: the gateway sees commands in the order they were accepted here and never one that
  *   was dropped.
  * - I5 voice: the task that held the robot to its end is answered aloud, once; a task the gateway
  *   replaced is answered quietly; a cancelled call is not answered; every other call is answered.
- * - I6 state: [active] names a live call exactly while one moves or is about to move the robot.
+ * - I6 state: [active] names a pending call while one moves or is about to move the robot, and
+ *   [detached] names the answered call whose motion holds the robot, until a heartbeat saw it end.
  */
 internal class RobotOwnership<R> {
-    enum class Phase { Queued, Submitting, Owning, Replaced, Stopped, Refused, Lost, Dropped, Done }
+    enum class Phase { Queued, Submitting, Owning, Detached, Replaced, Stopped, Refused, Lost, Dropped, Done }
 
     /** How the gateway took a submitted command. [Lost]: no usable answer came back, so it may or may not run. */
     enum class Sent { Accepted, Refused, Lost }
 
-    /** How following a started task ended. [Over]: the gateway reports it done. [Lost]: the poll failed. [Detached]: the wait ended first. */
+    /** How following a started task ended. [Over]: the gateway reports it done. [Lost]: the poll failed. [Detached]: it is answered while it runs on (a loop, or the wait ended first). */
     enum class End { Over, Lost, Detached }
 
     /** Why a queued call is not sent. */
@@ -122,7 +154,7 @@ internal class RobotOwnership<R> {
     private val queue = ArrayDeque<Call>()
     /** The call taken off [queue] whose submit has not resolved: Queued until [launch], then Submitting. */
     private var sending: Call? = null
-    /** The task call the gateway accepted last. It holds the robot while it is Owning. */
+    /** The task call the gateway accepted last. It holds the robot while it is Owning or Detached; a Detached one is no longer in [calls]. */
     private var last: Call? = null
     /** Why a stop is owed for a task nobody follows (the reason it is sent with), or null. */
     private var orphan: String? = null
@@ -177,7 +209,7 @@ internal class RobotOwnership<R> {
         when(sent) {
             // A stop was issued while it was on the wire: it reached the gateway after this command, or the gateway refused the command.
             Sent.Accepted -> if(closed || call.stopGeneration != generation) call.phase = Phase.Stopped else {
-                last?.takeIf { it.phase == Phase.Owning }?.phase = Phase.Replaced
+                last?.takeIf(::holds)?.phase = Phase.Replaced
                 last = call; call.phase = Phase.Owning
                 // The gateway replaced whatever ran: nothing is left to stop, and what ended before is not the model's business any more.
                 orphan = null
@@ -203,25 +235,35 @@ internal class RobotOwnership<R> {
             // A cancelled holder stays the orphan it became in [cancel] whatever its last poll said: that poll was cut short.
             End.Over -> if(holds) call.phase = Phase.Done
             End.Lost -> if(holds && !call.cancelled) orphan = "task_poll_failed"
-            // Otherwise the model was told the task runs on.
-            End.Detached -> if(holds && !call.cancelled) call.phase = Phase.Done
+            // Otherwise the model is told the task runs on, and it does: the call ends here, its hold on the robot does not.
+            End.Detached -> if(holds && !call.cancelled) call.phase = Phase.Detached
         }
         finish(call, answer, quiet)
         return effects()
     }
 
-    /** The provider stopped waiting for [id]; null when no such call is pending. */
+    /**
+     * A heartbeat that left after [call] was seen [detached] came back with no task and no movement at
+     * the gateway: its motion ended by itself. A report asked for earlier says nothing about it, which
+     * is why the caller names the call it asked about.
+     */
+    fun rested(call: Call): Effects<R> {
+        if(last === call && call.phase == Phase.Detached) call.phase = Phase.Done
+        return effects()
+    }
+
+    /** The provider stopped waiting for [id]; null when no such call is pending (an answered one included, Detached or not). */
     fun cancel(id: String): Effects<R>? {
         val call = calls[id] ?: return null
         call.cancelled = true
         if(parked.removeAll { it.call === call }) calls.remove(id)
         when {
             closed || !call.task || call.stopGeneration != generation -> {}
+            // Owning, or Detached with its answer still held back: the provider will never hear of it, so it may not keep the robot.
             holds(call) -> orphan = "provider_cancel"
-            // Never sent, so there is nothing of its own to stop. With nothing else at stake either, the stop still
-            // goes out: it costs nothing and keeps the call from starting whatever happens next.
-            call.phase == Phase.Queued && !call.superseded -> if(successor() == null && !healthy()) { owed = "provider_cancel"; fence() }
-            // On the wire, it may come to hold the robot: [resolve] decides now and after every later event.
+            // Queued: it did nothing at the gateway, so dropping it ([check]) is all there is to do. Whatever runs there
+            // is another call's and stays as it is; a stop that was owed before and waited for this command falls due in [resolve].
+            // On the wire: it may come to hold the robot; [resolve] decides now and after every later event.
         }
         return effects()
     }
@@ -243,8 +285,14 @@ internal class RobotOwnership<R> {
         drop(); closed = true; fence()
     }
 
-    /** [call] is the task the gateway accepted last and no stop came since: it holds the robot. */
-    fun holds(call: Call): Boolean = last === call && call.phase == Phase.Owning
+    /** [call] is the task the gateway accepted last, no stop came since and its motion is not known to be over: it holds the robot. */
+    fun holds(call: Call): Boolean = last === call && (call.phase == Phase.Owning || call.phase == Phase.Detached)
+
+    /**
+     * The answered call whose motion still holds the robot (a looping routine, a task past its wait), or
+     * null. It counts as moving like [active], and is what a heartbeat's report is asked about ([rested]).
+     */
+    fun detached(): Call? = last?.takeIf { it.phase == Phase.Detached }
 
     /** What comes back for [call] is still the robot's: no later task was accepted by the gateway. */
     fun speaksFor(call: Call): Boolean = last === call
@@ -280,12 +328,12 @@ internal class RobotOwnership<R> {
         it.task && !it.cancelled && it.stopGeneration == generation && (it.phase == Phase.Submitting || it.phase == Phase.Queued && !it.superseded)
     }
 
-    /** A task holds the robot and its call follows it. */
-    private fun healthy(): Boolean = last?.phase == Phase.Owning && orphan == null
+    /** A task holds the robot and nothing is owed for it: its call follows it, or was answered while it runs on (Detached). */
+    private fun healthy(): Boolean = last?.let(::holds) == true && orphan == null
 
     private fun fence() {
         generation++
-        last?.takeIf { it.phase == Phase.Owning }?.phase = Phase.Stopped
+        last?.takeIf(::holds)?.phase = Phase.Stopped
         orphan = null
     }
 

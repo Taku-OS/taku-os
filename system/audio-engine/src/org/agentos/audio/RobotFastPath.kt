@@ -29,7 +29,8 @@ internal class RobotMode(val link: RobotLink, val fps: Int, val runner: RobotFas
  * answers ask the model to go on, is decided in one place, [RobotOwnership] ([own]); its header
  * holds the state model and the table of events. In short: the task the gateway accepted last holds
  * the robot until the gateway accepts another one, a stop is issued or the task ends, whatever
- * became of the calls made since. What comes back late for a task the gateway has replaced ends
+ * became of the calls made since, and also after its own call was answered (a looping routine, a
+ * task that outlasted the wait for it). What comes back late for a task the gateway has replaced ends
  * that call quietly and nothing else. This class sends what [own] asks for ([decide]).
  *
  * A stop is repeated until the gateway acknowledges it ([RobotStop]); from the moment one is issued
@@ -160,10 +161,14 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
             Log.w("AudioLive", "robot heartbeat ${if(watched) "resumed" else "paused: the Live Talk worker is not running"}")
         if(!watched) return true
         if(!synchronized(lock) { prepared.also { prepared = true } }) runCatching { link.prepare() }
+        // Asked before the request leaves: only a report from after that moment says anything about this call's motion.
+        val answered = synchronized(lock) { own.detached() }
         val reply = link.heartbeat()
         // A reply that lands after the link went down is stale: the stop that followed it decides the state.
         if(!beating(id)) return false
         absorb(reply)
+        // Nobody polls the motion of an answered call (a loop, a task past its wait): this is where its end is learned.
+        if(answered != null && reply.ok && reply.state?.let { !moves(it) } == true) decide { own.rested(answered) }
         return true
     }
 
@@ -174,7 +179,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
      */
     fun disconnected(reason: String): Boolean {
         // Forgets the calls of a connection that is gone; their workers stop waiting and answer nobody.
-        val cut = synchronized(lock) { linked = false; (own.pending > 0 || gatewayMoving()).also { own.drop() } }
+        val cut = synchronized(lock) { linked = false; (own.pending > 0 || own.detached() != null || gatewayMoving()).also { own.drop() } }
         stop(reason, latch = false)
         return cut
     }
@@ -362,7 +367,9 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     /**
      * The provider stopped waiting for [callId]. True when it was a robot call. Its answer is not sent,
      * and the robot stops when the call holds the robot or may come to hold it and no newer command
-     * takes it over ([RobotOwnership.cancel]). A call a newer task replaced at the gateway just ends.
+     * takes it over ([RobotOwnership.cancel]). A call a newer task replaced at the gateway just ends,
+     * and so does one that was never sent: neither stops what another call started. A call already
+     * answered (a looping routine, a task past its wait) is not pending: false, and its motion goes on.
      */
     fun cancel(callId: String): Boolean = decide { own.cancel(callId) } || synchronized(lock) { stopCalls.contains(callId) }
 
@@ -507,7 +514,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
                 if(latched && !stopWord && (typed || !(inUtterance && latchedIn == utterance))) latched = false
                 if(!typed) inUtterance = false
             }
-            own.active() != null || gatewayMoving()
+            inMotion()
         }
         if(!moving || !stopWord) return
         // Partial transcripts repeat the same words; one stop per utterance is enough.
@@ -522,26 +529,36 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     fun nudge(now: Long, speaking: Boolean): String? {
         if(!guard.armed) return null
         val (moving, fallen, generation) = synchronized(lock) {
-            Triple(own.pending > 0 || lastState?.optBoolean("is_moving") == true, MossRobotProtocol.fallen(lastState), own.generation)
+            Triple(own.pending > 0 || own.detached() != null || lastState?.optBoolean("is_moving") == true, MossRobotProtocol.fallen(lastState), own.generation)
         }
         return guard.due(now, generation, speaking, moving, fallen)
     }
 
     /**
-     * A robot command is running or just finished, or the gateway says the robot is still moving (a
-     * looping routine, a walk that outlasted its call): Live Talk must not go to standby under it.
+     * A robot command is running or just finished, or the robot still moves under an answered call (a
+     * looping routine, a walk that outlasted its call) or by the gateway's last state: Live Talk must
+     * not go to standby under it. The last two only while the gateway answers, since only its
+     * heartbeat can tell that such a motion ended.
      */
-    fun busy(now: Long): Boolean = synchronized(lock) { own.pending > 0 || now < graceUntil || linked && linkCode.isEmpty() && gatewayMoving() }
+    fun busy(now: Long): Boolean = synchronized(lock) {
+        own.pending > 0 || now < graceUntil || linked && linkCode.isEmpty() && (own.detached() != null || gatewayMoving())
+    }
 
     /**
-     * The robot is moving right now: a call of ours runs, or the gateway's last state says so. The
-     * second covers what no call tracks any more: a looping routine, a task past its wait, a task whose
-     * polling failed.
+     * The robot is moving right now: a call of ours runs, an answered call's motion still holds the
+     * robot (a looping routine, a task past its wait: [RobotOwnership.detached], from the moment it was
+     * answered), or the gateway's last state says so (a task whose polling failed, a motion nobody here
+     * started).
      */
-    fun moving(): Boolean = synchronized(lock) { own.active() != null || gatewayMoving() }
+    fun moving(): Boolean = synchronized(lock) { inMotion() }
 
     /** Call with [lock] held. */
-    private fun gatewayMoving(): Boolean = lastState?.let { it.optBoolean("is_moving") || it.optJSONObject("active_task") != null } == true
+    private fun inMotion(): Boolean = own.active() != null || own.detached() != null || gatewayMoving()
+
+    /** Call with [lock] held. */
+    private fun gatewayMoving(): Boolean = lastState?.let(::moves) == true
+
+    private fun moves(state: JSONObject): Boolean = state.optBoolean("is_moving") || state.optJSONObject("active_task") != null
 
     /** Robot commands are refused until the user says something new. */
     val stoppedByUser: Boolean get() = synchronized(lock) { latched }
@@ -574,7 +591,8 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
             if(closed) return
             // A stop the gateway never confirmed is the truth about the link, whatever answered since.
             val code = if(stopAcked < stopIssued && stopCode.isNotEmpty()) stopCode.takeIf { it == RobotCodes.UNAUTHORIZED } ?: RobotCodes.UNREACHABLE else linkCode
-            val task = own.active()
+            // An answered call whose motion goes on is shown like one still pending.
+            val task = own.active() ?: own.detached()
             val (state, reason) = RobotStatus.of(code, lastState, task != null, held)
             LiveAudioEvent.Robot(state, reason, task?.tool.orEmpty()).takeIf { it != published }?.also { published = it }
         } ?: return
