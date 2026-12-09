@@ -319,6 +319,7 @@ internal object MossRobotProtocol {
                 "camera_starting" -> "the camera is still starting. Wait a moment, then call the tool again once you see the camera picture."
                 "camera_masked" -> "the picture is withheld for privacy right now. Tell the user."
                 "camera_backlogged" -> "the network is too slow to send the camera picture right now. Tell the user and try again shortly."
+                "camera_stalled" -> "no camera picture has left the phone for a few seconds. Tell the user and try again once the picture is back."
                 else -> "the camera picture is paused. Tell the user to bring Live Talk back to the camera."
             }
             code == RobotCodes.DISABLED || code == RobotCodes.NOT_CONFIGURED -> "Robot control is not set up on this phone. Tell the user to turn it on in Taku Audio settings."

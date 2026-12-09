@@ -112,6 +112,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     /** Robot tool answers sent on this connection and not yet confirmed by the provider. Worker only. */
     private val robotOutputs = LinkedHashMap<String, RobotFastPath.Signal.Output>()
     private var robotLocked = false
+    /** The camera's picture was reaching the provider at the last look ([robotSight]). Worker only. */
+    private var robotSeeing = false
     /** A robot command was cut off by a lost connection; the next ready connection tells the model. Worker only. */
     private var robotLinkDropped = false
     /** A context note for the model that could not be sent yet (no ready connection). Worker only. */
@@ -171,6 +173,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private var videoCaptureSeq = 0L
     private var videoMasked = false
     private var videoProtectedMasked = false
+    /** When a frame last left for the provider, or when sending was last switched on; see [VIDEO_STALL_MS]. Worker only. */
+    private var videoSentAt = 0L
     private var awaitingKey = true
     private var privacyCheckedAt = 0L
     private var handshakeSentAt = 0L
@@ -690,6 +694,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 connected && standbyState == LiveStandbyPolicy.ACTIVE) {
                 videoStarting = false
                 videoSending = true
+                videoSentAt = SystemClock.elapsedRealtime()
                 videoProtectedMasked = false
                 screenShared = true
                 awaitingKey = true
@@ -704,8 +709,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 if(item.masked) {
                     runCatching { send(MossWireProtocol.videoState(item.source, false)) }
                     emit(LiveAudioEvent.Video(item.source, false, masked = true, reason = item.reason, phase = "masked"))
+                    // The capture keeps running with its frames withheld: for a robot steered by sight the picture is gone.
+                    robotSight()
                 } else {
                     runCatching { send(MossWireProtocol.videoState(item.source, true)) }
+                    videoSentAt = SystemClock.elapsedRealtime()
                     awaitingKey = true
                     video.requestKeyframe()
                     emit(LiveAudioEvent.Video(item.source, true, masked = false, reason = "", phase = "active"))
@@ -1245,6 +1253,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             event.name in MossRobotProtocol.SIGHTED_TOOLS -> cameraBlocked()?.let { MossRobotProtocol.failure(event.name, CAMERA_UNAVAILABLE, it) }
             else -> null
         }
+        // A walk accepted now is watched from now: losing the picture a moment later stops it ([robotSight]).
+        if(refusal == null && event.name in MossRobotProtocol.SIGHTED_TOOLS) robotSeeing = true
         if(refusal == null) { robot!!.toolCall(connectionGeneration, event.callId, event.name, event.arguments); return }
         robotSignal(RobotFastPath.Signal.Output(connectionGeneration, event.callId, refusal))
     }
@@ -1252,16 +1262,35 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     /**
      * Why the model cannot see the robot right now, or null when the camera's picture is reaching the
      * provider. A shared screen is not a view of the robot, and neither is a camera that is still
-     * starting, withheld (lock, standby, privacy) or held back by a congested connection.
+     * starting, withheld (lock, standby, privacy), held back by a congested connection, or switched
+     * on with no frame leaving for [VIDEO_STALL_MS] (a stalled encoder or camera, frames dropped
+     * before they are sent).
      */
-    private fun cameraBlocked(): String? = when {
+    private fun cameraBlocked(now: Long = SystemClock.elapsedRealtime()): String? = when {
         deviceLocked() -> "device_locked"
         videoWanted != MossRobotProtocol.VIDEO_SOURCE -> "camera_not_active"
         videoMasked -> "camera_paused"
         videoStarting || !videoSending -> "camera_starting"
         videoProtectedMasked -> "camera_masked"
         backpressure.videoPaused -> "camera_backlogged"
+        now - videoSentAt > VIDEO_STALL_MS -> "camera_stalled"
         else -> null
+    }
+
+    /**
+     * Stops MOZI when the camera's picture stops reaching the provider while it moves, whatever the
+     * cause ([cameraBlocked]): once per loss, through the ordinary stop, so no heartbeat feeds the
+     * robot's watchdog until the gateway confirmed it. Called where a loss is decided and on every
+     * [robotTurn]. A capture that ended ([stopVideo]) and hot standby stop the robot themselves.
+     */
+    private fun robotSight(now: Long = SystemClock.elapsedRealtime()) {
+        val fast = robot ?: return
+        val blocked = cameraBlocked(now)
+        if(blocked != null && robotSeeing && fast.moving()) {
+            Log.i("AudioLive", "provider=moss-live robotSightLost reason=$blocked")
+            fast.stop("sight_lost_$blocked", latch = false)
+        }
+        robotSeeing = blocked == null
     }
 
     /** Silent context for the model about the robot, on this connection. */
@@ -1303,10 +1332,12 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     /** Periodic robot safety: a locked phone stops the robot; a stalled multi-step goal gets its bounded reminder. */
     private fun robotTurn(fast: RobotFastPath, now: Long) {
         val locked = deviceLocked()
-        if(locked && !robotLocked) fast.stop("device_locked", latch = true)
+        // The lock's own stop latches; the lost picture that comes with it needs no second one.
+        if(locked && !robotLocked) { fast.stop("device_locked", latch = true); robotSeeing = false }
         robotLocked = locked
+        robotSight(now)
         val audio = io ?: return
-        val watching = cameraBlocked() == null
+        val watching = robotSeeing
         // MOSS-Live has no text input: commentary is the only message that makes the model take a turn.
         fast.nudge(now, speaking = audio.speaking || output != null || audio.outputs.isNotEmpty() || !watching)?.let {
             Log.i("AudioLive", "provider=moss-live robotNudge")
@@ -1497,6 +1528,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(standbyState != LiveStandbyPolicy.ACTIVE) return
         // Hot standby pauses video; a robot steered by sight does not keep walking through it.
         if(robot?.moving() == true) robot.stop("hot_standby", latch = false)
+        robotSeeing = false
         standbyState = LiveStandbyPolicy.HOT
         link(LiveLink.Input.Hot(SystemClock.elapsedRealtime()))
         if(videoSending || videoStarting) { stopVideo("STANDBY", masked = true); videoStandby = true }
@@ -1597,6 +1629,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         screenShared = false
         // The picture is gone (switched off, masked, lost): whatever MOZI was doing by sight ends now.
         if(robot?.moving() == true) robot.stop("video_stopped", latch = false)
+        robotSeeing = false
         if(videoSending && connected) runCatching { send(MossWireProtocol.videoState(source, false)) }
         videoSending = false
         videoProtectedMasked = false
@@ -1625,12 +1658,15 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         when(backpressure.video(ws.queueSize(), frame.keyFrame, SystemClock.elapsedRealtime())) {
             MossBackpressure.Video.SKIP -> return
             MossBackpressure.Video.PAUSE -> {
+                // Before anything is put on the congested socket: the model stops seeing MOZI here, so MOZI stops here.
+                robotSight()
                 send(MossWireProtocol.videoState(frame.source, false))
                 emit(LiveAudioEvent.Video(frame.source, false, masked = false, reason = "NETWORK_THROTTLED", phase = "paused"))
                 emitConnection("connected")
                 return
             }
             MossBackpressure.Video.RESUME -> {
+                videoSentAt = SystemClock.elapsedRealtime()
                 send(MossWireProtocol.videoState(frame.source, true))
                 emit(LiveAudioEvent.Video(frame.source, true, masked = false, reason = "", phase = "active"))
                 emitConnection("connected")
@@ -1642,7 +1678,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         }
         awaitingKey = false
         val samples = MossWireProtocol.captureSamples(clockSamples, clockUs, frame.monotonicUs)
-        ws.send(MossWireProtocol.encodeVideo(frame.source, samples, frame.keyFrame, frame.data).toByteString())
+        if(ws.send(MossWireProtocol.encodeVideo(frame.source, samples, frame.keyFrame, frame.data).toByteString())) videoSentAt = SystemClock.elapsedRealtime()
         // The first shared keyframe completes the connect breakdown without ever delaying readiness.
         connectedTiming?.takeIf { it.has("videoStart") && frame.keyFrame }?.let { tracker ->
             connectedTiming = null
@@ -1754,6 +1790,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         /** Longer than any healthy turn of the worker's loop (it polls every 10 ms), shorter than the robot's 2.5 s watchdog. */
         private const val WORKER_STALL_MS = 2_000L
         private const val ROBOT_OUTPUTS_MAX = 64
+        /**
+         * The camera is on but no frame left for the provider for this long: the model is not seeing
+         * MOZI. Three frames at the slowest camera rate (1 fps), and close to the robot's own 2.5 s watchdog.
+         */
+        internal const val VIDEO_STALL_MS = 3_000L
         /** Phone error code for a robot motion refused because no camera or screen picture is leaving the phone. */
         private const val CAMERA_UNAVAILABLE = "CAMERA_UNAVAILABLE"
         /** A worker turn longer than this is logged with its slowest phase (capture tolerates 250 ms). */
