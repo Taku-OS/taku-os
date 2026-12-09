@@ -271,6 +271,33 @@ fun main() {
     println("PASS R16-m1 (budget end): a handshake at the 60 s budget's end goes to cold standby instead of connecting")
   }
 
+  // R17-m1: the deadline is checked at the instant readiness is committed, after the mic-state send. A send
+  // that starts before the deadline (or the 60 s budget's end) and returns at it is a CONNECT_TIMEOUT for
+  // both the driver and the link; neither accepts a handshake the other refuses. A send revoked meanwhile
+  // (pause / newer connection) publishes nothing.
+  for(edge in listOf("deadline", "budget end", "revoked")) {
+    val (d, s) = reconnectingToUpdate()
+    val budgetEnd = (d.field("link") as LiveLink.State.Reconnecting).budgetEnd
+    if(edge == "budget end") d.set("connectDeadline", budgetEnd)
+    val deadline = d.field("connectDeadline") as Long
+    tick(deadline - 1 - SystemClock.now)
+    val ws = d.field("socket") as okhttp3.WebSocket
+    ws.onSend = { text -> if(text.contains("\"mic_state\"")) { if(edge == "revoked") { d.live(LiveAudioCommand.Mute(true)); false } else { tick(1); true } } else true }
+    queueUpdated(d); d.call("iterate")
+    ws.onSend = null
+    val link = d.field("link")
+    when(edge) {
+      "deadline" -> check(d.field("connected") == false && (link as? LiveLink.State.Retrying)?.attempt == 2 && s.failures.isEmpty()) { "$edge: connected=${d.field("connected")} link=$link" }
+      "budget end" -> check(d.field("connected") == false && link == LiveLink.State.Cold && s.failures.isEmpty()) { "$edge: connected=${d.field("connected")} link=$link" }
+      "revoked" -> {
+        check(d.field("connected") == false && link is LiveLink.State.Reconnecting && s.phases().last() != "connected" && s.failures.isEmpty()) { "$edge: connected=${d.field("connected")} link=$link" }
+        d.call("iterate")
+        check(d.field("connected") == false && d.field("link") == LiveLink.State.Paused) { "$edge: the pause was not applied: ${d.field("link")}" }
+      }
+    }
+    println("PASS R17-m1 ($edge): ${if(edge == "revoked") "a revoked mic-state send publishes no readiness" else "a mic-state send that returns at the $edge times out in the driver and the link alike"}")
+  }
+
   // R16-m2: a pause and a resume both queued before the worker handles either. The old link state (connected,
   // retrying or rotating, possibly hot) is retired; only the resume's new connection opens, and once it is
   // ready nothing from the old link (retry timer, rotation, hot start, outage budget) acts on it.

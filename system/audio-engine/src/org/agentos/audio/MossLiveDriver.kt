@@ -842,10 +842,14 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(!audio.capturing) audio.startCapture()
     }
 
-    /** A handshake that completes at or after this attempt's deadline times it out instead of connecting. */
-    private fun checkConnectDeadline() {
-        if(LiveLink.expired(connectDeadline, SystemClock.elapsedRealtime()))
+    /**
+     * A handshake that completes at or after this attempt's deadline times it out instead of connecting.
+     * Returns the clock value it checked, so the caller can commit readiness at exactly that time.
+     */
+    private fun checkConnectDeadline(now: Long = SystemClock.elapsedRealtime()): Long {
+        if(LiveLink.expired(connectDeadline, now))
             throw AudioFailure("CONNECT_TIMEOUT", "Live Talk did not become ready")
+        return now
     }
 
     private fun ready() {
@@ -871,10 +875,14 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(!captureAllowed()) return
         // Preparing the audio route can block; the attempt may have run out meanwhile.
         checkConnectDeadline()
-        send(MossWireProtocol.micState(true))
+        // A pause or a newer connection that revoked this one while the mic state was sent: not ready.
+        if(!send(MossWireProtocol.micState(true))) return
+        // The driver and the link accept readiness at one instant: the deadline is checked at the time
+        // passed to Ready, after the last send, so neither can accept a handshake the other refuses.
+        val readyAt = checkConnectDeadline()
         connected = true; connectDeadline = 0
-        lastActivity = SystemClock.elapsedRealtime()
-        link(LiveLink.Input.Ready(lastActivity))
+        lastActivity = readyAt
+        link(LiveLink.Input.Ready(readyAt))
         lastPingSentAt = lastActivity
         if(runCatching { send(MossWireProtocol.ping(lastActivity)) }.getOrDefault(false)) pings.sent(lastActivity)
         preroll?.let { pcm ->
