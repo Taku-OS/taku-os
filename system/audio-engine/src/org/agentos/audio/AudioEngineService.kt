@@ -67,6 +67,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         registerReceiver(hostClosed,android.content.IntentFilter("org.agentos.audio.HOST_CLOSED").apply{addAction("org.agentos.audio.STOP_PLAYBACK")},RECEIVER_NOT_EXPORTED)
         configuration = EngineConfig({ next -> main.post { updateConfiguration(next) } }, { main.post {
             config = null
+            configurationGate.unreadable(configuration.lastError)
             stopWakeListener();wakeState("configuration_unavailable")
             pendingReads.keys.forEach { cancelPendingReads(it,"CONFIG_UNAVAILABLE") }
             runtime.revoke("CONFIG_UNAVAILABLE")
@@ -100,7 +101,34 @@ class AudioEngineService : Service(), LiveVideoHost {
             }
         }
     }
+    /** `audio.capabilities` requests that arrived before the settings did; see [ConfigurationGate]. */
+    private val configurationGate=ConfigurationGate<Pair<Message,String>>(now={SystemClock.elapsedRealtime()})
+    /** Answers `audio.capabilities` once the settings are known instead of from none, which would name the default Live provider and no authorised caller. */
+    private fun awaitConfiguration(message: Message,owner: String) {
+        val retained=Message.obtain(message)
+        val wait=configurationGate.hold(retained to owner)
+        if(wait==null) {
+            retained.recycle()
+            respondFailure(message.replyTo,message.data.getString("id",""),AudioFailure(ConfigurationGate.CODE,configurationGate.reason()))
+            return
+        }
+        main.postDelayed({
+            for((late,_) in configurationGate.expire()) {
+                runCatching{respondFailure(late.replyTo,late.data.getString("id",""),AudioFailure(ConfigurationGate.CODE,configurationGate.reason()))}
+                late.recycle()
+            }
+        },wait+1)
+    }
     private fun updateConfiguration(snapshot: JSONObject,updatePolicy: Boolean=true) {
+        try { applyConfiguration(snapshot,updatePolicy) }
+        finally {
+            // Held capabilities requests are answered now, each still for the client that asked.
+            if(config!=null) for((message,owner) in configurationGate.available()) {
+                try { if(clients[message.replyTo?.binder]?.first==owner)receive(message) } finally { message.recycle() }
+            }
+        }
+    }
+    private fun applyConfiguration(snapshot: JSONObject,updatePolicy: Boolean) {
         val next=if(updatePolicy)snapshot else JSONObject().apply{snapshot.keys().forEach{key->put(key,snapshot.get(key))}}
         val current=config
         if(current!=null && current.optLong("audioRevision")>next.optLong("audioRevision")) {
@@ -378,6 +406,8 @@ class AudioEngineService : Service(), LiveVideoHost {
             // Live Talk trusts the subscribed configuration only when it already allows this caller and the
             // provider is configured; a cached "not configured" or "disabled" is re-read so a key saved
             // milliseconds ago is never refused from a stale snapshot.
+            // No settings yet (the process just started, or the configuration service went away): wait for them, bounded.
+            if(method=="audio.capabilities" && refreshed==null && config==null) { awaitConfiguration(message,owner);return }
             val liveRequest=params.optString("purpose")=="LIVE_TALK" && (method=="audio.session.open" || method=="audio.capabilities" && !params.has("settingsScope"))
             val liveCacheHit=refreshed==null && liveRequest && config.let{ it!=null && allowedConfig(uid,it) && liveConfigured(it) }
             if(refreshed==null && !liveCacheHit && (method=="audio.session.open" && params.optString("purpose","DICTATION") in setOf("DICTATION","LIVE_TALK") || method=="audio.capabilities" && (params.has("settingsScope") || params.optString("purpose")=="LIVE_TALK"))) {
