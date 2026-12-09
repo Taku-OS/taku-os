@@ -1058,8 +1058,11 @@ internal class LiveTalk(
       action == "video" -> handleLiveVideoTool(s, call, videoSource)
       action == "standby" -> handleLiveStandbyTool(s, call, standbyMode)
       action == "mute" -> {
+        // The pause belongs to the connection the call arrived on: a pause/resume, reconnect or cold
+        // standby within the grace retires that link, so a late model pause never overrides a newer state.
+        val link = s.link
         toolReply(s, call, "applied", "Microphone paused.")
-        scope.launch { delay(250); if (session === s && s.view.open) setMuted(true) }
+        scope.launch { delay(MUTE_GRACE_MS); if (session === s && s.view.open && s.link == link) setMuted(true) }
       }
       // "Be quiet" ends at once with no receipt, so the model has nothing to answer; a goodbye
       // gets its receipt and a short, bounded wind-down.
@@ -2039,6 +2042,8 @@ internal class LiveTalk(
     private const val RESPONSE_GRACE_MS = 8_000L
     /** A polite stop lets its receipt reach the model before Live Talk closes; never longer. */
     private const val STOP_GRACE_MS = 300L
+    /** A model pause lets its receipt reach the model before the microphone pauses. */
+    private const val MUTE_GRACE_MS = 250L
     private val COMMANDS = setOf("submit", "correct", "steer", "cancel", "confirm")
     /** Tasks one Live Talk session tracks at once, including the newest. */
     const val MAX_TASKS = 8
