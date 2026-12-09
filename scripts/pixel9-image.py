@@ -19,6 +19,7 @@ PER_RUN_OUTPUTS = (
     'product-branding-integration.json', 'product-branding-migration.json', 'resume-check.json', 'incremental-check.json',
     'ninja-fifo-guard.log', 'resource-adjustments.json', 'system-ai-rom.json', 'google-services-artifacts.json',
     'google-apps-artifacts.json', 'audio-rom.json',
+    'privapp-permissions.json', 'island-artifacts.json',
     'pixel-camera-framework.json',
     'carrier-defaults-source.json', 'carrier-defaults-apk.json',
     'carrier-defaults-apk-signature.txt', 'carrier-defaults-apk-badging.txt',

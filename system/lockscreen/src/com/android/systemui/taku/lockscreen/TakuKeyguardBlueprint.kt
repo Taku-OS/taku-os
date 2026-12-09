@@ -90,7 +90,6 @@ constructor(
     private var drawable: TakuLockscreenBackgroundDrawable? = null
     private var root: ConstraintLayout? = null
     private var backgroundHost: View? = null
-    private var showing = false
     private var binding: DisposableHandle? = null
     private val sync = ViewTreeObserver.OnPreDrawListener {
         syncHost()
@@ -111,9 +110,8 @@ constructor(
             parent.addView(host, parent.indexOfChild(anchor).coerceAtLeast(0),
                 ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
-        host.visibility = if (showing) layer.visibility else View.INVISIBLE
+        host.visibility = if (keyguardInteractor.isKeyguardShowing.value) layer.visibility else View.INVISIBLE
         host.alpha = layer.alpha
-        host.translationY = layer.translationY
     }
 
     override fun addViews(constraintLayout: ConstraintLayout) {
@@ -137,15 +135,11 @@ constructor(
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 // Awake (from the moment the screen starts to wake): opaque, so the wallpaper shows at
                 // once. Going to sleep: 1 − doze amount, so it fades into a black always-on display.
-                combine(powerInteractor.isAwake, keyguardInteractor.dozeAmount,
-                    keyguardInteractor.isKeyguardShowing) { awake, amount, visible ->
-                        visible to if (awake && TakuLockscreenPolicy.INSTANT_WAKE) 1f else 1f - amount
-                    }
-                    .collect { (visible, opacity) ->
-                        showing = visible
-                        background.alpha = (opacity * 255).toInt().coerceIn(0, 255)
-                        syncHost()
-                    }
+                combine(powerInteractor.isAwake, keyguardInteractor.dozeAmount) { awake, amount ->
+                    if (awake && TakuLockscreenPolicy.INSTANT_WAKE) 1f else 1f - amount
+                }.collect { opacity ->
+                    background.alpha = (opacity * 255).toInt().coerceIn(0, 255)
+                }
             }
         }
     }
@@ -179,7 +173,6 @@ constructor(
         drawable = null
         backgroundHost = null
         root = null
-        showing = false
     }
 }
 
@@ -313,8 +306,8 @@ object TakuLockscreenPolicy {
         INSTANT_WAKE && from in DARK_STATES && to in LOCK_SCREEN_STATES
 
     /**
-     * The lock screen slides up as one layer under the finger ([TakuUnlockSlideSection]): true while it
-     * is showing and needs no authentication. Read by the KeyguardInteractor hooks; main thread.
+     * True once [TakuUnlockSlideSection] has seen the dismissible lock screen fully expanded,
+     * while it remains eligible for an unlock swipe. Read by the KeyguardInteractor hooks.
      */
     @JvmField
     @Volatile

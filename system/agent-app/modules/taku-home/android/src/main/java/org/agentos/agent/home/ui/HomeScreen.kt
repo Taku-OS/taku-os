@@ -224,6 +224,12 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
                 when {
                   page == PAGE_FEED -> FeedPage(state, controller, backdrop, feedList, topInset, bottomInset)
                   page == PAGE_HOME -> HomePage(controller, 0, state, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
+                  page == controller.myProjectsPage -> org.agentos.agent.home.steward.MyProjectsPage(
+                    pool = controller.pool,
+                    mounted = kotlin.math.abs(page - pager.currentPage) <= 1,
+                    top = topInset,
+                    bottom = bottomInset,
+                  )
                   panelId != null -> PanelPage(
                     panelId = panelId,
                     title = controller.panelTitle(panelId),

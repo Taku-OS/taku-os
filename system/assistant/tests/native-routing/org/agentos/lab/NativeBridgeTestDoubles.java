@@ -110,6 +110,7 @@ final class SystemAi {
     static final SystemAiSettings.Store SETTINGS = null;
     static JSONObject config() throws Exception { return new JSONObject().put("revision",1); }
     static void requireEnabled() {}
+    static void settingsChanged() {}
     static JSONObject control(JSONObject input) { return new JSONObject(); }
     static JSONObject ui(JSONObject input) { throw new AssertionError("UI generation is outside this routing test"); }
 }
