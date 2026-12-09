@@ -233,6 +233,13 @@ class AudioHomeActivity : Activity() {
         if (follow.pushed(frame, shown(), busy)) request(AudioSettingsCommand.Read, quiet = true)
     }
 
+    // Pulling down the shade (for example to tap the wake notification's Stop) does not pause this page,
+    // so it reads again when it regains focus, whether or not the pushed snapshot for that change arrived.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !busy && failure == null && snapshot != null) request(AudioSettingsCommand.Read, quiet = true)
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if(requestCode==11 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED) {

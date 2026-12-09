@@ -249,6 +249,44 @@ fun main() {
     check(EngineConfig.requests.count { it.optString("action") == "configureWake" } == writes) { "Stop with listening already off saves nothing" }
     println("PASS AudioOpenAccessProviderTest: notification Stop turns listening off and keeps the latest saved wake mode and keywords")
 
+    // The Taku Audio page edits one field at a time, with the commands its controls send (AudioSettingsEdits:
+    // a configureWake patch of that field). A page that last read keyword + both keywords turns the
+    // switch on after an Agent saved speech + one keyword: the Agent's mode and keywords are kept.
+    AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(false, "keyword", WakeKeywords.defaults))
+    AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(false, "speech", listOf("嘿 Taku")))
+    AudioSettings.execute(context, AudioSettingsEdits.wakeEnabled(true))
+    check(EngineConfig.standby.let { it.alwaysOnWake && it.wakeMode == "speech" && it.keywords == listOf("嘿 Taku") }) {
+        "page switch keeps the newer saved mode and keywords: ${EngineConfig.standby}"
+    }
+    AudioSettings.execute(context, AudioSettingsEdits.wakeKeywords(listOf("Hey Taku")))
+    check(EngineConfig.standby.let { it.alwaysOnWake && it.wakeMode == "speech" && it.keywords == listOf("Hey Taku") }) {
+        "page keyword choice keeps the saved switch and mode: ${EngineConfig.standby}"
+    }
+    AudioSettings.execute(context, AudioSettingsEdits.wakeMode("keyword"))
+    check(EngineConfig.standby.let { it.alwaysOnWake && it.wakeMode == "keyword" && it.keywords == listOf("Hey Taku") }) {
+        "page mode choice keeps the saved switch and keywords: ${EngineConfig.standby}"
+    }
+    // An Agent save still in progress when the page switch is tapped: the page waits for it and keeps its values.
+    AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(false, "keyword", WakeKeywords.defaults))
+    val agentSaving = java.util.concurrent.CountDownLatch(1)
+    val agentRelease = java.util.concurrent.CountDownLatch(1)
+    AlwaysOnWake.onControl = { enabled -> if (!enabled && Thread.currentThread().name == "agent") { agentSaving.countDown(); agentRelease.await(5, java.util.concurrent.TimeUnit.SECONDS) } }
+    val agent = Thread({ AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(false, "speech", listOf("Hey Taku"))) }, "agent")
+    agent.start()
+    check(agentSaving.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "Agent save reached the service step" }
+    val page = Thread { AudioSettings.execute(context, AudioSettingsEdits.wakeEnabled(true)) }
+    page.start()
+    Thread.sleep(100)
+    agentRelease.countDown()
+    agent.join(5_000); page.join(5_000)
+    check(!agent.isAlive && !page.isAlive) { "Agent save and page switch finished" }
+    AlwaysOnWake.onControl = null
+    check(EngineConfig.standby.let { it.alwaysOnWake && it.wakeMode == "speech" && it.keywords == listOf("Hey Taku") }) {
+        "page switch during an Agent save keeps the Agent's mode and keywords: ${EngineConfig.standby}"
+    }
+    AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(false, "keyword", WakeKeywords.defaults))
+    println("PASS AudioOpenAccessProviderTest: the page's switch, mode and keyword edits keep the other wake settings as saved")
+
     // `live` / `ear`: the cold-standby listener counters, under the same caller rule; unknown views are refused.
     fun live(uid: Int, arg: String?): JSONObject {
         Binder.caller = uid

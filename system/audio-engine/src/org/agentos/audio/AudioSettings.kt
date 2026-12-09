@@ -284,7 +284,7 @@ internal object AudioSettings {
     fun stopWake(context: Context) {
         try {
             synchronized(wakeWrites) {
-                val current = snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
+                val current = readStandby(context)
                 // The switch alone: a writer outside this process keeps its mode and keywords too.
                 if(current.alwaysOnWake) configureWake(context, wake(enabled = false))
             }
@@ -297,11 +297,14 @@ internal object AudioSettings {
         }
     }
 
+    private fun readStandby(context: Context): AudioLiveStandby =
+        snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
+
     private fun configureWake(context: Context, command: AudioSettingsCommand.ConfigureWake): AudioSettingsSnapshot {
         if(command.enabled == true) wakeAllowed(context)
         // The stored wake settings before the change: what a failed arming goes back to, and whether a
         // patch that leaves `alwaysOnWake` out changes the mode or the keywords of a listener that is on.
-        val previous = snapshot(EngineConfig.control(JSONObject().put("op","settings").put("action","read")), context).live.standby
+        val previous = readStandby(context)
         if(command.enabled == null && previous.alwaysOnWake) wakeAllowed(context)
         val result = snapshot(EngineConfig.control(encode(command).put("op", "settings")), context)
         // The listener follows the merged setting, which is the command's own switch when it carries one.
