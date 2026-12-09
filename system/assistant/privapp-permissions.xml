@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Privileged permissions TakuAssistant requests itself. A privileged app that requests one
-     without an entry here stops system_server at boot. Its audio routing entry stays with the
-     Audio Engine policy (system/audio-engine/permissions/org.agentos.assistant.audio.xml). -->
+<!-- Privileged permissions TakuAssistant requests (Soong's privapp_allowlist installs this beside
+     the APK as system_ext/etc/permissions/TakuAssistant.xml). A privileged app that requests one
+     without an allowlist entry stops system_server at boot. -->
 <permissions>
     <privapp-permissions package="org.agentos.assistant">
+        <!-- Playback identity: routes the assistant's speech. On arm64 TakuAudioEngine's sealed
+             policy grants it too; Android merges both entries. -->
+        <permission name="android.permission.MODIFY_AUDIO_ROUTING"/>
         <!-- CalendarEventSource: exact wake-up at a calendar event's reminder time. -->
         <permission name="android.permission.SCHEDULE_EXACT_ALARM"/>
     </privapp-permissions>

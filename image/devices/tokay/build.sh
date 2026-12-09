@@ -203,9 +203,13 @@ verify_artifacts() {
         python3 /taku/system/audio-engine/verify-rom.py out/target/product/tokay \
             --aapt2 "$PWD/out/host/linux-x86/bin/aapt2" --output /results/audio-rom.json
     fi
-    # Restricted runtime snapshots bind this proof inside verify-artifacts.
-    # Do not overwrite their run-bound report with the standalone source gate.
+    # Restricted runtime snapshots bind these proofs inside verify-artifacts (system-ai-rom.json,
+    # which includes the privileged permission audit). Do not repeat or overwrite them here.
     if python3 -c "import json,sys; sys.exit(bool(json.load(open('/results/run-input.json')).get('runtimeIntegration')))"; then
+        # The glob must match exactly one target-files package; anything else fails here.
+        python3 /taku/image/privapp_permissions.py \
+            --target-files out/target/product/tokay/obj/PACKAGING/target_files_intermediates/*.zip \
+            --aapt2 "$PWD/out/host/linux-x86/bin/aapt2" --output /results/privapp-permissions.json
         python3 /taku/system/ai/verify-rom.py out/target/product/tokay \
             --aapt2 "$PWD/out/host/linux-x86/bin/aapt2" --output /results/system-ai-rom.json
     fi

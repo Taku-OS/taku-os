@@ -89,6 +89,8 @@ TARGET_PRODUCT="$target_product" TARGET_RELEASE="$aosp_target_release" TARGET_BU
 lunch "${target_product}-${aosp_target_release}-userdebug"
 m -j"${TAKU_EMULATOR_JOBS:-24}" droid apksigner
 product="out/target/product/$target_device"
+python3 /taku/image/privapp_permissions.py --product "$product" \
+    --aapt2 out/host/linux-x86/bin/aapt2 --output /results/privapp-permissions.json
 if [ -f /taku/system/taku-surf/Android.bp ]; then
     test -s "$product/system_ext/app/TakuSurf/TakuSurf.apk"
     test -s "$product/system_ext/overlay/TakuSurfBrowserOverlay.apk"
@@ -103,7 +105,7 @@ python3 /taku/image/verify-island-artifacts.py --product "$product" \
 python3 /taku/system/ai/verify-rom.py --assistant-pair \
     "$product/system_ext/priv-app/TakuAssistant/TakuAssistant.apk" "$product/system_ext/app/TakuAgent/TakuAgent.apk" \
     --aapt2 out/host/linux-x86/bin/aapt2 --output /results/assistant-pair.json
-extra_tar_files=(assistant-pair.json emulator-audio.json)
+extra_tar_files=(assistant-pair.json emulator-audio.json privapp-permissions.json)
 if [ "$arch" = arm64 ]; then
     # Same Core gate as the phones (modules, platform signer, 16 KB ELF alignment,
     # no vendor/odm leakage) plus the emulator device layer.
