@@ -50,7 +50,12 @@ internal object CharacterTryOnPolicy {
 
   /** Pointing commands only consume a fresh reference owned by the same system input. */
   fun matchesTikTokCommand(text: String, source: String, referenceInvocation: String, systemInput: String?): Boolean {
-    if (systemInput.isNullOrEmpty() || systemInput != referenceInvocation || !isTikTokSource(source) || text.length > 160) return false
+    return !systemInput.isNullOrEmpty() && systemInput == referenceInvocation && isTikTokSource(source) &&
+      isPointingCommand(text)
+  }
+
+  fun isPointingCommand(text: String): Boolean {
+    if (text.length > 160) return false
     val normalized = Normalizer.normalize(text, Normalizer.Form.NFKC).trim().lowercase(Locale.ROOT)
       .replace(whitespace, "")
     val command = if (normalized.lastOrNull() in setOf('.', '!', '。')) normalized.dropLast(1) else normalized
@@ -78,8 +83,11 @@ internal object CharacterTryOnPolicy {
   }
 
   fun fresh(invoked: Long, captured: Long, now: Long): Boolean = invoked >= 0 && captured >= invoked &&
-    now >= captured && now - invoked <= CosplayContract.MAX_INVOCATION_AGE_MS &&
-    now - captured <= CosplayContract.MAX_CAPTURE_AGE_MS
+    now >= captured && now - invoked < CosplayContract.MAX_INVOCATION_AGE_MS &&
+    now - captured < CosplayContract.MAX_CAPTURE_AGE_MS
+
+  fun expiresAt(invoked: Long, captured: Long): Long =
+    minOf(invoked + CosplayContract.MAX_INVOCATION_AGE_MS, captured + CosplayContract.MAX_CAPTURE_AGE_MS)
 
   fun ticketValid(ticket: String, expires: Long, now: Long): Boolean = ticket.matches(Regex("[a-f0-9]{32}")) &&
     now >= 0 && expires > now && expires - now <= CosplayContract.TICKET_TTL_MS
@@ -97,4 +105,14 @@ data class CharacterTryOnState(
   val phase: CharacterTryOnPhase,
   val message: String? = null,
   val label: String? = null,
-)
+  val useSystemIsland: Boolean = false,
+) {
+  internal val title: String get() = when (phase) {
+    CharacterTryOnPhase.Checking -> "Checking character preview…"
+    CharacterTryOnPhase.Confirming -> label?.let { "Try $it?" } ?: "Try this look?"
+    CharacterTryOnPhase.Starting -> "Opening preview…"
+    CharacterTryOnPhase.Failed -> message?.takeIf { it.isNotBlank() } ?: "Character preview could not open."
+  }
+  internal val dismissLabel: String get() = if (phase == CharacterTryOnPhase.Failed) "Close" else "Not now"
+  internal val confirmLabel: String? get() = "Try on".takeIf { phase == CharacterTryOnPhase.Confirming }
+}

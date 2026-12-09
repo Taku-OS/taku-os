@@ -127,7 +127,7 @@ class IslandPublisherService : Service() {
   private fun publish(snapshot: Presentation) {
     val (state, voice, observation, overlayIdentity, screenUsable) = snapshot
     state.characterTryOn?.let { character ->
-      if (screenUsable && SystemIslandBridge.isCharacterCardAvailable(this)) {
+      if (screenUsable && character.useSystemIsland) {
         publishCharacter(CharacterIslandCard(character))
       } else {
         manager.activeNotifications.filter { it.id == ID && it.tag?.startsWith(TAG) == true }

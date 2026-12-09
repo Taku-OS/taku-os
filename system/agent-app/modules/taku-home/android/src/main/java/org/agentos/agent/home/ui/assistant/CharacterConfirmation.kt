@@ -31,7 +31,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import org.agentos.agent.home.assistant.AssistantException
 import org.agentos.agent.home.assistant.AssistantSession
-import org.agentos.agent.home.assistant.CharacterTryOnPhase
 import org.agentos.agent.home.assistant.CharacterTryOnState
 import org.agentos.agent.home.design.TakuTheme
 
@@ -40,12 +39,6 @@ import org.agentos.agent.home.design.TakuTheme
 @Composable
 internal fun CharacterConfirmation(state: CharacterTryOnState, session: AssistantSession) {
   val colors = TakuTheme.colors
-  val title = when (state.phase) {
-    CharacterTryOnPhase.Checking -> "Checking character preview…"
-    CharacterTryOnPhase.Confirming -> state.label?.let { "Try $it?" } ?: "Try this look?"
-    CharacterTryOnPhase.Starting -> "Opening preview…"
-    CharacterTryOnPhase.Failed -> state.message ?: "Character preview could not open."
-  }
   val cancel = { ignoreStaleCard { session.cancelCharacter(state.requestId) } }
   BackHandler(onBack = cancel)
 
@@ -61,17 +54,14 @@ internal fun CharacterConfirmation(state: CharacterTryOnState, session: Assistan
           .verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
-        BasicText(title, style = TakuTheme.type.bodyXl.copy(color = colors.islandTextStrong))
+        BasicText(state.title, style = TakuTheme.type.bodyXl.copy(color = colors.islandTextStrong))
         FlowRow(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          CharacterAction(
-            if (state.phase == CharacterTryOnPhase.Failed) "Close" else "Not now",
-            colors.islandChip, colors.islandChipText, cancel,
-          )
-          if (state.phase == CharacterTryOnPhase.Confirming) {
-            CharacterAction("Try on", colors.islandAction, colors.islandActionText) {
+          CharacterAction(state.dismissLabel, colors.islandChip, colors.islandChipText, cancel)
+          state.confirmLabel?.let { label ->
+            CharacterAction(label, colors.islandAction, colors.islandActionText) {
               ignoreStaleCard { session.confirmCharacter(state.requestId) }
             }
           }

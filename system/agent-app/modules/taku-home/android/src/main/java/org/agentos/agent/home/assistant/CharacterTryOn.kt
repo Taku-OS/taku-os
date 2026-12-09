@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.agentos.agent.home.island.SystemIslandBridge
 import org.taku.cosplay.api.CosplayContract
 
 /** Main-thread owner of the reference and confirmation for one system voice invocation. */
@@ -36,8 +37,7 @@ internal class CharacterTryOn(
 
   internal data class Reference(val id: String, val source: String, val expiresAtElapsedMs: Long)
   fun reference(): Reference? = frame?.takeIf(::current)?.let {
-    Reference(it.gesture, it.source, minOf(it.invoked + CosplayContract.MAX_INVOCATION_AGE_MS,
-      it.captured + CosplayContract.MAX_CAPTURE_AGE_MS))
+    Reference(it.gesture, it.source, CharacterTryOnPolicy.expiresAt(it.invoked, it.captured))
   }
 
   private class Frame(val gesture: String, val source: String, val invoked: Long, val captured: Long, val jpeg: ByteArray) {
@@ -54,12 +54,11 @@ internal class CharacterTryOn(
       return
     }
     android.util.Log.i("TakuCharacter", "offer accepted src=$source bytes=${jpeg.size}")
-    frame?.erase()
-    expiry?.cancel()
+    clear()
     val reference = Frame(gesture, source, invoked, captured, jpeg)
     frame = reference
     expiry = scope.launch {
-      delay(CosplayContract.MAX_INVOCATION_AGE_MS - (SystemClock.elapsedRealtime() - invoked) + 1)
+      delay(CharacterTryOnPolicy.expiresAt(invoked, captured) - SystemClock.elapsedRealtime())
       if (frame === reference) { frame = null; reference.erase() }
       if (attempt === reference) fail("The reference expired. Invoke Taku again from the video.")
     }
@@ -72,7 +71,7 @@ internal class CharacterTryOn(
 
   /** Agent-triggered preview request: validates a fresh system-captured frame and opens user confirmation. */
   suspend fun request(label: String? = null): RequestResult {
-    if (attempt != null && state?.phase in setOf(CharacterTryOnPhase.Checking, CharacterTryOnPhase.Confirming, CharacterTryOnPhase.Starting)) {
+    if (attempt != null) {
       return RequestResult.Unavailable("BUSY", "A character preview confirmation is already open on screen.")
     }
     val reference = frame ?: return RequestResult.Unavailable(
@@ -89,7 +88,13 @@ internal class CharacterTryOn(
     }
     val cleanLabel = CharacterTryOnPolicy.sanitizeLabel(label)
     attempt = reference
-    update(CharacterTryOnState(reference.requestId, CharacterTryOnPhase.Checking, label = cleanLabel))
+    val useSystemIsland = withContext(Dispatchers.IO) {
+      runCatching { SystemIslandBridge.isCharacterCardAvailable(context) }.getOrDefault(false)
+    }
+    if (attempt !== reference) return RequestResult.Unavailable("STALE_REQUEST", "The preview request was cancelled.")
+    val checking = CharacterTryOnState(reference.requestId, CharacterTryOnPhase.Checking,
+      label = cleanLabel, useSystemIsland = useSystemIsland)
+    update(checking)
     val status = withContext(Dispatchers.IO) { client.status() }
     if (attempt !== reference) {
       return RequestResult.Unavailable("STALE_REQUEST", "The preview request was cancelled.")
@@ -105,7 +110,7 @@ internal class CharacterTryOn(
       fail(status.message)
       return RequestResult.Unavailable("CHARACTER_UNAVAILABLE", status.message)
     }
-    update(CharacterTryOnState(reference.requestId, CharacterTryOnPhase.Confirming, label = cleanLabel))
+    update(checking.copy(phase = CharacterTryOnPhase.Confirming))
     return RequestResult.Confirming(reference.requestId, reference.source, cleanLabel)
   }
 
@@ -115,7 +120,7 @@ internal class CharacterTryOn(
     if (reference == null || state?.requestId != requestId || state?.phase != CharacterTryOnPhase.Confirming)
       throw AssistantException("STALE_REQUEST", "There is no current character confirmation")
     if (!current(reference)) { fail("The reference expired. Invoke Taku again from the video."); return }
-    update(CharacterTryOnState(reference.requestId, CharacterTryOnPhase.Starting))
+    update(state?.copy(phase = CharacterTryOnPhase.Starting))
     scope.launch {
       if (attempt !== reference) return@launch
       // Take a separate copy on the owner thread before cancellation can erase the reference.
@@ -171,9 +176,9 @@ internal class CharacterTryOn(
     CharacterTryOnPolicy.fresh(reference.invoked, reference.captured, SystemClock.elapsedRealtime())
 
   private fun fail(message: String) {
-    val id = state?.requestId ?: return
+    val failed = state?.copy(phase = CharacterTryOnPhase.Failed, message = message.take(256))
     clear()
-    update(CharacterTryOnState(id, CharacterTryOnPhase.Failed, message.take(256)))
+    if (failed != null) update(failed)
   }
 
   private fun update(value: CharacterTryOnState?) { state = value; publish(value) }

@@ -1,6 +1,5 @@
 package org.agentos.agent.home.island
 
-import org.agentos.agent.home.assistant.CharacterTryOnPhase
 import org.agentos.agent.home.assistant.CharacterTryOnState
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,16 +12,10 @@ internal fun characterIslandToken(requestId: String) = "entry:character:$request
 internal class CharacterIslandCard(state: CharacterTryOnState) {
   val requestId = state.requestId
   val token = characterIslandToken(requestId)
-  val body = when (state.phase) {
-    CharacterTryOnPhase.Checking -> "Checking character preview…"
-    CharacterTryOnPhase.Confirming -> state.label?.let { "Try $it?" } ?: "Try this look?"
-    CharacterTryOnPhase.Starting -> "Opening preview…"
-    CharacterTryOnPhase.Failed -> state.message?.takeIf { it.isNotBlank() } ?: "Character preview could not open."
-  }
-  private val buttons = when (state.phase) {
-    CharacterTryOnPhase.Confirming -> listOf("cancel" to "Not now", "confirm" to "Try on")
-    CharacterTryOnPhase.Failed -> listOf("cancel" to "Close")
-    else -> listOf("cancel" to "Not now")
+  val body = state.title
+  private val buttons = buildList {
+    add("cancel" to state.dismissLabel)
+    state.confirmLabel?.let { add("confirm" to it) }
   }
   val actions = listOf("open" to "Expand") + buttons
 

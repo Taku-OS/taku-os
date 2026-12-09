@@ -68,7 +68,9 @@ class CharacterTryOnPolicyTest {
 
   @Test fun referencesCannotPrecedeInvocationOrOutliveEitherDeadline() {
     assertTrue(CharacterTryOnPolicy.fresh(1_000, 1_100, 1_200))
-    assertTrue(CharacterTryOnPolicy.fresh(1_000, 1_100, 1_000 + CosplayContract.MAX_INVOCATION_AGE_MS))
+    assertTrue(CharacterTryOnPolicy.fresh(1_000, 1_100, 999 + CosplayContract.MAX_INVOCATION_AGE_MS))
+    assertFalse(CharacterTryOnPolicy.fresh(1_000, 1_100, 1_000 + CosplayContract.MAX_INVOCATION_AGE_MS))
+    assertFalse(CharacterTryOnPolicy.fresh(1_000, 1_000, 1_000 + CosplayContract.MAX_CAPTURE_AGE_MS))
     assertFalse(CharacterTryOnPolicy.fresh(1_000, 999, 1_200))
     assertFalse(CharacterTryOnPolicy.fresh(1_000, 1_100, 1_099))
     assertFalse(CharacterTryOnPolicy.fresh(-1, 1_100, 1_200))

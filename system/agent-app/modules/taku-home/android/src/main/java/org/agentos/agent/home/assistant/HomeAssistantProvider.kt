@@ -167,7 +167,9 @@ class HomeAssistantProvider : ContentProvider() {
           "assistant/voice-finish" -> if (session.voice.state.value.target == VoiceTarget.Dictation) session.stopDictation() else session.finishVoice()
           "assistant/voice-cancel" -> session.cancelVoice()
           "assistant/voice-to-text" -> session.voiceToText()
-          "assistant/character-confirm" -> session.confirmCharacter(p.characterRequestId(extras))
+          "assistant/character-confirm" -> throw AssistantException(
+            "USER_CONFIRMATION_REQUIRED", "Tap Try on on the character confirmation card",
+          )
           "assistant/character-cancel" -> session.cancelCharacter(p.characterRequestId(extras))
           else -> throw AssistantException("UNKNOWN_METHOD", "unknown method $method")
         }

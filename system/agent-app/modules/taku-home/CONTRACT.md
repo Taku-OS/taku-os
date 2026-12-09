@@ -497,7 +497,8 @@ reference to Try-On and open the front camera.
 
 Trusted Taku callers can read the current metadata with `assistant/get`.
 `assistant/character-request` opens the confirmation for the fresh invocation.
-`assistant/character-confirm` and `assistant/character-cancel` are bound to its
-current request ID. These actions do not change the scopes of ordinary Home
-methods. Run `scripts/test-character-tryon.sh` for host-side matching and
+`assistant/character-cancel` accepts the current request ID and returns
+`STALE_REQUEST` for a replaced request. Calling `assistant/character-confirm`
+returns `USER_CONFIRMATION_REQUIRED`. The SystemUI Island command likewise
+requires the user to confirm through the card. Run `scripts/test-character-tryon.sh` for host-side matching and
 invocation-admission checks.

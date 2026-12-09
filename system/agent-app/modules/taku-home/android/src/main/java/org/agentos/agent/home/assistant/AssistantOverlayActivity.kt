@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -22,7 +21,6 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.agentos.agent.home.design.TakuTheme
-import org.agentos.agent.home.island.SystemIslandBridge
 import org.agentos.agent.home.onboarding.OnboardingRepository
 import org.agentos.agent.home.onboarding.OnboardingRules
 import org.agentos.agent.home.ui.assistant.AssistantLayer
@@ -71,8 +69,7 @@ class AssistantOverlayActivity : AppCompatActivity() {
         if (!ui.overlayVisible) finish()
       }
       if (character != null) {
-        val nativeCard = remember(character.requestId) { SystemIslandBridge.isCharacterCardAvailable(this) }
-        if (nativeCard) {
+        if (character.useSystemIsland) {
           // This transparent Activity keeps the gesture owner alive while SystemUI renders.
           val dismiss = {
             if (session.state.value.characterTryOn?.requestId == character.requestId) {

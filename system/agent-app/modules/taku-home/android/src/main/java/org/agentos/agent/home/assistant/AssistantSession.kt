@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
 import android.widget.Toast
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -28,6 +29,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.agentos.agent.home.ScreenState
 import org.agentos.agent.home.island.SystemIslandBridge
 import org.agentos.agent.home.island.characterIslandToken
@@ -374,13 +376,11 @@ class AssistantSession private constructor(private val context: Context, private
   private fun voiceDeviceUnavailable(): Boolean = !org.agentos.agent.home.ScreenState.usable(context)
 
   private fun interruptVoiceForScreenOff() {
-    pendingCharacterInputRequest = null
-    clearCharacterTextInput()
-    activeCharacterInvocation = null
-    characterTryOn.clear()
+    val hadCharacterInput = activeCharacterInvocation != null || flow.value.characterTryOn != null
+    clearCharacterInvocation()
     ChatVoiceSession.interrupt()
     endLiveTalk()
-    if (gesture.held || gesture.phase == VoiceGesture.Phase.Listening ||
+    if (hadCharacterInput || gesture.held || gesture.phase == VoiceGesture.Phase.Listening ||
         flow.value.voiceContinuous || voice.state.value.listening) cancelVoice()
   }
 
@@ -410,42 +410,51 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun publishGesture() = flow.update { it.copy(holdZone = gesture.zone) }
 
-  private var activeCharacterInvocation: String? = null
+  private class CharacterInvocation(val id: String) {
+    val capture = CompletableDeferred<Unit>()
+  }
+
+  private var activeCharacterInvocation: CharacterInvocation? = null
   private var stagedCharacterTextInvocation: String? = null
   private var characterTextInvocation: String? = null
   private var pendingCharacterInputRequest: String? = null
 
   private val characterTryOn by lazy {
     CharacterTryOn(context, scope,
-      eligible = { id -> activeCharacterInvocation == id },
+      eligible = { id -> activeCharacterInvocation?.id == id },
       unlocked = { !voiceDeviceUnavailable() },
       publish = { value ->
         flow.update { it.copy(characterTryOn = value, island = if (value != null) IslandMode.Hidden else it.island) }
       },
       handedOff = {
-        activeCharacterInvocation = null
         flow.update { it.copy(island = IslandMode.Hidden) }
         closeEntry()
       },
     )
   }
 
-  /** The system screenshot is accepted for the active system invocation across voice or text turns. */
-  internal fun offerCharacterReference(
-    id: String, source: String, invoked: Long, captured: Long, jpeg: ByteArray, forSystemText: Boolean,
-  ): String? {
-    if (pendingCharacterInputRequest != id) discardPendingCharacterInputRequest()
-    clearCharacterTextInput()
-    activeCharacterInvocation = id
-    characterTryOn.offer(id, source, invoked, captured, jpeg)
-    return id.takeIf { forSystemText && CharacterTryOnPolicy.isTikTokSource(source) &&
-      characterTryOn.reference()?.id == it }?.also { stagedCharacterTextInvocation = it }
+  /** The gesture owns the input immediately; its optional screenshot can follow on a worker. */
+  internal fun beginCharacterInvocation(id: String?, forSystemText: Boolean) {
+    clearCharacterInvocation()
+    activeCharacterInvocation = id?.let(::CharacterInvocation)
+    stagedCharacterTextInvocation = id.takeIf { forSystemText }
+  }
+
+  internal fun finishCharacterCapture(id: String, source: String?, invoked: Long, captured: Long, jpeg: ByteArray?) {
+    val invocation = activeCharacterInvocation
+    if (invocation?.id != id || invocation.capture.isCompleted) {
+      jpeg?.fill(0)
+      return
+    }
+    if (source != null && jpeg != null) characterTryOn.offer(id, source, invoked, captured, jpeg)
+    else jpeg?.fill(0)
+    invocation.capture.complete(Unit)
   }
 
   /** The exported overlay can only claim a system capture once, then retain it across rotation. */
   internal fun openOverlayText(id: String?, restoring: Boolean): String? {
     if (restoring && id != null && characterTextInvocation == id && flow.value.entry == EntryMode.Text) return id
-    val authorized = id?.takeIf { stagedCharacterTextInvocation == it && characterTryOn.reference()?.id == it }
+    val authorized = id?.takeIf { stagedCharacterTextInvocation == it && activeCharacterInvocation?.id == it }
     open(EntryMode.Text)
     characterTextInvocation = authorized
     return authorized
@@ -464,10 +473,16 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   internal fun discardCharacterReference(id: String) {
-    if (activeCharacterInvocation == id) {
-      activeCharacterInvocation = null
-      characterTryOn.clear()
-    }
+    if (activeCharacterInvocation?.id == id) clearCharacterInvocation()
+  }
+
+  private fun clearCharacterInvocation() {
+    pendingCharacterInputRequest = null
+    clearCharacterTextInput()
+    val previous = activeCharacterInvocation
+    activeCharacterInvocation = null
+    previous?.capture?.complete(Unit)
+    characterTryOn.clear()
   }
 
   private fun discardPendingCharacterInputRequest() {
@@ -479,7 +494,7 @@ class AssistantSession private constructor(private val context: Context, private
   internal suspend fun requestCharacterTryOn(label: String?): CharacterTryOn.RequestResult {
     val result = characterTryOn.request(label)
     if (result is CharacterTryOn.RequestResult.Confirming &&
-        !SystemIslandBridge.isCharacterCardAvailable(context)) {
+        flow.value.characterTryOn?.takeIf { it.requestId == result.requestId }?.useSystemIsland == false) {
       runCatching {
         context.startActivity(Intent(context, AssistantOverlayActivity::class.java)
           .putExtra("mode", "character")
@@ -489,10 +504,9 @@ class AssistantSession private constructor(private val context: Context, private
     return result
   }
 
-  fun confirmCharacter(requestId: String) = characterTryOn.confirm(requestId)
+  internal fun confirmCharacter(requestId: String) = characterTryOn.confirm(requestId)
 
   fun cancelCharacter(requestId: String) {
-    activeCharacterInvocation = null
     characterTryOn.cancel(requestId)
     closeEntry()
   }
@@ -788,6 +802,7 @@ class AssistantSession private constructor(private val context: Context, private
     SystemInvocation.end()
     discardPendingCharacterInputRequest()
     clearCharacterTextInput()
+    if (flow.value.characterTryOn == null && activeCharacterInvocation != null) clearCharacterInvocation()
     endLiveTalk()
     revokeVoice()
     flow.update { s ->
@@ -976,10 +991,7 @@ class AssistantSession private constructor(private val context: Context, private
   private fun reset(next: Editor) {
     SystemInvocation.end()
     endLiveTalk()
-    pendingCharacterInputRequest = null
-    clearCharacterTextInput()
-    activeCharacterInvocation = null
-    characterTryOn.clear()
+    clearCharacterInvocation()
     liveLaunchJob?.cancel(); liveLaunchJob = null
     revokeVoice()
     replaceEditor(next)
@@ -1161,49 +1173,84 @@ class AssistantSession private constructor(private val context: Context, private
         current.sending || current.needsUser || current.pollRetryOperation != null || openingConversation ||
         current.draftAttachmentNames.isNotEmpty() || pendingCharacterInputRequest != null ||
         (current.characterTryOn != null && current.characterTryOn.phase != CharacterTryOnPhase.Failed)) return false
-    val reference = characterTryOn.reference() ?: return false
-    if (!CharacterTryOnPolicy.matchesTikTokCommand(text, reference.source, reference.id, invocation)) return false
+    val context = activeCharacterInvocation?.takeIf { it.id == invocation } ?: return false
+    if (!CharacterTryOnPolicy.isPointingCommand(text) ||
+        (context.capture.isCompleted && characterTryOn.reference()?.id != invocation)) return false
     val inputEditor = editor
+    val submittedEdit = inputEditor.edit?.takeIf { it.text == text }
     if (composer.savedRequest(inputEditor.threadId) != null || inputEditor.saved?.pending != null) return false
 
     pendingCharacterInputRequest = invocation
-    if (mode == EntryMode.Voice) {
-      gesture.end(false)
-      publishGesture()
-      voice.cancel()
+    fun ownsInput(): Boolean = pendingCharacterInputRequest == invocation &&
+      editor === inputEditor && flow.value.entry == mode &&
+      (mode != EntryMode.Text || characterTextInvocation == invocation)
+    fun submitNormally() {
+      pendingCharacterInputRequest = null
+      clearCharacterTextInput()
+      try { sendRequest(text, keepVoiceEntry = mode == EntryMode.Voice) }
+      catch (failure: AssistantException) { recoverFailure(inputEditor, failure.code, text) }
     }
     scope.launch {
+      // Only pointing commands wait briefly for the independently encoded reference.
+      withTimeoutOrNull(1_000L) { context.capture.await() }
+      if (!ownsInput()) {
+        if (pendingCharacterInputRequest == invocation) discardPendingCharacterInputRequest()
+        return@launch
+      }
+      val reference = characterTryOn.reference()
+      if (reference == null ||
+          !CharacterTryOnPolicy.matchesTikTokCommand(text, reference.source, reference.id, invocation)) {
+        submitNormally()
+        return@launch
+      }
       if (mode == EntryMode.Text) {
         // Draft attachments can change outside this surface. Read the actual revision before
         // intercepting its send, and leave attached or already-pending submissions to the composer.
-        val saved = try {
-          composerLock.withLock { composer.read(inputEditor.threadId) }
+        val intercepted = try {
+          composerLock.withLock {
+            if (!ownsInput()) return@withLock null
+            val saved = composer.read(inputEditor.threadId)
+            if (!ownsInput()) return@withLock null
+            acceptDraft(inputEditor, saved)
+            if (saved.attachments.isNotEmpty() || pendingRequest(saved) != null) return@withLock false
+            // Clear only the submitted draft. A newer editor change or a different durable
+            // draft still belongs to the user, even if it arrived while we read the revision.
+            if (inputEditor.edit == null || inputEditor.edit === submittedEdit) {
+              val remaining = if (saved.text == text) composer.write(saved, "") else saved
+              if (remaining !== saved && submittedEdit == null) {
+                inputEditor.edit?.takeIf { it.baseText == saved.text }?.baseText = remaining.text
+              }
+              acceptDraft(inputEditor, remaining, submittedEdit)
+            }
+            true
+          }
         } catch (failure: Exception) {
           if (failure is kotlinx.coroutines.CancellationException) throw failure
-          if (pendingCharacterInputRequest == invocation) {
+          if (ownsInput()) {
             pendingCharacterInputRequest = null
             flow.update { it.copy(error = composerError(failure)) }
           }
           return@launch
         }
-        if (pendingCharacterInputRequest != invocation) return@launch
-        if (editor !== inputEditor || flow.value.entry != mode || characterTextInvocation != invocation) {
-          discardPendingCharacterInputRequest()
+        if (!ownsInput()) {
+          if (pendingCharacterInputRequest == invocation) discardPendingCharacterInputRequest()
           return@launch
         }
-        acceptDraft(inputEditor, saved)
-        if (saved.attachments.isNotEmpty() || saved.pending != null || composer.savedRequest(inputEditor.threadId) != null) {
-          pendingCharacterInputRequest = null
-          clearCharacterTextInput()
-          try { sendRequest(text) } catch (failure: AssistantException) { recoverFailure(inputEditor, failure.code, text) }
+        if (intercepted != true) {
+          submitNormally()
           return@launch
         }
+      } else {
+        gesture.end(false)
+        publishGesture()
+        voice.cancel()
       }
+      // This command has been consumed locally. Later composer sends cannot claim its screenshot.
+      SystemInvocation.end()
       val result = requestCharacterTryOn(null)
       if (pendingCharacterInputRequest != invocation) return@launch
       pendingCharacterInputRequest = null
-      clearCharacterTextInput()
-      flow.update { it.copy(entry = EntryMode.None, island = IslandMode.Hidden) }
+      closeEntry()
       // The native card handles configuration failures. An expired reference may leave no card.
       if (result is CharacterTryOn.RequestResult.Unavailable && flow.value.characterTryOn == null) {
         Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()

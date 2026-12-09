@@ -339,7 +339,8 @@ class IslandEngine @Inject constructor(
      * that UID published, folds the open card only when it is one of them, and never moves between
      * other apps' activities.
      */
-    fun command(method: String, arg: String?, extra: String?, scope: Int = IslandAccessPolicy.ALL_ACTIVITIES): JSONObject {
+    fun command(method: String, arg: String?, extra: String?,
+        scope: Int = IslandAccessPolicy.ALL_ACTIVITIES, fromUi: Boolean = false): JSONObject {
         val scoped = scope != IslandAccessPolicy.ALL_ACTIVITIES
         if (scoped && IslandAccessPolicy.tier(method).let { it == IslandAccessPolicy.Tier.GLOBAL || it == IslandAccessPolicy.Tier.ADMIN })
             return IslandRuntime.error(IslandAccessPolicy.DENIED)
@@ -406,6 +407,9 @@ class IslandEngine @Inject constructor(
                 val activity = requireActivity(arg)
                 val request = JSONObject(extra ?: throw IllegalArgumentException("missing_action"))
                 val id = request.getString("id")
+                val userConfirmation = id == "confirm" && activity.packageName == IslandPayload.TAKU_PACKAGE &&
+                    activity.expanded.optJSONObject("assistant")?.optString("token")?.startsWith("entry:character:") == true
+                require(!userConfirmation || fromUi) { "user_confirmation_required" }
                 val native = activity.nativeActions[id]
                 val app = if (native == null) activity.actions[id] else null
                 // The button's own isAuthenticationRequired holds on every card, media, call and alarm ones too.
