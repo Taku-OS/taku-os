@@ -104,7 +104,7 @@ def export(module, marker, product_out, target, build_seconds=None):
     paths = candidates(module, product_out)
     fresh = changed(paths, product_out, marker)
     target.mkdir(parents=True, exist_ok=True)
-    managed = set(SYNC_PARTITIONS) | {'l2-manifest.json'}
+    managed = set(SYNC_PARTITIONS) | {'l2-manifest.json', 'l2-manifest.json.tmp'}
     unmanaged = sorted(child.name for child in target.iterdir() if child.name not in managed)
     if unmanaged:
         # Never delete unknown files in a host directory; fetch() mirrors this tree exactly.
@@ -112,9 +112,13 @@ def export(module, marker, product_out, target, build_seconds=None):
                          + '; use an empty dedicated --export-dir')
     kept = [path for path in carried(module, target, paths, product_out) if path not in fresh]
     selected = sorted(set(fresh) | set(kept))
+    # Record the full selection before clearing or copying: if the export is interrupted, the
+    # next run carries every path from this incomplete manifest, and fetch refuses to sync it.
+    write_manifest(target, {'schema': 'taku.l2-export/1', 'module': module, 'complete': False,
+                            'files': [{'path': path.as_posix()} for path in selected]})
     for child in target.iterdir():
         if child.name == 'l2-manifest.json':
-            continue  # Replaced last, so an interrupted export still lists what was pending.
+            continue
         shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
     files = []
     for relative in selected:
@@ -123,10 +127,17 @@ def export(module, marker, product_out, target, build_seconds=None):
         shutil.copy2(source, destination)
         files.append({'path': relative.as_posix(), 'bytes': destination.stat().st_size,
                       'sha256': sha256(destination)})
-    manifest = {'schema': 'taku.l2-export/1', 'module': module, 'files': files,
+    manifest = {'schema': 'taku.l2-export/1', 'module': module, 'complete': True, 'files': files,
                 'carried': [path.as_posix() for path in kept], 'buildSeconds': build_seconds}
-    (target / 'l2-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    write_manifest(target, manifest)
     return manifest
+
+
+def write_manifest(target, manifest):
+    """Replace l2-manifest.json atomically, so a crash never leaves a torn manifest."""
+    temporary = target / 'l2-manifest.json.tmp'
+    temporary.write_text(json.dumps(manifest, indent=2) + '\n')
+    temporary.replace(target / 'l2-manifest.json')
 
 
 def main(argv=None):

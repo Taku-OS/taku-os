@@ -4,10 +4,11 @@
     build   `m MODULE` in a throwaway container that reuses the last full build's
             source volume and read-only mounts (never while that build is running)
     fetch   `rsync -az` only the module's rebuilt install files to a local staging dir
-    compare sha256 of every exported file on the device; all equal -> device untouched
+    compare sha256 of every exported file on the device; all equal -> skip remount and sync
     sync    `adb root && adb remount && ANDROID_PRODUCT_OUT=<staging> adb sync <partition>`,
             then require the device sha256 of every exported file to match the manifest
-    restart restart only the affected process and wait until the device shows it
+    restart restart only the affected process and wait until the device shows it; this runs
+            whenever the export is non-empty, so a rerun completes an earlier failed restart
 
 A failed or interrupted run can simply be rerun: the builder export keeps every
 file the previous export of this module listed, so a no-op rebuild still delivers it.
@@ -156,6 +157,9 @@ def fetch(builder, staging, module):
     if manifest.get('schema') != 'taku.l2-export/1' or manifest.get('module') != module:
         raise ValueError(f"Builder export belongs to module {manifest.get('module')!r}, not {module!r}; "
                          'rebuild without --skip-build or use a per-module --export-dir')
+    if manifest.get('complete') is not True:
+        raise ValueError('Builder export is incomplete (the export was interrupted); '
+                         'rerun without --skip-build')
     expected = {item['path'] for item in manifest['files']}
     present = {p.relative_to(staging).as_posix() for p in staging.rglob('*')
                if p.is_file() and p.name != 'l2-manifest.json'}
@@ -330,18 +334,21 @@ def main(argv=None):
     if not manifest['files']:
         print('[l2] module produced no changed install files; device left untouched')
         partitions, pid = [], None
-    elif not pending:
-        print('[l2] device already serves every exported file (sha256 match); device left untouched')
-        partitions, pid = [], None
     else:
-        phase = time.monotonic()
-        remount(device, args.allow_reboot)
-        partitions = sync(device, staging, manifest)
-        missing = undelivered(device, manifest)
-        if missing:
-            raise ValueError('adb sync finished but the device does not serve the exported sha256 for: '
-                             + ', '.join(missing) + '; the builder export is kept for a rerun')
-        timings['sync'] = time.monotonic() - phase
+        # A matching sha256 proves the files are on disk, not that the running process loaded
+        # them (an earlier run may have failed before or during its restart), so always restart.
+        partitions = []
+        if pending:
+            phase = time.monotonic()
+            remount(device, args.allow_reboot)
+            partitions = sync(device, staging, manifest)
+            missing = undelivered(device, manifest)
+            if missing:
+                raise ValueError('adb sync finished but the device does not serve the exported sha256 for: '
+                                 + ', '.join(missing) + '; the builder export is kept for a rerun')
+            timings['sync'] = time.monotonic() - phase
+        else:
+            print('[l2] device already serves every exported file (sha256 match); restarting only')
         phase = time.monotonic()
         pid = restart(device, args.module, args.timeout)
         timings['restart_visible'] = time.monotonic() - phase

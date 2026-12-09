@@ -255,7 +255,10 @@ class FakeDevice:
         self.calls = []
         self.files = {}  # absolute device path -> bytes
         self.sync_failures = 0
+        self.sync_failures_after_write = 0
         self.sync_drops = False
+        self.kill_failures = 0  # adb transport error before the kill reaches the device
+        self.kills_ignored = 0  # kill sent, but the process does not come back in time
         self.pids = {'com.android.systemui': ['100'], 'system_server': ['50'],
                      'com.android.launcher3': ['200']}
         self.remount_output = remount_output
@@ -278,6 +281,9 @@ class FakeDevice:
             for path in sorted(tree.rglob('*')) if tree.is_dir() else []:
                 if path.is_file() and not self.sync_drops:
                     self.files['/' + path.relative_to(tree.parent).as_posix()] = path.read_bytes()
+            if self.sync_failures_after_write:
+                self.sync_failures_after_write -= 1
+                raise RuntimeError('adb sync exited 1: device offline after the last write')
         return ''
 
     def shell(self, command, check=True):
@@ -292,6 +298,12 @@ class FakeDevice:
             return self.props[command.split()[1]]
         if command.startswith('pidof '):
             return ' '.join(self.pids.get(command.split()[1], []))
+        if command.startswith('kill ') and self.kill_failures:
+            self.kill_failures -= 1
+            raise RuntimeError("adb exited 1: error: device '%s' not found" % 'X')
+        if command.startswith('kill ') and self.kills_ignored:
+            self.kills_ignored -= 1
+            return ''
         if command.startswith('kill '):
             for name, pids in self.pids.items():
                 if pids and pids[0] in command.split()[1:]:
@@ -438,7 +450,7 @@ class RetryFlowTest(Workspace):
                 self.assert_delivered(version)
                 self.assertNotEqual(self.device.pids['com.android.systemui'], before)
 
-    def test_delivered_export_leaves_the_device_untouched_on_a_no_op_rerun(self):
+    def test_delivered_export_is_only_restarted_on_a_no_op_rerun(self):
         self.builds = ['v2', 'v2']
         self.assertEqual(self.main(), 0)
         self.assert_delivered('v2')
@@ -446,9 +458,59 @@ class RetryFlowTest(Workspace):
         before = self.device.pids['com.android.systemui']
         report = self.root / 'report.json'
         self.assertEqual(self.main('--report', str(report)), 0)
-        self.assertEqual(self.device_actions(), [])
-        self.assertEqual(self.device.pids['com.android.systemui'], before)
-        self.assertEqual(json.loads(report.read_text())['pending'], [])
+        self.assertEqual(self.device_actions(), [], 'no root/remount/sync when every sha256 matches')
+        self.assertNotEqual(self.device.pids['com.android.systemui'], before)
+        result = json.loads(report.read_text())
+        self.assertEqual(result['pending'], [])
+        self.assertEqual(result['newPid'], self.device.pids['com.android.systemui'])
+
+    def test_failed_restart_after_delivery_is_completed_by_a_no_op_rerun(self):
+        for stage in ('sync error after every write', 'adb error before kill', 'restart wait timeout'):
+            with self.subTest(stage=stage):
+                version = 'v-' + stage.split()[0]
+                self.builds = [version, version]
+                self.device.sync_failures_after_write = int(stage.startswith('sync'))
+                self.device.kill_failures = int(stage.startswith('adb'))
+                self.device.kills_ignored = int(stage.startswith('restart'))
+                before = self.device.pids['com.android.systemui']
+                with self.assertRaises((RuntimeError, TimeoutError)):
+                    self.main()
+                self.assert_delivered(version)  # on disk...
+                self.assertEqual(self.device.pids['com.android.systemui'], before)  # ...but not live
+                self.device.calls.clear()
+                report = self.root / 'report.json'
+                self.assertEqual(self.main('--report', str(report)), 0)
+                self.assertNotEqual(self.device.pids['com.android.systemui'], before)
+                self.assertNotIn('sync', self.device_actions())
+                self.assertEqual(json.loads(report.read_text())['newPid'],
+                                 self.device.pids['com.android.systemui'])
+
+    def test_interrupted_export_is_carried_in_full_by_a_no_op_rerun(self):
+        self.builds = ['v1']  # nothing rebuilt: a valid, empty previous manifest
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(json.loads((self.root / 'export/SystemUI/l2-manifest.json').read_text())['files'], [])
+        real_copy, copies = shutil.copy2, []
+
+        def flaky_copy(source, destination, **kwargs):
+            copies.append(source)
+            if len(copies) == 2:
+                raise OSError(5, 'Input/output error', str(destination))
+            return real_copy(source, destination, **kwargs)
+
+        self.builds = ['v2']
+        with mock.patch.object(select.shutil, 'copy2', flaky_copy):
+            with self.assertRaises(OSError):
+                self.main()
+        self.assertEqual(len(copies), 2)
+        self.assertEqual(self.device.files['/' + self.APK], b'v1')
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            self.main('--skip-build')  # the interrupted export is never synced as is
+        self.assertNotIn('sync', self.device_actions())
+        before = self.device.pids['com.android.systemui']
+        self.builds = ['v2']  # `m` is now a no-op: both files are older than the new marker
+        self.assertEqual(self.main(), 0)
+        self.assert_delivered('v2')
+        self.assertNotEqual(self.device.pids['com.android.systemui'], before)
 
     def test_sync_that_does_not_land_the_manifest_sha_fails_without_restart(self):
         self.builds = ['v2']

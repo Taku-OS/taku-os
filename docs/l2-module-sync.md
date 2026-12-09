@@ -34,13 +34,16 @@ touching the builder or the device.
    delivery retryable: a rerun whose `m` rebuilds nothing still exports them. The full
    `ANDROID_PRODUCT_OUT` never leaves the builder. The export dir must be dedicated: if it
    contains anything other than partition trees and the manifest, the export stops instead of
-   deleting it; an unreadable previous manifest also stops the export.
-3. **fetch**: `rsync -az --delete <builder>:<export-dir>/ out/l2-staging/<module>/`, then checks
-   that the manifest names this module (so `--skip-build` never pushes another module's export)
-   and that the staged files exactly match it and its checksums.
+   deleting it; an unreadable previous manifest also stops the export. The new file list is written
+   to the manifest (marked incomplete) before the export is cleared, so an interrupted export is
+   carried in full by the next run and is never fetched as is.
+3. **fetch**: `rsync -az --delete <builder>:<export-dir>/<module>/ out/l2-staging/<module>/`, then
+   checks that the manifest names this module and is complete (so `--skip-build` never pushes
+   another module's or an interrupted export) and that the staged files exactly match it and its
+   checksums.
 4. **sync**: checks that the serial is online, reports `ro.product.device` (default `tokay`,
    override with `--expect-device`) and is a `userdebug`/`eng` build. It reads the device's
-   `sha256sum` of every exported file; when all match the manifest the device is left untouched.
+   `sha256sum` of every exported file; when all match the manifest it skips remount and sync.
    Otherwise it runs `adb root`, `adb remount` and `ANDROID_PRODUCT_OUT=<staging> adb sync
    <partition>` for the partitions in the export, then requires every exported file to report the
    manifest SHA-256 on the device before restarting anything. If `remount` asks for a reboot (first
@@ -54,8 +57,9 @@ touching the builder or the device.
    for the framework also until `pm path android` answers. That is the "visible on the device"
    point.
 
-If the export is empty, or the device already serves every exported file, the device is left
-untouched. Any failure after the export (fetch, remount, sync, checksum or restart) exits non-zero
+If the export is empty, the device is left untouched. A non-empty export is always restarted, even
+when the device already serves every file: matching files do not prove the running process loaded
+them. Any failure after the export (fetch, remount, sync, checksum or restart) exits non-zero
 and keeps the builder export, so rerunning the same command delivers it.
 
 The JSON report contains `build` (wall time including container start), `containerBuildSeconds`
