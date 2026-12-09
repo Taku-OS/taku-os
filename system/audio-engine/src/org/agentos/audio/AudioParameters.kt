@@ -22,6 +22,7 @@ object AudioParameters {
             "audio.live.context" -> setOf("sessionId","text")
             "audio.live.snapshot" -> setOf("sessionId")
             "audio.live.standby" -> setOf("sessionId","mode","callId")
+            "audio.live.robot" -> setOf("sessionId","action","reason")
             else -> throw AudioFailure("METHOD_NOT_FOUND","Audio method is not implemented")
         }
         if(params.keys().asSequence().any{it !in keys})invalid("Audio parameters contain an unknown field")
@@ -118,6 +119,7 @@ object AudioParameters {
                     if(params.has("callId") && string(params,"callId","").let { it.isBlank() || it.length>256 })invalid("Invalid tool call identifier")
                 }
                 "audio.live.keyframe" -> if(!string(params,"reason","").matches(Regex("[a-z_]{1,32}")))invalid("Invalid keyframe reason")
+                "audio.live.robot" -> if(string(params,"action","")!="stop" || !string(params,"reason","").matches(Regex("[a-z_]{1,32}")))invalid("Robot action must be stop with a reason")
                 "audio.live.context" -> {
                     val text=string(params,"text","")
                     if(text.isBlank() || text.length>4000)invalid("Live context must contain 1–4000 characters")

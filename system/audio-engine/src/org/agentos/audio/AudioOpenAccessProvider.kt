@@ -57,12 +57,20 @@ class AudioOpenAccessProvider : ContentProvider() {
                     else LiveTransitionLog.shared(appContext).read().put("wake", wake)
                 return envelope(JSONObject().put("ok", true).put("result", result))
             }
+            if (method == "robot") {
+                // Reading the robot link and stopping the robot: the same caller rule as the other controls.
+                if (extras != null && !extras.isEmpty) throw AudioSettings.failure("INVALID_ARGUMENT")
+                if (!isTrustedCaller(appContext, callerUid) && !isControlGranted(appContext, callerUid))
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice access denied by App Permission Center"))
+                return envelope(RobotOpenAccess.call(appContext, arg))
+            }
             if (method != "settings") throw AudioSettings.failure("UNSUPPORTED_OPERATION")
             if (extras != null && !extras.isEmpty) throw AudioSettings.failure("INVALID_ARGUMENT")
             val command = AudioSettings.decode(arg)
             if (!isTrustedCaller(appContext, callerUid)) {
                 // A key replaced by an app would route the user's dictation or Live Talk audio
                 // to that app's provider account, so Fal, Gemini and MOSS keys stay with trusted callers.
+                // The robot token likewise: whoever sets it decides which gateway the robot obeys.
                 if (command.isCredential) {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice credential changes require Taku Audio settings"))
                 }

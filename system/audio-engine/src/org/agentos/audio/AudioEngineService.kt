@@ -32,7 +32,7 @@ class AudioEngineService : Service(), LiveVideoHost {
             "LIVE_TALK" -> when (request.profileId) {
                 AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request)
                 AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request)
-                AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, openingWakeCapture, liveHttp, LiveConnectCue(this))
+                AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, openingWakeCapture, liveHttp, LiveConnectCue(this), robotMode())
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
             }
             "SPEAK" -> KokoroDriver(this, request)
@@ -57,6 +57,7 @@ class AudioEngineService : Service(), LiveVideoHost {
             is LiveAudioEvent.Connection -> transitions.record("live",live.phase,"",event.sessionId,"connection")
             is LiveAudioEvent.Standby -> transitions.record("live",live.state,live.reason,event.sessionId,"standby")
             is LiveAudioEvent.Route -> transitions.record("live",live.device,live.reason,event.sessionId,"route")
+            is LiveAudioEvent.Robot -> transitions.record("live",live.state,live.reason,event.sessionId,"robot")
             else -> if(event.type=="Closed")transitions.record("live","ended",event.reason.ifEmpty{event.completion},event.sessionId)
         }
     }
@@ -114,6 +115,8 @@ class AudioEngineService : Service(), LiveVideoHost {
         if(!geminiConfigured(next))runtime.revokeProfiles(setOf(AudioProfiles.LIVE_GEMINI),"PROVIDER_REMOVED")
         if(!mossConfigured(next))runtime.revokeProfiles(setOf(AudioProfiles.LIVE_MOSS),"PROVIDER_REMOVED")
         LiveStandbyPolicy.current=AudioLiveStandby.from(next.optJSONObject("live")?.optJSONObject("standby"))
+        // Robot control turned off, or its address or token removed: a running session stops the robot and lets go of it.
+        if(!AudioRobotSettings.from(next.optJSONObject("live")?.optJSONObject("robot")).active(liveProfile(next)))RobotRemote.session?.revoke("settings")
         if(wakeArmed && (!LiveStandbyPolicy.current.alwaysOnWake || !next.optBoolean("enabled") || !next.optBoolean("audioEnabled")))disarmWake()
         // A reboot leaves the arm record for its reminder; turning wake off ends that too.
         else if(!wakeArmed && !LiveStandbyPolicy.current.alwaysOnWake && earStore.armed) { earStore.clear();EarReminder.dismiss(this) }
@@ -124,6 +127,16 @@ class AudioEngineService : Service(), LiveVideoHost {
                 cancelPendingReads(binder,"POLICY_REVOKED")
             }
         }
+    }
+
+    /**
+     * Robot remote control for a MOSS-Live session about to open, or null when it is off, has no
+     * address or no saved token. The token is read from the configuration service when first needed.
+     */
+    private fun robotMode(): RobotMode? {
+        val settings=AudioRobotSettings.from(config?.optJSONObject("live")?.optJSONObject("robot"))
+        if(!settings.active(liveProfile(config)))return null
+        return RobotMode(RobotControlBridge(liveHttp,settings.endpoint,RobotOpenAccess::token),settings.fps)
     }
 
     private fun liveProfile(snapshot: JSONObject?): String =
@@ -444,6 +457,7 @@ class AudioEngineService : Service(), LiveVideoHost {
                 "audio.live.keyframe" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.RequestKeyframe(params.getString("reason")));JSONObject()}
                 "audio.live.context" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.ContextNote(params.getString("text")));JSONObject()}
                 "audio.live.standby" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.SetStandby(params.getString("mode"),params.optString("callId").ifBlank{null}));JSONObject()}
+                "audio.live.robot" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.RobotStop(params.getString("reason")));JSONObject()}
                 "audio.live.snapshot" -> { snapshot(reply,requestId,owner,params.getString("sessionId"));return }
                 "audio.session.status" -> { val id=params.getString("sessionId");val data=runtime.status(owner,id).json().getJSONObject("data");val info=sessionInfo(owner,id);info.keys().forEach{key->data.put(key,info.get(key))}
                     // Kept apart from the latest event: a Level never hides it, and a failed connect keeps it after Closed.
