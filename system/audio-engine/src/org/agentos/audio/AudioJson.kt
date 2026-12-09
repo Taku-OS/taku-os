@@ -40,6 +40,7 @@ private fun LiveAudioEvent.json(): JSONObject = JSONObject().apply {
         is LiveAudioEvent.Connection -> put("kind","Connection").put("phase",event.phase).put("rttMs",event.rttMs ?: JSONObject.NULL).put("quality",event.quality).put("uploadQueueBytes",event.uploadQueueBytes)
             .apply{event.timings?.let{put("timings",timingJson(it))}}
         is LiveAudioEvent.Route -> put("kind","Route").put("device",event.device).put("reason",event.reason)
+        is LiveAudioEvent.Robot -> put("kind","Robot").put("state",event.state).put("reason",event.reason).put("motion",event.motion)
     }
 }
 

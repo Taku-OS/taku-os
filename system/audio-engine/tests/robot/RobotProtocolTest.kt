@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.audio
+import org.json.JSONObject
+
+private fun tools(update: String) = JSONObject(update).getJSONObject("session").getJSONArray("tools").let { array -> List(array.length()) { array.getJSONObject(it) } }
+
+/**
+ * Robot mode's pure rules: the address and token rules, what `session.update` carries with robot mode
+ * on and off, the stop words, a reply that only talks about moving, what a result tells the model,
+ * and the stall guard's bounded reminders.
+ */
+fun main() {
+  // --- Address and token rules (shared by the GUI, the Agent and the HTTP client) ---
+  for((given, expected) in listOf(
+    "" to "", "http://192.168.1.20:8785" to "http://192.168.1.20:8785", "http://127.0.0.1:8785" to "http://127.0.0.1:8785",
+    "HTTP://LocalHost:8785/" to "http://localhost:8785", "http://10.0.0.5" to "http://10.0.0.5", "http://172.16.4.4:1" to "http://172.16.4.4:1",
+    "http://172.31.255.255:65535" to "http://172.31.255.255:65535", "http://169.254.10.10:8785" to "http://169.254.10.10:8785",
+    "http://mozi.local:8785" to "http://mozi.local:8785", "http://[::1]:8785" to "http://[::1]:8785", "http://[fe80::1]:8785" to "http://[fe80::1]:8785",
+    "https://robot.example.com" to "https://robot.example.com", "https://8.8.8.8:8443" to "https://8.8.8.8:8443"))
+    check(RobotEndpoint.normalize(given) == expected) { "accepted $given -> ${RobotEndpoint.normalize(given)}" }
+  for(refused in listOf("http://8.8.8.8:8785", "http://robot.example.com:8785", "http://172.32.0.1:8785", "http://172.15.0.1", "http://192.169.1.1",
+    "http://[2001:db8::1]:8785", "http://010.0.0.1:8785", "http://10.1:8785", "http://2130706433:8785", "http://localhost.evil.com:8785",
+    "http://evil.com#.local", "http://local:8785", "ftp://192.168.1.20", "192.168.1.20:8785", "http://", "http://192.168.1.20:8785/api",
+    "http://192.168.1.20:8785?x=1", "http://user:pw@192.168.1.20:8785", "http://192.168.1.20:0", "http://192.168.1.20:70000", "http://192.168.1.20 :8785",
+    "https://" + "a".repeat(200) + ".com"))
+    check(RobotEndpoint.normalize(refused) == null) { "refused $refused -> ${RobotEndpoint.normalize(refused)}" }
+  check(RobotEndpoint.tokenValid("a1b2-C3_d4.e5") && !RobotEndpoint.tokenValid("") && !RobotEndpoint.tokenValid("has space") &&
+    !RobotEndpoint.tokenValid("line\nbreak") && !RobotEndpoint.tokenValid("密钥") && !RobotEndpoint.tokenValid("x".repeat(257))) { "token rule" }
+  val saved = AudioRobotSettings.from(JSONObject().put("enabled", true).put("endpoint", "http://192.168.1.20:8785").put("tokenConfigured", true)
+    .put("tokenMasked", "••••a1b2").put("fps", 5))
+  check(saved == AudioRobotSettings(true, "http://192.168.1.20:8785", true, "••••a1b2", 5) && saved.active(AudioProfiles.LIVE_MOSS)) { "snapshot: $saved" }
+  check(saved.toJson().toString() == JSONObject().put("enabled", true).put("endpoint", "http://192.168.1.20:8785").put("tokenConfigured", true)
+    .put("tokenMasked", "••••a1b2").put("fps", 5).toString()) { "live.robot json" }
+  check(!saved.active(AudioProfiles.LIVE_GEMINI) && saved.unavailable(AudioProfiles.LIVE_GEMINI) == RobotCodes.DISABLED) { "robot mode needs MOSS-Live" }
+  check(saved.copy(tokenConfigured = false).unavailable(AudioProfiles.LIVE_MOSS) == RobotCodes.NOT_CONFIGURED && !saved.copy(endpoint = "").active(AudioProfiles.LIVE_MOSS)) { "needs token and address" }
+  check(AudioRobotSettings.from(null) == AudioRobotSettings() && !AudioRobotSettings().enabled && AudioRobotSettings().fps == 4) { "defaults are off" }
+  check(AudioRobotSettings.from(JSONObject().put("enabled", true).put("endpoint", "http://8.8.8.8").put("tokenConfigured", true)) == AudioRobotSettings()) { "an unusable saved address reads as off" }
+  println("PASS robot settings: address rule (local cleartext, https anywhere, no path/query/userinfo), token rule, live.robot snapshot")
+
+  // --- session.update: nothing robot-related unless robot mode is on ---
+  val history = listOf(LiveHistoryTurn("user", "你好"), LiveHistoryTurn("model", "Hi, how can I help?"))
+  for(turns in listOf(emptyList(), history)) {
+    val off = MossWireProtocol.sessionUpdate(turns)
+    check(off == MossWireProtocol.sessionUpdate(turns, emptyList(), "")) { "robot mode off must not change session.update" }
+    check("robot" !in off.lowercase() && "MOZI" !in off) { "no robot wording with robot mode off" }
+    check(tools(off).map { it.getString("name") } == listOf("taku_agent", "taku_agent_submit")) { "tools with robot mode off" }
+    check(MossWireProtocol.instructions(turns) == MossWireProtocol.instructions(turns, "")) { "instructions unchanged" }
+  }
+  val on = MossWireProtocol.sessionUpdate(history, MossRobotProtocol.tools(), MossRobotProtocol.INSTRUCTIONS)
+  val declared = tools(on)
+  check(declared.map { it.getString("name") } == listOf("taku_agent", "taku_agent_submit") + MossRobotProtocol.TOOLS) { "robot tools declared after the Taku tools" }
+  check(declared.drop(2).map { it.getString("execution_mode") } == listOf("async_effect", "async_effect", "async_effect", "sync", "sync")) { "execution modes" }
+  check(declared.take(2).map { it.toString() } == tools(MossWireProtocol.sessionUpdate(history)).map { it.toString() }) { "the Taku tools stay as they are" }
+  val motion = declared[2].getJSONObject("parameters").getJSONObject("properties")
+  check(motion.keySet() == setOf("intent", "instruction", "distance_cm", "angle_deg", "direction", "speed")) { "execute_motion fields are the gateway's" }
+  check(motion.getJSONObject("intent").getJSONArray("enum").toList() == listOf("custom", "drive", "turn", "side_step")) { "intents" }
+  check(declared[4].getJSONObject("parameters").getJSONObject("properties").keySet() == setOf("motion_name", "loop") &&
+    declared[5].getJSONObject("parameters").getJSONObject("properties").keySet() == setOf("gesture", "duration_s") &&
+    declared[3].getJSONObject("parameters").getJSONObject("properties").length() == 0 &&
+    declared[6].getJSONObject("parameters").getJSONObject("properties").length() == 0) { "tool parameters" }
+  check(declared[5].getJSONObject("parameters").getJSONObject("properties").getJSONObject("gesture").getJSONArray("enum").length() == 15 &&
+    declared[4].getJSONObject("parameters").getJSONObject("properties").getJSONObject("motion_name").getJSONArray("enum").length() == 11) { "gesture and motion enums" }
+  val prompt = JSONObject(on).getJSONObject("session").getString("instructions")
+  check(prompt.startsWith(MossWireProtocol.instructions(emptyList())) && prompt.endsWith("Assistant: Hi, how can I help?")) { "base first, history last" }
+  for(needle in listOf("rear camera", "OWN body frame", "MOZI's own left", "MOZI's own right", "no rangefinder", "intent=custom", "never ask for status again",
+    "Never only say that you will continue", "robot_recover right away", "call robot_stop at once"))
+    check(needle in prompt) { "robot prompt misses: $needle" }
+  check(MossRobotProtocol.INSTRUCTIONS.length < 5_000) { "robot block is ${MossRobotProtocol.INSTRUCTIONS.length} chars" }
+  // The provider's 16000-character limit: the oldest history goes, the robot rules and the latest turns stay.
+  val long = List(24) { LiveHistoryTurn(if(it % 2 == 0) "user" else "model", "turn-$it " + "x".repeat(490)) }
+  val full = MossWireProtocol.instructions(long, MossRobotProtocol.INSTRUCTIONS)
+  check(full.length <= MossWireProtocol.INSTRUCTIONS_CHARS && MossRobotProtocol.INSTRUCTIONS in full && "turn-23 " in full && "turn-0 " !in full) {
+    "limit keeps the robot rules and the newest turns: ${full.length}" }
+  println("PASS MOSS robot protocol: robot mode off leaves session.update untouched; on declares 5 tools and the robot rules within the limit")
+
+  // --- Local voice emergency stop ---
+  for(stop in listOf("停", "停！", "停下", "停下来", "快停下", "马上停", "立刻停下来", "别动", "不要动", "站住", "停一下", "暂停", "刹车", "MOZI 停下", "好了停止移动",
+    "stop", "Stop!", "STOP NOW", "please stop", "stop walking", "ok stop it", "halt", "freeze", "don't move", "Don’t move!", "do not move", "hold still"))
+    check(MossRobotProtocol.isActiveStopCommand(stop)) { "stop command: $stop" }
+  for(go in listOf("", "   ", "不要停", "别停", "不要停下", "别停下来", "千万别停", "不用停继续走", "不停地往前走", "继续往前走", "向左转三十度", "往前走到墙边",
+    "don't stop", "Don’t stop!", "do not stop walking", "never stop", "can't stop now", "keep going", "walk forward", "turn left", "that's the top"))
+    check(!MossRobotProtocol.isActiveStopCommand(go)) { "not a stop command: $go" }
+  check(MossRobotProtocol.isNegatedStop("不要停") && MossRobotProtocol.isNegatedStop("don't stop") && !MossRobotProtocol.isNegatedStop("停下")) { "negation" }
+  println("PASS voice stop: Chinese and English stop commands recognised, their negations are not")
+
+  // --- A reply that talks instead of calling the tool ---
+  for(talk in listOf("好的，我继续往前走。", "我再往右绕一下", "接下来我先左转，然后靠近绿墙", "还没走完，等它走完", "I'll walk forward a bit more.", "Let me turn left and go around it.",
+    "It's still moving, I'll wait for it to finish."))
+    check(MossRobotProtocol.unexecutedMotion(talk) != null) { "talk-only reply: $talk" }
+  for(fine in listOf("", "已经到绿墙前面了。", "到了！", "MOZI 现在站在红桶旁边。", "需要我继续往前走吗？", "要不要我再往左转一点？", "It has arrived at the wall.", "Should I move it closer?",
+    "I can see the robot facing the green wall."))
+    check(MossRobotProtocol.unexecutedMotion(fine) == null) { "not a stall: $fine" }
+  check(MossRobotProtocol.unexecutedRecovery("哎呀，它摔倒了，我把它扶起来") != null && MossRobotProtocol.unexecutedRecovery("It fell over, I'll stand it back up.") != null &&
+    MossRobotProtocol.unexecutedRecovery("要我把它扶起来吗？") == null && MossRobotProtocol.unexecutedRecovery("天气不错") == null) { "recovery narration" }
+  println("PASS stall detection: narrated movement and narrated recovery are told apart from arrival reports and questions")
+
+  // --- What a result tells the model ---
+  fun task(outcome: String, ok: Boolean, state: JSONObject = JSONObject().put("mozi_mode", "STAND").put("is_moving", false).put("fallen", false).put("stop_epoch", 9).put("cmd_seq", 40)) =
+    JSONObject().put("task_id", "t-000001").put("kind", "execute_motion").put("status", "done").put("outcome", outcome).put("ok", ok)
+      .put("steps_completed", 3).put("steps_total", 3).put("plan_summary", "turn, drive, turn").put("state", state)
+  val arrived = MossRobotProtocol.taskResult(MossRobotProtocol.EXECUTE_MOTION, task("arrived", true))
+  check(arrived.follow == MossRobotProtocol.Follow.Move && arrived.output.getBoolean("ok") && arrived.output.getString("outcome") == "arrived" &&
+    !arrived.output.has("code") && arrived.output.getString("next") == MossRobotProtocol.NEXT_MOVE && arrived.output.getInt("steps_total") == 3) { "arrived: ${arrived.output}" }
+  check(arrived.output.getJSONObject("state").keySet() == setOf("mozi_mode", "is_moving", "fallen")) { "only useful state reaches the model: ${arrived.output}" }
+  val fell = MossRobotProtocol.taskResult(MossRobotProtocol.EXECUTE_MOTION, task("fallen", false, JSONObject().put("mozi_mode", "FALLEN").put("fallen", true)))
+  check(fell.follow == MossRobotProtocol.Follow.Recover && !fell.output.getBoolean("ok") && fell.output.getString("code") == RobotCodes.NOT_READY &&
+    "robot_recover" in fell.output.getString("next")) { "fallen: ${fell.output}" }
+  val fellQuietly = MossRobotProtocol.taskResult(MossRobotProtocol.EXECUTE_MOTION, task("arrived", true, JSONObject().put("mozi_mode", "FALLEN").put("fallen", true)))
+  check(!fellQuietly.output.getBoolean("ok") && fellQuietly.follow == MossRobotProtocol.Follow.Recover) { "a fall in the state outranks the outcome" }
+  val recovered = MossRobotProtocol.taskResult(MossRobotProtocol.RECOVER, task("recovered", true))
+  check(recovered.follow == MossRobotProtocol.Follow.Move && recovered.output.getBoolean("ok") && "robot_execute_motion" in recovered.output.getString("next")) { "recovered" }
+  for(outcome in listOf("stopped", "superseded_by_stop", "watchdog_stopped")) {
+    val result = MossRobotProtocol.taskResult(MossRobotProtocol.EXECUTE_MOTION, task(outcome, false))
+    check(result.follow == MossRobotProtocol.Follow.None && result.output.getString("code") == RobotCodes.STOPPED && !result.output.getBoolean("ok")) { "$outcome: ${result.output}" }
+  }
+  for(outcome in listOf("estop", "disarm")) check(MossRobotProtocol.taskResult(MossRobotProtocol.EXECUTE_MOTION, task(outcome, false)).output.getString("code") == RobotCodes.NOT_READY) { outcome }
+  for(outcome in listOf("timeout", "failed", "noop", "recover_failed")) {
+    val result = MossRobotProtocol.taskResult(MossRobotProtocol.EXECUTE_MOTION, task(outcome, false))
+    check(!result.output.getBoolean("ok") && !result.output.has("code") && result.follow == MossRobotProtocol.Follow.None) { "$outcome has no invented code: ${result.output}" }
+  }
+  check(MossRobotProtocol.taskResult(MossRobotProtocol.EXECUTE_MOTION, task("blocked", false)).follow == MossRobotProtocol.Follow.Move) { "blocked asks for a detour" }
+  check(MossRobotProtocol.taskResult(MossRobotProtocol.PLAY_MOTION, task("finished", true)).follow == MossRobotProtocol.Follow.None) { "a finished routine expects nothing" }
+  val unreachable = MossRobotProtocol.failure(MossRobotProtocol.EXECUTE_MOTION, RobotCodes.UNREACHABLE, "SocketTimeoutException")
+  check(!unreachable.output.getBoolean("ok") && unreachable.output.getString("code") == RobotCodes.UNREACHABLE && unreachable.follow == MossRobotProtocol.Follow.None) { "unreachable" }
+  check(MossRobotProtocol.failure(MossRobotProtocol.EXECUTE_MOTION, RobotCodes.NOT_READY, "robot_not_ready:fallen").follow == MossRobotProtocol.Follow.Recover) { "not ready because fallen -> recover" }
+  check(MossRobotProtocol.done(MossRobotProtocol.STOP, null).output.getString("next") == MossRobotProtocol.NEXT_STOPPED) { "stop result" }
+  check(RobotStatus.of("", null, false, false).first == "connecting" && RobotStatus.of(RobotCodes.UNREACHABLE, null, false, false) == ("unreachable" to RobotCodes.UNREACHABLE) &&
+    RobotStatus.of(RobotCodes.UNAUTHORIZED, JSONObject(), false, false).first == "unauthorized" && RobotStatus.of("", JSONObject().put("mozi_mode", "STAND"), false, false).first == "ready" &&
+    RobotStatus.of("", JSONObject().put("mozi_mode", "STAND").put("is_moving", true), false, false).first == "moving" && RobotStatus.of("", JSONObject().put("mozi_mode", "STAND"), true, false).first == "moving" &&
+    RobotStatus.of("", JSONObject().put("mozi_mode", "FALLEN"), true, true).first == "fallen" && RobotStatus.of("", JSONObject().put("mozi_mode", "STAND"), false, true) == ("stopped" to RobotCodes.STOPPED) &&
+    RobotStatus.of("", JSONObject().put("mozi_mode", "ESTOP"), false, false) == ("stopped" to RobotCodes.NOT_READY)) { "link states" }
+  println("PASS robot results: real outcome and state, section-2 codes only, and a next step that arms the guard only when another call is due")
+
+  // --- Stall guard: at most two reminders per episode ---
+  val move = MossRobotProtocol.Follow.Move
+  var guard = RobotStallGuard()
+  guard.arm(move, 1L, 1_000L)
+  check(guard.due(7_000L, 1L, speaking = false, moving = false, fallen = false) == null) { "silence is tolerated for a while" }
+  check(guard.due(7_600L, 1L, speaking = true, moving = false, fallen = false) == null && guard.due(7_600L, 1L, speaking = false, moving = true, fallen = false) == null) { "waits while someone speaks or the robot moves" }
+  check(guard.due(7_600L, 1L, speaking = false, moving = false, fallen = false) == MossRobotProtocol.NUDGE_MOVE && guard.nudges == 1) { "silence -> first reminder" }
+  check(guard.due(7_700L, 1L, speaking = false, moving = false, fallen = false) == null) { "no reminder straight after one" }
+  guard.replyStarted(); guard.replyEnded("好的，我继续往前走", 9_000L)
+  check(guard.due(9_500L, 1L, false, false, false) == null && guard.due(10_000L, 1L, false, false, false) == MossRobotProtocol.NUDGE_MOVE && guard.nudges == 2) { "talk-only reply -> second reminder" }
+  guard.replyEnded("我马上往前走", 11_000L)
+  check(!guard.armed && guard.due(60_000L, 1L, false, false, false) == null) { "never more than two reminders" }
+  guard.arm(move, 1L, 61_000L)
+  check(!guard.armed) { "the episode stays spent until the user speaks" }
+  guard.userInput(); guard.arm(move, 1L, 62_000L)
+  check(guard.armed && guard.nudges == 0) { "a new user input starts a new episode" }
+  guard.replyEnded("已经到绿墙前面了。", 63_000L)
+  check(!guard.armed) { "an arrival report ends the watch" }
+  guard.arm(move, 1L, 64_000L); guard.toolCalled(stop = false)
+  check(!guard.armed && guard.due(99_000L, 1L, false, false, false) == null) { "a robot tool call disarms" }
+  guard.arm(move, 1L, 100_000L)
+  check(guard.due(120_000L, 2L, false, false, false) == null && !guard.armed) { "a stop since arming cancels the reminder" }
+  guard = RobotStallGuard()
+  guard.arm(MossRobotProtocol.Follow.Recover, 1L, 0L)
+  check(guard.due(5_000L, 1L, false, false, fallen = true) == MossRobotProtocol.NUDGE_RECOVER) { "still on the floor -> recover reminder" }
+  guard.replyEnded("它看起来不太好。", 6_000L)
+  check(guard.due(8_500L, 1L, false, false, fallen = true) == MossRobotProtocol.NUDGE_RECOVER && !guard.armed) { "after a fall any reply without the tool is a stall" }
+  guard.userInput(); guard.arm(MossRobotProtocol.Follow.Recover, 1L, 10_000L)
+  check(guard.due(20_000L, 1L, false, false, fallen = false) == null && !guard.armed) { "already standing: nothing to remind" }
+  guard.arm(MossRobotProtocol.Follow.None, 1L, 0L)
+  check(!guard.armed) { "a final result arms nothing" }
+  println("PASS stall guard: silence and talk-only replies get at most two reminders; user input, a tool call or a stop end it")
+}

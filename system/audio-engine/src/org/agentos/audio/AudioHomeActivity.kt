@@ -46,6 +46,12 @@ class AudioHomeActivity : Activity() {
     private lateinit var wakePause: TextView
     private lateinit var lockWake: Switch
     private lateinit var standbyTimeouts: TextView
+    private lateinit var robotEnabled: Switch
+    private lateinit var robotEndpoint: TextView
+    private lateinit var robotState: TextView
+    private lateinit var saveRobotToken: TextView
+    private lateinit var removeRobotToken: TextView
+    private lateinit var robotFps: TextView
     private lateinit var refresh: TextView
     private lateinit var ui: AudioUi
 
@@ -137,6 +143,22 @@ class AudioHomeActivity : Activity() {
             }.show()
         }
         standbyTimeouts = ui.action(live, ui.s("audio_home_live_standby_timeouts"), "audio_live_standby_timeouts") { selectStandbyTimeouts() }
+
+        ui.section(root, ui.s("audio_home_robot_section"))
+        val robot = ui.card(root)
+        robotEnabled = ui.toggle(robot, ui.s("audio_home_robot_enable"), ui.s("audio_home_robot_enable_summary"), "audio_robot_enabled") { enabled ->
+            if (!rendering) snapshot?.live?.robot?.let { configureRobot(enabled, it.endpoint, it.fps, "audio_home_robot_endpoint_required") }
+        }
+        ui.rule(robot)
+        robotEndpoint = ui.action(robot, ui.s("audio_home_robot_endpoint"), "audio_robot_endpoint") { editRobotEndpoint() }
+        ui.add(robot, ui.text(ui.s("audio_home_robot_endpoint_summary"), 12), bottom = 14)
+        ui.rule(robot)
+        robotState = ui.text("", 13, AudioUi.INK).apply { id = ui.id("audio_robot_state") }
+        ui.add(robot, robotState, 14)
+        saveRobotToken = ui.action(robot, ui.s("audio_home_add_robot_token"), "audio_save_robot_token", primary = true) { editRobotToken() }
+        removeRobotToken = ui.action(robot, ui.s("audio_home_remove_robot_token"), "audio_remove_robot_token") { confirmRemoveRobotToken() }
+        ui.rule(robot)
+        robotFps = ui.action(robot, ui.s("audio_home_robot_fps"), "audio_robot_fps") { selectRobotFps() }
 
         ui.section(root, ui.s("audio_home_features_section"))
         val features = ui.card(root)
@@ -331,6 +353,22 @@ class AudioHomeActivity : Activity() {
         standbyTimeouts.text = standbySettings?.let { ui.s("audio_home_live_standby_timeouts_value", it.hotTimeoutSec, it.coldTimeoutSec) }
             ?: ui.s("audio_home_live_standby_timeouts")
         standbyTimeouts.isEnabled = editable && standbySettings?.enabled == true
+        val robot = live?.robot
+        robotEnabled.isChecked = robot?.enabled == true
+        robotEnabled.isEnabled = editable && robot != null
+        robotEndpoint.text = robot?.endpoint?.takeIf { it.isNotEmpty() }?.let { ui.s("audio_home_robot_endpoint_value", it) } ?: ui.s("audio_home_robot_endpoint")
+        robotEndpoint.isEnabled = editable && robot != null
+        // Only whether a token is saved and its masked tail are ever read back.
+        robotState.text = when {
+            robot == null -> ui.s("audio_home_robot_token_pending")
+            robot.tokenConfigured -> ui.s("audio_home_robot_token_saved", robot.tokenMasked ?: ui.s("audio_home_key_hidden"))
+            else -> ui.s("audio_home_robot_token_missing")
+        }
+        saveRobotToken.text = ui.s(if (robot?.tokenConfigured == true) "audio_home_replace_robot_token" else "audio_home_add_robot_token")
+        saveRobotToken.isEnabled = editable && robot != null
+        removeRobotToken.isEnabled = editable && robot?.tokenConfigured == true
+        robotFps.text = robot?.let { ui.s("audio_home_robot_fps_value", it.fps) } ?: ui.s("audio_home_robot_fps")
+        robotFps.isEnabled = editable && robot != null
         rendering = false
     }
 
@@ -355,6 +393,81 @@ class AudioHomeActivity : Activity() {
             AudioLiveProvider.MOSS -> AudioSettingsCommand.SaveMossKey(value)
             AudioLiveProvider.GROK -> AudioSettingsCommand.SaveFalKey(value)
         }) }
+    }
+
+    /** The same command and rules the Agent's `configureLiveRobot` uses; a refused value is explained and nothing is saved. */
+    private fun configureRobot(enabled: Boolean, endpoint: String, fps: Int, invalid: String) {
+        val command = try { AudioSettings.liveRobot(enabled, endpoint, fps) } catch (_: AudioSettingsFailure) { return explain(invalid) }
+        request(command)
+    }
+
+    /** Shows why a robot value was not saved; the controls go back to the saved settings. */
+    private fun explain(message: String) {
+        notice = ui.s(message)
+        render()
+        state.setTextColor(AudioUi.ORANGE)
+    }
+
+    private fun editRobotEndpoint() {
+        val current = snapshot?.live?.robot ?: return
+        if (busy) return
+        val input = android.widget.EditText(this).apply {
+            id = ui.id("audio_robot_endpoint_input")
+            hint = ui.s("audio_home_robot_endpoint_hint")
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setText(current.endpoint)
+            textSize = 15f
+            setTextColor(AudioUi.INK)
+            setHintTextColor(AudioUi.MUTED)
+        }
+        val content = ui.col().apply {
+            setPadding(ui.dp(24), ui.dp(8), ui.dp(24), 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this).setTitle(ui.s("audio_home_robot_endpoint")).setView(content)
+            .setNegativeButton(ui.s("audio_home_cancel"), null).setPositiveButton(ui.s("audio_home_save")) { _, _ ->
+                val value = input.text.toString().trim()
+                // Clearing the address also turns robot control off: it cannot run without one.
+                if (value != current.endpoint) configureRobot(current.enabled && value.isNotEmpty(), value, current.fps, "audio_home_robot_endpoint_invalid")
+            }.show()
+    }
+
+    private fun editRobotToken() {
+        if (busy || snapshot == null || keyDialog != null) return
+        val hint = ui.s("audio_home_robot_token_hint")
+        keyDialog = ui.keyDialog(
+            title = saveRobotToken.text.toString(),
+            privacy = ui.s("audio_home_key_privacy"),
+            hint = hint,
+            required = hint,
+            cancel = ui.s("audio_home_cancel"),
+            save = ui.s("audio_home_save"),
+            inputId = "audio_robot_token_input",
+            onDismiss = { keyDialog = null }
+        ) { value ->
+            val command = try { AudioSettings.robotToken(value.trim()) } catch (_: AudioSettingsFailure) { null }
+            if (command != null) request(command) else explain("audio_home_robot_token_invalid")
+        }
+    }
+
+    private fun confirmRemoveRobotToken() {
+        if (busy || snapshot == null) return
+        AlertDialog.Builder(this).setTitle(ui.s("audio_home_remove_robot_token_title"))
+            .setMessage(ui.s("audio_home_remove_robot_token_summary"))
+            .setNegativeButton(ui.s("audio_home_cancel"), null).setPositiveButton(ui.s("audio_home_remove")) { _, _ ->
+                request(AudioSettingsCommand.RemoveRobotToken)
+            }.show()
+    }
+
+    private fun selectRobotFps() {
+        val current = snapshot?.live?.robot ?: return
+        if (busy) return
+        val choices = AudioRobotSettings.FPS_RANGE.toList()
+        AlertDialog.Builder(this).setTitle(ui.s("audio_home_robot_fps"))
+            .setSingleChoiceItems(choices.map { it.toString() }.toTypedArray(), choices.indexOf(current.fps)) { dialog, index ->
+                dialog.dismiss()
+                if (choices[index] != current.fps) configureRobot(current.enabled, current.endpoint, choices[index], "audio_home_robot_endpoint_invalid")
+            }.setNegativeButton(ui.s("audio_home_cancel"), null).show()
     }
 
     private fun confirmRemoveKey(provider: AudioLiveProvider) {

@@ -12,6 +12,7 @@ class EngineConfig {
         internal var standby = AudioLiveStandby()
         fun control(request: JSONObject): JSONObject {
             requests.add(JSONObject(request.toString()))
+            RobotFakes.apply(request)
             if (request.optString("action") == "configureWake")
                 standby = standby.copy(alwaysOnWake = request.getBoolean("alwaysOnWake"), wakeMode = request.getString("wakeMode"),
                     keywords = WakeKeywords.parse(request.getJSONArray("keywords"))!!)
@@ -21,7 +22,7 @@ class EngineConfig {
                     .put("models", JSONArray()).put("realtimeAvailable", false).put("error", JSONObject.NULL))
                 .put("live", JSONObject().put("profileId", AudioProfiles.LIVE_MOSS).put("configured", true)
                     .put("gemini", JSONObject().put("configured", false).put("masked", JSONObject.NULL).put("error", JSONObject.NULL))
-                    .put("standby", standby.toJson()))
+                    .put("standby", standby.toJson()).put("robot", RobotFakes.robot.toJson()))
         }
     }
 }

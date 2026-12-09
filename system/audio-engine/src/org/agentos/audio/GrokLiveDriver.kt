@@ -110,6 +110,7 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
         }
         if(command is LiveAudioCommand.SetStandby)
             throw AudioFailure("UNSUPPORTED_PROFILE", "This Live Talk provider does not support standby")
+        if(command is LiveAudioCommand.RobotStop) throw AudioFailure("ROBOT_DISABLED", "Robot control runs only with MOSS-Live")
         if(command is LiveAudioCommand.SetVideo || command is LiveAudioCommand.RequestKeyframe)
             throw AudioFailure("UNSUPPORTED_PROFILE", "This Live Talk provider does not support video")
         if(muted.get()) throw AudioFailure("MIC_MUTED", "Resume Live Talk before sending input")
@@ -499,7 +500,7 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
                     receiptToSpeak = call.itemId
             }
             is LiveAudioCommand.Mute -> Unit
-            is LiveAudioCommand.SetVideo, is LiveAudioCommand.RequestKeyframe, is LiveAudioCommand.ContextNote, is LiveAudioCommand.SetStandby -> Unit
+            is LiveAudioCommand.SetVideo, is LiveAudioCommand.RequestKeyframe, is LiveAudioCommand.ContextNote, is LiveAudioCommand.SetStandby, is LiveAudioCommand.RobotStop -> Unit
         }
     }
 

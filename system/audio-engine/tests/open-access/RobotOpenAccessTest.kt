@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.audio
+
+import android.os.Binder
+import org.json.JSONObject
+
+private const val TOKEN = "pairing-Token_a1b2-c3d4"
+
+/**
+ * Robot settings and the `robot` method through the real provider gate and AudioSettings decode:
+ * who may configure, who may set the token, what is validated before the broker, what is read back
+ * (never the token), and that `stop` reports the gateway's real answer.
+ */
+fun main() {
+    val context = android.content.Context()
+    val provider = AudioOpenAccessProvider().apply { this.context = context }
+    val pm = context.packageManager
+    val permissions = context.contentResolver
+    val thirdParty = 10_123
+    val platform = 10_200
+    pm.packages[thirdParty] = arrayOf("com.example.thirdparty")
+    pm.packages[platform] = arrayOf("org.agentos.example")
+    pm.platformSigned.add("org.agentos.example")
+    fun call(uid: Int, method: String, arg: String?): JSONObject {
+        Binder.caller = uid
+        return JSONObject(provider.call(method, arg, null).getString("result")!!)
+    }
+    fun settings(uid: Int, arg: JSONObject) = call(uid, "settings", arg.toString())
+    fun configure(enabled: Any?, endpoint: Any?, fps: Any?) = JSONObject().put("action", "configureLiveRobot").apply {
+        enabled?.let { put("enabled", it) }; endpoint?.let { put("endpoint", it) }; fps?.let { put("fps", it) }
+    }
+    fun robot(answer: JSONObject) = answer.getJSONObject("result").getJSONObject("live").getJSONObject("robot")
+
+    // Off by default, and readable as such.
+    var answer = settings(2000, JSONObject().put("action", "read"))
+    check(robot(answer).toString() == JSONObject().put("enabled", false).put("endpoint", "").put("tokenConfigured", false)
+        .put("tokenMasked", JSONObject.NULL).put("fps", 4).toString()) { "default live.robot: ${robot(answer)}" }
+
+    // An ordinary app needs taku.control to configure, and can never set or remove the token.
+    permissions.allowed = false
+    var before = EngineConfig.requests.size
+    answer = settings(thirdParty, configure(true, "http://192.168.1.20:8785", 4))
+    check(answer.getString("code") == "PERMISSION_DENIED" && EngineConfig.requests.size == before) { "configure without a grant: $answer" }
+    permissions.allowed = true
+    answer = settings(thirdParty, configure(true, "HTTP://192.168.1.20:8785/", 5))
+    check(answer.getBoolean("ok")) { "configure with taku.control: $answer" }
+    val forwarded = EngineConfig.requests.last()
+    check(forwarded.keySet() == setOf("op", "action", "enabled", "endpoint", "fps") && forwarded.getString("endpoint") == "http://192.168.1.20:8785" &&
+        forwarded.getInt("fps") == 5 && forwarded.getBoolean("enabled")) { "exactly the robot fields, address in canonical form: $forwarded" }
+    check(robot(answer).let { it.getBoolean("enabled") && it.getString("endpoint") == "http://192.168.1.20:8785" && it.getInt("fps") == 5 && !it.getBoolean("tokenConfigured") }) { "live.robot after configure" }
+    before = EngineConfig.requests.size
+    for (credential in listOf(JSONObject().put("action", "saveRobotToken").put("key", TOKEN), JSONObject().put("action", "removeRobotToken"))) {
+        answer = settings(thirdParty, credential)
+        check(answer.getString("code") == "PERMISSION_DENIED" && "credential" in answer.getString("message")) { "an app with taku.control still cannot touch the token: $answer" }
+    }
+    check(EngineConfig.requests.size == before) { "refused token commands never reach the broker" }
+    check(AudioSettings.decode(JSONObject().put("action", "saveRobotToken").put("key", TOKEN).toString()).let { it.isCredential && it.toString() == "SaveRobotToken([redacted])" } &&
+        AudioSettings.decode("""{"action":"removeRobotToken"}""").isCredential) { "token commands are credentials and print redacted" }
+
+    // Trusted callers set the token; it comes back masked only.
+    permissions.allowed = false
+    for (uid in listOf(0, 1000, 2000, platform)) {
+        answer = settings(uid, JSONObject().put("action", "saveRobotToken").put("key", TOKEN))
+        check(answer.getBoolean("ok")) { "trusted uid $uid saves the token: $answer" }
+        check(TOKEN !in answer.toString() && robot(answer).let { it.getBoolean("tokenConfigured") && it.getString("tokenMasked") == "••••c3d4" }) { "masked only: $answer" }
+    }
+    check(EngineConfig.requests.last().let { it.getString("action") == "saveRobotToken" && it.getString("key") == TOKEN }) { "the token goes to the broker" }
+
+    // Validation happens before the broker, for every caller.
+    before = EngineConfig.requests.size
+    val invalid = listOf(
+        configure(true, "", 4), configure(true, "http://192.168.1.20:8785", 0), configure(true, "http://192.168.1.20:8785", 6),
+        configure(true, "http://192.168.1.20:8785", "4"), configure(true, "http://192.168.1.20:8785", 4.5), configure("true", "http://192.168.1.20:8785", 4),
+        configure(true, "http://8.8.8.8:8785", 4), configure(true, "http://robot.example.com", 4), configure(true, "http://192.168.1.20:8785/api", 4),
+        configure(true, "http://user:pw@192.168.1.20:8785", 4), configure(true, "192.168.1.20:8785", 4), configure(true, "https://" + "a".repeat(200), 4),
+        configure(true, 8785, 4), configure(null, "http://192.168.1.20:8785", 4), configure(true, null, 4), configure(true, "http://192.168.1.20:8785", null),
+        configure(true, "http://192.168.1.20:8785", 4).put("token", TOKEN),
+        JSONObject().put("action", "saveRobotToken"), JSONObject().put("action", "saveRobotToken").put("key", ""), JSONObject().put("action", "saveRobotToken").put("key", "has space"),
+        JSONObject().put("action", "saveRobotToken").put("key", "x".repeat(257)), JSONObject().put("action", "saveRobotToken").put("key", 42),
+        JSONObject().put("action", "removeRobotToken").put("key", TOKEN))
+    for (arg in invalid) {
+        answer = settings(2000, arg)
+        check(answer.getString("code") == "INVALID_ARGUMENT") { "rejected $arg: $answer" }
+        check(TOKEN !in answer.toString()) { "an error never echoes the request" }
+    }
+    check(EngineConfig.requests.size == before) { "invalid robot requests never reach the broker" }
+    check(settings(2000, configure(false, "", 1)).getBoolean("ok") && settings(2000, configure(true, "https://robot.example.com", 4)).getBoolean("ok") &&
+        settings(2000, configure(true, "http://127.0.0.1:8785", 4)).getBoolean("ok")) { "clearing, https anywhere and loopback are accepted" }
+    check(AudioSettings.decode(configure(true, "http://127.0.0.1:8785", 4).toString()) == AudioSettings.liveRobot(true, "http://127.0.0.1:8785", 4)) { "GUI and Agent build the same command" }
+    println("PASS robot settings: configure needs taku.control, the token needs a trusted caller and is read back masked, invalid values stop before the broker")
+
+    // --- `robot` method ---
+    fun robotCall(uid: Int, arg: String?) = call(uid, "robot", arg)
+    permissions.allowed = false
+    for (arg in listOf("status", "stop")) check(robotCall(thirdParty, arg).getString("code") == "PERMISSION_DENIED") { "robot $arg needs taku.control" }
+    check(RobotControlBridge.calls.isEmpty()) { "a refused caller reaches nothing" }
+    for (arg in listOf(null, "", "start", "STOP")) check(robotCall(2000, arg).getString("code") == "INVALID_ARGUMENT") { "unknown robot arg $arg" }
+    permissions.allowed = true
+    // Configured, no Live session: the gateway itself is asked.
+    answer = robotCall(thirdParty, "status")
+    check(answer.getBoolean("ok") && answer.getJSONObject("result").toString() == JSONObject().put("state", "ready").put("reason", "")
+        .put("endpoint", "http://127.0.0.1:8785").put("enabled", true).toString()) { "status: $answer" }
+    check(RobotControlBridge.calls.last() == "state http://127.0.0.1:8785" && RobotControlBridge.closed == 1) { "one read of the gateway, then released" }
+    answer = robotCall(thirdParty, "stop")
+    check(answer.getBoolean("ok") && answer.getJSONObject("result").let { it.getString("action") == "stop" && it.getJSONObject("state").getString("mozi_mode") == "STAND" &&
+        !it.getJSONObject("state").has("stop_epoch") }) { "stop: $answer" }
+    check(RobotControlBridge.calls.last() == "stop http://127.0.0.1:8785") { "stop went to the configured gateway" }
+    RobotControlBridge.fail = RobotCodes.UNREACHABLE
+    check(robotCall(2000, "stop").let { !it.getBoolean("ok") && it.getString("code") == RobotCodes.UNREACHABLE }) { "an unreachable robot is reported, not pretended" }
+    check(robotCall(2000, "status").getJSONObject("result").let { it.getString("state") == "unreachable" && it.getString("reason") == RobotCodes.UNREACHABLE }) { "status unreachable" }
+    RobotControlBridge.fail = RobotCodes.UNAUTHORIZED
+    check(robotCall(2000, "stop").getString("code") == RobotCodes.UNAUTHORIZED && robotCall(2000, "status").getJSONObject("result").getString("state") == "unauthorized") { "unauthorized" }
+    RobotControlBridge.fail = ""
+    // A running Live session answers instead of a second connection.
+    val session = object : RobotRemote.Session {
+        var stops = 0; var revoked = 0
+        override fun status() = LiveAudioEvent.Robot("moving", "", "robot_execute_motion")
+        override fun stopNow(reason: String): RobotReply { stops++; return RobotReply("", JSONObject().put("ok", true).put("state", JSONObject().put("mozi_mode", "STAND"))) }
+        override fun revoke(reason: String) { revoked++ }
+    }
+    RobotRemote.session = session
+    val direct = RobotControlBridge.calls.size
+    check(robotCall(2000, "status").getJSONObject("result").getString("state") == "moving" && robotCall(2000, "stop").getBoolean("ok") && session.stops == 1 &&
+        RobotControlBridge.calls.size == direct) { "the Live session's link is used" }
+    RobotRemote.session = null
+    // Off or incomplete: said plainly, and nothing is sent.
+    settings(2000, JSONObject().put("action", "removeRobotToken"))
+    check(robotCall(2000, "stop").getString("code") == RobotCodes.NOT_CONFIGURED && robotCall(2000, "status").getJSONObject("result").let {
+        it.getString("state") == "off" && it.getString("reason") == RobotCodes.NOT_CONFIGURED && it.getBoolean("enabled") }) { "no token" }
+    settings(2000, configure(false, "http://127.0.0.1:8785", 4))
+    check(robotCall(2000, "stop").getString("code") == RobotCodes.DISABLED && robotCall(2000, "status").getJSONObject("result").let {
+        it.getString("state") == "off" && it.getString("reason") == RobotCodes.DISABLED && !it.getBoolean("enabled") }) { "disabled" }
+    check(RobotControlBridge.calls.size == direct) { "nothing is sent while robot control is off or incomplete" }
+    println("PASS robot method: status and stop need taku.control or a trusted caller; stop returns the gateway's real answer or its real error code")
+}

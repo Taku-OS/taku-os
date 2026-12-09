@@ -30,6 +30,13 @@ fun main() {
     accepts("audio.live.standby", JSONObject().put("sessionId", id).put("mode", "hot").put("callId", "call-1"))
     rejects("blank standby callId", "audio.live.standby", JSONObject().put("sessionId", id).put("mode", "cold").put("callId", ""))
     rejects("long standby callId", "audio.live.standby", JSONObject().put("sessionId", id).put("mode", "cold").put("callId", "c".repeat(257)))
+    // Robot mode: the GUI/Agent emergency stop is the only robot action over IPC.
+    accepts("audio.live.robot", JSONObject().put("sessionId", id).put("action", "stop").put("reason", "user_estop"))
+    rejects("unknown robot action", "audio.live.robot", JSONObject().put("sessionId", id).put("action", "move").put("reason", "user_estop"))
+    rejects("robot stop without a reason", "audio.live.robot", JSONObject().put("sessionId", id).put("action", "stop"))
+    rejects("robot stop reason format", "audio.live.robot", JSONObject().put("sessionId", id).put("action", "stop").put("reason", "User E-Stop"))
+    rejects("robot stop with extra fields", "audio.live.robot", JSONObject().put("sessionId", id).put("action", "stop").put("reason", "user_estop").put("endpoint", "http://x"))
+    rejects("robot stop without a session", "audio.live.robot", JSONObject().put("action", "stop").put("reason", "user_estop"))
     // CON373-R1-M3: a replacement connection restores the conversation's video choice.
     for(source in listOf("none", "screen", "camera")) accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("video", source))
     // R2-m2: the typed client carries the video choice; a null choice leaves the engine default.

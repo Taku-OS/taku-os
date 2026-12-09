@@ -71,6 +71,9 @@ sealed interface LiveAudioEvent {
      * or product name); [reason] is `device_added`, `device_removed` or `platform_changed`.
      */
     data class Route(val device: String, val reason: String) : LiveAudioEvent
+    /** Robot link state for Live Talk robot mode. [state]: connecting, ready, moving, fallen, stopped, unreachable, unauthorized.
+     *  [reason]: error code from section 2 or "" ; [motion]: active tool (robot_execute_motion, ...) or "". */
+    data class Robot(val state: String, val reason: String = "", val motion: String = "") : LiveAudioEvent
 }
 sealed interface LiveAudioCommand {
     data class Mute(val muted: Boolean) : LiveAudioCommand
@@ -88,6 +91,8 @@ sealed interface LiveAudioCommand {
      * and the receipt never counts as conversation activity.
      */
     data class SetStandby(val mode: String, val callId: String? = null) : LiveAudioCommand
+    /** Emergency stop from the GUI or the Agent: sends /api/robot/stop at once, ahead of any queued work. */
+    data class RobotStop(val reason: String) : LiveAudioCommand
 }
 data class LiveHistoryTurn(val role: String, val text: String)
 data class DictationBackend(

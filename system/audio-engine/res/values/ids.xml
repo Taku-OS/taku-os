@@ -28,6 +28,14 @@
  <item type="id" name="audio_wake_pause"/>
  <item type="id" name="audio_live_lock_wake"/>
  <item type="id" name="audio_live_standby_timeouts"/>
+ <item type="id" name="audio_robot_enabled"/>
+ <item type="id" name="audio_robot_endpoint"/>
+ <item type="id" name="audio_robot_endpoint_input"/>
+ <item type="id" name="audio_robot_state"/>
+ <item type="id" name="audio_save_robot_token"/>
+ <item type="id" name="audio_remove_robot_token"/>
+ <item type="id" name="audio_robot_token_input"/>
+ <item type="id" name="audio_robot_fps"/>
  <item type="id" name="audio_media"/>
  <item type="id" name="audio_call"/>
  <item type="id" name="audio_reading"/>

@@ -25,7 +25,8 @@ internal enum class AudioLiveProvider(val profileId: String) {
 internal enum class AudioGeminiError { KEY_UNREADABLE }
 internal data class AudioGeminiSettings(val configured: Boolean, val masked: String?, val error: AudioGeminiError?)
 internal data class AudioLiveSettings(val provider: AudioLiveProvider, val configured: Boolean, val gemini: AudioGeminiSettings,
-    val moss: AudioGeminiSettings = AudioGeminiSettings(false, null, null), val standby: AudioLiveStandby = AudioLiveStandby())
+    val moss: AudioGeminiSettings = AudioGeminiSettings(false, null, null), val standby: AudioLiveStandby = AudioLiveStandby(),
+    val robot: AudioRobotSettings = AudioRobotSettings())
 internal data class AudioSettingsSnapshot(
     val enabled: Boolean,
     val audioEnabled: Boolean,
@@ -53,7 +54,8 @@ internal data class AudioSettingsSnapshot(
                     .put("masked", live.gemini.masked ?: JSONObject.NULL).put("error", live.gemini.error?.name ?: JSONObject.NULL))
                 .put("moss", JSONObject().put("configured", live.moss.configured)
                     .put("masked", live.moss.masked ?: JSONObject.NULL).put("error", live.moss.error?.name ?: JSONObject.NULL))
-                .put("standby", live.standby.toJson().put("alwaysOnState", AlwaysOnWake.effectiveState(live.standby.alwaysOnWake))))
+                .put("standby", live.standby.toJson().put("alwaysOnState", AlwaysOnWake.effectiveState(live.standby.alwaysOnWake)))
+                .put("robot", live.robot.toJson()))
     }
 }
 
@@ -80,6 +82,15 @@ internal sealed class AudioSettingsCommand {
         override fun toString() = "SaveMossKey([redacted])"
     }
     object RemoveMossKey : AudioSettingsCommand() { override val isCredential get() = true }
+    /** Robot remote control for Live Talk; [endpoint] is already in the canonical form of [RobotEndpoint.normalize]. */
+    data class ConfigureLiveRobot(val enabled: Boolean, val endpoint: String, val fps: Int) : AudioSettingsCommand()
+    /** The robot gateway's pairing token: a credential like the provider keys. */
+    class SaveRobotToken(private val key: String) : AudioSettingsCommand() {
+        override val isCredential get() = true
+        internal fun addKey(request: JSONObject) { request.put("key", key) }
+        override fun toString() = "SaveRobotToken([redacted])"
+    }
+    object RemoveRobotToken : AudioSettingsCommand() { override val isCredential get() = true }
     data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand()
     data class SetAudioEnabled(val enabled: Boolean) : AudioSettingsCommand()
     data class ConfigureLiveStandby(val standby: AudioLiveStandby) : AudioSettingsCommand()
@@ -107,8 +118,9 @@ internal object AudioSettings {
             if (tokens.nextClean() != '\u0000') invalid()
             val action = string(request, "action")
             val fields = when (action) {
-                "read", "removeFalKey", "removeLiveKey", "removeMossKey" -> setOf("action")
-                "saveFalKey", "saveLiveKey", "saveMossKey" -> setOf("action", "key")
+                "read", "removeFalKey", "removeLiveKey", "removeMossKey", "removeRobotToken" -> setOf("action")
+                "saveFalKey", "saveLiveKey", "saveMossKey", "saveRobotToken" -> setOf("action", "key")
+                "configureLiveRobot" -> setOf("action", "enabled", "endpoint", "fps")
                 "selectFalModel" -> setOf("action", "model")
                 "selectLiveProvider" -> setOf("action", "profileId")
                 "wakeControl" -> setOf("action","mode")
@@ -131,6 +143,10 @@ internal object AudioSettings {
                 "removeLiveKey" -> AudioSettingsCommand.RemoveLiveKey
                 "saveMossKey" -> AudioSettingsCommand.SaveMossKey(string(request, "key"))
                 "removeMossKey" -> AudioSettingsCommand.RemoveMossKey
+                "saveRobotToken" -> robotToken(string(request, "key"))
+                "removeRobotToken" -> AudioSettingsCommand.RemoveRobotToken
+                "configureLiveRobot" -> liveRobot(request.opt("enabled") as? Boolean ?: invalid(), string(request, "endpoint"),
+                    request.opt("fps") as? Int ?: invalid())
                 "selectLiveProvider" -> AudioSettingsCommand.SelectLiveProvider(liveProvider(string(request, "profileId")) ?: invalid())
                 "setAudioEnabled" -> AudioSettingsCommand.SetAudioEnabled(request.opt("enabled") as? Boolean ?: invalid())
                 "wakeControl" -> AudioSettingsCommand.WakeControl(string(request,"mode").takeIf { it in setOf("pause","resume") } ?: invalid())
@@ -164,6 +180,20 @@ internal object AudioSettings {
             invalid()
         }
     }
+
+    /**
+     * The robot settings command for the GUI and the Agent alike: the address in canonical form
+     * ([RobotEndpoint.normalize]), 1 to 5 frames per second, and no "on" without an address.
+     */
+    fun liveRobot(enabled: Boolean, endpoint: String, fps: Int): AudioSettingsCommand.ConfigureLiveRobot {
+        val address = RobotEndpoint.normalize(endpoint) ?: invalid()
+        if (fps !in AudioRobotSettings.FPS_RANGE || enabled && address.isEmpty()) invalid()
+        return AudioSettingsCommand.ConfigureLiveRobot(enabled, address, fps)
+    }
+
+    /** The robot token command for the GUI and the Agent alike: 1 to 256 visible ASCII characters. */
+    fun robotToken(token: String): AudioSettingsCommand.SaveRobotToken =
+        AudioSettingsCommand.SaveRobotToken(token.takeIf(RobotEndpoint::tokenValid) ?: invalid())
 
     fun execute(context: Context, command: AudioSettingsCommand): AudioSettingsSnapshot {
         try {
@@ -223,6 +253,10 @@ internal object AudioSettings {
             AudioSettingsCommand.RemoveLiveKey -> put("action", "removeLiveKey")
             is AudioSettingsCommand.SaveMossKey -> { put("action", "saveMossKey"); command.addKey(this) }
             AudioSettingsCommand.RemoveMossKey -> put("action", "removeMossKey")
+            is AudioSettingsCommand.SaveRobotToken -> { put("action", "saveRobotToken"); command.addKey(this) }
+            AudioSettingsCommand.RemoveRobotToken -> put("action", "removeRobotToken")
+            is AudioSettingsCommand.ConfigureLiveRobot -> put("action", "configureLiveRobot").put("enabled", command.enabled)
+                .put("endpoint", command.endpoint).put("fps", command.fps)
             is AudioSettingsCommand.SelectLiveProvider -> put("action", "selectLiveProvider").put("profileId", command.provider.profileId)
             is AudioSettingsCommand.SetAudioEnabled -> put("action", "setAudioEnabled").put("enabled", command.enabled)
             is AudioSettingsCommand.WakeControl -> error("WakeControl is service-local")
@@ -277,7 +311,7 @@ internal object AudioSettings {
             revision("systemRevision"), revision("audioRevision"), Collections.unmodifiableMap(reading),
             AudioFalSettings(boolean(fal, "configured"), masked, text(fal, "model"), Collections.unmodifiableList(models), falError),
             AudioLiveSettings(provider, boolean(live, "configured"), AudioGeminiSettings(boolean(gemini, "configured"), geminiMasked, geminiError), mossSettings,
-                AudioLiveStandby.from(live.optJSONObject("standby"))),
+                AudioLiveStandby.from(live.optJSONObject("standby")), AudioRobotSettings.from(live.optJSONObject("robot"))),
             DictationResolver(context).inspect(value))
     }
 
