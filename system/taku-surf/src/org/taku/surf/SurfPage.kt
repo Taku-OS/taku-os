@@ -27,6 +27,18 @@ internal fun surfOrigin(url: String): String? {
     return "$scheme://$host$port"
 }
 
+/**
+ * Whether [url] is one of Taku's own return links: where a sign-in that began in Taku (the Taku
+ * account's, or an outside app's on the Connector page) sends the browser when it ends. They are
+ * the only links that leave the web from a page; each is exactly `taku-account://<host>/callback`
+ * with its result in the query.
+ */
+internal fun takuReturnLink(url: String): Boolean {
+    val uri = try { URI(url) } catch (_: Exception) { return false }
+    return uri.scheme == "taku-account" && (uri.host == "auth" || uri.host == "composio") && uri.rawPath == "/callback" &&
+        uri.rawUserInfo == null && uri.port == -1
+}
+
 internal class SurfPage(private val view: WebView) {
     private class Document(val id: String, val origin: String) {
         var endpoint: Endpoint? = null
