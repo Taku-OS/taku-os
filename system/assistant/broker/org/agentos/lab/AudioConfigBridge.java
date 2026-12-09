@@ -174,21 +174,23 @@ final class AudioConfigBridge {
   }
   return target.put("alwaysOnWake",enabled).put("wakeMode",mode).put("keywords",words);
  }
- private static synchronized void configureWake(JSONObject request)throws Exception {
+ private static final List<String> STANDBY_FIELDS=List.of("enabled","hotTimeoutSec","coldTimeoutSec","lockScreenWakeEnabled");
+ private static final List<String> WAKE_FIELDS=List.of("alwaysOnWake","wakeMode","keywords");
+ /**
+  * configureLiveStandby and configureWake are patches of the one saved liveStandby value: the request
+  * carries any of its command's fields, and a field it leaves out keeps the saved value, or the default
+  * a read reports when nothing valid is saved. keywords, when present, replaces the whole list. Read,
+  * merge, validation of the merged value and the write share this class's monitor with every other
+  * writer of audio-settings.json, so a caller holding an old snapshot cannot put back a field it did
+  * not mean to change, and two patches of different fields both land.
+  */
+ private static synchronized void patchStandby(JSONObject request,List<String> fields)throws Exception {
   JSONObject current;
   try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
   catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
-  JSONObject value=wakeFields(request,standby(current));
-  if(value.toString().equals(String.valueOf(current.optJSONObject("liveStandby"))))return;
-  current.put("liveStandby",value).put("revision",current.getLong("revision")+1);
-  SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
- }
- private static synchronized void configureStandby(JSONObject request)throws Exception {
-  JSONObject value=standbyValue(request);
-  JSONObject current;
-  try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
-  catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
-  value=wakeFields(standby(current),value);
+  JSONObject merged=standby(current);
+  for(String field:fields)if(request.has(field))merged.put(field,request.get(field));
+  JSONObject value=wakeFields(merged,standbyValue(merged));
   if(value.toString().equals(String.valueOf(current.optJSONObject("liveStandby"))))return;
   current.put("liveStandby",value).put("revision",current.getLong("revision")+1);
   SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
@@ -329,8 +331,8 @@ final class AudioConfigBridge {
     case "saveMossKey","removeMossKey":NativeBridge.byok.mossControl(request);break;
     case "saveRobotToken","removeRobotToken":NativeBridge.byok.robotControl(request);break;
     case "configureLiveRobot":configureRobot(request);break;
-    case "configureWake":configureWake(request);break;
-    case "configureLiveStandby":configureStandby(request);break;
+    case "configureWake":patchStandby(request,WAKE_FIELDS);break;
+    case "configureLiveStandby":patchStandby(request,STANDBY_FIELDS);break;
     case "selectLiveProvider":selectLiveProvider(request.getString("profileId"));break;
     case "setAudioEnabled":SystemAi.control(new JSONObject().put("action","configure").put("patch",new JSONObject().put("audioEnabled",request.getBoolean("enabled"))));break;
     case "configureReading","resetReading":{
@@ -364,8 +366,8 @@ final class AudioConfigBridge {
    case "resetDictation"->Set.of("op","action","scope");
    default->throw new AudioConfigFailure("UNSUPPORTED_OPERATION","Voice settings operation is unavailable");
   };
-  // configureLiveRobot is a patch: at least one of its fields. Every other action takes exactly its fields.
-  boolean patch=action.equals("configureLiveRobot");
+  // These three are patches: at least one of their fields. Every other action takes exactly its fields.
+  boolean patch=Set.of("configureLiveRobot","configureLiveStandby","configureWake").contains(action);
   if(patch?request.length()<3||request.length()>fields.size():request.length()!=fields.size())throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   for(Iterator<String> keys=request.keys();keys.hasNext();)if(!fields.contains(keys.next()))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   for(String field:fields){
