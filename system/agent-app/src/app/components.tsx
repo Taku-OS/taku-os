@@ -7,6 +7,8 @@ import {AppPermissionsScreen} from '../components/AppPermissionsScreen';
 import {isPermissionMode} from '../model/appPermissions';
 import {createFixturePermissionsRepository, FIXTURE_NOW} from '../model/appPermissionsFixture';
 import {ProactiveChatShot, ProactivePanelShot} from '../gallery/ProactiveShots';
+import {ConnectorsScreen} from '../connectors/ConnectorsScreen';
+import {createFixtureConnectorGateway} from '../connectors/fixtureGateway';
 import {languageFor} from '../i18n';
 import {colors, typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
@@ -32,7 +34,16 @@ export default function ComponentsPage() {
     return proactive === 'chat' ? <ProactiveChatShot language={sample} interface={languageFor(navigator.language)}/>
       : <ProactivePanelShot variant={/^[a-z][a-z0-9_.-]{1,63}$/.test(proactive) ? proactive : 'panel'} language={sample}/>;
   }
+  const connectors = params.get('connectors');
+  if (connectors !== null) return <ConnectorsShot variant={connectors}/>;
   return <ComponentGallery assetBase={assetBase}/>;
+}
+
+/** `?connectors=connected|signed-out|new`: the Connector page on a deterministic fixture (never on-device). */
+function ConnectorsShot({variant}: {variant: string}) {
+  const [gateway] = useState(() => createFixtureConnectorGateway(variant === 'signed-out' || variant === 'new' ? variant : 'connected'));
+  // On a device the page sits on the chat's blurred window; the catalog stands in its dark fallback.
+  return <View style={styles.dark}><ConnectorsScreen gateway={gateway}/></View>;
 }
 
 /** `?permissions=deny|manual|auto|yolo`: the App permissions screen on the deterministic fixture (never on-device). */
@@ -41,4 +52,4 @@ function PermissionsShot({mode}: {mode: string}) {
   return <AppPermissionsScreen repository={repository} pollMs={0} now={() => FIXTURE_NOW}/>;
 }
 
-const styles = StyleSheet.create({loading: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, backgroundColor: colors.page}});
+const styles = StyleSheet.create({dark: {flex: 1, backgroundColor: '#121212'}, loading: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, backgroundColor: colors.page}});
