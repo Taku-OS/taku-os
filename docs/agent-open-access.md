@@ -144,7 +144,9 @@ Connectors link the signed-in Taku account to outside apps (Gmail, Slack, Notion
 | --- | --- | --- |
 | `connectors/list` | `taku.control` | Every app and its state: `connected`, `authorizing`, `available` |
 | `connectors/connect`, `connectors/disconnect` | trusted callers only | Changes which outside accounts the Agent can act in |
-| `connectors/tools`, `connectors/execute` | `taku.root` | A tool that changes something needs `"confirmed":true`, which only root, system and shell callers may pass |
+| `connectors/detail` | `taku.root` | One app's tool permissions and, once connected, its tools |
+| `connectors/permit` | trusted callers only | Sets whether an app's read, write or high-risk tools run unasked, ask first or are blocked |
+| `connectors/tools`, `connectors/execute` | `taku.root` | A tool whose permission is `ask` needs `"confirmed":true`, which only root, system and shell callers may pass |
 
 Commands, parameters and error codes are in the preinstalled `taku-open-access` skill ([Connectors](../system/assistant/assets/skills/taku-open-access/SKILL.md#connectors)). Host regression: `bash system/assistant/test-connectors-host.sh`.
 

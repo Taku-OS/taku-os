@@ -305,6 +305,36 @@ public final class ConnectorsTest {
             check(connectors.control(new JSONObject().put("action", "execute").put("id", "google-ads").put("tool", "GOOGLEADS_LIST_CAMPAIGNS")).getBoolean("successful"), "Google Ads reads run");
             check(connectors.control(new JSONObject().put("action", "tools").put("id", "google-ads")).getJSONArray("tools").length() == 1, "and only its reads are listed");
 
+            // Permissions: per app and kind of tool. Reads run and changes ask until the user chooses otherwise.
+            JSONObject detail = call(connectors, "detail", "gmail");
+            check(detail.getBoolean("connected") && detail.getJSONObject("permissions").toString().equals(new JSONObject().put("read", "allow").put("write", "ask").put("high_risk", "ask").toString()), "standard permissions");
+            check(detail.getJSONObject("options").getJSONArray("high_risk").toString().equals("[\"ask\",\"block\"]") && detail.getJSONObject("options").getJSONArray("write").length() == 3, "sending and deleting can never be set to run unasked");
+            check(detail.getJSONArray("tools").length() == 4 && detail.getJSONObject("counts").getInt("read") == 1 && detail.getJSONObject("counts").getInt("write") == 2
+                    && detail.getJSONObject("counts").getInt("high_risk") == 1 && !detail.getJSONArray("tools").getJSONObject(0).has("input"), "every tool with its kind");
+            JSONObject permit = new JSONObject().put("action", "permit").put("id", "gmail");
+            check(connectors.control(new JSONObject(permit.toString()).put("risk", "write").put("policy", "allow")).getJSONObject("permissions").getString("write").equals("allow"), "write set to allow");
+            check(!connectors.asks("gmail", "write") && connectors.asks("gmail", "high_risk") && !connectors.asks("gmail", "read"), "who is asked");
+            check(connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "GMAIL_CREATE_LABEL")).getBoolean("successful")
+                    && !gateway.bodies.get(gateway.bodies.size() - 1).has("confirm"), "an allowed write runs unasked and claims no confirmation");
+            check(code(() -> connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "GMAIL_SEND_EMAIL"))).equals("CONFIRMATION_REQUIRED"), "high-risk still asks");
+            check(code(() -> connectors.control(new JSONObject(permit.toString()).put("risk", "high_risk").put("policy", "allow"))).equals("INVALID_ARGUMENT"), "high-risk cannot be allowed");
+            check(code(() -> connectors.control(new JSONObject(permit.toString()).put("risk", "admin").put("policy", "ask"))).equals("INVALID_ARGUMENT"), "unknown kind");
+            connectors.control(new JSONObject(permit.toString()).put("risk", "read").put("policy", "ask"));
+            check(connectors.asks("gmail", "read") && code(() -> connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "GMAIL_FETCH_EMAILS"))).equals("CONFIRMATION_REQUIRED"), "a read set to ask waits for the user");
+            check(connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "GMAIL_FETCH_EMAILS").put("confirmed", true)).getBoolean("successful")
+                    && !gateway.bodies.get(gateway.bodies.size() - 1).has("confirm"), "and runs once confirmed");
+            connectors.control(new JSONObject(permit.toString()).put("risk", "read").put("policy", "allow"));
+            connectors.control(new JSONObject(permit.toString()).put("risk", "write").put("policy", "block"));
+            check(code(() -> connectors.control(new JSONObject().put("action", "execute").put("id", "gmail").put("tool", "GMAIL_CREATE_LABEL").put("confirmed", true))).equals("ACTION_BLOCKED")
+                    && code(() -> connectors.riskOf("gmail", "GMAIL_CREATE_LABEL")).equals("ACTION_BLOCKED"), "a blocked kind never runs and gets no card");
+            JSONArray offered = connectors.control(new JSONObject().put("action", "tools").put("id", "gmail")).getJSONArray("tools");
+            check(offered.length() == 2 && offered.getJSONObject(0).has("permission"), "blocked tools are not offered; the rest say their permission");
+            connectors.control(new JSONObject(permit.toString()).put("risk", "write").put("policy", "ask"));
+            check(code(() -> connectors.control(new JSONObject().put("action", "permit").put("id", "google-ads").put("risk", "write").put("policy", "ask"))).equals("INVALID_ARGUMENT")
+                    && call(connectors, "detail", "google-ads").getJSONObject("permissions").getString("write").equals("block"), "a read-only app's changes stay blocked");
+            JSONObject unconnected = call(connectors, "detail", "discord");
+            check(!unconnected.getBoolean("connected") && !unconnected.has("tools") && unconnected.getJSONObject("permissions").getString("read").equals("allow"), "an app that is not connected has permissions and no tools");
+
             // The model's tools: three under one namespace, all inputs required, and a call routed by name.
             JSONObject definition = ConnectorTools.definition();
             check(definition.getString("type").equals("namespace") && definition.getString("name").equals("taku_connectors"), "namespace");

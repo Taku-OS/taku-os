@@ -131,6 +131,70 @@ export function connectorServiceKey(code: string, statesKnown: boolean): 'connec
   return statesKnown ? 'connectorOutOfDate' : 'connectorUnavailable';
 }
 
+/** The kinds of tool the service tells apart, mildest first; permissions are chosen per kind. */
+export const connectorRisks = ['read', 'write', 'high_risk'] as const;
+export type ConnectorRisk = typeof connectorRisks[number];
+/** `allow` runs without asking, `ask` shows the user a confirmation card first, `block` never runs. */
+export type ConnectorPolicy = 'allow' | 'ask' | 'block';
+export type ConnectorTool = {tool: string; name: string; risk: ConnectorRisk};
+
+/**
+ * One app as its sheet shows it (`Connectors.detail`): the permission chosen for each kind of
+ * tool, what may be chosen, and, once connected, every tool with its kind. `toolsCode` says why
+ * the tools could not be listed.
+ */
+export type ConnectorDetail = {
+  id: string; connected: boolean;
+  permissions: Record<ConnectorRisk, ConnectorPolicy>;
+  options: Record<ConnectorRisk, ConnectorPolicy[]>;
+  counts: Record<ConnectorRisk, number>;
+  tools: ConnectorTool[]; toolsCode?: string;
+};
+
+const isRisk = (value: unknown): value is ConnectorRisk => connectorRisks.includes(value as ConnectorRisk);
+const isPolicy = (value: unknown): value is ConnectorPolicy => value === 'allow' || value === 'ask' || value === 'block';
+
+/** Reads the broker's detail; a permission it does not state is the standard one (reads run, changes ask). */
+export function parseConnectorDetail(value: unknown): ConnectorDetail {
+  const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  const object = (key: string) => record[key] && typeof record[key] === 'object' ? record[key] as Record<string, unknown> : {};
+  const stated = object('permissions'), offered = object('options'), counted = object('counts');
+  const tools = (Array.isArray(record.tools) ? record.tools : []).flatMap((entry): ConnectorTool[] => {
+    const item = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+    return typeof item.tool === 'string' && item.tool && isRisk(item.risk)
+      ? [{tool: item.tool, name: typeof item.name === 'string' && item.name ? item.name : item.tool, risk: item.risk}] : [];
+  });
+  const each = <T,>(pick: (risk: ConnectorRisk) => T) => Object.fromEntries(connectorRisks.map(risk => [risk, pick(risk)])) as Record<ConnectorRisk, T>;
+  const permissions = each(risk => isPolicy(stated[risk]) ? stated[risk] as ConnectorPolicy : risk === 'read' ? 'allow' : 'ask');
+  return {
+    id: typeof record.id === 'string' ? record.id : '', connected: record.connected === true, permissions,
+    // The choice in force is always among the options, so the menu can show it checked.
+    options: each(risk => {
+      const listed = (Array.isArray(offered[risk]) ? offered[risk] as unknown[] : []).filter(isPolicy);
+      return listed.includes(permissions[risk]) ? listed : [permissions[risk], ...listed];
+    }),
+    counts: each(risk => typeof counted[risk] === 'number' ? counted[risk] as number : tools.filter(tool => tool.risk === risk).length),
+    tools, ...(typeof record.toolsCode === 'string' ? {toolsCode: record.toolsCode} : {}),
+  };
+}
+
+/**
+ * The button at the foot of an app's sheet: `connect`; `connecting` while the sign-in is being
+ * opened; `authorize` when a sign-in was started and not finished; `connected` (disabled).
+ */
+export type ConnectorSheetButton = 'connect' | 'connecting' | 'authorize' | 'connected';
+export function connectorSheetButton(app: Pick<ConnectorApp, 'state'>, busy: boolean): ConnectorSheetButton {
+  if (app.state === 'connected') return 'connected';
+  if (busy) return 'connecting';
+  return app.state === 'authorizing' ? 'authorize' : 'connect';
+}
+
+/** A tool's slug as its row shows it: `GMAIL_SEND_EMAIL` of Gmail is `send_email`. */
+export function connectorToolLabel(tool: string): string {
+  const at = tool.indexOf('_');
+  return (at > 0 && at < tool.length - 1 ? tool.slice(at + 1) : tool).toLowerCase();
+}
+
 /** The message key for a failed connect, disconnect or load. */
 export function connectorErrorKey(code: string): 'connectorSignIn' | 'connectorAccountSetup' | 'connectorOffline' | 'connectorBusy' | 'connectorFailed' {
   if (code === 'SIGN_IN_REQUIRED') return 'connectorSignIn';

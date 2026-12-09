@@ -580,10 +580,11 @@ final class NativeBridge {
     Connectors.App app=Connectors.find(input.optString("app"));
     if(app==null)throw new Connectors.Failure("UNKNOWN_CONNECTOR","This app is not in the connector list");
     String tool=input.optString("tool"),risk=Connectors.shared().riskOf(app.id,tool);
-    if(!risk.equals("read")){
-     // The thread's permission mode holds for outside accounts as it does for the phone.
-     String refusal=ConnectorTools.refusal(mode,risk,app);
-     if(refusal!=null)return PhoneNativeTools.failure(refusal);
+    // The thread's permission mode holds for outside accounts as it does for the phone.
+    String refusal=ConnectorTools.refusal(mode,risk,app);
+    if(refusal!=null)return PhoneNativeTools.failure(refusal);
+    // The user's permission for this kind of tool: ask shows the card, allow runs at once (a blocked kind failed above).
+    if(Connectors.shared().asks(app.id,risk)){
      JSONObject toolArguments=ConnectorTools.toolArguments(input);
      JSONObject card=PhoneConfirmation.validate(ConnectorTools.card(app,tool,risk,toolArguments));
      try(CleanupWork.Held held=lock()){

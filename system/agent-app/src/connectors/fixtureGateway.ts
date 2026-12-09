@@ -1,5 +1,5 @@
 /** An in-memory connector gateway for the component catalog and tests: no device, no network. */
-import type {ConnectorApp, ConnectorList} from './model';
+import type {ConnectorApp, ConnectorDetail, ConnectorList, ConnectorPolicy, ConnectorRisk, ConnectorTool} from './model';
 import type {ConnectorGateway} from './repository';
 
 /** A copy of the broker's catalog (`Connectors.CATALOG`) for off-device use; `model.test.mjs` fails when it differs. */
@@ -12,6 +12,13 @@ const catalog: [id: string, name: string, category: string][] = [
   ['instagram', 'Instagram', 'social'], ['reddit', 'Reddit', 'social'], ['youtube', 'YouTube', 'social'],
   ['figma', 'Figma', 'creative'], ['google-photos', 'Google Photos', 'creative'],
   ['github', 'GitHub', 'work'], ['google-ads', 'Google Ads', 'work'],
+];
+
+const standard: Record<ConnectorRisk, ConnectorPolicy> = {read: 'allow', write: 'ask', high_risk: 'ask'};
+/** What a connected app offers in the fixture: three reads, two writes and two that send or delete. */
+const tools: [name: string, risk: ConnectorTool['risk']][] = [
+  ['LIST_ITEMS', 'read'], ['GET_ITEM', 'read'], ['SEARCH', 'read'], ['CREATE_ITEM', 'write'], ['UPDATE_ITEM', 'write'],
+  ['SEND_ITEM', 'high_risk'], ['DELETE_ITEM', 'high_risk'],
 ];
 
 /**
@@ -29,6 +36,7 @@ export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'si
     Object.assign(find('slack')!, {state: 'authorizing'});
   }
   const signedIn = variant !== 'signed-out';
+  const permissions: Record<string, Partial<Record<ConnectorRisk, ConnectorPolicy>>> = {};
   return {
     async list(): Promise<ConnectorList> {
       return {signedIn, ...(signedIn ? {} : {code: 'SIGN_IN_REQUIRED'}), ...(variant === 'unavailable' ? {code: 'GATEWAY_ERROR', statesKnown: false} : {}),
@@ -43,6 +51,20 @@ export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'si
     async disconnect(id) {
       const app = find(id);
       if (app) { app.state = 'available'; delete app.accountLabel; }
+    },
+    async detail(id): Promise<ConnectorDetail> {
+      const app = find(id);
+      if (!app) throw new Error('UNKNOWN_CONNECTOR');
+      const connected = app.state === 'connected';
+      const chosen = {...standard, ...permissions[id]};
+      return {
+        id, connected, permissions: chosen, options: {read: ['allow', 'ask', 'block'], write: ['allow', 'ask', 'block'], high_risk: ['ask', 'block']},
+        counts: {read: connected ? 3 : 0, write: connected ? 2 : 0, high_risk: connected ? 2 : 0},
+        tools: connected ? tools.map(([name, risk]) => ({tool: `${id.replace(/-/g, '').toUpperCase()}_${name}`, name, risk})) : [],
+      };
+    },
+    async permit(id, risk, policy) {
+      permissions[id] = {...permissions[id], [risk]: policy};
     },
   };
 }

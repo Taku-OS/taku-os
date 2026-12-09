@@ -291,7 +291,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse" -> return input
                 "manageAssistant", "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel" -> return input
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
-                "connectors" -> java.util.Set.of("operation", "id")
+                "connectors" -> java.util.Set.of("operation", "id", "risk", "policy")
                 "decide" -> java.util.Set.of("state", "questions")
                 "generateUi" -> java.util.Set.of("requestId", "instructions", "prompt", "catalogVersion")
                 "panels", "cardView", "events" -> java.util.Set.of("operation", "args")
@@ -402,7 +402,7 @@ internal class AgentGatewayProtocol private constructor() {
             if (action == "connectJev") text(input, "key", 4096)
             if (action == "openSettings" && !java.util.Set.of("models", "system", "workspaces", "account").contains(input.optString("page", "models")))
                 throw IOException("INVALID_SETTINGS_PAGE")
-            if (action == "connectors" && !java.util.Set.of("list", "connect", "disconnect").contains(text(input, "operation", 32)))
+            if (action == "connectors" && !ConnectorsRequest.PAGE_OPERATIONS.contains(text(input, "operation", 32)))
                 throw IOException("UNSUPPORTED_CONNECTOR_ACTION")
             if (action == "pluginManager") {
                 val operation = text(input, "operation", 64)

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {connectedApps, connectorButton, connectorDescriptions, connectorErrorKey, connectorSections, connectorServiceKey, connectorTileColor, parseConnectorList} from './model.ts';
+import {connectedApps, connectorButton, connectorSheetButton, connectorToolLabel, parseConnectorDetail, connectorDescriptions, connectorErrorKey, connectorSections, connectorServiceKey, connectorTileColor, parseConnectorList} from './model.ts';
 import {createFixtureConnectorGateway} from './fixtureGateway.ts';
 
 const app = (id, name, category, state = 'available', extra = {}) => ({id, name, category, state, ...extra});
@@ -66,6 +66,28 @@ test('the row button has four states and the tile takes the logo\'s ground', () 
   assert.equal(connectorButton({state: 'connected'}, true), 'connected');
   assert.equal(connectorTileColor({id: 'gmail'}), '#FFFFFF');
   assert.equal(connectorTileColor({id: 'figma'}), '#000000');
+});
+
+test('an app\'s detail keeps valid permissions and tools and falls back to the standard ones', async () => {
+  const detail = parseConnectorDetail({id: 'gmail', connected: true, permissions: {read: 'allow', write: 'allow', high_risk: 'always'},
+    options: {read: ['allow', 'ask', 'block'], write: ['ask'], high_risk: ['ask', 'block', 'never']}, counts: {read: 1, write: 1},
+    tools: [{tool: 'GMAIL_FETCH_EMAILS', name: 'Fetch emails', risk: 'read'}, {tool: 'GMAIL_SEND_EMAIL', risk: 'high_risk'}, {tool: 'X', risk: 'admin'}, null]});
+  assert.deepEqual(detail.permissions, {read: 'allow', write: 'allow', high_risk: 'ask'}, 'an unknown permission is the standard one');
+  assert.deepEqual(detail.options.write, ['allow', 'ask'], 'the permission in force is always among the choices');
+  assert.deepEqual(detail.options.high_risk, ['ask', 'block']);
+  assert.deepEqual(detail.tools.map(tool => [tool.tool, tool.name, tool.risk]), [['GMAIL_FETCH_EMAILS', 'Fetch emails', 'read'], ['GMAIL_SEND_EMAIL', 'GMAIL_SEND_EMAIL', 'high_risk']]);
+  assert.deepEqual(detail.counts, {read: 1, write: 1, high_risk: 1}, 'a missing count is counted from the tools');
+  assert.deepEqual(parseConnectorDetail(null).permissions, {read: 'allow', write: 'ask', high_risk: 'ask'});
+  assert.equal(connectorToolLabel('GMAIL_SEND_EMAIL'), 'send_email');
+  assert.equal(connectorToolLabel('SEARCH'), 'search');
+  assert.deepEqual(['available', 'authorizing', 'connected'].map(state => connectorSheetButton({state}, false)), ['connect', 'authorize', 'connected']);
+  assert.equal(connectorSheetButton({state: 'available'}, true), 'connecting');
+  assert.equal(connectorSheetButton({state: 'connected'}, true), 'connected');
+  const gateway = createFixtureConnectorGateway('connected');
+  assert.equal((await gateway.detail('gmail')).tools.length, 7);
+  assert.equal((await gateway.detail('slack')).connected, false);
+  await gateway.permit('gmail', 'write', 'allow');
+  assert.equal((await gateway.detail('gmail')).permissions.write, 'allow');
 });
 
 test('failure codes map to their messages', () => {

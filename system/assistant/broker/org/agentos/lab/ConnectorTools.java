@@ -24,14 +24,14 @@ final class ConnectorTools {
                         + " Only connected apps can be used. If the app a request needs is not connected, tell the user to connect it on the Connector page; you cannot connect it for them.",
                 new JSONObject()));
         tools.put(tool("search_tools",
-                "Find the tools of one connected app. Returns each tool's name, what it does, its risk (read, write or high_risk) and its input schema."
+                "Find the tools of one connected app. Returns each tool's name, what it does, its risk (read, write or high_risk), its permission (allow or ask) and its input schema. Tools the user blocked are not listed."
                         + " Search with a few words for what you need, such as \"send email\" or \"list events\". Read the input schema before running a tool.",
                 new JSONObject()
                         .put("app", new JSONObject().put("type", "string").put("maxLength", 40).put("description", "App id from list_apps, e.g. gmail"))
                         .put("query", new JSONObject().put("type", "string").put("maxLength", 200))));
         tools.put(tool("execute",
-                "Run one tool of a connected app with the user's account. Read tools run at once."
-                        + " A tool that creates, changes, sends or deletes something first shows the user a confirmation card with these exact arguments and runs only if they confirm;"
+                "Run one tool of a connected app with the user's account. Each tool has a permission the user chose (search_tools shows it): allow runs at once,"
+                        + " ask first shows the user a confirmation card with these exact arguments and runs only if they confirm (by default reads are allowed and anything that creates, changes, sends or deletes asks);"
                         + " if they decline or ask for changes, do not retry unchanged. The card shows every argument in full, so an action with more than about 3,500 characters of arguments is refused (TOO_LARGE_TO_CONFIRM): keep it short or split it."
                         + " Never claim an action happened unless the result says successful, and never repeat an action whose result is OUTCOME_UNKNOWN without first checking whether it happened.",
                 new JSONObject()

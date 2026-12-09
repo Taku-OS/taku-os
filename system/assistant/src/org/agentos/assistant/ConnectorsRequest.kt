@@ -8,12 +8,14 @@ import org.json.JSONObject
  * action and the open-access `connectors/…` methods. No Android access here.
  */
 internal object ConnectorsRequest {
-    /** What the Connector page does. */
-    @JvmField val PAGE_OPERATIONS: Set<String> = setOf("list", "connect", "disconnect")
+    /** What the Connector page does: the list, connecting, and one app's sheet with its tool permissions. */
+    @JvmField val PAGE_OPERATIONS: Set<String> = setOf("list", "connect", "disconnect", "detail", "permit")
     /** What an Agent can also do: find a connected app's tools and run one. */
     @JvmField val OPERATIONS: Set<String> = PAGE_OPERATIONS + setOf("tools", "execute")
     private val ID = Regex("[a-z][a-z0-9-]{1,39}")
     private val TOOL = Regex("[A-Za-z0-9_]{2,160}")
+    private val RISKS = setOf("read", "write", "high_risk")
+    private val POLICIES = setOf("allow", "ask", "block")
 
     /** The request for the broker, or the code of what is wrong with [input]. */
     @JvmStatic
@@ -22,7 +24,8 @@ internal object ConnectorsRequest {
         if (operation !in OPERATIONS) throw IOException("UNSUPPORTED_CONNECTOR_ACTION")
         val allowed = when (operation) {
             "list" -> emptySet()
-            "connect", "disconnect" -> setOf("id")
+            "connect", "disconnect", "detail" -> setOf("id")
+            "permit" -> setOf("id", "risk", "policy")
             "tools" -> setOf("id", "query", "limit")
             else -> setOf("id", "tool", "arguments", "confirmed")
         }
@@ -32,6 +35,13 @@ internal object ConnectorsRequest {
         val id = input.opt("id") as? String ?: throw IOException("INVALID_ARGUMENT")
         if (!ID.matches(id)) throw IOException("INVALID_ARGUMENT")
         request.put("id", id)
+        if (operation == "permit") {
+            // Which choices an app's kind of tool allows is the broker's to say; the shape is checked here.
+            val risk = input.opt("risk") as? String ?: throw IOException("INVALID_ARGUMENT")
+            val policy = input.opt("policy") as? String ?: throw IOException("INVALID_ARGUMENT")
+            if (risk !in RISKS || policy !in POLICIES) throw IOException("INVALID_ARGUMENT")
+            request.put("risk", risk).put("policy", policy)
+        }
         if (operation == "tools") {
             if (input.has("query")) {
                 val query = input.opt("query") as? String ?: throw IOException("INVALID_ARGUMENT")

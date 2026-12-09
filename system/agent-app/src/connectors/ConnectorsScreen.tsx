@@ -5,7 +5,7 @@
  * signing in but has not finished, or must sign in again) or Connected (tap to disconnect).
  */
 import React, {useEffect, useState} from 'react';
-import {ActivityIndicator, Animated, BackHandler, Easing, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import {ActivityIndicator, BackHandler, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useLocales} from 'expo-localization';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
@@ -16,7 +16,6 @@ import {DeleteDialog, PageHeader} from '../chat/ChatOverlays';
 import {chatBlur, chatColors, chatType, themedStyles, useChatAppearance} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
-import {useMotionAllowed} from '../chat/useMotionAllowed';
 import {useImeBottom} from '../chat/useImeBottom';
 import {languageFor} from '../i18n';
 import {containsChinese} from '../theme';
@@ -24,16 +23,19 @@ import {AgentGatewayError} from '../native/agent';
 import {useTakuFonts} from '../theme/useTakuFonts';
 import {SectionTitle} from '../plugins/PluginUi';
 import {ConnectorLogo} from './ConnectorLogo';
+import {ConnectorSheet} from './ConnectorSheet';
+import {Spinner} from './Spinner';
 import {connectedApps, connectorButton, connectorDescription, connectorErrorKey, connectorSections, connectorServiceKey, connectorTileColor, type ConnectorApp} from './model';
 import {connectorErrorCode, connectorGateway, useConnectors, type ConnectorGateway} from './repository';
 
 type Language = 'en' | 'zh';
 
 /**
- * [gateway] is the device's connectors; the component catalog passes a fixture, and [authorizing]
- * to show one app's button as it is while its sign-in is being opened.
+ * [gateway] is the device's connectors; the component catalog passes a fixture, [authorizing] to
+ * show one app's button as it is while its sign-in is being opened, and [sheet] to show the page
+ * with one app's sheet open.
  */
-export function ConnectorsScreen({gateway = connectorGateway, authorizing = ''}: {gateway?: ConnectorGateway; authorizing?: string}) {
+export function ConnectorsScreen({gateway = connectorGateway, authorizing = '', sheet = ''}: {gateway?: ConnectorGateway; authorizing?: string; sheet?: string}) {
   useChatAppearance();
   useChatBackdrop();
   const router = useRouter();
@@ -46,6 +48,8 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = ''}:
   const searching = query.trim() !== '';
   const [height, setHeight] = useState(0);
   const [busyId, setBusyId] = useState(authorizing);
+  // The app whose sheet is open: a row opens it, and so does the row's button, which also starts the sign-in.
+  const [sheetId, setSheetId] = useState(sheet);
   // `taku-agent://connectors?status=failed`: the browser came back from a sign-in that did not finish.
   const returned = useLocalSearchParams<{status?: string}>().status === 'failed';
   const [notice, setNotice] = useState('');
@@ -83,6 +87,7 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = ''}:
     try {
       await gateway.disconnect(app.id);
       setDisconnecting(null);
+      setSheetId('');
     } catch (error) {
       setDialogError(t(connectorErrorKey(connectorErrorCode(error))));
     } finally {
@@ -99,7 +104,8 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = ''}:
   const searchBottom = Math.max(insets.bottom, imeBottom) + 16;
   const searchTop = height - searchBottom - 48;
   const row = (app: ConnectorApp) => <ConnectorRow key={app.id} app={app} language={language} busy={busyId === app.id}
-    onPress={() => { if (app.state === 'connected') { setDialogError(''); setDisconnecting(app); } else void connect(app); }}/>;
+    onOpen={() => setSheetId(app.id)} onPress={() => { setSheetId(app.id); if (app.state !== 'connected') void connect(app); }}/>;
+  const sheetApp = sheetId ? connectors.apps.find(app => app.id === sheetId) : undefined;
   const empty = !connected.length && !sections.length;
   const status = connectors.loading && !connectors.apps.length ? <ActivityIndicator color={chatColors.textTertiary} style={styles.status}/>
     : connectors.error && !connectors.apps.length ? <Pressable accessibilityRole="button" onPress={() => { void connectors.refresh(); }} style={styles.status}>
@@ -152,6 +158,9 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = ''}:
         placeholderTextColor={chatColors.placeholder} accessibilityLabel={t('searchConnectors')} returnKeyType="search"
         style={[chatType.bodyLg(containsChinese(query)), styles.primary, styles.searchInput]}/>
     </View>
+    {sheetApp && height > 0 && <ConnectorSheet key={sheetApp.id} app={sheetApp} gateway={gateway} language={language} busy={busyId === sheetApp.id}
+      height={height} topInset={insets.top} bottomInset={insets.bottom} still={sheet === sheetApp.id} onClose={() => setSheetId('')}
+      onConnect={() => { void connect(sheetApp); }} onDisconnect={() => { setDialogError(''); setDisconnecting(sheetApp); }}/>}
     {disconnecting && <DeleteDialog title={t('disconnectTitle')} name={disconnecting.name} body={t('disconnectBody')} language={language}
       busy={dialogBusy} error={dialogError} confirmLabel={t('disconnect')} onCancel={() => setDisconnecting(null)}
       onConfirm={() => { void disconnect(disconnecting); }}/>}
@@ -163,7 +172,7 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = ''}:
  * Glass/Compact Surfaces, a Body/lg name over a Body/sm line (the connected account when there
  * is one), and the state button at the end.
  */
-function ConnectorRow({app, language, busy, onPress}: {app: ConnectorApp; language: Language; busy: boolean; onPress: () => void}) {
+function ConnectorRow({app, language, busy, onOpen, onPress}: {app: ConnectorApp; language: Language; busy: boolean; onOpen: () => void; onPress: () => void}) {
   const t = chatText(language);
   const caption = app.state === 'connected' && app.accountLabel ? app.accountLabel
     : app.needsAttention ? t('connectorReconnect') : connectorDescription(app, language);
@@ -173,7 +182,8 @@ function ConnectorRow({app, language, busy, onPress}: {app: ConnectorApp; langua
   const ground = connectorTileColor(app);
   const attention = button === 'authorize' || button === 'authorizing';
   return <View style={styles.row}>
-    <View style={styles.rowMain}>
+    <Pressable testID={`connector-row-${app.id}`} accessibilityRole="button" accessibilityLabel={app.name} onPress={onOpen}
+      style={({pressed}) => [styles.rowMain, pressed && styles.pressed]}>
       <View style={[styles.tile, {backgroundColor: ground}]}>
         <ConnectorLogo app={app} size={28}/>
         <GlassRim radius={12} ink={ground === '#FFFFFF' ? '#000000' : '#FFFFFF'}/>
@@ -182,33 +192,18 @@ function ConnectorRow({app, language, busy, onPress}: {app: ConnectorApp; langua
         <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(app.name)), styles.primary]}>{app.name}</Text>
         <Text numberOfLines={1} style={[chatType.bodySm(containsChinese(caption)), styles.tertiary]}>{caption}</Text>
       </View>
-    </View>
-    {/* Connected keeps the Disabled look and still opens the disconnect dialog: it is the way to remove a connection. */}
+    </Pressable>
+    {/* The button opens the app's sheet and, for an app that is not connected, starts its sign-in at once. */}
     <Pressable testID={`connector-${button}-${app.id}`} accessibilityRole="button"
-      accessibilityLabel={`${button === 'connected' ? t('disconnect') : label} ${app.name}`}
+      accessibilityLabel={`${label} ${app.name}`}
       accessibilityState={{busy}} disabled={busy} onPress={onPress} hitSlop={8}
       style={({pressed}) => [styles.button, attention ? styles.buttonAttention : button === 'connected' ? styles.buttonDisabled : styles.buttonSecondary,
         pressed && styles.pressed]}>
-      {button === 'authorizing' && <Spinner/>}
+      {button === 'authorizing' && <Spinner color={ATTENTION_INK}/>}
       <Text numberOfLines={1} style={[chatType.bodyMdMedium(language === 'zh'),
         attention ? styles.onAttention : button === 'connected' ? styles.placeholder : styles.primary]}>{label}</Text>
     </Pressable>
   </View>;
-}
-
-/** The 14 dp icon of an Attention button (Icon Left), turning once a second while an app is being authorized. */
-function Spinner() {
-  const moving = useMotionAllowed();
-  const [turn] = useState(() => new Animated.Value(0));
-  useEffect(() => {
-    if (!moving) return;
-    const loop = Animated.loop(Animated.timing(turn, {toValue: 1, duration: 1000, easing: Easing.linear, useNativeDriver: true, isInteraction: false}));
-    loop.start();
-    return () => loop.stop();
-  }, [turn, moving]);
-  return <Animated.View style={{transform: [{rotate: turn.interpolate({inputRange: [0, 1], outputRange: ['0deg', '360deg']})}]}}>
-    <ChromeIcon name="loader" size={14} color={ATTENTION_INK}/>
-  </Animated.View>;
 }
 
 /** Actions/Attention: the brand orange with a dark foreground in both themes. */

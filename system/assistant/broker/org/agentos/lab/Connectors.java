@@ -30,8 +30,8 @@ import org.json.JSONObject;
  * No Composio key or service token is kept on the device. Every request carries the account's
  * short-lived access token from the assistant's token socket; the gateway takes the user from it.
  * What is stored here ({@code state.json}, owner-only) is the authorization page of a connection
- * the user started but has not finished. It belongs to one Taku account: another account signing
- * in starts from nothing.
+ * the user started but has not finished, and the permissions the user chose for an app's tools.
+ * It belongs to one Taku account: another account signing in starts from nothing.
  *
  * Gateway contract (Taku Workers, Composio gateway v1):
  * <ul>
@@ -190,6 +190,8 @@ final class Connectors {
             case "list": return list().result;
             case "connect": return connect(find(input));
             case "disconnect": return disconnect(find(input));
+            case "detail": return detail(find(input));
+            case "permit": return permit(find(input), input.optString("risk"), input.optString("policy"));
             case "tools": return tools(find(input), input.optString("query"), input.optInt("limit", 20));
             case "execute": {
                 JSONObject arguments = input.optJSONObject("arguments");
@@ -383,6 +385,92 @@ final class Connectors {
         return new JSONObject().put("id", app.id).put("state", "available");
     }
 
+    /** The kinds of tool the gateway tells apart, mildest first; permissions are chosen per kind. */
+    static final List<String> RISKS = List.of("read", "write", "high_risk");
+
+    /**
+     * What the user may choose for an app's tools of one kind: {@code allow} (run without asking),
+     * {@code ask} (the user confirms each run) or {@code block}. Tools that send, publish or delete
+     * can never run unasked, and a read-only app's changes stay blocked.
+     */
+    static List<String> choices(App app, String risk) {
+        if (app.readOnly && !risk.equals("read")) return List.of("block");
+        return risk.equals("high_risk") ? List.of("ask", "block") : List.of("allow", "ask", "block");
+    }
+
+    /** Reads run; changes ask. */
+    private static String standard(App app, String risk) {
+        return app.readOnly && !risk.equals("read") ? "block" : risk.equals("read") ? "allow" : "ask";
+    }
+
+    /** The account's permission for the app's tools of this kind; anything unreadable is the standard one. */
+    private String policy(App app, String risk, String account) throws Exception {
+        JSONObject chosen;
+        synchronized (stateLock) {
+            chosen = readState(account).getJSONObject("permissions").optJSONObject(app.id);
+        }
+        String policy = chosen == null ? "" : chosen.optString(risk);
+        return choices(app, risk).contains(policy) ? policy : standard(app, risk);
+    }
+
+    private JSONObject permissions(App app, String account) throws Exception {
+        JSONObject permissions = new JSONObject();
+        for (String risk : RISKS) permissions.put(risk, policy(app, risk, account));
+        return permissions;
+    }
+
+    /**
+     * One app as its sheet on the Connector page shows it: the permissions and what may be chosen
+     * for each kind of tool, and, once connected, every tool the gateway offers with its kind.
+     * A tool list that cannot be read leaves {@code toolsCode} instead of failing the answer.
+     */
+    private JSONObject detail(App app) throws Exception {
+        String account = requireAccount();
+        JSONObject options = new JSONObject();
+        for (String risk : RISKS) options.put(risk, new JSONArray(choices(app, risk)));
+        JSONObject detail = new JSONObject().put("id", app.id).put("readOnly", app.readOnly)
+                .put("permissions", permissions(app, account)).put("options", options);
+        try {
+            requireConnected(app);
+        } catch (Failure failure) {
+            if (!failure.code.equals("NOT_CONNECTED")) detail.put("toolsCode", failure.code);
+            return detail.put("connected", false);
+        }
+        detail.put("connected", true);
+        try {
+            JSONArray all = catalog(app), tools = new JSONArray();
+            JSONObject counts = new JSONObject();
+            for (String risk : RISKS) counts.put(risk, 0);
+            for (int index = 0; index < all.length(); index++) {
+                JSONObject tool = all.getJSONObject(index);
+                String risk = risk(tool);
+                counts.put(risk, counts.getInt(risk) + 1);
+                tools.put(new JSONObject().put("tool", tool.optString("slug")).put("name", tool.optString("name")).put("risk", risk));
+            }
+            detail.put("tools", tools).put("counts", counts);
+        } catch (Failure failure) {
+            detail.put("toolsCode", failure.code);
+        }
+        return detail;
+    }
+
+    /** Sets the permission for the app's tools of one kind. */
+    private JSONObject permit(App app, String risk, String policy) throws Exception {
+        String account = requireAccount();
+        if (!RISKS.contains(risk)) throw new Failure("INVALID_ARGUMENT", "risk is read, write or high_risk");
+        if (!choices(app, risk).contains(policy))
+            throw new Failure("INVALID_ARGUMENT", "This permission cannot be chosen for " + app.name + "'s " + risk + " tools; choose one of " + choices(app, risk));
+        synchronized (stateLock) {
+            JSONObject state = readState(account);
+            JSONObject permissions = state.getJSONObject("permissions");
+            JSONObject chosen = permissions.optJSONObject(app.id);
+            if (chosen == null) permissions.put(app.id, chosen = new JSONObject());
+            chosen.put(risk, policy);
+            writeState(state);
+        }
+        return new JSONObject().put("id", app.id).put("permissions", permissions(app, account));
+    }
+
     /**
      * The connected app's tools that match {@code query}: slug, name, description, risk and input
      * schema. The gateway lists a toolkit whole, so the words of the query are matched here, the
@@ -390,6 +478,7 @@ final class Connectors {
      */
     private JSONObject tools(App app, String query, int limit) throws Exception {
         requireConnected(app);
+        JSONObject permissions = permissions(app, requireAccount());
         JSONArray all = catalog(app);
         String[] words = query.toLowerCase(Locale.ROOT).trim().split("[^\\p{L}\\p{N}]+");
         List<JSONObject> matches = new ArrayList<>();
@@ -397,7 +486,8 @@ final class Connectors {
         for (int index = 0; index < all.length(); index++) {
             JSONObject tool = all.getJSONObject(index);
             String risk = risk(tool);
-            if (app.readOnly && !risk.equals("read")) continue;
+            // A tool the user blocked is not offered.
+            if (permissions.getString(risk).equals("block")) continue;
             String text = (tool.optString("slug").replace('_', ' ') + " " + tool.optString("name") + " " + tool.optString("description")).toLowerCase(Locale.ROOT);
             int score = 0;
             for (String word : words) if (!word.isEmpty() && text.contains(word)) score++;
@@ -412,6 +502,7 @@ final class Connectors {
         for (JSONObject tool : matches.subList(0, Math.min(matches.size(), Math.max(1, Math.min(limit, 50)))))
             result.put(new JSONObject().put("tool", tool.optString("slug")).put("name", tool.optString("name"))
                     .put("description", tool.optString("description")).put("risk", risk(tool))
+                    .put("permission", permissions.getString(risk(tool)))
                     .put("input", tool.opt("inputParameters") == null ? new JSONObject() : tool.opt("inputParameters")));
         return new JSONObject().put("id", app.id).put("tools", result).put("total", matches.size());
     }
@@ -427,13 +518,13 @@ final class Connectors {
         String connection = requireConnected(app);
         JSONObject tool = tool(app, slug);
         String risk = risk(tool);
-        if (!risk.equals("read")) {
-            if (app.readOnly) throw new Failure("ACTION_BLOCKED", app.name + " is read-only in Taku");
-            if (!confirmed) throw new Failure("CONFIRMATION_REQUIRED", "This action changes something in " + app.name + "; the user must confirm it first");
-        }
+        String policy = policy(app, risk, requireAccount());
+        if (policy.equals("block")) throw blocked(app, risk);
+        if (policy.equals("ask") && !confirmed) throw new Failure("CONFIRMATION_REQUIRED", "The user must confirm this " + app.name + " action first");
         JSONObject body = new JSONObject().put("toolkit", app.toolkit).put("toolSlug", tool.getString("slug"))
                 .put("connectionRef", connection).put("arguments", arguments);
-        if (!risk.equals("read")) body.put("confirm", true);
+        // The gateway asks for the user's word on high-risk tools; it is given only when the user gave it.
+        if (confirmed && !risk.equals("read")) body.put("confirm", true);
         JSONObject response;
         try {
             response = request("POST", "/v1/tools/execute", body, EXECUTE_TIMEOUT_MS, !risk.equals("read"));
@@ -467,8 +558,19 @@ final class Connectors {
         if (!slug.matches("[A-Za-z0-9_]{2,160}")) throw new Failure("INVALID_ARGUMENT", "Invalid tool");
         requireConnected(app);
         String risk = risk(tool(app, slug));
-        if (app.readOnly && !risk.equals("read")) throw new Failure("ACTION_BLOCKED", app.name + " is read-only in Taku");
+        if (policy(app, risk, requireAccount()).equals("block")) throw blocked(app, risk);
         return risk;
+    }
+
+    /** Whether the user is asked before the app's tools of this kind run. */
+    boolean asks(String appId, String risk) throws Exception {
+        App app = find(appId);
+        return app == null || !policy(app, risk, requireAccount()).equals("allow");
+    }
+
+    private static Failure blocked(App app, String risk) {
+        return new Failure("ACTION_BLOCKED", app.readOnly && !risk.equals("read") ? app.name + " is read-only in Taku"
+                : "The user has blocked this kind of " + app.name + " tool in its Connector permissions");
     }
 
     /** The app's tools as the gateway lists them for its toolkit; kept for ten minutes, as the gateway keeps them. */
@@ -706,6 +808,7 @@ final class Connectors {
         if (state == null || !state.optString("account").equals(account)) state = new JSONObject();
         if (account != null) state.put("account", account);
         if (state.optJSONObject("pending") == null) state.put("pending", new JSONObject());
+        if (state.optJSONObject("permissions") == null) state.put("permissions", new JSONObject());
         return state;
     }
 

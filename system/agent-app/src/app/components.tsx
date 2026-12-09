@@ -35,16 +35,16 @@ export default function ComponentsPage() {
       : <ProactivePanelShot variant={/^[a-z][a-z0-9_.-]{1,63}$/.test(proactive) ? proactive : 'panel'} language={sample}/>;
   }
   const connectors = params.get('connectors');
-  if (connectors !== null) return <ConnectorsShot variant={connectors}/>;
+  if (connectors !== null) return <ConnectorsShot variant={connectors} sheet={params.get('sheet') ?? ''}/>;
   return <ComponentGallery assetBase={assetBase}/>;
 }
 
-/** `?connectors=connected|signed-out|new|unavailable`: the Connector page on a deterministic fixture (never on-device). */
-function ConnectorsShot({variant}: {variant: string}) {
+/** `?connectors=connected|signed-out|new|unavailable[&sheet=<app id>]`: the Connector page on a deterministic fixture (never on-device), optionally with one app's sheet open. */
+function ConnectorsShot({variant, sheet}: {variant: string; sheet: string}) {
   const [gateway] = useState(() => createFixtureConnectorGateway(variant === 'signed-out' || variant === 'new' || variant === 'unavailable' ? variant : 'connected'));
   // On a device the page sits on the chat's blurred window; the catalog stands in its dark fallback.
   // `connected` also shows Discord as it is while its sign-in is being opened, so all four buttons are on one page.
-  return <View style={styles.dark}><ConnectorsScreen gateway={gateway} authorizing={variant === 'connected' ? 'discord' : ''}/></View>;
+  return <View style={styles.dark}><ConnectorsScreen gateway={gateway} authorizing={variant === 'connected' ? 'discord' : ''} sheet={sheet}/></View>;
 }
 
 /** `?permissions=deny|manual|auto|yolo`: the App permissions screen on the deterministic fixture (never on-device). */

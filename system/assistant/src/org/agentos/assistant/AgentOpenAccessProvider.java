@@ -53,7 +53,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             "taku_account/login_oauth_start", "taku_account_login_oauth_start",
             "taku_account/logout", "taku_account_logout",
             // Connecting or disconnecting changes which outside accounts the Agent can act in.
-            "connectors/connect", "connectors/disconnect"));
+            "connectors/connect", "connectors/disconnect", "connectors/permit"));
     private static final int MAX_PASSWORD_BYTES = 4096;
     @Override public boolean onCreate() {
         Context context = getContext();
