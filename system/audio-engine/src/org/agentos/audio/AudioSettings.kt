@@ -83,11 +83,14 @@ internal sealed class AudioSettingsCommand {
     }
     object RemoveMossKey : AudioSettingsCommand() { override val isCredential get() = true }
     /**
-     * Robot remote control for Live Talk; [endpoint] is already in the canonical form of [RobotEndpoint.normalize].
-     * Changing the address decides where the pairing token is sent, so the open-access provider lets only
-     * trusted callers do that; `enabled` and `fps` with the saved address are ordinary settings.
+     * Robot remote control for Live Talk, as a patch: only the fields that are not null are sent, and
+     * the configuration service keeps the stored value of every other one (it merges and validates
+     * under its own lock). At least one field is set. [endpoint] is already in the canonical form of
+     * [RobotEndpoint.normalize]. The address decides where the pairing token is sent, so the
+     * open-access provider lets only trusted callers send one that differs from the saved address;
+     * `enabled` and `fps` are ordinary settings.
      */
-    data class ConfigureLiveRobot(val enabled: Boolean, val endpoint: String, val fps: Int) : AudioSettingsCommand()
+    data class ConfigureLiveRobot(val enabled: Boolean? = null, val endpoint: String? = null, val fps: Int? = null) : AudioSettingsCommand()
     /** The robot gateway's pairing token: a credential like the provider keys. */
     class SaveRobotToken(private val key: String) : AudioSettingsCommand() {
         override val isCredential get() = true
@@ -137,7 +140,10 @@ internal object AudioSettings {
                 "resetDictation" -> setOf("action", "scope")
                 else -> throw failure("UNSUPPORTED_OPERATION")
             }
-            if (request.keys().asSequence().toSet() != fields) invalid()
+            val given = request.keys().asSequence().toSet()
+            // configureLiveRobot is a patch: any non-empty subset of its fields. Every other action takes exactly its fields.
+            if (action == "configureLiveRobot") { if (!fields.containsAll(given) || given.size < 2) invalid() }
+            else if (given != fields) invalid()
             return when (action) {
                 "read" -> AudioSettingsCommand.Read
                 "saveFalKey" -> AudioSettingsCommand.SaveFalKey(string(request, "key"))
@@ -149,8 +155,11 @@ internal object AudioSettings {
                 "removeMossKey" -> AudioSettingsCommand.RemoveMossKey
                 "saveRobotToken" -> robotToken(string(request, "key"))
                 "removeRobotToken" -> AudioSettingsCommand.RemoveRobotToken
-                "configureLiveRobot" -> liveRobot(request.opt("enabled") as? Boolean ?: invalid(), string(request, "endpoint"),
-                    request.opt("fps") as? Int ?: invalid())
+                // A field that is present has its exact type; null is not a way to leave one out.
+                "configureLiveRobot" -> liveRobot(
+                    if (request.has("enabled")) request.opt("enabled") as? Boolean ?: invalid() else null,
+                    if (request.has("endpoint")) string(request, "endpoint") else null,
+                    if (request.has("fps")) request.opt("fps") as? Int ?: invalid() else null)
                 "selectLiveProvider" -> AudioSettingsCommand.SelectLiveProvider(liveProvider(string(request, "profileId")) ?: invalid())
                 "setAudioEnabled" -> AudioSettingsCommand.SetAudioEnabled(request.opt("enabled") as? Boolean ?: invalid())
                 "wakeControl" -> AudioSettingsCommand.WakeControl(string(request,"mode").takeIf { it in setOf("pause","resume") } ?: invalid())
@@ -186,12 +195,15 @@ internal object AudioSettings {
     }
 
     /**
-     * The robot settings command for the GUI and the Agent alike: the address in canonical form
-     * ([RobotEndpoint.normalize]), 1 to 5 frames per second, and no "on" without an address.
+     * The robot settings command for the GUI and the Agent alike, carrying only the fields to change
+     * (at least one): the address in canonical form ([RobotEndpoint.normalize]), 1 to 5 frames per
+     * second, and no "on" together with an empty address. Whether "on" fits the address already
+     * saved is the configuration service's decision, made on the merged settings.
      */
-    fun liveRobot(enabled: Boolean, endpoint: String, fps: Int): AudioSettingsCommand.ConfigureLiveRobot {
-        val address = RobotEndpoint.normalize(endpoint) ?: invalid()
-        if (fps !in AudioRobotSettings.FPS_RANGE || enabled && address.isEmpty()) invalid()
+    fun liveRobot(enabled: Boolean? = null, endpoint: String? = null, fps: Int? = null): AudioSettingsCommand.ConfigureLiveRobot {
+        if (enabled == null && endpoint == null && fps == null) invalid()
+        val address = endpoint?.let { RobotEndpoint.normalize(it) ?: invalid() }
+        if (fps != null && fps !in AudioRobotSettings.FPS_RANGE || enabled == true && address?.isEmpty() == true) invalid()
         return AudioSettingsCommand.ConfigureLiveRobot(enabled, address, fps)
     }
 
@@ -261,8 +273,10 @@ internal object AudioSettings {
             AudioSettingsCommand.RemoveMossKey -> put("action", "removeMossKey")
             is AudioSettingsCommand.SaveRobotToken -> { put("action", "saveRobotToken"); command.addKey(this) }
             AudioSettingsCommand.RemoveRobotToken -> put("action", "removeRobotToken")
-            is AudioSettingsCommand.ConfigureLiveRobot -> put("action", "configureLiveRobot").put("enabled", command.enabled)
-                .put("endpoint", command.endpoint).put("fps", command.fps)
+            is AudioSettingsCommand.ConfigureLiveRobot -> {
+                put("action", "configureLiveRobot")
+                command.enabled?.let { put("enabled", it) }; command.endpoint?.let { put("endpoint", it) }; command.fps?.let { put("fps", it) }
+            }
             is AudioSettingsCommand.SelectLiveProvider -> put("action", "selectLiveProvider").put("profileId", command.provider.profileId)
             is AudioSettingsCommand.SetAudioEnabled -> put("action", "setAudioEnabled").put("enabled", command.enabled)
             is AudioSettingsCommand.WakeControl -> error("WakeControl is service-local")

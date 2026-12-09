@@ -81,8 +81,9 @@ class AudioOpenAccessProvider : ContentProvider() {
                 }
                 // The robot address decides where the saved pairing token is sent (`robot status` alone would carry it
                 // there), so setting, changing or clearing it is a credential change. A granted app may switch robot
-                // control on or off and set the frame rate, with the address exactly as it is saved.
-                if (command is AudioSettingsCommand.ConfigureLiveRobot &&
+                // control on or off and set the frame rate: a patch without `endpoint` never touches the address, and
+                // one that names it must name it exactly as it is saved.
+                if (command is AudioSettingsCommand.ConfigureLiveRobot && command.endpoint != null &&
                     command.endpoint != AudioSettings.execute(appContext, AudioSettingsCommand.Read).live.robot.endpoint) {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Robot address changes require Taku Audio settings"))
                 }
