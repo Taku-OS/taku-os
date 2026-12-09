@@ -269,6 +269,69 @@ fun main() {
   }
   println("PASS R6-m2: provider error text never enters the logged failure")
 
+  // R7-M1: a pause (mute) revokes session standby requests queued before it, and no standby transition
+  // runs in the window between the mute taking effect and the worker handling it. Resuming afterwards
+  // does not replay the revoked request; a request made after the resume applies normally.
+  val pausedCold = readyDriver("none")
+  pausedCold.invoke("enterHot", "manual")
+  pausedCold.live(LiveAudioCommand.SetStandby("cold", null)) // queued, then the user pauses
+  pausedCold.live(LiveAudioCommand.Mute(true))
+  liveEvents.clear(); pausedCold.drain()
+  check(pausedCold.get("standbyVad") == null) { "paused: a queued cold request started local listening" }
+  check(pausedCold.get("standbyState") == "active") { "paused: standby ${pausedCold.get("standbyState")}" }
+  check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>().none { it.state == LiveStandbyPolicy.COLD }) { "paused: cold reported" }
+  val pausedWake = readyDriver("screen")
+  pausedWake.invoke("enterHot", "manual")
+  check(pausedWake.get("videoStandby") == true)
+  pausedWake.live(LiveAudioCommand.SetStandby("wake", null))
+  pausedWake.live(LiveAudioCommand.Mute(true))
+  liveEvents.clear(); pausedWake.drain()
+  check(pausedWake.get("videoSending") == false && pausedWake.get("videoStarting") == false) { "paused: a queued wake restarted the share" }
+  check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>().none { it.reason == "manual" }) { "paused: queued wake applied" }
+  // The window itself: mute is set, MuteChanged not yet handled; a due deferred cold and a direct cold do nothing.
+  val window = readyDriver("none")
+  window.standbyCall("window-cold", "cold")
+  check(window.get("pendingColdCall") == "window-cold" && window.get("standbyState") == "hot_standby")
+  (window.get("muted") as java.util.concurrent.atomic.AtomicBoolean).set(true)
+  window.invoke("applyPendingCold")
+  window.invoke("enterCold", "quiet")
+  window.invoke("wake", "manual", null)
+  check(window.get("standbyVad") == null && window.get("standbyState") == "hot_standby") { "window: standby moved while paused" }
+  (window.get("muted") as java.util.concurrent.atomic.AtomicBoolean).set(false)
+  // Queued before a pause, still in the queue after the resume: revoked, not replayed.
+  val resumed7 = readyDriver("none")
+  resumed7.live(LiveAudioCommand.SetStandby("hot", null))
+  resumed7.live(LiveAudioCommand.Mute(true)); resumed7.live(LiveAudioCommand.Mute(false))
+  // Only the queued request is handled: the harness has no credentials for the reconnect the resume opens.
+  @Suppress("UNCHECKED_CAST") val resumedQueue = resumed7.get("work") as ArrayBlockingQueue<Any>
+  resumedQueue.toList().forEach { if(it.javaClass.simpleName == "Command") resumed7.invoke("handle", it) }
+  resumedQueue.clear()
+  check(resumed7.get("standbyState") == "active") { "a request revoked by the pause ran after the resume" }
+  // A request after the resume (on the new connection) is a new decision and applies.
+  resumed7.set("connectionGeneration", (resumed7.get("generation") as java.util.concurrent.atomic.AtomicLong).get())
+  liveEvents.clear()
+  resumed7.live(LiveAudioCommand.SetStandby("hot", null)); resumed7.drain()
+  check(resumed7.get("standbyState") == "hot_standby" && liveEvents.filterIsInstance<LiveAudioEvent.Standby>().single().reason == "manual") {
+    "post-resume request: ${liveEvents.filterIsInstance<LiveAudioEvent.Standby>()}"
+  }
+  println("PASS R7-M1: a pause revokes queued standby requests and blocks deferred cold, cold entry and wake; post-resume requests apply")
+
+  // R7-m1: provider error codes and types are remote text; logs carry only the local classification.
+  android.util.Log.lines.clear()
+  val resumeLog = readyDriver("none")
+  resumeLog.set("handshake", resumeLog.javaClass.declaredClasses.single { it.simpleName == "Handshake" }.enumConstants.first())
+  resumeLog.set("attachRequested", "prior-session")
+  // Paused so the fresh connection the fallback opens stays closed (the harness has no credentials).
+  (resumeLog.get("muted") as java.util.concurrent.atomic.AtomicBoolean).set(true)
+  resumeLog.invoke("handleEvent", MossWireProtocol.Event.Failure("REMOTE-CODE-SECRET", "REMOTE-TYPE-SECRET", "REMOTE-MESSAGE-SECRET"))
+  val fatalLog = readyDriver("none")
+  runCatching { fatalLog.invoke("handleEvent", MossWireProtocol.Event.Failure("REMOTE-CODE-SECRET", "REMOTE-TYPE-SECRET", "REMOTE-MESSAGE-SECRET")) }
+  fatalLog.invoke("handleEvent", MossWireProtocol.Event.Closing("REMOTE-CODE-SECRET", true))
+  check(android.util.Log.lines.any { "resume rejected mapped=PROVIDER_REJECTED" in it }) { "resume log: ${android.util.Log.lines}" }
+  check(android.util.Log.lines.any { "serverError mapped=PROVIDER_REJECTED" in it }) { "fatal log: ${android.util.Log.lines}" }
+  check(android.util.Log.lines.none { "SECRET" in it }) { "remote text logged: ${android.util.Log.lines.filter { "SECRET" in it }}" }
+  println("PASS R7-m1: resume-rejected, fatal and closing logs carry only local classifications")
+
   // M3: the replacement connection restores the conversation's video choice.
   check(readyDriver().get("videoWanted") == "screen")
   val none = readyDriver("none")
