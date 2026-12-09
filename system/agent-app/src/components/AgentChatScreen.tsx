@@ -12,7 +12,7 @@ import {AssistantBubble, ComposerGlassRim, GlassRim, QuickStarts} from '../chat/
 import {useLiveTalk, type LiveVideoState} from '../chat/useLiveTalk';
 import {LiveViewfinder} from '../native/LiveViewfinder';
 import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
-import {formatLiveTemplate, liveConnectionBanner, liveRobotStatus, liveStandbyHint, liveVideoLabel, liveVideoStatus, liveVideoSupported, liveViewfinderActive,
+import {formatLiveTemplate, liveConnectionBanner, liveRobotStatus, liveRobotStopShown, liveStandbyHint, liveVideoChips, liveVideoLabel, liveVideoStatus, liveVideoSupported, liveViewfinderActive,
   liveViewfinderNote, liveViewfinderShown, liveViewfinderSize, nextVideoSource, toggleVideoSource, type LivePreview, type LiveVideoSource} from '../chat/liveVideo';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
@@ -857,7 +857,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const wakeLive = () => { void live.wake().catch(error => onVoiceFailure(failureOf(error?.code))); };
   // The source last asked for: robot mode opens with the camera, so a failure there is a camera failure.
   const [videoWanted, setVideoWanted] = useState<LiveVideoSource | null>(null);
-  const liveVideoInfo = liveVideoStatus(voice?.video, videoWanted ?? (voice?.robot ? 'camera' : undefined));
+  const liveVideoInfo = liveVideoStatus(voice?.video, videoWanted ?? (liveRobotStopShown(voice) ? 'camera' : undefined));
   const videoSupported = liveVideoSupported(voice?.provider, voice?.lifecycle, voice?.muted);
   const videoSwitching = voice?.video?.phase === 'switching';
   const selectVideoSource = (target: LiveVideoSource) => {
@@ -865,8 +865,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     void live.setVideo(target).catch(error => onVoiceFailure(failureOf(error?.code)));
   };
   // Robot mode: the link state as the engine reports it, the viewfinder, and the emergency stop.
-  const robotInfo = liveRobotStatus(voice?.robot);
-  const robotStop = () => { void live.robotStop().catch(error => onVoiceFailure(failureOf(error?.code))); };
+  const robotInfo = liveRobotStatus(voice?.robot, voice?.robotStopError);
+  // A stop that did not get through is the capsule's `robotStopError`; the rejection itself needs no toast.
+  const robotStop = () => { void live.robotStop().catch(() => {}); };
   const viewfinderShown = liveViewfinderShown(voice?.video);
   const beginLiveTalk = () => { void live.start().catch(error => onVoiceFailure(failureOf(error?.code))); };
   // Live Talk learns of a missing fal key only after it tried to connect: prompt once per failed attempt.
@@ -1214,7 +1215,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           <View style={[styles.statusDot, {backgroundColor: robotInfo.tone === 'error' ? baseColors.error : robotInfo.tone === 'warn' ? baseColors.attention : baseColors.successDot}]}/>
           <Label role="caption" style={robotInfo.tone === 'error' ? {color: colors.error} : undefined}>{ct(robotInfo.key)}</Label>
         </View>}
-        {viewfinderShown && <LiveViewfinderCard video={voice.video} language={language} window={dimensions}/>}
+        {viewfinderShown && <LiveViewfinderCard video={voice.video} epoch={voice.cameraEpoch ?? 0} language={language} window={dimensions}/>}
         {/* Waveform plus visible connection, signal, video and actionable error status. */}
         {/* In cold standby the waveform and the hint below reconnect on a tap. */}
         <Pressable testID="live-talk-wave" accessible accessibilityRole={coldStandby ? 'button' : undefined} disabled={!coldStandby}
@@ -1245,7 +1246,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
             {ct(liveVideoInfo.key)}
           </Label>}
         {videoSupported && <View style={styles.liveVideoPills}>
-          {(['screen', 'camera'] as const).map(chip => {
+          {liveVideoChips(voice.robotMode).map(chip => {
             const on = voice.video?.source === chip && !!voice.video?.active;
             return <Pressable key={chip} testID={`live-talk-video-${chip}`} accessibilityRole="button" disabled={videoSwitching} hitSlop={8}
               accessibilityState={{selected: voice.video?.source === chip && (on || videoSwitching), disabled: videoSwitching}}
@@ -1258,8 +1259,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         {liveDisconnected &&
           <Pressable testID="live-talk-reconnect" accessibilityRole="button" onPress={beginLiveTalk} style={styles.liveActionPill}><Label role="label">{ct('liveReconnect')}</Label></Pressable>}
       </View>
-      {/* Emergency stop: one tap, no confirmation, on screen for as long as the engine reports a robot. */}
-      {!!voice.robot && <Pressable testID="live-talk-robot-stop" accessibilityRole="button" accessibilityLabel={ct('liveRobotStop')} onPress={robotStop}
+      {/* Emergency stop: one tap, no confirmation, on screen for the whole robot-mode conversation, connected or not. */}
+      {liveRobotStopShown(voice) && <Pressable testID="live-talk-robot-stop" accessibilityRole="button" accessibilityLabel={ct('liveRobotStop')} onPress={robotStop}
         style={({pressed}) => [styles.liveRobotStop, pressed && {opacity: 0.7}]}>
         <Label role="label" style={styles.liveRobotStopText}>{ct('liveRobotStopShort')}</Label>
       </Pressable>}
@@ -1353,7 +1354,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
  * until it does (starting, paused, or refused) the card stays black with one line saying why. A refused
  * preview can be asked for again with a tap. Its state lives and dies with the card.
  */
-function LiveViewfinderCard({video, language, window}: {video: LiveVideoState | undefined; language: Language; window: {width: number; height: number}}) {
+function LiveViewfinderCard({video, epoch, language, window}: {video: LiveVideoState | undefined; epoch: number; language: Language; window: {width: number; height: number}}) {
   const ct = chatText(language);
   const [preview, setPreview] = useState<LivePreview | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -1361,7 +1362,7 @@ function LiveViewfinderCard({video, language, window}: {video: LiveVideoState | 
   return <Pressable testID="live-talk-viewfinder" accessible accessibilityRole={note?.retry ? 'button' : 'image'}
     accessibilityLabel={ct(note ? note.key : 'liveViewfinder')} disabled={!note?.retry}
     onPress={() => { setPreview(null); setAttempt(value => value + 1); }} style={[styles.liveViewfinder, liveViewfinderSize(window)]}>
-    <LiveViewfinder active={liveViewfinderActive(video)} attempt={attempt} onPreviewState={event => setPreview(event.nativeEvent)} style={StyleSheet.absoluteFill}/>
+    <LiveViewfinder active={liveViewfinderActive(video)} epoch={epoch} attempt={attempt} onPreviewState={event => setPreview(event.nativeEvent)} style={StyleSheet.absoluteFill}/>
     {note && <View style={styles.liveViewfinderNote}>
       <Label testID="live-talk-viewfinder-status" role="caption" style={[styles.center, {color: note.tone === 'error' ? colors.error : baseColors.white}]}>{ct(note.key)}</Label>
     </View>}

@@ -3,9 +3,17 @@ import type {LiveRobotState, LiveTalkState, LiveVideoState} from './useLiveTalk'
 
 export type LiveVideoSource = 'none' | 'screen' | 'camera';
 
-/** The video button cycles off → screen → camera → off. */
+/** The video button toggles screen sharing on, and whatever is being shared (screen or camera) off. */
 export function nextVideoSource(current: LiveVideoSource): LiveVideoSource {
-  return current === 'none' ? 'screen' : current === 'screen' ? 'camera' : 'none';
+  return current === 'none' ? 'screen' : 'none';
+}
+
+/**
+ * The source chips under the video status. The video button already shares the screen, so a plain
+ * conversation only gains the Camera chip; robot mode, which opens with the camera, offers both.
+ */
+export function liveVideoChips(robotMode: boolean | null | undefined): ('screen' | 'camera')[] {
+  return robotMode ? ['screen', 'camera'] : ['camera'];
 }
 
 /** A source chip turns its own source on, or off again when it is the one running. */
@@ -21,7 +29,7 @@ export function liveVideoSupported(provider: string | null | undefined, lifecycl
 /** Accessibility label key describing what the next press does. */
 export function liveVideoLabel(current: LiveVideoSource, supported: boolean) {
   if (!supported) return 'liveVideoUnavailable' as const;
-  return current === 'none' ? 'liveVideoShareScreen' as const : current === 'screen' ? 'liveVideoUseCamera' as const : 'liveVideoStop' as const;
+  return current === 'none' ? 'liveVideoShareScreen' as const : 'liveVideoStop' as const;
 }
 
 /**
@@ -81,11 +89,14 @@ const ROBOT_FINAL = new Set(['fallen', 'unreachable', 'unauthorized']);
 
 /**
  * The robot capsule: the link state the Audio Engine reported, as short copy with a tone. A reason
- * code the engine attached (a refused command, a stop that did not get through) is shown in place of
- * `connecting`, `ready`, `moving` or `stopped`. Null without a report or for a state this app does
- * not know: nothing is shown before the engine says so.
+ * code the engine attached (a refused command) is shown in place of `connecting`, `ready`, `moving`
+ * or `stopped`. An emergency stop that did not get through ([stopError], the snapshot's
+ * `robotStopError`) comes before everything else, with or without a link report: the robot may
+ * still be moving. Otherwise null without a report or for a state this app does not know: no state
+ * is shown before the engine says so.
  */
-export function liveRobotStatus(robot: LiveRobotState | null | undefined): {key: ChatTextKey; tone: LiveTone} | null {
+export function liveRobotStatus(robot: LiveRobotState | null | undefined, stopError?: string | null): {key: ChatTextKey; tone: LiveTone} | null {
+  if (stopError) return {key: 'liveRobotStopFailed', tone: 'error'};
   if (!robot) return null;
   const byState = ROBOT_STATES[robot.state];
   if (byState && ROBOT_FINAL.has(robot.state)) return byState;
@@ -93,6 +104,15 @@ export function liveRobotStatus(robot: LiveRobotState | null | undefined): {key:
   if (byReason) return byReason;
   if (robot.state === 'moving' && robot.motion === 'robot_recover') return {key: 'liveRobotRecovering', tone: 'normal'};
   return byState ?? null;
+}
+
+/**
+ * The emergency stop button is on screen for the whole robot-mode conversation: from the settings
+ * read (`robotMode`), not from link reports, which are missing exactly while connecting, reconnecting
+ * or disconnected. A link report alone also shows it.
+ */
+export function liveRobotStopShown(state: Pick<LiveTalkState, 'robotMode' | 'robot'> | null | undefined): boolean {
+  return !!state && (state.robotMode === true || !!state.robot);
 }
 
 /** What the viewfinder's surface answered: `attached`, `idle`, or `error` with Taku Audio's code. */

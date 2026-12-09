@@ -7,6 +7,8 @@ export type LivePreviewState = {state: 'attached' | 'idle' | 'error'; code: stri
 type Props = ViewProps & {
   /** The Live video source is the camera: lend the surface to the Audio Engine. */
   active: boolean;
+  /** The snapshot's `cameraEpoch`: a change lends the surface again, as the engine lets go of it whenever the camera restarts. */
+  epoch?: number;
   /** Change it to ask the engine again after a refusal. */
   attempt?: number;
   onPreviewState?: (event: {nativeEvent: LivePreviewState}) => void;
