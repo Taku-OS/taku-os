@@ -17,8 +17,8 @@ bash system/shopping-observer/pixel-compat/build.sh
 The offline bridge checks compile the actual progress host and legacy receipt adapter.
 They cover one-use received leases, stale/disabled controls, fixed diagnostic fields,
 and preservation of the modern explicit-choice authorization boundary. The test-only
-JSON dependency is pinned by SHA-256 and reused from the local host-test cache when
-available; a missing cache is fetched from Maven Central. These checks do not bind a
+JSON dependency is pinned by SHA-256 and placed in the check's temporary directory.
+Set `TAKU_TEST_JSON_JAR` to a verified local copy for offline runs. These checks do not bind a
 device service, read a credential, capture an image, or start a model.
 
 The output is `out/shopping-observer-pixel-compat/TakuShoppingObserver.apk`.

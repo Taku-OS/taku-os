@@ -17,6 +17,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.taku.tryon.contract.LiveTryOnContract;
 
 /** Reads only the verified room/card nodes; chat messages and editable text never enter the snapshot. */
 public final class WindowSnapshot {
@@ -74,16 +75,21 @@ public final class WindowSnapshot {
 
     /** Passive observation must not replace an attached preview with another outfit suggestion. */
     static ReadResult readPassive(AccessibilityService service,String activityName,LivePage source) {
-        return read(service,activityName,false,source,true);
+        return read(service,activityName,false,source,true,false);
+    }
+
+    /** The native bridge may have focus while its 1px window leaves the LIVE room visible. */
+    static ReadResult readForAdmission(AccessibilityService service, String activityName) {
+        return read(service, activityName, false, null, false, true);
     }
 
     private static ReadResult read(AccessibilityService service,String activityName,boolean withLayout,
             LivePage offerSource) {
-        return read(service,activityName,withLayout,offerSource,false);
+        return read(service,activityName,withLayout,offerSource,false,false);
     }
 
     private static ReadResult read(AccessibilityService service,String activityName,boolean withLayout,
-            LivePage offerSource,boolean passive) {
+            LivePage offerSource,boolean passive,boolean admission) {
         if (Looper.myLooper() != Looper.getMainLooper()) return finish(absent("wrong_thread"),null,null);
         List<AccessibilityWindowInfo> windows = null;
         AccessibilityNodeInfo root = null;
@@ -101,7 +107,7 @@ public final class WindowSnapshot {
             if (windows == null || windows.size() > 64) return finish(absent("window_unavailable"),windows,root);
             if(passive && visibleTryOnPreview(service,windows,screen))
                 return finish(absent("try_on_preview"),windows,root);
-            AccessibilityWindowInfo selected = null, soleApp = null;
+            AccessibilityWindowInfo selected = null, soleApp = null, bridge = null;
             int appWindows = 0;
             for (AccessibilityWindowInfo window : windows) {
                 if (window == null || window.getDisplayId() != Display.DEFAULT_DISPLAY) continue;
@@ -110,13 +116,18 @@ public final class WindowSnapshot {
                 if (window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return finish(absent("keyboard_visible"),windows,root);
                 // System / accessibility overlays are intentionally ignored, including our non-focusable hint.
                 if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
-                appWindows++; soleApp = window;
                 if (window.isInPictureInPictureMode()) return finish(absent("picture_in_picture"),windows,root);
+                if (admission && bridge == null && isAdmissionBridge(window, bounds, screen)) {
+                    bridge = window;
+                    continue;
+                }
+                appWindows++; soleApp = window;
                 if (window.isActive() || window.isFocused()) selected = window;
             }
             if (appWindows != 1) return finish(absent("multiple_app_windows"),windows,root);
             boolean focused=selected!=null;
             if (!focused) selected=soleApp;
+            boolean bridgeAbove = bridge != null && bridge.getLayer() > selected.getLayer();
             Rect bounds = new Rect(); selected.getBoundsInScreen(bounds);
             if (bounds.width() < width * .90 || bounds.height() < height * .80
                     || Math.abs(bounds.left - screen.left) > width * .05
@@ -127,7 +138,8 @@ public final class WindowSnapshot {
             if (!SnapshotParser.TIKTOK_PACKAGES.contains(pkg)) return finish(absent("outside_tiktok"),windows,root);
             // Our own non-focusable progress can temporarily hide the active/focused flag.
             // Retain only the sole verified app-window identity; never promote it to a live page.
-            if (!focused) return finish(new ReadResult(null,"app_not_focused",selected.getId(),pkg),windows,root);
+            if (!focused && !bridgeAbove)
+                return finish(new ReadResult(null,"app_not_focused",selected.getId(),pkg),windows,root);
             List<SnapshotParser.Node> nodes = new ArrayList<>();
             Set<SnapshotParser.Node> seen = new HashSet<>();
             LiveFrameWindow.Builder geometry=withLayout?new LiveFrameWindow.Builder(selected.getId(),bounds):null;
@@ -171,6 +183,18 @@ public final class WindowSnapshot {
         } finally {
             if (root != null) root.recycle();
             if (windows != null) for (AccessibilityWindowInfo window : windows) if (window != null) window.recycle();
+        }
+    }
+
+    private static boolean isAdmissionBridge(AccessibilityWindowInfo window, Rect bounds, Rect screen) {
+        if (!(window.isActive() || window.isFocused()) || bounds.width() != 1 || bounds.height() != 1
+                || bounds.left - screen.left > screen.width() * .05 || bounds.top - screen.top > screen.height() * .15)
+            return false;
+        AccessibilityNodeInfo root = window.getRoot();
+        try {
+            return root != null && root.refresh() && LiveTryOnContract.TARGET_PACKAGE.equals(string(root.getPackageName()));
+        } finally {
+            if (root != null) root.recycle();
         }
     }
 

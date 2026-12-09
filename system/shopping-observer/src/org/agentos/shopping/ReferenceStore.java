@@ -4,6 +4,7 @@ package org.agentos.shopping;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -16,21 +17,21 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.taku.tryon.contract.LiveTryOnContract;
 
 /** Private, immutable JPEG handoff. Tokens and expiry do not survive process death. */
 final class ReferenceStore {
     static final String AUTHORITY = "org.agentos.shopping.reference";
-    static final long TTL_MS = 120_000;
     static final int MAX_BYTES = 3 * 1024 * 1024;
     private static final int MAX_ENTRIES = 4;
     private static final Map<String, Entry> entries = new LinkedHashMap<>();
     private static Handler cleanup;
 
-    record Entry(File file, File portraitFile, String host, String product, long expiresAt) {}
+    record Entry(File file, File portraitFile, long expiresAt, int readerUid) {}
     private ReferenceStore() {}
 
-    static synchronized String put(Context context, byte[] jpeg, byte[] portrait, LivePage page) throws IOException {
-        if (page == null || !validJpeg(jpeg) || (portrait != null && !validJpeg(portrait)))
+    static synchronized String put(Context context, byte[] jpeg, byte[] portrait) throws IOException {
+        if (!validJpeg(jpeg) || (portrait != null && !validJpeg(portrait)))
             throw new IOException("Invalid JPEG reference");
         Context app = context.getApplicationContext();
         purge(app);
@@ -47,10 +48,10 @@ final class ReferenceStore {
                 String first = entries.keySet().iterator().next();
                 drop(app, first, entries.remove(first));
             }
-            entries.put(token, new Entry(file, portraitFile, page.hostName(), page.productTitle(),
-                SystemClock.elapsedRealtime() + TTL_MS));
+            entries.put(token, new Entry(file, portraitFile,
+                SystemClock.elapsedRealtime() + LiveTryOnContract.REFERENCE_TTL_MS, -1));
             if (cleanup == null) cleanup = new Handler(Looper.getMainLooper());
-            cleanup.postDelayed(() -> purge(app), TTL_MS + 1);
+            cleanup.postDelayed(() -> purge(app), LiveTryOnContract.REFERENCE_TTL_MS + 1);
             stored = true;
             return token;
         } finally {
@@ -91,6 +92,25 @@ final class ReferenceStore {
             return null;
         }
         return entry;
+    }
+
+    static synchronized Entry grant(Context context, String token, int callerUid) {
+        Entry entry = get(context, token);
+        if (entry == null || entry.readerUid() != -1) return null;
+        long identity = Binder.clearCallingIdentity();
+        try {
+            context.grantUriPermission(LiveTryOnContract.TARGET_PACKAGE, uri(token), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (entry.portraitFile() != null)
+                context.grantUriPermission(LiveTryOnContract.TARGET_PACKAGE, portraitUri(token), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Entry granted = new Entry(entry.file(), entry.portraitFile(), entry.expiresAt(), callerUid);
+            entries.put(token, granted);
+            return granted;
+        } catch (RuntimeException unavailable) {
+            discard(context, token);
+            return null;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
     }
 
     private static boolean validFile(File file) {

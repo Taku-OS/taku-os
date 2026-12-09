@@ -62,18 +62,10 @@ public final class WindowSnapshotReadTest {
     }
     public static void main(String[] args)throws Exception {
         Looper.getMainLooper();
-        countedSampling();freshBoundaryChanges();geometryRules();windowRules();offerOcclusion();detailLiveContainer();giftLookupByContainer();currentTikTokLayout();tiktok48Layout();previewWindows();compatibilityAndOwnership();
+        countedSampling();admissionWindows();freshBoundaryChanges();geometryRules();windowRules();offerOcclusion();detailLiveContainer();giftLookupByContainer();currentTikTokLayout();tiktok48Layout();previewWindows();compatibilityAndOwnership();
         System.out.println(assertions+" window snapshot adapter assertions passed");
     }
     private static void countedSampling(){
-        Fixture baseline=new Fixture();
-        for(int frame=0;frame<3;frame++)for(int boundary=0;boundary<2;boundary++){
-            var page=WindowSnapshot.read(baseline.service,ACTIVITY).page();
-            check(page!=null&&LiveFrameWindow.read(baseline.service,page)!=null,"standalone baseline reads valid geometry");
-        }
-        check(baseline.service.windowReads==12&&baseline.window.rootRequests==12&&baseline.root.refreshes==12,
-            "old independent page/layout path reads and refreshes twelve roots for three frames");
-        check(baseline.queries()==102,"baseline repeats six geometry queries after each eleven-ID page read");
         Fixture merged=new Fixture();
         for(int frame=0;frame<3;frame++){
             var before=merged.read();var after=merged.read();
@@ -87,6 +79,36 @@ public final class WindowSnapshotReadTest {
         check(merged.queries()==66&&merged.root.idQueries.size()==11,"merged reads issue only the eleven existing ID queries");
         for(int count:merged.root.idQueries.values())check(count==6,"every ID is queried once per fresh boundary");
         check(merged.window.recycles==6&&merged.root.recycles==6,"every fresh window and selected root is recycled once");
+    }
+    private static void admissionWindows() {
+        Fixture f = new Fixture();
+        var source = WindowSnapshot.readForAdmission(f.service, ACTIVITY).page();
+        check(source != null, "ordinary focused LIVE room is eligible to redeem");
+        f.window.active = false; f.window.focused = false;
+        check(WindowSnapshot.readForAdmission(f.service, ACTIVITY).page() == null,
+            "an unfocused LIVE window cannot redeem by itself");
+
+        AccessibilityWindowInfo bridge = new AccessibilityWindowInfo();
+        bridge.id = 101; bridge.layer = 1;
+        bridge.bounds = new Rect(0, 24, 1, 25);
+        bridge.root = new AccessibilityNodeInfo();
+        bridge.root.packageName = "org.taku.tryon"; bridge.root.windowId = bridge.id;
+        f.service.windows.add(bridge);
+        var redeem = WindowSnapshot.readForAdmission(f.service, ACTIVITY).page();
+        check(redeem != null && redeem.hostKey().equals(source.hostKey()) && redeem.windowId() == source.windowId(),
+            "only the exact tiny Try-On bridge can preserve verification of the underlying room");
+        check(f.read().page() == null, "ordinary screenshot eligibility cannot use the redemption exception");
+        f.host("Next presenter");
+        check(!WindowSnapshot.readForAdmission(f.service, ACTIVITY).page().hostKey().equals(source.hostKey()),
+            "redeem observes the fresh room instead of reusing the captured presenter");
+        bridge.root.packageName = "other.app";
+        check(WindowSnapshot.readForAdmission(f.service, ACTIVITY).page() == null, "an unrelated overlay cannot redeem");
+        bridge.root.packageName = "org.taku.tryon";
+        bridge.bounds = new Rect(0, 24, 1080, 2400);
+        check(WindowSnapshot.readForAdmission(f.service, ACTIVITY).page() == null, "the full Try-On app cannot redeem");
+        bridge.bounds = new Rect(0, 24, 1, 25);
+        f.service.windows.remove(f.window);
+        check(WindowSnapshot.readForAdmission(f.service, ACTIVITY).page() == null, "a bridge alone cannot redeem");
     }
     private static void freshBoundaryChanges(){
         Fixture f=new Fixture();var before=f.read();

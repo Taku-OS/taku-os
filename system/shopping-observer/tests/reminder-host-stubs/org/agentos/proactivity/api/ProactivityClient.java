@@ -10,10 +10,11 @@ public final class ProactivityClient implements AutoCloseable {
     }
     public static ProactivityClient latest;
     public ObserverSpec registered;
+    public boolean subscribed;
     private final Listener listener;
     public ProactivityClient(Context context,Listener listener){this.listener=listener;latest=this;}
     public void connect(){listener.onConnected();}
-    public String register(ObserverSpec spec){registered=spec;return "request";}
+    public String register(ObserverSpec spec, boolean subscribe){registered=spec;subscribed=subscribe;return "request";}
     public String emit(String id,String event,String type,int revision){return "event";}
     public void receive(JSONObject message){listener.onMessage(message);}
     @Override public void close() {}

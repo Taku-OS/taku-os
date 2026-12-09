@@ -1456,8 +1456,10 @@ Call `tryOn` after the user's explicit request. It uses the verified current
 LIVE reference and the saved Outfit provider. Recognition and model usage may be
 billable. Use `retry` only after a new explicit user request.
 `select` opens the frozen-frame picker, or accepts paired integer `x` and
-`y` from 0 to 1000 for a point on that frame. `cancel` releases the observer
-preparation. See the setup guide for command results and fixed error codes.
+`y` from 0 to 1000 for a point on that frame. `cancel` releases active preparation or
+an open confirmation. It returns `no_active_attempt` when neither exists and leaves an
+invitation visible. `runtime_busy` means the command was still queued and did not run.
+See the setup guide for command results and fixed error codes.
 
 For a running preview, `content://org.taku.tryon.api`
 methods `minimize` and `expand` restore the existing preview without starting

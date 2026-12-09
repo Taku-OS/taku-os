@@ -15,6 +15,10 @@ import java.io.FileDescriptor;
 import java.io.PrintWriter;
 import java.util.Arrays;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -26,25 +30,58 @@ public final class ShoppingObserverService extends AccessibilityService {
     private static volatile ShoppingObserverService instance;
     private static volatile String displayStatus = "Enable Live Try-On Observer in accessibility settings";
     private static final AtomicBoolean MODEL_CALL_ACTIVE = new AtomicBoolean();
-    private static volatile long lastAcceptedReceiptAt = -1;
     public static boolean connected() { return instance != null && !instance.destroyed; }
     public static String status() { return displayStatus; }
+
+    /** Used on the main thread by the compatibility client for hosts without setup-only registration. */
+    public static boolean hasReminderPeer() {
+        ShoppingObserverService service = instance;
+        return service != null && (service.reminders != null || service.acceptedReminder != null);
+    }
 
     static Bundle command(String method, Bundle args) {
         ShoppingObserverService service = instance;
         if (service == null || service.destroyed) return reply(false, "service_not_connected");
-        if (Looper.myLooper() == Looper.getMainLooper()) return service.executeCommand(method, args);
-        java.util.concurrent.FutureTask<Bundle> task = new java.util.concurrent.FutureTask<>(() -> {
-            try { return service.executeCommand(method, args); }
-            catch (RuntimeException invalid) { return reply(false, "invalid_request"); }
-        });
-        service.main.post(task);
-        try { return task.get(3, java.util.concurrent.TimeUnit.SECONDS); }
-        catch (Exception unavailable) {
-            task.cancel(false); service.main.removeCallbacks(task);
+        try {
+            return service.runOnMain(() -> service.executeCommand(method, args));
+        } catch (TimeoutException unavailable) {
             return reply(false, "runtime_busy");
+        } catch (ExecutionException | RuntimeException invalid) {
+            return reply(false, "invalid_request");
         }
     }
+
+    static Bundle redeem(String token, String requestId, int callerUid, String signer) {
+        ShoppingObserverService service = instance;
+        if (service == null || service.destroyed) return reply(false, "invalid_admission");
+        try {
+            return service.runOnMain(() -> {
+                if (service.destroyed || !Preferences.enabled(service))
+                    return reply(false, "invalid_admission");
+                service.clearCache();
+                LivePage page = WindowSnapshot.readForAdmission(service, service.activityName).page();
+                return LiveAdmissionStore.redeemVerified(service, token, requestId, callerUid, signer, page);
+            });
+        } catch (TimeoutException | ExecutionException | RuntimeException invalid) {
+            return reply(false, "invalid_admission");
+        }
+    }
+
+    private Bundle runOnMain(Callable<Bundle> action) throws TimeoutException, ExecutionException {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try { return action.call(); }
+            catch (Exception failure) { throw new ExecutionException(failure); }
+        }
+        MainThreadRequest<Bundle> request = new MainThreadRequest<>(action);
+        if (!main.post(request)) throw new TimeoutException();
+        try {
+            return request.awaitStart(3, TimeUnit.SECONDS);
+        } catch (TimeoutException unavailable) {
+            main.removeCallbacks(request);
+            throw unavailable;
+        }
+    }
+
     static void requestAfterSettings() {
         ShoppingObserverService service = instance;
         if (service == null) return;
@@ -84,7 +121,8 @@ public final class ShoppingObserverService extends AccessibilityService {
         if ("cancel".equals(method)) {
             if (liveFrame != null) cancelLiveFrame(liveFrame);
             else if (failedLiveFrame != null) cancelLiveFrame(failedLiveFrame);
-            else cancelConfirmation();
+            else if (confirmation != null) cancelConfirmation();
+            else return reply(false, "no_active_attempt");
             return reply(true, "cancelled");
         }
         if ("tryOn".equals(method)) {
@@ -336,7 +374,7 @@ public final class ShoppingObserverService extends AccessibilityService {
             if (offer != null && !policy.isCurrent(offer, now())) { policy.dismiss(offer, now()); withdraw(); }
             if (offer != null || captureBusy || decisionBusy) return;
             phase = "watching"; displayStatus = page.hostName() + (page.hasProduct() ? " · Viewing a product" : " · No product card yet");
-            if (ObservationHistory.suppressed(this, page)) return;
+            if (ObservationHistory.suppressed(this)) return;
             if (!page.hasProduct() && ObservationHistory.visionCoolingDown(this)) return;
             if (page.hasProduct()) {
                 if (!classification) {
@@ -573,7 +611,7 @@ public final class ShoppingObserverService extends AccessibilityService {
         if (reminders != null && (reminders.connected || now() - lastConnect < 5000)) return;
         withdraw(); lastConnect = now();
         final long connectionLife = lifecycle;
-        reminders = new ReminderConnection(this, new ReminderConnection.Listener() {
+        reminders = new ReminderConnection(this, true, new ReminderConnection.Listener() {
             public void authorizationRevoked() {
                 if (destroyed || connectionLife != lifecycle) return;
                 if (capturedOutfit != null || liveFrame != null || failedLiveFrame != null)
@@ -591,6 +629,11 @@ public final class ShoppingObserverService extends AccessibilityService {
                     if (confirmation != null) { confirmation.close(); confirmation = null; }
                 }
             }
+            public void eventRejected() {
+                if (destroyed || connectionLife != lifecycle || offer == null) return;
+                policy.dismiss(offer, now()); offer = null; eventId = ""; phase = "watching";
+                displayStatus = "Reminder service could not accept the suggestion";
+            }
             public void event(String type, JSONObject receipt) {
                 boolean accepting="accepted".equals(type);
                 if(accepting)traceAcceptance("receipt","received");
@@ -601,12 +644,11 @@ public final class ShoppingObserverService extends AccessibilityService {
                 if (type.equals("published")) {
                     if (!refreshDisplayedOffer(offer)) { withdraw(); return; }
                     if (policy.published(offer, now())) {
-                        ObservationHistory.published(ShoppingObserverService.this, offer.page()); published++; phase = "suggesting";
+                        ObservationHistory.published(ShoppingObserverService.this); published++; phase = "suggesting";
                         displayStatus = policy.classificationResult() == ProductTypeAnswer.Result.UNKNOWN
                             ? "Product type is uncertain. An outfit suggestion is shown." : "Clothing detected. A try-on suggestion is shown.";
                     }
                 } else if (type.equals("accepted")) {
-                    lastAcceptedReceiptAt = now();
                     if (ReminderConnection.isTryOnAcceptance(receipt)) {
                         LiveFrameProgressHost.Session presentation;
                         try { presentation = LiveFrameProgressHost.session(receipt); }
@@ -1072,7 +1114,7 @@ public final class ShoppingObserverService extends AccessibilityService {
         }
         String reference = null;
         try {
-            reference = ReferenceStore.put(this, ready.garment(), ready.portrait(), session.source());
+            reference = ReferenceStore.put(this, ready.garment(), ready.portrait());
             if (!session.complete(now())) throw new IllegalStateException();
             LiveTryOnHandoff.openDirect(this, reference, session, ready.target());
             referenceCaptures++; liveFrameHandoffs++;
@@ -1290,39 +1332,38 @@ public final class ShoppingObserverService extends AccessibilityService {
             && (candidate.kind() != ObservationPolicy.Kind.VISION || Preferences.vision(this));
     }
     private void screenshotForVision(ObservationPolicy.Candidate candidate) {
-        final boolean vision = true;
-        if (captureBusy || !refreshCurrent(candidate)) { if (vision) policy.resolveVision(candidate, false, now()); return; }
+        if (captureBusy || !refreshCurrent(candidate)) { policy.resolveVision(candidate, false, now()); return; }
         captureBusy = true; final long requestLife = lifecycle;
         try {
             takeScreenshotOfWindow(candidate.page().windowId(), getMainExecutor(), new TakeScreenshotCallback() {
                 public void onSuccess(ScreenshotResult shot) {
                     if (!alive(candidate, requestLife)) {
                         shot.getHardwareBuffer().close(); captureBusy = false;
-                        if (vision) policy.resolveVision(candidate, false, now()); return;
+                        policy.resolveVision(candidate, false, now()); return;
                     }
                     try { work.execute(() -> {
                         byte[] jpeg = null;
-                        try { jpeg = ScreenshotCodec.encode(shot, vision ? 960 : 1920, vision ? 220000 : 3 * 1024 * 1024); }
+                        try { jpeg = ScreenshotCodec.encode(shot, 960, 220_000); }
                         catch (Exception | OutOfMemoryError ignored) {}
                         final byte[] ready = jpeg;
                         main.post(() -> {
                             captureBusy = false;
                             if (ready == null || !alive(candidate, requestLife) || !refreshCurrent(candidate)) {
-                                if (vision) policy.resolveVision(candidate, false, now()); stale++; return;
+                                policy.resolveVision(candidate, false, now()); stale++; return;
                             }
                             captures++;
                             analyze(candidate, ready, requestLife);
                         });
-                    }); } catch (RuntimeException rejected) { shot.getHardwareBuffer().close(); captureBusy = false; if (vision) policy.resolveVision(candidate, false, now()); }
+                    }); } catch (RuntimeException rejected) { shot.getHardwareBuffer().close(); captureBusy = false; policy.resolveVision(candidate, false, now()); }
                 }
                 public void onFailure(int errorCode) {
                     captureBusy = false;
-                    if (vision) policy.resolveVision(candidate, false, now());
+                    policy.resolveVision(candidate, false, now());
                     if (!destroyed && lifecycle == requestLife) { phase = "capture_failed"; displayStatus = "Could not capture the current screen. This check has stopped."; }
                 }
             });
         } catch (RuntimeException unavailable) {
-            captureBusy = false; if (vision) policy.resolveVision(candidate, false, now()); displayStatus = "Screen capture is unavailable";
+            captureBusy = false; policy.resolveVision(candidate, false, now()); displayStatus = "Screen capture is unavailable";
         }
     }
     private void analyze(ObservationPolicy.Candidate candidate, byte[] image, long requestLife) {
@@ -1358,6 +1399,7 @@ public final class ShoppingObserverService extends AccessibilityService {
         offer = null; eventId = "";
     }
     private void reset(String message) {
+        LiveAdmissionStore.clear();
         if (liveFrame != null) { liveFrame.cancel(); liveFrame = null; }
         liveFrameCandidate = null; liveFrameEventId = "";
         livePresentationSession = null;
@@ -1376,7 +1418,7 @@ public final class ShoppingObserverService extends AccessibilityService {
         LivePage page = policy.currentPage();
         out.println("live=" + (page != null) + " hasProduct=" + (page != null && page.hasProduct()) + " generation=" + policy.generation());
         out.println("verifiedLiveWindowId=" + lastVerifiedLiveWindowId + " verifiedLiveWindowRemoved=" + verifiedLiveWindowRemoved);
-        out.println("historySuppressed=" + (page != null && ObservationHistory.suppressed(this, page)));
+        out.println("historySuppressed=" + (page != null && ObservationHistory.suppressed(this)));
         out.println("reads=" + reads + " captures=" + captures + " visionRequests=" + visionRequests + " referenceCaptures=" + referenceCaptures);
         out.println("classificationRequests=" + classificationRequests + " classificationCacheHits=" + classificationCacheHits
             + " classificationStatus=" + classificationStatus + " modelCallActive=" + MODEL_CALL_ACTIVE.get());

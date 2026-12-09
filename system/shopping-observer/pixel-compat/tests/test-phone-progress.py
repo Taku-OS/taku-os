@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Actual phone factory + main progress callbacks + fixed diagnostics. No device/model work."""
 from pathlib import Path
-import ast, os, subprocess, tempfile
+import ast, os, subprocess, sys, tempfile
 
 here = Path(__file__).resolve().parents[1]
 root = here.parents[2]
@@ -90,7 +90,7 @@ public final class PixelSystemProgressTest {
  }
 }'''
 })
-json_jar = module / 'out/test-deps/json-20240303.jar'
+json_jar = Path(sys.argv[1]).resolve(strict=True)
 home = os.environ.get('JAVA_HOME')
 javac = str(Path(home) / 'bin/javac') if home else 'javac'
 java = str(Path(home) / 'bin/java') if home else 'java'

@@ -1,7 +1,7 @@
 package org.agentos.proactivity;
 
 import android.content.Context;
-import java.nio.file.Files;
+import java.nio.file.Path;
 import org.agentos.proactivity.api.*;
 import org.agentos.surfaces.SurfaceSpec;
 import org.json.JSONObject;
@@ -37,7 +37,7 @@ public final class PromptContractTest {
             && card.actions().get(1).equals(new SurfaceSpec.Action("accept","Try on",true)));
         check(PromptPresentation.accepts(old,"accept") && !PromptPresentation.accepts(old,"cancel"));
         check(PromptPresentation.accepts(prompt,"accept") && PromptPresentation.accepts(prompt,"cancel") && !PromptPresentation.accepts(prompt,"launch"));
-        Context context=new Context(Files.createTempDirectory("proactivity-prompt-test-").toFile());
+        Context context=new Context(Path.of(args[0]).toFile());
         RegistryStore store=new RegistryStore(context);String key="example.app/"+old.id();
         JSONObject row=store.register("example.app","signer",1,old);long first=row.getLong("pendingRevision");
         check(!RegistryStore.active(row));store.approve(key,first);check(RegistryStore.active(store.item(key)));
@@ -53,6 +53,12 @@ public final class PromptContractTest {
         check(new RegistryStore(context).item(key).toString().equals(row.toString()));
         store.rollback(key,edited);row=store.item(key);check(RegistryStore.activeSpec(row).equals(prompt));
         store.rollback(key,row.getLong("activeRevision"));check(RegistryStore.activeSpec(store.item(key)).prompt().equals(prompt.prompt()));
+        store.offered(key,new JSONObject(),8,10_000,100_000);
+        row=new RegistryStore(context).item(key);
+        check(RegistryStore.lastOfferAge(row,8,10_500,50_000)==500);
+        check(RegistryStore.lastOfferAge(row,8,71_000,50_000)==61_000);
+        check(RegistryStore.lastOfferAge(row,9,10,100_100)==100);
+        check(RegistryStore.lastOfferAge(row,9,10,50_000)==-1);
         System.out.println(assertions+" proactivity prompt contract/approval assertions passed (offline; no model, emulator or ROM validation)");
     }
 }

@@ -38,7 +38,7 @@ The outer object has exactly four fields; `args` is validated strictly for each 
 | Operation | `args` | Result |
 | --- | --- | --- |
 | `capabilities` | `{}` | `version=1`, `observerKind=settled_event`, at most 4 observers per package, at most 16 context records, `promptTypes=["hint","choice"]`, `promptActionIds=["accept","cancel"]`, `imageDecision=false`, `agentExecution=false` |
-| `register` | `{spec: ObserverSpec}` | Saves or idempotently returns the caller's registration state; new or changed declarations and installed code version changes await user confirmation |
+| `register` | `{spec: ObserverSpec, subscribe?: boolean}` | Saves or idempotently returns the caller's registration state; new or changed declarations and installed code version changes await user confirmation. Use `subscribe: false` for settings to register without replacing the peer that receives callbacks. Omission preserves normal subscription. |
 | `event` | `{observerId,eventId,eventType,pageRevision}` | `{accepted,duplicate,policyRevision,producerCodeVersion}`; accepted here means the event entered the queue, distinct from a user tap callback |
 | `inspect` | `{observerId}` | Returns only the caller's registration, authorization, policy history, and bounded activity records |
 | `disconnect` | `{}` | Unsubscribes this caller's current reply Binder and revokes its pending candidates and hints; returns `{}` |

@@ -131,8 +131,19 @@ final class RegistryStore {
         });
     }
     void trace(String key,String type,JSONObject details) throws Exception {change(key,(next,row)->addTrace(row,type,details));}
-    void offered(String key,JSONObject details) throws Exception {
-        change(key,(next,row)->{row.put("lastOfferWall",System.currentTimeMillis());addTrace(row,"published",details);});
+    void offered(String key,JSONObject details,int boot,long elapsed,long wall) throws Exception {
+        change(key,(next,row)->{
+            row.put("lastOfferWall",wall).put("lastOfferElapsed",elapsed).put("lastOfferBoot",boot);
+            addTrace(row,"published",details);
+        });
+    }
+    static long lastOfferAge(JSONObject row,int boot,long elapsed,long wall) {
+        if(boot>=0 && boot==row.optInt("lastOfferBoot",-1)) {
+            long previous=row.optLong("lastOfferElapsed",-1);
+            return previous>=0 && elapsed>=previous ? elapsed-previous : -1;
+        }
+        long previous=row.optLong("lastOfferWall",0);
+        return previous>0 && wall>=previous ? wall-previous : -1;
     }
     private static void addTrace(JSONObject row,String type,JSONObject details) throws Exception {
         JSONArray trace=row.getJSONArray("trace");trace.put(new JSONObject().put("type",type)

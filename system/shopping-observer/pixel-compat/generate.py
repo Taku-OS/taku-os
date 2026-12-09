@@ -44,8 +44,13 @@ client=replace_once(client,'hostUid=context.getPackageManager().getApplicationIn
         ObserverLinkDiagnostic.host(hostUid);''')
 client=replace_once(client,'if(!bound)throw new IllegalStateException("Proactivity host unavailable");',
     'ObserverLinkDiagnostic.bound(bound);\n        if(!bound)throw new IllegalStateException("Proactivity host unavailable");')
-client=replace_once(client,'return request("register",new JSONObject().put("spec",ProactivityWire.spec(spec)));',
-    'ObserverLinkDiagnostic.stage("register_send_begin");\n        try { String result=request("register",new JSONObject().put("spec",PixelLegacyProactivity.spec(spec, hostVersion, hostVersionName, surfacesVersion)));ObserverLinkDiagnostic.stage("register_send_success");return result; }\n        catch(Exception error){ObserverLinkDiagnostic.failure("register_send",error);throw error;}')
+client=replace_once(client,'JSONObject arguments = new JSONObject().put("spec", ProactivityWire.spec(spec));',
+    'JSONObject arguments = new JSONObject().put("spec", PixelLegacyProactivity.spec(spec, hostVersion, hostVersionName, surfacesVersion));')
+client=replace_once(client,'if (!subscribe) arguments.put("subscribe", false);',
+    '''// The development host may not support setup-only registration.
+        if (!subscribe && org.agentos.shopping.ShoppingObserverService.hasReminderPeer()) return inspect(spec.id());''')
+client=replace_once(client,'return request("register", arguments);',
+    'ObserverLinkDiagnostic.stage("register_send_begin");\n        try { String result=request("register",arguments);ObserverLinkDiagnostic.stage("register_send_success");return result; }\n        catch(Exception error){ObserverLinkDiagnostic.failure("register_send",error);throw error;}')
 client=replace_once(client,'    private static void main() {','''    private long surfacesVersion() {
         try {
             return context.getPackageManager().getPackageInfo("org.agentos.surfaces",0).getLongVersionCode();
@@ -61,8 +66,8 @@ client=replace_once(client,'main();if(remote!=null)try{request("disconnect",new 
 
 reminder=(ROOT/'system/shopping-observer/src/org/agentos/shopping/ReminderConnection.java').read_text()
 reminder=replace_once(reminder,'public void onConnected() {','public void onConnected() {\n                ObserverLinkDiagnostic.stage("reminder_connected");')
-reminder=replace_once(reminder,'catch (Exception unavailable) { listener.state(false, "Reminder service is unavailable"); }',
-    'catch (Exception unavailable) { ObserverLinkDiagnostic.failure("reminder_register",unavailable);listener.state(false, "Reminder service is unavailable"); }')
+reminder=replace_once(reminder,'catch (Exception unavailable) { connected = false; listener.state(false, "Reminder service is unavailable"); }',
+    'catch (Exception unavailable) { ObserverLinkDiagnostic.failure("reminder_register",unavailable);connected = false; listener.state(false, "Reminder service is unavailable"); }')
 reminder=replace_once(reminder,'public void onMessage(JSONObject message) {',
     'public void onMessage(JSONObject message) {\n                ObserverLinkDiagnostic.receipt("reminder_receipt",message,true);')
 reminder=replace_once(reminder,'public void onDisconnected() {',

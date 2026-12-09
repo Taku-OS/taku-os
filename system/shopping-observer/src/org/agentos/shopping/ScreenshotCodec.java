@@ -24,21 +24,6 @@ public final class ScreenshotCodec {
 
     /** Takes ownership of the screenshot HardwareBuffer and closes it on every return/error path. */
     public static byte[] encode(AccessibilityService.ScreenshotResult shot, int maxEdge, int maxBytes) throws IOException {
-        return encode(shot, null, null, maxEdge, maxBytes);
-    }
-
-    /**
-     * Takes ownership of the screenshot HardwareBuffer and encodes only the verified image rect.
-     * Both rectangles are screen coordinates. Capture bounds describe the screenshot's domain
-     * (the display for product references), so window surface/shadow padding is never inferred.
-     */
-    public static byte[] encodeProduct(AccessibilityService.ScreenshotResult shot, Rect windowBounds,
-                                       Rect imageBounds, int maxEdge, int maxBytes) throws IOException {
-        return encode(shot, windowBounds, imageBounds, maxEdge, maxBytes);
-    }
-
-    private static byte[] encode(AccessibilityService.ScreenshotResult shot, Rect windowBounds,
-                                 Rect imageBounds, int maxEdge, int maxBytes) throws IOException {
         if (shot == null) throw new IOException("screenshot_unavailable");
         HardwareBuffer buffer = shot.getHardwareBuffer();
         Bitmap hardware = null, software = null, working = null;
@@ -59,14 +44,6 @@ public final class ScreenshotCodec {
             software = hardware.copy(Bitmap.Config.ARGB_8888, false);
             if (software == null) throw new IOException("screenshot_unavailable");
             Rect source = new Rect(0, 0, software.getWidth(), software.getHeight());
-            if (windowBounds != null || imageBounds != null) {
-                if (windowBounds == null || imageBounds == null) throw new IOException("invalid_product_bounds");
-                ScreenshotCrop.Bounds mapped = ScreenshotCrop.map(windowBounds.left, windowBounds.top,
-                    windowBounds.right, windowBounds.bottom, imageBounds.left, imageBounds.top,
-                    imageBounds.right, imageBounds.bottom, software.getWidth(), software.getHeight());
-                if (mapped == null) throw new IOException("product_bounds_mismatch");
-                source.set(mapped.left(), mapped.top(), mapped.right(), mapped.bottom());
-            }
             float scale = Math.min(1f, (float) maxEdge / Math.max(source.width(), source.height()));
             int width = Math.max(1, Math.round(source.width() * scale));
             int height = Math.max(1, Math.round(source.height() * scale));

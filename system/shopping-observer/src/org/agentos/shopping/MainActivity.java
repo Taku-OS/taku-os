@@ -133,7 +133,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         started = true;
-        connection = new ReminderConnection(this, new ReminderConnection.Listener() {
+        connection = new ReminderConnection(this, false, new ReminderConnection.Listener() {
             public void state(boolean allowed, String message) {
                 if (started) reminders.setText(allowed ? "Try-on reminders are allowed" : "Try-on reminders are not allowed yet. Complete the setup below.");
             }

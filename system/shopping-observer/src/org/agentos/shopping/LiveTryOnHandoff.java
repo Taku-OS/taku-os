@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.shopping;
 
-import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -36,15 +35,11 @@ final class LiveTryOnHandoff {
             .putExtra(LiveTryOnContract.EXPIRES_AT_ELAPSED_MS, admission.expiresAt())
             .putExtra(LiveTryOnContract.CATEGORY, admission.category())
             .putExtra(LiveTryOnContract.PROMPT, admission.prompt())
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        intent.setClipData(ClipData.newRawUri("LIVE outfit reference", image));
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
-            context.grantUriPermission(PACKAGE, image, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             context.startActivity(intent);
         } catch (RuntimeException unavailable) {
             LiveAdmissionStore.discard(admission.token());
-            try { context.revokeUriPermission(PACKAGE, image, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
-            catch (RuntimeException ignored) { }
             throw unavailable;
         }
     }

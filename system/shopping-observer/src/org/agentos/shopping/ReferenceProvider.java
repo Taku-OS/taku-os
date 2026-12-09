@@ -14,7 +14,6 @@ import android.os.Process;
 import android.provider.OpenableColumns;
 import java.io.File;
 import java.io.FileNotFoundException;
-import org.taku.tryon.contract.LiveTryOnContract;
 
 /** A single-token read grant, not a filesystem or directory API. */
 public final class ReferenceProvider extends ContentProvider {
@@ -30,21 +29,13 @@ public final class ReferenceProvider extends ContentProvider {
         Uri expected = portrait ? ReferenceStore.portraitUri(token) : ReferenceStore.uri(token);
         if (!expected.equals(uri)) throw new FileNotFoundException("Unknown reference");
         int caller = Binder.getCallingUid();
-        if (caller != Process.myUid()) {
-            if (getContext().checkUriPermission(uri, Binder.getCallingPid(), caller,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED)
-                throw new SecurityException("A read grant is required");
-            if (portrait) {
-                try {
-                    if (getContext().getPackageManager().getPackageUid(LiveTryOnContract.TARGET_PACKAGE, 0) != caller)
-                        throw new SecurityException("Unexpected portrait reader");
-                } catch (PackageManager.NameNotFoundException unavailable) {
-                    throw new SecurityException("Unexpected portrait reader");
-                }
-            }
-        }
+        if (caller != Process.myUid() && getContext().checkUriPermission(uri, Binder.getCallingPid(), caller,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED)
+            throw new SecurityException("A read grant is required");
         ReferenceStore.Entry entry = ReferenceStore.get(getContext(), token);
         if (entry == null) throw new FileNotFoundException("Reference expired");
+        if (caller != Process.myUid() && entry.readerUid() != caller)
+            throw new SecurityException("Unexpected reference reader");
         File file = portrait ? entry.portraitFile() : entry.file();
         if (file == null) throw new FileNotFoundException("Portrait unavailable");
         return file;

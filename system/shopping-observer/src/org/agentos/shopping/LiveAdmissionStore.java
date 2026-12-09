@@ -2,11 +2,8 @@
 package org.agentos.shopping;
 
 import android.content.Context;
-import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.net.Uri;
-import android.os.Binder;
 import android.os.Bundle;
 import android.os.SystemClock;
 import java.security.MessageDigest;
@@ -37,27 +34,30 @@ final class LiveAdmissionStore {
             PackageInfo app = context.getPackageManager().getPackageInfo(LiveTryOnContract.TARGET_PACKAGE,
                 PackageManager.GET_SIGNING_CERTIFICATES);
             if (app.applicationInfo == null || callerUid != app.applicationInfo.uid) return denied();
-            AdmissionPolicy.Entry entry = POLICY.redeem(request.getString(LiveTryOnContract.ADMISSION_TOKEN),
-                request.getString(LiveTryOnContract.REQUEST_ID), callerUid, signer(app), SystemClock.elapsedRealtime());
-            if (entry == null) return denied();
-            ReferenceStore.Entry reference = ReferenceStore.get(context, entry.reference());
-            if (reference == null) return denied();
-            Bundle result = ShoppingObserverService.reply(true, "redeemed");
-            result.putString(LiveTryOnContract.REFERENCE_URI, ReferenceStore.uri(entry.reference()).toString());
-            result.putString(LiveTryOnContract.CATEGORY, entry.category()); result.putString(LiveTryOnContract.PROMPT, entry.prompt());
-            result.putString(LiveTryOnContract.REQUEST_ID, entry.requestId());
-            result.putLong(LiveTryOnContract.EXPIRES_AT_ELAPSED_MS, entry.expiresAt());
-            if (reference.portraitFile() != null) {
-                Uri portrait = ReferenceStore.portraitUri(entry.reference());
-                long identity = Binder.clearCallingIdentity();
-                try { context.grantUriPermission(LiveTryOnContract.TARGET_PACKAGE, portrait, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
-                finally { Binder.restoreCallingIdentity(identity); }
-                result.putString(LiveTryOnContract.PORTRAIT_REFERENCE_URI, portrait.toString());
-            }
-            return result;
+            return ShoppingObserverService.redeem(request.getString(LiveTryOnContract.ADMISSION_TOKEN),
+                request.getString(LiveTryOnContract.REQUEST_ID), callerUid, signer(app));
         } catch (Exception unavailable) { return denied(); }
     }
+
+    /** Runs on the observer main thread immediately after a fresh accessibility read. */
+    static Bundle redeemVerified(Context context, String token, String requestId, int callerUid, String signer, LivePage page) {
+        AdmissionPolicy.Entry entry = POLICY.redeem(token, requestId, callerUid, signer, page, SystemClock.elapsedRealtime());
+        if (entry == null) return denied();
+        ReferenceStore.Entry reference = ReferenceStore.grant(context, entry.reference(), callerUid);
+        if (reference == null) return denied();
+        Bundle result = ShoppingObserverService.reply(true, "redeemed");
+        result.putString(LiveTryOnContract.REFERENCE_URI, ReferenceStore.uri(entry.reference()).toString());
+        result.putString(LiveTryOnContract.CATEGORY, entry.category());
+        result.putString(LiveTryOnContract.PROMPT, entry.prompt());
+        result.putString(LiveTryOnContract.REQUEST_ID, entry.requestId());
+        result.putLong(LiveTryOnContract.EXPIRES_AT_ELAPSED_MS, entry.expiresAt());
+        if (reference.portraitFile() != null)
+            result.putString(LiveTryOnContract.PORTRAIT_REFERENCE_URI, ReferenceStore.portraitUri(entry.reference()).toString());
+        return result;
+    }
+
     static void discard(String token) { POLICY.discard(token); }
+    static void clear() { POLICY.clear(); }
     private static Bundle denied() { return ShoppingObserverService.reply(false, "invalid_admission"); }
     private static String signer(PackageInfo app) throws Exception {
         if (app.signingInfo == null) throw new SecurityException("missing_signer");

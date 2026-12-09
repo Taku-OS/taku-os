@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.shopping;
 
-import android.accessibilityservice.AccessibilityService;
 import android.graphics.Rect;
-import android.view.Display;
 import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.List;
 
 /** Current TikTok adapter geometry. The actual native product bar is excluded, never used as a reference. */
@@ -30,7 +27,7 @@ final class LiveFrameWindow {
         }
         void include(String id,List<AccessibilityNodeInfo> found) {
             if(!IDS.contains(id)||found==null)return;
-            // Count the raw matches, including invisible/duplicate nodes, just as the standalone read did.
+            // Count raw matches, including invisible and duplicate nodes.
             if(found.size()>16){valid=false;return;}
             for(AccessibilityNodeInfo node:found)if(node!=null&&node.isVisibleToUser()) {
                 Rect box=new Rect();node.getBoundsInScreen(box);
@@ -44,30 +41,6 @@ final class LiveFrameWindow {
         Layout build() {
             return !valid||end-start<256?null:new Layout(windowId,bounds.left,bounds.top,bounds.right,bounds.bottom,start,end);
         }
-    }
-    static Layout read(AccessibilityService service,LivePage page) {
-        if(page==null)return null;
-        List<AccessibilityWindowInfo> windows=null;AccessibilityNodeInfo root=null;
-        try {
-            windows=service.getWindows();if(windows==null)return null;
-            AccessibilityWindowInfo selected=null;
-            for(AccessibilityWindowInfo window:windows)if(window!=null&&window.getDisplayId()==Display.DEFAULT_DISPLAY
-                    &&window.getId()==page.windowId()&&(window.isActive()||window.isFocused()))selected=window;
-            if(selected==null)return null;
-            Rect bounds=new Rect();selected.getBoundsInScreen(bounds);
-            if(bounds.width()<=0||bounds.height()<=bounds.width())return null;
-            root=selected.getRoot();if(root==null||!root.refresh()||!page.packageName().contentEquals(root.getPackageName()))return null;
-            Builder geometry=new Builder(page.windowId(),bounds);
-            for(String id:IDS) {
-                List<AccessibilityNodeInfo> found=root.findAccessibilityNodeInfosByViewId(page.packageName()+":id/"+id);
-                if(found==null)continue;
-                try {
-                    geometry.include(id,found);
-                } finally {for(AccessibilityNodeInfo node:found)if(node!=null)node.recycle();}
-            }
-            return geometry.build();
-        } catch(RuntimeException unreadable){return null;}
-        finally {if(root!=null)root.recycle();if(windows!=null)for(AccessibilityWindowInfo window:windows)if(window!=null)window.recycle();}
     }
     private LiveFrameWindow(){}
 }
