@@ -46,7 +46,7 @@ MISC = "avb_enable=true\navb_vbmeta_key_path=external/avb/test/data/testkey_rsa4
 
 
 FAKE_TOOL = """#!__PYTHON__
-import hashlib, os, pathlib, sys
+import hashlib, json, os, pathlib, sys
 name = pathlib.Path(sys.argv[0]).name
 cmd = name + (":" + sys.argv[1] if name == "avbtool" and len(sys.argv) > 1 else "")
 if os.environ.get("TAKU_SIGN_TEST_FAIL") == cmd:
@@ -54,10 +54,25 @@ if os.environ.get("TAKU_SIGN_TEST_FAIL") == cmd:
     raise SystemExit(2)
 if name == "apksigner":
     path = pathlib.Path(sys.argv[-1])
-    cert = (os.environ.get("TAKU_SIGN_TEST_PLATFORM_SHA")
-            if path.read_bytes() in (b"framework", b"agent")
-            else os.environ.get("TAKU_SIGN_TEST_RELEASE_SHA", "r" * 64))
+    raw = path.read_bytes()
+    if raw in (b"framework", b"agent"):
+        cert = os.environ.get("TAKU_SIGN_TEST_PLATFORM_SHA")
+    elif raw == b"ime":
+        cert = os.environ.get("TAKU_SIGN_TEST_IME_SHA", "i" * 64)
+    else:
+        cert = os.environ.get("TAKU_SIGN_TEST_RELEASE_SHA", "r" * 64)
     print(f"Signer #1 certificate SHA-256 digest: {cert}")
+elif name == "aapt2":
+    signers = os.environ.get("TAKU_SIGN_TEST_IME_SIGNERS")
+    if signers is None:
+        signers = json.dumps([os.environ.get("TAKU_SIGN_TEST_IME_SHA", "i" * 64)])
+    signers_list = json.loads(signers)
+    print("Binary APK")
+    print("Package name=org.agentos.assistant id=7f")
+    print("  type array id=01 entryCount=1")
+    print("    resource 0x7f010000 array/ime_reply_signers")
+    print(f"      () (array) size={len(signers_list)}")
+    print(f"        {json.dumps(signers_list)}")
 elif name == "check_ota_package_signature":
     print("Whole package signature VERIFIED")
     if not os.environ.get("TAKU_SIGN_TEST_MISSING_PAYLOAD"):
@@ -111,11 +126,11 @@ def _install_fake_tools(source: Path) -> dict[str, Path]:
     host_bin = source / "out/host/linux-x86/bin"
     host_bin.mkdir(parents=True, exist_ok=True)
     for name in ("sign_target_files_apks", "ota_from_target_files", "img_from_target_files",
-                 "apksigner", "check_ota_package_signature", "avbtool"):
+                 "apksigner", "check_ota_package_signature", "avbtool", "aapt2"):
         tool = host_bin / name
         tool.write_text(FAKE_TOOL.replace("__PYTHON__", sys.executable))
         tool.chmod(0o755)
-    return {name: host_bin / name for name in ("apksigner", "check_ota_package_signature", "avbtool")}
+    return {name: host_bin / name for name in ("apksigner", "check_ota_package_signature", "avbtool", "aapt2")}
 
 
 def plan(apkcerts: str = APKCERTS) -> dict:
@@ -126,14 +141,20 @@ class ReleaseSigningTests(unittest.TestCase):
     def test_required_keys_follow_the_target_metadata(self) -> None:
         result = plan()
         self.assertEqual(result["problems"], [])
-        self.assertEqual(result["keys"], ["platform", "releasekey", "shared"])
+        self.assertEqual(result["keys"], ["ime", "platform", "releasekey", "shared"])
         self.assertEqual(result["apex"], ["com.android.tzdata.apex"])
         self.assertEqual(result["avbPartitions"], ["boot", "vbmeta"])
-        self.assertEqual(result["presigned"], ["TakuInputMethod.apk", "com.google.mainline.apex"])
+        self.assertEqual(result["presigned"], ["com.google.mainline.apex"])
+        self.assertEqual(result["independentPresigned"], {"TakuInputMethod.apk": "ime"})
+
+        no_ime = plan("\n".join(line for line in APKCERTS.splitlines() if "TakuInputMethod.apk" not in line))
+        self.assertEqual(no_ime["keys"], ["platform", "releasekey", "shared"])
+        self.assertEqual(no_ime["independentPresigned"], {})
 
     def test_takuagent_is_resigned_with_the_platform_key(self) -> None:
         arguments = SIGN.sign_arguments(Path("/keys"), plan())
         self.assertIn("TakuAgent.apk=/keys/platform", arguments)
+        self.assertIn("TakuInputMethod.apk=/keys/ime", arguments)
         self.assertIn("com.android.tzdata.apex=/keys/apex/com.android.tzdata.pem", arguments)
         self.assertEqual(arguments[arguments.index("--avb_vbmeta_key") + 1], "/keys/avb.pem")
         self.assertEqual(arguments[:3], ["-o", "-d", "/keys"])
@@ -315,6 +336,8 @@ class ReleaseSigningTests(unittest.TestCase):
                 archive.writestr("SYSTEM/etc/security/otacerts.zip", otacerts_buf.getvalue())
                 archive.writestr("SYSTEM/framework/framework-res.apk", b"framework")
                 archive.writestr("SYSTEM_EXT/priv-app/TakuAgent/TakuAgent.apk", b"agent")
+                archive.writestr("SYSTEM_EXT/app/TakuInputMethod/TakuInputMethod.apk", b"ime")
+                archive.writestr("SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk", b"assistant")
                 archive.writestr("IMAGES/vbmeta.img", vbmeta_img)
                 archive.writestr("IMAGES/boot.img", boot_img)
 
@@ -333,6 +356,7 @@ class ReleaseSigningTests(unittest.TestCase):
             env_patch = {
                 "TAKU_SIGN_TEST_RELEASE_SHA": certs["releasekey"],
                 "TAKU_SIGN_TEST_PLATFORM_SHA": certs["platform"],
+                "TAKU_SIGN_TEST_IME_SHA": certs["ime"],
             }
             with mock.patch.dict(os.environ, env_patch):
                 rc = SIGN.main([
@@ -346,6 +370,8 @@ class ReleaseSigningTests(unittest.TestCase):
             evidence = json.loads((out_dir / "release-signing.json").read_text())
             self.assertTrue(evidence["verifyOnly"])
             self.assertTrue(evidence["ota"]["signatureVerified"])
+            self.assertEqual(evidence["independentPresigned"], {"TakuInputMethod.apk": "ime"})
+            self.assertEqual(evidence["targetFiles"]["assistantImeReplySigners"], [certs["ime"]])
             self.assertEqual([n["partition"] for n in evidence["avb"]["nodes"]], ["boot", "vbmeta"])
             self.assertEqual(evidence["images"]["images"], ["boot.img", "vbmeta.img"])
 
@@ -380,6 +406,8 @@ class ReleaseSigningTests(unittest.TestCase):
                 archive.writestr("SYSTEM/etc/security/otacerts.zip", otacerts_buf.getvalue())
                 archive.writestr("SYSTEM/framework/framework-res.apk", b"framework")
                 archive.writestr("SYSTEM_EXT/priv-app/TakuAgent/TakuAgent.apk", b"agent")
+                archive.writestr("SYSTEM_EXT/app/TakuInputMethod/TakuInputMethod.apk", b"ime")
+                archive.writestr("SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk", b"assistant")
                 archive.writestr("IMAGES/vbmeta.img", vbmeta_img)
                 archive.writestr("IMAGES/boot.img", boot_img)
             with mock.patch.dict(os.environ, env_patch | {"TAKU_SIGN_TEST_FAIL": "avbtool:verify_image"}):
@@ -392,6 +420,125 @@ class ReleaseSigningTests(unittest.TestCase):
                     "--verify-only", "--target-files", str(unsigned), "--keys", str(keys),
                     "--source-root", str(source), "--output", str(out_dir),
                 ]), 1)
+
+    def test_ime_key_isolation_and_assistant_resource_verification(self) -> None:
+        if shutil.which("openssl") is None:
+            self.skipTest("openssl not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "src"
+            (source / DEV).mkdir(parents=True)
+            tools = _install_fake_tools(source)
+
+            unsigned = base / "unsigned-target_files.zip"
+            with zipfile.ZipFile(unsigned, "w") as archive:
+                archive.writestr("META/apkcerts.txt", APKCERTS)
+                archive.writestr("META/apexkeys.txt", APEXKEYS)
+                archive.writestr("META/misc_info.txt", MISC)
+
+            keys = base / "keys"
+            self.assertEqual(KEYS.main([str(keys), "--target-files", str(unsigned), "--bits", "2048"]), 0)
+            target_plan = SIGN.read_plan(unsigned)
+            certs = SIGN.check_not_development_keys(keys, source, target_plan)
+
+            # Reject ime certificate matching public dev IME cert, platform key, or releasekey.
+            with mock.patch.object(SIGN, "certificate_sha256", side_effect=lambda pem: (
+                SIGN.DEVELOPMENT_IME_CERT_SHA256 if "ime" in pem else certs["platform"]
+            )):
+                (keys / "ime.x509.pem").write_text("ime-cert")
+                with self.assertRaisesRegex(SIGN.SigningError, "public development IME"):
+                    SIGN.check_not_development_keys(keys, source, target_plan)
+
+            # Reset real keys directory for collision checks.
+            shutil.rmtree(keys)
+            self.assertEqual(KEYS.main([str(keys), "--target-files", str(unsigned), "--bits", "2048"]), 0)
+            certs = SIGN.check_not_development_keys(keys, source, target_plan)
+
+            shutil.copy(keys / "platform.x509.pem", keys / "ime.x509.pem")
+            shutil.copy(keys / "platform.pk8", keys / "ime.pk8")
+            with self.assertRaisesRegex(SIGN.SigningError, "distinct from the platform key"):
+                SIGN.check_not_development_keys(keys, source, target_plan)
+
+            shutil.copy(keys / "releasekey.x509.pem", keys / "ime.x509.pem")
+            shutil.copy(keys / "releasekey.pk8", keys / "ime.pk8")
+            with self.assertRaisesRegex(SIGN.SigningError, "distinct from releasekey"):
+                SIGN.check_not_development_keys(keys, source, target_plan)
+
+            # Regenerate distinct ime key via --add-missing after removing only ime pair.
+            old_platform_pk8 = (keys / "platform.pk8").read_bytes()
+            (keys / "ime.x509.pem").unlink()
+            (keys / "ime.pk8").unlink()
+            self.assertEqual(KEYS.main([str(keys), "--target-files", str(unsigned), "--bits", "2048", "--add-missing"]), 0)
+            self.assertEqual((keys / "platform.pk8").read_bytes(), old_platform_pk8)
+            certs = SIGN.check_not_development_keys(keys, source, target_plan)
+            self.assertEqual(json.loads((keys / "public-certificates.json").read_text())["certificates"]["ime"], certs["ime"])
+
+            # Check verify_signed_target_files rejections around IME signature & TakuAssistant resources.
+            otacerts_buf = io.BytesIO()
+            with zipfile.ZipFile(otacerts_buf, "w") as otacerts:
+                otacerts.writestr("releasekey.x509.pem", (keys / "releasekey.x509.pem").read_text())
+            signed = base / "signed-target_files.zip"
+            with zipfile.ZipFile(signed, "w") as archive:
+                archive.writestr("SYSTEM/build.prop", "ro.build.tags=release-keys\n")
+                archive.writestr("SYSTEM/etc/security/otacerts.zip", otacerts_buf.getvalue())
+                archive.writestr("SYSTEM/framework/framework-res.apk", b"framework")
+                archive.writestr("SYSTEM_EXT/priv-app/TakuAgent/TakuAgent.apk", b"agent")
+                archive.writestr("SYSTEM_EXT/app/TakuInputMethod/TakuInputMethod.apk", b"ime")
+                archive.writestr("SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk", b"assistant")
+
+            env_ok = {
+                "TAKU_SIGN_TEST_RELEASE_SHA": certs["releasekey"],
+                "TAKU_SIGN_TEST_PLATFORM_SHA": certs["platform"],
+                "TAKU_SIGN_TEST_IME_SHA": certs["ime"],
+            }
+            verified = SIGN.verify_signed_target_files(
+                signed, certs, SIGN.development_certificates(source),
+                tools["apksigner"], base / "scratch", env_ok,
+                presigned=set(target_plan["presigned"]),
+                independent_presigned=target_plan["independentPresigned"],
+                aapt2=tools["aapt2"],
+            )
+            self.assertEqual(verified["assistantImeReplySigners"], [certs["ime"]])
+
+            with self.assertRaisesRegex(SIGN.SigningError, "development key"):
+                SIGN.verify_signed_target_files(
+                    signed, certs, SIGN.development_certificates(source),
+                    tools["apksigner"], base / "scratch",
+                    env_ok | {"TAKU_SIGN_TEST_IME_SHA": SIGN.DEVELOPMENT_IME_CERT_SHA256},
+                    presigned=set(target_plan["presigned"]),
+                    independent_presigned=target_plan["independentPresigned"],
+                    aapt2=tools["aapt2"],
+                )
+
+            with self.assertRaisesRegex(SIGN.SigningError, "release ime key"):
+                SIGN.verify_signed_target_files(
+                    signed, certs, SIGN.development_certificates(source),
+                    tools["apksigner"], base / "scratch",
+                    env_ok | {"TAKU_SIGN_TEST_IME_SHA": certs["platform"]},
+                    presigned=set(target_plan["presigned"]),
+                    independent_presigned=target_plan["independentPresigned"],
+                    aapt2=tools["aapt2"],
+                )
+
+            with self.assertRaisesRegex(SIGN.SigningError, "public development IME certificate"):
+                SIGN.verify_signed_target_files(
+                    signed, certs, SIGN.development_certificates(source),
+                    tools["apksigner"], base / "scratch",
+                    env_ok | {"TAKU_SIGN_TEST_IME_SIGNERS": json.dumps([SIGN.DEVELOPMENT_IME_CERT_SHA256])},
+                    presigned=set(target_plan["presigned"]),
+                    independent_presigned=target_plan["independentPresigned"],
+                    aapt2=tools["aapt2"],
+                )
+
+            with self.assertRaisesRegex(SIGN.SigningError, "does not match the release ime signing key"):
+                SIGN.verify_signed_target_files(
+                    signed, certs, SIGN.development_certificates(source),
+                    tools["apksigner"], base / "scratch",
+                    env_ok | {"TAKU_SIGN_TEST_IME_SIGNERS": json.dumps(["f" * 64])},
+                    presigned=set(target_plan["presigned"]),
+                    independent_presigned=target_plan["independentPresigned"],
+                    aapt2=tools["aapt2"],
+                )
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -40,8 +41,20 @@ DEV_APEX_APK_KEYS = ("testkey", "devkey", "media", "shared", "platform", "networ
 # Imported presigned with the development platform key, but must carry the platform signature:
 # AGENT_CLIENT, the Permission Center and the gateway trust it by signature match.
 PLATFORM_PRESIGNED = ("TakuAgent.apk",)
+INDEPENDENT_PRESIGNED = {"TakuInputMethod.apk": "ime"}
 AVB_KEY = "avb.pem"
 AVB_ALGORITHM = "SHA256_RSA4096"
+
+
+def _load_ime_signer():
+    spec = importlib.util.spec_from_file_location("ime_signer", Path(__file__).with_name("ime_signer.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+IME_SIGNER = _load_ime_signer()
+DEVELOPMENT_IME_CERT_SHA256 = IME_SIGNER.DEVELOPMENT_IME_CERT_SHA256
 
 
 class SigningError(Exception):
@@ -88,6 +101,7 @@ def required_keys(apkcerts: list[dict[str, str]], apexkeys: list[dict[str, str]]
     """Which release keys a target needs, derived only from its signing metadata."""
     names = {"releasekey"}
     presigned = []
+    independent_presigned: dict[str, str] = {}
     problems = []
     records = []
     for record in apkcerts:
@@ -104,6 +118,10 @@ def required_keys(apkcerts: list[dict[str, str]], apexkeys: list[dict[str, str]]
         name, certificate = record["name"], record.get("certificate", "")
         if name in PLATFORM_PRESIGNED:
             names.add("platform")
+        elif name in INDEPENDENT_PRESIGNED:
+            key_name = INDEPENDENT_PRESIGNED[name]
+            names.add(key_name)
+            independent_presigned[name] = key_name
         elif certificate in ("PRESIGNED", "EXTERNAL"):
             presigned.append(name)
         elif certificate.startswith(DEV_KEY_DIR) and certificate.endswith(".x509.pem"):
@@ -124,7 +142,8 @@ def required_keys(apkcerts: list[dict[str, str]], apexkeys: list[dict[str, str]]
                                 if (match := re.fullmatch(r"avb_([a-z0-9_]+)_key_path", key)))
     extra_recovery_keys = sorted(misc_info.get("extra_recovery_keys", "").split())
     return {"keys": sorted(names), "apex": sorted(apex), "avbPartitions": avb_partitions,
-            "extraRecoveryKeys": extra_recovery_keys, "presigned": sorted(presigned), "problems": problems}
+            "extraRecoveryKeys": extra_recovery_keys, "presigned": sorted(presigned),
+            "independentPresigned": dict(sorted(independent_presigned.items())), "problems": problems}
 
 
 def key_files(plan: dict[str, object]) -> list[str]:
@@ -172,6 +191,13 @@ def check_not_development_keys(keys: Path, source_root: Path, plan: dict[str, ob
                     f"{name} is the public AOSP development key; generate private keys "
                     "with scripts/make-release-keys.py")
         certificates[name] = digest
+    if "ime" in certificates:
+        require(certificates["ime"] != DEVELOPMENT_IME_CERT_SHA256,
+                "ime is the public development IME certificate; generate a private release key with scripts/make-release-keys.py")
+        require(certificates["ime"] != certificates.get("platform"),
+                "ime key must be distinct from the platform key")
+        require(certificates["ime"] != certificates.get("releasekey"),
+                "ime key must be distinct from releasekey")
     return certificates
 
 
@@ -196,6 +222,8 @@ def sign_arguments(keys: Path, plan: dict[str, object]) -> list[str]:
         arguments += ["-k", f"{key_path}={keys}/releasekey"]
     for name in PLATFORM_PRESIGNED:
         arguments += ["--extra_apks", f"{name}={keys}/platform"]
+    for name, key_name in sorted(plan.get("independentPresigned", {}).items()):
+        arguments += ["--extra_apks", f"{name}={keys}/{key_name}"]
     for name in plan["apex"]:
         base = apex_base(name)
         arguments += ["--extra_apks", f"{name}={keys}/apex/{base}",
@@ -225,15 +253,21 @@ def jar_signers(apk: Path, env: dict[str, str]) -> list[str]:
 
 def development_certificates(source_root: Path) -> set[str]:
     directory = source_root / DEV_KEY_DIR
-    return {certificate_sha256(path.read_text()) for path in directory.glob("*.x509.pem")} if directory.is_dir() else set()
+    certs = {certificate_sha256(path.read_text()) for path in directory.glob("*.x509.pem")} if directory.is_dir() else set()
+    certs.add(DEVELOPMENT_IME_CERT_SHA256)
+    return certs
 
 
 def verify_signed_target_files(path: Path, certificates: dict[str, str], development: set[str],
                                apksigner: Path, scratch: Path, env: dict[str, str],
-                               presigned: set[str] | None = None) -> dict[str, object]:
+                               presigned: set[str] | None = None,
+                               independent_presigned: dict[str, str] | None = None,
+                               aapt2: Path | None = None) -> dict[str, object]:
     """Checks the real APK signatures: none may carry a development certificate."""
     checked = 0
     presigned_set = set(presigned or ())
+    independent_map = dict(independent_presigned or {})
+    forbidden_dev = set(development) | {DEVELOPMENT_IME_CERT_SHA256}
     v2_stripped_presigned: list[str] = []
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
@@ -249,6 +283,8 @@ def verify_signed_target_files(path: Path, certificates: dict[str, str], develop
             })
         require(trusted == [certificates["releasekey"]], "Signed system trusts OTA certificates other than the release key")
         platform_apks = {name: None for name in ("framework-res.apk", *PLATFORM_PRESIGNED)}
+        independent_apks = {name: None for name in independent_map}
+        assistant_ime_signers: list[str] | None = None
         scratch.mkdir(parents=True, exist_ok=True)
         apk = scratch / "check.apk"
         try:
@@ -261,27 +297,43 @@ def verify_signed_target_files(path: Path, certificates: dict[str, str], develop
                     signers = apk_signers(apksigner, apk, env)
                 except subprocess.CalledProcessError as err:
                     combined = (err.stderr or "") + (err.stdout or "")
-                    if base in presigned_set and base not in platform_apks and "Signature stripped?" in combined:
+                    if base in presigned_set and base not in platform_apks and base not in independent_apks and "Signature stripped?" in combined:
                         signers = jar_signers(apk, env)
                         v2_stripped_presigned.append(name)
                     else:
                         raise
                 require(signers, f"{name} has no signer")
-                leaked = development.intersection(signers)
+                leaked = forbidden_dev.intersection(signers)
                 require(not leaked, f"{name} is still signed with a development key")
                 if base in platform_apks:
                     platform_apks[base] = signers
+                if base in independent_apks:
+                    independent_apks[base] = signers
+                if base == "TakuAssistant.apk" and "TakuInputMethod.apk" in independent_map:
+                    require(aapt2 is not None, "Missing aapt2 tool to verify TakuAssistant ime_reply_signers")
+                    assistant_ime_signers = IME_SIGNER.inspect_apk_ime_signers(apk, aapt2, env)
                 checked += 1
         finally:
             apk.unlink(missing_ok=True)
             shutil.rmtree(scratch, ignore_errors=True)
         for base, signers in platform_apks.items():
             require(signers == [certificates["platform"]], f"{base} is not signed with the release platform key")
+        for apk_name, key_name in sorted(independent_map.items()):
+            require(independent_apks[apk_name] == [certificates[key_name]],
+                    f"{apk_name} is not signed with the release {key_name} key")
+        if "TakuInputMethod.apk" in independent_map:
+            require(assistant_ime_signers is not None, "TakuAssistant.apk is missing from signed target-files")
+            require(DEVELOPMENT_IME_CERT_SHA256 not in assistant_ime_signers,
+                    "TakuAssistant.apk still trusts the public development IME certificate in ime_reply_signers")
+            require(assistant_ime_signers == [certificates["ime"]],
+                    "TakuAssistant.apk ime_reply_signers does not match the release ime signing key; rebuild with TAKU_IME_SIGNER_SHA256")
     return {
         "buildTags": "release-keys",
         "trustedOtaCertificates": trusted,
         "apksChecked": checked,
         "presignedV2Stripped": v2_stripped_presigned,
+        "independentPresigned": independent_map,
+        "assistantImeReplySigners": assistant_ime_signers,
     }
 
 
@@ -556,6 +608,8 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if plan["avbPartitions"]:
             needed.append("avbtool")
+        if "TakuInputMethod.apk" in plan.get("independentPresigned", {}):
+            needed.append("aapt2")
         tools = {name: host / "bin" / name for name in needed}
         missing = [name for name, path in tools.items() if not os.access(path, os.X_OK)]
         require(not missing, "Missing AOSP host tools (build them with `m otatools`): " + ", ".join(missing))
@@ -599,12 +653,15 @@ def main(argv: list[str] | None = None) -> int:
             "outputs": [file_record(path) for path in (signed, ota, images)],
             "releaseCertificates": certificates,
             "presigned": plan["presigned"],
+            "independentPresigned": plan.get("independentPresigned", {}),
             "apex": plan["apex"],
             "avbPartitions": plan["avbPartitions"],
             "avbAlgorithm": AVB_ALGORITHM if plan["avbPartitions"] else None,
             "targetFiles": verify_signed_target_files(signed, certificates, development_certificates(args.source_root),
                                                       tools["apksigner"], args.output / "scratch", env,
-                                                      presigned=set(plan["presigned"])),
+                                                      presigned=set(plan["presigned"]),
+                                                      independent_presigned=plan.get("independentPresigned", {}),
+                                                      aapt2=tools.get("aapt2")),
             "ota": verify_ota(ota, certificates, args.keys / "releasekey.x509.pem",
                               tools["check_ota_package_signature"], env),
             "avb": avb_evidence,
