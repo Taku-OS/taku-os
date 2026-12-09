@@ -37,16 +37,34 @@ final class AudioConfigBridge {
   new ArrayBlockingQueue<>(REQUEST_QUEUE),r->{Thread t=new Thread(r,"audio-config-peer");t.setDaemon(true);return t;});
  static final Semaphore SUBSCRIPTIONS=new Semaphore(MAX_SUBSCRIPTIONS);
  private static void closeQuietly(LocalSocket socket){try{socket.close();}catch(IOException ignored){}}
- private static boolean trusted(int uid)throws Exception {
-  Object pm=Class.forName("android.app.ActivityThread").getDeclaredMethod("getPackageManager").invoke(null);
+ /** The two package manager answers the caller check needs. */
+ interface Packages { String[] forUid(int uid)throws Exception; int signatures(int uid,int other)throws Exception; }
+ interface PackagesLookup { Packages get()throws Exception; }
+ /**
+  * Asks the service manager for the package manager on every check. ActivityThread.getPackageManager()
+  * keeps its first proxy for the life of the process; once system_server restarts that proxy is dead,
+  * every check throws, and the engine gets no answer until the broker itself is restarted.
+  */
+ static final PackagesLookup SYSTEM_PACKAGES=()->{
+  Object binder=Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,"package");
+  if(binder==null)throw new IOException("The package manager is not registered");
   Class<?> api=Class.forName("android.content.pm.IPackageManager");
-  String[] packages=(String[])api.getMethod("getPackagesForUid",int.class).invoke(pm,uid);
-  if(packages==null||packages.length!=1||!packages[0].equals("org.agentos.audio"))return false;
-  for(Method method:api.getMethods())if(method.getName().equals("checkUidSignatures")) {
-   Object result=method.getParameterCount()==2?method.invoke(pm,uid,1000):method.invoke(pm,uid,1000,0);
-   return ((Integer)result)==0;
-  }
-  return false;
+  Object pm=Class.forName("android.content.pm.IPackageManager$Stub").getMethod("asInterface",android.os.IBinder.class).invoke(null,binder);
+  return new Packages(){
+   @Override public String[] forUid(int uid)throws Exception{return (String[])api.getMethod("getPackagesForUid",int.class).invoke(pm,uid);}
+   @Override public int signatures(int uid,int other)throws Exception{
+    for(Method method:api.getMethods())if(method.getName().equals("checkUidSignatures"))
+     return (Integer)(method.getParameterCount()==2?method.invoke(pm,uid,other):method.invoke(pm,uid,other,0));
+    return -3; // PackageManager.SIGNATURE_NO_MATCH
+   }
+  };
+ };
+ /** Only the platform-signed audio host; a failed lookup or call refuses this connection and is not remembered. */
+ static boolean trusted(int uid,PackagesLookup lookup)throws Exception {
+  Packages packages=lookup.get();
+  String[] names=packages.forUid(uid);
+  if(names==null||names.length!=1||!names[0].equals("org.agentos.audio"))return false;
+  return packages.signatures(uid,1000)==0;
  }
  private static JSONObject audioSettings()throws Exception {
   File file=new File(SystemAi.ROOT,"audio-settings.json");
@@ -179,19 +197,23 @@ final class AudioConfigBridge {
   * Live Talk robot remote control: the gateway address, the on/off switch and the camera frame rate
   * are saved here; the gateway's bearer token stays with the voice keys and is only reported masked.
   */
+ private static final List<String> ROBOT_FIELDS=List.of("enabled","endpoint","fps");
  static final int ROBOT_FPS_MIN=1,ROBOT_FPS_MAX=5,ROBOT_FPS_DEFAULT=4,ROBOT_ENDPOINT_MAX=200;
  private static final java.util.regex.Pattern ROBOT_ENDPOINT=java.util.regex.Pattern.compile(
   "(https?)://(\\[[0-9A-Fa-f:.]{2,45}\\]|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::([1-9][0-9]{0,4}))?");
  private static final java.util.regex.Pattern IPV4=java.util.regex.Pattern.compile("(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})");
  /** The saved value or the defaults (off, no address, 4 fps), with the token only as configured/masked. */
  static JSONObject robot(JSONObject audio,JSONObject token)throws Exception {
-  JSONObject value=new JSONObject().put("enabled",false).put("endpoint","").put("fps",ROBOT_FPS_DEFAULT);
-  JSONObject saved=audio.optJSONObject("liveRobot");
-  // An unreadable saved value falls back to the defaults; it must never break the settings snapshot.
-  if(saved!=null)try{value=robotValue(saved);}catch(AudioConfigFailure invalid){}
+  JSONObject value=savedRobot(audio);
   return new JSONObject().put("enabled",value.get("enabled")).put("endpoint",value.get("endpoint"))
    .put("tokenConfigured",token.optBoolean("configured")).put("tokenMasked",token.isNull("masked")?JSONObject.NULL:token.get("masked"))
    .put("fps",value.get("fps"));
+ }
+ private static JSONObject savedRobot(JSONObject audio)throws Exception {
+  JSONObject saved=audio.optJSONObject("liveRobot");
+  // An unreadable saved value falls back to the defaults; it must never break the settings snapshot.
+  if(saved!=null)try{return robotValue(saved);}catch(AudioConfigFailure invalid){}
+  return new JSONObject().put("enabled",false).put("endpoint","").put("fps",ROBOT_FPS_DEFAULT);
  }
  private static JSONObject robotValue(JSONObject request)throws Exception {
   Object enabled=request.opt("enabled"),endpoint=request.opt("endpoint"),fps=request.opt("fps");
@@ -236,11 +258,19 @@ final class AudioConfigBridge {
   boolean loopback=address[15]==1;for(int i=0;i<15;i++)loopback&=address[i]==0;
   return loopback||a==0xfe&&(b&0xc0)==0x80;
  }
+ /**
+  * A patch: the request carries any of enabled, endpoint and fps, and a field it leaves out keeps the
+  * saved value. Read, merge, validation of the merged value and the write share this class's monitor
+  * with every other writer of audio-settings.json, so a caller holding an old snapshot cannot put back
+  * a field it did not mean to change, and two patches of different fields both land.
+  */
  private static synchronized void configureRobot(JSONObject request)throws Exception {
-  JSONObject value=robotValue(request);
   JSONObject current;
   try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
   catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
+  JSONObject merged=savedRobot(current);
+  for(String field:ROBOT_FIELDS)if(request.has(field))merged.put(field,request.get(field));
+  JSONObject value=robotValue(merged);
   if(value.toString().equals(String.valueOf(current.optJSONObject("liveRobot"))))return;
   current.put("liveRobot",value).put("revision",current.getLong("revision")+1);
   SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
@@ -334,9 +364,12 @@ final class AudioConfigBridge {
    case "resetDictation"->Set.of("op","action","scope");
    default->throw new AudioConfigFailure("UNSUPPORTED_OPERATION","Voice settings operation is unavailable");
   };
-  if(request.length()!=fields.size())throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
+  // configureLiveRobot is a patch: at least one of its fields. Every other action takes exactly its fields.
+  boolean patch=action.equals("configureLiveRobot");
+  if(patch?request.length()<3||request.length()>fields.size():request.length()!=fields.size())throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   for(Iterator<String> keys=request.keys();keys.hasNext();)if(!fields.contains(keys.next()))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   for(String field:fields){
+   if(patch&&!request.has(field))continue;
    Object value=request.opt(field);
    boolean valid=field.equals("enabled")||field.equals("lockScreenWakeEnabled")||field.equals("alwaysOnWake")?value instanceof Boolean
     :field.equals("keywords")?value instanceof JSONArray
@@ -409,7 +442,7 @@ final class AudioConfigBridge {
  private static void serve(LocalSocket socket) {
   boolean handedOff=false;
   try{LocalSocket s=socket;
-   if(!trusted(s.getPeerCredentials().getUid()))return;
+   if(!trusted(s.getPeerCredentials().getUid(),SYSTEM_PACKAGES))return;
    s.setSoTimeout(5000);InputStream input=s.getInputStream();ByteArrayOutputStream request=new ByteArrayOutputStream();int value;
    while((value=input.read())!=-1&&value!=10){if(request.size()>=16384)return;request.write(value);}
    JSONObject message=new JSONObject(request.toString("UTF-8"));String operation=message.optString("op");
