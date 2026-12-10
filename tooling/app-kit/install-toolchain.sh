@@ -72,8 +72,11 @@ case "$archive" in
         [ "$http_status" != 404 ] || reason='Release asset not found (HTTP 404). The release may not be published yet'
         fail "$reason. Use --archive FILE for offline provisioning."
       fi ;;
-  -) cat > "$stage/package" ;;
-  *) [ -f "$archive" ] || fail "Missing archive: $archive"; cat < "$archive" > "$stage/package" ;;
+  -) head -c "$((archive_size + 1))" > "$stage/package" ;;
+  *) [ -f "$archive" ] && [ ! -L "$archive" ] || fail "Expected a regular archive: $archive"
+     [ "$(stat -c %s "$archive")" -eq "$archive_size" ] || fail 'Archive size mismatch'
+     # Bound the read as well: the file can grow after stat.
+     head -c "$((archive_size + 1))" < "$archive" > "$stage/package" ;;
 esac
 [ "$(wc -c < "$stage/package")" -eq "$archive_size" ] || fail 'Archive size mismatch'
 (cd "$stage" && printf '%s  package\n' "$archive_sha" | sha256sum -c - >/dev/null) || fail 'Archive SHA-256 mismatch'

@@ -53,6 +53,12 @@ class ToolchainTests(unittest.TestCase):
         # Map the Android flock and Toybox rename/exchange commands to host syscalls.
         if not shutil.which('flock'):
             self.command('flock', f'#!{sys.executable}\nimport fcntl\nfcntl.flock(9, fcntl.LOCK_EX)')
+        if sys.platform == 'darwin':
+            self.command('stat', f'''#!{sys.executable}
+import os, sys
+fields = {{'%s': 'st_size', '%u': 'st_uid', '%h': 'st_nlink'}}
+print(getattr(os.stat(sys.argv[3]), fields[sys.argv[2]]))
+''')
         self.command('mv', f'''#!{sys.executable}
 import ctypes, os, sys
 if sys.argv[1] != '-xT':
@@ -198,6 +204,37 @@ if rc:
                 self.assertNotEqual(result.returncode, 0, result)
                 self.assertFalse(any(self.root.iterdir()))
                 self.assertFalse((self.work / 'escape').exists())
+
+    def test_offline_archive_stops_at_the_pinned_size(self):
+        data = self.archive.read_bytes()
+        for contents in (data[:-1], data + b'x'):
+            self.archive.write_bytes(contents)
+            result = self.install()
+            self.assertIn('Archive size mismatch', result.stderr)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(any(self.root.iterdir()))
+        self.archive.write_bytes(data)
+        for candidate in (self.work / 'link', self.work / 'fifo'):
+            if candidate.name == 'link':
+                candidate.symlink_to(self.archive)
+            else:
+                os.mkfifo(candidate)
+            result = self.run_script('--install', '--archive', candidate)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Expected a regular archive', result.stderr)
+            self.assertFalse(any(self.root.iterdir()))
+
+        # Keep stdin open: an unbounded copy waits for EOF instead of rejecting the extra byte.
+        with subprocess.Popen(['sh', self.script, '--install', '--archive', '-'], env=self.env,
+                              stdin=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            proc.stdin.write(data + b'x')
+            proc.stdin.flush()
+            try:
+                self.assertNotEqual(proc.wait(timeout=5), 0)
+            finally:
+                proc.kill()
+            self.assertIn(b'Archive size mismatch', proc.stderr.read())
+        self.assertFalse(any(self.root.iterdir()))
 
     def test_unsupported_architecture(self):
         self.env['TEST_ABI'] = 'x86_64'
