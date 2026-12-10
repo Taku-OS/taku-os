@@ -14,7 +14,7 @@
   <a href="https://trendshift.io/repositories/374755"><img src="https://img.shields.io/badge/Trendshift-Trending-orange" alt="Trendshift"></a>
 </p>
 
-<p align="center"><a href="#开始使用">开始使用</a> · <a href="https://docs.taku.ai/zh/os/">文档</a> · <a href="https://github.com/Taku-OS/taku-os/releases">发布版本</a> · <a href="https://taku.ai">官网</a> · <a href="https://discord.gg/NYK47Ngucm">Discord</a> · <a href="LICENSE">许可证</a></p>
+<p align="center"><a href="#开始使用">开始使用</a> · <a href="#社区精选案例">社区案例</a> · <a href="https://docs.taku.ai/zh/os/">文档</a> · <a href="https://github.com/Taku-OS/taku-os/releases">发布版本</a> · <a href="https://taku.ai">官网</a> · <a href="https://discord.gg/NYK47Ngucm">Discord</a> · <a href="LICENSE">许可证</a></p>
 
 <p align="center"><a href="README.md">English</a> | 简体中文 | <a href="README.ja.md">日本語</a></p>
 
@@ -157,6 +157,18 @@ https://github.com/user-attachments/assets/405f5043-d434-43f2-9cd4-7b5eeee0f415
 - **截图生成京都行程面板：** [playground-kyoto.mp4](docs/media/cases/playground-kyoto.mp4)
 
 </details>
+
+---
+
+## 社区精选案例
+
+这里收录基于 Taku OS 打造的优秀第三方案例仓库、分支实验与扩展项目。所列仓库均由各自作者独立维护，在运行或刷入第三方代码前请自行审查。
+
+| 项目 | 类型 | 亮点 | 作者 |
+| --- | --- | --- | --- |
+| **[Live Mode 能力展示](https://github.com/HotBlackTeaLatte/taku-os)** | 系统 Fork | 系统级全双工多模态 **Live Mode**（支持 `MOSS-Live`、`fal-grok`、`gemini-live`），包含实时屏幕与相机视觉流、独立于聊天页的灵动岛与电源键常驻入口、语音并行派发后台任务，以及端侧 VAD + 双语 `Hey Taku` 唤醒的两级待机架构（源码展示仓库）。 | [@HotBlackTeaLatte](https://github.com/HotBlackTeaLatte) |
+
+> **基于 Taku OS 做出了有意思的项目？** 欢迎提交 Pull Request 将你的公开仓库加入此列表（同步更新 `README.md`、`README.zh-CN.md` 和 `README.ja.md`），或在 [Discord](https://discord.gg/NYK47Ngucm) / [GitHub Discussions](https://github.com/Taku-OS/taku-os/discussions) 分享。请在仓库 README 中清楚说明项目展示的能力以及查看或运行方式。
 
 ---
 
