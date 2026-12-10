@@ -260,6 +260,13 @@ internal object MossRobotProtocol {
     /** After a stop the user (or the phone on the user's behalf) made: every robot command waits for the user's next words. */
     const val NEXT_USER_STOPPED = "The user stopped MOZI. Do not call any robot tool again until the user gives a new instruction; this command was not executed."
     const val STOPPED_BY_USER = "stopped_by_user"
+    /**
+     * After a stop made at the robot itself, which the phone saw in the gateway's stop counter ([RobotOwnership.witness]): its stop
+     * button or dashboard (a stop, a reset, a mode change), its watchdog, another client. Like the user's stop it ends the goal.
+     */
+    const val NEXT_STOPPED_AT_ROBOT = "MOZI was stopped at the robot itself (its stop button, its dashboard or its safety watchdog), not by you. " +
+        "Tell the user briefly, and do not call any robot tool again until the user gives a new instruction."
+    const val STOPPED_AT_ROBOT = "stopped_at_robot"
     const val CAMERA_UNAVAILABLE = "CAMERA_UNAVAILABLE"
 
     /**
@@ -304,32 +311,14 @@ internal object MossRobotProtocol {
     fun stopEpoch(state: JSONObject?): Long? = (state?.opt("stop_epoch") as? Number)?.toLong()
 
     /**
-     * The robot was stopped at the robot since the gateway accepted a motion under stop counter
-     * [accepted] (-1: not known, so nothing can be said): one of the counters [seen] since is later.
-     * The phone's own stop is not meant here; the caller's stop fence answers for that one. Besides
-     * that stop the phone advances the counter in one way only, by starting a recovery, and the
-     * gateway's answer to that request already carries the advanced value, which is the [accepted]
-     * of that call. Every other advance was made at the robot: its stop button or dashboard (a stop,
-     * a reset, a mode change), the watchdog, another client.
+     * The answer for a motion of [tool] that a stop made at the robot ended or outdated: `ROBOT_STOPPED` with
+     * `error: stopped_at_robot`, the robot's [state] and no [Follow], whatever the motion itself came to (arrived, fallen,
+     * blocked, recovered). It says so when MOZI lies on the floor; `robot_recover` is then the user's call. [ended]: the
+     * motion is known to be over (`motion_finished`). Whether there was such a stop is decided in one place, from the
+     * gateway's stop counter in every answer ([RobotOwnership.witness]); this is only how it is said.
      */
-    fun stoppedAtRobot(accepted: Long, vararg seen: Long?): Boolean = accepted >= 0L && seen.any { it != null && it > accepted }
-
-    /**
-     * The result of [tool]'s finished [task], for a call that waited for it and for a motion that
-     * outlived its call alike: [taskResult], unless the robot was [stopped] at the robot since the
-     * motion was accepted ([stoppedAtRobot]). A stopped robot is not sent on: a result that would ask
-     * for a next step (arrived, fallen, blocked, recovered) is `ROBOT_STOPPED` (`stopped_after_finish`)
-     * with no [Follow], and says so when MOZI lies on the floor; `robot_recover` is then the user's
-     * call. A result that asks for nothing stays the gateway's own. [state] stands in when the record
-     * carries none.
-     */
-    fun finished(tool: String, task: JSONObject, stopped: Boolean, state: JSONObject? = null): Result {
-        val result = taskResult(tool, task)
-        if(!stopped || result.follow == Follow.None) return result
-        val now = task.optJSONObject("state") ?: state
-        return failure(tool, RobotCodes.STOPPED, "stopped_after_finish", now).also {
-            it.output.put("motion_finished", true).put("next", NEXT_STOPPED + if(fallen(now)) NEXT_LYING else "") }
-    }
+    fun stoppedAtRobot(tool: String, state: JSONObject?, ended: Boolean = false): Result =
+        failure(tool, RobotCodes.STOPPED, STOPPED_AT_ROBOT, state).also { if(ended) it.output.put("motion_finished", true) }
 
     /** The answer for a call that failed before or without a task outcome. [error] is the gateway's own code, never the token. */
     fun failure(tool: String, code: String, error: String = "", state: JSONObject? = null, detail: String = ""): Result {
@@ -342,6 +331,7 @@ internal object MossRobotProtocol {
             code == RobotCodes.NOT_READY && fell && tool != RECOVER -> NEXT_RECOVER
             code == RobotCodes.NOT_READY -> "MOZI is not ready to move${if(error.isNotEmpty()) " ($error)" else ""}. Tell the user; do not claim it moved."
             code == RobotCodes.STOPPED && error == STOPPED_BY_USER -> NEXT_USER_STOPPED
+            code == RobotCodes.STOPPED && error == STOPPED_AT_ROBOT -> NEXT_STOPPED_AT_ROBOT + if(fallen(state)) NEXT_LYING else ""
             code == RobotCodes.STOPPED -> NEXT_STOPPED
             // The gateway no longer has the task (it restarted): not an argument to correct, and how the motion ended is not known.
             error == "unknown_task" -> "The robot no longer knows this motion, so how it ended is unknown. Tell the user; do not move MOZI again until they ask."
@@ -447,6 +437,10 @@ internal object MossRobotProtocol {
     /** Silent context after a stop the user made (GUI, Agent, voice, locking the phone). */
     const val NOTE_USER_STOPPED = "Robot control note, not said by the user: the user stopped MOZI. Every robot command is refused until the user gives a new instruction. " +
         "Do not call robot tools and do not continue the earlier goal by yourself; wait for what the user says next."
+    /** Silent context after a stop made at the robot itself, seen in the gateway's stop counter: the same standing as the user's stop. */
+    const val NOTE_STOPPED_AT_ROBOT = "Robot control note, not said by the user: MOZI was stopped at the robot itself (its stop button, its dashboard or its safety watchdog), " +
+        "not by you and not through this phone. Whatever robot command was running or waiting is over, and every robot command is refused until the user gives a new instruction. " +
+        "Do not call robot tools and do not continue the earlier goal by yourself; wait for what the user says next."
     /** Silent context once a replacement connection is ready and a robot command was lost with the old one. */
     const val NOTE_LINK_DROPPED = "Robot control note, not said by the user: the connection dropped for a moment, so MOZI was stopped and the robot command that was running " +
         "was cancelled without a result. Look at the camera picture, tell the user briefly, and move MOZI again only if the user's goal still needs it."
@@ -470,30 +464,29 @@ internal object MossRobotProtocol {
     /**
      * How a motion that outlived its call ended. [result] is built like that tool's result and its
      * follow arms the stall guard the same way; [aloud]: the model gets a turn for it (a fall, a walk
-     * that ended or stopped short, a stop made at the robot, an end nobody can explain), otherwise it
+     * that ended or stopped short, a stop the record tells of, an end nobody can explain), otherwise it
      * is silent context only.
      */
     class Late(val result: Result, val aloud: Boolean)
 
     /**
      * The late result of [tool]'s motion. [task] is the gateway's finished `Task`, read after the
-     * motion ended: the result is then [finished], the same as for a call that waited for its task.
-     * [stopped]: the gateway's stop counter moved on since it accepted the motion ([stoppedAtRobot]),
-     * so the robot was stopped there (its stop button, the watchdog, another client), during the
-     * motion or after it.
+     * motion ended: the result is then [taskResult], the same as for a call that waited for its task.
      *
      * Without the record (the gateway no longer has the task, or could not be asked) why the motion
      * ended is not known, and the robot's posture does not tell: MOZI lies on the floor after a fall
      * and after a stop alike. So only what is observed is said, marked `outcome_source: robot_state`,
-     * and nothing asks the model to move: [stopped] or the watchdog's status is a stop
-     * (`ROBOT_STOPPED`), motors off are motors off, and anything else is `outcome: unknown` with the
-     * posture, for the model to tell the user and wait. A fall or an arrival is never made up, and no
-     * such result has a [Follow]. With the record a [stopped] robot is not sent on either ([finished]).
+     * and nothing asks the model to move: the watchdog's status is a stop (`ROBOT_STOPPED`), motors
+     * off are motors off, and anything else is `outcome: unknown` with the posture, for the model to
+     * tell the user and wait. A fall or an arrival is never made up, and no such result has a [Follow].
+     *
+     * A stop made at the robot that the gateway's stop counter shows is not this function's: it ends
+     * the call before a late result is made, and is told as [stoppedAtRobot].
      */
-    fun late(tool: String, task: JSONObject?, state: JSONObject?, stopped: Boolean = false): Late {
+    fun late(tool: String, task: JSONObject?, state: JSONObject?): Late {
         fun aloud(result: Result) = Late(result, true)
         if(task != null) {
-            val result = finished(tool, task, stopped, state)
+            val result = taskResult(tool, task)
             val aloud = result.follow != Follow.None || !result.output.optBoolean("ok")
             // A silent note asks for nothing, so it must not tell the model to speak.
             if(!aloud) result.output.put("next", NEXT_LATE_QUIET)
@@ -501,7 +494,6 @@ internal object MossRobotProtocol {
         }
         val seen = when {
             state?.optString("nav_status") == "watchdog_stopped" -> "watchdog_stopped"
-            stopped -> "stopped"
             state?.optString("mozi_mode") in setOf("ESTOP", "DISARM") -> state!!.optString("mozi_mode").lowercase()
             else -> null
         }

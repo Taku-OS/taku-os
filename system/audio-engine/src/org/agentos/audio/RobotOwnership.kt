@@ -23,6 +23,7 @@ package org.agentos.audio
  * ```
  * Queued ──launch──▶ Submitting ──accepted──▶ Owning ──a later task call accepted──▶ Replaced
  *   │                    │                      ├──────── a stop is issued ────────▶ Stopped
+ *   │                    │                      ├── a stop at the robot is seen ───▶ Stopped
  *   │                    │                      ├──────── its task is over ────────▶ Done
  *   │                    │                      └─ answered while its task runs on ─▶ Detached
  *   │                    │                           (then Replaced, Stopped or Done like Owning)
@@ -55,6 +56,20 @@ package org.agentos.audio
  * that asks for a next step turns into `ROBOT_STOPPED`), and the user's stop latch (kept by the fast
  * path: robot calls are refused before they get here until the user says something new).
  *
+ * ## Two kinds of stop
+ *
+ * A stop is the phone's own (the user's, the model's `robot_stop`, a lifecycle stop, one owed here:
+ * [stop], [resolve]) or one made at the robot itself (its stop button or dashboard, a reset or mode
+ * change there, its watchdog, another client). Both move the same fence. The phone learns of the
+ * second kind from the gateway's stop counter, which every answer carries and which every such stop
+ * advances. [epoch] is the counter this phone caused or accepted; every counter an answer shows goes
+ * through [witness], and a counter other than [epoch] is a stop at the robot. The phone advances the
+ * counter itself in two ways, by its stops and by starting a recovery, and the answer to each names
+ * the advanced value ([confirmed], [submitted]); until that answer is in, a counter seen elsewhere
+ * (a heartbeat that overtook it) is not judged. A stop at the robot sends no stop and counts among
+ * no stops to acknowledge ([stopsIssued]); it is reported as [Effects.halted], for the fast path to
+ * close the stop latch and tell the model.
+ *
  * Two debts are carried between events:
  * - [orphan]: the robot is, or may be, moving under a task nobody answers for (its poll failed, its
  *   call was cancelled, or the answer to its submit was lost). It is paid by a stop or by
@@ -85,6 +100,10 @@ package org.agentos.audio
  * | [cancel] Queued | unchanged; the call will be Dropped | none of its own: it has done nothing at the gateway. A stop already owed that was waiting for this command is sent now | none |
  * | [cancel] Replaced, Stopped, over | unchanged | none | none (a parked answer is dropped) |
  * | [stop] (user, lifecycle, model, or one owed here) | nobody: the holder is Stopped | this is the stop; the debt is cleared | calls stamped before it are Dropped when taken; parked answers are released |
+ * | [witness] of a counter other than [epoch], nothing of the phone's unanswered (a stop at the robot) | nobody: the holder is Stopped | none: the robot is stopped already. A debt for a task the gateway accepted is cleared, because every such stop ends it | as for [stop]; `halted` is reported |
+ * | [witness] while a stop of the phone's is unanswered or a task command is on the wire | unchanged | none | nothing yet: judged when [confirmed], [stopLost] or [submitted] comes. Meanwhile, with a stop unanswered, no command is launched ([check]) and no result asks for a next step ([unstopped]) |
+ * | [witness] of a counter other than [epoch] after a command got no usable answer | nobody | the stop owed for that command is sent | as for [stop]; not reported as a stop at the robot, because the lost command (a recovery) may have advanced the counter itself |
+ * | [confirmed] (the phone's stop is acknowledged) or [submitted] Accepted with the counter in the gateway's answer | as the row of [submitted] says | none | [epoch] takes that counter; a later one seen meanwhile is a stop at the robot |
  * | [drop] (connection gone) | unchanged until the stop that follows | the caller stops | none: every call is cancelled |
  *
  * The same events while the holder is Detached:
@@ -103,6 +122,7 @@ package org.agentos.audio
  * | [submitted] Lost for a later command | unknown | owed, as for any lost submit | the failure, aloud |
  * | [cancel] of a later command on the wire | unchanged | none now; that command's outcome decides (Accepted or Lost: orphan; Refused: nothing) | none |
  * | [stop] (user, model, lifecycle, picture lost, lock, standby) | nobody: it is Stopped | this is the stop | none of its own, and no late result: what the gateway reports for it afterwards is dropped |
+ * | a stop at the robot is seen ([witness]) | nobody: it is Stopped | none | its end is told once, as that stop (a late result with `halt`); what its record says is not told any more |
  * | [drop] (connection gone) | unchanged until the stop that follows | the caller stops | none, and no late result |
  *
  * "Owed" means: sent now when there is no [successor], else left to its outcome. "Aloud" means
@@ -131,8 +151,15 @@ package org.agentos.audio
  *   its end arrive (heartbeats, the task's record, in any order).
  * - I6 state: [active] names a pending call while one moves or is about to move the robot, and
  *   [detached] names the answered call whose motion holds the robot, until its end was reported.
+ * - I7 stop at the robot: once an answer showed a stop made at the robot, no call from before it is
+ *   sent, no result of such a call asks the model to go on, and no late result of such a motion is
+ *   told except, once, the stop itself; this holds from the moment the answer is taken in, also
+ *   while it cannot be judged yet. The phone sends no stop for it. Nothing but such a stop is read as
+ *   one: not the phone's own stop, not a recovery's own advance, whichever answer shows them first.
+ *   An answer that showed such a stop is acted on by the time nothing of the phone's is unanswered,
+ *   unless a stop of the phone's own landed after it.
  */
-internal class RobotOwnership<R> {
+internal class RobotOwnership<R>(private val notice: ((Call) -> R)? = null) {
     enum class Phase { Queued, Submitting, Owning, Detached, Replaced, Stopped, Refused, Lost, Dropped, Done }
 
     /** How the gateway took a submitted command. [Lost]: no usable answer came back, so it may or may not run. */
@@ -166,16 +193,37 @@ internal class RobotOwnership<R> {
      * An answer to post now. [aloud]: the model is asked to go on from it. [late]: the call was
      * answered long ago (Detached) and this is how its motion ended, so there is no call to answer.
      */
-    class Release<R>(val call: Call, val answer: R, val aloud: Boolean, val late: Boolean = false)
+    class Release<R>(val call: Call, val answer: R, val aloud: Boolean, val late: Boolean = false, val halt: Boolean = false)
 
-    /** What a transition asks the fast path to do: send a stop ([stop] is its reason), then post [answers] in order. */
-    class Effects<R>(val stop: String?, val answers: List<Release<R>>)
+    /**
+     * What a transition asks the fast path to do: send a stop ([stop] is its reason), then post [answers] in order.
+     * [halted]: a stop made at the robot was observed in this transition ([witness]); the stop fence already moved.
+     */
+    class Effects<R>(val stop: String?, val answers: List<Release<R>>, val halted: Boolean = false)
 
     private class Parked<R>(val call: Call, val answer: R, val late: Boolean = false)
 
-    /** Bumped by every stop. A call stamped with an older value is never sent. */
+    /** Bumped by every stop, the phone's own and one made at the robot. A call stamped with an older value is never sent. */
     var generation = 0L
         private set
+    /**
+     * The gateway's stop counter as this phone caused or accepted it, or null before the first answer: the value in the
+     * answer to its own stop, in the gateway's answer accepting a task (a recovery's own advance is in it), and whatever
+     * an answer showed once it was judged ([witness]).
+     */
+    var epoch: Long? = null
+        private set
+    /** The newest stop counter any answer of the gateway showed. Other than [epoch] only while it cannot be judged yet. */
+    var newest: Long? = null
+        private set
+    /** The phone's own stops, and the newest one the gateway acknowledged ([confirmed]). A stop made at the robot is not among them. */
+    var stopsIssued = 0L
+        private set
+    var stopsAcked = 0L
+        private set
+    /** Stop requests of this phone that left and have neither been answered nor given up ([stopLeft]). */
+    private var stopsOnWire = 0
+    private var halted = false
     private val calls = LinkedHashMap<String, Call>()
     private val queue = ArrayDeque<Call>()
     /** The call taken off [queue] whose submit has not resolved: Queued until [launch], then Submitting. */
@@ -184,10 +232,14 @@ internal class RobotOwnership<R> {
     private var last: Call? = null
     /** Why a stop is owed for a task nobody follows (the reason it is sent with), or null. */
     private var orphan: String? = null
+    /** A command got no usable answer since the last stop and no later one was accepted: it may run at the gateway, under a counter it advanced itself. */
+    private var unsure = false
     private val parked = ArrayList<Parked<R>>()
     private var closed = false
     private var owed: String? = null
     private val out = ArrayList<Release<R>>()
+    /** The answered motion a stop at the robot just ended, to be told with [notice]. */
+    private var halt: Call? = null
 
     /** Calls not answered yet. */
     val pending: Int get() = calls.size
@@ -210,6 +262,9 @@ internal class RobotOwnership<R> {
         unconfirmed -> Drop.Unconfirmed
         call.task && call.superseded -> Drop.Replaced
         closed || call.cancelled || call.stopGeneration != generation -> Drop.Stopped
+        // The gateway's counter moved while a stop of this phone is unacknowledged: whether that stop moved it or one made at the robot
+        // did is known when the acknowledgement is in ([witness]). A command sent now would be planned under a counter nobody has judged.
+        newest != epoch -> Drop.Unconfirmed
         else -> null
     }
 
@@ -225,8 +280,10 @@ internal class RobotOwnership<R> {
     }
 
     /** The submit of [call] resolved. [answer] is its final answer when there is nothing to follow (refused, lost, a gesture). */
-    fun submitted(call: Call, sent: Sent, answer: R?): Effects<R> {
+    fun submitted(call: Call, sent: Sent, answer: R?, accepted: Long? = null): Effects<R> {
         if(sending === call) sending = null
+        // The counter in the gateway's answer accepting a task is this phone's doing: a recovery advances it by starting.
+        if(sent == Sent.Accepted && accepted != null) agree(accepted)
         if(!call.task) {
             call.phase = if(sent == Sent.Accepted) Phase.Done else Phase.Refused
             if(answer != null) finish(call, answer, quiet = false)
@@ -238,7 +295,7 @@ internal class RobotOwnership<R> {
                 last?.takeIf(::holds)?.phase = Phase.Replaced
                 last = call; call.phase = Phase.Owning
                 // The gateway replaced whatever ran: nothing is left to stop, and what ended before is not the model's business any more.
-                orphan = null
+                orphan = null; unsure = false
                 // A late result held back for this command is dropped: no call waits for it, and the model has moved on.
                 for(old in parked) if(!old.late) emit(old.call, old.answer, aloud = false)
                 parked.clear()
@@ -248,7 +305,7 @@ internal class RobotOwnership<R> {
             Sent.Refused -> call.phase = Phase.Refused
             Sent.Lost -> {
                 call.phase = Phase.Lost
-                if(call.stopGeneration == generation) orphan = "submit_unconfirmed"
+                if(call.stopGeneration == generation) { orphan = "submit_unconfirmed"; unsure = true }
             }
         }
         if(answer != null) finish(call, answer, quiet = false)
@@ -282,7 +339,8 @@ internal class RobotOwnership<R> {
      * was stopped, replaced or already reported is left alone, whatever arrives for it.
      */
     fun ended(call: Call, answer: R?, quiet: Boolean, barred: Boolean): Effects<R> {
-        if(last === call && call.phase == Phase.Detached) {
+        // While the gateway's counter is undecided nothing is made of the report: the next one comes when it is known what the counter showed.
+        if(last === call && call.phase == Phase.Detached && !undecided()) {
             call.phase = Phase.Done
             if(answer != null && !closed && !barred && !call.cancelled && call.stopGeneration == generation) when {
                 quiet -> out.add(Release(call, answer, aloud = false, late = true))
@@ -316,6 +374,56 @@ internal class RobotOwnership<R> {
         return effects()
     }
 
+    /**
+     * An answer of the gateway (a heartbeat, a state, a task's record, the answer to a command) showed stop counter [seen].
+     * This is the one place where "the robot was stopped at the robot" is decided, for every answer alike.
+     *
+     * Answers are compared by value, not by the order they arrive in: one older than the newest seen is stale and changes
+     * nothing. [reset]: no counter is trusted from before (the gateway could not be reached, or it named its current counter
+     * while refusing a command), so a lower one is taken too; it means the gateway restarted and whatever ran there is gone.
+     *
+     * A counter other than [epoch] is a stop made at the robot (its stop button or dashboard, a reset or mode change
+     * there, the watchdog, another client), unless a command of this phone that advances the counter by itself is still
+     * unanswered: a stop that is not acknowledged, or a task command on the wire (a recovery advances it by starting). Then
+     * nothing is decided until that answer is in ([confirmed], [submitted]) and names the counter this phone caused; what
+     * was seen is compared with that.
+     *
+     * A stop at the robot goes through the stop fence like the phone's own stops ([generation] moves, the holder is Stopped,
+     * nothing stamped before it is sent, parked answers are released, no late result is told), with these differences: no
+     * stop is sent, because the robot is stopped already and a stop would advance the counter again; [Effects.halted] tells
+     * the caller, which closes the user's stop latch and tells the model; and an answered motion that still held the robot
+     * (Detached) has its end told here, once, as [notice] says it (a [Release] with `halt`).
+     *
+     * One case is not called a stop at the robot: a command got no usable answer since the last stop. It may be what advanced
+     * the counter (a recovery does by starting) and may run with nobody following it, so the stop owed for it is sent like
+     * for any lost command, and that is all that is said.
+     */
+    fun witness(seen: Long, reset: Boolean = false): Effects<R> {
+        if(reset || newest.let { it == null || seen >= it }) newest = seen
+        return effects()
+    }
+
+    /** A stop request of this phone leaves for the gateway. Until it is answered ([confirmed]) or given up ([stopLost]) it may advance the counter at any moment. */
+    fun stopLeft() { stopsOnWire++ }
+
+    /** The gateway acknowledged this phone's stops up to number [stops] ([stopsIssued] when the request left); its answer showed counter [seen]. */
+    fun confirmed(stops: Long, seen: Long?): Effects<R> {
+        if(stopsOnWire > 0) stopsOnWire--
+        if(stops > stopsAcked) stopsAcked = stops
+        if(seen != null) agree(seen)
+        return effects()
+    }
+
+    /**
+     * A stop request got no answer. Whether it reached the gateway is not known. While a stop is unacknowledged it is sent again and
+     * that answer will tell; once every stop is acknowledged, an advance this request made is taken for a stop at the robot, which
+     * errs on the side of the robot staying stopped.
+     */
+    fun stopLost(): Effects<R> {
+        if(stopsOnWire > 0) stopsOnWire--
+        return effects()
+    }
+
     /** The connection that asked is gone: nobody is answered, and a motion that outlived its call has nobody to report to. The caller stops the robot. */
     fun drop() {
         for(call in calls.values) call.cancelled = true
@@ -327,6 +435,16 @@ internal class RobotOwnership<R> {
     fun close() {
         drop(); closed = true; fence()
     }
+
+    /**
+     * A result of a call stamped [stopGeneration] may still ask the model to go on: no stop came since, the phone's own or one seen made
+     * at the robot, and the gateway's counter is not waiting to be judged while a stop of this phone is unanswered. In that last case a
+     * stop is out anyway, and the counter may show one made at the robot on top of it ([witness]).
+     */
+    fun unstopped(stopGeneration: Long): Boolean = stopGeneration == generation && !undecided()
+
+    /** The gateway's counter moved and a stop of this phone is unanswered: which of the two moved it is known when that answer is in. */
+    private fun undecided(): Boolean = newest != epoch && (stopsAcked < stopsIssued || stopsOnWire > 0)
 
     /** [call] is the task the gateway accepted last, no stop came since and its motion is not known to be over: it holds the robot. */
     fun holds(call: Call): Boolean = last === call && (call.phase == Phase.Owning || call.phase == Phase.Detached)
@@ -374,10 +492,37 @@ internal class RobotOwnership<R> {
     /** A task holds the robot and nothing is owed for it: its call follows it, or was answered while it runs on (Detached). */
     private fun healthy(): Boolean = last?.let(::holds) == true && orphan == null
 
-    private fun fence() {
+    /** [own]: the phone sends this stop itself, so it counts among the stops the gateway has to acknowledge. */
+    private fun fence(own: Boolean = true) {
         generation++
+        if(own) stopsIssued++
         last?.takeIf(::holds)?.phase = Phase.Stopped
-        orphan = null
+        orphan = null; unsure = false
+    }
+
+    /** The gateway's counter [seen] is this phone's own doing. */
+    private fun agree(seen: Long) {
+        if(epoch.let { it == null || seen > it }) epoch = seen
+        if(newest.let { it == null || seen > it }) newest = seen
+    }
+
+    /** A command of this phone that advances the gateway's counter by itself is unanswered: what the counter shows cannot be judged yet. */
+    private fun unanswered(): Boolean = stopsAcked < stopsIssued || stopsOnWire > 0 || sending?.let { it.task && it.phase == Phase.Submitting } == true
+
+    /** Compares the newest counter seen with [epoch] once nothing of this phone's is unanswered; a difference is a stop made at the robot ([witness]). */
+    private fun judge() {
+        val seen = newest ?: return
+        if(unanswered()) return
+        val known = epoch
+        epoch = seen
+        if(known == null || known == seen || closed) return
+        // A command whose answer was lost may be what advanced the counter (a recovery does by starting) and may run on, followed by nobody.
+        // Nobody can tell that from a stop at the robot, so nothing is claimed: the stop owed for that command is sent, as for any lost one.
+        if(unsure) { owed = owed ?: "submit_unconfirmed"; fence(); return }
+        halted = true
+        val told = last?.takeIf { it.phase == Phase.Detached && !it.cancelled && calls[it.id] !== it }
+        fence(own = false)
+        if(told != null && notice != null) halt = told
     }
 
     private fun emit(call: Call, answer: R, aloud: Boolean) {
@@ -415,8 +560,11 @@ internal class RobotOwnership<R> {
     }
 
     private fun effects(): Effects<R> {
+        judge()
         resolve()
-        return Effects(owed, out.toList()).also { owed = null; out.clear() }
+        // After the answers the stop released: the news of the stop is the last word on the motion.
+        halt?.let { out.add(Release(it, notice!!(it), aloud = true, late = true, halt = true)) }
+        return Effects(owed, out.toList(), halted).also { owed = null; out.clear(); halted = false; halt = null }
     }
 
     /** The whole state on one line, for logs and for the exhaustive test's state key. */
@@ -424,6 +572,7 @@ internal class RobotOwnership<R> {
         fun name(call: Call) = call.id + ":" + call.phase + (if(call.cancelled) "!c" else "") + (if(call.superseded) "!s" else "") + "@" + (generation - call.stopGeneration)
         return "calls=[" + calls.values.joinToString(",", transform = ::name) + "] queue=[" + queue.joinToString(",") { it.id } + "] sending=" + (sending?.let(::name) ?: "-") +
             " last=" + (last?.let(::name) ?: "-") + " orphan=" + (orphan ?: "-") + " parked=[" + parked.joinToString(",") { it.call.id } + "]" +
-            (if(closed) " closed" else "")
+            (if(unsure) " unsure" else "") + " epoch=" + (epoch ?: "-") + (newest?.let { seen -> epoch?.let { "%+d".format(seen - it) } } ?: "") + " stops=" + (stopsIssued - stopsAcked) + "+" + stopsOnWire + (if(closed) " closed" else "")
     }
+
 }
